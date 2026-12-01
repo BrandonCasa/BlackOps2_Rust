@@ -1,7 +1,8 @@
 # Origins
 
 A Rust recreation of **Black Ops II Zombies: Origins** using Bevy and Avian.
-Windows x64 / Vulkan. Active development; full gameplay and visual parity remain unfinished.
+Windows x64 / Vulkan. Active development; full visual parity is complete.
+Most gameplay systems are complete. Easter egg + PaP remain *mostly* finished.
 
 **How it works:** export your BO2 installation into `target/assets`, then run the
 Rust game. Bevy handles the app, assets, and rendering; Avian handles physics;
