@@ -484,18 +484,13 @@ impl WeaponInventory {
             return definitions.iter().find(|w| w.id == *id);
         }
         let active = self.staff_backup.as_ref().or_else(|| self.active())?;
-        if !active.definition.0.contains("_upgraded") {
-            return None;
-        }
         let family = active
             .definition
             .0
             .strip_prefix("weapon.staff_")?
-            .split('_')
-            .next()?;
-        definitions
-            .iter()
-            .find(|w| w.id.0 == format!("weapon.staff_{family}_melee_zm"))
+            .strip_suffix("_upgraded_zm")?;
+        let melee = format!("weapon.staff_{family}_melee_zm");
+        definitions.iter().find(|w| w.id.0 == melee)
     }
     fn restore_staff_mode(&mut self) {
         if let Some(original) = self.staff_backup.take() {
@@ -1512,7 +1507,9 @@ impl WeaponInventory {
         if self.action != WeaponAction::Ready {
             return Err(InventoryError::Busy);
         }
-        self.restore_staff_mode();
+        if self.alternate_backup.is_some() {
+            self.restore_staff_mode();
+        }
         let definition = self
             .definition(definitions)
             .ok_or(InventoryError::MissingDefinition)?;
@@ -1824,6 +1821,7 @@ impl WeaponInventory {
                     .as_ref()
                     .and_then(|w| definitions.iter().find(|d| d.id == w.definition))
                 {
+                    self.restore_staff_mode();
                     self.active = target;
                     self.cooldown = 0.;
                     let first = self.first_raise(next);

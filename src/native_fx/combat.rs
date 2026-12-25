@@ -98,6 +98,7 @@ fn update(
             Entity,
             Option<&Children>,
             &Wounds,
+            &Visibility,
             &mut ActorEffects,
             &mut CueParameters,
         ),
@@ -105,12 +106,16 @@ fn update(
     >,
     rigs: Query<&ActorRig>,
 ) {
-    for (owner, children, wounds, mut effects, mut inputs) in &mut actors {
+    for (owner, children, wounds, visibility, mut effects, mut inputs) in &mut actors {
         if wounds.shattered {
             if let Some(effect) = effects.ice.take() {
                 commands.entity(effect).try_despawn();
             }
             effects.stop(&mut commands);
+            if *visibility != Visibility::Hidden {
+                inputs.script_vectors[3] = [1., 1., 0., 0.];
+                inputs.script_available |= 1 << 3;
+            }
             continue;
         }
         if let Some((_, age)) = &mut effects.appearance {

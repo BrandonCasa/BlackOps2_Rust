@@ -300,7 +300,9 @@ fn tick(
         if !matches!(field.category, DamageCategory::Wind) {
             field.remaining -= dt;
         }
-        if field.remaining <= 0. {
+        let fire_burst =
+            matches!(field.category, DamageCategory::Fire) && field.remaining <= dt * 0.5;
+        if field.remaining <= 0. || fire_burst {
             if matches!(field.category, DamageCategory::Lightning) {
                 audio::emit(
                     &mut commands,
@@ -309,12 +311,14 @@ fn tick(
                 );
             }
             commands.entity(entity).despawn();
-            continue;
+            if !fire_burst {
+                continue;
+            }
         }
         match field.category {
-            DamageCategory::Fire => {
+            DamageCategory::Fire if !fire_burst => {
                 field.pulse -= dt;
-                if field.pulse > 0. {
+                if field.pulse > dt * 0.5 {
                     continue;
                 }
                 field.pulse += 0.2;
@@ -327,7 +331,7 @@ fn tick(
             DamageCategory::Wind => field.pulse -= dt,
             _ => {}
         }
-        let radius = if matches!(field.category, DamageCategory::Fire) && field.remaining <= 0.2 {
+        let radius = if fire_burst {
             field.radius * 2.
         } else {
             field.radius
@@ -367,14 +371,16 @@ fn tick(
                 let Ok((direction, distance)) = Dir3::new_and_length(point - origin) else {
                     return false;
                 };
-                query.cast_ray_predicate(
-                    origin,
-                    direction,
-                    distance,
-                    true,
-                    &crate::environment::solids([]),
-                    &|other| other != field.owner && !actors.contains(other),
-                ).is_some()
+                query
+                    .cast_ray_predicate(
+                        origin,
+                        direction,
+                        distance,
+                        true,
+                        &crate::environment::solids([]),
+                        &|other| other != field.owner && !actors.contains(other),
+                    )
+                    .is_some()
             };
             if blocked(pose.translation) && blocked(pose.translation + Vec3::Y * 0.3) {
                 if matches!(category, DamageCategory::Wind) {
@@ -406,16 +412,35 @@ fn tick(
                     }
                 }
                 DamageCategory::Lightning => {
-                    if let Some(amount) = field.lightning_tick(
-                        target,
-                        health,
-                        &mut wounds,
-                        &mut zombie,
-                        effects.insta_kill > 0.,
-                        dt,
-                    ) {
-                        damage.0.push(field.impact(target, amount));
+                    let timer = field.targets.entry(target).or_insert(FieldTarget {
+                        remaining: 0.5 + dt,
+                        zapped: false,
+                    });
+                    timer.remaining -= dt;
+                    if timer.remaining > 1e-6 {
+                        continue;
                     }
+                    timer.remaining += 1.;
+                    crate::combat_effects::lightning_arc(
+                        &mut commands,
+                        target,
+                        center.translation,
+                        pose.translation,
+                    );
+                    wounds.electrical = wounds.electrical.max(1.1);
+                    zombie.stunned = zombie.stunned.max(1.1);
+                    if !timer.zapped {
+                        timer.zapped = true;
+                        continue;
+                    }
+                    let amount = if effects.insta_kill > 0. {
+                        health.current().unwrap_or(0)
+                    } else if field.tier == 3 {
+                        3500
+                    } else {
+                        2500
+                    };
+                    damage.0.push(field.impact(target, amount));
                 }
                 DamageCategory::Wind => {
                     if wounds.wind_pull.is_none() {
@@ -558,38 +583,5 @@ impl ElementalField {
         if let Some(effect) = effect {
             crate::native_fx::follow(commands, effect, entity, center);
         }
-    }
-
-    fn lightning_tick(
-        &mut self,
-        target: Entity,
-        health: &Vitality,
-        wounds: &mut Wounds,
-        zombie: &mut Zombie,
-        insta_kill: bool,
-        dt: f32,
-    ) -> Option<u32> {
-        let timer = self.targets.entry(target).or_insert(FieldTarget {
-            remaining: 0.5 + dt,
-            zapped: false,
-        });
-        timer.remaining -= dt;
-        if timer.remaining > 0. {
-            return None;
-        }
-        timer.remaining += 1.;
-        wounds.electrical = wounds.electrical.max(1.1);
-        zombie.stunned = zombie.stunned.max(1.1);
-        if !timer.zapped {
-            timer.zapped = true;
-            return None;
-        }
-        Some(if insta_kill {
-            health.current().unwrap_or(0)
-        } else if self.tier == 3 {
-            3500
-        } else {
-            2500
-        })
     }
 }

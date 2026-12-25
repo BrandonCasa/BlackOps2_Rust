@@ -157,6 +157,11 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         let states: BTreeMap<String, SourceState> =
             super::read(&root.join(format!("actors/{}/source-states.json", source.machine)));
         for (state, name) in [
+            (super::EnemyCombat::FreezeDeath, "zm_death_freeze"),
+            (
+                super::EnemyCombat::FreezeDeathCrawl,
+                "zm_death_freeze_crawl",
+            ),
             (super::EnemyCombat::LightningDeath, "zm_death_tesla"),
             (
                 super::EnemyCombat::LightningDeathCrawl,

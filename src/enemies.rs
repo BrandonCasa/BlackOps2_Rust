@@ -1469,11 +1469,7 @@ pub(crate) fn lifecycle(
             navigation
                 .entrance_traversal(feet, entrance, &access)
                 .or_else(|| {
-                    navigation.traversal(
-                        feet,
-                        zombie.destination - Vec3::Y * half_height,
-                        &access,
-                    )
+                    navigation.traversal(feet, zombie.destination - Vec3::Y * half_height, &access)
                 })
         } else {
             navigation.traversal(feet, zombie.destination - Vec3::Y * half_height, &access)
@@ -1971,7 +1967,11 @@ fn corpses(
             zombie.combat_rotation = pose.rotation;
             zombie.start_combat(
                 enemy,
-                if wounds.electrical > 0. && wounds.crawler {
+                if wounds.shattered && wounds.crawler {
+                    EnemyCombat::FreezeDeathCrawl
+                } else if wounds.shattered {
+                    EnemyCombat::FreezeDeath
+                } else if wounds.electrical > 0. && wounds.crawler {
                     EnemyCombat::LightningDeathCrawl
                 } else if wounds.electrical > 0. {
                     EnemyCombat::LightningDeath
@@ -1988,20 +1988,8 @@ fn corpses(
                 zombie.clip_index(&definition, |clip| clip.id == combat.animation)
             });
             commands.entity(entity).insert(ColliderDisabled);
-            if wounds.shattered || wounds.disintegrated {
+            if wounds.disintegrated {
                 *visibility = Visibility::Hidden;
-                if wounds.shattered {
-                    crate::native_fx::emit(
-                        &mut commands,
-                        "weapon/zmb_staff/fx_zmb_staff_ice_exp",
-                        Transform::from_translation(pose.translation),
-                    );
-                    crate::audio::emit(
-                        &mut commands,
-                        "wpn_waterstaff_shatter_zombie",
-                        crate::audio::SoundSource::World(pose.translation),
-                    );
-                }
             }
         }
         let previous = zombie.elapsed;
@@ -2009,8 +1997,49 @@ fn corpses(
         let death_seconds = zombie
             .combat_clip(enemy)
             .map_or(enemy.death_seconds, |c| c.seconds);
-        if physical.is_none() && ragdoll.is_none() && !wounds.shattered && !wounds.disintegrated {
-            let clip = zombie.motion_clip.map(|i| &definition.content.animations[i]);
+        if wounds.shattered {
+            let clip = zombie
+                .motion_clip
+                .map(|i| &definition.content.animations[i]);
+            let notes = clip.map_or(&[][..], |clip| clip.notifications.as_slice());
+            for note in notes {
+                if previous < note.seconds
+                    && zombie.elapsed >= note.seconds
+                    && let Some(alias) = note.event.strip_prefix("sndnt#")
+                {
+                    crate::audio::emit(
+                        &mut commands,
+                        alias,
+                        crate::audio::SoundSource::World(pose.translation),
+                    );
+                }
+            }
+            let shatter = notes
+                .iter()
+                .find(|note| matches!(note.event.as_str(), "shatter" | "die"))
+                .map_or(0., |note| note.seconds);
+            if *visibility != Visibility::Hidden && zombie.elapsed >= shatter {
+                *visibility = Visibility::Hidden;
+                crate::native_fx::emit(
+                    &mut commands,
+                    "weapon/zmb_staff/fx_zmb_staff_ice_exp",
+                    Transform::from_translation(pose.translation),
+                );
+                if !notes
+                    .iter()
+                    .any(|note| note.event == "sndnt#wpn_waterstaff_shatter_zombie")
+                {
+                    crate::audio::emit(
+                        &mut commands,
+                        "wpn_waterstaff_shatter_zombie",
+                        crate::audio::SoundSource::World(pose.translation),
+                    );
+                }
+            }
+        } else if physical.is_none() && ragdoll.is_none() && !wounds.disintegrated {
+            let clip = zombie
+                .motion_clip
+                .map(|i| &definition.content.animations[i]);
             let handoff = enemy.ragdoll.as_ref().map(|_| {
                 if wounds.headless && matches!(zombie.combat, Some((EnemyCombat::Death, _))) {
                     0.
@@ -2393,7 +2422,9 @@ fn animate(
                 };
             }
             (name, looping, binding(name))
-        } else if let Some(name) = wounds.wind_pull.map(|pull| pull.clip(zombie.locomotion_seed))
+        } else if let Some(name) = wounds
+            .wind_pull
+            .map(|pull| pull.clip(zombie.locomotion_seed))
             && let Some(path) = binding(name)
         {
             (name, true, Some(path))
@@ -2412,7 +2443,7 @@ fn animate(
             continue;
         };
         let elapsed = panzer.map_or(zombie.elapsed, |panzer| panzer.animation_elapsed);
-        let rate = if panzer.is_some() {
+        let rate = if panzer.is_some() || wounds.shattered {
             1.
         } else {
             wounds.movement_scale()
@@ -2492,8 +2523,8 @@ fn follow_sockets(
             if claw && let Ok((panzer, origin)) = panzers.get(owner) {
                 let tip = match panzer.phase {
                     crate::panzer::PanzerPhase::Claw { tip, .. }
-                        | crate::panzer::PanzerPhase::ClawCatch { tip, .. }
-                        | crate::panzer::PanzerPhase::ClawReturn { tip } => Some(tip),
+                    | crate::panzer::PanzerPhase::ClawCatch { tip, .. }
+                    | crate::panzer::PanzerPhase::ClawReturn { tip } => Some(tip),
                     crate::panzer::PanzerPhase::Pulling(_) => panzer
                         .captured
                         .and_then(|player| transforms.get(player).ok())

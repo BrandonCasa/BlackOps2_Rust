@@ -203,7 +203,7 @@ impl Wounds {
         }
     }
     pub fn melee_disabled(&self) -> bool {
-        self.burning > 0. || self.frozen > 0. || self.wind_pull.is_some()
+        self.burning > 0. || self.wind_pull.is_some()
     }
     pub(crate) fn ignite(&mut self, owner: Entity, weapon: WeaponId, burn_damage: u32) {
         if self.burning > 0. || self.disintegrated {
@@ -288,7 +288,24 @@ pub(crate) fn staff_fire_damage(weapon: &WeaponId, native: u32) -> Option<(u32, 
         _ => return None,
     };
     let scale = 0.5 + 0.5 * ((native as f32 - 1.) / 10.).clamp(0., 1.);
-    Some(((impact * scale).round() as u32, (burn * scale).round() as u32))
+    Some((
+        (impact * scale).round() as u32,
+        (burn * scale).round() as u32,
+    ))
+}
+pub(crate) fn lightning_arc(commands: &mut Commands, target: Entity, from: Vec3, to: Vec3) {
+    let Ok(direction) = Dir3::new(to - from) else {
+        return;
+    };
+    let start = Transform::from_translation(from)
+        .with_rotation(Quat::from_rotation_arc(Vec3::X, *direction));
+    let arc = crate::native_fx::follow(
+        commands,
+        "weapon/zmb_staff/fx_zmb_staff_elec_trail_bolt_cheap",
+        target,
+        start,
+    );
+    crate::native_fx::finish_trail(commands, arc, start.with_translation(to));
 }
 fn observe(
     mut commands: Commands,
@@ -321,7 +338,9 @@ fn observe(
                     && *kind != crate::rounds::PopulationKind::Special))
         {
             wounds.shattered = true;
-        } else if status && event.lethal && matches!(hit.category, DamageCategory::Wind)
+        } else if status
+            && event.lethal
+            && matches!(hit.category, DamageCategory::Wind)
             && let Some(pull) = wounds.wind_pull
         {
             commands.entity(hit.target).insert((
@@ -329,7 +348,12 @@ fn observe(
                 crate::enemies::ClientRagdollRequested,
             ));
         }
-        if status && !matches!(hit.category, DamageCategory::Bullet | DamageCategory::Explosive) {
+        if status
+            && !matches!(
+                hit.category,
+                DamageCategory::Bullet | DamageCategory::Explosive
+            )
+        {
             continue;
         }
         let weapon = match &hit.source {
@@ -469,7 +493,11 @@ fn observe(
         };
         match category {
             DamageCategory::Fire if !weapon.0.contains("staff_fire") => {
-                let burn = if weapon.0.ends_with("one_inch_punch_fire_zm") { 250 } else { 0 };
+                let burn = if weapon.0.ends_with("one_inch_punch_fire_zm") {
+                    250
+                } else {
+                    0
+                };
                 wounds.ignite(hit.attacker, weapon.clone(), burn);
             }
             DamageCategory::Ice if !event.lethal => {
@@ -486,6 +514,12 @@ fn observe(
                 );
             }
             DamageCategory::Lightning => {
+                if hit.region == HitRegion::None
+                    && weapon.0.starts_with("weapon.staff_lightning_")
+                    && let Some(center) = hit.point
+                {
+                    lightning_arc(&mut commands, hit.target, center, pose.translation);
+                }
                 if wounds.electrical <= 0. {
                     wounds.electrical = 3.;
                     zombie.stunned = zombie.stunned.max(3.);
