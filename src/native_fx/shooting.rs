@@ -12,6 +12,7 @@ pub(crate) struct Shot {
     pub origin: Vec3,
     pub end: Option<Vec3>,
     pub muzzle: bool,
+    pub eject: bool,
     pub last: bool,
 }
 
@@ -137,6 +138,16 @@ fn shots(
             .find(|weapon| weapon.id == shot.weapon)
             .expect("shot owns its source weapon definition");
         let effects = &weapon.effects;
+        let muzzle = effects.flash.as_ref().filter(|_| shot.muzzle);
+        let shell = match (shot.eject, shot.last) {
+            (false, _) => None,
+            (true, true) => effects.last_shell.as_ref(),
+            (true, false) => effects.shell.as_ref(),
+        };
+        let tracer = effects.tracer.as_ref().zip(shot.end);
+        if muzzle.is_none() && shell.is_none() && tracer.is_none() {
+            continue;
+        }
         let sockets = rigs
             .iter()
             .find(|(rig, sockets, visible)| {
@@ -151,37 +162,27 @@ fn shots(
                         || sockets.brass.is_some())
             })
             .map(|(_, sockets, _)| sockets);
-        let flash = sockets.and_then(|sockets| {
-            socket_pose(
-                if effects.alternate_flash {
+        let flash = sockets
+            .filter(|_| muzzle.is_some() || tracer.is_some())
+            .and_then(|sockets| {
+                let tag = if effects.alternate_flash {
                     sockets.alternate.or(sockets.flash)
                 } else {
                     sockets.flash
-                },
-                &poses,
-                effects.flash_offset,
-            )
-        });
-        if shot.muzzle {
-            if let (Some(effect), Some(pose)) = (&effects.flash, flash) {
-                super::emit(&mut commands, effect, pose);
-            }
-            let shell = if shot.last {
-                effects.last_shell.as_ref()
-            } else {
-                effects.shell.as_ref()
-            };
-            if let (Some(effect), Some(mut pose)) = (
-                shell,
-                sockets
-                    .and_then(|sockets| socket_pose(sockets.brass, &poses, effects.shell_offset)),
-            ) {
-                let [pitch, yaw, roll] = effects.shell_rotation.map(f32::to_radians);
-                pose.rotation *= Quat::from_euler(EulerRot::YXZ, -yaw, pitch, -roll);
-                super::emit(&mut commands, effect, pose);
-            }
+                };
+                socket_pose(tag, &poses, effects.flash_offset)
+            });
+        if let (Some(effect), Some(pose)) = (muzzle, flash) {
+            super::emit(&mut commands, effect, pose);
         }
-        let (Some(name), Some(end)) = (&effects.tracer, shot.end) else {
+        if let (Some(effect), Some(sockets)) = (shell, sockets)
+            && let Some(mut pose) = socket_pose(sockets.brass, &poses, effects.shell_offset)
+        {
+            let [pitch, yaw, roll] = effects.shell_rotation.map(f32::to_radians);
+            pose.rotation *= Quat::from_euler(EulerRot::YXZ, -yaw, pitch, -roll);
+            super::emit(&mut commands, effect, pose);
+        }
+        let Some((name, end)) = tracer else {
             continue;
         };
         let definition = tracers()

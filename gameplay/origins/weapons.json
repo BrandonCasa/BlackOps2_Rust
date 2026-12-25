@@ -32011,7 +32011,7 @@
         "projectile_effect": "weapon/zmb_staff/fx_zmb_staff_fire_ug_impact_exp_1",
         "weapon_class": "grenade",
         "projectile_up_speed": 5.08,
-        "projectile_bounce": false,
+        "projectile_bounce": true,
         "crawl_seconds": [
           0.3,
           1.1,
@@ -32425,7 +32425,7 @@
         "projectile_effect": "weapon/zmb_staff/fx_zmb_staff_fire_ug_impact_exp_1",
         "weapon_class": "grenade",
         "projectile_up_speed": 5.08,
-        "projectile_bounce": false,
+        "projectile_bounce": true,
         "crawl_seconds": [
           0.3,
           1.1,

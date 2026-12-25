@@ -157,6 +157,11 @@ struct Element {
     trail: Option<Trail>,
     cloud_density: Option<Range>,
 }
+impl Element {
+    fn follows_emitter(&self) -> bool {
+        self.flags & 0xc0 == 0x80
+    }
+}
 #[derive(Deserialize)]
 struct SourceEffect {
     flags: u16,
@@ -176,7 +181,7 @@ pub(crate) struct Catalog {
     #[serde(flatten)]
     impacts: impact::ImpactEffects,
 }
-#[derive(Component)]
+#[derive(Component, Default)]
 struct Emitter {
     name: String,
     elapsed: f32,
@@ -195,7 +200,11 @@ struct Emitter {
 #[derive(Component)]
 struct Owned(Entity);
 #[derive(Component)]
-struct AttachedSource(Entity);
+enum AttachedSource {
+    Moving(Entity),
+    Particle(Entity),
+    FinalFrame,
+}
 #[derive(Component)]
 #[relationship(relationship_target = EffectChildren)]
 struct EffectParent(Entity);
@@ -238,13 +247,7 @@ impl Plugin for NativeFxPlugin {
         );
         app.add_systems(
             Update,
-            (
-                map::activate,
-                follow_source_attachments,
-                spawn,
-                animate,
-                decal::fade,
-            )
+            (map::activate, spawn, animate, decal::fade)
                 .chain()
                 .run_if(in_state(GameState::Playing)),
         );
@@ -299,45 +302,67 @@ fn emit_child(
     pose: Transform,
     parent: Entity,
 ) -> Entity {
-    let child = emit(commands, name, pose);
-    commands.entity(child).insert(EffectParent(parent));
-    child
+    commands
+        .spawn((emitter_bundle(name.into(), pose, None), EffectParent(parent)))
+        .id()
 }
+
 pub(crate) fn emit(
     commands: &mut Commands,
     name: impl Into<String>,
     transform: Transform,
 ) -> Entity {
-    let entity = commands
-        .spawn((SessionEntity, transform, Visibility::default()))
-        .id();
-    commands.entity(entity).insert(Emitter {
-        name: name.into().trim_start_matches(',').to_owned(),
-        elapsed: 0.,
-        retire_at: None,
-        next: vec![],
-        counts: vec![],
-        limits: vec![],
-        seed: 0,
-        start_ms: None,
-        previous: None,
-        lighting: Vec3::ZERO,
-        trail_points: vec![],
-        trail_distance: vec![],
-        loop_models: vec![],
-    });
-    entity
+    commands
+        .spawn(emitter_bundle(name.into(), transform, None))
+        .id()
 }
+
+fn emitter_bundle(mut name: String, pose: Transform, previous: Option<Transform>) -> impl Bundle {
+    let prefix = name.len() - name.trim_start_matches(',').len();
+    name.drain(..prefix);
+    (
+        SessionEntity,
+        pose,
+        Visibility::default(),
+        Emitter {
+            name,
+            previous,
+            ..default()
+        },
+    )
+}
+
 pub(crate) fn attach(
     commands: &mut Commands,
     name: impl Into<String>,
     owner: Entity,
     offset: Transform,
 ) -> Entity {
-    let entity = emit(commands, name, offset);
-    commands.entity(owner).add_child(entity);
-    entity
+    commands
+        .spawn((emitter_bundle(name.into(), offset, None), ChildOf(owner)))
+        .id()
 }
+
+pub(crate) fn follow(
+    commands: &mut Commands,
+    name: &str,
+    owner: Entity,
+    origin: Transform,
+) -> Entity {
+    commands
+        .spawn((
+            emitter_bundle(name.to_owned(), origin, Some(origin)),
+            AttachedSource::Moving(owner),
+        ))
+        .id()
+}
+
+pub(crate) fn finish_trail(commands: &mut Commands, entity: Entity, pose: Transform) {
+    commands
+        .entity(entity)
+        .try_insert((pose, AttachedSource::FinalFrame));
+}
+
 fn native(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[2], -v[1]) * 0.0254
 }
@@ -352,22 +377,6 @@ fn integer_range(range: Range, catalog: &Catalog, seed: u64, offset: i32) -> f32
     range.base + ((bits * (range.amplitude as u32 + 1)) >> 16) as f32
 }
 
-fn follow_source_attachments(
-    mut commands: Commands,
-    owners: Query<&Transform, (With<Particle>, Without<Emitter>)>,
-    mut attached: Query<
-        (Entity, &AttachedSource, &mut Transform),
-        (With<Emitter>, Without<Particle>, Without<Stopped>),
-    >,
-) {
-    for (entity, source, mut pose) in &mut attached {
-        if let Ok(owner) = owners.get(source.0) {
-            pose.translation = owner.translation;
-        } else {
-            stop(&mut commands, entity);
-        }
-    }
-}
 fn spawn(
     mut commands: Commands,
     time: Res<Time>,
@@ -396,9 +405,10 @@ fn spawn(
         &mut Emitter,
         &Transform,
         Has<ChildOf>,
-        Option<&Stopped>,
+        Has<Stopped>,
+        Option<&AttachedSource>,
     )>,
-    transforms: bevy::transform::helper::TransformHelper,
+    transforms: (bevy::transform::helper::TransformHelper, Query<&Transform>),
     particles: Query<&Owned>,
     mut occupied: Local<EntityHashSet>,
     fixtures: Query<(&GlobalTransform, &crate::rendering::hybrid::Fixture)>,
@@ -409,8 +419,8 @@ fn spawn(
     occupied.clear();
     occupied.extend(particles.iter().map(|owner| owner.0));
     let eye = lighting.3.iter().next().map(GlobalTransform::translation);
-    for (entity, mut emitter, local, parented, stopped) in &mut emitters {
-        if stopped.is_some() {
+    for (entity, mut emitter, local, parented, stopped, source) in &mut emitters {
+        if stopped {
             if !occupied.contains(&entity) {
                 commands.entity(entity).despawn();
             }
@@ -433,13 +443,25 @@ fn spawn(
             );
         };
         // Transform propagation has yet to run for attached effects.
-        let parent = if parented {
-            transforms
+        let final_frame = matches!(source, Some(AttachedSource::FinalFrame));
+        let parent = match source {
+            Some(AttachedSource::Moving(owner) | AttachedSource::Particle(owner)) => {
+                let Ok(owner) = transforms.1.get(*owner) else {
+                    stop(&mut commands, entity);
+                    continue;
+                };
+                let mut pose = local.with_translation(owner.translation);
+                if matches!(source, Some(AttachedSource::Moving(_))) {
+                    pose.rotation = owner.rotation;
+                }
+                pose
+            }
+            None if parented => transforms
+                .0
                 .compute_global_transform(entity)
                 .expect("source FX transform hierarchy")
-                .compute_transform()
-        } else {
-            *local
+                .compute_transform(),
+            _ => *local,
         };
         if emitter.next.is_empty() {
             let traced_beam = emitter.name == "maps/zombie_tomb/fx_tomb_light_md"
@@ -457,6 +479,7 @@ fn spawn(
             emitter.seed = u64::from(
                 (((start_ms.wrapping_mul(0x343fd).wrapping_add(0x269ec3)) >> 17) * 479) >> 15,
             );
+            let start = emitter.previous.map(|pose| pose.translation);
             for e in &effect.elements {
                 let delay = integer_range(e.delay_ms, &catalog, emitter.seed, 12) * 0.001;
                 let limit = match e.spawn {
@@ -471,7 +494,7 @@ fn spawn(
                 emitter.next.push(delay);
                 emitter.counts.push(0);
                 emitter.limits.push(limit);
-                emitter.trail_points.push(None);
+                emitter.trail_points.push(start);
                 emitter.trail_distance.push(0.);
             }
         }
@@ -497,6 +520,7 @@ fn spawn(
                 parent,
                 time.delta_secs(),
                 &catalog,
+                final_frame,
             );
             let prior_count = emitter.counts[i] - births.len() as u32;
             let visible =
@@ -864,16 +888,28 @@ fn spawn(
                         }
                     }
                 }
+                if e.follows_emitter() {
+                    particle.initial.translation -= parent.translation;
+                    if e.effect_emitted.is_some()
+                        && let Some(previous) = emitter.previous
+                    {
+                        particle.emitted_at = particle.initial.translation + previous.translation;
+                    }
+                }
                 commands.entity(particle_entity).insert(particle);
                 if let Some(child) = &e.effect_attached {
                     let attached = emit_child(&mut commands, child, pose, entity);
                     commands
                         .entity(attached)
-                        .insert(AttachedSource(particle_entity));
+                        .insert(AttachedSource::Particle(particle_entity));
                 }
             }
         }
         emitter.previous = Some(parent);
+        if final_frame {
+            emitter.retire_at = Some(0.);
+            continue;
+        }
         let finished = effect.elements.iter().enumerate().all(|(i, element)| {
             if element.kind == 5 && i < effect.looping_count && effect.looping_life_ms > 0. {
                 return emitter.elapsed >= effect.looping_life_ms * 0.001;
@@ -901,6 +937,7 @@ fn schedule_element(
     current: Transform,
     delta: f32,
     catalog: &Catalog,
+    final_frame: bool,
 ) -> Vec<f32> {
     let mut births = Vec::new();
     if element.kind == 5 {
@@ -910,12 +947,11 @@ fn schedule_element(
         let Some(trail) = &element.trail else {
             return births;
         };
-        if emitter.previous.is_none() {
+        let Some(previous) = emitter.previous else {
             births.push(emitter.elapsed);
             emitter.counts[index] += 1;
             return births;
-        }
-        let previous = emitter.previous.unwrap();
+        };
         let distance = previous.translation.distance(current.translation);
         let step = trail.split_distance * 0.0254;
         if step <= 0. || distance <= 0. {
@@ -926,9 +962,12 @@ fn schedule_element(
         let mut crossing = (from / step).floor() * step + step;
         while crossing <= to {
             births.push(emitter.elapsed - delta + delta * (crossing - from) / distance);
-            emitter.counts[index] += 1;
             crossing += step;
         }
+        if final_frame && to - (crossing - step) > f32::EPSILON {
+            births.push(emitter.elapsed);
+        }
+        emitter.counts[index] += births.len() as u32;
         emitter.trail_distance[index] = to;
         return births;
     }
@@ -1174,6 +1213,9 @@ fn animate(
         let mut pose = *transform;
         let previous_position = pose.translation;
         pose.translation = p.initial.translation + displacement;
+        if e.follows_emitter() {
+            pose.translation += emitter.previous.unwrap().translation;
+        }
         let gravity = e.gravity.sample(channel(&catalog, p.seed, 9)) * 20.32;
         pose.translation.y -= gravity * p.age * p.age * 0.5;
         let uncollided_position = pose.translation;

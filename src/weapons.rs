@@ -16,6 +16,54 @@ pub struct OwnedWeapon {
     pub left_magazine: Option<u32>,
     pub attachment: Option<String>,
     raised: bool,
+    rechamber_elapsed: Option<f32>,
+}
+impl OwnedWeapon {
+    fn new(definition: &WeaponDefinition) -> Self {
+        Self {
+            definition: definition.id.clone(),
+            magazine: definition.magazine,
+            left_magazine: definition.dual_weapon.as_ref().map(|_| definition.magazine),
+            attachment: None,
+            raised: false,
+            rechamber_elapsed: None,
+        }
+    }
+    pub(crate) fn fires_left(&self, id: &WeaponId) -> bool {
+        self.left_magazine.is_some() && self.definition != *id
+    }
+    pub(crate) fn last_shot(&self, id: &WeaponId) -> bool {
+        if self.fires_left(id) {
+            self.left_magazine == Some(0)
+        } else {
+            self.magazine == 0
+        }
+    }
+}
+impl WeaponDefinition {
+    fn upgraded_staff(&self) -> bool {
+        self.id.0.starts_with("weapon.staff_") && self.id.0.contains("_upgraded")
+    }
+    pub(crate) fn intro_shot(&self, shot: u32) -> bool {
+        (1..=self.mechanics.intro_fire_shots).contains(&shot)
+            && self.mechanics.intro_fire_seconds > 0.
+    }
+    fn fire_seconds(&self, remaining: u32, shot: u32) -> f32 {
+        if remaining == 0 && self.mechanics.last_fire_seconds > 0. {
+            self.mechanics.last_fire_seconds
+        } else if self.intro_shot(shot) {
+            self.mechanics.intro_fire_seconds
+        } else {
+            self.fire_interval
+        }
+    }
+    fn cycles_after(&self, remaining: u32) -> bool {
+        remaining > 0
+            && self
+                .mechanics
+                .rechamber
+                .is_some_and(|cycle| remaining.is_multiple_of(cycle.shots))
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WeaponAction {
@@ -27,7 +75,7 @@ pub enum WeaponAction {
     Unequipping {
         remaining: f32,
         duration: f32,
-        target: usize,
+        target: Option<usize>,
     },
     Reloading {
         remaining: f32,
@@ -80,6 +128,7 @@ pub struct WeaponInventory {
     cooldown: f32,
     hands: [WeaponHand; 2],
     burst: u32,
+    pub(crate) shots_in_run: u32,
     pub sequence: u64,
     pub signal: WeaponSignal,
     shot_elapsed: Option<f32>,
@@ -114,6 +163,7 @@ impl Default for WeaponInventory {
             cooldown: 0.,
             hands: default(),
             burst: 0,
+            shots_in_run: 0,
             sequence: 0,
             signal: WeaponSignal::Idle,
             shot_elapsed: None,
@@ -149,6 +199,7 @@ pub enum WeaponSignal {
     QuickEquip,
     Unequip,
     Fire,
+    Rechamber,
     DryFire,
     Reload,
     ReloadEmpty,
@@ -186,6 +237,7 @@ pub enum WeaponEmission {
         aiming: bool,
     },
     Shot(WeaponId),
+    Eject(WeaponId),
     DryFire(WeaponId),
     Melee,
     ReloadStarted {
@@ -418,7 +470,7 @@ impl WeaponInventory {
         if let Some(id) = &self.melee_override {
             return definitions.iter().find(|w| w.id == *id);
         }
-        let active = self.active()?;
+        let active = self.staff_backup.as_ref().or_else(|| self.active())?;
         if !active.definition.0.contains("_upgraded") {
             return None;
         }
@@ -434,14 +486,11 @@ impl WeaponInventory {
     }
     fn restore_staff_mode(&mut self) {
         if let Some(original) = self.staff_backup.take() {
-            let magazine = self.active().map_or(1, |w| w.magazine);
+            let magazine = self.active().expect("equipped revive staff").magazine;
             let reserve = self
                 .ammunition
                 .remove(&ContentId("ammo.staff_revive".into()))
-                .unwrap_or(AmmoPool {
-                    rounds: 3,
-                    capacity: 3,
-                });
+                .expect("equipped revive staff has its own ammunition");
             self.revive_ammo
                 .insert(original.definition.clone(), (magazine, reserve));
             self.slots[self.active] = Some(original);
@@ -466,41 +515,38 @@ impl WeaponInventory {
         if self.action != WeaponAction::Ready {
             return false;
         }
-        if self.staff_backup.is_some() || self.alternate_backup.is_some() {
-            // Sekhmet has a separate clip despite the shared ammo group.
-            let alternate = self.alternate_backup.as_ref().and(self.active()).cloned();
-            self.restore_staff_mode();
-            if let Some(previous) = alternate {
-                if let Some(original) = self.slots[self.active].as_mut() {
-                    if let (Some(a), Some(b)) = (
-                        definitions.iter().find(|w| w.id == original.definition),
-                        definitions.iter().find(|w| w.id == previous.definition),
-                    ) {
-                        if a.ammo_group == b.ammo_group {
-                            original.magazine = previous.magazine;
-                        }
-                    }
-                }
-            }
-            let duration = self
-                .definition(definitions)
-                .map_or(0.5, |w| w.mechanics.equip_seconds);
-            self.cancel_action();
-            self.action = WeaponAction::Equipping {
-                remaining: duration,
-                duration,
-            };
-            self.emit(WeaponSignal::Equip);
+        let Some(current) = self.definition(definitions) else {
+            return false;
+        };
+        if self.staff_backup.is_some() || current.upgraded_staff() {
+            self.lower_weapon(current.mechanics.unequip_seconds, None);
             return true;
         }
-        let Some(active) = self.active().cloned() else {
+        self.switch_alternate(definitions)
+    }
+    fn switch_alternate(&mut self, definitions: &[WeaponDefinition]) -> bool {
+        if self.staff_backup.is_some() || self.alternate_backup.is_some() {
+            self.restore_staff_mode();
+        } else if !self.equip_alternate(definitions) {
+            return false;
+        }
+        let Some(weapon) = self.definition(definitions) else {
             return false;
         };
-        let Some(current) = definitions.iter().find(|w| w.id == active.definition) else {
+        self.cancel_action();
+        let duration = weapon.mechanics.equip_seconds;
+        self.action = WeaponAction::Equipping {
+            remaining: duration,
+            duration,
+        };
+        self.emit(WeaponSignal::Equip);
+        true
+    }
+    fn equip_alternate(&mut self, definitions: &[WeaponDefinition]) -> bool {
+        let Some(current) = self.definition(definitions) else {
             return false;
         };
-        let staff = active.definition.0.starts_with("weapon.staff_")
-            && active.definition.0.contains("upgraded");
+        let staff = current.upgraded_staff();
         let alternate = if staff {
             definitions
                 .iter()
@@ -516,21 +562,22 @@ impl WeaponInventory {
         let Some(alternate) = alternate else {
             return false;
         };
+        let active = self.slots[self.active].take().expect("active weapon");
+        let group = Self::group(alternate);
+        let initial = AmmoPool {
+            rounds: alternate.mechanics.starting_reserve,
+            capacity: alternate.reserve,
+        };
         let magazine = if staff {
-            let (magazine, reserve) = self.revive_ammo.remove(&active.definition).unwrap_or((
-                1,
-                AmmoPool {
-                    rounds: 3,
-                    capacity: 3,
-                },
-            ));
-            self.ammunition
-                .insert(ContentId("ammo.staff_revive".into()), reserve);
+            let (magazine, reserve) = self
+                .revive_ammo
+                .remove(&active.definition)
+                .unwrap_or((alternate.magazine, initial));
+            self.ammunition.insert(group, reserve);
             self.staff_backup = Some(active);
             magazine
         } else {
-            let shared = current.ammo_group == alternate.ammo_group;
-            let magazine = if shared {
+            let magazine = if Self::group(current) == group {
                 active.magazine
             } else {
                 self.alternate_ammo
@@ -539,34 +586,17 @@ impl WeaponInventory {
             };
             self.weapon_ammo.insert(
                 alternate.id.clone(),
-                (
-                    Self::group(alternate),
-                    alternate.magazine,
-                    alternate.reserve,
-                ),
+                (group.clone(), alternate.magazine, alternate.reserve),
             );
             self.alternate_backup = Some(active);
-            self.ammunition
-                .entry(Self::group(alternate))
-                .or_insert(AmmoPool {
-                    rounds: alternate.mechanics.starting_reserve,
-                    capacity: alternate.reserve,
-                });
+            self.ammunition.entry(group).or_insert(initial);
             magazine
         };
         self.slots[self.active] = Some(OwnedWeapon {
-            definition: alternate.id.clone(),
             magazine,
-            left_magazine: None,
-            attachment: None,
             raised: true,
+            ..OwnedWeapon::new(alternate)
         });
-        self.cancel_action();
-        self.action = WeaponAction::Equipping {
-            remaining: alternate.mechanics.equip_seconds,
-            duration: alternate.mechanics.equip_seconds,
-        };
-        self.emit(WeaponSignal::Equip);
         true
     }
     pub fn toggle_zoom(&mut self, definition: &WeaponDefinition) {
@@ -669,11 +699,33 @@ impl WeaponInventory {
         self.shot_elapsed
     }
 
+    pub(crate) fn fire_ready(&self) -> bool {
+        self.action == WeaponAction::Ready
+            && self.cooldown == 0.
+            && self
+                .active()
+                .is_some_and(|weapon| weapon.rechamber_elapsed.is_none())
+    }
+
     pub fn presentation_timing(
         &self,
         definition: &WeaponDefinition,
         melee: &WeaponDefinition,
     ) -> Option<(f32, f32)> {
+        if let Some(cycle) = definition.mechanics.rechamber {
+            let active = self.active()?;
+            match self.signal {
+                WeaponSignal::Fire => {
+                    let duration = definition.fire_seconds(active.magazine, self.shots_in_run)
+                        * self.firing.interval_scale;
+                    return Some((duration, self.cooldown));
+                }
+                WeaponSignal::Rechamber => {
+                    return Some((cycle.seconds, cycle.seconds - active.rechamber_elapsed?));
+                }
+                _ => {}
+            }
+        }
         self.reload_timing(definition).or_else(|| {
             match self.action {
                 WeaponAction::Equipping {
@@ -981,13 +1033,7 @@ impl WeaponInventory {
             .rounds
             .max(definition.mechanics.starting_reserve)
             .min(pool.capacity);
-        self.slots[slot] = Some(OwnedWeapon {
-            definition: definition.id.clone(),
-            magazine: definition.magazine,
-            left_magazine: definition.dual_weapon.as_ref().map(|_| definition.magazine),
-            attachment: None,
-            raised: false,
-        });
+        self.slots[slot] = Some(OwnedWeapon::new(definition));
         Ok(slot)
     }
     pub fn replace(
@@ -1018,13 +1064,10 @@ impl WeaponInventory {
         ) {
             return Err(InventoryError::Busy);
         }
-        if let Some(previous) = self.slots[slot].replace(OwnedWeapon {
-            definition: definition.id.clone(),
-            magazine: definition.magazine,
-            left_magazine: definition.dual_weapon.as_ref().map(|_| definition.magazine),
-            attachment: None,
-            raised: false,
-        }) {
+        if slot == self.active {
+            self.restore_staff_mode();
+        }
+        if let Some(previous) = self.slots[slot].replace(OwnedWeapon::new(definition)) {
             self.store_staff(&previous);
         }
         let pool = self.ammunition.entry(Self::group(definition)).or_default();
@@ -1401,7 +1444,7 @@ impl WeaponInventory {
                 dry_fire = true;
             } else {
                 *magazine -= 1;
-                hand.cooldown = (definition.fire_interval * self.firing.interval_scale
+                hand.cooldown = (definition.fire_seconds(*magazine, 1) * self.firing.interval_scale
                     - if held && matches!(definition.mechanics.fire, FirePattern::Automatic) {
                         overrun
                     } else {
@@ -1440,8 +1483,6 @@ impl WeaponInventory {
             return Err(InventoryError::Busy);
         }
         self.restore_staff_mode();
-        self.charging = 0.;
-        self.charge_level = 0;
         let definition = self
             .definition(definitions)
             .ok_or(InventoryError::MissingDefinition)?;
@@ -1457,13 +1498,108 @@ impl WeaponInventory {
         } else {
             definition.mechanics.unequip_seconds
         };
+        self.lower_weapon(duration, Some(slot));
+        Ok(())
+    }
+    fn lower_weapon(&mut self, duration: f32, target: Option<usize>) {
+        self.cancel_charge();
         self.action = WeaponAction::Unequipping {
             remaining: duration,
             duration,
-            target: slot,
+            target,
         };
         self.emit(WeaponSignal::Unequip);
-        Ok(())
+    }
+    fn advance_rechamber(
+        &mut self,
+        definition: &WeaponDefinition,
+        step: f32,
+        emissions: &mut Vec<WeaponEmission>,
+    ) -> Option<f32> {
+        let cycle = definition.mechanics.rechamber?;
+        let weapon = self.slots[self.active].as_mut()?;
+        let elapsed = weapon.rechamber_elapsed?;
+        let scale = self.firing.interval_scale;
+        let next = elapsed + step / scale;
+        if definition.effects.shell.is_some()
+            && next >= cycle.bolt_seconds
+            && (elapsed < cycle.bolt_seconds || elapsed == 0. && next > 0.)
+        {
+            emissions.push(WeaponEmission::Eject(definition.id.clone()));
+        }
+        if next + 1e-6 < cycle.seconds {
+            weapon.rechamber_elapsed = Some(next);
+            if self.signal != WeaponSignal::Rechamber {
+                self.emit(WeaponSignal::Rechamber);
+            }
+            return None;
+        }
+        weapon.rechamber_elapsed = None;
+        self.emit(WeaponSignal::Idle);
+        Some(((next - cycle.seconds) * scale).max(0.))
+    }
+    fn fire_round(
+        &mut self,
+        definition: &WeaponDefinition,
+        cost: u32,
+        overrun: f32,
+    ) -> WeaponEmission {
+        let weapon = self.slots[self.active].as_mut().expect("firing weapon");
+        weapon.magazine -= cost;
+        weapon.rechamber_elapsed = definition.cycles_after(weapon.magazine).then_some(0.);
+        self.burst = self.burst.saturating_sub(1).min(weapon.magazine);
+        let mut interval = definition.fire_seconds(weapon.magazine, self.shots_in_run);
+        if self.burst == 0 && matches!(definition.mechanics.fire, FirePattern::Burst { .. }) {
+            interval += definition.mechanics.burst_delay;
+        }
+        self.cooldown = (interval * self.firing.interval_scale - overrun).max(0.);
+        self.emit(WeaponSignal::Fire);
+        WeaponEmission::Shot(definition.id.clone())
+    }
+    fn charge_shot(
+        &mut self,
+        dt: f32,
+        intent: WeaponIntent,
+        definition: &WeaponDefinition,
+        definitions: &[WeaponDefinition],
+    ) -> Option<WeaponEmission> {
+        const COSTS: [u32; 3] = [1, 3, 6];
+        let magazine = self.active()?.magazine;
+        if intent.held || intent.pressed {
+            if magazine == 0 {
+                if !intent.pressed {
+                    return None;
+                }
+                self.emit(WeaponSignal::DryFire);
+                return Some(WeaponEmission::DryFire(definition.id.clone()));
+            }
+            self.charging = (self.charging + dt).min(1.);
+            let queued = 1 + ((self.charging + 1e-6) / 0.5) as u32;
+            self.charge_level = queued.min(COSTS.partition_point(|&cost| cost <= magazine) as u32);
+            return None;
+        }
+        let level = self.charge_level as usize;
+        self.cancel_charge();
+        if level == 0 || magazine == 0 {
+            return None;
+        }
+        let mut shot = definition;
+        let mut cost = COSTS[0];
+        for &price in &COSTS[1..level] {
+            let Some(next) = shot
+                .mechanics
+                .alternate
+                .as_ref()
+                .filter(|_| price <= magazine)
+                .and_then(|id| definitions.iter().find(|w| w.id == *id))
+            else {
+                break;
+            };
+            shot = next;
+            cost = price;
+        }
+        self.shots_in_run = 1;
+        Some(self.fire_round(shot, cost, 0.))
     }
     pub fn tick(
         &mut self,
@@ -1495,6 +1631,7 @@ impl WeaponInventory {
             intent.secondary_pressed |=
                 self.pending.secondary_pressed && intent.secondary_held && !intent.suspended;
             intent.melee |= self.pending.melee;
+            intent.reload |= self.pending.reload;
             intent.cycle |= self.pending.cycle;
             intent.slot = intent.slot.or(self.pending.slot);
             self.pending = WeaponIntent::default();
@@ -1520,7 +1657,7 @@ impl WeaponInventory {
             self.cancel_charge();
         }
         let was_cooling = self.cooldown > 0.;
-        let fire_overrun = if was_cooling {
+        let mut fire_overrun = if was_cooling {
             (dt - self.cooldown).max(0.)
         } else {
             0.
@@ -1655,7 +1792,8 @@ impl WeaponInventory {
                         duration,
                         target,
                     };
-                } else if let Some(next) = self.slots[target]
+                } else if let Some(target) = target
+                    && let Some(next) = self.slots[target]
                     .as_ref()
                     .and_then(|w| definitions.iter().find(|d| d.id == w.definition))
                 {
@@ -1683,7 +1821,7 @@ impl WeaponInventory {
                     } else {
                         WeaponSignal::Equip
                     });
-                } else {
+                } else if target.is_some() || !self.switch_alternate(definitions) {
                     self.cancel_action();
                 }
                 return emissions;
@@ -1840,6 +1978,17 @@ impl WeaponInventory {
             self.emit(WeaponSignal::Melee);
             return emissions;
         }
+        if !intent.suspended && self.active().is_some_and(|w| w.rechamber_elapsed.is_some()) {
+            let step = if was_cooling { fire_overrun } else { dt };
+            if self.cooldown == 0.
+                && let Some(overrun) = self.advance_rechamber(definition, step, &mut emissions)
+            {
+                fire_overrun = overrun;
+            } else {
+                self.pending.reload = intent.reload;
+                return emissions;
+            }
+        }
         if intent.reload
             && self.reserve(definition) > 0
             && self
@@ -1895,61 +2044,8 @@ impl WeaponInventory {
             return emissions;
         }
         if matches!(definition.mechanics.fire, FirePattern::Charge) {
-            if self.cooldown > 0. {
-                return emissions;
-            }
-            let magazine = self.active().map_or(0, |w| w.magazine);
-            if intent.held || intent.pressed {
-                if magazine == 0 {
-                    if intent.pressed {
-                        self.emit(WeaponSignal::DryFire);
-                        emissions.push(WeaponEmission::DryFire(definition.id.clone()));
-                    }
-                    return emissions;
-                }
-                self.charging += dt;
-                self.charge_level = if self.charging >= 1. {
-                    3
-                } else if self.charging >= 0.5 {
-                    2
-                } else {
-                    1
-                };
-                while self.charge_level > 1 && magazine < [1, 3, 6][self.charge_level as usize - 1]
-                {
-                    self.charge_level -= 1;
-                }
-                return emissions;
-            }
-            if self.charging > 0. {
-                let mut tier = self.charge_level.max(1);
-                let costs = [1, 3, 6];
-                while tier > 1 && magazine < costs[tier as usize - 1] {
-                    tier -= 1;
-                }
-                let cost = costs[tier as usize - 1];
-                if magazine >= cost {
-                    let id = if tier == 1 {
-                        definition.id.clone()
-                    } else {
-                        WeaponId(
-                            definition
-                                .id
-                                .0
-                                .replace("_upgraded_zm", &format!("_upgraded{tier}_zm")),
-                        )
-                    };
-                    if definitions.iter().any(|w| w.id == id) {
-                        if let Some(weapon) = self.slots[self.active].as_mut() {
-                            weapon.magazine -= cost;
-                        }
-                        self.cooldown = definition.fire_interval;
-                        self.emit(WeaponSignal::Fire);
-                        emissions.push(WeaponEmission::Shot(id));
-                    }
-                }
-                self.charging = 0.;
-                self.charge_level = 0;
+            if self.cooldown == 0. {
+                emissions.extend(self.charge_shot(dt, intent, definition, definitions));
             }
             return emissions;
         }
@@ -1958,6 +2054,7 @@ impl WeaponInventory {
             && self.burst == 0
             && self.cooldown == 0.
         {
+            self.shots_in_run = 0;
             self.burst = shots;
         }
         let firing = match definition.mechanics.fire {
@@ -1966,29 +2063,22 @@ impl WeaponInventory {
             FirePattern::Burst { .. } => self.burst > 0,
             FirePattern::Charge => false,
         };
-        if firing && self.cooldown == 0. {
-            let Some(weapon) = self.slots[self.active].as_mut() else {
-                return emissions;
-            };
-            if weapon.magazine == 0 {
+        if firing && self.fire_ready() {
+            if self.active().is_some_and(|w| w.magazine == 0) {
                 self.burst = 0;
                 self.cooldown = 0.18;
                 self.emit(WeaponSignal::DryFire);
                 emissions.push(WeaponEmission::DryFire(definition.id.clone()));
             } else {
-                weapon.magazine -= 1;
-                self.burst = self.burst.saturating_sub(1);
-                self.cooldown = definition.fire_interval
-                    + if matches!(definition.mechanics.fire, FirePattern::Burst { .. })
-                        && self.burst == 0
-                    {
-                        definition.mechanics.burst_delay
-                    } else {
-                        0.
-                    };
-                self.cooldown = (self.cooldown * self.firing.interval_scale - fire_overrun).max(0.);
-                self.emit(WeaponSignal::Fire);
-                emissions.push(WeaponEmission::Shot(definition.id.clone()));
+                self.shots_in_run = if was_cooling && self.shot_elapsed.is_some() {
+                    self.shots_in_run + 1
+                } else {
+                    1
+                };
+                if matches!(definition.mechanics.fire, FirePattern::Semi) {
+                    fire_overrun = 0.;
+                }
+                emissions.push(self.fire_round(definition, 1, fire_overrun));
             }
         }
         emissions

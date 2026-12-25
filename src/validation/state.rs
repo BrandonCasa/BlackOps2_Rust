@@ -131,29 +131,64 @@ fn ragdolls(world: &mut World) -> Value {
                 mesh_gap = Some(f32::max(mesh_gap.unwrap_or(0.), gap));
             }
         }
-        rows.push(json!({"owner":owner.to_bits(),"age":body.age(),"bones":bones,
+        rows.push(
+            json!({"owner":owner.to_bits(),"age":body.age(),"bones":bones,
+            "vortex":world.get::<crate::staff_fields::VortexVictim>(owner).is_some(),
             "moving_at_death":world.get::<crate::enemies::Zombie>(owner).map(|z| z.moving_at_death),
             "asleep":asleep,"centroid":center.to_array(),"speed":speed / bones as f32,
             "max_linear":linear,"max_angular":angular,"radius":radius,
-            "mesh_radius":mesh_radius,"mesh_gap":mesh_gap}));
+            "mesh_radius":mesh_radius,"mesh_gap":mesh_gap}),
+        );
     }
     Value::Array(rows)
 }
 
+fn firing_state(
+    game: &crate::assets::GameDefinition,
+    inventory: &crate::weapons::WeaponInventory,
+) -> Option<Value> {
+    let weapon = inventory.definition(&game.content.weapons)?;
+    let cycle = weapon.mechanics.rechamber;
+    let scale = inventory.firing.interval_scale;
+    let rechamber = cycle.map_or(0., |cycle| cycle.seconds * scale);
+    let mut interval = weapon.fire_interval * scale;
+    if cycle.is_some_and(|cycle| cycle.shots == 1) {
+        interval += rechamber;
+    }
+    Some(json!({
+        "interval": interval,
+        "rechamber_seconds": rechamber,
+        "rechambering": inventory.signal == crate::weapons::WeaponSignal::Rechamber,
+        "automatic": matches!(weapon.mechanics.fire, crate::origins::content::FirePattern::Automatic),
+        "aim_seconds": weapon.mechanics.ads_seconds[0],
+        "ready": inventory.fire_ready(),
+        "magazine": inventory.active()?.magazine,
+    }))
+}
+
 pub(super) fn snapshot(world: &mut World) -> Value {
-    let firing = world.query_filtered::<&crate::weapons::WeaponInventory, With<Player>>().single(world).ok().and_then(|inventory| {
-        let active = inventory.active()?;
-        let game = world.get_resource::<crate::assets::GameDefinition>()?;
-        let definition = game.content.weapons.iter().find(|weapon| weapon.id == active.definition)?;
-        Some(json!({"interval":definition.fire_interval * inventory.firing.interval_scale,
-            "automatic":matches!(definition.mechanics.fire, crate::origins::content::FirePattern::Automatic),
-            "aim_seconds":definition.mechanics.ads_seconds[0],
-            "ready":inventory.action == crate::weapons::WeaponAction::Ready,
-            "magazine":active.magazine}))
-    });
-    let player=world.query_filtered::<(Entity,&Player,&Transform,&Vitality,&crate::weapons::WeaponInventory,Option<&crate::environment::digging::Digger>,Option<&crate::movement::platforms::PlatformSupport>),With<Player>>().single(world).ok().map(|(entity,p,t,h,w,d,s)| {
-        json!({"entity":entity.to_bits(),"position":t.translation.to_array(),"feet":(t.translation-Vec3::Y*p.height*0.5).to_array(),"eye":(t.translation+Vec3::Y*(p.eye_height-p.height*0.5)).to_array(),"height":p.height,"crouched":p.crouched,"prone":p.prone,"yaw":p.yaw,"pitch":p.pitch,"grounded":p.grounded,"velocity":p.velocity.to_array(),"health":h.current(),"life":format!("{:?}",h.state()),"platform":s.and_then(|s|s.entity).map(Entity::to_bits),"shovel":d.is_some_and(|d|d.shovel),"inventory":w.owned().map(|(slot,weapon)|json!({"slot":slot,"id":weapon.definition.0,"magazine":weapon.magazine})).collect::<Vec<_>>(),"weapon":w.active().map(|w|w.definition.0.clone())})
-    });
+    let (player, firing) = world.query::<(
+        Entity, &Player, &Transform, &Vitality, &crate::weapons::WeaponInventory,
+        Option<&crate::environment::digging::Digger>,
+        Option<&crate::movement::platforms::PlatformSupport>,
+    )>().single(world).ok().map(|(entity, p, t, h, inventory, digger, support)| {
+        let firing = world.get_resource().and_then(|game| firing_state(game, inventory));
+        let feet = t.translation - Vec3::Y * p.height * 0.5;
+        let owned: Vec<_> = inventory.owned().map(|(slot, weapon)| {
+            json!({"slot": slot, "id": weapon.definition.0, "magazine": weapon.magazine})
+        }).collect();
+        let player = json!({
+            "entity": entity.to_bits(), "position": t.translation.to_array(),
+            "feet": feet.to_array(), "eye": (feet + Vec3::Y * p.eye_height).to_array(),
+            "height": p.height, "crouched": p.crouched, "prone": p.prone,
+            "yaw": p.yaw, "pitch": p.pitch, "grounded": p.grounded, "velocity": p.velocity.to_array(),
+            "health": h.current(), "life": format!("{:?}", h.state()),
+            "platform": support.and_then(|s| s.entity).map(Entity::to_bits),
+            "shovel": digger.is_some_and(|d| d.shovel), "inventory": owned,
+            "weapon": inventory.active().map(|w| &w.definition.0),
+        });
+        (Some(player), firing)
+    }).unwrap_or_default();
     let enemies:Vec<_>=world.query::<(Entity,&crate::enemies::Zombie,&Transform,&Vitality,Option<&crate::rounds::SpawnZone>,Option<&crate::generators::GeneratorDefender>,Option<&crate::hit_regions::Hitboxes>,Option<&InheritedVisibility>)>().iter(world).map(|(e,z,t,h,zone,defender,boxes,visibility)| {
         let head_offset=boxes.and_then(|boxes|boxes.volumes.iter().find(|v|v.region.head())).map(|v|(v.start+v.end)*0.5);
         let head=head_offset.map(|p|t.transform_point(p).to_array());
@@ -268,7 +303,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     let mut result = json!({"session":world.resource::<crate::session::SessionId>().0,"seed":c.seed,"game_state":format!("{:?}",world.resource::<State<GameState>>().get()),"ready":matches!(world.resource::<State<GameState>>().get(),GameState::Playing|GameState::Paused)&&player.is_some(),"control":{"owned":c.owns_input(),"paused":c.paused,"aborted":c.aborted,"failure":c.failure,"tick":c.tick,"simulation_seconds":c.simulation_seconds,"label":c.label,"queued":c.queue.len(),"active":c.active.as_ref().map(|(r,n)|json!({"id":r.id,"remaining":n})),"god":c.god},"player":player,"round":{"number":session.round,"pending":session.pending,"points":session.points},"interaction":{"target":focus.target.map(Entity::to_bits),"accepted":focus.accepted,"prompt":focus.prompt,"rejection":focus.rejection.map(|r|format!("{r:?}"))},"enemies":enemies,"targets":targets,"evidence":c.evidence});
     result["process_id"] = json!(std::process::id());
     result["ragdolls"] = ragdolls(world);
-    result["firing"] = firing.unwrap_or(Value::Null);
+    result["firing"] = firing.unwrap_or_default();
     if let Some(spawning) = world.get_resource::<crate::rounds::RoundEvidence>() {
         result["spawning"] = json!({"attempts":spawning.attempts,"failed":spawning.failed_admissions,
             "last_rejection":spawning.last_rejection,"cap_waits":spawning.cap_waits,

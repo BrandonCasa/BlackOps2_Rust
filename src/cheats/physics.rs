@@ -96,6 +96,7 @@ pub(super) fn install(app: &mut App) {
     .add_systems(
         PhysicsSchedule,
         pull.after(PhysicsStepSystems::First)
+            .after(crate::staff_fields::VortexLift)
             .before(PhysicsStepSystems::BroadPhase)
             .run_if(in_state(GameState::Playing))
             .run_if(holding),

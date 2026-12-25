@@ -260,6 +260,12 @@ pub(crate) fn combat(
                 .is_some_and(|a| a.ads_fov.len() > 1)
         {
             inventory.toggle_zoom(weapon);
+            crate::audio::binding(
+                &mut commands,
+                &definition,
+                &format!("{}.zoom", weapon.id.0),
+                crate::audio::SoundSource::attached(entity),
+            );
         } else {
             inventory.toggle_staff_mode(&definition.content.weapons);
         }
@@ -308,7 +314,7 @@ pub(crate) fn combat(
         (player.pitch + inventory.recoil.y - feedback.view_angles.x.to_radians()).clamp(-1.5, 1.5),
     );
     for emission in emissions {
-        let (melee, damage, weapon_id, weapon) = match emission {
+        let (melee, damage, weapon_id, weapon_index) = match emission {
             WeaponEmission::Ads { weapon, aiming } => {
                 crate::audio::binding(
                     &mut commands,
@@ -320,6 +326,20 @@ pub(crate) fn combat(
                     ),
                     crate::audio::SoundSource::attached(entity),
                 );
+                continue;
+            }
+            WeaponEmission::Eject(id) => {
+                shot_effects.write(crate::native_fx::shooting::Shot {
+                    owner: entity,
+                    view_weapon: id.clone(),
+                    weapon: id,
+                    left: false,
+                    origin,
+                    end: None,
+                    muzzle: false,
+                    eject: true,
+                    last: false,
+                });
                 continue;
             }
             WeaponEmission::DryFire(id) => {
@@ -368,33 +388,47 @@ pub(crate) fn combat(
             }
             WeaponEmission::Shot(id) => {
                 session.shots += 1;
+                let Some((index, weapon)) = definition
+                    .content
+                    .weapons
+                    .iter()
+                    .enumerate()
+                    .find(|(_, w)| w.id == id)
+                else {
+                    continue;
+                };
+                let source = crate::audio::SoundSource::Entity {
+                    entity,
+                    offset: Vec3::Y * (player.eye_height - player.height * 0.5),
+                };
+                if inventory.shots_in_run == 1
+                    && matches!(
+                        weapon.mechanics.fire,
+                        crate::origins::content::FirePattern::Burst { .. }
+                    )
+                {
+                    crate::audio::binding(
+                        &mut commands,
+                        &definition,
+                        &format!("{}.start_fire", id.0),
+                        source,
+                    );
+                }
                 crate::audio::binding(
                     &mut commands,
                     &definition,
                     &format!(
                         "{}.{}",
                         id.0,
-                        if inventory.active().is_some_and(|w| {
-                            if w.definition == id {
-                                w.magazine == 0
-                            } else {
-                                w.left_magazine == Some(0)
-                            }
-                        }) {
+                        if inventory.active().is_some_and(|w| w.last_shot(&id)) {
                             "last_shot"
                         } else {
                             "shot"
                         }
                     ),
-                    crate::audio::SoundSource::Entity {
-                        entity,
-                        offset: Vec3::Y * (player.eye_height - player.height * 0.5),
-                    },
+                    source,
                 );
-                let Some(weapon) = definition.content.weapons.iter().find(|w| w.id == id) else {
-                    continue;
-                };
-                (false, weapon.damage, id, Some(weapon))
+                (false, weapon.damage, id, Some(index))
             }
             WeaponEmission::Melee => {
                 let staff = inventory.melee_definition(&definition.content.weapons);
@@ -437,11 +471,14 @@ pub(crate) fn combat(
                     }
                     continue;
                 }
-                let melee_weapon = definition.content.weapons.iter().find(|w| w.id == id);
-                let damage = melee_weapon.map_or(definition.tuning.melee_damage, |w| w.damage);
-                (true, damage, id, melee_weapon)
+                let index = definition.content.weapons.iter().position(|w| w.id == id);
+                let damage = index.map_or(definition.tuning.melee_damage, |i| {
+                    definition.content.weapons[i].damage
+                });
+                (true, damage, id, index)
             }
         };
+        let weapon = weapon_index.map(|index| &definition.content.weapons[index]);
         let pellets = if melee {
             1
         } else {
@@ -486,6 +523,21 @@ pub(crate) fn combat(
             let recoil = -*direction * (64. * 0.0254);
             player.velocity += recoil.with_y(recoil.y.min(0.));
         }
+        let shot = |end: Option<Vec3>, muzzle| {
+            let held = inventory.active().expect("emitted shot has an active weapon");
+            let last = held.last_shot(&weapon_id);
+            crate::native_fx::shooting::Shot {
+                owner: entity,
+                weapon: weapon_id.clone(),
+                view_weapon: held.definition.clone(),
+                left: held.fires_left(&weapon_id),
+                origin,
+                end,
+                muzzle,
+                eject: muzzle && (last || weapon.is_none_or(|w| w.mechanics.rechamber.is_none())),
+                last,
+            }
+        };
         for ray in 0..pellets * copies {
             let pellet = ray / copies;
             let direction = if melee {
@@ -498,28 +550,14 @@ pub(crate) fn combat(
                 )
             };
             if !melee
-                && let Some(weapon) = weapon
-                && weapon.mechanics.delivery == crate::origins::content::WeaponDelivery::Projectile
+                && let Some(index) = weapon_index
+                && definition.content.weapons[index].mechanics.delivery
+                    == crate::origins::content::WeaponDelivery::Projectile
             {
                 if ray == 0 {
-                    shot_effects.write(crate::native_fx::shooting::Shot {
-                        owner: entity,
-                        weapon: weapon_id.clone(),
-                        origin,
-                        end: None,
-                        view_weapon: inventory
-                            .active()
-                            .expect("emitted shot has an active weapon")
-                            .definition
-                            .clone(),
-                        left: inventory.active().is_some_and(|held| {
-                            held.left_magazine.is_some() && held.definition != weapon_id
-                        }),
-                        muzzle: true,
-                        last: inventory.active().is_some_and(|held| held.magazine == 0),
-                    });
+                    shot_effects.write(shot(None, true));
                 }
-                crate::projectiles::spawn(&mut commands, entity, weapon, origin, direction);
+                crate::projectiles::spawn(&mut commands, entity, &definition, index, origin, direction);
                 continue;
             }
             let (actor_hits, bullet_trace) = if melee {
@@ -588,28 +626,7 @@ pub(crate) fn combat(
                         );
                     }
                 }
-                shot_effects.write(crate::native_fx::shooting::Shot {
-                    owner: entity,
-                    weapon: weapon_id.clone(),
-                    origin,
-                    view_weapon: inventory
-                        .active()
-                        .expect("emitted shot has an active weapon")
-                        .definition
-                        .clone(),
-                    left: inventory.active().is_some_and(|held| {
-                        held.left_magazine.is_some() && held.definition != weapon_id
-                    }),
-                    end: Some(origin + *direction * distance),
-                    muzzle: ray == 0,
-                    last: inventory.active().is_some_and(|held| {
-                        if held.definition == weapon_id {
-                            held.magazine == 0
-                        } else {
-                            held.left_magazine == Some(0)
-                        }
-                    }),
-                });
+                shot_effects.write(shot(Some(origin + *direction * distance), ray == 0));
             }
             let category = if melee {
                 crate::origins::DamageCategory::Melee

@@ -313,20 +313,13 @@ fn land(
         if health.state() != LifeState::Standing {
             continue;
         }
-        let tuning = &game.tuning.mobility;
-        let protected = game
-            .content
-            .perks
-            .iter()
-            .any(|perk| perk.fall_protection && owned.owned.contains(&perk.id));
-        let percent = crate::movement::physics::fall_percent(
-            landing.impact_height,
-            landing.diving,
-            protected,
-            landing.surface_flags,
-            tuning,
-        );
+        let percent = landing.damage_percent;
         if percent > 0 {
+            crate::audio::emit(
+                &mut commands,
+                "fly_land_damage_plr",
+                crate::audio::SoundSource::attached(landing.owner),
+            );
             let fraction = if percent == 100 {
                 1.1
             } else {

@@ -11,6 +11,7 @@ import time
 
 from client import Client, ValidationFailure
 from routes import foundation, generators_tank
+from combat import combat
 from preparation import preparation
 from upgrades import upgrades
 from finale import FINALE_STAGES, finale
@@ -19,6 +20,7 @@ ROUTE = {"foundation": foundation, "generators-tank": generators_tank, "preparat
          "upgrades": upgrades, "finale": finale}
 MILESTONES = tuple(ROUTE)
 STARTS = MILESTONES[:-1] + FINALE_STAGES
+ROUTE["combat"] = combat
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -59,7 +61,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--start-at", choices=STARTS, default="foundation")
     parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
-    parser.add_argument("--until", choices=MILESTONES)
+    parser.add_argument("--until", choices=ROUTE)
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xB02)
     parser.add_argument("--speed", type=int, choices=range(1, 11), default=2, help="Gameplay speed from 1x through 10x; ending playback remains at 1x")
     parser.add_argument("--port", type=int, default=15702)
@@ -74,7 +76,12 @@ def main():
         parser.error("--setup-only requires a checkpoint and cannot be combined with --until")
     first = "finale" if args.start_at in FINALE_STAGES else args.start_at
     until = args.until or ("foundation" if first == "foundation" else "finale")
-    steps = MILESTONES[MILESTONES.index(first):MILESTONES.index(until) + 1]
+    if until == "combat":
+        if first != "foundation":
+            parser.error("Combat requires a fresh match")
+        steps = ("combat",)
+    else:
+        steps = MILESTONES[MILESTONES.index(first):MILESTONES.index(until) + 1]
     if not steps:
         parser.error("--until precedes --start-at")
     if args.watchdog_probe:

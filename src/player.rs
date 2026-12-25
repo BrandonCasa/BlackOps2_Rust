@@ -494,15 +494,6 @@ pub(crate) fn move_player(
             - feet.y)
             .max(0.);
         let diving = mobility.dive.is_some();
-        landings.write(crate::movement::Landing {
-            owner: entity,
-            position: feet,
-            height,
-            impact_height,
-            speed: mobility.fall_speed,
-            diving,
-            surface_flags,
-        });
         let protected = definition
             .content
             .perks
@@ -515,6 +506,15 @@ pub(crate) fn move_player(
             surface_flags,
             m,
         );
+        landings.write(crate::movement::Landing {
+            owner: entity,
+            position: feet,
+            height,
+            impact_height,
+            speed: mobility.fall_speed,
+            diving,
+            damage_percent: percent,
+        });
         let (impact_scale, recovery) =
             crate::movement::physics::landing_response(impact_height, percent, slick);
         player.velocity *= impact_scale;
@@ -526,6 +526,11 @@ pub(crate) fn move_player(
         mobility.landing_dip = (mobility.fall_speed / 20.).clamp(0., 1.) * m.landing_dip;
     }
     if launch_dive {
+        crate::audio::emit(
+            &mut commands,
+            "fly_dtp_launch_plr",
+            crate::audio::SoundSource::attached(entity),
+        );
         mobility.dive = Some(crate::movement::Dive {
             launch_height: feet.y,
             elapsed: 0.,
@@ -596,7 +601,9 @@ pub(crate) fn move_player(
         )
         && !matches!(
             inventory.signal,
-            crate::weapons::WeaponSignal::Fire | crate::weapons::WeaponSignal::DryFire
+            crate::weapons::WeaponSignal::Fire
+                | crate::weapons::WeaponSignal::Rechamber
+                | crate::weapons::WeaponSignal::DryFire
         )
         && !actions.fire
         && !actions.fire_held
@@ -697,6 +704,10 @@ pub(crate) fn move_player(
             player.velocity.y.min(0.)
         };
     } else if jump_started {
+        commands.write_message(crate::environment::Footstep {
+            owner: entity,
+            position: feet,
+        });
         inventory.jump_spread();
         player.velocity.y = tuning.jump_speed;
         mobility.jump_recovery = m.jump_recovery;

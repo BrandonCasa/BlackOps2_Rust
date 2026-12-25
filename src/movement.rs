@@ -330,7 +330,7 @@ pub struct Landing {
     pub impact_height: f32,
     pub speed: f32,
     pub diving: bool,
-    pub surface_flags: u32,
+    pub damage_percent: u32,
 }
 #[derive(Component, Default)]
 pub struct MotionFeedback {

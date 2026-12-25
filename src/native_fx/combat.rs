@@ -46,12 +46,16 @@ impl Appearance {
     }
 }
 impl ActorEffects {
-    fn stop(&mut self, commands: &mut Commands) {
+    fn stop_fire(&mut self, commands: &mut Commands) {
         if let Some([torso, head, sound]) = self.fire.take() {
             stop(commands, torso);
             stop(commands, head);
             commands.entity(sound).try_despawn();
         }
+    }
+
+    fn stop(&mut self, commands: &mut Commands) {
+        self.stop_fire(commands);
         for effect in [self.ice.take(), self.lightning.take()]
             .into_iter()
             .flatten()
@@ -102,6 +106,13 @@ fn update(
     rigs: Query<&ActorRig>,
 ) {
     for (owner, children, wounds, mut effects, mut inputs) in &mut actors {
+        if wounds.shattered {
+            if let Some(effect) = effects.ice.take() {
+                commands.entity(effect).try_despawn();
+            }
+            effects.stop(&mut commands);
+            continue;
+        }
         if let Some((_, age)) = &mut effects.appearance {
             *age += time.delta_secs();
         }
@@ -140,15 +151,11 @@ fn update(
                 let rate = 0.01 + 0.005 * (session.random() as f32 / u32::MAX as f32);
                 effects.appearance = Some((Appearance::Burn(rate), 0.));
             }
-        } else if wounds.burning <= 0.
-            && let Some([torso, head, sound]) = effects.fire.take()
-        {
-            stop(&mut commands, torso);
-            stop(&mut commands, head);
-            commands.entity(sound).try_despawn();
+        } else if wounds.burning <= 0. && effects.fire.is_some() {
+            effects.stop_fire(&mut commands);
         }
         if wounds.frozen > 0. && effects.ice.is_none() {
-            if let Some(spine) = joint("j_spine4") {
+            if let Some(spine) = joint("j_spine4").or_else(|| joint("j_spineupper")) {
                 effects.ice = Some(attach(
                     &mut commands,
                     "weapon/zmb_staff/fx_zmb_staff_ice_trail_bolt",

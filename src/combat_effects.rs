@@ -181,7 +181,7 @@ pub struct Wounds {
     pub hatless: bool,
     pub(crate) gib_events: Vec<u8>,
     pub ice_recovery: f32,
-    pub field_captured: bool,
+    pub(crate) wind_pull: Option<crate::staff_fields::WindPull>,
     pub disintegrated: bool,
     pub(crate) initial_fire: Option<(f32, Impact)>,
     burn_tick: f32,
@@ -203,37 +203,37 @@ impl Wounds {
         }
     }
     pub fn melee_disabled(&self) -> bool {
-        self.burning > 0. || self.field_captured
+        self.burning > 0. || self.frozen > 0. || self.wind_pull.is_some()
     }
-    pub fn ignite(&mut self, owner: Entity, weapon: WeaponId, multiplier: f32) {
-        if self.burning > 0. {
+    pub(crate) fn ignite(&mut self, owner: Entity, weapon: WeaponId, burn_damage: u32) {
+        if self.burning > 0. || self.disintegrated {
             return;
         }
         self.burning = 8.5;
         self.burned = true;
         self.burn_tick = 0.5;
-        self.burn_amount = (match weapon.0.trim_start_matches("weapon.") {
-            "staff_fire_zm" => 75.,
-            "staff_fire_upgraded_zm" => 150.,
-            "staff_fire_upgraded2_zm" => 300.,
-            "staff_fire_upgraded3_zm" => 450.,
-            "one_inch_punch_fire_zm" => 250.,
-            _ => 0.,
-        } * multiplier)
-            .round() as u32;
+        self.burn_amount = burn_damage;
         self.burn_owner = Some((owner, weapon));
     }
-    pub fn freeze(
+    pub(crate) fn disintegrate(&mut self) {
+        self.disintegrated = true;
+        self.burning = 0.;
+        self.burned = false;
+        self.burn_owner = None;
+        self.initial_fire = None;
+    }
+    pub(crate) fn freeze(
         &mut self,
         owner: Entity,
-        weapon: WeaponId,
+        weapon: &WeaponId,
         maximum: u32,
         always_kill: bool,
-        random: f32,
+        session: &mut crate::gameplay::Session,
     ) {
         if self.frozen > 0. || self.ice_recovery > 0. {
             return;
         }
+        let random = session.random() as f32 / u32::MAX as f32;
         self.frozen = if always_kill {
             0.5 + random * 0.2
         } else {
@@ -248,7 +248,7 @@ impl Wounds {
         } else {
             2050
         };
-        self.ice_owner = Some((owner, weapon));
+        self.ice_owner = Some((owner, weapon.clone()));
     }
 }
 pub fn knockdown(
@@ -279,24 +279,19 @@ impl Plugin for CombatEffectsPlugin {
         );
     }
 }
-pub fn elemental_damage(weapon: &WeaponId, native: u32) -> u32 {
-    match weapon.0.trim_start_matches("weapon.") {
-        "staff_fire_zm" => {
-            (2050. * (0.5 + 0.5 * ((native as f32 - 1.) / 10.).clamp(0., 1.))).round() as u32
-        }
-        "staff_fire_upgraded_zm" => {
-            (3300. * (0.5 + 0.5 * ((native as f32 - 1.) / 10.).clamp(0., 1.))).round() as u32
-        }
-        "staff_fire_upgraded2_zm" => {
-            (11500. * (0.5 + 0.5 * ((native as f32 - 1.) / 10.).clamp(0., 1.))).round() as u32
-        }
-        "staff_fire_upgraded3_zm" => {
-            (20000. * (0.5 + 0.5 * ((native as f32 - 1.) / 10.).clamp(0., 1.))).round() as u32
-        }
-        _ => native,
-    }
+pub(crate) fn staff_fire_damage(weapon: &WeaponId, native: u32) -> Option<(u32, u32)> {
+    let (impact, burn) = match weapon.0.trim_start_matches("weapon.") {
+        "staff_fire_zm" => (2050., 75.),
+        "staff_fire_upgraded_zm" => (3300., 150.),
+        "staff_fire_upgraded2_zm" => (11500., 300.),
+        "staff_fire_upgraded3_zm" => (20000., 450.),
+        _ => return None,
+    };
+    let scale = 0.5 + 0.5 * ((native as f32 - 1.) / 10.).clamp(0., 1.);
+    Some(((impact * scale).round() as u32, (burn * scale).round() as u32))
 }
 fn observe(
+    mut commands: Commands,
     mut applied: MessageReader<DamageApplied>,
     mut actors: Query<(
         &Vitality,
@@ -319,14 +314,27 @@ fn observe(
             continue;
         };
         let status = matches!(hit.source, ImpactSource::Status(_));
-        if status {
-            if event.lethal && matches!(hit.category, DamageCategory::Ice) {
-                wounds.shattered = true;
-            }
+        if event.lethal
+            && (wounds.frozen > 0.
+                || wounds.ice_recovery > 0.
+                || (matches!(hit.category, DamageCategory::Ice)
+                    && *kind != crate::rounds::PopulationKind::Special))
+        {
+            wounds.shattered = true;
+        } else if status && event.lethal && matches!(hit.category, DamageCategory::Wind)
+            && let Some(pull) = wounds.wind_pull
+        {
+            commands.entity(hit.target).insert((
+                crate::staff_fields::VortexVictim(pull.field),
+                crate::enemies::ClientRagdollRequested,
+            ));
+        }
+        if status && !matches!(hit.category, DamageCategory::Bullet | DamageCategory::Explosive) {
+            continue;
         }
         let weapon = match &hit.source {
             ImpactSource::Weapon(id) | ImpactSource::Projectile(id) | ImpactSource::Status(id) => {
-                Some(id.clone())
+                Some(id)
             }
             _ => None,
         };
@@ -341,16 +349,14 @@ fn observe(
             .ok()
             .and_then(|inventory| inventory.active())
             .map(|weapon| weapon.definition.0.trim_start_matches("weapon."));
-        let grenade = weapon
-            .as_ref()
-            .and_then(|id| {
+        let grenade = matches!(hit.category, DamageCategory::Explosive)
+            && weapon.is_some_and(|id| {
                 definition
                     .content
                     .weapons
                     .iter()
-                    .find(|weapon| weapon.id == *id)
-            })
-            .is_some_and(|weapon| weapon.throwable.is_some());
+                    .any(|weapon| weapon.id == *id && weapon.throwable.is_some())
+            });
         let gib = matches!(
             kind,
             crate::rounds::PopulationKind::Ordinary
@@ -396,8 +402,8 @@ fn observe(
                 wounds.bleed_tick = 1.;
                 wounds.bleed_amount = health.current().unwrap_or(0).div_ceil(5);
                 let mut bleed = hit.clone();
-                if let Some(weapon) = weapon.clone() {
-                    bleed.source = ImpactSource::Status(weapon);
+                if let Some(weapon) = weapon {
+                    bleed.source = ImpactSource::Status(weapon.clone());
                 }
                 bleed.amount = wounds.bleed_amount;
                 wounds.bleed_impact = Some(bleed);
@@ -442,13 +448,7 @@ fn observe(
                 }
             }
         }
-        if status {
-            continue;
-        }
-        if event.lethal && (wounds.frozen > 0. || wounds.ice_recovery > 0.) {
-            wounds.shattered = true;
-        }
-        if *kind == crate::rounds::PopulationKind::Special {
+        if status || *kind == crate::rounds::PopulationKind::Special {
             continue;
         }
         let Some(weapon) = weapon else {
@@ -468,24 +468,21 @@ fn observe(
             hit.category
         };
         match category {
-            DamageCategory::Fire => {
-                let multiplier = if weapon.0.contains("staff_fire") {
-                    0.5 + 0.5 * ((event.base_amount as f32 - 1.) / 10.).clamp(0., 1.)
-                } else {
-                    1.
-                };
-                wounds.ignite(hit.attacker, weapon, multiplier);
+            DamageCategory::Fire if !weapon.0.contains("staff_fire") => {
+                let burn = if weapon.0.ends_with("one_inch_punch_fire_zm") { 250 } else { 0 };
+                wounds.ignite(hit.attacker, weapon.clone(), burn);
             }
-            DamageCategory::Ice
-                if wounds.frozen <= 0. && wounds.ice_recovery <= 0. && !event.lethal =>
-            {
-                let random = session.random() as f32 / u32::MAX as f32;
+            DamageCategory::Ice if !event.lethal => {
+                let storm = matches!(
+                    weapon.0.as_str(),
+                    "weapon.staff_water_upgraded2_zm" | "weapon.staff_water_upgraded3_zm"
+                );
                 wounds.freeze(
                     hit.attacker,
                     weapon,
                     health.maximum(),
-                    effects.insta_kill > 0.,
-                    random,
+                    storm || effects.insta_kill > 0.,
+                    &mut session,
                 );
             }
             DamageCategory::Lightning => {
@@ -526,12 +523,15 @@ fn tick(
 ) {
     let dt = time.delta_secs();
     for (entity, health, collider, mut pose, mut wounds, mut zombie) in &mut actors {
+        if wounds.burning > 0. {
+            wounds.burning = (wounds.burning - dt).max(0.);
+            if wounds.burning == 0. {
+                wounds.burned = false;
+                wounds.burn_owner = None;
+            }
+        }
         if health.state() != LifeState::ActorAlive {
             continue;
-        }
-        wounds.burning = (wounds.burning - dt).max(0.);
-        if wounds.burning == 0. {
-            wounds.burned = false;
         }
         wounds.electrical = (wounds.electrical - dt).max(0.);
         wounds.ice_recovery = (wounds.ice_recovery - dt).max(0.);
@@ -605,7 +605,9 @@ fn tick(
                 damage.0.push(impact);
             }
         }
-        if wounds.knockback.length_squared() > 0.01 {
+        if wounds.wind_pull.is_some() {
+            wounds.knockback = Vec3::ZERO;
+        } else if wounds.knockback.length_squared() > 0.01 {
             let result = slide.move_and_slide(
                 collider,
                 pose.translation,
@@ -619,7 +621,7 @@ fn tick(
             pose.translation = result.position;
             wounds.knockback *= (1. - dt * 5.).max(0.);
         }
-        if wounds.electrical > 0. || wounds.field_captured {
+        if wounds.electrical > 0. {
             zombie.stunned = zombie.stunned.max(dt * 2.);
         }
     }
