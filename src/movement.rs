@@ -392,3 +392,15 @@ pub struct MotionFeedback {
     pub idle_factor: f32,
     pub view_angles: Vec2,
 }
+
+impl MotionFeedback {
+    pub(crate) fn view_rotation(&self, player: &crate::player::Player, recoil: Vec2) -> Quat {
+        let yaw = player.yaw + recoil.x + self.rumble.x + self.view_angles.y.to_radians();
+        let pitch = player.pitch + recoil.y + self.rumble.y - self.view_angles.x.to_radians();
+        Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch.clamp(-1.5, 1.5))
+    }
+
+    pub(crate) fn view_bob(&self, yaw: f32, fraction: f32) -> Vec3 {
+        Quat::from_rotation_y(yaw) * self.previous_bob.lerp(self.bob, fraction).extend(0.)
+    }
+}

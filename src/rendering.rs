@@ -332,26 +332,14 @@ fn camera_follow(
     } else {
         player.eye_height
     };
-    let bob = feedback
-        .previous_bob
-        .lerp(feedback.bob, time.overstep_fraction());
     let target = Transform {
         translation: (if **state == GameState::Playing {
             previous.0.lerp(body.translation, time.overstep_fraction())
         } else {
             body.translation
         }) + Vec3::Y * (eye - player.height * 0.5)
-            + Quat::from_rotation_y(player.yaw) * Vec3::new(bob.x, bob.y, 0.),
-        rotation: Quat::from_rotation_y(
-            player.yaw
-                + inventory.recoil.x
-                + feedback.rumble.x
-                + feedback.view_angles.y.to_radians(),
-        ) * Quat::from_rotation_x(
-            (player.pitch + inventory.recoil.y + feedback.rumble.y
-                - feedback.view_angles.x.to_radians())
-            .clamp(-1.5, 1.5),
-        ),
+            + feedback.view_bob(player.yaw, time.overstep_fraction()),
+        rotation: feedback.view_rotation(player, inventory.recoil),
         ..*camera
     };
     camera.set_if_neq(target);

@@ -303,7 +303,6 @@ pub(crate) fn combat(
     ) * Quat::from_rotation_x(
         (player.pitch + inventory.recoil.y - feedback.view_angles.x.to_radians()).clamp(-1.5, 1.5),
     );
-    let direction = Dir3::new(rotation * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z);
     for emission in emissions {
         let (melee, damage, weapon_id, weapon) = match emission {
             WeaponEmission::Ads { weapon, aiming } => {
@@ -422,6 +421,15 @@ pub(crate) fn combat(
         } else {
             weapon.map_or(1, |w| w.mechanics.pellets)
         };
+        let (origin, rotation) = if !melee && weapon_id.0.starts_with("weapon.staff_") {
+            (
+                origin + feedback.view_bob(player.yaw, 1.),
+                feedback.view_rotation(&player, inventory.recoil),
+            )
+        } else {
+            (origin, rotation)
+        };
+        let direction = Dir3::new(rotation * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z);
         let spread = weapon.map_or(0., |w| inventory.spread_angle(w, player.eye_height));
         if !melee && let Some(weapon) = weapon {
             inventory.recoil_impulse(weapon, session.shots.wrapping_mul(31) as u64);
