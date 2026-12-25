@@ -137,11 +137,13 @@ def recover(client):
             state = fight(client, "Earn Zombie Blood", lambda s: s["blood"] or s["blood_pickups"], blood=True)
             if not state["blood"]:
                 stage_near(client, {"position": state["blood_pickups"][0]}, "Zombie Blood", radii=(0.5, 1))
+                if not client.state()["blood"]:
+                    continue
             stage_near(client, {"position": [20.025, 3.52, -11.96]}, "watch the excavation sky")
         elif state.get("pilot"):
             pilot = next(e for e in state["enemies"] if e["entity"] == state["pilot"])
             stage_near(client, pilot, "pilot", radii=(3, 6, 10), bullet_view=True, view=pilot["aim"])
-            shoot_at(client, pilot["entity"], head=True, shots=10, label="Kill the visible pilot")
+            shoot_at(client, pilot["entity"], head=bool(pilot["head"]), shots=10, label="Kill the visible pilot")
         elif plane := next((p for p in state["planes"] if p["quest"]), None):
             shoot_at(client, plane["entity"], shots=3, label="Shoot down the Zombie Blood plane")
         else:
@@ -161,7 +163,12 @@ def finale(client):
     state = fight(client, "Punch glowing zombies", lambda s: s["fist_reward"] or s["fists"]["upgraded"],
                   melee=True)
     if state["fist_reward"]:
-        stage_near(client, {"position": state["fist_reward"]}, "fists reward", radii=(0.1, 0.25))
+        reward = {"position": state["fist_reward"]}
+        # Draw the horde away from the narrow pickup trigger before returning.
+        stage_near(client, reward, "draw zombies aside", radii=(8, 10, 12), elevation=(-2, 4))
+        client.input(450)
+        if client.state()["fist_reward"]:
+            stage_near(client, reward, "fists reward", radii=(0, 0.1, 0.25))
     client.wait(lambda s: s["quest"]["stage"] == "Finale" and s["fists"]["upgraded"])
     for index in range(4):
         take_staff(client, index)
@@ -173,6 +180,8 @@ def finale(client):
     center = [262.636, -8.5344, 200.8124]
     stage_near(client, {"position": center}, "Crazy Place center", radii=(1, 1.5))
     fight(client, "Open the rift with 100 souls", lambda s: s["finale"]["open"] and s["finale"]["souls"] == 100)
+    if distance(client.state()["player"]["feet"], center) > 2:
+        stage_near(client, {"position": center}, "open rift", radii=(0.5, 1))
     result["portal"] = capture(client, "final-rift")
     client.input(1, ("drone",), label="Send the recovered Maxis Drone through the rift")
     # Maxis finishes speaking in real time, even during accelerated matches.

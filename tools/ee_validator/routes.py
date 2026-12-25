@@ -145,8 +145,15 @@ def shoot_at(client, entity, *, shots=4, head=False, label="Fire equipped weapon
 
 def fight(client, label, done, *, melee=False, blood=False, radius=7):
     """Stay in the objective volume and let the normal round owner supply enemies."""
+    from preparation import stage_near
+
     state = client.state()
+    home = state["player"]["feet"]
+    return_home = False
+    wave = state["quest"]["stage"] == "PanzerEncounter"
+    tracked = None
     last_kill = state["control"]["simulation_seconds"]
+    last_progress = last_kill
     deadline = last_kill + 900
     while not done(state):
         now = state["control"]["simulation_seconds"]
@@ -163,11 +170,25 @@ def fight(client, label, done, *, melee=False, blood=False, radius=7):
                 client.send({"op": "spawn_choice", "candidate": spawn["candidate"]},
                             allow_rejection=True)
         enemy = min((e for e in state["enemies"] if e["life"] == "ActorAlive" and e["visible"]
-                     and e["head"] and e["emerged"]), default=None,
-                    key=lambda e: (state["quest"]["stage"] == "PanzerEncounter" and
-                                   e["definition"] != "enemy.panzer", math.dist(e["position"], center)))
+                     and e["head"] and e["emerged"] and (not wave or e["definition"] == "enemy.panzer")),
+                    default=None, key=lambda e: math.dist(e["position"], center))
         span = math.dist(enemy["position"], center) if enemy else math.inf
-        if enemy and span > 38.608 and enemy["zone"] and now - last_kill > 6:
+        target = (enemy["entity"], enemy["health"]) if enemy else None
+        if tracked != target:
+            tracked, last_progress = target, now
+        # Let airborne Panzers land and distant zombies relocate before looking
+        # for a clear shot at a target that has stopped taking damage.
+        if enemy and now - last_progress > (8 if wave else 20):
+            last_progress = now
+            view = enemy["head"] if radius >= 2 else enemy["aim"]
+            try:
+                stage_near(client, enemy, "a clear shot", radii=(1.5, 3, 5, 8, 12),
+                           elevation=(-1, 4), view=view, bullet_view=True)
+                return_home = not wave and not blood
+            except ValidationFailure as error:
+                if not str(error).startswith("No clear supporting floor"):
+                    raise
+        elif enemy and span > 38.608 and enemy["zone"] and now - last_kill > 6:
             away = [2 * a - b for a, b in zip(center, enemy["position"])]
             client.input(120, aim=away, label="Look away for distant zombie relocation")
         elif not enemy or span > (2.5 if melee else radius) and now - last_kill < 20:
@@ -183,6 +204,15 @@ def fight(client, label, done, *, melee=False, blood=False, radius=7):
         state = client.state()
         if state["evidence"]["kills"] > kills:
             last_kill = state["control"]["simulation_seconds"]
+            if return_home:
+                x, y, z = home
+                receipt = client.send({"op": "teleport", "feet": [x, y + 0.08, z]},
+                                      label="Return to the objective", allow_rejection=True)
+                if receipt["phase"] == "rejected":
+                    stage_near(client, {"position": home}, "the objective", radii=(0.4, 0.9),
+                               heights=(0.1, 0.4), elevation=(-0.6, 0.6))
+                return_home = False
+                state = client.state()
     return state
 
 
