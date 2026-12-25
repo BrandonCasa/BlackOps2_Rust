@@ -34055,7 +34055,7 @@
           30,
           0
         ],
-        "projectile_trail": null,
+        "projectile_trail": "weapon/zmb_staff/fx_zmb_staff_elec_ug_trail_bolt",
         "projectile_loop": "wpn_lightningstaff_proj_loop",
         "projectile_effect": null,
         "weapon_class": "rocketlauncher",
@@ -34469,7 +34469,7 @@
           30,
           0
         ],
-        "projectile_trail": null,
+        "projectile_trail": "weapon/zmb_staff/fx_zmb_staff_elec_ug_trail_bolt",
         "projectile_loop": "wpn_lightningstaff_proj_loop",
         "projectile_effect": null,
         "weapon_class": "rocketlauncher",
@@ -37671,7 +37671,7 @@
           30,
           0
         ],
-        "projectile_trail": null,
+        "projectile_trail": "weapon/zmb_staff/fx_zmb_staff_ice_ug_trail_bolt",
         "projectile_loop": null,
         "projectile_effect": "weapon/zmb_staff/fx_zmb_staff_ice_ug_impact",
         "weapon_class": "rocketlauncher",
@@ -38084,7 +38084,7 @@
           0,
           0
         ],
-        "projectile_trail": null,
+        "projectile_trail": "weapon/zmb_staff/fx_zmb_staff_ice_trail_bolt_attach",
         "projectile_loop": "wpn_waterstaff_impact",
         "projectile_effect": "weapon/zmb_staff/fx_zmb_staff_ice_impact",
         "weapon_class": "rocketlauncher",
@@ -38497,7 +38497,7 @@
           0,
           0
         ],
-        "projectile_trail": null,
+        "projectile_trail": "weapon/zmb_staff/fx_zmb_staff_ice_trail_bolt_attach",
         "projectile_loop": "wpn_waterstaff_impact",
         "projectile_effect": "weapon/zmb_staff/fx_zmb_staff_ice_impact",
         "weapon_class": "rocketlauncher",
