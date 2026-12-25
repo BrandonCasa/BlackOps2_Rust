@@ -887,23 +887,6 @@ fn tick(
                 _ => {}
             }
         }
-        for (e, b, disabled) in &blockers {
-            if b.0 != d.id {
-                continue;
-            }
-            let obstructed = boards.get(b.1).is_some_and(|state| {
-                matches!(
-                    state,
-                    BoardState::Closed | BoardState::Reserved(_) | BoardState::Pulling(_, _)
-                )
-            });
-            if obstructed && disabled.is_some() {
-                commands.entity(e).remove::<ColliderDisabled>();
-            }
-            if !obstructed && disabled.is_none() {
-                commands.entity(e).insert(ColliderDisabled);
-            }
-        }
         barriers.repaired += repaired.len() as u32;
         if !barriers.obstructed(&d.id) {
             barriers.owners.remove(&d.id);
@@ -938,6 +921,20 @@ fn tick(
                 commands.entity(sound).insert(WoodAudio);
                 barriers.sounds += 1;
             }
+        }
+    }
+    for (entity, blocker, disabled) in &blockers {
+        let Some(boards) = barriers.windows.get(&blocker.0) else {
+            continue;
+        };
+        let obstructed = matches!(
+            boards.get(blocker.1),
+            Some(BoardState::Closed | BoardState::Reserved(_) | BoardState::Pulling(_, _))
+        );
+        if obstructed && disabled.is_some() {
+            commands.entity(entity).remove::<ColliderDisabled>();
+        } else if !obstructed && disabled.is_none() {
+            commands.entity(entity).insert(ColliderDisabled);
         }
     }
 }
