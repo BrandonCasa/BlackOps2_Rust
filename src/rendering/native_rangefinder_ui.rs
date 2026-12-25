@@ -477,9 +477,15 @@ fn prepare_ui(
         return;
     };
     if let Some(mut prepared) = prepared {
+        if prepared.view.id() != target.texture_view.id() {
+            prepared.view = target.texture_view.clone();
+            prepared.rendered = None;
+        }
         if prepared.revision == request.revision && prepared.atlas == atlas.texture_view.id() {
             return;
         }
+        // A replaced atlas changes the pixels even when the quads are identical.
+        prepared.rendered = None;
         let old_buffer = prepared.quads.buffer().map(Buffer::id);
         prepared.quads.get_mut().clone_from(&request.quads);
         if prepared.quads.get().is_empty() {
