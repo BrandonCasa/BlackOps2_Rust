@@ -14,6 +14,7 @@ use bevy::prelude::*;
 #[derive(Component)]
 pub struct Usable {
     pub source: InteractionPlacement,
+    door_triggers: Vec<String>,
 }
 #[derive(Resource, Default)]
 pub struct InteractionFocus {
@@ -115,10 +116,25 @@ fn assemble(
         else {
             continue;
         };
+        // Flag links are fixed for the session. Trigger entities and their
+        // activation state can still change while playing.
+        let door_triggers = match &source.action {
+            InteractionAction::Door { connection, .. } if source.source_trigger.is_none() => definition
+                .environment
+                .triggers
+                .iter()
+                .filter(|trigger| {
+                    native_door_connection(&trigger.source, &definition.access.flag_links, connection)
+                })
+                .map(|trigger| trigger.id.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut entity = commands.spawn((
             placement.id.clone(),
             Usable {
                 source: source.clone(),
+                door_triggers,
             },
             SessionEntity,
             Transform::from_translation(Vec3::from_array(placement.position))
@@ -316,8 +332,7 @@ pub(crate) fn interact(
             }
             if let InteractionAction::Door { connection, .. } = &usable.source.action {
                 let (trigger, score) = native_triggers.iter().filter_map(|(trigger, native, shape, pose, state)| {
-                    let source = definition.environment.triggers.iter().find(|source| source.id == native.0)?;
-                    if !native_door_connection(&source.source, &definition.access.flag_links, connection) { return None; }
+                    if !usable.door_triggers.contains(&native.0) { return None; }
                     // The trigger center is inside the closed door. Its own collision
                     // must not hide the purchase prompt; other solids still occlude it.
                     let excluded = std::iter::once(player_entity).chain(
