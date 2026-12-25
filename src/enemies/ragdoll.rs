@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 const CLIENT_PHYSICS_LAYER: u32 = 128;
-pub(crate) const GRAVITY: f32 = 800. * 0.0254;
+// Bodies and the physics gun share normal gravity in Avian's metre units.
+pub(crate) const GRAVITY: f32 = 9.81;
 mod collision;
 pub(crate) use collision::{RagdollCollisionHooks, dynamic_piece};
 pub(crate) mod motion;
@@ -908,15 +909,16 @@ struct HingeTransition {
 fn align_hinges(
     mut commands: Commands,
     clock: Res<ClientPhysicsClock>,
-    mut joints: Query<(Entity, &mut RevoluteJoint, &mut HingeTransition)>,
+    mut joints: Query<(Entity, &mut RevoluteJoint, &mut JointDrive, &mut HingeTransition)>,
 ) {
-    for (entity, mut hinge, mut transition) in &mut joints {
+    for (entity, mut hinge, mut drive, mut transition) in &mut joints {
         transition.elapsed += clock.delta.as_secs_f32();
         let t = (transition.elapsed / 0.18).min(1.);
         let basis = transition
             .start
             .slerp(transition.end, t * t * (3. - 2. * t));
         hinge.frame1.basis = JointBasis::Local(basis);
+        drive.basis = basis;
         if t == 1. {
             commands.entity(entity).remove::<HingeTransition>();
         }

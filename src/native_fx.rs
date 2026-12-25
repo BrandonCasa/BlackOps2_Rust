@@ -484,6 +484,18 @@ fn spawn(
         let camera_distance =
             eye.map(|eye| eye.distance_squared(parent.translation) / (0.0254 * 0.0254));
         for (i, e) in effect.elements.iter().enumerate() {
+            // A punch can land inside the camera's near plane. A full-size
+            // refraction sprite there samples outside the scene texture.
+            // Keep the swipe, smoke and elemental particles at close range.
+            if emitter.name.starts_with("maps/zombie_tomb/fx_tomb_perk_one_inch_punch")
+                && camera_distance.is_some_and(|d| d < 64. * 64.)
+                && e.visuals.iter().flatten().any(|v| {
+                    v.material.as_deref().is_some_and(|name| name.contains("fx_distortion"))
+                })
+            {
+                emitter.counts[i] = emitter.limits[i];
+                continue;
+            }
             let births = schedule_element(
                 &mut emitter,
                 effect,

@@ -166,13 +166,23 @@ def fists(client):
                   melee=True)
     # Probe only within the small tablet trigger. A floor probe may otherwise
     # settle beside a blocking zombie, too far away to collect the upgrade.
-    for _ in range(4):
+    for attempt in range(8):
         if not state["fist_reward"]:
             return
         x, y, z = state["fist_reward"]
-        stage_near(client, {"position": [x, y, z]}, "draw zombies aside",
-                   radii=(10, 12, 8), elevation=(-2, 4))
-        client.input(500)
+        if not attempt:
+            stage_near(client, {"position": [x, y, z]}, "draw zombies aside",
+                       radii=(10, 12, 8), elevation=(-2, 4))
+            client.input(500)
+        else:
+            # Some survivors stay beside the pickup even after the horde moves.
+            nearby = [e for e in state["enemies"] if e["life"] == "ActorAlive"
+                      and e["head"] and math.dist(e["position"], state["fist_reward"]) < 1.7]
+            if nearby:
+                enemy = nearby[0]
+                shoot_at(client, enemy["entity"], shots=8, head=True, label="Clear the fist reward")
+            else:
+                client.input(30)
         for dx, dz in ((0, 0), (0.28, 0), (-0.28, 0), (0, 0.24), (0, -0.24)):
             receipt = client.send({"op": "teleport", "feet": [x + dx, y - 1.18, z + dz]},
                                   label="Collect fists reward", allow_rejection=True)
