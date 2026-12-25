@@ -6,6 +6,12 @@ from client import ValidationFailure
 def combat(client):
     client.send({"op": "assist", "god": True, "points": 500, "ammo": False, "doors": False})
     client.send({"op": "start_at", "stage": "combat"})
+    shots = ballista(client)
+    lift = wind_staff(client)
+    return {"ballista_shots": shots, "lift_m": lift}
+
+
+def ballista(client):
     initial = client.wait(lambda s: s["firing"]["ready"], seconds=5)
     magazine = initial["firing"]["magazine"]
     if initial["player"]["weapon"] != "weapon.ballista_zm":
@@ -23,7 +29,11 @@ def combat(client):
     if client.state()["firing"]["magazine"] != magazine - 2:
         raise ValidationFailure("Ballista failed to fire after the bolt closed")
 
-    client.wait(lambda s: s["firing"]["ready"], seconds=2)
+    ready = client.wait(lambda s: s["firing"]["ready"], seconds=2)
+    return magazine - ready["firing"]["magazine"]
+
+
+def wind_staff(client):
     client.input(1, ["cycle_weapon"])
     client.wait(lambda s: s["player"]["weapon"] == "weapon.staff_air_upgraded_zm"
                 and s["firing"]["ready"], seconds=6)
@@ -37,15 +47,15 @@ def combat(client):
     client.input(1, aim_entity=target["entity"], label="Release into the crowd")
     heights = {}
 
+    lift = 0.0
+
     def lifted(state):
+        nonlocal lift
         for body in state["ragdolls"]:
             if body["vortex"]:
                 y = body["centroid"][1]
-                if y - heights.setdefault(body["owner"], y) > 0.5:
-                    return True
-        return False
+                lift = max(lift, y - heights.setdefault(body["owner"], y))
+        return lift > 0.5
 
-    state = client.wait(lifted, seconds=11)
-    return {"ballista_shots": 2, "lift_m": max(
-        body["centroid"][1] - heights[body["owner"]]
-        for body in state["ragdolls"] if body["owner"] in heights)}
+    client.wait(lifted, seconds=11)
+    return lift

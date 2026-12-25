@@ -341,12 +341,43 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         weapon.mechanics.quick_equip_seconds = number("quickRaiseTime")?;
         weapon.mechanics.empty_equip_seconds = number("emptyRaiseTime")?;
         weapon.mechanics.empty_unequip_seconds = number("emptyDropTime")?;
-        let player_sound = |key| {
-            let alias = text(key)?;
-            if game.audio.aliases.contains_key(alias) {
-                return Some(alias);
+        let melee = match name {
+            "tomb_shield_zm" => Some("fly_riotshield_zm_swing"),
+            "one_inch_punch_fire_zm" => Some("wpn_one_inch_punch_fire_plr"),
+            "one_inch_punch_air_zm" => Some("wpn_one_inch_punch_air_plr"),
+            "one_inch_punch_ice_zm" => Some("wpn_one_inch_punch_ice_plr"),
+            "one_inch_punch_lightning_zm" => Some("wpn_one_inch_punch_lightning_plr"),
+            "one_inch_punch_zm" | "one_inch_punch_upgraded_zm" => Some("wpn_one_inch_punch_plr"),
+            name if name.starts_with("staff_") && name.contains("melee") => {
+                Some("zmb_melee_staff_upgraded_plr")
             }
-            Some(match alias {
+            "knife_zm" => Some("zmb_melee_whoosh_plr"),
+            _ => text("meleeSwipeSoundPlayer"),
+        };
+        let shot = text("fireSoundPlayer");
+        let reload = text("reloadSoundPlayer");
+        for (event, alias) in [
+            ("shot", shot),
+            ("last_shot", text("lastShotSoundPlayer").or(shot)),
+            ("start_fire", text("startFireSoundPlayer")),
+            ("zoom", text("adsZoomSound")),
+            ("dry_fire", text("emptyFireSoundPlayer")),
+            ("equip", text("raiseSoundPlayer")),
+            ("first_equip", text("firstRaiseSoundPlayer")),
+            ("unequip", text("putawaySoundPlayer")),
+            ("ads_enter", text("adsRaiseSoundPlayer")),
+            ("ads_leave", text("adsLowerSoundPlayer")),
+            ("prime", text("pullbackSoundPlayer")),
+            ("melee", melee),
+            ("hit", text("meleeHitSound")),
+            ("purchase", text("pickupSoundPlayer")),
+            ("ammo", text("ammoPickupSoundPlayer")),
+            ("reload", reload),
+            ("reload_empty", text("reloadEmptySoundPlayer").or(reload)),
+        ] {
+            let Some(alias) = alias else { continue };
+            let alias = match alias {
+                _ if game.audio.aliases.contains_key(alias) => alias,
                 "wpn_waterstaff1straise_plr" | "wpn_airstaff_1straise_plr"
                 | "wpn_tesla_1straise_plr" => "wpn_waterstaff_1straise_plr",
                 "wpn_airstaff_raise_plr" | "wpn_tesla_raise_plr" => "wpn_waterstaff_raise_plr",
@@ -358,62 +389,10 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 "weap_raise_plr" => "wpn_weap_raise_plr",
                 "tesla_foley" => "wpn_weap_putaway_plr",
                 _ => alias,
-            })
-        };
-        for (event, key) in [
-            ("shot", "fireSoundPlayer"),
-            ("start_fire", "startFireSoundPlayer"),
-            ("zoom", "adsZoomSound"),
-            ("dry_fire", "emptyFireSoundPlayer"),
-            ("equip", "raiseSoundPlayer"),
-            ("first_equip", "firstRaiseSoundPlayer"),
-            ("unequip", "putawaySoundPlayer"),
-            ("ads_enter", "adsRaiseSoundPlayer"),
-            ("ads_leave", "adsLowerSoundPlayer"),
-            ("prime", "pullbackSoundPlayer"),
-            ("melee", "meleeSwipeSoundPlayer"),
-            ("hit", "meleeHitSound"),
-            ("purchase", "pickupSoundPlayer"),
-            ("ammo", "ammoPickupSoundPlayer"),
-            ("reload", "reloadSoundPlayer"),
-        ] {
-            if let Some(alias) = player_sound(key) {
-                game.audio
-                    .bindings
-                    .insert(format!("{}.{}", weapon.id.0, event), alias.into());
-            }
-        }
-        if let Some(alias) = text("lastShotSoundPlayer").or_else(|| text("fireSoundPlayer")) {
+            };
             game.audio
                 .bindings
-                .insert(format!("{}.last_shot", weapon.id.0), alias.into());
-        }
-        if let Some(alias) =
-            player_sound("reloadEmptySoundPlayer").or_else(|| player_sound("reloadSoundPlayer"))
-        {
-            game.audio
-                .bindings
-                .insert(format!("{}.reload_empty", weapon.id.0), alias.into());
-        }
-        let melee = match name {
-            "tomb_shield_zm" => Some("fly_riotshield_zm_swing".to_owned()),
-            "one_inch_punch_fire_zm" => Some("wpn_one_inch_punch_fire_plr".into()),
-            "one_inch_punch_air_zm" => Some("wpn_one_inch_punch_air_plr".into()),
-            "one_inch_punch_ice_zm" => Some("wpn_one_inch_punch_ice_plr".into()),
-            "one_inch_punch_lightning_zm" => Some("wpn_one_inch_punch_lightning_plr".into()),
-            "one_inch_punch_zm" | "one_inch_punch_upgraded_zm" => {
-                Some("wpn_one_inch_punch_plr".into())
-            }
-            name if name.starts_with("staff_") && name.contains("melee") => {
-                Some("zmb_melee_staff_upgraded_plr".into())
-            }
-            "knife_zm" => Some("zmb_melee_whoosh_plr".into()),
-            _ => None,
-        };
-        if let Some(alias) = melee {
-            game.audio
-                .bindings
-                .insert(format!("{}.melee", weapon.id.0), alias);
+                .insert(format!("{}.{event}", weapon.id.0), alias.into());
         }
         let note_sounds: BTreeMap<_, _> = text("notetrackSoundMap")
             .unwrap_or("")

@@ -947,70 +947,38 @@ pub(crate) fn hand_action(
             w.magazine == 0
         }
     });
-    let idle = if empty
-        && weapon
-            .animation_actions
-            .contains_key(&WeaponAnimation::IdleEmpty)
-    {
+    let has = |action| weapon.animation_actions.contains_key(&action);
+    let idle = if empty && has(WeaponAnimation::IdleEmpty) {
         WeaponAnimation::IdleEmpty
     } else {
         WeaponAnimation::Idle
     };
-    let fire = if empty
-        && weapon
-            .animation_actions
-            .contains_key(&WeaponAnimation::LastShot)
-    {
+    let fire = if empty && has(WeaponAnimation::LastShot) {
         WeaponAnimation::LastShot
-    } else if inventory.shots_in_run > 0
-        && inventory.shots_in_run <= weapon.mechanics.intro_fire_shots
-        && weapon
-            .animation_actions
-            .contains_key(&WeaponAnimation::FireIntro)
-    {
+    } else if weapon.intro_shot(inventory.shots_in_run) && has(WeaponAnimation::FireIntro) {
         WeaponAnimation::FireIntro
     } else {
         WeaponAnimation::Fire
     };
     let action = match signal {
         WeaponSignal::Prime => WeaponAnimation::Prime,
-        WeaponSignal::Equip
-            if empty
-                && weapon
-                    .animation_actions
-                    .contains_key(&WeaponAnimation::EquipEmpty) =>
-        {
+        WeaponSignal::Equip if empty && has(WeaponAnimation::EquipEmpty) => {
             WeaponAnimation::EquipEmpty
         }
         WeaponSignal::Equip => WeaponAnimation::Equip,
         WeaponSignal::FirstEquip => WeaponAnimation::FirstEquip,
-        WeaponSignal::QuickEquip
-            if weapon
-                .animation_actions
-                .contains_key(&WeaponAnimation::QuickEquip) =>
-        {
-            WeaponAnimation::QuickEquip
-        }
+        WeaponSignal::QuickEquip if has(WeaponAnimation::QuickEquip) => WeaponAnimation::QuickEquip,
         WeaponSignal::QuickEquip => WeaponAnimation::Equip,
-        WeaponSignal::Unequip
-            if empty
-                && weapon
-                    .animation_actions
-                    .contains_key(&WeaponAnimation::UnequipEmpty) =>
-        {
+        WeaponSignal::Unequip if empty && has(WeaponAnimation::UnequipEmpty) => {
             WeaponAnimation::UnequipEmpty
         }
         WeaponSignal::Unequip => WeaponAnimation::Unequip,
         WeaponSignal::Fire => fire,
         WeaponSignal::Rechamber => WeaponAnimation::Rechamber,
-        WeaponSignal::Reload => WeaponAnimation::Reload,
-        WeaponSignal::ReloadEmpty
-            if weapon.animation_actions.contains_key(&WeaponAnimation::ReloadEmpty) =>
-        {
-            WeaponAnimation::ReloadEmpty
+        WeaponSignal::ReloadEmpty if has(WeaponAnimation::ReloadEmpty) => WeaponAnimation::ReloadEmpty,
+        WeaponSignal::Reload | WeaponSignal::ReloadEmpty | WeaponSignal::ShellInsert => {
+            WeaponAnimation::Reload
         }
-        WeaponSignal::ReloadEmpty => WeaponAnimation::Reload,
-        WeaponSignal::ShellInsert => WeaponAnimation::Reload,
         WeaponSignal::ReloadStart => WeaponAnimation::ReloadStart,
         WeaponSignal::ReloadEnd => WeaponAnimation::ReloadEnd,
         WeaponSignal::Melee => WeaponAnimation::Melee,
@@ -1258,14 +1226,12 @@ fn animate(
             || source_animation.is_some_and(|source| source.looping);
         let ads_clip = (selected.is_none())
             .then(|| match action {
-                WeaponAnimation::Fire => Some(WeaponAnimation::AdsFire),
-                WeaponAnimation::FireIntro => Some(
-                    if weapon.animation_actions.contains_key(&WeaponAnimation::AdsFireIntro) {
-                        WeaponAnimation::AdsFireIntro
-                    } else {
-                        WeaponAnimation::AdsFire
-                    },
-                ),
+                WeaponAnimation::FireIntro
+                    if weapon.animation_actions.contains_key(&WeaponAnimation::AdsFireIntro) =>
+                {
+                    Some(WeaponAnimation::AdsFireIntro)
+                }
+                WeaponAnimation::Fire | WeaponAnimation::FireIntro => Some(WeaponAnimation::AdsFire),
                 WeaponAnimation::LastShot => Some(WeaponAnimation::AdsLastShot),
                 WeaponAnimation::Rechamber => Some(WeaponAnimation::AdsRechamber),
                 _ => None,

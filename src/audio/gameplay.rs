@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    assets::SOURCE_UNIT_METERS,
     gameplay::{GameStep, Session},
     life::{LifeState, Vitality},
     origins::EnemyAnimation,
@@ -637,47 +638,33 @@ fn actors(
                 }
                 let movement =
                     footstep_movement(speed_squared, mainroot.map(|root| root.y - foot.y));
-                let native = game
-                    .audio
-                    .footsteps
-                    .get(surface)
-                    .and_then(|aliases| aliases[movement].as_ref());
-                let prefix = if panzer.is_some() {
-                    [
-                        "fly_step_mechz_sprint",
-                        "fly_step_mechz_run",
-                        "fly_step_mechz_walk",
-                    ][movement.min(2)]
-                } else if capture_actor {
-                    [
-                        "fly_step_crusader_sprint",
-                        "fly_step_crusader_run",
-                        "fly_step_crusader_walk",
-                    ][movement.min(2)]
-                } else {
-                    [
-                        "fly_step_sprint",
-                        "fly_step_run",
-                        "fly_step_walk",
-                        "fly_step_crouch_run",
-                        "fly_step_crouch_walk",
-                        "fly_step_prone_npc",
-                    ][movement]
-                };
+                let count = count.min(16 - footstep_frame.1);
+                footstep_frame.1 += count;
                 for _ in 0..count {
-                    if footstep_frame.1 >= 16 {
-                        break;
-                    }
-                    footstep_frame.1 += 1;
-                    if let Some(alias) = native {
-                        emit(&mut commands, alias.clone(), SoundSource::World(foot));
-                    } else if game.audio.footsteps.is_empty() {
-                        emit(
-                            &mut commands,
-                            surface_alias(&game.audio, prefix, material),
-                            SoundSource::World(foot),
-                        );
-                    }
+                    let alias = if game.audio.footsteps.is_empty() {
+                        let (family, gait) = if panzer.is_some() {
+                            ("mechz_", movement.min(2))
+                        } else if capture_actor {
+                            ("crusader_", movement.min(2))
+                        } else {
+                            ("", movement)
+                        };
+                        surface_alias(
+                            &game.audio,
+                            format_args!("fly_step_{family}{}", GAITS[gait]),
+                            material,
+                        )
+                    } else if let Some(alias) = game
+                        .audio
+                        .footsteps
+                        .get(surface)
+                        .and_then(|aliases| aliases[movement].as_ref())
+                    {
+                        alias.clone()
+                    } else {
+                        continue;
+                    };
+                    emit(&mut commands, alias, SoundSource::World(foot));
                 }
             }
             clock.sampled = elapsed;
@@ -833,26 +820,28 @@ fn note_crossings(
         usize::from(seconds > previous && seconds <= current)
     }
 }
+const GAITS: [&str; 6] = [
+    "sprint", "run", "walk", "crouch_run", "crouch_walk", "prone_npc",
+];
+
+fn gait(speed_squared: f32, sprint: bool, crouch: bool) -> usize {
+    let running = speed_squared >= (100. * SOURCE_UNIT_METERS).powi(2);
+    match (sprint, crouch, running) {
+        (true, _, _) => 0,
+        (_, false, true) => 1,
+        (_, false, false) => 2,
+        (_, true, true) => 3,
+        (_, true, false) => 4,
+    }
+}
+
 fn footstep_movement(speed_squared: f32, root_height: Option<f32>) -> usize {
-    if let Some(height) = root_height {
-        if height < 6. * 0.0254 {
-            return 5;
-        }
-        if height < 22. * 0.0254 {
-            return if speed_squared >= (100. * 0.0254_f32).powi(2) {
-                3
-            } else {
-                4
-            };
-        }
+    if root_height.is_some_and(|height| height < 6. * SOURCE_UNIT_METERS) {
+        return 5;
     }
-    if speed_squared >= (170. * 0.0254_f32).powi(2) {
-        0
-    } else if speed_squared >= (100. * 0.0254_f32).powi(2) {
-        1
-    } else {
-        2
-    }
+    let crouch = root_height.is_some_and(|height| height < 22. * SOURCE_UNIT_METERS);
+    let sprint = !crouch && speed_squared >= (170. * SOURCE_UNIT_METERS).powi(2);
+    gait(speed_squared, sprint, crouch)
 }
 fn world(
     mut commands: Commands,
@@ -930,29 +919,29 @@ fn world(
         }
     }
     let mut wanted = BTreeMap::<String, (String, SoundSource)>::new();
-    if let Some((level, cue)) = state.staff_charge
-        && level != inventory.charge_level
+    let level = inventory.charge_level;
+    if let Some((previous, cue)) = state.staff_charge
+        && previous != level
     {
         commands.entity(cue).try_despawn();
         state.staff_charge = None;
     }
-    if inventory.charge_level > 0
+    if level > 0
         && let Some((element, _)) = inventory
             .active()
             .and_then(|weapon| weapon.definition.0.strip_prefix("weapon.staff_"))
             .and_then(|name| name.split_once('_'))
     {
         let source = SoundSource::attached(player);
-        if state.staff_charge.is_none() {
-            let level = inventory.charge_level;
+        state.staff_charge.get_or_insert_with(|| {
             let cue = emit(
                 &mut commands,
                 format!("wpn_{element}staff_charge_{level}"),
                 source,
             );
-            state.staff_charge = Some((level, cue));
-        }
-        if inventory.charge_level == 3 {
+            (level, cue)
+        });
+        if level == 3 {
             let alias = format!("wpn_{element}staff_charge_loop");
             wanted.insert(alias.clone(), (alias, source));
         }
@@ -1262,21 +1251,20 @@ fn movement(
         }
     };
     for step in steps.read().filter(|step| step.owner == player) {
-        let running = body.velocity.xz().length_squared()
-            >= (100. * crate::assets::SOURCE_UNIT_METERS).powi(2);
-        let prefix = match (sprint.sprinting, body.crouched, running) {
-            (true, _, _) => "fly_step_sprint_plr",
-            (_, true, true) => "fly_step_crouch_run_plr",
-            (_, true, false) => "fly_step_crouch_walk_plr",
-            (_, _, true) => "fly_step_run_plr",
-            _ => "fly_step_walk_plr",
-        };
-        let surface = surface_at(step.position);
-        let alias = surface_alias(&game.audio, prefix, surface);
+        let movement = gait(
+            body.velocity.xz().length_squared(),
+            sprint.sprinting,
+            body.crouched,
+        );
+        let alias = surface_alias(
+            &game.audio,
+            format_args!("fly_step_{}_plr", GAITS[movement]),
+            surface_at(step.position),
+        );
         emit(&mut commands, alias, source);
     }
     for landing in landings.read().filter(|landing| landing.owner == player) {
-        if !landing.diving && landing.impact_height < 12. * crate::assets::SOURCE_UNIT_METERS {
+        if !landing.diving && landing.impact_height < 12. * SOURCE_UNIT_METERS {
             continue;
         }
         let prefix = if landing.diving {
@@ -1290,8 +1278,8 @@ fn movement(
     let position = pose.translation;
     let distance = state
         .position
+        .replace(position)
         .map_or(0., |p| p.xz().distance(position.xz()));
-    state.position = Some(position);
     if (body.prone || health.state() == LifeState::Downed) && body.grounded && distance < 0.5 {
         state.crawl_distance += distance;
         if state.crawl_distance >= 0.6 {
@@ -1308,7 +1296,7 @@ fn movement(
         state.crawl_distance = 0.;
     }
 }
-fn surface_alias(audio: &AudioDefinition, prefix: &str, surface: &str) -> String {
+fn surface_alias(audio: &AudioDefinition, prefix: impl std::fmt::Display, surface: &str) -> String {
     let alias = format!("{prefix}_{surface}");
     if audio.aliases.contains_key(&alias) {
         alias

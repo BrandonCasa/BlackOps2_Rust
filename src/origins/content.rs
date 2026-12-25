@@ -25,7 +25,7 @@ identifiers!(ContentId, ZoneId, WeaponId, PerkId, QuestId, InteractionId);
 #[serde(transparent)]
 pub struct PlacementId(pub String);
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DamageCategory {
     Bullet,
@@ -85,6 +85,21 @@ pub struct WeaponDefinition {
     pub mine: Option<crate::mines::MineDefinition>,
     #[serde(default)]
     pub lure: Option<crate::lures::LureDefinition>,
+}
+
+impl WeaponDefinition {
+    pub(crate) fn staff_tier(&self) -> Option<u32> {
+        let (element, variant) = self.id.0.strip_prefix("weapon.staff_")?.split_once('_')?;
+        if !matches!(element, "air" | "fire" | "water" | "lightning") {
+            return None;
+        }
+        match variant {
+            "zm" | "upgraded_zm" => Some(1),
+            "upgraded2_zm" => Some(2),
+            "upgraded3_zm" => Some(3),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -445,7 +460,20 @@ pub struct EnemyRagdoll {
     pub bones: Vec<RagdollBone>,
     pub joints: Vec<RagdollJoint>,
     pub baselerp: Vec<RagdollBaseLerp>,
-    pub self_pairs: Vec<[usize; 2]>,
+    #[serde(rename = "self_pairs", deserialize_with = "collision_masks")]
+    pub collision_masks: [u32; 32],
+}
+
+fn collision_masks<'de, D: serde::Deserializer<'de>>(source: D) -> Result<[u32; 32], D::Error> {
+    let mut masks = [0u32; 32];
+    for [a, b] in Vec::<[usize; 2]>::deserialize(source)? {
+        if a >= masks.len() || b >= masks.len() {
+            return Err(serde::de::Error::custom("ragdoll pair exceeds collision mask"));
+        }
+        masks[a] |= 1 << b;
+        masks[b] |= 1 << a;
+    }
+    Ok(masks)
 }
 
 #[derive(Clone, Deserialize)]

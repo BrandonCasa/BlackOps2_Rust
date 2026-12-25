@@ -30,8 +30,14 @@ def group_gains(groups):
     return gains
 
 
+def read_table(path):
+    with path.open(encoding="utf-8", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
 def repair(assets, catalog, pans, groups):
     gains = group_gains(groups)
+    stereo = [stereo_pan(preset) for preset in pans]
     sounds = {sound["id"]: sound for sound in catalog["sounds"]}
     records = {}
     for bank in ("code_post_gfx_zm", "en_code_post_gfx_zm", "common_zm", "en_common_zm",
@@ -50,7 +56,7 @@ def repair(assets, catalog, pans, groups):
                 sounds[sound["sound"]]["volume"] = original["volMin"] / 65535. * gain
             sound["volume_max"] = original["volMax"] / 65535. * gain
             if not sound["panning"]:
-                sound["pan"] = stereo_pan(pans[original["pan"]])
+                sound["pan"] = stereo[original["pan"]]
     return {"source_aliases": len(aliases)}
 
 
@@ -63,11 +69,7 @@ if __name__ == "__main__":
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
     catalog = json.loads(args.catalog.read_text())
-    with args.pans.open(encoding="utf-8", newline="") as stream:
-        pans = list(csv.DictReader(stream))
-    with args.pans.with_name("group.csv").open(encoding="utf-8", newline="") as stream:
-        groups = list(csv.DictReader(stream))
-    report = repair(args.assets, catalog, pans, groups)
+    report = repair(args.assets, catalog, read_table(args.pans), read_table(args.pans.with_name("group.csv")))
     args.catalog.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8", newline="\n")
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Restored original levels for {report['source_aliases']} aliases")

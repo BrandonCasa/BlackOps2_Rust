@@ -578,7 +578,6 @@ fn begin(
     poses: Query<(&Transform, Option<&ChildOf>)>,
     rest: Query<&crate::animation::RestPose>,
     previous: Query<&GlobalTransform>,
-    mut visible: Local<Vec<Entity>>,
 ) {
     for (owner, zombie, root, last_root, children, hit, wounds, blasts, living) in &actors {
         if (zombie.action != super::EnemyAnimation::Death && living.is_none())
@@ -589,24 +588,16 @@ fn begin(
         let Some(profile) = crate::cheats::physics::profile(&game, zombie, living) else {
             continue;
         };
-        visible.clear();
-        for (entity, rig, visibility) in rigs.iter_many(children).matched() {
-            if rig.ready && *visibility != Visibility::Hidden {
-                if rig.primary {
-                    visible.insert(0, entity);
-                } else {
-                    visible.push(entity);
-                }
-            }
-        }
-        let Some(primary) = visible
-            .first()
-            .and_then(|&entity| rigs.get(entity).ok())
-            .map(|(_, rig, _)| rig)
-            .filter(|rig| rig.primary)
-        else {
+        let visible = || {
+            rigs.iter_many(children)
+                .matched()
+                .filter_map(|(_, rig, visibility)| {
+                    (rig.ready && *visibility != Visibility::Hidden).then_some(rig)
+                })
+        };
+        let Some(primary) = visible().find(|rig| rig.primary) else {
             continue;
-        }
+        };
         // GlobalTransform still includes actor motion from the last render.
         let last_root = last_root.to_matrix();
         let rebase = (last_root.determinant().abs() >= f32::EPSILON)
@@ -619,9 +610,10 @@ fn begin(
                 if bone.joint == "j_neck" && wounds.is_some_and(|w| w.headless) {
                     return None;
                 }
-                let joint = visible
-                    .iter()
-                    .find_map(|&e| rigs.get(e).ok()?.1.sockets.get(&bone.joint).copied())?;
+                let &joint = primary
+                    .sockets
+                    .get(&bone.joint)
+                    .or_else(|| visible().find_map(|rig| rig.sockets.get(&bone.joint)))?;
                 let world = animated_world(joint, &poses)?;
                 let pose = bone_pose(&GlobalTransform::from(world))?;
                 let old = previous
@@ -659,11 +651,6 @@ fn begin(
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|pair| pair.0)
         });
-        let mut contacts = [0u32; 32];
-        for &[a, b] in &profile.self_pairs {
-            contacts[a] |= 1 << b;
-            contacts[b] |= 1 << a;
-        }
         for (index, bone) in profile.bones.iter().enumerate() {
             let Some((pose, old)) = placed[index] else {
                 continue;
@@ -760,7 +747,7 @@ fn begin(
                         Friction::new(bone.friction).with_combine_rule(CoefficientCombine::Max),
                         Restitution::ZERO,
                     ),
-                    collision::limb(owner, index, bone, contacts[index]),
+                    collision::limb(owner, index, bone, profile.collision_masks[index]),
                 ))
                 .id();
             bodies[index] = Some(entity);
@@ -856,8 +843,7 @@ fn begin(
                 continue;
             }
             if *visibility != Visibility::Hidden {
-                let skeleton = if rig.socket.is_some() { primary } else { rig };
-                bind_pose(&mut bindings, rig, skeleton, profile, &bodies, &poses);
+                bind_pose(&mut bindings, rig, primary, profile, &bodies, &poses);
                 for bone in &profile.baselerp {
                     let Some(&joint) = rig.sockets.get(&bone.joint) else {
                         continue;
@@ -953,17 +939,19 @@ fn mirror(reversed: bool) -> Quat {
 fn bind_pose(
     bindings: &mut Vec<Binding>,
     rig: &ActorRig,
-    skeleton: &ActorRig,
+    primary: &ActorRig,
     profile: &crate::origins::content::EnemyRagdoll,
     bodies: &[Option<Entity>],
     poses: &Query<(&Transform, Option<&ChildOf>)>,
 ) {
+    let skeleton = if rig.socket.is_some() { primary } else { rig };
     // Exported parents precede their children.
     for (index, (bone, body)) in profile.bones.iter().zip(bodies).enumerate() {
-        let (Some(&joint), Some(body)) = (rig.sockets.get(&bone.joint), *body) else {
-            continue;
-        };
-        let Some(&source) = skeleton.sockets.get(&bone.joint) else {
+        let (Some(&joint), Some(&source), Some(body)) = (
+            rig.sockets.get(&bone.joint),
+            skeleton.sockets.get(&bone.joint),
+            *body,
+        ) else {
             continue;
         };
         let Ok((_, Some(parent))) = poses.get(source) else {

@@ -410,6 +410,28 @@ impl Zombie {
         let (state, index) = self.combat?;
         enemy.combat_states.get(&state)?.get(index)
     }
+    fn death_motion(
+        &mut self,
+        pose: &mut Transform,
+        motion: Option<&crate::origins::content::AnimationRootMotion>,
+        previous: f32,
+        duration: f32,
+        dt: f32,
+    ) {
+        let Some(motion) = motion else {
+            self.velocity = Vec3::ZERO;
+            return;
+        };
+        let elapsed = self.elapsed.min(duration);
+        let start = Vec3::from_array(motion.translation_at(previous.min(duration)));
+        let end = Vec3::from_array(motion.translation_at(elapsed));
+        let delta = self.combat_rotation * (end - start);
+        pose.translation += delta;
+        pose.rotation = self.combat_rotation
+            * Quat::from_array(motion.rotation_at(elapsed))
+            * Quat::from_array(motion.rotation_at(0.)).inverse();
+        self.velocity = delta / dt;
+    }
     pub(crate) fn crawler(&self) -> bool {
         self.crawler
     }
@@ -1987,29 +2009,23 @@ fn corpses(
             .map_or(enemy.death_seconds, |c| c.seconds);
         if physical.is_none() && ragdoll.is_none() && !wounds.shattered && !wounds.disintegrated {
             let clip = zombie.motion_clip.map(|i| &definition.content.animations[i]);
-            let handoff = if wounds.headless
-                && matches!(zombie.combat, Some((EnemyCombat::Death, _)))
-            {
-                0.
-            } else {
-                clip.map_or(0., ragdoll::handoff_time).min(death_seconds)
-            };
-            if enemy.ragdoll.is_none() || handoff > 0. {
-                if let Some(motion) = clip.and_then(|clip| clip.root_motion.as_ref()) {
-                    let start = motion.translation_at(previous.min(death_seconds));
-                    let end = motion.translation_at(zombie.elapsed.min(death_seconds));
-                    let delta = zombie.combat_rotation
-                        * Vec3::from_array(std::array::from_fn(|axis| end[axis] - start[axis]));
-                    pose.translation += delta;
-                    pose.rotation = zombie.combat_rotation
-                        * Quat::from_array(motion.rotation_at(zombie.elapsed.min(death_seconds)))
-                        * Quat::from_array(motion.rotation_at(0.)).inverse();
-                    zombie.velocity = delta / time.delta_secs();
+            let handoff = enemy.ragdoll.as_ref().map(|_| {
+                if wounds.headless && matches!(zombie.combat, Some((EnemyCombat::Death, _))) {
+                    0.
                 } else {
-                    zombie.velocity = Vec3::ZERO;
+                    clip.map_or(0., ragdoll::handoff_time).min(death_seconds)
                 }
+            });
+            if handoff != Some(0.) {
+                zombie.death_motion(
+                    &mut pose,
+                    clip.and_then(|clip| clip.root_motion.as_ref()),
+                    previous,
+                    death_seconds,
+                    time.delta_secs(),
+                );
             }
-            if enemy.ragdoll.is_some() && zombie.elapsed >= handoff {
+            if handoff.is_some_and(|at| zombie.elapsed >= at) {
                 commands.entity(entity).insert(ClientRagdollRequested);
             }
         }
@@ -2361,41 +2377,35 @@ fn animate(
             continue;
         };
         let panzer = panzers.get(rig.owner).ok();
-        let selected = zombie.animation_clip(enemy, &definition);
-        let pull = wounds
-            .wind_pull
-            .map(|wind| wind.clip(zombie.locomotion_seed))
-            .filter(|name| crate::animation::clip_binding(&definition, &rig.source, name).is_some());
-        let name = panzer
-            .map(|panzer| {
-                if rig.presentation.0 == "actor.c_zom_mech_claw" {
-                    if matches!(panzer.phase, crate::panzer::PanzerPhase::Claw { .. }) {
-                        "ai_zombie_mech_grapple_arm_open_idle"
-                    } else {
-                        "ai_zombie_mech_grapple_arm_closed_idle"
-                    }
+        let binding = |name: &str| crate::animation::clip_binding(&definition, &rig.source, name);
+        let (name, looping, path) = if let Some(panzer) = panzer {
+            let (mut name, looping) = panzer.animation();
+            if rig.presentation.0 == "actor.c_zom_mech_claw" {
+                name = if matches!(panzer.phase, crate::panzer::PanzerPhase::Claw { .. }) {
+                    "ai_zombie_mech_grapple_arm_open_idle"
                 } else {
-                    panzer.animation().0
-                }
-            })
-            .or(pull)
-            .or_else(|| selected.and_then(|clip| clip.id.0.rsplit('.').next()));
-        let Some(name) = name else { continue };
-        let path = match crate::animation::clip_binding(&definition, &rig.source, name) {
-            Some(path) => path,
-            None => {
-                assert!(
-                    !rig.primary,
-                    "Required actor animation {name} missing from {:?}",
-                    rig.source.path()
-                );
-                continue;
+                    "ai_zombie_mech_grapple_arm_closed_idle"
+                };
             }
+            (name, looping, binding(name))
+        } else if let Some(name) = wounds.wind_pull.map(|pull| pull.clip(zombie.locomotion_seed))
+            && let Some(path) = binding(name)
+        {
+            (name, true, Some(path))
+        } else if let Some(clip) = zombie.animation_clip(enemy, &definition) {
+            let name = clip.id.0.rsplit('.').next().unwrap();
+            (name, clip.looping, binding(name))
+        } else {
+            continue;
         };
-        let looping = panzer.map_or_else(
-            || pull.is_some() || selected.is_some_and(|clip| clip.looping),
-            |panzer| panzer.animation().1,
-        );
+        let Some(path) = path else {
+            assert!(
+                !rig.primary,
+                "Required actor animation {name} missing from {:?}",
+                rig.source.path()
+            );
+            continue;
+        };
         let elapsed = panzer.map_or(zombie.elapsed, |panzer| panzer.animation_elapsed);
         let rate = if panzer.is_some() {
             1.

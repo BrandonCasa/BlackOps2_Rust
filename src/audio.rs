@@ -7,10 +7,7 @@ use bevy::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
 };
 mod dialogue;
 mod gameplay;
@@ -132,11 +129,17 @@ impl NativeSound {
             1.
         }
     }
-    fn distance_filter(&self, distance: f32) -> f32 {
-        if !self.spatial || !self.distance_low_pass {
+    fn spatial_filter(&self, distance: f32, obstruction: f32) -> f32 {
+        if !self.spatial {
             return 1.;
         }
-        let gain = ((distance / 0.0254 - 800.) / 2200.).clamp(0., 1.) * -30.;
+        let mut gain = -35. * self.obstruction * obstruction;
+        if self.distance_low_pass {
+            gain = gain.min(((distance / 0.0254 - 800.) / 2200.).clamp(0., 1.) * -30.);
+        }
+        if self.large && obstruction < 1. {
+            gain *= (distance / (1000. * 0.0254)).clamp(0., 1.);
+        }
         1. + gain / 35.
     }
     fn range(&self, dry: f32) -> f32 {
@@ -735,9 +738,6 @@ impl NativeDucks {
 pub(crate) struct SemanticPlayback {
     pub(crate) accepted: bool,
     completed: bool,
-    dry_done: Option<Arc<AtomicBool>>,
-    wet: Option<Arc<AtomicU32>>,
-    filter: Option<Arc<AtomicU32>>,
     voice: Option<Arc<reverb::VoiceControl>>,
     obstruction: f32,
     obstruction_target: f32,
@@ -1252,18 +1252,6 @@ fn play(
             mixer.random() as f32 * 3.0517578e-05
         };
         let speed = sound.pitch[0] + (sound.pitch[1] - sound.pitch[0]) * fraction;
-        let semantic = SemanticPlayback {
-            accepted: false,
-            completed: false,
-            dry_done: Some(Arc::new(AtomicBool::new(false))),
-            wet: Some(Arc::new(AtomicU32::new(
-                (native.reverb_send / 100.).to_bits(),
-            ))),
-            filter: Some(Arc::new(AtomicU32::new(1_f32.to_bits()))),
-            voice: None,
-            obstruction: 0.,
-            obstruction_target: 0.,
-        };
         commands.entity(entity).remove::<SoundRequest>().insert((
             PlayingSound {
                 alias: request.alias.clone(),
@@ -1290,7 +1278,7 @@ fn play(
                 ..default()
             },
             Transform::from_translation(position),
-            semantic,
+            SemanticPlayback::default(),
             PendingRoom(server.load(sound.path.clone())),
         ));
         lifetimes.0.insert(entity, false);
@@ -1447,11 +1435,6 @@ fn maintain(
         } else {
             0.
         };
-        let falloff = if native.spatial {
-            SoundCurve::falloff(&native.curves, distance, sound.distance_min, sound.distance)
-        } else {
-            1.
-        };
         let mut gain = settings.gain(sound.channel).powi(2) * ducks.gain(native.duck_group);
         if native.spatial && native.obstruction > 0. && !playback.paused {
             if !semantic.accepted
@@ -1484,23 +1467,6 @@ fn maintain(
             }
             semantic.obstruction += (semantic.obstruction_target - semantic.obstruction)
                 .clamp(-time.delta_secs() * 6., time.delta_secs() * 6.);
-        }
-        if let Some(filter) = &semantic.filter {
-            let mut spatial_filter = native.distance_filter(distance);
-            if native.spatial {
-                let mut gain = (spatial_filter - 1.) * 35.;
-                gain = gain.min(-35. * native.obstruction * semantic.obstruction);
-                if native.large && semantic.obstruction < 1. {
-                    gain *= (distance / (1000. * 0.0254)).clamp(0., 1.);
-                }
-                spatial_filter = 1. + gain / 35.;
-            }
-            filter.store(
-                ducks.filter[native.duck_group as usize]
-                    .min(spatial_filter)
-                    .to_bits(),
-                Ordering::Relaxed,
-            );
         }
         sound.priority = native.priority_distance(distance, sound.priority_range);
         if regular.is_some() && !playback.paused && sound.stop_remaining.is_none() {
@@ -1537,21 +1503,6 @@ fn maintain(
                 commands.entity(entity).remove::<SoundFade>();
             }
         }
-        let source_gain = (sound.base * gain * control.map_or(1., |control| control.volume))
-            .clamp(0., 1.);
-        if let Some(wet) = &semantic.wet {
-            let [minimum, maximum] = native.wet_distance;
-            let gain = SoundCurve::falloff(&native.reverb_curves, distance, minimum, maximum);
-            wet.store(
-                (source_gain * native.reverb_send / 100.
-                    * gain
-                    * (1.
-                        - semantic.obstruction
-                            * (1. - (0.75 + native.obstruction * 0.5).clamp(0., 1.))))
-                .to_bits(),
-                Ordering::Relaxed,
-            );
-        }
         if regular.is_some() && !playback.paused && !semantic.accepted {
             semantic.accepted = true;
             events.write(PlaybackEvent {
@@ -1561,9 +1512,9 @@ fn maintain(
         }
         let empty = regular.as_ref().is_some_and(|s| s.empty());
         let dry_done = semantic
-            .dry_done
+            .voice
             .as_ref()
-            .is_some_and(|done| done.load(Ordering::Acquire));
+            .is_some_and(|voice| voice.done.load(Ordering::Acquire));
         if !sound.looping && !semantic.completed && (dry_done || empty) {
             semantic.completed = true;
             lifetimes.0.insert(entity, true);
@@ -1576,15 +1527,31 @@ fn maintain(
             commands.entity(entity).try_despawn();
             continue;
         }
-        let volume = source_gain
-            * falloff
-            * (1. - semantic.obstruction * (native.obstruction * 0.5 - 0.25).max(0.))
-            * game
+        if let Some(voice) = &semantic.voice {
+            let source_gain = (sound.base * gain * control.map_or(1., |control| control.volume))
+                .clamp(0., 1.);
+            let falloff = if native.spatial {
+                SoundCurve::falloff(&native.curves, distance, sound.distance_min, sound.distance)
+            } else {
+                1.
+            };
+            let bus = game
                 .audio
                 .master
                 .as_ref()
                 .map_or(1., |master| master.buses[native.bus as usize]);
-        if let Some(voice) = &semantic.voice {
+            let volume = source_gain
+                * falloff
+                * (1. - semantic.obstruction * (native.obstruction * 0.5 - 0.25).max(0.))
+                * bus;
+            let [minimum, maximum] = native.wet_distance;
+            let wet = source_gain * native.reverb_send / 100.
+                * SoundCurve::falloff(&native.reverb_curves, distance, minimum, maximum)
+                * (1. - semantic.obstruction * (1. - (0.75 + native.obstruction * 0.5).clamp(0., 1.)));
+            let filter = ducks.filter[native.duck_group as usize]
+                .min(native.spatial_filter(distance, semantic.obstruction));
+            voice.filter.store(filter.to_bits(), Ordering::Relaxed);
+            voice.wet.store(wet.to_bits(), Ordering::Relaxed);
             let speed = pitch_speed(sound.speed * control.map_or(1., |control| control.pitch));
             voice.dry.store(volume.to_bits(), Ordering::Relaxed);
             if voice.positioned {
@@ -1598,11 +1565,12 @@ fn maintain(
             voice.speed.store(speed.to_bits(), Ordering::Relaxed);
             voice.paused.store(playback.paused, Ordering::Release);
         }
-        if let Some(sink) = regular {
-            if playback.paused && !sink.is_paused() {
+        if let Some(sink) = regular
+            && playback.paused != sink.is_paused()
+        {
+            if playback.paused {
                 sink.pause();
-            }
-            if !playback.paused && sink.is_paused() {
+            } else {
                 sink.play();
             }
         }
@@ -1685,17 +1653,7 @@ fn route(
         let input = streams.get(&pending.0);
         if let Some(input) = input {
             let native = &game.audio.aliases[&sound.alias].native[sound.native];
-            let voice = Arc::new(reverb::VoiceControl::new(
-                semantic.wet.as_ref().unwrap().clone(),
-                semantic.filter.as_ref().unwrap().clone(),
-                if native.panning {
-                    [[1.; 2]; 2]
-                } else {
-                    native.pan
-                },
-                semantic.dry_done.as_ref().unwrap().clone(),
-                native.spatial && native.panning,
-            ));
+            let voice = Arc::new(reverb::VoiceControl::new(native));
             room.enqueue(input, sound.looping, voice.clone());
             if !room.started {
                 let bus = buses.add(room.start_bus(game.audio.master.as_ref()));
@@ -1705,10 +1663,7 @@ fn route(
                     PlaybackSettings::ONCE,
                 ));
             }
-            let clip = assets.add(reverb::RoomClip::new(
-                semantic.dry_done.as_ref().unwrap().clone(),
-                voice.clone(),
-            ));
+            let clip = assets.add(reverb::RoomClip(voice.clone()));
             semantic.voice = Some(voice);
             commands
                 .entity(entity)

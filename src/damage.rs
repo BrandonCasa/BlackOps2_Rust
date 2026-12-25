@@ -383,35 +383,26 @@ pub(crate) fn resolve(
             continue;
         }
         if !player
-            && !matches!(impact.source, ImpactSource::Status(_))
             && matches!(impact.category, DamageCategory::Fire)
+            && let ImpactSource::Weapon(id) | ImpactSource::Projectile(id) = &impact.source
+            && let Some((damage, burn)) = crate::combat_effects::staff_fire_damage(id, base_amount)
         {
-            if let ImpactSource::Weapon(id) | ImpactSource::Projectile(id) = &impact.source
-                && let Some((damage, multiplier)) =
-                    crate::combat_effects::staff_fire_damage(id, base_amount)
-            {
-                impact.amount = damage;
-                if panzer.is_none()
-                    && let Some(wounds) = wounds.as_mut()
+            impact.amount = damage;
+            if panzer.is_none() && let Some(wounds) = wounds.as_mut() {
+                let current = health.current().unwrap_or(0);
+                if id.0.contains("upgraded")
+                    && base_amount > 1
+                    && damage > current
+                    && session.random() % 2 == 0
                 {
-                    if id.0.contains("upgraded")
-                        && multiplier > 0.5
-                        && impact.amount > health.current().unwrap_or(0)
-                        && session.random() % 2 == 0
-                    {
-                        wounds.disintegrated = true;
-                        wounds.burning = 0.;
-                        wounds.burned = false;
-                        wounds.initial_fire = None;
-                        let _ = session.random();
-                        impact.amount = health.current().unwrap_or(0);
-                    } else if wounds.burning <= 0. {
-                        wounds.ignite(impact.attacker, id.clone(), multiplier);
-                        let mut delayed = impact.clone();
-                        delayed.source = ImpactSource::Status(id.clone());
-                        wounds.initial_fire = Some((0.5, delayed));
-                        continue;
-                    }
+                    wounds.disintegrate();
+                    let _ = session.random();
+                    impact.amount = current;
+                } else if wounds.burning <= 0. {
+                    wounds.ignite(impact.attacker, id.clone(), burn);
+                    impact.source = ImpactSource::Status(id.clone());
+                    wounds.initial_fire = Some((0.5, impact));
+                    continue;
                 }
             }
         }

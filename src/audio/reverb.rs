@@ -225,36 +225,30 @@ impl Network {
     }
 }
 pub(super) struct VoiceControl {
-    pub(super) gain: Arc<AtomicU32>,
-    pub(super) filter: Arc<AtomicU32>,
+    pub(super) wet: AtomicU32,
+    pub(super) filter: AtomicU32,
     pub(super) speed: AtomicU32,
     pub(super) paused: AtomicBool,
     pub(super) stopped: AtomicBool,
     pub(super) dry: AtomicU32,
     pub(super) spatial: [AtomicU32; 2],
-    pub(super) done: Arc<AtomicBool>,
+    pub(super) done: AtomicBool,
     pub(super) positioned: bool,
     pan: [[f32; 2]; 2],
 }
 impl VoiceControl {
-    pub(super) fn new(
-        gain: Arc<AtomicU32>,
-        filter: Arc<AtomicU32>,
-        pan: [[f32; 2]; 2],
-        done: Arc<AtomicBool>,
-        positioned: bool,
-    ) -> Self {
+    pub(super) fn new(native: &super::NativeSound) -> Self {
         Self {
-            gain,
-            filter,
+            wet: AtomicU32::new(0),
+            filter: AtomicU32::new(1_f32.to_bits()),
             speed: AtomicU32::new(1_f32.to_bits()),
             paused: AtomicBool::new(true),
             stopped: AtomicBool::new(false),
             dry: AtomicU32::new(0),
             spatial: std::array::from_fn(|_| AtomicU32::new(1_f32.to_bits())),
-            done,
-            positioned,
-            pan,
+            done: AtomicBool::new(false),
+            positioned: native.spatial && native.panning,
+            pan: if native.panning { [[1.; 2]; 2] } else { native.pan },
         }
     }
 }
@@ -381,7 +375,7 @@ impl WetMixer {
                         sample[channel] * gain
                     };
                 }
-                let gain = (f32::from_bits(voice.control.gain.load(Ordering::Relaxed)) * preset.1)
+                let gain = (f32::from_bits(voice.control.wet.load(Ordering::Relaxed)) * preset.1)
                     .clamp(0., 1.);
                 input[0] += sample[0] * gain;
                 input[2] += sample[1] * gain;
@@ -462,32 +456,18 @@ impl Source for BusSamples {
     }
 }
 #[derive(Asset, TypePath)]
-pub(super) struct RoomClip {
-    dry_done: Arc<AtomicBool>,
-    control: Arc<VoiceControl>,
-}
-impl RoomClip {
-    pub(super) fn new(dry_done: Arc<AtomicBool>, control: Arc<VoiceControl>) -> Self {
-        Self { dry_done, control }
-    }
-}
+pub(super) struct RoomClip(pub(super) Arc<VoiceControl>);
 impl Decodable for RoomClip {
     type Decoder = RoomSamples;
     fn decoder(&self) -> RoomSamples {
-        RoomSamples {
-            dry_done: self.dry_done.clone(),
-            control: self.control.clone(),
-        }
+        RoomSamples(self.0.clone())
     }
 }
-pub(super) struct RoomSamples {
-    dry_done: Arc<AtomicBool>,
-    control: Arc<VoiceControl>,
-}
+pub(super) struct RoomSamples(Arc<VoiceControl>);
 impl Iterator for RoomSamples {
     type Item = Sample;
     fn next(&mut self) -> Option<Sample> {
-        if self.dry_done.load(Ordering::Acquire) || self.control.stopped.load(Ordering::Acquire) {
+        if self.0.done.load(Ordering::Acquire) || self.0.stopped.load(Ordering::Acquire) {
             return None;
         }
         Some(0.)

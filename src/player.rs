@@ -494,15 +494,6 @@ pub(crate) fn move_player(
             - feet.y)
             .max(0.);
         let diving = mobility.dive.is_some();
-        landings.write(crate::movement::Landing {
-            owner: entity,
-            position: feet,
-            height,
-            impact_height,
-            speed: mobility.fall_speed,
-            diving,
-            surface_flags,
-        });
         let protected = definition
             .content
             .perks
@@ -515,6 +506,15 @@ pub(crate) fn move_player(
             surface_flags,
             m,
         );
+        landings.write(crate::movement::Landing {
+            owner: entity,
+            position: feet,
+            height,
+            impact_height,
+            speed: mobility.fall_speed,
+            diving,
+            damage_percent: percent,
+        });
         let (impact_scale, recovery) =
             crate::movement::physics::landing_response(impact_height, percent, slick);
         player.velocity *= impact_scale;

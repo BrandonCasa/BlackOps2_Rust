@@ -2,21 +2,30 @@ use crate::{
     GameState,
     assets::GameDefinition,
     gameplay::{GameStep, SessionEntity},
-    origins::content::{WeaponDefinition, WeaponId},
+    origins::{DamageCategory, WeaponDefinition, WeaponId},
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
 
+const PROJECTILE_RADIUS: f32 = 0.0254;
+const FIRE_SHOT_INTERVAL: f32 = 0.35;
+
+#[derive(Clone, Copy)]
+enum Flight {
+    Standard,
+    WindCone { cosine: f32, damage: u32 },
+    LightningBall { range: f32 },
+}
+
 #[derive(Component)]
-pub struct WeaponProjectile {
-    pub owner: Entity,
-    pub weapon: WeaponId,
-    pub velocity: Vec3,
-    pub remaining: f32,
-    pub radius: f32,
+pub(crate) struct WeaponProjectile {
+    owner: Entity,
+    weapon_index: usize,
+    flight: Flight,
+    velocity: Vec3,
+    remaining: f32,
     trail: Option<Entity>,
     traveled: f32,
-    initialized: bool,
     detonate: bool,
 }
 impl WeaponProjectile {
@@ -30,7 +39,7 @@ impl WeaponProjectile {
         crate::environment::support::EnvironmentalHit {
             target,
             attacker: self.owner,
-            weapon: self.weapon.clone(),
+            weapon: weapon.id.clone(),
             category: weapon.category,
             native_mod: crate::environment::support::weapon_damage_mod(Some(weapon), false),
             amount: weapon.damage,
@@ -42,42 +51,70 @@ impl WeaponProjectile {
 #[derive(Component)]
 struct AdditionalFireShots {
     owner: Entity,
-    weapon: WeaponId,
-    remaining: u32,
+    weapon_index: usize,
+    shots: std::ops::Range<u32>,
     delay: f32,
 }
+
 pub fn spawn(
     commands: &mut Commands,
     owner: Entity,
-    weapon: &WeaponDefinition,
+    game: &GameDefinition,
+    weapon_index: usize,
     origin: Vec3,
     direction: Dir3,
 ) {
-    spawn_one(commands, owner, weapon, origin, direction);
-    if weapon.id.0.contains("staff_fire_upgraded2") || weapon.id.0.contains("staff_fire_upgraded3")
-    {
-        commands.spawn((
-            SessionEntity,
-            AdditionalFireShots {
-                owner,
-                weapon: weapon.id.clone(),
-                remaining: if weapon.id.0.contains("upgraded3") {
-                    2
-                } else {
-                    1
+    let weapon = &game.content.weapons[weapon_index];
+    let flight = match (weapon.category, weapon.staff_tier()) {
+        (DamageCategory::Wind, Some(1)) => {
+            let (angle, damage) = if weapon.id.0.ends_with("_upgraded_zm") {
+                (60_f32, 3300)
+            } else {
+                (45_f32, 2050)
+            };
+            Flight::WindCone {
+                cosine: angle.to_radians().cos(),
+                damage,
+            }
+        }
+        (DamageCategory::Lightning, Some(tier @ 2..=3)) => Flight::LightningBall {
+            range: if tier == 3 { 30.48 } else { 20.32 },
+        },
+        (DamageCategory::Fire, Some(tier @ 2..=3)) => {
+            commands.spawn((
+                SessionEntity,
+                AdditionalFireShots {
+                    owner,
+                    weapon_index,
+                    shots: 1..tier,
+                    delay: FIRE_SHOT_INTERVAL,
                 },
-                delay: 0.35,
-            },
-        ));
-    }
+            ));
+            Flight::Standard
+        }
+        _ => Flight::Standard,
+    };
+    spawn_one(
+        commands,
+        owner,
+        game,
+        weapon_index,
+        origin,
+        direction,
+        flight,
+    );
 }
+
 fn spawn_one(
     commands: &mut Commands,
     owner: Entity,
-    weapon: &WeaponDefinition,
+    game: &GameDefinition,
+    weapon_index: usize,
     origin: Vec3,
     direction: Dir3,
+    flight: Flight,
 ) {
+    let weapon = &game.content.weapons[weapon_index];
     let velocity = *direction * weapon.mechanics.projectile_speed
         + Vec3::Y * weapon.mechanics.projectile_up_speed;
     let pose = Transform::from_translation(origin)
@@ -91,13 +128,12 @@ fn spawn_one(
     commands.entity(entity).insert((
         WeaponProjectile {
             owner,
-            weapon: weapon.id.clone(),
+            weapon_index,
+            flight,
             velocity,
             remaining: weapon.mechanics.projectile_lifetime,
-            radius: 0.0254,
             trail,
             traveled: 0.,
-            initialized: false,
             detonate: false,
         },
         SessionEntity,
@@ -124,7 +160,7 @@ impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<ProjectileImpact>().add_systems(
             FixedUpdate,
-            (additional, flight, remote_revive)
+            (additional, launch_staff, flight, remote_revive)
                 .chain()
                 .in_set(GameStep::Combat)
                 .after(crate::gameplay::combat)
@@ -139,107 +175,195 @@ fn additional(
     game: Res<GameDefinition>,
     mut session: ResMut<crate::gameplay::Session>,
     mut sequences: Query<(Entity, &mut AdditionalFireShots)>,
-    players: Query<(
-        &crate::player::Player,
-        &Transform,
-        &crate::weapons::WeaponInventory,
-        &crate::movement::MotionFeedback,
-        &crate::life::Vitality,
-        Has<crate::actions::HandReservation>,
-        Option<&crate::crafting::BuildableInventory>,
-        Has<crate::robots::StompReaction>,
-        Has<crate::robots::RobotTransit>,
-        Has<crate::tank::TankRescue>,
-    )>,
+    players: Query<
+        (
+            &crate::player::Player,
+            &Transform,
+            &crate::weapons::WeaponInventory,
+            &crate::movement::MotionFeedback,
+            &crate::life::Vitality,
+            Option<&crate::crafting::BuildableInventory>,
+        ),
+        (
+            Without<crate::actions::HandReservation>,
+            Without<crate::robots::StompReaction>,
+            Without<crate::robots::RobotTransit>,
+            Without<crate::tank::TankRescue>,
+        ),
+    >,
     mut shot_effects: MessageWriter<crate::native_fx::shooting::Shot>,
 ) {
     for (entity, mut sequence) in &mut sequences {
-        let Ok((
-            player,
-            pose,
-            inventory,
-            feedback,
-            health,
-            reserved,
-            buildables,
-            stomp,
-            robot_transit,
-            tank_rescue,
-        )) = players.get(sequence.owner)
+        let Ok((player, pose, inventory, feedback, health, buildables)) =
+            players.get(sequence.owner)
         else {
             commands.entity(entity).despawn();
             continue;
         };
-        if health.state() != crate::life::LifeState::Standing
-            || reserved
-            || buildables.is_some_and(|e| e.shield_held)
-            || stomp
-            || robot_transit
-            || tank_rescue
-            || !inventory
-                .active()
-                .is_some_and(|w| w.definition.0 == "weapon.staff_fire_upgraded_zm")
-        {
+        let Some(held) = inventory.active().filter(|w| {
+            w.definition.0 == "weapon.staff_fire_upgraded_zm"
+                && health.state() == crate::life::LifeState::Standing
+                && !buildables.is_some_and(|e| e.shield_held)
+        }) else {
             commands.entity(entity).despawn();
             continue;
-        }
+        };
         sequence.delay -= time.delta_secs();
         if sequence.delay > 0. {
             continue;
         }
-        if let Some(weapon) = game
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == sequence.weapon)
-        {
-            let count = if weapon.id.0.ends_with("upgraded3_zm") { 3 } else { 2 };
-            let index = count - sequence.remaining;
-            let yaw = (session.random() as f32 / u32::MAX as f32 * 30. - 15.).to_radians();
-            let rotation = Quat::from_rotation_y(yaw)
-                * feedback.view_rotation(player, inventory.recoil)
-                * Quat::from_rotation_x((-5. * index as f32).to_radians());
-            let origin = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5)
-                + feedback.view_bob(player.yaw, 1.);
-            crate::audio::binding(
-                &mut commands,
-                &game,
-                &format!("{}.shot", sequence.weapon.0),
-                crate::audio::SoundSource::Entity {
-                    entity: sequence.owner,
-                    offset: origin - pose.translation,
-                },
-            );
-            shot_effects.write(crate::native_fx::shooting::Shot {
-                owner: sequence.owner,
-                weapon: sequence.weapon.clone(),
-                view_weapon: inventory
-                    .active()
-                    .expect("active staff sequence")
-                    .definition
-                    .clone(),
-                left: false,
-                origin,
-                end: None,
-                muzzle: true,
-                eject: true,
-                last: false,
-            });
-            spawn_one(
-                &mut commands,
-                sequence.owner,
-                weapon,
-                origin,
-                Dir3::new(rotation * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z),
-            );
-        }
-        sequence.remaining -= 1;
-        sequence.delay += 0.35;
-        if sequence.remaining == 0 {
+        let weapon = &game.content.weapons[sequence.weapon_index];
+        let index = sequence.shots.next().expect("pending fire shot");
+        let yaw = (session.random() as f32 / u32::MAX as f32 * 30. - 15.).to_radians();
+        let rotation = Quat::from_rotation_y(yaw)
+            * feedback.view_rotation(player, inventory.recoil)
+            * Quat::from_rotation_x((-5. * index as f32).to_radians());
+        let origin = pose.translation
+            + Vec3::Y * (player.eye_height - player.height * 0.5)
+            + feedback.view_bob(player.yaw, 1.);
+        crate::audio::binding(
+            &mut commands,
+            &game,
+            &format!("{}.shot", weapon.id.0),
+            crate::audio::SoundSource::Entity {
+                entity: sequence.owner,
+                offset: origin - pose.translation,
+            },
+        );
+        shot_effects.write(crate::native_fx::shooting::Shot {
+            owner: sequence.owner,
+            weapon: weapon.id.clone(),
+            view_weapon: held.definition.clone(),
+            left: false,
+            origin,
+            end: None,
+            muzzle: true,
+            eject: true,
+            last: false,
+        });
+        spawn_one(
+            &mut commands,
+            sequence.owner,
+            &game,
+            sequence.weapon_index,
+            origin,
+            Dir3::new(rotation * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z),
+            Flight::Standard,
+        );
+        sequence.delay += FIRE_SHOT_INTERVAL;
+        if sequence.shots.is_empty() {
             commands.entity(entity).despawn();
         }
     }
 }
+
+fn launch_staff(
+    mut commands: Commands,
+    game: Res<GameDefinition>,
+    added: Query<(Entity, &WeaponProjectile, &Transform), Added<WeaponProjectile>>,
+    targets: crate::hit_regions::RayTargets,
+    zombies: Query<(), With<crate::enemies::Zombie>>,
+    query: SpatialQuery,
+    environmental: crate::environment::support::ShootableTargets,
+    mut environment_hits: MessageWriter<crate::environment::support::EnvironmentalHit>,
+    mut damage: ResMut<crate::damage::DamageQueue>,
+    mut cone: Local<Vec<(Entity, Dir3, f32)>>,
+) {
+    for (entity, projectile, pose) in &added {
+        if matches!(projectile.flight, Flight::Standard) {
+            continue;
+        }
+        let weapon = &game.content.weapons[projectile.weapon_index];
+        let direction = Dir3::new(projectile.velocity).unwrap_or(Dir3::NEG_Z);
+        if let Flight::WindCone {
+            cosine,
+            damage: amount,
+        } = projectile.flight
+        {
+            // Puzzle brushes use projectile range even beyond the damage cone.
+            if let Some((target, distance)) = crate::environment::support::cast(
+                &environmental,
+                &query,
+                projectile.owner,
+                pose.translation,
+                direction,
+                weapon.mechanics.projectile_speed * weapon.mechanics.projectile_lifetime,
+            ) {
+                environment_hits.write(projectile.environment_hit(
+                    weapon,
+                    target,
+                    pose.translation + *direction * distance,
+                    direction,
+                ));
+            }
+            cone.clear();
+            cone.extend(targets.iter().filter_map(|(target, health, actor, _)| {
+                if !zombies.contains(target) || health.state() != crate::life::LifeState::ActorAlive
+                {
+                    return None;
+                }
+                let delta = actor.translation - pose.translation;
+                let (ray, distance) = Dir3::new_and_length(delta).ok()?;
+                (distance <= 10.16 && ray.dot(*direction) >= cosine)
+                    .then_some((target, ray, distance))
+            }));
+            cone.sort_unstable_by(|a, b| {
+                a.2.total_cmp(&b.2)
+                    .then_with(|| a.0.to_bits().cmp(&b.0.to_bits()))
+            });
+            let mut hits = 0;
+            for &(target, ray, distance) in cone.iter() {
+                if query
+                    .cast_ray_predicate(
+                        pose.translation,
+                        ray,
+                        distance,
+                        true,
+                        &crate::environment::solids([]),
+                        &|other| other != projectile.owner && !targets.contains(other),
+                    )
+                    .is_some()
+                {
+                    continue;
+                }
+                damage.0.push(crate::damage::Impact {
+                    point: None,
+                    attacker: projectile.owner,
+                    target,
+                    source: crate::damage::ImpactSource::Weapon(weapon.id.clone()),
+                    category: weapon.category,
+                    region: crate::weapons::HitRegion::Torso,
+                    amount,
+                });
+                hits += 1;
+                if hits == 12 {
+                    break;
+                }
+            }
+        }
+        if let Flight::LightningBall { range } = projectile.flight {
+            let distance = query
+                .cast_ray_predicate(
+                    pose.translation,
+                    direction,
+                    range,
+                    true,
+                    &crate::environment::solids([entity, projectile.owner]),
+                    &|other| !targets.contains(other),
+                )
+                .map_or(range, |hit| (hit.distance - PROJECTILE_RADIUS).max(0.));
+            crate::staff_fields::traveling(
+                &mut commands,
+                projectile.owner,
+                weapon,
+                pose.translation,
+                direction,
+                pose.translation + *direction * distance,
+            );
+        }
+    }
+}
+
 pub(crate) fn flight(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -253,7 +377,6 @@ pub(crate) fn flight(
         ),
     >,
     targets: crate::hit_regions::RayTargets,
-    zombies: Query<(), With<crate::enemies::Zombie>>,
     (query, surfaces, armor): (
         SpatialQuery,
         Query<&crate::movement::physics::SurfaceFlags>,
@@ -267,126 +390,14 @@ pub(crate) fn flight(
     ),
     mut environment_hits: MessageWriter<crate::environment::support::EnvironmentalHit>,
     mut impacts: MessageWriter<ProjectileImpact>,
+    mut shape: Local<Option<Collider>>,
 ) {
     for (entity, mut projectile, mut pose) in &mut projectiles {
-        let Some(weapon) = game
-            .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == projectile.weapon)
-        else {
-            commands.entity(entity).despawn();
-            continue;
-        };
+        let weapon = &game.content.weapons[projectile.weapon_index];
         let dt = time.delta_secs().min(projectile.remaining.max(0.));
         projectile.remaining -= time.delta_secs();
         let direction = Dir3::new(projectile.velocity).unwrap_or(Dir3::NEG_Z);
         pose.rotation = Quat::from_rotation_arc(Vec3::X, *direction);
-        let wind_blast = matches!(
-            weapon.id.0.as_str(),
-            "weapon.staff_air_zm" | "weapon.staff_air_upgraded_zm"
-        );
-        let lightning_range = match weapon.id.0.as_str() {
-            "weapon.staff_lightning_upgraded2_zm" => Some(20.32),
-            "weapon.staff_lightning_upgraded3_zm" => Some(30.48),
-            _ => None,
-        };
-        if !projectile.initialized {
-            projectile.initialized = true;
-            if wind_blast {
-                // Puzzle brushes use projectile range even beyond the damage cone.
-                if let Some((target, distance)) = crate::environment::support::cast(
-                    &environmental,
-                    &query,
-                    projectile.owner,
-                    pose.translation,
-                    direction,
-                    weapon.mechanics.projectile_speed * weapon.mechanics.projectile_lifetime,
-                ) {
-                    environment_hits.write(projectile.environment_hit(
-                        weapon,
-                        target,
-                        pose.translation + *direction * distance,
-                        direction,
-                    ));
-                }
-                let cosine = if weapon.id.0.contains("upgraded") {
-                    60_f32
-                } else {
-                    45_f32
-                }
-                .to_radians()
-                .cos();
-                let mut cone: Vec<_> = targets
-                    .iter()
-                    .filter(|(target, health, _, _)| {
-                        zombies.contains(*target)
-                            && health.state() == crate::life::LifeState::ActorAlive
-                    })
-                    .filter_map(|(target, _, actor, _)| {
-                        let delta = actor.translation - pose.translation;
-                        let distance = delta.length();
-                        let ray = Dir3::new(delta).ok()?;
-                        (distance <= 10.16 && ray.dot(*direction) >= cosine)
-                            .then_some((target, ray, distance))
-                    })
-                    .collect();
-                cone.sort_unstable_by(|a, b| {
-                    a.2.total_cmp(&b.2)
-                        .then_with(|| a.0.to_bits().cmp(&b.0.to_bits()))
-                });
-                let mut hits = 0;
-                for (target, ray, distance) in cone {
-                    if query.cast_ray_predicate(
-                        pose.translation,
-                        ray,
-                        distance,
-                        true,
-                        &crate::environment::solids([]),
-                        &|other| other != projectile.owner && !targets.contains(other),
-                    ).is_some() {
-                        continue;
-                    }
-                    damage.0.push(crate::damage::Impact {
-                        point: None,
-                        attacker: projectile.owner,
-                        target,
-                        source: crate::damage::ImpactSource::Weapon(projectile.weapon.clone()),
-                        category: weapon.category,
-                        region: crate::weapons::HitRegion::Torso,
-                        amount: if weapon.id.0.contains("upgraded") {
-                            3300
-                        } else {
-                            2050
-                        },
-                    });
-                    hits += 1;
-                    if hits == 12 {
-                        break;
-                    }
-                }
-            }
-            if let Some(range) = lightning_range {
-                let distance = query
-                    .cast_ray_predicate(
-                        pose.translation,
-                        direction,
-                        range,
-                        true,
-                        &crate::environment::solids([entity, projectile.owner]),
-                        &|other| !targets.contains(other),
-                    )
-                    .map_or(range, |hit| (hit.distance - projectile.radius).max(0.));
-                crate::staff_fields::traveling(
-                    &mut commands,
-                    projectile.owner,
-                    weapon,
-                    pose.translation,
-                    direction,
-                    pose.translation + *direction * distance,
-                );
-            }
-        }
         let gravity_step = if weapon.mechanics.projectile_bounce
             || weapon.mechanics.weapon_class.as_deref() == Some("grenade")
         {
@@ -407,7 +418,7 @@ pub(crate) fn flight(
             distance,
         );
         let solid = query.cast_shape_predicate(
-            &Collider::sphere(projectile.radius),
+            shape.get_or_insert_with(|| Collider::sphere(PROJECTILE_RADIUS)),
             pose.translation,
             Quat::IDENTITY,
             direction,
@@ -427,45 +438,22 @@ pub(crate) fn flight(
         let actor_distance = actor.map_or(f32::INFINITY, |hit| hit.hit.distance);
         let environment_distance = environment.map_or(f32::INFINITY, |(_, distance)| distance);
         let impact_distance = solid_distance.min(actor_distance).min(environment_distance);
-        if wind_blast {
-            if impact_distance.is_finite() {
-                let point = pose.translation + *direction * impact_distance;
-                crate::audio::binding(
-                    &mut commands,
-                    &game,
-                    &format!("{}.explode", weapon.id.0),
-                    crate::audio::SoundSource::World(point),
-                );
-                let normal = solid
-                    .filter(|hit| hit.distance == impact_distance)
-                    .map_or(-*direction, |hit| hit.normal1);
-                if let Some(effect) = &weapon.mechanics.projectile_effect {
-                    crate::native_fx::emit(
-                        &mut commands,
-                        effect,
-                        effects.explosion_pose(point, normal),
-                    );
-                }
-            } else if projectile.remaining > 0. {
-                pose.translation += delta;
-                continue;
-            }
-            commands.entity(entity).despawn();
-            continue;
+        let wind_blast = matches!(projectile.flight, Flight::WindCone { .. });
+        if !wind_blast {
+            crate::environment::support::trace_damage(
+                &trigger_targets,
+                &query,
+                &mut environment_hits,
+                projectile.owner,
+                &weapon.id,
+                weapon.category,
+                crate::environment::support::weapon_damage_mod(Some(weapon), false),
+                weapon.damage,
+                pose.translation,
+                direction,
+                distance.min(impact_distance),
+            );
         }
-        crate::environment::support::trace_damage(
-            &trigger_targets,
-            &query,
-            &mut environment_hits,
-            projectile.owner,
-            &projectile.weapon,
-            weapon.category,
-            crate::environment::support::weapon_damage_mod(Some(weapon), false),
-            weapon.damage,
-            pose.translation,
-            direction,
-            distance.min(impact_distance),
-        );
         if !projectile.detonate && !impact_distance.is_finite() && projectile.remaining > 0. {
             pose.translation += delta;
             projectile.traveled += distance;
@@ -478,7 +466,7 @@ pub(crate) fn flight(
             && let Some(hit) = solid
         {
             let normal = hit.normal1;
-            pose.translation += *direction * hit.distance + normal * (projectile.radius + 0.003);
+            pose.translation += *direction * hit.distance + normal * (PROJECTILE_RADIUS + 0.003);
             projectile.velocity =
                 (projectile.velocity - 2. * projectile.velocity.dot(normal) * normal) * 0.5;
             projectile.detonate = true;
@@ -488,7 +476,7 @@ pub(crate) fn flight(
             pose.translation
         } else if !impact_distance.is_finite() {
             if !weapon.mechanics.projectile_bounce
-                && !matches!(weapon.category, crate::origins::DamageCategory::Ice)
+                && !matches!(weapon.category, DamageCategory::Ice)
             {
                 commands.entity(entity).despawn();
                 continue;
@@ -500,9 +488,24 @@ pub(crate) fn flight(
         if let Some(trail) = projectile.trail {
             crate::native_fx::finish_trail(&mut commands, trail, pose.with_translation(center));
         }
+        if wind_blast {
+            let normal = solid
+                .filter(|hit| hit.distance == impact_distance)
+                .map_or(-*direction, |hit| hit.normal1);
+            if let Some(effect) = &weapon.mechanics.projectile_effect {
+                crate::native_fx::emit(
+                    &mut commands,
+                    effect,
+                    effects.explosion_pose(center, normal),
+                );
+            }
+            projectile_sound(&mut commands, &game, weapon, center, "explode");
+            commands.entity(entity).despawn();
+            continue;
+        }
         impacts.write(ProjectileImpact {
             owner: projectile.owner,
-            weapon: projectile.weapon.clone(),
+            weapon: weapon.id.clone(),
             point: center,
         });
         let actor_impact = actor.is_some()
@@ -544,20 +547,21 @@ pub(crate) fn flight(
         }
         if environment_distance <= solid_distance && environment_distance <= actor_distance {
             if let Some((target, _)) = environment {
-                environment_hits.write(projectile.environment_hit(weapon, target, center, direction));
+                environment_hits
+                    .write(projectile.environment_hit(weapon, target, center, direction));
             }
         } else if actor_distance <= solid_distance
-            && lightning_range.is_none()
+            && matches!(projectile.flight, Flight::Standard)
             && let Some(hit) = actor
         {
-            if !matches!(weapon.category, crate::origins::DamageCategory::Fire)
+            if !matches!(weapon.category, DamageCategory::Fire)
                 || weapon.mechanics.explosion_radius <= 0.
             {
                 damage.0.push(crate::damage::Impact {
                     point: Some(hit.hit.point),
                     attacker: projectile.owner,
                     target: hit.target,
-                    source: crate::damage::ImpactSource::Projectile(projectile.weapon.clone()),
+                    source: crate::damage::ImpactSource::Projectile(weapon.id.clone()),
                     category: weapon.category,
                     region: hit.hit.region,
                     amount: crate::weapons::damage_at(
@@ -568,18 +572,13 @@ pub(crate) fn flight(
                 });
             }
         }
-        if lightning_range.is_some() {
-            crate::audio::binding(
-                &mut commands,
-                &game,
-                &format!("{}.explode", projectile.weapon.0),
-                crate::audio::SoundSource::World(center),
-            );
+        if matches!(projectile.flight, Flight::LightningBall { .. }) {
+            projectile_sound(&mut commands, &game, weapon, center, "explode");
         } else if weapon.mechanics.explosion_radius > 0. {
             blasts.0.push(crate::equipment::BlastRequest {
                 session: *session,
                 owner: projectile.owner,
-                definition: projectile.weapon.clone(),
+                definition: weapon.id.clone(),
                 center: center - *direction * 0.003,
                 radius: weapon.mechanics.explosion_radius,
                 inner_radius: 0.,
@@ -591,16 +590,26 @@ pub(crate) fn flight(
                 source: None,
             });
         } else {
-            crate::audio::binding(
-                &mut commands,
-                &game,
-                &format!("{}.impact", projectile.weapon.0),
-                crate::audio::SoundSource::World(center),
-            );
+            projectile_sound(&mut commands, &game, weapon, center, "impact");
         }
         crate::staff_fields::spawn(&mut commands, projectile.owner, weapon, center);
         commands.entity(entity).despawn();
     }
+}
+
+fn projectile_sound(
+    commands: &mut Commands,
+    game: &GameDefinition,
+    weapon: &WeaponDefinition,
+    point: Vec3,
+    event: &str,
+) {
+    crate::audio::binding(
+        commands,
+        game,
+        &format!("{}.{event}", weapon.id.0),
+        crate::audio::SoundSource::World(point),
+    );
 }
 
 fn remote_revive(
@@ -613,7 +622,7 @@ fn remote_revive(
         .read()
         .filter(|i| i.weapon.0 == "weapon.staff_revive_zm")
     {
-        let mut eligible: Vec<_> = players
+        let eligible = players
             .iter()
             .filter(|(entity, pose, health)| {
                 *entity != impact.owner
@@ -621,9 +630,8 @@ fn remote_revive(
                     && pose.translation.distance_squared(impact.point) < 0.8128_f32.powi(2)
             })
             .map(|(entity, _, _)| entity)
-            .collect();
-        eligible.sort_by_key(|e| e.to_bits());
-        if let Some(player) = eligible.last().copied() {
+            .max_by_key(|e| e.to_bits());
+        if let Some(player) = eligible {
             revive.write(crate::solo_revive::RemoteRevive {
                 player,
                 reviver: impact.owner,

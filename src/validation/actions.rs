@@ -318,6 +318,28 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
     }
 }
 
+fn loadout(
+    game: &crate::assets::GameDefinition,
+    active: &str,
+    secondary: Option<&str>,
+) -> Result<WeaponInventory, String> {
+    let weapon = |id: &str| {
+        game.content
+            .weapons
+            .iter()
+            .find(|weapon| weapon.id.0 == id)
+            .ok_or_else(|| format!("Missing {id}"))
+    };
+    let mut inventory = WeaponInventory::default();
+    if let Some(id) = secondary {
+        inventory.grant(weapon(id)?).map_err(|e| format!("{e:?}"))?;
+    }
+    inventory
+        .receive(weapon(active)?)
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(inventory)
+}
+
 fn start_at(world: &mut World, name: &str) -> Result<(), String> {
     use crate::environment::parts::{PartState, Parts};
     use crate::quests::QuestStage::*;
@@ -340,12 +362,11 @@ fn start_at(world: &mut World, name: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     if name == "combat" {
         let game = world.resource::<crate::assets::GameDefinition>();
-        let weapon = |id: &str| game.content.weapons.iter()
-            .find(|weapon| weapon.id.0 == id)
-            .ok_or_else(|| format!("Missing {id}"));
-        let mut inventory = WeaponInventory::default();
-        inventory.grant(weapon("weapon.staff_air_upgraded_zm")?).map_err(|e| format!("{e:?}"))?;
-        inventory.receive(weapon("weapon.ballista_zm")?).map_err(|e| format!("{e:?}"))?;
+        let inventory = loadout(
+            game,
+            "weapon.ballista_zm",
+            Some("weapon.staff_air_upgraded_zm"),
+        )?;
         world.entity_mut(player).insert(inventory);
         return Ok(());
     }
@@ -372,28 +393,11 @@ fn start_at(world: &mut World, name: &str) -> Result<(), String> {
     }
     let early = name == "preparation";
     let game = world.resource::<crate::assets::GameDefinition>();
-    let rifle = if early {
-        "weapon.m14_zm"
+    let mut inventory = if early {
+        loadout(game, "weapon.m14_zm", Some("weapon.c96_zm"))?
     } else {
-        "weapon.m14_upgraded_zm"
+        loadout(game, "weapon.m14_upgraded_zm", None)?
     };
-    let weapon = game
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == rifle)
-        .ok_or("Missing M14")?;
-    let mut inventory = WeaponInventory::default();
-    if early {
-        let pistol = game
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.c96_zm")
-            .ok_or("Missing C96")?;
-        inventory.grant(pistol).map_err(|e| format!("{e:?}"))?;
-    }
-    inventory.receive(weapon).map_err(|e| format!("{e:?}"))?;
     inventory.refill(&game.content.weapons);
     let pending = game.rounds.population(round);
     world.entity_mut(player).insert(inventory);

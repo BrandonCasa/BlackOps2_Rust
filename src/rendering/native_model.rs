@@ -1634,8 +1634,7 @@ fn extract_model_surfaces(
             )>,
         >,
     >,
-    entities: Extract<Query<RenderEntity>>,
-    actors: Extract<Query<&crate::enemies::ActorRig>>,
+    instances: Extract<Query<(RenderEntity, Option<&crate::enemies::ActorRig>)>>,
     mut previous_len: Local<usize>,
 ) {
     if surfaces.is_empty() {
@@ -1643,6 +1642,7 @@ fn extract_model_surfaces(
     }
     let mut extracted = Vec::with_capacity(*previous_len);
     for (entity, surface, layers) in &surfaces {
+        let mut script_owner = surface.placement;
         let geometry = match &surface.geometry {
             ModelGeometry::Static(handle) => ExtractedModelGeometry::Static(handle.id()),
             ModelGeometry::Animated {
@@ -1651,12 +1651,15 @@ fn extract_model_surfaces(
                 lod,
                 surface,
             } => {
-                let Ok(instance) = entities.get(*instance) else {
+                let Ok((instance, rig)) = instances.get(*instance) else {
                     commands
                         .entity(entity)
                         .remove::<ExtractedNativeModelSurface>();
                     continue;
                 };
+                if let Some(rig) = rig {
+                    script_owner = rig.owner();
+                }
                 ExtractedModelGeometry::Animated {
                     model: model.id(),
                     instance: instance.into(),
@@ -1681,10 +1684,7 @@ fn extract_model_surfaces(
                 first_index: surface.first_index,
                 index_count: surface.index_count,
                 placement: surface.placement.into(),
-                script_owner: actors
-                    .get(surface.placement)
-                    .map_or(surface.placement, |rig| rig.owner())
-                    .into(),
+                script_owner: script_owner.into(),
                 colors_index: surface.colors_index,
                 visibility: surface.visibility,
                 viewmodel: layers.is_some_and(|layers| layers.intersects(&RenderLayers::layer(1))),
@@ -4347,16 +4347,20 @@ fn queue_models(
                     .scripted_scene_offsets
                     .insert(view.retained_view_entity, offset);
             }
-            if material.family.script_inputs()
-                && !uniforms.script_offsets.contains_key(&surface.script_owner)
-            {
-                let source = script_owners
-                    .0
-                    .get(&surface.script_owner)
-                    .copied()
-                    .unwrap_or_default();
-                let offset = uniforms.scripts.push(&source);
-                uniforms.script_offsets.insert(surface.script_owner, offset);
+            if material.family.script_inputs() {
+                let ModelUniforms {
+                    script_offsets,
+                    scripts,
+                    ..
+                } = &mut *uniforms;
+                script_offsets.entry(surface.script_owner).or_insert_with(|| {
+                    let source = script_owners
+                        .0
+                        .get(&surface.script_owner)
+                        .copied()
+                        .unwrap_or_default();
+                    scripts.push(&source)
+                });
             }
             let object_key = (surface.placement, material.family.atlas());
             if !uniforms.object_offsets.contains_key(&object_key) {
