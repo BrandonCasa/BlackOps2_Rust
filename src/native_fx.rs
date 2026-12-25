@@ -401,6 +401,7 @@ fn spawn(
     transforms: bevy::transform::helper::TransformHelper,
     particles: Query<&Owned>,
     mut occupied: Local<EntityHashSet>,
+    fixtures: Query<(&GlobalTransform, &crate::rendering::hybrid::Fixture)>,
 ) {
     let Some(catalog) = catalog else {
         return;
@@ -441,6 +442,11 @@ fn spawn(
             *local
         };
         if emitter.next.is_empty() {
+            // The hybrid cone replaces only the flat ray sprite at a lantern lens.
+            let traced_beam = emitter.name == "maps/zombie_tomb/fx_tomb_light_md"
+                && fixtures.iter().any(|(pose, fixture)| {
+                    fixture.matches_beam(pose, parent.translation)
+                });
             if effect.flags & 1 != 0 {
                 emitter.lighting = lighting
                     .1
@@ -455,6 +461,9 @@ fn spawn(
             for e in &effect.elements {
                 let delay = integer_range(e.delay_ms, &catalog, emitter.seed, 12) * 0.001;
                 let limit = match e.spawn {
+                    _ if traced_beam && e.visuals.iter().flatten().any(|v| {
+                        v.material.as_deref() == Some("gfx_fxt_light_ray_spot")
+                    }) => 0,
                     Spawn::Loop { count, .. } => count,
                     Spawn::Once { count } => {
                         integer_range(count, &catalog, emitter.seed, 13).max(0.) as u32

@@ -155,16 +155,17 @@ fn storage_limit(limits: &WgpuLimits) -> u64 {
 struct RequestedMode(Mode);
 
 #[derive(Component)]
-pub(super) struct Fixture {
+pub(crate) struct Fixture {
     offset: Vec3,
     radius: f32,
+    spotlight: bool,
 }
 
 impl Fixture {
     pub(super) fn for_model(name: &str) -> Option<Self> {
         let (offset, radius) = match name {
             "p6_zm_tm_portable_lantern_on" => (Vec3::Z * 7.2, 2.6),
-            "p6_zm_tm_lantern_01_on" => (Vec3::NEG_Y * 6.3, 2.6),
+            "p6_zm_tm_lantern_01_on" => (Vec3::NEG_Y * 7.2, 4.0),
             "p6_zm_tm_gas_lamp_straight_on" => (Vec3::NEG_Z * 0.6, 3.0),
             "p_rus_desklamp_wmd_on" => (Vec3::new(0.6, -10.6, 11.4), 1.6),
             "p6_zm_tm_hanging_light_fixture_on" => (Vec3::NEG_Z * 10.8, 3.5),
@@ -173,7 +174,12 @@ impl Fixture {
         Some(Self {
             offset: super::world::source_frame().transform_point3(offset),
             radius,
+            spotlight: name == "p6_zm_tm_lantern_01_on",
         })
+    }
+
+    pub(crate) fn matches_beam(&self, pose: &GlobalTransform, origin: Vec3) -> bool {
+        self.spotlight && pose.transform_point(self.offset).distance_squared(origin) < 0.15 * 0.15
     }
 }
 
@@ -183,6 +189,8 @@ struct Light {
     rgb_inner: Vec4,
     direction_outer: Vec4,
     shell: f32,
+    inv_falloff_sq: f32,
+    beam_length: f32,
 }
 
 #[derive(ShaderType)]
@@ -204,16 +212,116 @@ impl Default for LightGrid {
 #[derive(Resource, Default)]
 pub(super) struct Lighting {
     grid: StorageBuffer<LightGrid>,
-    previous: Vec<Light>,
+    previous_fx: Vec<Light>,
+    beams: Vec<Light>,
     rain: f32,
+}
+
+#[derive(Default)]
+struct FixedLights {
+    lights: Vec<Light>,
+    fixture_count: usize,
+    has_source: bool,
+}
+
+impl FixedLights {
+    fn rebuild<'a>(
+        &mut self,
+        source: Option<&crate::native_fx::lighting::Source>,
+        fixtures: impl ExactSizeIterator<
+            Item = (&'a GlobalTransform, &'a Fixture, &'a InheritedVisibility),
+        >,
+    ) {
+        self.lights.clear();
+        self.fixture_count = fixtures.len();
+        self.has_source = source.is_some();
+        let axes = |v: Vec3| Vec3::new(v.x, v.z, -v.y);
+        let mut spots = Vec::new();
+        if let Some(source) = source {
+            for l in &source.primary {
+                if !matches!(l.kind, 2 | 5) || l.radius <= 0. {
+                    continue;
+                }
+                if l.kind == 2 && l.def_name.as_deref() == Some("white_light") {
+                    spots.push(self.lights.len());
+                }
+                self.lights.push(Light {
+                    position_radius: axes(l.origin).extend(l.radius) * SOURCE_UNIT_METERS,
+                    rgb_inner: l.diffuse_color.with_w(l.cos_half_fov_inner),
+                    // Native dir points back toward the source. Store outgoing axes.
+                    direction_outer: if l.kind == 2 {
+                        axes(-l.dir).extend(l.cos_half_fov_outer)
+                    } else {
+                        Vec4::ZERO
+                    },
+                    inv_falloff_sq: (l.d_attenuation * SOURCE_UNIT_METERS.powi(2))
+                        .max(0.01)
+                        .recip(),
+                    ..default()
+                });
+            }
+        }
+        for (transform, fixture, visible) in fixtures {
+            if !visible.get() || transform.affine().matrix3.determinant() == 0. {
+                continue;
+            }
+            let lens = transform.transform_point(fixture.offset);
+            let mut light = Light {
+                position_radius: lens.extend(fixture.radius),
+                rgb_inner: Vec4::new(1.8, 1.05, 0.45, 0.),
+                shell: 0.18,
+                ..default()
+            };
+            if fixture.spotlight {
+                // The glass faces model -Y, i.e. +Z after source_frame().
+                let axis = (transform.affine().matrix3 * Vec3::Z).normalize();
+                // Map spots can be offset from their lenses. Claim each once and
+                // leave unrelated projectors and omnidirectional lights alone.
+                let nearest = spots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(slot, &i)| {
+                        let candidate = self.lights[i];
+                        let d2 = candidate.position_radius.truncate().distance_squared(lens);
+                        (d2 < 1.0 && candidate.direction_outer.truncate().dot(axis) > 0.7)
+                            .then_some((slot, d2))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((slot, _)) = nearest {
+                    let spot = &mut self.lights[spots.swap_remove(slot)];
+                    spot.position_radius = lens.extend(spot.position_radius.w);
+                    spot.direction_outer = axis.extend(spot.direction_outer.w);
+                    spot.shell = 0.01;
+                    spot.beam_length = fixture.radius.min(spot.position_radius.w);
+                    continue;
+                }
+                light.direction_outer = axis.extend(0.866);
+                light.rgb_inner.w = 0.95;
+                light.shell = 0.01;
+                light.inv_falloff_sq = 1.;
+                light.beam_length = fixture.radius;
+            }
+            self.lights.push(light);
+        }
+    }
 }
 
 fn extract_lights(
     source: Extract<Option<Res<crate::native_fx::lighting::Source>>>,
     fixtures: Extract<Query<(&GlobalTransform, &Fixture, &InheritedVisibility)>>,
+    changed: Extract<
+        Query<
+            (),
+            (
+                With<Fixture>,
+                Or<(Changed<GlobalTransform>, Changed<InheritedVisibility>, Changed<Fixture>)>,
+            ),
+        >,
+    >,
     lights: Extract<Query<(&GlobalTransform, &FxOmniLight)>>,
     weather: Extract<Option<Res<Weather>>>,
     mut output: ResMut<Lighting>,
+    mut fixed: Local<FixedLights>,
     mut current: Local<Vec<Light>>,
     mut cells: Local<Vec<Vec<Light>>>,
     device: Res<RenderDevice>,
@@ -224,37 +332,18 @@ fn extract_lights(
             .as_ref()
             .is_some_and(|w| w.presented == WeatherKind::Rain),
     );
+    let rebuild = fixed.fixture_count != fixtures.iter().len()
+        || fixed.has_source != source.is_some()
+        || source.as_ref().is_some_and(|s| s.is_changed())
+        || !changed.is_empty();
+    if rebuild {
+        fixed.rebuild(source.as_deref(), fixtures.iter());
+        output.beams.clear();
+        output
+            .beams
+            .extend(fixed.lights.iter().copied().filter(|l| l.beam_length > 0.));
+    }
     current.clear();
-    let axes = |v: Vec3| Vec3::new(v.x, v.z, -v.y);
-    if let Some(source) = source.as_ref() {
-        for l in &source.primary {
-            if !matches!(l.kind, 2 | 5) || l.radius <= 0. {
-                continue;
-            }
-            current.push(Light {
-                position_radius: axes(l.origin).extend(l.radius) * SOURCE_UNIT_METERS,
-                rgb_inner: l.diffuse_color.with_w(l.cos_half_fov_inner),
-                direction_outer: if l.kind == 2 {
-                    axes(l.dir).extend(l.cos_half_fov_outer)
-                } else {
-                    Vec4::ZERO
-                },
-                shell: 0.,
-            });
-        }
-    }
-    for (transform, fixture, visible) in &fixtures {
-        if visible.get() && transform.affine().matrix3.determinant() != 0. {
-            current.push(Light {
-                position_radius: transform
-                    .transform_point(fixture.offset)
-                    .extend(fixture.radius),
-                rgb_inner: Vec4::new(1.8, 1.05, 0.45, 0.),
-                shell: 0.18,
-                ..default()
-            });
-        }
-    }
     for (transform, light) in &lights {
         if light.radius > 0. && light.rgb.max_element() > 0. {
             current.push(Light {
@@ -266,11 +355,11 @@ fn extract_lights(
             });
         }
     }
-    if *current == output.previous && output.grid.buffer().is_some() {
+    if !rebuild && *current == output.previous_fx && output.grid.buffer().is_some() {
         return;
     }
     cells.resize_with(1024, Vec::new);
-    for &light in current.iter() {
+    for &light in fixed.lights.iter().chain(current.iter()) {
         let pos = light.position_radius.xz();
         let radius = light.position_radius.w;
         let cell = |p: Vec2| {
@@ -302,7 +391,7 @@ fn extract_lights(
         grid.lights.truncate(1);
     }
     output.grid.write_buffer(&device, &queue);
-    std::mem::swap(&mut *current, &mut output.previous);
+    std::mem::swap(&mut *current, &mut output.previous_fx);
 }
 
 #[derive(ShaderType, Default)]
@@ -317,6 +406,58 @@ struct TraceView {
     fog_consts: Vec4,
     fog_sun: Vec4,
     fog_fade: Vec4,
+    beam_tiles: [UVec4; 32],
+    beams: [Light; 32],
+}
+
+impl TraceView {
+    // One bit per lantern (27 on this map) in each of 16 x 8 screen tiles.
+    fn bin_beams(&mut self, clip: Mat4, lights: &[Light]) {
+        let mut count = 0;
+        let row_length = Vec4::from_array(std::array::from_fn(|i| clip.row(i).truncate().length()));
+        for light in lights {
+            let lens = light.position_radius.truncate();
+            let axis = light.direction_outer.truncate();
+            // Bound the spherical sector by a sphere through the lens and far rim.
+            let radius = light.beam_length / (2. * light.direction_outer.w.max(0.5));
+            let center = if light.direction_outer.w > 0.5 {
+                lens + axis * radius
+            } else {
+                lens
+            };
+            let p = clip * center.extend(1.);
+            let extent = row_length * radius;
+            let far = p.w + extent.w;
+            if far <= 0. {
+                continue;
+            }
+            let near = (p.w - extent.w).max(0.0001);
+            let left = p.xy() - extent.xy();
+            let right = p.xy() + extent.xy();
+            let min = (left / near).min(left / far).max(Vec2::NEG_ONE);
+            let max = (right / near).max(right / far).min(Vec2::ONE);
+            if min.cmpgt(max).any() {
+                continue;
+            }
+            if count == self.beams.len() {
+                warn_once!("Hybrid lantern tile mask is full");
+                break;
+            }
+            self.beams[count] = *light;
+            let tile = |p: Vec2| {
+                ((p + 1.) * Vec2::new(8., 4.)).as_uvec2().min(UVec2::new(15, 7))
+            };
+            let lo = tile(min);
+            let hi = tile(max);
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    let i = (y * 16 + x) as usize;
+                    self.beam_tiles[i / 4][i % 4] |= 1 << count;
+                }
+            }
+            count += 1;
+        }
+    }
 }
 
 #[derive(Resource)]
@@ -506,7 +647,7 @@ fn prepare(
         let valid =
             out.rendered && out.frame == Some(frame.0.wrapping_sub(1)) && !history_reset((sr, rr));
         let sun = scene.sun_position;
-        out.uniforms.set(TraceView {
+        let mut uniforms = TraceView {
             world_from_clip: matrix.inverse(),
             previous_clip_from_world: if valid { out.clip_from_world } else { matrix },
             eye_frame: view
@@ -535,7 +676,10 @@ fn prepare(
                 SOURCE_UNIT_METERS.recip(),
                 0.,
             ),
-        });
+            ..default()
+        };
+        uniforms.bin_beams(matrix, &lights.beams);
+        out.uniforms.set(uniforms);
         out.uniforms.write_buffer(&device, &queue);
         out.rendered = false;
         out.history_valid = valid;
