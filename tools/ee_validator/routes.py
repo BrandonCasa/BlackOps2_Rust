@@ -542,7 +542,21 @@ def first_lightning_part(client):
             client.wait(lambda s: not s["robots"]["passes"][1] or all(
                 f["robot"] != 1 or f["side"] != 1 or not 20 < f["position"][0] < 68
                 for f in s["robot_feet"]), seconds=40)
-        walk_to(client, point, tolerance=0.25, seconds=15)
+        for attempt in range(5):
+            try:
+                walk_to(client, point, tolerance=0.25, seconds=15)
+                break
+            except ValidationFailure as error:
+                if attempt == 4 or not str(error).startswith("Walking route is blocked"):
+                    raise
+                state = client.state()
+                feet = state["player"]["feet"]
+                blocker = min((e for e in state["enemies"] if e["life"] == "ActorAlive"
+                               and e["visible"] and e["emerged"] and distance(feet, e["position"]) < 2),
+                              key=lambda e: math.dist(feet, e["position"]), default=None)
+                if blocker is None:
+                    raise
+                shoot_at(client, blocker["entity"], shots=4, label="Clear the narrow bank")
     part = "part.elemental_staff_lightning.upper_staff"
     target = target_of(client.state(), "craft_part", part)
     client.input(120, aim=target["position"], label="Inspect the lightning part before pickup")
