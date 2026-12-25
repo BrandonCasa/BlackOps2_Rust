@@ -23,6 +23,16 @@ struct SceneLayer {
     goal: GoalWeight,
 }
 
+impl SceneLayer {
+    fn seek(&self, seconds: f32) -> f32 {
+        if self.looping && self.duration > 0. {
+            seconds.rem_euclid(self.duration)
+        } else {
+            seconds.min(self.duration)
+        }
+    }
+}
+
 /// Clip handles live in the animated object's graph and leave with that object.
 #[derive(Component, Default)]
 #[require(AnimationPlayer, AnimationGraphHandle)]
@@ -68,6 +78,20 @@ pub(crate) fn clip_binding<'a>(
 }
 
 impl SceneClips {
+    // Keep the current blend weights and advance the outgoing clips one last
+    // time. Physics can then differentiate this pose against the last render.
+    pub(crate) fn handoff(&self, player: &mut AnimationPlayer, dt: f32) -> bool {
+        if !self.ready || self.layers.is_empty() {
+            return false;
+        }
+        for layer in &self.layers {
+            if let Some(active) = player.animation_mut(layer.node) {
+                active.set_seek_time(layer.seek(layer.seconds + layer.rate * dt));
+            }
+        }
+        true
+    }
+
     pub fn bound() -> Self {
         Self {
             ready: true,
@@ -227,15 +251,10 @@ impl SceneClips {
             } else {
                 layer.seconds += dt * layer.rate;
             }
-            let seek = if layer.looping && layer.duration > 0. {
-                layer.seconds.rem_euclid(layer.duration)
-            } else {
-                layer.seconds.min(layer.duration)
-            };
             player
                 .play(layer.node)
                 .set_weight(weight)
-                .set_seek_time(seek)
+                .set_seek_time(layer.seek(layer.seconds))
                 .pause();
             true
         });

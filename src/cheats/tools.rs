@@ -96,12 +96,17 @@ pub(super) fn input(
 pub(super) fn aim(world: &mut World) -> Option<(Entity, Vec3, Dir3, f32)> {
     let mut players = world.query::<(Entity, &Player, &Transform)>();
     let (entity, player, pose) = players.single(world).ok()?;
+    let (origin, direction) = sightline(player, pose)?;
+    Some((entity, origin, direction, player.yaw))
+}
+
+pub(super) fn sightline(player: &Player, pose: &Transform) -> Option<(Vec3, Dir3)> {
     let origin = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
     let direction = Dir3::new(
         Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch) * Vec3::NEG_Z,
     )
     .ok()?;
-    Some((entity, origin, direction, player.yaw))
+    Some((origin, direction))
 }
 
 fn operate(world: &mut World, mut spatial: Local<SystemState<SpatialQuery>>) {

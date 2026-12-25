@@ -299,22 +299,24 @@ fn fragment_four_nofog(input: FourVaryings) -> NativeOutput { return native_outp
 @fragment
 fn fragment_four_nofog_srgb(input: FourVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_four(input, false)); }
 
-// VS197b665e / VS5f626c64: no fog or vertex color; SH reflection correction.
+// VS197b665e / VS5f626c64 omit fog. Keep the shared model fog here so the
+// generator's opaque vat, translucent fluid and spiral fade together.
 struct FalloffVaryings {
     @builtin(position) position: vec4<f32>,
-    @location(0) eye: vec3<f32>,
+    @location(0) eye_fog: vec4<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) tangent_sign: vec4<f32>,
     @location(3) uv: vec2<f32>,
     @location(4) reflection_correction: vec3<f32>,
+    @location(5) fog_color: vec3<f32>,
 }
 fn falloff_vertex(input: FourInput, vertex_alpha: f32) -> FalloffVaryings {
     let result = native_scripted_model_vertex(NativeModelVertexInput(input.position,
         vec4<f32>(1.0), input.uv, input.packed_normal.xyz, input.packed_tangent.xyz), scene, object);
     let correction = vec3<f32>(fma(vertex_alpha, 0.000009999999747378752,
         result.reflection_correction.x), result.reflection_correction.yz);
-    return FalloffVaryings(result.clip_position, result.eye_fog.xyz, result.normal,
-        result.tangent_sign, result.uv, correction);
+    return FalloffVaryings(result.clip_position, result.eye_fog, result.normal,
+        result.tangent_sign, result.uv, correction, result.fog_color);
 }
 @vertex
 fn vertex_falloff(input: FourInput) -> FalloffVaryings { return falloff_vertex(input, 0.0); }
@@ -325,8 +327,8 @@ fn vertex_falloff_mlv(input: FourInput, @location(5) lighting: vec4<f32>) -> Fal
 // PS597f540d omits coverage. PS997302f8 and PSdf6a08c2 have identical
 // instructions and accumulate coverage from all three script-controlled layers.
 fn shade_falloff(input: FalloffVaryings, mode: u32) -> vec4<f32> {
-    let source = NativeScriptedVaryings(input.position, vec3<f32>(0.0),
-        vec4<f32>(input.eye, 1.0), vec4<f32>(1.0), input.normal, input.tangent_sign,
+    let source = NativeScriptedVaryings(input.position, input.fog_color,
+        input.eye_fog, vec4<f32>(1.0), input.normal, input.tangent_sign,
         input.uv, vec4<f32>(0.0), input.reflection_correction, vec3<f32>(1.0));
     let basis = native_scripted_parallax_basis(source);
     let c = parallax.source;
@@ -352,7 +354,7 @@ fn shade_falloff(input: FalloffVaryings, mode: u32) -> vec4<f32> {
             if !(alpha > 0.0) { discard; }
         }
     }
-    let eye = input.eye * inverseSqrt(dot(input.eye, input.eye));
+    let eye = input.eye_fog.xyz * inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz));
     let facing = clamp(dot(-eye, basis.normal), 0.0, 1.0);
     var emission_scale = c[9].z;
     if mode != 3u {
@@ -364,7 +366,11 @@ fn shade_falloff(input: FalloffVaryings, mode: u32) -> vec4<f32> {
     let reflection = textureSampleLevel(probe, probe_sampler, direction, fma(-4.0, c[9].y, 4.0));
     let decoded = reflection.rgb * (1.0 / (reflection.a + 9.999999974752427e-07));
     let reflected = (decoded * clamp(fma(0.25, c[9].y, 0.75), 0.0, 1.0)) * c[9].w;
-    let lit = fma(reflected, input.reflection_correction, gamma * gamma);
+    var lit = fma(reflected, input.reflection_correction, gamma * gamma);
+    // Mode 1 is an additive glow. Mixing in fog color would brighten the background.
+    if mode != 1u {
+        lit = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
+    }
     return vec4<f32>(sqrt(lit * scene.world.hdr_control0.x), alpha);
 }
 @fragment

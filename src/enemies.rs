@@ -1875,15 +1875,26 @@ fn corpses(
             &mut Visibility,
             Option<&ClientRagdollRequested>,
             Option<&ActorCorpse>,
-            Has<ragdoll::PhysicalRagdoll>,
+            Option<&ragdoll::PhysicalRagdoll>,
         ),
         (Without<crate::panzer::Panzer>, Without<Player>),
     >,
     players: Query<(&Player, &Transform), Without<Zombie>>,
+    positions: Query<&Position>,
+    gun: Option<Res<crate::cheats::physics::PhysicsGun>>,
+    mut occupied: Local<Vec<Option<(Entity, Vec3)>>>,
 ) {
     let limit = definition.rounds.corpse_limit;
-    let mut occupied = vec![None; limit as usize];
-    for (entity, zombie, _, wounds, pose, _, _, corpse, _) in enemies.iter() {
+    occupied.clear();
+    occupied.resize(limit as usize, None);
+    let held = gun.and_then(|gun| gun.held);
+    let location = |physical: Option<&ragdoll::PhysicalRagdoll>, fallback: Vec3| {
+        physical
+            .and_then(|body| body.bodies().next())
+            .and_then(|pelvis| positions.get(pelvis).ok())
+            .map_or(fallback, |p| p.0)
+    };
+    for (entity, zombie, _, wounds, pose, _, _, corpse, physical) in enemies.iter() {
         if let Some(corpse) = corpse
             && let Some(enemy) = definition
                 .content
@@ -1894,7 +1905,10 @@ fn corpses(
         {
             *slot = Some((
                 entity,
-                pose.translation - body_center(enemy, wounds.crawler),
+                location(
+                    physical,
+                    pose.translation - body_center(enemy, wounds.crawler),
+                ),
             ));
         }
     }
@@ -1975,33 +1989,22 @@ fn corpses(
         let death_seconds = zombie
             .combat_clip(enemy)
             .map_or(enemy.death_seconds, |c| c.seconds);
-        let animation = zombie.combat_clip(enemy).and_then(|combat| {
-            definition
-                .content
-                .animations
-                .iter()
-                .find(|animation| animation.id == combat.animation)
-        });
-        let duration = zombie
-            .combat_clip(enemy)
-            .and_then(|clip| clip.duration)
-            .or_else(|| {
-                animation
-                    .and_then(|animation| animation.root_motion.as_ref())
-                    .map(|motion| motion.seconds)
-            })
-            .unwrap_or(death_seconds);
-        let ragdoll_start = animation
-            .and_then(|animation| {
-                animation
-                    .notifications
+        // Keep the authored retirement clock for round accounting. Ordinary
+        // deaths yield the currently playing clip immediately, including mid-stride.
+        if enemy.ragdoll.is_some() && !wounds.shattered && !wounds.disintegrated {
+            if physical.is_none() && ragdoll.is_none() {
+                commands.entity(entity).insert(ClientRagdollRequested);
+            }
+        } else if physical.is_none()
+            && let Some(motion) = zombie.combat_clip(enemy).and_then(|clip| {
+                definition
+                    .content
+                    .animations
                     .iter()
-                    .find(|note| note.event == "start_ragdoll")
-                    .map(|note| note.seconds)
+                    .find(|a| a.id == clip.animation)?
+                    .root_motion
+                    .as_ref()
             })
-            .unwrap_or(duration * 0.35);
-        if !physical
-            && let Some(motion) = animation.and_then(|animation| animation.root_motion.as_ref())
         {
             let start = motion.translation_at(previous.min(death_seconds));
             let end = motion.translation_at(zombie.elapsed.min(death_seconds));
@@ -2011,19 +2014,38 @@ fn corpses(
                 * Quat::from_array(motion.rotation_at(zombie.elapsed.min(death_seconds)))
                 * Quat::from_array(motion.rotation_at(0.)).inverse();
         }
-        if ragdoll.is_none() && zombie.elapsed >= ragdoll_start {
-            commands.entity(entity).insert(ClientRagdollRequested);
-        }
         let retirement = (death_seconds / definition.rounds.actor_think_seconds).ceil()
             * definition.rounds.actor_think_seconds;
         if zombie.elapsed >= retirement {
-            let slot = corpse_slot(&occupied, eye, forward);
+            if occupied.is_empty() {
+                commands.entity(entity).despawn();
+                continue;
+            }
+            let mut slot = corpse_slot(&occupied, eye, forward);
+            // A thrown body can be metres from its death marker. Retire using
+            // the physical pelvis and leave the player's current grab intact.
+            if occupied
+                .get(slot)
+                .is_some_and(|entry| entry.is_some_and(|(e, _)| Some(e) == held))
+            {
+                let Some(other) = occupied
+                    .iter()
+                    .position(|entry| entry.is_none_or(|(e, _)| Some(e) != held))
+                else {
+                    commands.entity(entity).despawn();
+                    continue;
+                };
+                slot = other;
+            }
             if let Some((evicted, _)) = occupied[slot] {
                 commands.entity(evicted).despawn();
             }
             occupied[slot] = Some((
                 entity,
-                pose.translation - body_center(enemy, wounds.crawler),
+                location(
+                    physical,
+                    pose.translation - body_center(enemy, wounds.crawler),
+                ),
             ));
             commands
                 .entity(entity)
@@ -2313,6 +2335,7 @@ fn animate(
         &Zombie,
         &crate::combat_effects::Wounds,
         Has<ragdoll::PhysicalRagdoll>,
+        Has<ClientRagdollRequested>,
     )>,
     panzers: Query<&crate::panzer::Panzer>,
     mut assets: crate::animation::ClipAssets,
@@ -2328,11 +2351,11 @@ fn animate(
         if !rig.ready || !rig.attached {
             continue;
         }
-        let Ok((zombie, wounds, physical)) = enemies.get(rig.owner) else {
+        let Ok((zombie, wounds, physical, requested)) = enemies.get(rig.owner) else {
             continue;
         };
         // Keep the final animation sample after the full-body physics handoff.
-        if physical {
+        if physical || (requested && clips.handoff(&mut player, ragdoll::handoff_delta(&time))) {
             continue;
         }
         let Some(enemy) = definition
