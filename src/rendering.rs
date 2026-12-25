@@ -3,7 +3,7 @@ use bevy::prelude::*;
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;
-pub(crate) use dlss::reset_history;
+pub(crate) use dlss::{GraphicsSupport, reset_history};
 pub(crate) mod fog;
 pub(crate) mod frame;
 pub(crate) mod hybrid;
@@ -92,6 +92,7 @@ impl Plugin for GameRenderingPlugin {
 }
 pub(crate) fn setup(
     mut commands: Commands,
+    settings: Res<crate::input::ControlSettings>,
     dlss_supported: Option<Res<bevy::anti_alias::dlss::DlssSuperResolutionSupported>>,
     reconstruction_supported: Option<Res<bevy::anti_alias::dlss::DlssRayReconstructionSupported>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
@@ -123,8 +124,10 @@ pub(crate) fn setup(
         bevy::audio::SpatialListener::new(0.2),
         Name::new("Origins camera"),
     ));
-    dlss::configure(
+    let graphics = settings.graphics;
+    let support = dlss::configure(
         &mut camera,
+        graphics,
         dlss_supported.is_some(),
         reconstruction_supported.is_some(),
         adapter.as_deref(),
@@ -137,11 +140,14 @@ pub(crate) fn setup(
         Some(DlssNeuralRenderingStatus::Ready)
     ) {
         camera.insert(DlssNeuralRendering {
-            style: 2, // Cinematic (third style).
+            style: graphics.neural_style.min(2),
+            preset: graphics.neural_preset.min(3),
+            intensity: graphics.neural_intensity.clamp(0., 1.),
             ..default()
         });
         info!("DLSS Neural Rendering enabled (F11 toggles)");
     }
+    commands.insert_resource(support);
 }
 
 fn source_camera_constants(

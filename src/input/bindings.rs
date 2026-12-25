@@ -172,6 +172,43 @@ pub enum PressMode {
     Toggle,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DlssMode {
+    #[default]
+    Default,
+    Off,
+    Dlaa,
+    Quality,
+    Balanced,
+    Performance,
+    UltraPerformance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct GraphicsSettings {
+    pub renderer: crate::rendering::hybrid::Mode,
+    pub dlss: DlssMode,
+    pub ray_reconstruction: bool,
+    pub neural_preset: u32,
+    pub neural_style: u32,
+    pub neural_intensity: f32,
+}
+
+impl Default for GraphicsSettings {
+    fn default() -> Self {
+        Self {
+            renderer: default(),
+            dlss: default(),
+            ray_reconstruction: true,
+            neural_preset: 0,
+            neural_style: 2,
+            neural_intensity: 1.,
+        }
+    }
+}
+
 #[derive(Resource, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ControlSettings {
@@ -184,7 +221,8 @@ pub struct ControlSettings {
     pub crouch_mode: PressMode,
     pub sprint_mode: PressMode,
     pub audio: crate::audio::AudioSettings,
-    pub(crate) renderer: crate::rendering::hybrid::Mode,
+    #[serde(flatten)]
+    pub(crate) graphics: GraphicsSettings,
 }
 impl Default for ControlSettings {
     fn default() -> Self {
@@ -232,7 +270,7 @@ impl Default for ControlSettings {
             crouch_mode: PressMode::Toggle,
             sprint_mode: PressMode::Toggle,
             audio: crate::audio::AudioSettings::default(),
-            renderer: crate::rendering::hybrid::Mode::Original,
+            graphics: default(),
         };
         result
             .bindings

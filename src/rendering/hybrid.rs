@@ -78,6 +78,7 @@ impl Plugin for HybridPlugin {
             Err(_) => {
                 app.world()
                     .resource::<crate::input::ControlSettings>()
+                    .graphics
                     .renderer
             }
         };

@@ -10,6 +10,7 @@ use bevy::{
 };
 use std::collections::HashSet;
 mod bindings;
+pub(crate) use bindings::{DlssMode, GraphicsSettings};
 pub(crate) mod menu;
 pub mod settings;
 pub use bindings::{Action, Binding, ControlSettings, PressMode};

@@ -46,47 +46,61 @@ fn supports_rr_driver(vendor: u32, version: &str) -> bool {
             .is_some_and(|major| major >= 580)
 }
 
+#[derive(Resource, Clone, Copy, Default)]
+pub(crate) struct GraphicsSupport {
+    pub dlss: bool,
+    pub reconstruction: bool,
+}
+
 pub(super) fn configure(
     camera: &mut EntityCommands,
+    graphics: crate::input::GraphicsSettings,
     sr_supported: bool,
     rr_supported: bool,
     adapter: Option<&RenderAdapterInfo>,
-) {
-    if !sr_supported {
-        warn!("DLSS unavailable; rendering at native resolution");
-        return;
+) -> GraphicsSupport {
+    use crate::input::DlssMode;
+    let support = GraphicsSupport {
+        dlss: sr_supported,
+        reconstruction: sr_supported
+            && rr_supported
+            && std::env::current_exe()
+                .is_ok_and(|exe| exe.with_file_name("nvngx_dlssd.dll").is_file())
+            && adapter.is_some_and(|info| supports_rr_driver(info.vendor, &info.driver_info))
+            && std::env::var("ORIGINS_DLSS_RR").as_deref() != Ok("0"),
+    };
+    if !sr_supported || graphics.dlss == DlssMode::Off {
+        info!("Rendering at native resolution without DLSS");
+        return support;
     }
     let hybrid = super::hybrid::enabled();
-    let perf_quality_mode = if hybrid {
-        DlssPerfQualityMode::Quality
-    } else {
-        DlssPerfQualityMode::UltraPerformance
+    let perf_quality_mode = match graphics.dlss {
+        // Preserve the original defaults when loading an existing settings file.
+        DlssMode::Default if hybrid => DlssPerfQualityMode::Quality,
+        DlssMode::Default | DlssMode::UltraPerformance => DlssPerfQualityMode::UltraPerformance,
+        DlssMode::Quality => DlssPerfQualityMode::Quality,
+        DlssMode::Dlaa => DlssPerfQualityMode::Dlaa,
+        DlssMode::Balanced => DlssPerfQualityMode::Balanced,
+        DlssMode::Performance => DlssPerfQualityMode::Performance,
+        DlssMode::Off => unreachable!(),
     };
-    // RR performs its own upscaling. Never attach both NGX features to the same camera.
-    if hybrid && std::env::var("ORIGINS_DLSS_RR").as_deref() != Ok("0") {
-        let runtime_present = std::env::current_exe()
-            .is_ok_and(|exe| exe.with_file_name("nvngx_dlssd.dll").is_file());
-        let driver_supported =
-            adapter.is_some_and(|info| supports_rr_driver(info.vendor, &info.driver_info));
-        if rr_supported && runtime_present && driver_supported {
-            camera.insert(RayReconstruction {
-                perf_quality_mode,
-                reset: true,
-                ..default()
-            });
-            info!("DLSS Ray Reconstruction: {perf_quality_mode:?}");
-            return;
-        }
-        warn!(
-            "DLSS Ray Reconstruction unavailable (Vulkan support {rr_supported}, runtime {runtime_present}, compatible driver {driver_supported}), using Super Resolution"
-        );
+    // Reconstruction includes upscaling. Only attach one NGX feature per camera.
+    if hybrid && graphics.ray_reconstruction && support.reconstruction {
+        camera.insert(RayReconstruction {
+            perf_quality_mode,
+            reset: true,
+            ..default()
+        });
+        info!("DLSS Ray Reconstruction: {perf_quality_mode:?}");
+    } else {
+        camera.insert(Dlss::<bevy::anti_alias::dlss::DlssSuperResolutionFeature> {
+            perf_quality_mode,
+            reset: true,
+            ..default()
+        });
+        info!("DLSS Super Resolution: {perf_quality_mode:?}");
     }
-    camera.insert(Dlss::<bevy::anti_alias::dlss::DlssSuperResolutionFeature> {
-        perf_quality_mode,
-        reset: true,
-        ..default()
-    });
-    info!("DLSS Super Resolution: {perf_quality_mode:?}");
+    support
 }
 
 pub(super) fn history_reset((sr, rr): (Option<&Dlss>, Option<&RayReconstruction>)) -> bool {
