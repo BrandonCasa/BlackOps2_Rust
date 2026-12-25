@@ -354,6 +354,56 @@ fn setup(
     }
 }
 
+const RELAY_CHAIN: [(&str, u8); 7] = [
+    ("elec", 0),
+    ("ice", 3),
+    ("village", 2),
+    ("air", 2),
+    ("start", 1),
+    ("tank_platform", 0),
+    ("ruins", 2),
+];
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn stage_complete(world: &mut World) {
+    let mut puzzles = world.resource_mut::<StaffPuzzles>();
+    puzzles.first = [true; 4];
+    puzzles.second = [true; 4];
+    puzzles.sacrifices = 32;
+    puzzles.ice_remaining.clear();
+    puzzles.ice_value = None;
+    puzzles.frozen_stones = [true; 3];
+    puzzles.broken_stones = [true; 3];
+    puzzles.chords = 3;
+    puzzles
+        .relays
+        .extend(RELAY_CHAIN.map(|(name, n)| (name.to_owned(), n)));
+    puzzles.wind_rings = [0, 3, 2, 3];
+    puzzles.smoke = [true; 3];
+    let rings = puzzles.wind_rings;
+    // Let the normal ring cleanup retire the solved colliders on the next tick.
+    puzzles.wind_cleanup = f32::EPSILON;
+    for mut ring in world.query::<&mut WindRing>().iter_mut(world) {
+        ring.to = rings[ring.index] as f32 * std::f32::consts::FRAC_PI_2;
+        ring.remaining = f32::EPSILON;
+    }
+    for (tile, mut pose) in world
+        .query::<(&TileMotion, &mut Transform)>()
+        .iter_mut(world)
+    {
+        pose.rotation = tile.base * Quat::from_rotation_x(std::f32::consts::PI);
+    }
+    for (relay, state, mut pose) in world
+        .query::<(&Relay, &RelayState, &mut Transform)>()
+        .iter_mut(world)
+    {
+        if let Some((_, n)) = RELAY_CHAIN.iter().find(|(name, _)| *name == relay.0.as_str()) {
+            pose.rotation =
+                state.base * Quat::from_rotation_z(-(*n as f32) * std::f32::consts::FRAC_PI_2);
+        }
+    }
+}
+
 fn piano(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -458,18 +508,9 @@ fn piano(
             puzzles.rejected += 1;
         }
     }
-    let chain = [
-        ("elec", 0),
-        ("ice", 3),
-        ("village", 2),
-        ("air", 2),
-        ("start", 1),
-        ("tank_platform", 0),
-        ("ruins", 2),
-    ];
     let mut powered = BTreeMap::new();
     if puzzles.first[3] && !puzzles.second[3] {
-        for (name, value) in chain {
+        for (name, value) in RELAY_CHAIN {
             let sending = puzzles.relays.get(name) == Some(&value);
             powered.insert(name, if sending { 2 } else { 1 });
             if !sending {

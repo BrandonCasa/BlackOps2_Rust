@@ -6,6 +6,8 @@ from preparation import enter_robot, exit_robot, stage_near
 from routes import capture, distance, fight, shoot_at, target_of, use_target, walk_to
 from upgrades import charger, enter, leave, take_staff
 
+RIFT_CENTER = [262.636, -8.5344, 200.8124]
+
 
 def equip_rifle(client):
     state = client.wait(lambda s: s["firing"]["ready"], seconds=8)
@@ -16,6 +18,7 @@ def equip_rifle(client):
 
 
 def rituals(client):
+    client.wait(lambda s: s["quest"]["stage"] == "PlaceStaffs")
     equip_rifle(client)
     for index, volume in enumerate(("pf2277_auto7", "pf2277_auto2", "pf2277_auto3", "pf2277_auto5")):
         stage_near(client, target_of(client.state(), volume), f"footprint {index}", radii=(0.5, 1))
@@ -49,9 +52,11 @@ def rituals(client):
             fight(client, f"Charge the {site} tablet", lambda s: s["tablet"]["stage"] in (3, 6),
                   melee=True)
             client.input(245, label="Wait for the tablet reward")
+    return {"g_strike": capture(client, "g-strike")}
 
 
 def placements(client):
+    client.wait(lambda s: s["quest"]["stage"] == "PlaceStaffs")
     for index, robot in ((1, 2), (2, 0), (3, 1), (0, None)):
         take_staff(client, index)
         target = target_of(client.state(), "quest_pedestal", index)
@@ -79,6 +84,7 @@ def placements(client):
 
 
 def rain_fire(client):
+    client.wait(lambda s: s["quest"]["stage"] == "BreakSeal" and not s["quest"]["placed"])
     seal = target_of(client.state(), "fire_link_damage")["position"]
     # Find an accessible throw position on the Generator 5 side before starting the timer.
     stage_near(client, {"position": [-70.7, 5, -15.65]}, "Generator 5", radii=(1, 2, 4))
@@ -118,11 +124,13 @@ def rain_fire(client):
     client.wait(lambda s: s["encounter"]["seal"])
     client.input(1, ("drone",), label="Send Maxis through the broken seal")
     client.wait(lambda s: s["encounter"]["drone"])
-    return fight(client, "Defeat the Panzer wave", lambda s: s["quest"]["stage"] == "RecoverDrone",
-                 radius=40)
+    state = fight(client, "Defeat the Panzer wave", lambda s: s["quest"]["stage"] == "RecoverDrone",
+                  radius=40)
+    return {"panzer": state["encounter"]}
 
 
 def recover(client):
+    client.wait(lambda s: s["quest"]["stage"] == "RecoverDrone")
     deadline = client.state()["control"]["simulation_seconds"] + 1200
     while client.state()["control"]["simulation_seconds"] < deadline:
         state = client.state()
@@ -151,45 +159,80 @@ def recover(client):
     raise ValidationFailure("Maxis Drone recovery timed out")
 
 
-def finale(client):
-    client.wait(lambda s: s["quest"]["stage"] == "PlaceStaffs")
-    rituals(client)
-    result = {"g_strike": capture(client, "g-strike")}
-    placements(client)
-    result["panzer"] = rain_fire(client)["encounter"]
-    recover(client)
+def fists(client):
     client.wait(lambda s: s["quest"]["stage"] == "UpgradeFists")
     stage_near(client, target_of(client.state(), "quest_pedestal", 0), "bottom of excavation")
     state = fight(client, "Punch glowing zombies", lambda s: s["fist_reward"] or s["fists"]["upgraded"],
                   melee=True)
+    # Probe only within the small tablet trigger. A floor probe may otherwise
+    # settle beside a blocking zombie, too far away to collect the upgrade.
+    for _ in range(4):
+        if not state["fist_reward"]:
+            return
+        x, y, z = state["fist_reward"]
+        stage_near(client, {"position": [x, y, z]}, "draw zombies aside",
+                   radii=(10, 12, 8), elevation=(-2, 4))
+        client.input(500)
+        for dx, dz in ((0, 0), (0.28, 0), (-0.28, 0), (0, 0.24), (0, -0.24)):
+            receipt = client.send({"op": "teleport", "feet": [x + dx, y - 1.18, z + dz]},
+                                  label="Collect fists reward", allow_rejection=True)
+            if receipt["phase"] == "executed":
+                client.input(12)
+                break
+        state = client.state()
     if state["fist_reward"]:
-        reward = {"position": state["fist_reward"]}
-        # Draw the horde away from the narrow pickup trigger before returning.
-        stage_near(client, reward, "draw zombies aside", radii=(8, 10, 12), elevation=(-2, 4))
-        client.input(450)
-        if client.state()["fist_reward"]:
-            stage_near(client, reward, "fists reward", radii=(0, 0.1, 0.25))
-    client.wait(lambda s: s["quest"]["stage"] == "Finale" and s["fists"]["upgraded"])
+        raise ValidationFailure("Could not reach the fists reward")
+
+
+def insert_staffs(client):
+    client.wait(lambda s: s["quest"]["stage"] == "Finale" and s["fists"]["upgraded"]
+                and all(s["staffs"]["charged"]))
     for index in range(4):
         take_staff(client, index)
         enter(client, index)
         charger(client, index)
         if index < 3:
             leave(client, index)
+
+
+def rift(client):
     client.wait(lambda s: s["finale"]["active"] and all(s["staffs"]["inserted"]))
-    center = [262.636, -8.5344, 200.8124]
-    stage_near(client, {"position": center}, "Crazy Place center", radii=(1, 1.5))
+    stage_near(client, {"position": RIFT_CENTER}, "Crazy Place center", radii=(1, 1.5))
     fight(client, "Open the rift with 100 souls", lambda s: s["finale"]["open"] and s["finale"]["souls"] == 100)
-    if distance(client.state()["player"]["feet"], center) > 2:
-        stage_near(client, {"position": center}, "open rift", radii=(0.5, 1))
-    result["portal"] = capture(client, "final-rift")
+
+
+def ending(client):
+    state = client.wait(lambda s: s["finale"]["open"] and s["finale"]["souls"] == 100)
+    if not 0.5 <= distance(state["player"]["feet"], RIFT_CENTER) <= 2:
+        stage_near(client, {"position": RIFT_CENTER}, "open rift", radii=(1, 1.5))
+    portal = capture(client, "final-rift")
     client.input(1, ("drone",), label="Send the recovered Maxis Drone through the rift")
     # Maxis finishes speaking in real time, even during accelerated matches.
     client.wait(lambda s: s["finale"]["drone"], seconds=60, realtime=True)
-    client.input(125, aim=center)
+    client.input(125, aim=RIFT_CENTER)
     client.wait(lambda s: "enter the final portal" in s["interaction"]["prompt"])
-    client.input(1, ("interact",), aim=center, label="Enter the final portal")
+    client.input(1, ("interact",), aim=RIFT_CENTER, label="Enter the final portal")
     state = client.wait(lambda s: s["game_state"] == "GameOver" and s.get("cinematic", {}).get("complete"),
                         seconds=300, realtime=True)
-    result["ending"] = state["cinematic"]
+    return {"portal": portal, "ending": state["cinematic"]}
+
+
+_STEPS = {
+    "rituals": rituals,
+    "placements": placements,
+    "seal": rain_fire,
+    "recovery": recover,
+    "fists": fists,
+    "finale": insert_staffs,
+    "rift": rift,
+    "ending": ending,
+}
+FINALE_STAGES = tuple(_STEPS)
+
+
+def finale(client, start_at="rituals"):
+    """Play from the selected late quest stage through natural ending playback."""
+    result = {}
+    for name in FINALE_STAGES[FINALE_STAGES.index(start_at):]:
+        result.update(_STEPS[name](client) or {})
     return result

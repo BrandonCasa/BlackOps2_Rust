@@ -176,6 +176,46 @@ struct ChargerPresentation {
     glow: Option<Entity>,
     sound: Option<Entity>,
 }
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn start_at(world: &mut World, player: Entity, upgraded: bool, inserted: bool) {
+    world
+        .run_system_cached_with(crate::crafting::start_at, (player, inserted))
+        .expect("staff crafting prerequisites");
+    if !upgraded {
+        return;
+    }
+    crate::staff_puzzles::stage_complete(world);
+    let mut state = world.resource_mut::<StaffUpgrades>();
+    state.orb_shot = [true; 4];
+    state.unlocked = [true; 4];
+    state.charged = [true; 4];
+    state.souls = [20; 4];
+    state.inserted = [inserted; 4];
+    // Start at the end of each orb's return without replaying its flight.
+    for (orb, mut visual, mut pose) in world
+        .query::<(&Orb, &mut OrbPresentation, &mut Transform)>()
+        .iter_mut(world)
+    {
+        visual.started = true;
+        visual.shot = true;
+        pose.translation = Vec3::from_array(crate::staff_puzzles::source::ORB_RETURN[orb.0][2]);
+    }
+    let shaft = upgraded_model(world.resource(), world.resource());
+    for mut root in world
+        .query_filtered::<&mut WorldAssetRoot, With<StaffModel>>()
+        .iter_mut(world)
+    {
+        *root = shaft.clone();
+    }
+}
+
+fn upgraded_model(game: &crate::assets::GameDefinition, server: &AssetServer) -> WorldAssetRoot {
+    let scene = crate::assets::native_scene(game, "t6_wpn_zmb_staff_upg_world")
+        .expect("upgraded staff model");
+    WorldAssetRoot(server.load(scene.clone()))
+}
+
 pub struct StaffUpgradePlugin;
 impl Plugin for StaffUpgradePlugin {
     fn build(&self, app: &mut App) {
@@ -437,11 +477,9 @@ fn charger_presentation(
             }
             if phase == 2 {
                 if visual.phase == 1 {
-                    let scene = crate::assets::native_scene(&game, "t6_wpn_zmb_staff_upg_world")
-                        .expect("upgraded staff model");
                     commands
                         .entity(visual.model)
-                        .insert(WorldAssetRoot(server.load(scene.clone())));
+                        .insert(upgraded_model(&game, &server));
                 }
                 visual.sound = Some(crate::audio::emit_loop(
                     &mut commands,

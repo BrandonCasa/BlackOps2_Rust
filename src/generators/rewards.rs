@@ -36,6 +36,14 @@ impl CaptureReward {
     }
 }
 impl CaptureRewards {
+    #[cfg(feature = "dev-tools")]
+    pub(super) fn start_powered(&mut self, player: Entity, all: bool) {
+        self.captured(if all { 6 } else { 1 });
+        if all {
+            // The fire staff already consumed the church reward.
+            self.church.claimed = Some((player, 3.));
+        }
+    }
     pub(super) fn captured(&mut self, number: u8) {
         self.initial.queue(2.);
         if number == 6 {

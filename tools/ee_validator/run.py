@@ -13,17 +13,52 @@ from client import Client, ValidationFailure
 from routes import foundation, generators_tank
 from preparation import preparation
 from upgrades import upgrades
-from finale import finale
+from finale import FINALE_STAGES, finale
 
 ROUTE = {"foundation": foundation, "generators-tank": generators_tank, "preparation": preparation,
          "upgrades": upgrades, "finale": finale}
+STARTS = (*tuple(ROUTE)[:-1], *FINALE_STAGES)
 
 REPO = Path(__file__).resolve().parents[2]
 
 
+def checkpoint(client, stage):
+    client.send({"op": "assist", "god": True, "points": 100000, "ammo": True,
+                 "doors": stage != "generators-tank"})
+    client.send({"op": "start_at", "stage": stage}, label=f"Seed prerequisites for {stage}")
+    client.input(120, label="Let the staged world settle")
+    s = client.state()
+    (client.report / "start-state.json").write_text(json.dumps(s, indent=2), encoding="utf-8")
+    checks = {"shovel": s["player"]["shovel"]}
+    if stage == "preparation":
+        checks["first generator"] = s["generators"]["completions"] == 1
+        checks["tank part"] = s["parts"]["pieces"]["part.elemental_staff_lightning.upper_staff"]["state"] == "owned"
+    if stage in ("upgrades", *FINALE_STAGES):
+        checks["power"] = sum(g["state"] == "Active" for g in s["generators"]["sites"].values()) == 6
+        checks["packed rifle"] = s["player"]["weapon"] == "weapon.m14_upgraded_zm"
+        checks["crafting"] = len(s["crafting"]["crafted"]) == 5 and len(s["crafting"]["consumed"]) == 19
+        checks["portals"] = s["portals"]["excavation_open"] and all(s["portals"]["visited"])
+    if stage in FINALE_STAGES:
+        checks["upgraded staffs"] = all(s["staffs"]["charged"]) and s["staffs"]["souls"] == [20] * 4
+        checks["Maxis Drone"] = ("equip_dieseldrone_zm" in s["buildables"]["owned"]) == (stage != "recovery")
+        if stage != "rituals":
+            checks["rituals"] = all(s["chests"]["complete"]) and s["fists"]["unlocked"] and s["tablet"]["stage"] == 7
+        if stage in ("recovery", "fists", "finale", "rift", "ending"):
+            checks["seal"] = s["encounter"]["seal"] and s["encounter"]["killed"] == 8
+        if stage in ("finale", "rift", "ending"):
+            checks["fists"] = s["fists"]["upgraded"]
+        if stage in ("rift", "ending"):
+            checks["Crazy Place"] = s["player"]["feet"][0] > 200 and all(s["staffs"]["inserted"])
+            checks["rift"] = s["finale"]["souls"] == (100 if stage == "ending" else 0)
+    if missing := [key for key, ok in checks.items() if not ok]:
+        raise ValidationFailure(f"Missing {stage} prerequisites: {missing}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--until", choices=tuple(ROUTE), default="foundation")
+    parser.add_argument("--start-at", choices=STARTS, default="foundation")
+    parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
+    parser.add_argument("--until", choices=tuple(ROUTE))
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xB02)
     parser.add_argument("--speed", type=int, choices=range(1, 11), default=2, help="Gameplay speed from 1x through 10x; ending playback remains at 1x")
     parser.add_argument("--port", type=int, default=15702)
@@ -34,6 +69,12 @@ def main():
     parser.add_argument("--background", action="store_true", help="Continue scripted play if the window loses focus")
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.setup_only and (args.start_at == "foundation" or args.until):
+        parser.error("--setup-only requires a checkpoint and cannot be combined with --until")
+    first = args.start_at if args.start_at not in FINALE_STAGES else "finale"
+    args.until = args.until or ("foundation" if first == "foundation" else "finale")
+    if tuple(ROUTE).index(args.until) < tuple(ROUTE).index(first):
+        parser.error("--until precedes --start-at")
     if args.watchdog_probe:
         client = Client(args.port)
         client.session = client.state()["session"]
@@ -45,7 +86,9 @@ def main():
     report.mkdir(parents=True, exist_ok=False)
     exe, assets = args.exe.resolve(), args.assets.resolve()
     client = Client(args.port, report)
-    result = {"status": "running", "requested_milestone": args.until, "seed": args.seed, "speed": args.speed,
+    milestone = "checkpoint" if args.setup_only else args.until
+    result = {"status": "running", "requested_milestone": milestone, "start_at": args.start_at,
+              "skipped": STARTS[:STARTS.index(args.start_at)], "seed": args.seed, "speed": args.speed,
               "proves": "Only the assisted gameplay steps completed in this run",
               "does_not_prove": ["normal spawning", "survival balance", "economy", "unscripted timing", "performance"]}
     process = None
@@ -90,12 +133,15 @@ def main():
         if state["speed"] != args.speed:
             raise ValidationFailure(f"Gameplay speed is {state['speed']}, expected {args.speed}")
         result["increments"] = {}
-        for name, route in ROUTE.items():
+        if args.start_at != "foundation":
+            checkpoint(client, args.start_at)
+        for name in () if args.setup_only else tuple(ROUTE)[tuple(ROUTE).index(first):]:
             print(f"Running {name}; report: {report}", flush=True)
-            result["increments"][name] = route(client)
+            result["increments"][name] = (finale(client, args.start_at) if first == "finale"
+                                          else ROUTE[name](client))
             if name == args.until:
                 break
-        client.send({"op": "finish"}, label=f"Milestone {args.until} complete: inspect scene")
+        client.send({"op": "finish"}, label=f"Milestone {milestone} complete: inspect scene")
         result["status"] = "passed"
     except BaseException as error:
         result["status"] = "failed"

@@ -346,7 +346,10 @@ fn observe(
     if state.village_round.is_none() && access.flags.contains("activate_zone_village_0") {
         state.village_round = Some(session.round);
     }
-    if !state.fire_started && state.village_round.is_some_and(|r| session.round > r) {
+    if !state.fire_down
+        && !state.fire_started
+        && state.village_round.is_some_and(|r| session.round > r)
+    {
         spawn_plane(&mut commands, false, &game, &server);
         state.fire_started = true;
     }

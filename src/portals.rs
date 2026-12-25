@@ -248,29 +248,96 @@ fn tick(
         portals.opening_stairs -= dt;
         if portals.opening_stairs <= 0. {
             portals.excavation_open = true;
-            access.set_flag(&game.content, &game.access, "activate_zone_crypt");
-            for (entity, brush) in &brushes {
-                if game
-                    .environment
-                    .brush_entities
-                    .iter()
-                    .find(|b| b.id == brush.id)
-                    .and_then(|b| b.source.get("targetname"))
-                    .is_some_and(|n| {
-                        matches!(
-                            n.as_str(),
-                            "chamber_entrance" | "junk_nml_chamber_clip" | "junk_nml_chamber"
-                        )
-                    })
-                {
-                    commands
-                        .entity(entity)
-                        .insert((ColliderDisabled, Visibility::Hidden));
-                }
-            }
+            open_excavation(&mut commands, &game, &mut access, &brushes);
         }
     }
 }
+
+fn open_excavation(
+    commands: &mut Commands,
+    game: &GameDefinition,
+    access: &mut ZoneAccess,
+    brushes: &Query<(Entity, &crate::environment::brushes::MapBrush)>,
+) {
+    access.set_flag(&game.content, &game.access, "activate_zone_crypt");
+    for (entity, brush) in brushes {
+        if game
+            .environment
+            .brush_entities
+            .iter()
+            .find(|b| b.id == brush.id)
+            .and_then(|b| b.source.get("targetname"))
+            .is_some_and(|n| {
+                matches!(
+                    n.as_str(),
+                    "chamber_entrance" | "junk_nml_chamber_clip" | "junk_nml_chamber"
+                )
+            })
+        {
+            commands
+                .entity(entity)
+                .insert((ColliderDisabled, Visibility::Hidden));
+        }
+    }
+}
+
+fn unlock_chamber(game: &GameDefinition, access: &mut ZoneAccess) {
+    // The chamber is disconnected from the surface. Give the graph one
+    // entry point and open its authored links for neighboring spawns.
+    access
+        .activated
+        .insert(crate::origins::ZoneId("zone.chamber_0".into()));
+    access.set_flag(&game.content, &game.access, "activate_zone_chamber");
+}
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn start_visited(world: &mut World, in_chamber: bool) {
+    use crate::movement::Mobility;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let setup =
+        move |mut commands: Commands,
+              game: Res<GameDefinition>,
+              mut portals: ResMut<Portals>,
+              mut access: ResMut<ZoneAccess>,
+              brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
+              mut sites: Query<(&Target, &mut Visibility)>,
+              player: Single<(Entity, &mut Player, &mut Transform, &mut Mobility)>| {
+            open_excavation(&mut commands, &game, &mut access, &brushes);
+            unlock_chamber(&game, &mut access);
+            access.refresh(&game.content);
+            portals.excavation_open = true;
+            portals.visited = [true; 4];
+            portals.return_unlocked = [true; 4];
+            portals.crystals_ready = [true; 4];
+            portals.crystals = [CrystalStage::Ready; 4];
+            portals.trips = 8; // Four crystal round trips.
+            if in_chamber {
+                portals.gramophone = Some(3);
+                portals.entrances[2] = PortalPhase::Open;
+                portals.trips += 1;
+                for (site, mut visibility) in &mut sites {
+                    if matches!(site, Target::Gramophone(3)) {
+                        *visibility = Visibility::Inherited;
+                    }
+                }
+                let (entity, mut player, mut pose, mut mobility) = player.into_inner();
+                let arrival = source::ARRIVAL_POSES[2][0];
+                relocate(
+                    &mut commands,
+                    entity,
+                    &mut player,
+                    &mut pose,
+                    &mut mobility,
+                    Vec3::from_array(arrival.feet),
+                );
+                player.yaw = arrival.yaw;
+                player.pitch = arrival.pitch;
+            }
+        };
+    world.run_system_once(setup).expect("Portal checkpoint");
+}
+
 pub fn relocate(
     commands: &mut Commands,
     entity: Entity,
@@ -426,12 +493,7 @@ pub(crate) fn interact(
                 }
             } else {
                 portals.entrances[*index - 1] = PortalPhase::Opening(OPEN_SECONDS);
-                // The chamber is disconnected from the surface. Give the graph one
-                // entry point and open its authored links for neighboring spawns.
-                access
-                    .activated
-                    .insert(crate::origins::ZoneId("zone.chamber_0".into()));
-                access.set_flag(&game.content, &game.access, "activate_zone_chamber");
+                unlock_chamber(&game, &mut access);
             }
             focus.accepted += 1;
         }
@@ -759,7 +821,9 @@ fn presentation(
         }
         let (clip, seconds) = match phase {
             PortalPhase::Opening(t) => ("fxanim_zom_tomb_portal_open_anim", OPEN_SECONDS - t),
-            PortalPhase::Open => ("fxanim_zom_tomb_portal_open_1frame_anim", 0.),
+            // The one-frame export omits rotations, which restores the stones'
+            // collapsed angles. Hold the complete final pose until collapse.
+            PortalPhase::Open => ("fxanim_zom_tomb_portal_open_anim", OPEN_SECONDS),
             PortalPhase::Closing(t) => ("fxanim_zom_tomb_portal_collapse_anim", CLOSE_SECONDS - t),
             PortalPhase::Closed => ("fxanim_zom_tomb_portal_collapse_anim", CLOSE_SECONDS),
         };

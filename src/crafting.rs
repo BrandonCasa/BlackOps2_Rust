@@ -123,6 +123,54 @@ fn available(recipe: &str, parts: &Parts) -> bool {
         .iter()
         .all(|id| matches!(parts.pieces.get(id), Some(PartState::Owned { .. })))
 }
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn start_at(
+    In((player, in_chamber)): In<(Entity, bool)>,
+    mut commands: Commands,
+    mut crafting: ResMut<Crafting>,
+    mut parts: ResMut<Parts>,
+    mut equipment: Query<&mut BuildableInventory>,
+    game: Res<GameDefinition>,
+) {
+    let mut set = |id: String, state| {
+        if let Some(PartState::Available { entity }) = parts.pieces.insert(id, state) {
+            commands.entity(Entity::from_bits(entity)).try_despawn();
+        }
+    };
+    for (name, _) in source::PART_SITES {
+        if let Some(record) = name.strip_prefix("gramophone_vinyl_") {
+            set(
+                part_id(name),
+                PartState::Owned {
+                    player: player.to_bits(),
+                },
+            );
+            if record != "player" {
+                crafting.records.insert(record.into());
+            }
+        }
+    }
+    crafting.gramophone = !in_chamber;
+    for recipe in crate::staff_upgrades::RECIPES.into_iter().chain([DRONE]) {
+        for id in requirements(recipe) {
+            set(id.clone(), PartState::Consumed);
+            crafting.consumed.insert(id);
+        }
+        crafting.crafted.insert(recipe.into());
+    }
+    let table = game
+        .environment
+        .crafting_benches
+        .iter()
+        .position(|bench| bench.equipname == "open_table")
+        .expect("Maxis Drone workbench");
+    crafting.benches.insert(table, DRONE.into());
+    let mut inventory = equipment.get_mut(player).expect("player buildables");
+    inventory.owned.insert(DRONE.into());
+    inventory.equipped = Some(DRONE.into());
+}
+
 pub struct CraftingPlugin;
 impl Plugin for CraftingPlugin {
     fn build(&self, app: &mut App) {

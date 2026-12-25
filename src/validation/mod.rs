@@ -394,6 +394,7 @@ fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, S
         && matches!(
             request.action,
             Command::Input { .. }
+                | Command::StartAt { .. }
                 | Command::Assist { .. }
                 | Command::Teleport { .. }
                 | Command::SpawnChoice { .. }

@@ -194,8 +194,11 @@ def fight(client, label, done, *, melee=False, blood=False, radius=7):
         elif not enemy or span > (2.5 if melee else radius) and now - last_kill < 20:
             client.input(45, label=label)
         elif melee and span <= 2.5:
+            show_punch = state["quest"]["stage"] == "UpgradeFists" and not (client.report / "one-inch-punch.png").exists()
             client.send([{"op": "input", "aim_entity": enemy["entity"], "ticks": n, "held": held}
-                         for n, held in ((55, []), (1, ["melee"]), (30, []))], label=label)
+                         for n, held in ((55, []), (1, ["melee"]), (8 if show_punch else 30, []))], label=label)
+            if show_punch:
+                capture(client, "one-inch-punch")
         else:
             if state["firing"]["magazine"] < 5:
                 client.send({"op": "assist", "god": True, "points": state["round"]["points"],

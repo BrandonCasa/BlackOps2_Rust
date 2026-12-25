@@ -163,6 +163,10 @@ def enter_portal(client, element, index):
     record = ("fire", "air", "electric", "ice")[index]
     client.wait(lambda s: s["portals"].get("record") == f"mus_gramophone_{record}", seconds=10, realtime=True)
     client.wait(lambda s: s["portals"]["entrances"][index] == "Open", seconds=20)
+    if element == "fire" and not (client.report / "open-fire-portal.png").exists():
+        x, y, z = entrance["position"]
+        client.input(125, aim=[x, y + 1.4, z], label="Inspect the fully opened portal")
+        capture(client, "open-fire-portal")
     stage_near(client, entrance, f"open {element} portal approach")
     walk_to(client, entrance["position"], tolerance=0.35, seconds=10, through_portal=True)
     client.input(150, label="Watch the ordinary portal transit finish")

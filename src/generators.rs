@@ -27,6 +27,46 @@ pub(crate) fn reset(world: &mut World) {
     world.insert_resource(rewards::CaptureRewards::default());
 }
 
+#[cfg(feature = "dev-tools")]
+pub(crate) fn start_powered(world: &mut World, all: bool) {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let setup = move |game: Res<GameDefinition>,
+                      player: Single<Entity, With<Player>>,
+                      mut generators: ResMut<Generators>,
+                      mut visuals: Query<&mut GeneratorVisual>,
+                      mut chests: ResMut<rewards::CaptureRewards>,
+                      mut rituals: ResMut<crate::rituals::Rituals>| {
+        for d in game
+            .content
+            .generators
+            .iter()
+            .filter(|d| all || d.number == 1)
+        {
+            *generators.sites.get_mut(&d.id).expect("Generator site") = Capture {
+                state: GeneratorState::Active,
+                progress: 1.,
+                source_progress: 100.,
+                pump_clip: Some(1),
+                rotation: Some((6, d.clip_seconds[6])),
+                ..default()
+            };
+        }
+        // Start the running loops without replaying capture announcements.
+        for mut visual in &mut visuals {
+            if generators.powered(&visual.id) {
+                visual.sound_state = Some(GeneratorState::Active);
+            }
+        }
+        let count = generators.active_count() as u32;
+        generators.activations = count;
+        generators.completions = count;
+        rituals.generators = count;
+        chests.start_powered(*player, all);
+    };
+    world.run_system_once(setup).expect("Generator checkpoint");
+}
+
 #[derive(Message, Clone, Copy)]
 pub(crate) struct GeneratorCaptured {
     pub player: Entity,

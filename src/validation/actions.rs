@@ -18,6 +18,11 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
     }
     let key = (request.session, request.id);
     match &request.action {
+        Command::StartAt { stage } => {
+            require_playing(state)?;
+            start_at(world, stage)?;
+            Ok(true)
+        }
         Command::Start => {
             {
                 let mut c = world.resource_mut::<Controller>();
@@ -311,6 +316,106 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
         }
         Command::Input { .. } => unreachable!("Input is executed only by FixedPreUpdate"),
     }
+}
+
+/// Seed prerequisites once, before the first scripted input of a fresh match.
+fn start_at(world: &mut World, name: &str) -> Result<(), String> {
+    use crate::environment::parts::{PartState, Parts};
+    use crate::quests::QuestStage::*;
+    let controller = world.resource::<Controller>();
+    if world.resource::<Session>().round != 1
+        || controller.receipts.values().any(|r| {
+            r.request.session == controller.session.unwrap_or_default()
+                && r.phase == Phase::Executed
+                && matches!(
+                    r.request.action,
+                    Command::StartAt { .. } | Command::Input { .. }
+                )
+        })
+    {
+        return Err("A checkpoint requires a fresh validator match".into());
+    }
+    let (round, stage, souls) = match name {
+        "generators-tank" => (1, UpgradeStaffs, None),
+        "preparation" => (2, UpgradeStaffs, None),
+        "upgrades" => (9, UpgradeStaffs, None),
+        "rituals" => (12, PlaceStaffs, None),
+        "placements" => (18, PlaceStaffs, None),
+        "seal" => (19, BreakSeal, None),
+        "recovery" => (19, RecoverDrone, None),
+        "fists" => (20, UpgradeFists, None),
+        "finale" => (20, Finale, None),
+        "rift" => (20, Finale, Some(0)),
+        "ending" => (23, Finale, Some(100)),
+        _ => return Err(format!("Unknown quest checkpoint: {name}")),
+    };
+    let player = world
+        .query_filtered::<Entity, With<Player>>()
+        .single(world)
+        .map_err(|e| e.to_string())?;
+    world
+        .get_mut::<crate::environment::digging::Digger>(player)
+        .unwrap()
+        .shovel = true;
+    if name == "generators-tank" {
+        return Ok(());
+    }
+    let early = name == "preparation";
+    let game = world.resource::<crate::assets::GameDefinition>();
+    let rifle = if early {
+        "weapon.m14_zm"
+    } else {
+        "weapon.m14_upgraded_zm"
+    };
+    let weapon = game
+        .content
+        .weapons
+        .iter()
+        .find(|w| w.id.0 == rifle)
+        .ok_or("Missing M14")?;
+    let mut inventory = WeaponInventory::default();
+    if early {
+        let pistol = game
+            .content
+            .weapons
+            .iter()
+            .find(|w| w.id.0 == "weapon.c96_zm")
+            .ok_or("Missing C96")?;
+        inventory.grant(pistol).map_err(|e| format!("{e:?}"))?;
+    }
+    inventory.receive(weapon).map_err(|e| format!("{e:?}"))?;
+    inventory.refill(&game.content.weapons);
+    let pending = game.rounds.population(round);
+    world.entity_mut(player).insert(inventory);
+    let mut session = world.resource_mut::<Session>();
+    session.round = round;
+    session.pending = pending;
+    session.intermission = None;
+    session.spawn_timer.reset();
+    crate::generators::start_powered(world, !early);
+    if early {
+        let id = "part.elemental_staff_lightning.upper_staff";
+        let mut parts = world.resource_mut::<Parts>();
+        let Some(PartState::Available { entity }) = parts.pieces.get(id).cloned() else {
+            return Err("First tank part unavailable".into());
+        };
+        let entity = Entity::from_bits(entity);
+        parts.take(id, entity, player);
+        world.despawn(entity);
+        return Ok(());
+    }
+    let mut waves = world.resource_mut::<crate::panzer::PanzerWaves>();
+    waves.fire_part_dropped = true;
+    waves.next_round = (round / 4 + 1) * 4;
+    world
+        .resource_mut::<crate::quest_recovery::Recovery>()
+        .fire_down = true;
+    crate::staff_upgrades::start_at(world, player, stage != UpgradeStaffs, souls.is_some());
+    crate::portals::start_visited(world, souls.is_some());
+    if stage != UpgradeStaffs {
+        crate::main_quest::stage_checkpoint(world, player, stage, name != "rituals", souls);
+    }
+    Ok(())
 }
 fn teleport(
     In(feet): In<Vec3>,

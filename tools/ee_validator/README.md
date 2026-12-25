@@ -75,7 +75,7 @@ The preparation route uses these observations to choose clear, playable floors
 before ordinary pickup interactions or weapon fire. BRP state includes the
 ordinary admission owner's failure counters and last rejection reason.
 
-Each milestone runs from a fresh match and includes the preceding milestones.
+By default each milestone runs from a fresh match and includes the preceding milestones.
 
 - `--until preparation` checks the unpowered Pack-a-Punch rejection, all six
   generators, the 5,000-point M14 upgrade and collection, the gramophone,
@@ -89,3 +89,37 @@ These are assisted runs. The route uses invulnerability, points, ammo, eligible
 random choices and collision-checked positioning, including staging near the
 second and third lightning parts. Only the first tank jump is played. Inspect
 `summary.json` for the actual milestones reached and any failed check.
+
+### Start at a later step
+
+```powershell
+python tools/ee_validator/run.py --build --start-at ending
+python tools/ee_validator/run.py --start-at fists
+python tools/ee_validator/run.py --start-at upgrades --until upgrades
+python tools/ee_validator/run.py --start-at seal --setup-only
+```
+
+Each checkpoint starts a new solo match. The development bridge sets up the
+prerequisites once before the first scripted input. The runner checks them and
+saves `start-state.json`. It lists skipped steps in `summary.json` and gives
+them no gameplay credit. Round, ammunition, points and position are representative.
+This is not a save file or a replay of the previous match's random events.
+
+| `--start-at` | First step played |
+| --- | --- |
+| `foundation` | Normal opening and shovel pickup |
+| `generators-tank` | Buy the rifle, capture generator one and ride the tank |
+| `preparation` | Check unpowered Pack-a-Punch, then power the remaining five generators |
+| `upgrades` | Take the first of four built staffs and solve its puzzles |
+| `rituals` | Fill the footprint chests and earn One Inch Punch and G-Strike |
+| `placements` | Place the upgraded staffs |
+| `seal` | Enter Odin, press the button, open the seal and fight the Panzers |
+| `recovery` | Earn Zombie Blood and recover Maxis |
+| `fists` | Punch the glowing zombies at excavation |
+| `finale` | Return all four staffs to their Crazy Place pedestals |
+| `rift` | Collect 100 souls |
+| `ending` | Send Maxis through the open rift, enter and watch to natural EOF |
+
+Later starts run through the ending unless limited by `--until`. The original
+`--until finale` still includes the movie. Use `--setup-only` instead of
+`--until` to check the selected starting state and pause for inspection.

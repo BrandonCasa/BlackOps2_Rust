@@ -16,6 +16,9 @@ pub(super) struct Request {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
     Start,
+    StartAt {
+        stage: String,
+    },
     Input {
         ticks: u32,
         #[serde(default)]
