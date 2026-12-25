@@ -1,5 +1,4 @@
 import package::rendering::native_world::sample_material;
-// Original plinth EMISSIVE: pixel parallax, vertex color, floatZ fade, no probe or fog.
 import package::rendering::native_model::{NativeModelScene, NativeModelObject, NativeModelVertexInput};
 import package::rendering::native_scripted_model::{
     NativeModelScriptedScene, NativeModelScriptInputs, NativeModelParallaxConstants,
@@ -82,7 +81,6 @@ fn fragment_srgb(input: Varyings) -> @location(0) vec4<f32> {
     return vec4<f32>(linear, encoded.a);
 }
 
-// Smoke pillar VS cd848ad4 / PS f53884f8. Shares the existing floatZ view.
 struct NativeModelSmokeConstants { source: array<vec4<f32>, 6> }
 @group(2) @binding(6) var smoke_alpha_minus: texture_2d<f32>;
 @group(2) @binding(7) var smoke_alpha_minus_sampler: sampler;
@@ -124,7 +122,7 @@ fn shade_smoke(input: SmokeVaryings) -> vec4<f32> {
     let minus_uv = fma(input.uv, c[4].xy, fract((vec2<f32>(seconds) * c[4].zw) * c[4].xy));
     let alpha_minus = textureSample(smoke_alpha_minus, smoke_alpha_minus_sampler, minus_uv).r;
     let color_minus = textureSample(smoke_color_minus, smoke_color_minus_sampler, minus_uv).rgb;
-    // Despite their names, the original program adds both "Minus" samples.
+    // Both "Minus" samples contribute additively.
     let combined = vec4<f32>(color + color_minus, (alpha + alpha_minus) * (alpha2 * mask)) * input.color;
     let depth = textureSample(float_z, float_z_sampler, input.position.xy / frame.render_target_size.xy).r;
     let distance = frame.z_near.x / max(abs(depth), 0.0);

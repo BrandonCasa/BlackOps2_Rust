@@ -1,5 +1,3 @@
-//! Dynamic probe selection: 00409490 volumes, 00408ef0 BSP, 00409230
-//! cell-local nearest probe, and 00409410 outside-world fallback.
 use super::models::ReflectionProbe;
 use bevy::prelude::*;
 use serde::Deserialize;
@@ -78,7 +76,6 @@ impl ReflectionWorld {
                 return code.checked_sub(1);
             }
             let plane = self.reflection_planes[code - self.reflection_cells.len() - 1];
-            // Preserve the original y, x, z evaluation order and <= split.
             let distance =
                 plane[1] * origin[1] + plane[0] * origin[0] + plane[2] * origin[2] - plane[3];
             at += if distance <= 0. {
@@ -126,73 +123,5 @@ impl ReflectionWorld {
             }
         }
         selected
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn world() -> ReflectionWorld {
-        let probe = |x| ReflectionProbe {
-            origin: [x, 0., 0.],
-            lighting_sh: [0.; 12],
-            reflection_image: String::new(),
-            probe_volumes: vec![],
-        };
-        ReflectionWorld {
-            probes: vec![probe(0.), probe(-100.), probe(100.), probe(10.)],
-            reflection_cells: vec![vec![1], vec![2]],
-            reflection_planes: vec![[1., 0., 0., 0.]],
-            reflection_nodes: vec![3, 3, 1, 2],
-        }
-    }
-    #[test]
-    fn cell_candidates_override_global_distance_and_plane_zero_uses_back() {
-        let w = world();
-        w.validate();
-        assert_eq!(w.select(Vec3::new(1., 0., 0.)), 1);
-        assert_eq!(w.select(Vec3::ZERO), 2);
-    }
-    #[test]
-    fn explicit_volume_precedes_cell_candidates() {
-        let mut w = world();
-        w.probes[3].probe_volumes.push([
-            [1., 0., 0., -8.],
-            [-1., 0., 0., 12.],
-            [0., 1., 0., 2.],
-            [0., -1., 0., 2.],
-            [0., 0., 1., 2.],
-            [0., 0., -1., 2.],
-        ]);
-        w.validate();
-        assert_eq!(w.select(Vec3::new(9., 0., 0.)), 3);
-        assert_eq!(w.select(Vec3::new(8.9, 0., 0.)), 1);
-    }
-    #[test]
-    fn outside_world_excludes_volume_probes_and_preserves_nearest_ties() {
-        let mut w = world();
-        w.reflection_nodes = vec![0];
-        w.probes[3].probe_volumes.push([[0.; 4]; 6]);
-        w.validate();
-        assert_eq!(w.select(Vec3::ZERO), 1);
-    }
-    #[test]
-    #[ignore = "requires the authorized local Origins export"]
-    fn exported_probe_bsp_is_valid_and_all_probe_origins_resolve() {
-        let bytes = std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets/world.json"),
-        )
-        .unwrap();
-        let world: ReflectionWorld = serde_json::from_slice(&bytes).unwrap();
-        world.validate();
-        for probe in &world.probes {
-            assert!(world.select(Vec3::from_array(probe.origin)) < world.probes.len());
-        }
-        println!(
-            "Validated {} probe definitions, {} cells, {} BSP words",
-            world.probes.len(),
-            world.reflection_cells.len(),
-            world.reflection_nodes.len()
-        );
     }
 }

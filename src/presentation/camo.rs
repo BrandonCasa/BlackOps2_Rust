@@ -3,7 +3,6 @@ use crate::rendering::{
 };
 use bevy::prelude::*;
 
-/// Installed on upgraded gun and attachment roots, never the hands or knife.
 #[derive(Component)]
 pub(crate) struct PackCamo;
 
@@ -39,10 +38,7 @@ pub(crate) fn assets_ready(server: &AssetServer, materials: &PackMaterials) -> b
         .0
         .images()
         .chain(materials.metal.0.images())
-        .all(|image| {
-            // Reflection probes are selected at each model's actual location.
-            image == &Handle::default() || server.is_loaded_with_dependencies(image.id())
-        })
+        .all(|image| image == &Handle::default() || server.is_loaded_with_dependencies(image.id()))
 }
 
 impl PackMaterials {
@@ -79,14 +75,12 @@ impl PackMaterials {
             (textures.layer3_map, textures.layer3_sampler) =
                 original.texture(server, "specularMap", "specularMap")?;
         }
-        params.w += 10.; // All Origins overrides preserve the original weapon normal.
+        params.w += 10.;
         *weapon_param6 = params;
         Ok((material, state))
     }
 }
 
-// zm_tomb weaponCamo.camoMaterials[12]: original surface, metal/three-layer selection,
-// and shaderConsts[0..4]. Numbered destination variants have identical bindings.
 fn parameters(name: &str) -> Option<(bool, Vec4)> {
     Some(match name.strip_prefix("mc/mtl_t6_")? {
         "wpn_shotty_870mcs_camo3"

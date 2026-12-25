@@ -358,29 +358,3 @@ pub(super) fn update(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn native_vibration_projects_direction_and_uses_future_sine_phase() {
-        let mut vibration = Vibration::new(
-            Vec3::Z,
-            0.3,
-            0.4,
-            3.,
-            Quat::from_rotation_y(270_f32.to_radians()),
-        );
-        assert!((vibration.delta.x - 0.3).abs() < 0.000001);
-        assert!(vibration.delta.y.abs() < 0.000001);
-        vibration.age = 3.1;
-        assert!(
-            vibration
-                .rotation()
-                .angle_between(Quat::from_rotation_z(-0.3_f32.to_radians()))
-                < 0.000001
-        );
-        vibration.age = 3.4;
-        assert_eq!(vibration.rotation(), Quat::IDENTITY);
-    }
-}

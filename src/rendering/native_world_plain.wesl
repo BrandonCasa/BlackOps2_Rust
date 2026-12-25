@@ -5,17 +5,6 @@ import package::rendering::native_world::{
     native_world_unpack_direction, native_omni_diffuse,
 };
 
-// Original T6 world LIT programs, from rendering-20261012/{source,shaders}:
-// wpc_lit_sm_r0c0n0_80fe30wz: pimp_technique_lmap_7f91dc6a.
-// VS d107eac0 SHA256 a2d0f3e46a6a37bbdba445b91c0134202db711fac4fb43c7b68195e9ecac292d.
-// PS c6b996da SHA256 10194a72769e92faae977557accd83691df2f283b6cfbbfb3c9f7f8538ce3028.
-// wpc_lit_sm_r0c0n0s0_1zzj1138: pimp_technique_lmap_eeb8e9d6.
-// VS b89a2252 SHA256 141c0bd5e5d3d456fcea5c3a862f7182189495ef4552bdd6a9b6212d02a6e74b.
-// PS 353f0d80 SHA256 842475d764e0e1333b7cb234a2a678e581bd874bccaaeea20a129d6b007bbf22.
-// wpc_lit_sm_r0c0s0_qfqz7850: pimp_technique_lmap_aa205905.
-// VS d63b1bf7 SHA256 931af2e1c0491dc6c61165dd8545a3d2fb8108361629a33707f53f28edfbf72d.
-// PS 5b9e3425 SHA256 43b944634592348c729e3cb38d829369be4483d52639e392574e643724e0f6c4.
-
 struct NativeWorldGeometricVertexInput {
     position: vec3<f32>,
     color: vec4<f32>,
@@ -24,9 +13,6 @@ struct NativeWorldGeometricVertexInput {
     lightmap_uv: vec2<f32>,
 }
 
-// These source VS programs share the position/fog/normal instruction sequence.
-// The returned struct also has slots used by the other world programs. Only
-// the dedicated source wrappers below produce each program's required slots.
 fn native_world_position_fog(
     input: NativeWorldGeometricVertexInput,
     scene: NativeWorldScene,
@@ -89,8 +75,6 @@ fn native_world_plain_base_vertex(
     return output;
 }
 
-// 80fe30wz VS: packed world stride 36, no auxiliary stream. It transforms N/T
-// independently and builds handed bitangent. Reflection SH is never read.
 fn native_world_diffuse_vertex(
     input: NativeWorldVertexInput,
     scene: NativeWorldScene,
@@ -111,9 +95,6 @@ fn native_world_diffuse_vertex(
     return output;
 }
 
-// qfqz7850 VS: same packed world stride, but neither position.w nor tangent
-// is consumed. SH correction uses the transformed geometric normal in VS;
-// interpolate that correction, instead of recomputing it from the PS normal.
 fn native_world_geometric_specular_vertex(
     input: NativeWorldGeometricVertexInput,
     scene: NativeWorldScene,
@@ -144,8 +125,6 @@ fn native_world_plain_mapped_normal(
     return inverseSqrt(dot(mapped_normal, mapped_normal)) * mapped_normal;
 }
 
-// 80fe30wz PS: original t0/s0 C, t1/s1 N, t13/s13 secondary lightmap.
-// No reflection probe, specular input, material constant or alpha test.
 fn native_world_diffuse_fragment(
     input: NativeWorldVaryings,
     scene: NativeWorldScene,
@@ -179,8 +158,6 @@ fn native_world_diffuse_fragment(
         let fogged = fma(vec3<f32>(input.normal_fog.w), fog_delta, fog_color);
         return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), sqrt(opacity));
     }
-    // PS37a44012 adds the combined-glight diffuse before fog/exposure. Keep
-    // PSc6b996da's original fused subtract when that variant is inactive.
     var fog_delta = fma(diffuse, light, -input.fog_color);
     if scene.omni_lights.enabled.x != 0.0 {
         let omni = native_omni_diffuse(scene.omni_lights, input.eye_to_vertex, normal);
@@ -191,8 +168,6 @@ fn native_world_diffuse_fragment(
     return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), 1.0);
 }
 
-// Identical reflection instruction sequence in PS353f0d80 and PS5b9e3425.
-// S.rgb is the authored gamma-space specular color; S.a is gloss.
 fn native_world_plain_specular_reflection(
     eye_to_vertex: vec3<f32>,
     normal: vec3<f32>,
@@ -216,8 +191,6 @@ fn native_world_plain_specular_reflection(
     return probe * factor;
 }
 
-// Identical lightmap, geometric-normal reflection correction, vertex tint,
-// fog and target encoding instructions in the two source specular programs.
 fn native_world_plain_specular_lighting(
     input: NativeWorldVaryings,
     scene: NativeWorldScene,
@@ -256,9 +229,6 @@ fn native_world_plain_specular_lighting(
     return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), 1.0);
 }
 
-// 1zzj1138 uses the existing native_world_vertex: its VS b89a2252 is exactly
-// the already-ported binary. PS native slots: C0/s0, N1/s1, S2/s2, LM13/s13,
-// cube15/s15; only cb0[20].x is read by PS. No material constants.
 fn native_world_normal_specular_fragment(
     input: NativeWorldVaryings,
     scene: NativeWorldScene,
@@ -279,10 +249,6 @@ fn native_world_normal_specular_fragment(
         color_sample, lightmap_secondary, lightmap_sampler, blended, opacity);
 }
 
-// qfqz7850 PS native slots: C0/s0, S1/s1, LM13/s13, cube15/s15.
-// This program normalizes the interpolated geometric normal in PS. It uses
-// that normal for diffuse/probe direction, and the unnormalized interpolant
-// for reflection-light correction, matching its two separate source dp3s.
 fn native_world_geometric_specular_fragment(
     input: NativeWorldVaryings,
     scene: NativeWorldScene,
@@ -301,8 +267,6 @@ fn native_world_geometric_specular_fragment(
         color, lightmap_secondary, lightmap_sampler, blended, color.a * input.color.a);
 }
 
-// wpc_lit_sm_r0c0x0_5j63fj97: PSf4d09842, VSd63b1bf7.
-// Color alpha controls gloss directly, unlike the separate specular-map family.
 fn native_world_geometric_gloss_fragment(
     input: NativeWorldVaryings, scene: NativeWorldScene,
     color_map: texture_2d<f32>, color_sampler: sampler,

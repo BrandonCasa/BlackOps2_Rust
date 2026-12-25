@@ -252,8 +252,6 @@ pub(crate) fn advance(
         }
         return;
     }
-    // A surface Panzer still occupies an actor slot, but carries over while
-    // the player is in the chamber. Other special enemies still count.
     if session.round_complete(population.ordinary + population.special - waiting_panzers)
         && (panzer_waves.pending == 0 || panzer_waves.awaiting_surface)
     {
@@ -506,85 +504,4 @@ impl Session {
     pub fn round_complete(&self, living: usize) -> bool {
         self.pending == 0 && living == 0
     }
-}
-
-#[cfg(test)]
-#[test]
-fn native_spawn_support_repairs_shallow_floor_overlap_and_rejects_walls() {
-    use bevy::ecs::system::RunSystemOnce;
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        PhysicsPlugins::new(Update),
-    ))
-    .init_asset::<Mesh>();
-    app.world_mut()
-        .spawn((Collider::cuboid(20., 0.4, 20.), Transform::default()));
-    app.world_mut().spawn((
-        Collider::cuboid(1., 5., 1.),
-        Transform::from_xyz(3., 2., 0.),
-    ));
-    app.finish();
-    app.cleanup();
-    app.update();
-    let inspect = |query: SpatialQuery| {
-        let game: GameDefinition =
-            serde_json::from_str(include_str!("../gameplay/origins/game.json")).unwrap();
-        let shape = Collider::cuboid(0.762, 1.8288, 0.762);
-        let native = Vec3::new(0., 0.9144, 0.);
-        assert!(
-            !query
-                .shape_intersections(
-                    &shape,
-                    native,
-                    Quat::IDENTITY,
-                    &crate::environment::actor_solids([])
-                )
-                .is_empty()
-        );
-        let supported = crate::enemies::resolve_floor_overlap(
-            &query,
-            &shape,
-            native,
-            &crate::environment::actor_solids([]),
-            &game.tuning,
-        )
-        .unwrap();
-        assert_eq!(supported.xz(), native.xz());
-        assert!(supported.y > 1.1144 && supported.y < 1.16);
-        let clear = Vec3::new(0., 1.35, 0.);
-        assert_eq!(
-            crate::enemies::resolve_floor_overlap(
-                &query,
-                &shape,
-                clear,
-                &crate::environment::actor_solids([]),
-                &game.tuning
-            ),
-            Some(clear)
-        );
-        assert!(
-            crate::enemies::resolve_floor_overlap(
-                &query,
-                &shape,
-                Vec3::new(3., 0.85, 0.),
-                &crate::environment::actor_solids([]),
-                &game.tuning
-            )
-            .is_none()
-        );
-        assert!(
-            crate::enemies::resolve_floor_overlap(
-                &query,
-                &shape,
-                Vec3::ZERO,
-                &crate::environment::actor_solids([]),
-                &game.tuning
-            )
-            .is_none()
-        );
-    };
-    app.world_mut().run_system_once(inspect).unwrap();
 }

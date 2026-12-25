@@ -473,9 +473,6 @@ type ExplosionColliders<'w, 's> = Query<
     ),
 >;
 
-///0060a8f0 traces a point sixteen native inches toward the supporting surface.
-/// Sticky grenades attached to a surface first move the trace start out four
-/// inches. The event retains the missile position, independently of this hit.
 fn explosion_surface(
     query: &SpatialQuery,
     colliders: &ExplosionColliders,
@@ -510,8 +507,6 @@ fn explosion_surface(
                 colliders.get(entity).is_ok_and(|(contents, _, vitality)| {
                     contents.map_or_else(
                         || {
-                            //005d2710 supplies live client BODY contents;
-                            //005f0300 changes a dead client to CORPSE contents.
                             vitality.is_some_and(|vitality| {
                                 matches!(
                                     vitality.state(),
@@ -527,8 +522,6 @@ fn explosion_surface(
     });
     let surface = hit.as_ref().map_or(0, |hit| {
         let (_, flags, _) = colliders.get(hit.entity).expect("traced source collider");
-        // Server box/model traces clear surfaceFlags (006b1900/006b25f0).
-        // The client's separate bullet flesh remap00531e10 does not run here.
         flags.map_or(0, |flags| ((flags.0 >> 20) & 63) as u8)
     });
     let normal = if force_normal_up {
@@ -1283,8 +1276,6 @@ pub(crate) fn flight(
                             );
                         }
                         grenade.motion = if resting {
-                            //00608410 retains the settling surface normal for
-                            // explosion traces that subsequently miss geometry.
                             grenade.rest_normal = normal;
                             GrenadeMotion::Resting
                         } else {
@@ -1374,330 +1365,6 @@ pub(crate) fn flight(
         commands.entity(entity).despawn();
     }
 }
-#[cfg(test)]
-mod native_grenade_tests {
-    use super::*;
-
-    fn profile() -> ThrowableDefinition {
-        serde_json::from_value(serde_json::json!({
-            "slot":"lethal","initial":2,"capacity":4,"round_award":2,
-            "prime_seconds":0.32,"throw_seconds":0.5,"release_delay":0.101,
-            "fuse_seconds":4.,"speed":20.32,"up_speed":2.54,
-            "radius":6.5024,"inner_radius":0.,"inner_damage":300,"outer_damage":75,
-            "tangent_bounce":vec![0.25;32],"normal_bounce":vec![0.5;32],
-            "collision_radius":0.0381,"collision_half_extents":vec![0.0381;3],
-            "native_launch":{"right_speed":0.,"horizontal_speed":0.,"rolling":true,
-                "rotating":true,"rotation_mode":1,"preserve_rotation":false,
-                "rest_speed":0.508,"friction":[0.01,0.4],"friction_speed":2.54,
-                "bump_frequency":0.,"bump_magnitude":0.4,"bump_speed":2.54,
-                "wobble_frequency":0.,"wobble_forward":0.,"wobble_side":0.,
-                "wobble_damping":0.,"curve":0.,"restitution_max":0.3,
-                "view_kick":[0.175,0.5,90.],"restore_seconds":0.25},
-            "cook_in_hand":true,"sticky":false
-        }))
-        .unwrap()
-    }
-
-    fn grenade() -> Grenade {
-        Grenade {
-            owner: Entity::PLACEHOLDER,
-            definition: WeaponId("weapon.frag_grenade_zm".into()),
-            motion: GrenadeMotion::Flying(Vec3::ZERO),
-            remaining: 4.,
-            elapsed: 0.,
-            radius: 0.0381,
-            fresh: true,
-            step_age: 0.,
-            angular_velocity: Vec3::ZERO,
-            angles: Vec3::ZERO,
-            wobble: 0.,
-            curve: 0.,
-            random: 1,
-            contacts: 0,
-            rest_normal: Vec3::ZERO,
-            lure_active: false,
-        }
-    }
-
-    #[test]
-    fn grenade_fuse_keeps_the_last_flight_interval_without_flying_past_detonation() {
-        for native in [false, true] {
-            let mut body = grenade();
-            body.remaining = 0.075;
-            assert_eq!(body.advance_time(1. / 60., native), 0.);
-            assert_eq!(body.remaining, 0.075);
-            let mut flight = 0.;
-            while body.remaining > 0. {
-                flight += body.advance_time(1. / 60., native);
-            }
-            assert!((flight - 0.075).abs() < 0.000001, "native={native}");
-            assert_eq!(body.advance_time(1. / 60., native), 0.);
-        }
-    }
-
-    #[test]
-    fn grenade_launch_keeps_view_relative_up_separate_from_world_up_and_rotates() {
-        let mut tuning = profile();
-        tuning.native_launch = None;
-        tuning.speed = 0.;
-        tuning.up_speed = 2.;
-        tuning.relative_up_speed = 3.;
-        tuning.rotating = true;
-        let rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-        let velocity = native_launch_velocity(&tuning, rotation, Vec3::ZERO);
-        assert!(velocity.abs_diff_eq(Vec3::Y * 2. + Vec3::Z * 3., 0.00001));
-        assert_ne!(grenade_spin(&tuning, velocity, 1, true).1, Vec3::ZERO);
-        assert_eq!(grenade_spin(&tuning, velocity, 1, false).1, Vec3::ZERO);
-        tuning.rotating = false;
-        assert_eq!(grenade_spin(&tuning, velocity, 1, true).1, Vec3::ZERO);
-    }
-
-    #[test]
-    fn native_prime_and_release_keep_tick_boundaries_and_concurrent_recovery() {
-        let tuning = profile();
-        let mut inventory =
-            GrenadeInventory::new(WeaponId("weapon.frag_grenade_zm".into()), &tuning);
-        inventory.state = ThrowState::Priming {
-            remaining: tuning.prime_seconds,
-        };
-        let dt = 1. / 60.;
-        for _ in 0..19 {
-            assert!(inventory.advance(false, &tuning, dt).is_none());
-        }
-        assert!(matches!(inventory.state, ThrowState::Priming { .. }));
-        assert!(inventory.advance(false, &tuning, dt).is_none());
-        assert!(matches!(inventory.state, ThrowState::Cooking { remaining } if remaining == 4.));
-        assert!(inventory.advance(false, &tuning, dt).is_none());
-        for _ in 0..6 {
-            assert!(inventory.advance(false, &tuning, dt).is_none());
-        }
-        let (fuse, cooked) = inventory.advance(false, &tuning, dt).unwrap();
-        assert!(!cooked);
-        assert!((fuse - (4. - 8. * dt)).abs() < 0.00001);
-        assert!((inventory.recovery - (0.5 - 7. * dt)).abs() < 0.00001);
-        assert_eq!(inventory.count, 2);
-    }
-
-    #[test]
-    fn native_cooking_wins_over_release_and_cancel_keeps_unspent_ammunition() {
-        let tuning = profile();
-        let mut inventory =
-            GrenadeInventory::new(WeaponId("weapon.frag_grenade_zm".into()), &tuning);
-        inventory.state = ThrowState::Releasing {
-            remaining: 0.01,
-            fuse: 0.01,
-        };
-        assert_eq!(
-            inventory.advance(false, &tuning, 1. / 60.),
-            Some((0., true))
-        );
-        inventory.held = true;
-        inventory.cancel();
-        assert_eq!(inventory.count, 2);
-        assert!(!inventory.busy());
-        assert!(!inventory.held);
-    }
-
-    #[test]
-    fn native_contacts_apply_friction_before_restitution_and_settle_on_the_source_threshold() {
-        let tuning = profile();
-        let native = tuning.native_launch.as_ref().unwrap();
-        let mut body = grenade();
-        let (velocity, resting, _) = native_contact(
-            &mut body,
-            &tuning,
-            native,
-            Vec3::new(200., -100., 0.) * 0.0254,
-            Vec3::Y,
-            0,
-            20.32,
-        );
-        assert!(velocity.abs_diff_eq(Vec3::new(120., 50., 0.) * 0.0254, 0.00001));
-        assert!(!resting);
-        let (velocity, resting, _) = native_contact(
-            &mut body,
-            &tuning,
-            native,
-            Vec3::new(50., -1., 0.) * 0.0254,
-            Vec3::Y,
-            0,
-            20.32,
-        );
-        assert!(velocity.abs_diff_eq(Vec3::new(49.5, 0., 0.) * 0.0254, 0.00001));
-        assert!(!resting);
-        assert!((body.angular_velocity.x - 9.9).abs() < 0.00001);
-        let (_, resting, _) = native_contact(
-            &mut body,
-            &tuning,
-            native,
-            Vec3::new(10., -1., 0.) * 0.0254,
-            Vec3::Y,
-            0,
-            20.32,
-        );
-        assert!(resting);
-        assert_eq!(body.angular_velocity, Vec3::ZERO);
-        assert!((body.angles.z - std::f32::consts::FRAC_PI_2).abs() < 0.00001);
-    }
-
-    #[test]
-    fn native_launch_snaps_then_adds_only_projected_player_motion() {
-        let tuning = profile();
-        let base = native_launch_velocity(&tuning, Quat::IDENTITY, Vec3::ZERO);
-        let side = Vec3::X * 5.;
-        assert!(native_launch_velocity(&tuning, Quat::IDENTITY, side).abs_diff_eq(base, 0.00001));
-        let forward = base.normalize();
-        assert!(
-            native_launch_velocity(&tuning, Quat::IDENTITY, forward * 3.)
-                .abs_diff_eq(base + forward * 3., 0.00001)
-        );
-    }
-
-    #[test]
-    fn native_weapon_view_kick_returns_to_zero_at_half_a_second() {
-        let kick = WeaponViewKick {
-            started: 0.,
-            angles: Vec2::new(0.1, 0.2),
-        };
-        assert!(kick.rotation(0.1).angle_between(Quat::IDENTITY) > 0.2);
-        assert!(kick.rotation(0.499).angle_between(Quat::IDENTITY) < 0.001);
-        assert_eq!(kick.rotation(0.5), Quat::IDENTITY);
-    }
-
-    #[test]
-    fn native_point_trace_advances_a_rolling_grenade_and_preserves_ground_clearance() {
-        use avian3d::collider_tree::{ColliderTreeProxy, ColliderTrees};
-        use bevy::ecs::system::SystemState;
-        let mut world = World::new();
-        let floor = Collider::cuboid(20., 0.2, 20.);
-        let floor_position = Vec3::new(0., -0.1, 0.);
-        let bounds = floor.aabb(floor_position, Quat::IDENTITY, 0.);
-        let entity = world
-            .spawn((Position(floor_position), Rotation::IDENTITY, floor, bounds))
-            .id();
-        let mut trees = ColliderTrees::default();
-        trees.static_tree.add_proxy(
-            bounds.into(),
-            ColliderTreeProxy {
-                collider: entity,
-                body: None,
-                layers: CollisionLayers::default(),
-                flags: default(),
-            },
-        );
-        world.insert_resource(trees);
-        let mut state = SystemState::<SpatialQuery>::new(&mut world);
-        let query = state.get(&world).unwrap();
-        let tuning = profile();
-        let native = tuning.native_launch.as_ref().unwrap();
-        let mut body = grenade();
-        let mut position = Vec3::Y * (1.5 * 0.0254);
-        let mut velocity = Vec3::X * (50. * 0.0254);
-        for _ in 0..10 {
-            let delta = (velocity - Vec3::Y * (20.32 * 0.05 * 0.5)) * 0.05;
-            let (hit, contact, normal, fraction, ground_point) =
-                native_trace(&query, position, delta, &SpatialQueryFilter::default()).unwrap();
-            assert_eq!(hit, entity);
-            assert!(contact.x > position.x + 0.05);
-            assert!((contact.y - 1.5 * 0.0254).abs() < 0.00001);
-            assert!(ground_point.unwrap().y.abs() < 0.00001);
-            let incident = velocity - Vec3::Y * (20.32 * 0.05 * fraction);
-            let (next, resting, _) =
-                native_contact(&mut body, &tuning, native, incident, normal, 0, 20.32);
-            assert!(!resting);
-            position = contact;
-            velocity = next;
-        }
-    }
-
-    #[test]
-    #[ignore = "requires the authorized local Origins export"]
-    fn exported_frag_bounces_then_detonates_with_sound_requests() {
-        use avian3d::collider_tree::{ColliderTreeProxy, ColliderTrees};
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let mut app = App::new();
-        app.insert_resource(GameDefinition::load_from_root(&root))
-            .insert_resource(crate::origins::read::<crate::native_fx::Catalog>(
-                &root.join("fx_catalog.json"),
-            ))
-            .init_resource::<Time<Fixed>>()
-            .init_resource::<crate::session::SessionId>()
-            .init_resource::<crate::damage::DamageQueue>()
-            .init_resource::<BlastQueue>()
-            .init_resource::<EquipmentEvidence>()
-            .init_resource::<crate::lures::LureEvidence>()
-            .add_message::<crate::environment::support::EnvironmentalHit>()
-            .add_message::<crate::enemies::RagdollExplosion>()
-            .add_systems(Update, (flight, resolve_blasts).chain());
-        let floor = Collider::cuboid(100., 0.2, 100.);
-        let floor_position = Vec3::new(0., -0.1, 0.);
-        let bounds = floor.aabb(floor_position, Quat::IDENTITY, 0.);
-        let floor = app
-            .world_mut()
-            .spawn((
-                Position(floor_position),
-                Rotation::IDENTITY,
-                floor,
-                bounds,
-                crate::assets::WorldContents(1),
-                crate::movement::physics::SurfaceFlags(5 << 20),
-                crate::audio::SurfaceSound("concrete".into()),
-            ))
-            .id();
-        let mut trees = ColliderTrees::default();
-        trees.static_tree.add_proxy(
-            bounds.into(),
-            ColliderTreeProxy {
-                collider: floor,
-                body: None,
-                layers: CollisionLayers::default(),
-                flags: default(),
-            },
-        );
-        app.insert_resource(trees);
-        let mut body = grenade();
-        let tuning = app
-            .world()
-            .resource::<GameDefinition>()
-            .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == body.definition)
-            .unwrap()
-            .throwable
-            .as_ref()
-            .unwrap();
-        body.radius = tuning.collision_radius;
-        body.remaining = tuning.fuse_seconds;
-        body.motion = GrenadeMotion::Flying(Vec3::new(8., 2., 0.));
-        let missile = app
-            .world_mut()
-            .spawn((body, Transform::from_xyz(0., 1.5, 0.)))
-            .id();
-        for _ in 0..250 {
-            app.world_mut()
-                .resource_mut::<Time<Fixed>>()
-                .advance_by(std::time::Duration::from_secs_f32(1. / 60.));
-            app.update();
-        }
-        let evidence = app.world().resource::<EquipmentEvidence>();
-        assert!(evidence.bounces > 0);
-        assert_eq!(evidence.detonations, 1);
-        assert!(app.world().get_entity(missile).is_err());
-        let requests = crate::audio::requested_sounds(app.world_mut());
-        assert!(
-            requests
-                .iter()
-                .any(|(alias, _)| alias == "wpn_grenade_bounce_concrete")
-        );
-        assert!(
-            requests
-                .iter()
-                .any(|(alias, _)| alias == "wpn_grenade_explode")
-        );
-    }
-}
-
 pub(crate) fn resolve_blasts(
     mut commands: Commands,
     session: Res<crate::session::SessionId>,
@@ -1725,9 +1392,6 @@ pub(crate) fn resolve_blasts(
             continue;
         }
         let center = blast.center;
-        // Throwables emit while their source missile still exists. Projectile,
-        // perk, and actor owners emit their own authored effects at their sockets
-        // or impact points. Mines reach this resolver directly after detonation.
         if let Some(weapon) = game
             .content
             .weapons

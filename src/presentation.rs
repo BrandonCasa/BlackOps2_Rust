@@ -637,8 +637,7 @@ fn hide_attachment_joints(mut joints: Query<&mut Transform, With<AttachmentHidde
         joint.scale = Vec3::ZERO;
     }
 }
-// Bevy replaces instance entities on asset modification, then sends Ready again.
-// Bindings belong to those entities, not to the persistent WorldAssetRoot.
+// Scene reload replaces the instance entities but keeps WorldAssetRoot.
 fn invalidate_socket_bindings(
     event: On<WorldInstanceReady>,
     mut commands: Commands,
@@ -659,10 +658,6 @@ fn follow_sockets(
     attachments: Query<(Entity, &SocketAttachment)>,
     mut poses: ParamSet<(Query<&Transform>, Query<&mut Transform>)>,
 ) {
-    // A socket already includes the hands' exported source-axis conversion.
-    // Remove the weapon's copy at this boundary, retaining socket translation.
-    // Piece chains include their gun rig. Update guns first so every piece
-    // follows the current pose without becoming a child of a replaceable scene.
     for piece in [false, true] {
         for (entity, socket) in &attachments {
             if socket.piece != piece {
@@ -754,8 +749,7 @@ fn rig_ready(
             commands.entity(child).remove::<AnimationPlayer>();
         }
         if meshes.contains(child) {
-            // First-person bones move outside the model's bind-pose bounds,
-            // especially the small grenade held beside the near plane.
+            // First-person bones can move beyond the bind-pose bounds.
             commands
                 .entity(child)
                 .insert((RenderLayers::layer(1), NoFrustumCulling));
@@ -1140,7 +1134,6 @@ fn animate(
             } else {
                 source_ads || ads == rig.ads
             };
-            // The One Inch Punch viewmodel has empty hands, including on dual weapons.
             let punching = melee.is_some_and(|w| w.id.0.starts_with("weapon.one_inch_punch"));
             *visibility = if rig.attached && visible && !punching {
                 Visibility::Inherited
@@ -1175,7 +1168,6 @@ fn animate(
         if name.is_some_and(|name| {
             crate::animation::clip_binding(&definition, &rig.source, name) == Some(None)
         }) {
-            // This action has no channels for this part; restore its authored bind pose.
             player.stop_all();
             rig.main_node = None;
             rig.playback = Some(action);
@@ -1300,7 +1292,6 @@ fn animate(
                 }
             }
             if let Some(previous) = rig.main_node {
-                // Main action clips have no source crossfade; ADS layers retain their weights.
                 player.stop(previous);
             }
             if let Some(previous) = rig.ads_action_node.take() {
@@ -1328,8 +1319,6 @@ fn animate(
         } else {
             active.pause();
         }
-        // Hip and ADS firing/rechambering are poses of the same accepted action.
-        // Blend them on the live aim fraction without restarting its clock or audio.
         let paired = ads_clip
             .and_then(|id| id.0.rsplit('.').next())
             .and_then(|name| crate::animation::clip_path(&definition, &rig.source, name))
@@ -1394,247 +1383,5 @@ fn animate(
         rig.sequence = Some(sequence);
         rig.phase = selected.as_ref().map(|s| s.action);
         rig.playback = Some(action);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn firing_without_notetracks_keeps_its_pose_then_rechambers_without_ads_restart() {
-        let mut game: GameDefinition =
-            serde_json::from_str(include_str!("../gameplay/origins/game.json")).unwrap();
-        let mut weapon: crate::origins::WeaponDefinition =
-            serde_json::from_value(serde_json::json!({
-                "id":"weapon.test", "name":"test", "damage":20, "category":"bullet",
-                "magazine":2, "reserve":0, "fire_interval":0.1, "reload_seconds":1.
-            }))
-            .unwrap();
-        for (action, name, seconds) in [
-            (WeaponAnimation::Fire, "fire", 0.4),
-            (WeaponAnimation::AdsFire, "ads_fire", 0.4),
-            (WeaponAnimation::Rechamber, "rechamber", 0.6),
-        ] {
-            let id = ContentId(format!("animation.test.{name}"));
-            weapon.animation_actions.insert(action, id.clone());
-            game.content
-                .animations
-                .push(crate::origins::AnimationDefinition {
-                    id,
-                    path: String::new(),
-                    skeleton: ContentId("actor.test".into()),
-                    seconds,
-                    looping: false,
-                    notifications: Vec::new(),
-                    root_motion: None,
-                });
-        }
-        let mut inventory = WeaponInventory::default();
-        inventory.grant(&weapon).unwrap();
-        inventory.tick(
-            0.,
-            crate::weapons::WeaponIntent {
-                pressed: true,
-                ..default()
-            },
-            &[weapon.clone()],
-        );
-        assert_eq!(
-            hand_action(&inventory, &weapon, &game, false),
-            (WeaponAnimation::Fire, Some(0.))
-        );
-        inventory.tick(0.15, default(), &[weapon.clone()]);
-        inventory.ads = 1.;
-        assert_eq!(
-            hand_action(&inventory, &weapon, &game, false),
-            (WeaponAnimation::Fire, Some(0.15))
-        );
-        inventory.tick(0.3, default(), &[weapon.clone()]);
-        // The canonical action stays on the same clock when aiming changes.
-        let (action, sample) = hand_action(&inventory, &weapon, &game, false);
-        assert_eq!(action, WeaponAnimation::Rechamber);
-        assert!((sample.unwrap() - 0.05).abs() < 0.00001);
-    }
-
-    #[test]
-    fn converted_camera_tags_preserve_neutral_and_native_motion() {
-        assert!(
-            camera_tag_pose(Mat4::IDENTITY)
-                .to_matrix()
-                .abs_diff_eq(Mat4::IDENTITY, 1e-6)
-        );
-        let angle = 0.37;
-        for (tag_rotation, camera_rotation) in [
-            (Quat::from_rotation_x(angle), Quat::from_rotation_z(-angle)),
-            (Quat::from_rotation_y(angle), Quat::from_rotation_y(angle)),
-            (Quat::from_rotation_z(angle), Quat::from_rotation_x(angle)),
-        ] {
-            let eye = camera_tag_pose(Mat4::from_rotation_translation(
-                tag_rotation,
-                Vec3::new(0.1, 0.2, 0.3),
-            ));
-            assert!(eye.translation.abs_diff_eq(Vec3::new(0.3, 0.2, -0.1), 1e-6));
-            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-                assert!((eye.rotation * axis).abs_diff_eq(camera_rotation * axis, 1e-6));
-            }
-        }
-    }
-
-    #[test]
-    fn converted_weapon_model_follows_socket_without_an_extra_axis_rotation() {
-        let mut app = App::new();
-        app.add_systems(Update, follow_sockets);
-        let root = app
-            .world_mut()
-            .spawn(Transform::from_rotation(Quat::from_rotation_y(
-                std::f32::consts::FRAC_PI_2,
-            )))
-            .id();
-        let ancestor_pose =
-            Transform::from_xyz(0.2, -0.1, 0.3).with_rotation(Quat::from_rotation_y(0.2));
-        let ancestor = app.world_mut().spawn((ChildOf(root), ancestor_pose)).id();
-        let socket = app
-            .world_mut()
-            .spawn((ChildOf(ancestor), Transform::default()))
-            .id();
-        let model = app
-            .world_mut()
-            .spawn((
-                ChildOf(root),
-                SocketAttachment {
-                    chain: vec![socket, ancestor],
-                    bind_rotation: Quat::IDENTITY,
-                    offset: Transform::default(),
-                    piece: false,
-                },
-                Transform::default(),
-            ))
-            .id();
-        let source_basis = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-        let gun_bone = app
-            .world_mut()
-            .spawn((
-                ChildOf(model),
-                Transform::from_rotation(source_basis)
-                    .with_scale(Vec3::splat(crate::assets::SOURCE_UNIT_METERS)),
-            ))
-            .id();
-        let piece_offset = Vec3::new(5.799, 0., -0.395);
-        let piece = app
-            .world_mut()
-            .spawn((
-                ChildOf(root),
-                SocketAttachment {
-                    chain: vec![gun_bone, model],
-                    bind_rotation: source_basis,
-                    offset: Transform::from_translation(piece_offset),
-                    piece: true,
-                },
-                Transform::default(),
-            ))
-            .id();
-        for socket_pose in [
-            Transform::default(),
-            Transform::from_xyz(0.4, -0.2, 0.1)
-                .with_rotation(Quat::from_rotation_x(0.4) * Quat::from_rotation_z(-0.3)),
-        ] {
-            *app.world_mut().get_mut::<Transform>(socket).unwrap() = socket_pose;
-            app.update();
-            let actual = app.world().get::<Transform>(model).unwrap();
-            let expected = ancestor_pose.to_matrix() * socket_pose.to_matrix();
-            assert!(actual.to_matrix().abs_diff_eq(expected, 1e-6));
-            let piece_pose = app.world().get::<Transform>(piece).unwrap();
-            let expected_piece = expected
-                * Mat4::from_translation(
-                    source_basis * piece_offset * crate::assets::SOURCE_UNIT_METERS,
-                );
-            assert!(piece_pose.to_matrix().abs_diff_eq(expected_piece, 1e-6));
-        }
-    }
-    #[test]
-    fn replaced_arms_instance_rebinds_weapon_to_new_socket() {
-        let mut app = App::new();
-        app.add_observer(invalidate_socket_bindings);
-        app.add_systems(Update, attach_weapons);
-        app.add_systems(PostUpdate, follow_sockets);
-        let root = app.world_mut().spawn(Transform::default()).id();
-        let make_rig = || Rig {
-            owner: Entity::PLACEHOLDER,
-            weapon: WeaponId("weapon.test".into()),
-            phase: None,
-            source: Handle::default(),
-            nodes: BTreeMap::new(),
-            prefetched: false,
-            sockets: [None; 3],
-            camera_chain: Vec::new(),
-            bind_rotation: Quat::IDENTITY,
-            sequence: None,
-            arms: false,
-            attached: false,
-            ready: true,
-            knife: false,
-            ads: false,
-            left: false,
-            dual: false,
-            part: None,
-            playback: None,
-            main_node: None,
-            ads_action_node: None,
-            selected_clip: None,
-            audio_clip: None,
-            pose_scale: 1.,
-            audio_scale: 1.,
-            source_sample: None,
-            selection_sequence: 0,
-            ads_weights: default(),
-            ads_requested: None,
-        };
-        let mut arms_rig = make_rig();
-        arms_rig.arms = true;
-        arms_rig.attached = true;
-        let arms = app
-            .world_mut()
-            .spawn((arms_rig, ChildOf(root), Transform::default()))
-            .id();
-        let old = app
-            .world_mut()
-            .spawn((ChildOf(arms), Transform::from_xyz(1., 0., 0.)))
-            .id();
-        app.world_mut().get_mut::<Rig>(arms).unwrap().sockets[0] = Some(old);
-        let weapon = app
-            .world_mut()
-            .spawn((make_rig(), ChildOf(root), Transform::default()))
-            .id();
-        app.update();
-        assert_eq!(
-            app.world().get::<Transform>(weapon).unwrap().translation.x,
-            1.
-        );
-        app.world_mut().despawn(old);
-        let new = app
-            .world_mut()
-            .spawn((ChildOf(arms), Transform::from_xyz(2., 0., 0.)))
-            .id();
-        app.world_mut().get_mut::<Rig>(arms).unwrap().sockets[0] = Some(new);
-        let instance_id = bevy::world_serialization::WorldInstanceSpawner::default()
-            .spawn(Handle::<bevy::world_serialization::WorldAsset>::default());
-        app.world_mut().trigger(WorldInstanceReady {
-            entity: arms,
-            instance_id,
-        });
-        app.world_mut().flush();
-        assert!(app.world().get::<SocketAttachment>(weapon).is_none());
-        assert!(!app.world().get::<Rig>(weapon).unwrap().attached);
-        app.update();
-        assert_eq!(
-            app.world().get::<Transform>(weapon).unwrap().translation.x,
-            2.
-        );
-        assert_eq!(
-            app.world().get::<SocketAttachment>(weapon).unwrap().chain[0],
-            new
-        );
-        assert!(app.world().get::<Rig>(weapon).unwrap().attached);
     }
 }

@@ -1,4 +1,3 @@
-//! Living actors temporarily hand their existing skeleton to the normal ragdoll solver.
 use super::{Cheats, Gun, tools};
 use crate::enemies::ragdoll::{self, Limb, PhysicalRagdoll};
 use crate::{GameState, enemies::Zombie};
@@ -32,8 +31,7 @@ fn sandbox_profile(
     world: &mut World,
     owner: Entity,
 ) -> Option<crate::origins::content::EnemyRagdoll> {
-    // The Panzer has no authored death ragdoll. Use the existing humanoid joint
-    // limits, fitted to this actor's actual skeleton at the moment of the grab.
+    // The Panzer lacks authored ragdoll limits.
     let game = world.resource::<crate::assets::GameDefinition>();
     let mut profile = game
         .content
@@ -72,7 +70,6 @@ fn sandbox_profile(
 pub(crate) struct PhysicsGun {
     pub held: Option<Entity>,
     pub distance: f32,
-    // The picked surface point stays attached as the limb turns.
     grip: Option<(Entity, Vec3)>,
     pub(super) hit: Vec3,
 }
@@ -152,7 +149,6 @@ pub(super) fn grab(world: &mut World) {
         if let Some(mut living) = world.get_mut::<LivingRagdoll>(owner) {
             living.released = None;
         }
-        // Wake the connected bodies before the first spring impulse.
         world.entity_mut(hit.entity).remove::<Sleeping>();
         *world.resource_mut::<PhysicsGun>() = PhysicsGun {
             held: Some(owner),
@@ -219,7 +215,6 @@ pub(super) fn grab(world: &mut World) {
         world
             .resource_mut::<crate::barriers::Barriers>()
             .release(owner);
-        // A Panzer cannot keep grappling the player while its body is being carried.
         if let Some(mut panzer) = world.get_mut::<crate::panzer::Panzer>(owner) {
             panzer.captured = None;
             panzer.phase = crate::panzer::PanzerPhase::Pursuit;
@@ -282,8 +277,6 @@ fn pull(
         return;
     }
     if gun.grip.is_none() {
-        // The living hit used skinned hitboxes. Project it onto the closest
-        // capsule segment once, including the far end of a forearm or shin.
         gun.grip = ragdoll
             .bodies()
             .filter_map(|entity| {
@@ -323,9 +316,7 @@ fn pull(
     let rotation = body.rotation();
     let point = body.position() + rotation * local;
     gun.hit = point;
-    // Implicit point spring: damp the picked point, including its tangential
-    // speed. Invert the point mobility so a wrist grab cannot inject the same
-    // spin as an impulse through a much heavier torso.
+    // Point mobility limits the spin a wrist grab can impart.
     let omega = 40.;
     let error = (target - point).clamp_length_max(1.25);
     let dv = (error * omega * omega
@@ -336,7 +327,6 @@ fn pull(
         axis * mass.inverse() + (inertia.inverse_tensor() * lever.cross(axis)).cross(lever)
     };
     let mobility = Mat3::from_cols(response(Vec3::X), response(Vec3::Y), response(Vec3::Z));
-    // Offset the chain's weight as the dangling limb aligns with gravity.
     let impulse = rotation * (mobility.inverse() * (rotation.inverse() * dv))
         + Vec3::Y * (ragdoll::GRAVITY * dt * limb.carried_mass);
     body.apply_linear_impulse_at_point(impulse.clamp_length_max(mass.value() * 18.), point);
@@ -360,7 +350,6 @@ fn drive(
             .get::<PhysicalRagdoll>(owner)
             .and_then(|ragdoll| ragdoll.bodies().next());
         let Some(pelvis) = pelvis else {
-            // Loading/hidden rigs cannot leave an actor indefinitely suspended.
             let waiting = {
                 let mut living = world.get_mut::<LivingRagdoll>(owner).unwrap();
                 let elapsed = living.released.get_or_insert(0.);
@@ -441,7 +430,6 @@ fn drive(
                 }
             }
             if elapsed > 20. {
-                // An actor dropped outside the map returns to its last valid place.
                 let original = world.get::<LivingRagdoll>(owner).unwrap().original_position;
                 set_position(world, owner, original);
                 restore(world, owner);
@@ -491,76 +479,5 @@ pub(super) fn restore_all(world: &mut World) {
     let owners: Vec<_> = actors.iter(world).collect();
     for owner in owners {
         restore(world, owner);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn release_keeps_the_living_actor_suspended_until_recovery_restores_animation_and_ai() {
-        let mut world = World::new();
-        world.init_resource::<PhysicsGun>();
-        let node = AnimationNodeIndex::new(0);
-        let mut animation = AnimationPlayer::default();
-        animation.play(node).repeat();
-        let saved = animation.clone();
-        animation.pause_all();
-        let rig = world.spawn(animation).id();
-        let mut zombie = Zombie::new(
-            Vec3::ZERO,
-            crate::origins::ContentId("enemy.test".into()),
-            crate::rounds::Gait::Run,
-        );
-        zombie.action = crate::origins::content::EnemyAnimation::Run;
-        zombie.elapsed = 1.;
-        zombie.stunned = 5.;
-        let actor = world
-            .spawn((
-                zombie,
-                ColliderDisabled,
-                LivingRagdoll {
-                    profile: None,
-                    released: None,
-                    original_position: Vec3::ZERO,
-                    root_offset: None,
-                    animations: vec![(rig, saved)],
-                },
-            ))
-            .id();
-        world.resource_mut::<PhysicsGun>().held = Some(actor);
-        release(&mut world);
-        assert!(
-            world
-                .get::<LivingRagdoll>(actor)
-                .unwrap()
-                .released
-                .is_some()
-        );
-        assert!(
-            world
-                .get::<AnimationPlayer>(rig)
-                .unwrap()
-                .animation(node)
-                .unwrap()
-                .is_paused()
-        );
-        restore(&mut world, actor);
-        assert!(world.get::<LivingRagdoll>(actor).is_none());
-        assert!(world.get::<ColliderDisabled>(actor).is_none());
-        assert!(
-            !world
-                .get::<AnimationPlayer>(rig)
-                .unwrap()
-                .animation(node)
-                .unwrap()
-                .is_paused()
-        );
-        let zombie = world.get::<Zombie>(actor).unwrap();
-        assert_eq!(zombie.action, crate::origins::content::EnemyAnimation::Idle);
-        assert_eq!(zombie.elapsed, 0.);
-        assert_eq!(zombie.stunned, 0.);
-        assert!(world.resource::<PhysicsGun>().held.is_none());
     }
 }

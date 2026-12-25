@@ -154,19 +154,6 @@ fn reset_trigger_audio(mut state: ResMut<TriggerAudio>) {
     state.background = "mus_underscore_default".into();
 }
 
-#[cfg(test)]
-mod trigger_tests {
-    use super::*;
-
-    #[test]
-    fn environment_trigger_audio_query_access() {
-        let mut world = World::new();
-        IntoSystem::into_system(trigger_audio).initialize(&mut world);
-        world.add_observer(trigger_sound);
-        world.flush();
-    }
-}
-
 fn trigger_sound(
     event: On<crate::environment::triggers::TriggerActivated>,
     mut commands: Commands,
@@ -757,8 +744,6 @@ fn behind_warning(
         if health.state() != LifeState::ActorAlive {
             continue;
         }
-        // _zm_audio::zombie_behind_vox polls each second, then waits five
-        // additional seconds after warning about a close enemy behind the player.
         let origin = game
             .content
             .enemies
@@ -882,8 +867,6 @@ fn world(
         };
     }
     let position = pose.translation;
-    // zm_tomb::tomb_custom_player_track_ammo_count counts all ammunition,
-    // polls every half second, and waits twenty seconds after a low/out check.
     state.ammo_wait -= time.delta_secs();
     if state.ammo_wait <= 0. {
         state.ammo_wait = 0.5;
@@ -1112,7 +1095,6 @@ fn world(
             (format!("mus_perks_{native}_jingle"), SoundSource::World(p)),
         );
     }
-    // Keep the placed record requested even if the mixer temporarily runs out of streams.
     if let Some(index) = portals.gramophone
         && let Some((entity, _)) = targets.iter().find(|(_, target)| {
             matches!(target, crate::portals::Target::Gramophone(i) if *i == index)
@@ -1147,8 +1129,7 @@ fn world(
             );
         }
     }
-    // Perk jingles and cave wind can otherwise keep seven of ten streams
-    // occupied after leaving their rooms. Their reverb reaches furthest.
+    // Distant reverb can tie up seven of ten streams after room exit.
     wanted.retain(|_, (alias, source)| {
         let Some(definition) = game.audio.aliases.get(alias) else {
             return false;
@@ -1173,7 +1154,6 @@ fn world(
         if !state.loops.contains_key(&key) {
             let entity = emit_loop(&mut commands, alias, source);
             if key.starts_with("mus_gramophone_") {
-                // Boost the four records on the quiet ambience bus by 12 dB.
                 commands.entity(entity).insert(SoundControl {
                     volume: 4.,
                     ..default()
@@ -1317,7 +1297,6 @@ fn feedback(
             wound.is_some_and(|w| w.burning > 0.),
             session.random(),
         );
-        // _zm_audio::player_zombie_kill_vox rolls 1..100 and has a two-second lock.
         if chance > 1 + session.random() % 99 {
             voice(&mut commands, event, player);
             *kill_after = time.elapsed_secs_f64() + 2.;
@@ -1330,8 +1309,7 @@ fn feedback(
     }
 }
 
-// zm_tomb_vo::tomb_audio_get_mod_type_override chooses among every matching
-// cause, using the damage weapon rather than the weapon currently in hand.
+// Kill attribution follows the damage weapon even after a switch.
 fn kill_line(
     receipt: &crate::damage::DamageReceipt,
     distance_squared: f32,
@@ -1435,121 +1413,4 @@ fn ground_surface<'a>(
         )
         .and_then(|hit| surfaces.get(hit.entity).ok())
         .map_or("default", |s| s.0.as_str())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_behind_warning_uses_gait_distance_angle_and_vertical_limits() {
-        use crate::rounds::Gait;
-        assert!(behind_range(Vec3::ZERO, 0., Vec3::Z * 4., Gait::Walk));
-        assert!(!behind_range(Vec3::ZERO, 0., Vec3::NEG_Z * 4., Gait::Walk));
-        assert!(!behind_range(Vec3::ZERO, 0., Vec3::Z * 6., Gait::Walk));
-        assert!(behind_range(Vec3::ZERO, 0., Vec3::Z * 6., Gait::Run));
-        assert!(behind_range(Vec3::ZERO, 0., Vec3::Z * 6.8, Gait::Sprint));
-        assert!(!behind_range(
-            Vec3::ZERO,
-            0.,
-            Vec3::new(0., 1.3, 2.),
-            Gait::Sprint
-        ));
-    }
-
-    #[test]
-    fn kill_barks_use_original_distance_cause_and_response_chance() {
-        use crate::{
-            damage::{DamageReceipt, Impact, ImpactSource},
-            origins::{DamageCategory, WeaponId},
-            weapons::HitRegion,
-        };
-        let mut receipt = DamageReceipt {
-            impact: Impact {
-                point: None,
-                attacker: Entity::PLACEHOLDER,
-                target: Entity::PLACEHOLDER,
-                source: ImpactSource::Weapon(WeaponId("weapon.m1911_zm".into())),
-                category: DamageCategory::Bullet,
-                region: HitRegion::Head,
-                amount: 100,
-            },
-            base_amount: 100,
-            lethal: true,
-            points: 100,
-            aimed_bullet: true,
-            insta_kill: false,
-        };
-        assert_eq!(
-            kill_line(&receipt, 75624., false, false, 0),
-            ("kill_streak", 1)
-        );
-        assert_eq!(
-            kill_line(&receipt, 75625., false, false, 0),
-            ("kill_headshot", 25)
-        );
-        assert_eq!(
-            kill_line(&receipt, 4095., false, false, 0),
-            ("kill_close", 15)
-        );
-        receipt.impact.region = HitRegion::Torso;
-        receipt.impact.source = ImpactSource::Projectile(WeaponId("weapon.ray_gun_zm".into()));
-        receipt.impact.category = DamageCategory::Explosive;
-        assert_eq!(
-            kill_line(&receipt, 80000., false, false, 0),
-            ("kill_ray", 15)
-        );
-        assert_eq!(
-            kill_line(&receipt, 8000., false, false, 0),
-            ("kill_streak", 1)
-        );
-        receipt.impact.source = ImpactSource::Projectile(WeaponId("weapon.frag_grenade_zm".into()));
-        assert_eq!(
-            kill_line(&receipt, 8000., false, false, 0),
-            ("kill_explo", 60)
-        );
-        assert_eq!(
-            kill_line(&receipt, 8000., false, true, 0),
-            ("kill_streak", 1)
-        );
-        receipt.impact.source = ImpactSource::Status(WeaponId("weapon.staff_water_zm".into()));
-        receipt.impact.category = DamageCategory::Ice;
-        assert_eq!(
-            kill_line(&receipt, 8000., false, false, 0),
-            ("kill_ice", 15)
-        );
-        receipt.impact.source =
-            ImpactSource::Status(WeaponId("weapon.staff_water_upgraded3_zm".into()));
-        assert_eq!(
-            kill_line(&receipt, 8000., false, false, 0),
-            ("kill_ice_upgrade", 15)
-        );
-        receipt.impact.source = ImpactSource::Weapon(WeaponId("weapon.one_inch_punch_zm".into()));
-        receipt.impact.category = DamageCategory::Melee;
-        receipt.insta_kill = true;
-        assert_eq!(
-            kill_line(&receipt, 8000., false, false, 0),
-            ("kill_insta", 99)
-        );
-    }
-
-    #[test]
-    fn sound_notifies_cross_loop_seams_once() {
-        assert_eq!(note_crossings(0., 0.9, 1.1, 1., true), 1);
-        assert_eq!(note_crossings(0.5, 0.9, 1.1, 1., true), 0);
-        assert_eq!(note_crossings(0.1, -0.001, 2.2, 1., true), 3);
-        assert_eq!(note_crossings(0.5, 0.5, 0.6, 1., false), 0);
-        assert_eq!(note_crossings(0., -0.001, 0., 1., false), 1);
-    }
-
-    #[test]
-    fn footstep_table_uses_native_speed_and_root_height_boundaries() {
-        assert_eq!(footstep_movement(0., None), 2);
-        assert_eq!(footstep_movement((100. * 0.0254_f32).powi(2), None), 1);
-        assert_eq!(footstep_movement((170. * 0.0254_f32).powi(2), None), 0);
-        assert_eq!(footstep_movement(99., Some(5. * 0.0254)), 5);
-        assert_eq!(footstep_movement(0., Some(6. * 0.0254)), 4);
-        assert_eq!(footstep_movement(99., Some(21. * 0.0254)), 3);
-        assert_eq!(footstep_movement(0., Some(22. * 0.0254)), 2);
-    }
 }

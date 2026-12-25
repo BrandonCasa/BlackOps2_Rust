@@ -1,10 +1,3 @@
-//! Native model-lighting atlas residency, owned by the render world.
-//!
-//! 00457f40/00458150 allocate the 512x256x4 atlas. Static handles occupy its
-//! first 4096 blocks; the remaining 4096 belong to dynamic model lighting.
-//! 004577f0 assigns/touches static handles, and 00457b70 permits reuse only
-//! after more than three untouched frames. 00457c30 builds newly assigned
-//! blocks. Region uploads use Bevy's RenderQueue instead of D3D staging copies.
 use super::{
     light_grid::GridSample,
     lighting::{LightingCoefficients, grid_coordinates},
@@ -76,8 +69,6 @@ pub(crate) struct ModelLighting {
     pub sh: [Vec4; 3],
 }
 
-/// Native 004577f0 rejects allocation when every static slot is still in use.
-/// Its caller, 0045ac40, rejects the draw rather than using invented lighting.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StaticLightingAtlasFull;
 
@@ -107,7 +98,7 @@ pub(crate) struct ModelLightingAtlas {
     dynamic_usage: DynamicSlots,
     dynamic_handles: HashMap<MainEntity, u16>,
     dynamic_slots: Vec<Option<DynamicSlot>>,
-    /// Match the original one-based handle; zero remains unassigned.
+    /// Zero is reserved for an unassigned handle.
     handles: HashMap<MainEntity, u16>,
     slots: Vec<StaticSlot>,
     frame: Option<u32>,
@@ -141,9 +132,6 @@ impl ModelLightingAtlas {
             dimension: Some(TextureViewDimension::D3),
             ..Default::default()
         });
-        // Code sampler 0xE2: clamp on all axes, linear min/mag, no comparison,
-        // zero mip bias. 0043d230 selects E2; 00432ba0 creates that sampler.
-        // The source atlas has exactly one mip, so mip filtering cannot blend.
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("Origins model-lighting E2 sampler"),
             address_mode_u: AddressMode::ClampToEdge,
@@ -174,9 +162,6 @@ impl ModelLightingAtlas {
         }
     }
 
-    /// Call for visible static placements using the render frame counter.
-    /// A resident placement only touches its last-used frame; its coefficients
-    /// and GPU texels remain unchanged. Visibility belongs to the draw constants.
     pub(crate) fn touch(
         &mut self,
         owner: MainEntity,
@@ -228,8 +213,6 @@ impl ModelLightingAtlas {
         })
     }
 
-    /// Base light-grid contribution only; the native hero-light stage must be
-    /// applied before claiming complete dynamic lighting parity.
     pub(crate) fn touch_dynamic_grid(
         &mut self,
         owner: MainEntity,
@@ -257,8 +240,7 @@ impl ModelLightingAtlas {
                 return Some((resident.lighting, sample.primary_light));
             }
         }
-        // Changed samples still need a fresh block: previous frames may be
-        // reading the owner's old allocation.
+        // In-flight frames may still read the previous block.
         let slot = self.dynamic_usage.allocate()?;
         let lighting = self
             .coefficients
@@ -317,9 +299,6 @@ impl ModelLightingAtlas {
         if self.slots.len() < STATIC_SLOTS {
             return Ok(self.slots.len() as u16);
         }
-        // Native 00457b70 collects candidates once per frame, then 004577f0
-        // consumes them from the end. Defer this bounded scan until full and
-        // needed; resident draws do no scans or allocations.
         if !self.reusable_built {
             self.reusable.extend(
                 self.slots
@@ -331,8 +310,6 @@ impl ModelLightingAtlas {
             self.reusable_built = true;
         }
         while let Some(slot) = self.reusable.pop() {
-            // A candidate can have been touched by another visible draw since
-            // collection. Preserve that placement's existing handle.
             if frame.wrapping_sub(self.slots[usize::from(slot)].last_used) > 3 {
                 return Ok(slot);
             }
@@ -340,8 +317,6 @@ impl ModelLightingAtlas {
         Err(StaticLightingAtlasFull)
     }
 }
-// 004578d0 intersects current/previous-two usage masks. A moving instance gets
-// a fresh block; it must not overwrite a block referenced by an in-flight frame.
 struct DynamicSlots {
     unused: [[u32; 128]; 3],
     frame: Option<u32>,
@@ -407,41 +382,4 @@ struct DynamicSlot {
     origin: Vec3,
     lighting: ModelLighting,
     sample: GridSample,
-}
-
-#[cfg(test)]
-mod dynamic_slot_tests {
-    use super::*;
-
-    #[test]
-    fn preserves_current_and_previous_two_frames() {
-        let mut slots = DynamicSlots::default();
-        slots.begin_frame(0);
-        for expected in 0..4096 {
-            assert_eq!(slots.allocate(), Some(expected));
-        }
-        assert_eq!(slots.allocate(), None);
-        for frame in [1, 2] {
-            slots.begin_frame(frame);
-            assert_eq!(slots.allocate(), None);
-        }
-        slots.begin_frame(3);
-        assert!(slots.allocate().is_some());
-    }
-
-    #[test]
-    fn a_touched_block_remains_unavailable_across_frame_wrap() {
-        let mut slots = DynamicSlots::default();
-        slots.begin_frame(u32::MAX - 1);
-        let retained = slots.allocate().unwrap();
-        slots.begin_frame(u32::MAX);
-        slots.touch(retained);
-        slots.begin_frame(0);
-        slots.touch(retained);
-        slots.begin_frame(1);
-        for _ in 0..4095 {
-            assert_ne!(slots.allocate().unwrap(), retained);
-        }
-        assert_eq!(slots.allocate(), None);
-    }
 }

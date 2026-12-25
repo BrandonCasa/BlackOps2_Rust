@@ -1,4 +1,3 @@
-//! Original static-model placements, packed LOD streams and distance selection.
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -72,8 +71,6 @@ impl Placement {
     fn transform(&self) -> Transform {
         let frame = Mat3::from_cols(Vec3::X, Vec3::NEG_Z, Vec3::Y);
         let rotation = frame * Mat3::from_cols_array_2d(&self.axis) * frame.transpose();
-        // Draw children apply source_frame to PACKED32 vertices exactly once.
-        // Their placement owner therefore keeps the original unitless scale.
         Transform {
             translation: source_frame().transform_point3(self.origin.vector()),
             rotation: Quat::from_mat3(&rotation),
@@ -121,8 +118,6 @@ pub(crate) struct LoadedModels {
 }
 
 impl StaticModelDefinition {
-    /// Run on the existing loading IO task. Model bytes have one render-asset
-    /// owner per model; placements share them rather than cloning vertex data.
     pub(crate) fn load(self, root: &Path, probes: &[ReflectionProbe]) -> LoadedModels {
         let vertex_lighting = std::fs::read(root.join(&self.model_vertex_lighting_file))
             .expect("Read original per-placement model vertex lighting");
@@ -189,11 +184,6 @@ impl StaticModelDefinition {
                         }),
                         "Original model {name} LOD {lod_index} requires surface-local Uint16 indices"
                     );
-                    // Static draw type4 dispatches through 004751d0 to
-                    // 004784f0/004785f0. Both upload verts0 unchanged via
-                    // 00476950 and use the placement transform, including
-                    // SKINNED|DEFORMED (0x82) surfaces. Animated script models
-                    // have a separate pose owner and draw path.
                     if !matches!(surface.flags, 0 | 0x82) {
                         unsupported.insert(
                             format!("{name} LOD {lod_index} {}", surface.material),
@@ -350,9 +340,6 @@ impl StaticModelInstance {
         let lighting = self.lighting_ranges[lod];
         NativeModelSurface {
             pass: source.pass,
-            // 0045a470 sets primary light and model type, 004307d0 replaces
-            // low16 with a batch pointer. Keep original placement order for
-            // equivalent keys; dynamic-light classification is not yet supplied.
             sort_key: (
                 (source.material_draw_surf & 0xff00_0fff_3fff_0000)
                     | (u64::from(self.primary_light_index) << 44)
@@ -378,8 +365,6 @@ impl StaticModelInstance {
     }
 
     fn select(&self, eye: Vec3, fov_scale: f32) -> Option<usize> {
-        // 0045ac40: source-origin distance, FOV scale, cullDist, then the
-        // original max(placement.scale,1) divisor. No metre-scaled thresholds.
         let distance = eye.distance(self.origin);
         let adjusted = distance * fov_scale;
         if adjusted >= self.cull_distance {
@@ -388,8 +373,6 @@ impl StaticModelInstance {
         let inverse_scale = self.scale.max(1.0).recip();
         let adjusted = inverse_scale * adjusted;
         let distance = inverse_scale * distance;
-        // 00792c70: first strict upper distance threshold; retry raw distance
-        // only if adjusted selection ran out and the two distances differ.
         source_lod(
             self.model.lods.iter().map(|lod| lod.distance),
             adjusted,
@@ -398,7 +381,6 @@ impl StaticModelInstance {
     }
 }
 
-/// Original 00792c70, shared by static and scene-model submission.
 pub(crate) fn source_lod(
     mut distances: impl Iterator<Item = f32> + Clone,
     adjusted: f32,
@@ -488,8 +470,6 @@ impl LoadedModels {
         for &(model, probe_index) in &requested {
             let source = &self.definition.model_geometry[model];
             if super::hybrid::enabled() {
-                // Probe variants only change the raster reflection bindings.
-                // All placements share the full-detail geometry and base color.
                 let id = geometry[model].id();
                 ray_meshes.entry(id).or_insert_with(|| {
                     let mut rays = super::hybrid::scene::Mesh::new(id);
@@ -612,9 +592,6 @@ impl LoadedModels {
                 .iter()
                 .max_by_key(|lod| lod.surfaces.len())
                 .expect("validated original model LODs");
-            // Keep only enough draw entities for the largest source LOD. Every
-            // slot retains real source geometry; index_count 0 marks an inactive
-            // source draw. LOD switches retarget slots without entity churn.
             for (index, maximum) in largest.surfaces.iter().enumerate() {
                 let source_surface = instance.model.lods[0].surfaces.get(index);
                 let mut draw = instance.surface(owner, 0, source_surface.unwrap_or(maximum));
@@ -649,13 +626,9 @@ pub(crate) struct LodView {
 }
 
 pub(crate) fn lod_fov_scale(camera: &Camera) -> f32 {
-    // 004a1190 writes tanHalfFovY to refdef +0x28; 0041b820 uses
-    // that field for LOD, independently of the viewport's horizontal FOV.
     camera.clip_from_view().y_axis.y.recip() * 2.118673
 }
 
-/// After camera/transform updates and before visibility checks/extraction.
-/// Defaults recovered from 0041f2b0: rigid LOD scale 1, bias 0, auto-LOD disabled.
 pub(crate) fn select_lods(
     cameras: Query<(&Camera, &GlobalTransform), With<super::GameCamera>>,
     roots: Query<Ref<NativeModelsRoot>>,
@@ -673,8 +646,6 @@ pub(crate) fn select_lods(
     let eye = source_frame()
         .inverse()
         .transform_point3(camera_transform.translation());
-    // 0041b820 multiplies the LOD FOV by 2.118673. Its asymmetric hysteresis
-    // follows increases immediately and decreases only after a 1.25 ratio.
     let requested = lod_fov_scale(camera);
     assert!(
         requested.is_finite() && requested > 0.0,

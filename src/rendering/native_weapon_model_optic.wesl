@@ -1,5 +1,4 @@
 import package::rendering::native_world::sample_material;
-// mc_sw4_3d_optic_lens_4w47028j LIT PS9511e3ca; VS1a1ccc66.
 import package::rendering::native_model::NativeModelScene;
 import package::rendering::native_scripted_model::{NativeScriptedVaryings, NativeModelScriptedScene, native_scripted_bitangent};
 import package::rendering::native_model_variants::native_model_atlas_irradiance;

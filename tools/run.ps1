@@ -15,7 +15,6 @@ if (-not (Test-Path -LiteralPath $executable)) {
 $start = [System.Diagnostics.ProcessStartInfo]::new($executable)
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
-# Use each layer's declared opt-out, scoped to this game process.
 $start.Environment['DISABLE_VULKAN_OW_OBS_CAPTURE'] = '1'
 $start.Environment['DISABLE_VK_LAYER_reshade_1'] = '1'
 foreach ($argument in $GameArguments) {

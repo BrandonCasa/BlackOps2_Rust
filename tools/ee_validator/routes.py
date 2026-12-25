@@ -94,7 +94,6 @@ def walk_to(client, point, tolerance=0.8, seconds=30, *, on_tank=False, through_
                 raise ValidationFailure(f"Walking route is blocked near {feet}; target {point}")
             time.sleep(0.05)
     finally:
-        # Cancel releases the ordinary input owner even when the path is blocked.
         if not state["control"]["failure"] and not state["control"]["aborted"]:
             if client.receipt(command)["phase"] == "accepted":
                 client.send({"op": "cancel", "command": command}, label="Release walking input")
@@ -111,7 +110,7 @@ def shoot_at(client, entity, *, shots=4, head=False, label="Fire equipped weapon
         firing = state["firing"]
     observed = next((e for e in state["enemies"] + state.get("robot_feet", []) + state.get("planes", [])
                      if e["entity"] == entity), None)
-    if observed is None:  # Target despawned while reloading or waiting for a shot.
+    if observed is None:
         return
     target = observed.get("head") if head else observed.get("aim", observed.get("position"))
     if target is None:
@@ -176,8 +175,6 @@ def fight(client, label, done, *, melee=False, blood=False, radius=7):
         target = (enemy["entity"], enemy["health"]) if enemy else None
         if tracked != target:
             tracked, last_progress = target, now
-        # Let airborne Panzers land and distant zombies relocate before looking
-        # for a clear shot at a target that has stopped taking damage.
         if enemy and now - last_progress > (8 if wave else 20):
             last_progress = now
             view = enemy["head"] if radius >= 2 else enemy["aim"]
@@ -360,7 +357,6 @@ def activate_generator(client, generator, capture_name):
     if client.state()["firing"]["magazine"] < 7:
         client.input(1, ("reload",), label="Reload before starting capture")
         client.input(210)
-    # generators::use_point selects the pump at half of the native use-box height.
     x, y, z = target["position"]
     state = use_target(client, target, "Purchase generator activation", aim=[x, y + 1.6256, z])
     if state["generators"]["sites"][generator]["state"] != "Capturing":
@@ -442,7 +438,6 @@ def board_tank(client):
         client.send({"op": "teleport", "feet": [3.0, 1.05, 67.0]}, label="Inspect the native church tank placement")
         client.input(120, aim=[11.19886, 2.4, 67.925188])
         capture(client, "tank-placement")
-    # Stage beside the rear hull. Boarding and the staff jump use movement only.
     rear = tank_point(tank, [1.5, 0.35, 4.8])
     if tank["station"] == 1:
         floor = client.rpc("origins/validator/jump_probes", [{"feet": rear, "velocity": [0,0,0],
@@ -510,7 +505,6 @@ def first_lightning_part(client):
     sequence = state["evidence"]["sequence"]
     aim = [44.0, -3.76, -84.8]
     tank = state["tank"]
-    # The front deck clears the fence's southern end before the southwest turn.
     takeoff = [32.335, 0, -83.08]
     (client.report / "tank-jump-plan.json").write_text(json.dumps({
         "feet":state["player"]["feet"],"velocity":state["player"]["velocity"],
@@ -533,7 +527,7 @@ def first_lightning_part(client):
              and e["kind"] == "jump" and e["data"]["platform"] == tank["entity"]]
     if not jumps:
         raise ValidationFailure("Lightning jump has no native takeoff from the tank")
-    # Standing idle releases the native sprint toggle before this narrow path.
+    # Standing idle clears the sprint toggle.
     for point in ([37,-2.1,-88.5], [37,-2.62,-87.5], [37.5,-2.82,-87.5],
                   [37.5,-3.12,-87], [38,-3.29,-87], [38,-3.84,-85.5],
                   [46,-3.75,-85.5], [46,-3.75,-84.5], [49,-3.79,-84.5],
@@ -541,7 +535,7 @@ def first_lightning_part(client):
                   [52.5,-3.4,-83.5], [52.5,-3.4,-83], [53,-3.38,-83],
                   [53,-3.54,-82.5], [57,-3.56,-82.5], [57.2,-3.4,-76.949554]):
         if point == [49,-3.71,-84]:
-            # Thor's right foot covers the final bend. Wait on the bank until it clears.
+            # Thor's right foot covers the final bend.
             client.wait(lambda s: not s["robots"]["passes"][1] or all(
                 f["robot"] != 1 or f["side"] != 1 or not 20 < f["position"][0] < 68
                 for f in s["robot_feet"]), seconds=40)

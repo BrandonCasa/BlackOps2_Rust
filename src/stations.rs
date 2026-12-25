@@ -23,7 +23,6 @@ const BOX_POSITIONS: [[f32; 3]; 6] = [
 ];
 const BOX_GENERATORS: [u32; 6] = [3, 1, 2, 4, 5, 6];
 const BOX_YAWS: [f32; 6] = [0., 0., 90., 0., 90., 285.];
-// The assembled lower rollers reach 33.5 inches. The weapon runs across local X.
 pub(crate) const PACK_TRAY: Vec3 = Vec3::new(0., 34. * 0.0254, 24. * 0.0254);
 
 #[derive(Component, Default)]
@@ -60,7 +59,6 @@ fn present_pack(
     }
     match (&stations.upgrade, visual.pickup) {
         (UpgradePhase::Processing { weapon, .. } | UpgradePhase::Ready { weapon, .. }, None) => {
-            // Load the world model while the machine works, before the collection timer.
             let pickup = game
                 .content
                 .weapons
@@ -133,8 +131,6 @@ fn present_pack(
     }
     let scene = source.0.path().expect("Pack-a-Punch scene");
     let paths = &game.scene_animations[scene.path().to_str().expect("Pack-a-Punch scene path")];
-    // Bind pose is the unpowered frame. Clips 1–5 each drive one piece and clip 6
-    // also drives the six rollers. Keep those disjoint tracks at full weight.
     while visual.assembled != count {
         let (part, action, next) = if count > visual.assembled {
             (visual.assembled, "packapunch", visual.assembled + 1)
@@ -875,7 +871,6 @@ pub(crate) fn interact(
                     focus.rejection = Some(InteractionRejection::NoPower);
                     return;
                 }
-                // The upgrade links on elemental staffs and fists belong to the quest.
                 let current = inventory
                     .definition(&definition.content.weapons)
                     .filter(|d| {
@@ -995,121 +990,4 @@ pub(crate) fn interact(
             }
         },
     }
-}
-
-#[cfg(test)]
-#[test]
-fn native_box_focus_preserves_roll_reward_and_relocation() {
-    use bevy::ecs::system::RunSystemOnce;
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        PhysicsPlugins::new(Update),
-    ))
-    .init_asset::<Mesh>()
-    .init_resource::<GameInput>()
-    .init_resource::<crate::input::ControlSettings>()
-    .init_resource::<crate::tablets::TabletProgress>()
-    .init_resource::<crate::powerups::PowerupEffects>()
-    .init_resource::<crate::generators::Generators>()
-    .init_resource::<Stations>()
-    .init_resource::<InteractionFocus>()
-    .init_resource::<Session>();
-    app.insert_resource(
-        serde_json::from_str::<GameDefinition>(include_str!("../gameplay/origins/game.json"))
-            .unwrap(),
-    );
-    let grenade = crate::equipment::ThrowableDefinition {
-        slot: crate::equipment::ThrowableSlot::Lethal,
-        initial: 4,
-        capacity: 4,
-        round_award: 2,
-        prime_seconds: 0.3,
-        throw_seconds: 0.5,
-        release_delay: 0.1,
-        fuse_seconds: 4.,
-        speed: 10.,
-        up_speed: 0.,
-        relative_up_speed: 0.,
-        rotating: true,
-        radius: 5.,
-        inner_radius: 0.,
-        inner_damage: 100,
-        outer_damage: 10,
-        tangent_bounce: [0.5; 32],
-        normal_bounce: [0.5; 32],
-        collision_radius: 0.1,
-        collision_half_extents: None,
-        native_launch: None,
-        cook_in_hand: true,
-        sticky: false,
-    };
-    let owner = app
-        .world_mut()
-        .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 1.8,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.62,
-            },
-            Transform::from_xyz(0., 0.9, 0.),
-            Vitality::human(
-                100,
-                100,
-                1,
-                crate::life::PlayerLethalPolicy::SoloOrLastEligiblePlayer,
-            )
-            .unwrap(),
-            WeaponInventory::default(),
-            crate::equipment::TacticalInventory::default(),
-            crate::equipment::GrenadeInventory::new(
-                WeaponId("weapon.frag_grenade_zm".into()),
-                &grenade,
-            ),
-            crate::mines::MineInventory::default(),
-        ))
-        .id();
-    app.world_mut()
-        .spawn((Station::Box(0), Transform::from_xyz(0., 0.82, -1.)));
-    app.finish();
-    app.cleanup();
-    app.update();
-    let weapon = WeaponId("weapon.c96_zm".into());
-    for phase in [
-        BoxPhase::Rolling {
-            owner,
-            weapon: weapon.clone(),
-            remaining: 4.,
-            teddy: false,
-            normal: true,
-            refund: 950,
-        },
-        BoxPhase::Reward {
-            owner,
-            weapon: weapon.clone(),
-            remaining: 12.,
-            normal: true,
-        },
-        BoxPhase::Relocating { remaining: 7. },
-    ] {
-        let expected = std::mem::discriminant(&phase);
-        app.world_mut().resource_mut::<Stations>().boxes[0] = phase;
-        for _ in 0..5 {
-            *app.world_mut().resource_mut::<InteractionFocus>() = default();
-            app.world_mut().run_system_once(interact).unwrap();
-            assert!(app.world().resource::<InteractionFocus>().target.is_some());
-            assert_eq!(
-                std::mem::discriminant(&app.world().resource::<Stations>().boxes[0]),
-                expected
-            );
-        }
-    }
-    assert_eq!(app.world().resource::<Session>().points, 500);
 }

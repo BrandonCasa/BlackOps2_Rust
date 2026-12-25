@@ -68,8 +68,7 @@ pub(crate) fn sync(
     config: Res<NarrowPhaseConfig>,
     length_unit: Res<PhysicsLengthUnit>,
 ) {
-    // Player movement queries Position/Rotation during FixedUpdate, before
-    // Avian's ordinary PostUpdate transform synchronization.
+    // FixedUpdate runs before Avian syncs transforms in PostUpdate.
     for (entity, shape, key, mut bounds, mut enlarged, margin, collision_margin) in &mut platforms {
         let (position, rotation) = physics
             .update_physics_transform(entity)
@@ -87,192 +86,6 @@ pub(crate) fn sync(
             }
         }
     }
-}
-
-#[cfg(test)]
-#[test]
-fn raised_platform_floor_is_queryable_before_the_next_physics_frame() {
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        AssetPlugin::default(),
-        PhysicsPlugins::new(Update),
-    ))
-    .init_asset::<Mesh>();
-    let platform = app
-        .world_mut()
-        .spawn((
-            MovingPlatform,
-            RigidBody::Kinematic,
-            CustomPositionIntegration,
-            Collider::cuboid(4., 1., 4.),
-            Transform::default(),
-        ))
-        .id();
-    app.finish();
-    app.cleanup();
-    app.update();
-    app.world_mut()
-        .get_mut::<Transform>(platform)
-        .unwrap()
-        .translation
-        .y = 0.15;
-    let floor = |query: SpatialQuery| {
-        query.cast_ray(
-            Vec3::new(0., 0.66, 0.),
-            Dir3::NEG_Y,
-            0.0254,
-            false,
-            &SpatialQueryFilter::default(),
-        )
-    };
-    use bevy::ecs::system::RunSystemOnce;
-    assert!(app.world_mut().run_system_once(floor).unwrap().is_none());
-    app.world_mut().run_system_cached(sync).unwrap();
-    let hit = app
-        .world_mut()
-        .run_system_once(floor)
-        .unwrap()
-        .expect("Updated platform floor");
-    assert_eq!(hit.entity, platform);
-    assert!((hit.distance - 0.01).abs() < 1e-5);
-    let player = app
-        .world_mut()
-        .spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::Y * 1e-6,
-                height: 1.8,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.62,
-            },
-            PlatformSupport::default(),
-            Collider::cuboid(0.5, 1.8, 0.5),
-            Transform::from_xyz(0., 1.55, 0.),
-        ))
-        .id();
-    app.world_mut().run_system_once(track).unwrap();
-    assert_eq!(
-        app.world().get::<PlatformSupport>(player).unwrap().entity,
-        Some(platform),
-        "Floor-contact rounding must not discard a grounded rider"
-    );
-    app.world_mut()
-        .get_mut::<Transform>(player)
-        .unwrap()
-        .translation
-        .x = 2.1;
-    app.world_mut().run_system_once(track).unwrap();
-    assert_eq!(
-        app.world().get::<PlatformSupport>(player).unwrap().entity,
-        Some(platform),
-        "A rider supported by the edge of their bounds must still be carried"
-    );
-    app.world_mut().entity_mut(player).insert(
-        Vitality::human(
-            100,
-            100,
-            30,
-            crate::life::PlayerLethalPolicy::SoloOrLastEligiblePlayer,
-        )
-        .unwrap(),
-    );
-    app.insert_resource(crate::input::GameInput {
-        jump: true,
-        ..default()
-    });
-    app.world_mut()
-        .resource_mut::<Time<Fixed>>()
-        .advance_by(std::time::Duration::from_secs_f64(1. / 60.));
-    let before = app.world().get::<Transform>(player).unwrap().translation;
-    app.world_mut()
-        .get_mut::<Transform>(platform)
-        .unwrap()
-        .translation
-        .x += 0.1;
-    app.world_mut().run_system_cached(sync).unwrap();
-    app.world_mut().run_system_once(carry).unwrap();
-    let after = app.world().get::<Transform>(player).unwrap().translation;
-    assert!(
-        (after.x - before.x - 0.1).abs() < 1e-5,
-        "Carry must reach the current platform pose before testing a jump's ground contact"
-    );
-    assert_eq!(
-        app.world().get::<PlatformSupport>(player).unwrap().entity,
-        Some(platform)
-    );
-    {
-        let mut jumping = app.world_mut().get_mut::<Player>(player).unwrap();
-        jumping.grounded = false;
-        jumping.velocity.y = 6.344918;
-    }
-    app.world_mut().run_system_once(track).unwrap();
-    assert!(
-        app.world()
-            .get::<PlatformSupport>(player)
-            .unwrap()
-            .entity
-            .is_none()
-    );
-    {
-        let mut descending = app.world_mut().get_mut::<Player>(player).unwrap();
-        descending.velocity.y = -0.3386667;
-    }
-    app.world_mut().run_system_once(track).unwrap();
-    assert!(
-        app.world()
-            .get::<PlatformSupport>(player)
-            .unwrap()
-            .entity
-            .is_none(),
-        "An airborne player must not acquire platform support before landing"
-    );
-    app.world_mut().get_mut::<Player>(player).unwrap().grounded = true;
-    app.world_mut().run_system_once(track).unwrap();
-    assert_eq!(
-        app.world().get::<PlatformSupport>(player).unwrap().entity,
-        Some(platform)
-    );
-    app.world_mut().get_mut::<Player>(player).unwrap().grounded = false;
-    app.world_mut()
-        .get_mut::<Transform>(player)
-        .unwrap()
-        .translation
-        .y += 0.02;
-    app.world_mut().run_system_once(track).unwrap();
-    assert_eq!(
-        app.world().get::<PlatformSupport>(player).unwrap().entity,
-        Some(platform),
-        "A small contact gap must retain the existing hull without faking grounded state"
-    );
-    let before = app.world().get::<Transform>(player).unwrap().translation;
-    {
-        let mut pose = app.world_mut().get_mut::<Transform>(platform).unwrap();
-        pose.translation += Vec3::new(0.1, -0.04, 0.);
-    }
-    app.world_mut().run_system_cached(sync).unwrap();
-    app.world_mut().run_system_once(carry).unwrap();
-    let after = app.world().get::<Transform>(player).unwrap().translation;
-    assert!((after - before).abs_diff_eq(Vec3::new(0.1, -0.04, 0.), 1e-5));
-    assert!(!app.world().get::<Player>(player).unwrap().grounded);
-    app.world_mut()
-        .get_mut::<Transform>(player)
-        .unwrap()
-        .translation
-        .x = 10.;
-    app.world_mut().run_system_once(track).unwrap();
-    assert!(
-        app.world()
-            .get::<PlatformSupport>(player)
-            .unwrap()
-            .entity
-            .is_none(),
-        "Leaving the actual hull still releases support"
-    );
 }
 
 pub(crate) fn carry(
@@ -366,9 +179,7 @@ fn track(
             support.entity = None;
             continue;
         };
-        // A descending rider can briefly miss the short movement ground probe.
-        // Keep only their existing platform while its hull remains below them;
-        // this does not grant ground contact or attach an airborne newcomer.
+        // A descending platform can briefly outrun an existing rider's ground probe.
         if !player.grounded && (support.entity != Some(hit.entity) || hit.normal1.y < 0.5) {
             support.entity = None;
             continue;

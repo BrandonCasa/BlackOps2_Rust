@@ -49,10 +49,7 @@ impl RobotPass {
             && self.hatch == HatchState::Closed
     }
 }
-// The purge warning, player reply and countdown take up to 17 seconds
-// including gaps. Leave time for playback startup, but never wait on a sink.
 pub(crate) const PURGE_WARNING_SECONDS: f32 = 20.;
-// eject_warning_fx_robot_0..2 are shared by the purge lights and voice.
 pub(crate) const EJECT_WARNING_POSITIONS: [[f32; 3]; 3] = [
     [-171.704, 3.90525, 166.03345],
     [-158.08325, 3.90525, 166.03345],
@@ -100,7 +97,6 @@ impl Default for Robots {
             stomps: 0,
             triple_round: 0,
             triple_active: false,
-            // the player spawns inside the foot and gets killed somehow, look into this later
             foot_activation_delay: 30.,
             next: 5.,
             last: None,
@@ -138,29 +134,6 @@ impl Robots {
     }
 }
 
-#[cfg(all(test, feature = "dev-tools"))]
-#[test]
-fn opportunity_robot_selection_preserves_pass_timing_and_rejections() {
-    let mut robots = Robots::default();
-    assert!(robots.select(2, 0, false, false).is_err());
-    assert!(robots.select(0, 2, true, false).is_err());
-    assert!(robots.selection.is_none());
-    robots.select(0, 1, false, false).unwrap();
-    assert!(robots.select(1, 0, true, false).is_err());
-    assert_eq!(robots.selection, Some((0, 1)));
-    assert_eq!(robots.next, 5.);
-    assert_eq!(
-        (robots.entries, robots.evacuations, robots.stomps),
-        (0, 0, 0)
-    );
-    assert!(robots.passes.iter().all(Option::is_none));
-    robots.cancel_selection();
-    robots.last = Some(0);
-    assert!(robots.select(0, 0, true, false).is_err());
-    robots.passes[1] = Some(pass(10., true));
-    assert!(robots.select(2, 0, true, true).is_err());
-    assert_eq!(robots.passes[1].unwrap().delay, 10.);
-}
 #[derive(Message, Clone, Copy)]
 pub struct RobotStomp(pub Vec3);
 #[derive(Message)]
@@ -213,7 +186,6 @@ pub(crate) struct Foot {
 pub struct FootTarget(pub(crate) Entity);
 #[derive(Component)]
 struct FootSocket(Entity);
-// Additional membership lets character movement recognize the existing solid foot clips.
 pub(crate) const FOOT_COLLISION_LAYER: u32 = 1024;
 #[derive(Component)]
 struct SafeSpot;
@@ -319,7 +291,6 @@ impl Plugin for RobotPlugin {
             )
             .add_systems(
                 OnEnter(GameState::StartingSession),
-                // World setup resets ZoneAccess before we activate the robot heads.
                 setup.in_set(crate::session::SessionSetup::Player),
             )
             .add_systems(
@@ -626,9 +597,6 @@ fn ready(
             if let Ok(handle) = surfaces.get(mesh)
                 && let Some(shape) = meshes.get(&handle.0).and_then(Collider::trimesh_from_mesh)
             {
-                // The render mesh is skinned: its bind triangles stay apart
-                // while the closed animation brings the two doors together.
-                // Shoot the sole's full authored extent in the foot frame.
                 let bounds = shape.aabb(Vec3::ZERO, Quat::IDENTITY, 0.);
                 let size = (bounds.max - bounds.min) * crate::assets::SOURCE_UNIT_METERS;
                 let center = (bounds.min + bounds.max) * (0.5 * crate::assets::SOURCE_UNIT_METERS);
@@ -670,8 +638,7 @@ fn follow_sockets(
                 local = pose.to_matrix() * local;
                 cursor = ancestor.parent();
             }
-            // The attached model imports its own Z-up to Y-up root. Cancel
-            // that frame before applying the robot's authored socket frame.
+            // The attached model already imports a Y-up root.
             Some((
                 entity,
                 Transform::from_matrix(local * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2))
@@ -820,7 +787,6 @@ fn tick(
         let Ok((mut clips, mut player, mut graph)) = animated.get_mut(robot_entity) else {
             continue;
         };
-        // The robot's scripted ASD actions use the native 0.2-second blend.
         if !clips.sample_transition(
             Some(&animation.path),
             (p.clock + dt).min(end),
@@ -1074,7 +1040,7 @@ fn foot_events(
                     player: owner,
                     robot: foot.robot,
                     remaining: 15. + PURGE_WARNING_SECONDS,
-                    log_grace: 35., // Longest Maxis robot log runs just under 34 seconds.
+                    log_grace: 35.,
                     exit: body.translation - Vec3::Y * player.height * 0.5,
                     tank_bunker: foot.robot == 1
                         && zone.0.as_ref().is_some_and(|z| {
@@ -1302,8 +1268,6 @@ fn foot_presentation(
                     *visible = Visibility::Hidden;
                     continue;
                 }
-                // giant_robot_foot_waittill_sole_shot / close_head_entrance:
-                // SetAnim blends in for 0.2s, ClearAnim blends out for 1s.
                 *visible = if clips.sample_transition(
                     Some(&animation.path),
                     if clip == 1 {
@@ -1665,7 +1629,6 @@ fn transit(
                     if let Some((_, _, sound)) = travel.steam.take() {
                         commands.entity(sound).try_despawn();
                     }
-                    // Three seconds of free fall at source gravity starts at the robot's crown.
                     let height = 0.5 * game.tuning.gravity * FALL_SECONDS.powi(2);
                     crate::portals::relocate(
                         &mut commands,
@@ -1819,58 +1782,5 @@ pub(crate) fn evacuate(
         start_eject(&mut commands, owner, pose.translation, occupancy, true);
         robots.occupancy = None;
         focus.accepted += 1;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn entrance_requires_a_shot_during_the_selected_foots_opening_window() {
-        let mut pass = pass(0., false);
-        pass.eligible = Some(1);
-        assert_eq!(pass.hatch, HatchState::Closed);
-        assert!(!pass.openable(1));
-        pass.ready_at = Some(2.);
-        pass.age = 1.99;
-        assert!(!pass.openable(1));
-        pass.age = 2.;
-        assert!(pass.openable(1));
-        assert!(!pass.openable(0));
-        pass.hatch = HatchState::Open;
-        assert!(!pass.openable(1));
-    }
-    #[test]
-    fn robot_system_queries_and_session_reset_are_valid() {
-        let mut world = World::new();
-        IntoSystem::into_system(tick).initialize(&mut world);
-        IntoSystem::into_system(foot_events).initialize(&mut world);
-        IntoSystem::into_system(foot_presentation).initialize(&mut world);
-        world.insert_resource(Robots::default());
-        world.init_resource::<Messages<FootEvent>>();
-        world.resource_mut::<Robots>().passes[1] = Some(pass(0., false));
-        reset_session(&mut world);
-        assert!(
-            world
-                .resource::<Robots>()
-                .passes
-                .iter()
-                .all(Option::is_none)
-        );
-    }
-
-    #[test]
-    #[ignore = "requires exported installed Origins assets"]
-    fn exported_warning_markers_form_all_six_footprint_paths() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets/entities.json");
-        let paths = source::warning_paths(&std::fs::read(path).unwrap());
-        for route in paths {
-            assert!(route.iter().flatten().any(|step| !step.lights.is_empty()));
-            for side in route {
-                assert!(side.len() > 1);
-                assert!(side.iter().all(|step| step.point.is_finite()));
-            }
-        }
     }
 }

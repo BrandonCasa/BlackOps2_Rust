@@ -150,7 +150,6 @@ fn change(
             thumb.left = percent(range.thumb_position(value) * 100.);
         }
     }
-    // Apply clicks immediately and dragged values on release, avoiding model recreation per motion.
     if (event.is_final || !drag.dragging)
         && let Ok(mut nr) = cameras.single_mut()
     {

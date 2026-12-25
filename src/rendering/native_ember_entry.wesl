@@ -45,8 +45,6 @@ fn vertex(input: Input) -> Varyings {
         output.normal, output.tangent_sign, output.uv_lightmap, output.reflection_correction);
 }
 fn shade(input: Varyings) -> vec4<f32> {
-    // 00416380 uses 6500K and r_heroLightScale=(1,1,1). The original matrix
-    // product quantized by 0074d390 is identity (ember-hero-lighting.json).
     let lighting = NativeEmberLighting(scene.sun_position, scene.sun_diffuse,
         array<vec4<f32>, 3>(vec4<f32>(1.0,0.0,0.0,0.0),
             vec4<f32>(0.0,1.0,0.0,0.0), vec4<f32>(0.0,0.0,1.0,0.0)));

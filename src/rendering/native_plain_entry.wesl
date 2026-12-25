@@ -92,7 +92,6 @@ fn vertex_diffuse(input: VertexInput) -> DiffuseVaryings {
 
 @vertex
 fn vertex_specular(input: VertexInput) -> SpecularVaryings {
-    // The selected source VS is the same b89a2252 binary as the original port.
     let result = native_world_vertex(primary(input), scene, object);
     return SpecularVaryings(result.clip_position, result.color, result.uv_lightmap,
         result.normal_fog, result.fog_color, result.bitangent, result.tangent,
@@ -188,8 +187,6 @@ fn shade_geometric_specular(input: GeometricSpecularVaryings, blended: bool) -> 
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler, blended);
 }
 
-// Source programs return encoded RGB. Cancel an sRGB attachment's transfer
-// only when that view is selected; preserve the source alpha.
 fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
     let linear = select(encoded.rgb / vec3<f32>(12.92),
         pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
@@ -227,8 +224,6 @@ fn fragment_geometric_specular_srgb(input: GeometricSpecularVaryings) -> @locati
     return attachment_srgb(shade_geometric_specular(input, false));
 }
 
-// VS bfa6d365 uses exactly the existing position/fog/geometric-normal sequence.
-// SHA256 b6fb653aee80afd8b1b6e83a193da50bcda61e536089f741710b90aa2df6804f.
 @vertex
 fn vertex_geometric_diffuse(input: GeometricVertexInput) -> GeometricSpecularVaryings {
     let source = NativeWorldGeometricVertexInput(input.position.xyz, input.color,
@@ -239,8 +234,6 @@ fn vertex_geometric_diffuse(input: GeometricVertexInput) -> GeometricSpecularVar
         result.eye_to_vertex, vec3<f32>(0.0));
 }
 
-// PS 2d3e6f96: C0/s0, lightmap13/s13, cb0[20].x only.
-// SHA256 14d6e09b190d41a4696a698c8a16b74b22dc995f63d4dd8b7aca76f9b8f37596.
 fn shade_geometric_diffuse(input: GeometricSpecularVaryings, blended: bool) -> vec4<f32> {
     let color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
     if !blended && fma(color.a, input.color.a, -0.501960813999176) < 0.0 { discard; }
@@ -282,11 +275,6 @@ fn fragment_geometric_diffuse_srgb(input: GeometricSpecularVaryings) -> @locatio
     return attachment_srgb(shade_geometric_diffuse(input, false));
 }
 
-// Cutout PS439f5633 (diffuse) and PSb019cd69 (specular) share the opaque
-// lighting math and VSd107eac0/VSb89a2252. They discard below128/255 and
-// output sampled alpha times vertex alpha. SHA256 respectively:
-// 33277cb5e0e528e4e1514aff9749696bf9fd961ee5c46a304a5255fe387c8089
-// b8c7064d55cff4b612e7351e65b64f025fe8b6f1985577f05c188d5dafef82de
 @fragment
 fn fragment_diffuse_cutout(input: DiffuseVaryings) -> NativeOutput {
     return native_output(shade_diffuse(input, true, false));
@@ -304,9 +292,6 @@ fn fragment_specular_cutout_srgb(input: SpecularVaryings) -> @location(0) vec4<f
     return attachment_srgb(shade_specular(input, true, false));
 }
 
-// wc_lit_sm_b0c0n0s0_w16w6e35, PSbc099d54: the same mapped-normal
-// specular lighting, with color.a * vertex.a applied to both light and fog
-// before HDR square-root encoding. No alpha discard in the source PS.
 @fragment
 fn fragment_specular_blend(input: SpecularVaryings) -> NativeOutput {
     return native_output(shade_specular(input, false, true));
@@ -316,10 +301,7 @@ fn fragment_specular_blend_srgb(input: SpecularVaryings) -> @location(0) vec4<f3
     return attachment_srgb(shade_specular(input, false, true));
 }
 
-// Original blended PS4f8f060e, PS212e3fab and PSd2a8a4f1 multiply
-// lit color AND fog by opacity before HDR square-root encoding. Output alpha
-// is sqrt(opacity); material RGB uses One/OneMinusSrcAlpha, alpha uses
-// OneMinusDstAlpha/One. The source gt0 state does not add a PS discard.
+// Fog and lit RGB both use opacity before square-root encoding.
 @fragment
 fn fragment_diffuse_blend(input: DiffuseVaryings) -> NativeOutput {
     return native_output(shade_diffuse(input, false, true));
@@ -345,8 +327,6 @@ fn fragment_geometric_specular_blend_srgb(input: GeometricSpecularVaryings) -> @
     return attachment_srgb(shade_geometric_specular(input, true));
 }
 
-// PS716f0714 uses cb1[58].xy alphaRevealParms and the same normal/specular
-// lighting as PS353f0d80. Its reveal curve is exactly the layer reveal helper.
 @fragment
 fn fragment_specular_reveal(input: SpecularVaryings) -> NativeOutput {
     return native_output(shade_specular_reveal(input));
@@ -356,7 +336,6 @@ fn fragment_specular_reveal_srgb(input: SpecularVaryings) -> @location(0) vec4<f
     return attachment_srgb(shade_specular_reveal(input));
 }
 
-// PS82e99c4e: diffuse-only equivalent of PS716f0714, including cb1[58].xy.
 @fragment
 fn fragment_diffuse_reveal(input: DiffuseVaryings) -> NativeOutput {
     return native_output(shade_diffuse_reveal(input));

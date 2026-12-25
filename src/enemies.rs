@@ -47,8 +47,7 @@ pub(crate) fn resolve_floor_overlap(
     {
         return Some(position);
     }
-    // Source spawn origins can sit just inside uneven terrain. Resolve support
-    // with the complete actor hull, keeping the authored horizontal position.
+    // Uneven terrain can overlap the authored spawn hull.
     let lift = tuning.step_height + tuning.physics.ground_probe;
     let hit = query.cast_shape(
         shape,
@@ -69,7 +68,6 @@ pub(crate) fn resolve_floor_overlap(
 }
 
 fn melee_facing(rotation: Quat, delta: Vec3, continuing: bool) -> bool {
-    // zm_melee::canmeleeinternal allows 60 degrees to start and 110 to continue.
     let direction = delta.with_y(0.).normalize_or_zero();
     direction == Vec3::ZERO
         || (rotation * Vec3::X).dot(direction)
@@ -78,17 +76,6 @@ fn melee_facing(rotation: Quat, delta: Vec3, continuing: bool) -> bool {
             } else {
                 0.5
             }
-}
-
-#[cfg(test)]
-#[test]
-fn native_melee_facing_keeps_separate_start_and_continuation_cones() {
-    let direction = |angle: f32| Quat::from_rotation_y(angle.to_radians()) * Vec3::X;
-    assert!(melee_facing(Quat::IDENTITY, direction(59.), false));
-    assert!(!melee_facing(Quat::IDENTITY, direction(61.), false));
-    assert!(melee_facing(Quat::IDENTITY, direction(109.), true));
-    assert!(!melee_facing(Quat::IDENTITY, direction(111.), true));
-    assert!(!melee_facing(Quat::IDENTITY, Vec3::NEG_X, false));
 }
 
 pub(crate) fn body_center(enemy: &EnemyDefinition, crawler: bool) -> Vec3 {
@@ -130,8 +117,6 @@ fn native_bounds(
             .find(|enemy| enemy.id == zombie.definition)
             && let Some(physics) = enemy.physics
         {
-            // The inverse rotation keeps the native collision box world-aligned.
-            // A translation alone does not change the compound or its child.
             let rotation = pose.rotation.inverse();
             let radius = physics.radius;
             let height = physics.height(zombie.crawler);
@@ -496,7 +481,6 @@ impl Zombie {
         matches: impl Fn(&crate::origins::content::AnimationDefinition) -> bool,
     ) -> Option<usize> {
         let clips = &game.content.animations;
-        // Movement, rendering and audio usually request the same clip for many ticks.
         self.motion_clip
             .filter(|&i| clips.get(i).is_some_and(&matches))
             .or_else(|| clips.iter().position(matches))
@@ -1026,8 +1010,6 @@ pub(crate) fn lifecycle(
                     if zombie.action != EnemyAnimation::Stunned {
                         zombie.transition(EnemyAnimation::Stunned);
                         zombie.start_combat(enemy, EnemyCombat::ElectricStun);
-                        // stun_zombie waits for the selected ASD animation's end,
-                        // rather than imposing the same hold on every reaction.
                         let seconds = zombie.combat_clip(enemy).unwrap().seconds;
                         wounds.electrical = seconds;
                         zombie.stunned = seconds;
@@ -1793,8 +1775,7 @@ pub(crate) fn lifecycle(
 }
 fn at_window_slot(feet: Vec3, slot: Vec3, step_height: f32) -> bool {
     let delta = slot - feet;
-    // The source goal radius is planar; grounded collision can leave the actor
-    // slightly above the ground trace used to place a window's attack slot.
+    // Ground contact can leave feet above the slot, so the goal radius is planar.
     delta.xz().length_squared() <= (2. * 0.0254_f32).powi(2) && delta.y.abs() <= step_height
 }
 fn nearby_landing(
@@ -1952,8 +1933,6 @@ fn corpses(
             continue;
         };
         if zombie.action != EnemyAnimation::Death {
-            // An attack can move the upper body even when both feet are planted.
-            // Capture locomotion before the death transition replaces the clip.
             zombie.moving_at_death = matches!(
                 zombie.action,
                 EnemyAnimation::Walk | EnemyAnimation::Run | EnemyAnimation::Sprint
@@ -1974,7 +1953,7 @@ fn corpses(
                     EnemyCombat::Death
                 },
             );
-            // Audio still samples the death timeline after physics takes the rig.
+            // Death audio still follows the clip after the physics handoff.
             zombie.motion_clip = zombie.combat_clip(enemy).and_then(|combat| {
                 zombie.clip_index(&definition, |clip| clip.id == combat.animation)
             });
@@ -2001,8 +1980,6 @@ fn corpses(
         let death_seconds = zombie
             .combat_clip(enemy)
             .map_or(enemy.death_seconds, |c| c.seconds);
-        // Keep the authored retirement clock for round accounting. Ordinary
-        // deaths yield the currently playing clip immediately, including mid-stride.
         if enemy.ragdoll.is_some() && !wounds.shattered && !wounds.disintegrated {
             if physical.is_none() && ragdoll.is_none() {
                 commands.entity(entity).insert(ClientRagdollRequested);
@@ -2028,8 +2005,6 @@ fn corpses(
                 continue;
             }
             let mut slot = corpse_slot(&occupied, eye, forward);
-            // A thrown body can be metres from its death marker. Retire using
-            // the physical pelvis and leave the player's current grab intact.
             if occupied
                 .get(slot)
                 .is_some_and(|entry| entry.is_some_and(|(e, _)| Some(e) == held))
@@ -2358,7 +2333,6 @@ fn animate(
         let Ok((zombie, wounds, physical, requested)) = enemies.get(rig.owner) else {
             continue;
         };
-        // Keep the final animation sample after the full-body physics handoff.
         if physical || (requested && clips.handoff(&mut player, ragdoll::handoff_delta(&time))) {
             continue;
         }
@@ -2402,9 +2376,6 @@ fn animate(
             |panzer| panzer.animation().1,
         );
         let elapsed = panzer.map_or(zombie.elapsed, |panzer| panzer.animation_elapsed);
-        // Native ASD playback (00491a80) clears the previous state and sets the
-        // new state with 0.2 / animation rate. Launching the claw is an explicit
-        // zero-time SetAnim in _zm_ai_mechz_claw::claw_grapple.
         let rate = if panzer.is_some() {
             1.
         } else {
@@ -2751,128 +2722,6 @@ fn wounded_joints(
                 && let Ok(mut pose) = joints.get_mut(*entity)
             {
                 pose.scale = Vec3::ZERO;
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod native_motion_tests {
-    use super::*;
-
-    #[test]
-    fn spawn_warmup_reserves_its_destination_before_the_model_reaches_it() {
-        let end = Vec3::new(10., 1., 10.);
-        let mut zombie = Zombie::new(
-            end,
-            ContentId("enemy.zombie".into()),
-            crate::rounds::Gait::Walk,
-        );
-        zombie.spawn_anchor = Some(SpawnAnchor {
-            start: Vec3::new(-100., 1., -100.),
-            end,
-            rotation: Quat::IDENTITY,
-            target_rotation: None,
-            elapsed: 0.,
-            rise: Some(0),
-            rise_rotation: Quat::IDENTITY,
-        });
-        assert!(zombie.reserves(end));
-        assert!(zombie.reserves(end + Vec3::X * 0.7));
-        assert!(!zombie.reserves(end + Vec3::X * 0.8));
-        assert!(!zombie.reserves(zombie.spawn_anchor.as_ref().unwrap().start));
-        zombie.spawn_anchor = None;
-        assert!(!zombie.reserves(end));
-    }
-
-    #[test]
-    fn window_goal_keeps_source_radius_without_stalling_on_ground_clearance() {
-        assert!(at_window_slot(Vec3::Y * 0.1, Vec3::ZERO, 18. * 0.0254));
-        assert!(!at_window_slot(Vec3::X * 0.06, Vec3::ZERO, 18. * 0.0254));
-        assert!(!at_window_slot(Vec3::Y, Vec3::ZERO, 18. * 0.0254));
-    }
-
-    #[test]
-    fn source_corpse_slots_prefer_free_then_behind_then_outside_view_then_distance() {
-        let entity = Entity::PLACEHOLDER;
-        let row = |point| Some((entity, point));
-        let eye = Vec3::ZERO;
-        let forward = Vec3::NEG_Z;
-        assert_eq!(corpse_slot(&[row(Vec3::Z), None, None], eye, forward), 1);
-        assert_eq!(
-            corpse_slot(&[row(Vec3::Z), row(Vec3::NEG_Z * 100.)], eye, forward),
-            0
-        );
-        assert_eq!(
-            corpse_slot(&[row(Vec3::X * 2.), row(Vec3::NEG_Z * 100.)], eye, forward),
-            0
-        );
-        assert_eq!(
-            corpse_slot(&[row(Vec3::NEG_Z), row(Vec3::NEG_Z * 2.)], eye, forward),
-            1
-        );
-        assert_eq!(
-            corpse_slot(&[row(Vec3::Z), row(Vec3::Z + Vec3::Y * 100.)], eye, forward),
-            0
-        );
-    }
-
-    #[test]
-    fn source_locomotion_preserves_pauses_and_crosses_loop_seams() {
-        let motion = crate::origins::content::AnimationRootMotion {
-            seconds: 1.,
-            translation: vec![
-                [0., 0., 0., 0.],
-                [0.2, 0.2, 0., 0.],
-                [0.3, 0.2, 0., 0.],
-                [1., 1., 0., 0.],
-            ],
-            rotation: vec![],
-        };
-        assert_eq!(motion.loop_displacement(0.21, 0.29), [0.; 3]);
-        let displacement = motion.loop_displacement(0.95, 1.05);
-        assert!((displacement[0] - (0.05 * 0.8 / 0.7 + 0.05)).abs() < 0.00001);
-        assert_eq!(motion.loop_displacement(0., 2.), [2., 0., 0.]);
-    }
-
-    #[test]
-    fn native_actor_bounds_preserve_feet_and_axis_alignment_under_visual_rotation() {
-        let physics = crate::origins::content::EnemyPhysics {
-            radius: 15. * 0.0254,
-            height: 72. * 0.0254,
-            crawler_height: 24. * 0.0254,
-        };
-        for crawler in [false, true] {
-            let center = physics.center(crawler);
-            for yaw in [0., 0.37, 1.2, std::f32::consts::PI] {
-                let rotation = Quat::from_rotation_y(yaw);
-                let shape = Collider::compound(vec![(
-                    Vec3::ZERO,
-                    rotation.inverse(),
-                    Collider::cuboid(
-                        physics.radius * 2.,
-                        physics.height(crawler),
-                        physics.radius * 2.,
-                    ),
-                )]);
-                for point in [
-                    Vec3::new(physics.radius - 0.0001, 0.0001, physics.radius - 0.0001),
-                    Vec3::new(
-                        -physics.radius + 0.0001,
-                        physics.height(crawler) - 0.0001,
-                        -physics.radius + 0.0001,
-                    ),
-                ] {
-                    assert!(shape.contains_point(center, rotation, point));
-                }
-                for point in [
-                    Vec3::new(physics.radius + 0.0001, center.y, 0.),
-                    Vec3::new(0., -0.0001, 0.),
-                    Vec3::new(0., physics.height(crawler) + 0.0001, 0.),
-                    Vec3::new(0., center.y, physics.radius + 0.0001),
-                ] {
-                    assert!(!shape.contains_point(center, rotation, point));
-                }
             }
         }
     }

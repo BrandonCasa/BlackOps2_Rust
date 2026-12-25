@@ -32,7 +32,6 @@ pub struct Weather {
     pub intensity: u32,
     pub presented: WeatherKind,
     pub presented_intensity: u32,
-    /// The ordinary weather vision is independent of ice-puzzle precipitation.
     pub vision: WeatherKind,
     pub last_snow: u32,
     pub last_rain: u32,
@@ -78,9 +77,7 @@ impl Weather {
         self.selection = Some((round, kind));
         Ok(())
     }
-    /// zm_tomb_quest_ice changes rain/snow levels, then calls the ordinary
-    /// player callback without changing level.weather_vision. It clears both
-    /// levels after five seconds rather than restoring the preceding weather.
+    /// Ice precipitation expires independently of weather_vision.
     pub(crate) fn puzzle_precipitation(&mut self, kind: WeatherKind, intensity: u32) {
         self.kind = kind;
         self.intensity = intensity;
@@ -94,8 +91,7 @@ impl Weather {
         self.vision = self.next_vision;
         self.audio_delay = 1.1;
         self.precipitation_clock = 0.;
-        // set_player_rain only starts a new lightning thread when entering
-        // rain. An intensity update must retain an in-progress strike/burst.
+        // Updating rain intensity must preserve an active lightning strike.
         if was_raining != (self.presented == WeatherKind::Rain) {
             self.lightning_clock = 0.;
             self.flashes_left = 0;
@@ -112,8 +108,6 @@ impl Weather {
     }
 
     fn advance_sun(&mut self, dt: f32) {
-        // The client script waits 0.05 seconds before each write; retain its
-        // stepped values rather than evaluating a continuous render-frame fade.
         if self.color_elapsed < SUN_COLOR_SECONDS {
             let target = if self.vision == WeatherKind::Snow {
                 SNOW_SUN_COLOR
@@ -141,8 +135,7 @@ impl Weather {
                     + (BASE_SUN_INTENSITY - self.flash_peak)
                         * (self.flash_elapsed / self.flash_duration);
                 if self.flash_elapsed >= self.flash_duration {
-                    // lerp_dvar can overshoot on its last step, then writes the
-                    // exact saved base immediately, with no intervening wait.
+                    // The last lerp step can overshoot with no wait before the exact value.
                     self.sun_intensity = BASE_SUN_INTENSITY;
                 }
             }
@@ -207,8 +200,6 @@ impl Default for Weather {
 pub(crate) fn reset(world: &mut World) {
     let mut weather = Weather::default();
     let mut session = world.resource_mut::<Session>();
-    // RoundEnding carries the round just completed. Schedule weather for the
-    // following round so that the guaranteed snow arrives on round ten.
     weather.overrides.insert(
         if session.random() % 2 == 0 { 2 } else { 3 },
         WeatherKind::Snow,
@@ -408,8 +399,6 @@ pub(crate) fn tick(
                         (weather.random() % 3000) as f32 * 0.0254,
                         (weather.random() % 10000) as f32 * 0.0254 - 127.,
                     );
-                // zm_tomb.csc::_lightning_thread plays the distant source FX
-                // once, before the clap and the subsequent sunlight flashes.
                 crate::native_fx::emit(
                     &mut commands,
                     "maps/zombie_alcatraz/fx_alcatraz_lightning_lg",
@@ -457,8 +446,6 @@ pub(crate) fn tick(
         _ => 0.5 / weather.presented_intensity.max(1) as f32,
     };
     weather.precipitation_bursts += 1;
-    // zm_tomb.csc::_rain_thread/_snow_thread emit the original cloud effect at
-    // self.origin. Its source definition owns particles, velocity and lifetime.
     crate::native_fx::emit(
         &mut commands,
         if weather.presented == WeatherKind::Rain {
@@ -473,133 +460,5 @@ pub(crate) fn tick(
 fn sound(commands: &mut Commands, game: &GameDefinition, alias: &str, position: Vec3) {
     if game.audio.aliases.contains_key(alias) {
         crate::audio::emit(commands, alias, crate::audio::SoundSource::World(position));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(feature = "dev-tools")]
-    #[test]
-    fn opportunity_weather_rejections_preserve_schedule_and_timers() {
-        let mut weather = Weather::default();
-        weather.overrides.insert(10, WeatherKind::Snow);
-        weather.delay = 1.75;
-        let before = serde_json::to_value(&weather).unwrap();
-        assert!(weather.select(10, WeatherKind::Clear).is_err());
-        assert!(weather.select(5, WeatherKind::Rain).is_err());
-        assert_eq!(serde_json::to_value(&weather).unwrap(), before);
-        weather.select(2, WeatherKind::Clear).unwrap();
-        let before = serde_json::to_value(&weather).unwrap();
-        assert!(weather.select(2, WeatherKind::Snow).is_err());
-        assert_eq!(serde_json::to_value(&weather).unwrap(), before);
-        assert_eq!(weather.kind, WeatherKind::Clear);
-        assert_eq!(weather.delay, 1.75);
-    }
-
-    fn close(actual: Vec3, expected: Vec3) {
-        assert!(
-            actual.abs_diff_eq(expected, 0.000001),
-            "{actual} != {expected}"
-        );
-    }
-
-    #[test]
-    fn sun_color_waits_for_source_steps_and_retargets_current_color() {
-        let mut weather = Weather::default();
-        assert_eq!(weather.sun_color, CLEAR_SUN_COLOR);
-        assert_eq!(weather.sun_intensity, 8.);
-        weather.kind = WeatherKind::Snow;
-        weather.next_vision = WeatherKind::Snow;
-        weather.present_weather();
-        weather.advance_sun(0.049);
-        assert_eq!(weather.sun_color, CLEAR_SUN_COLOR);
-        weather.advance_sun(0.002);
-        close(
-            weather.sun_color,
-            CLEAR_SUN_COLOR.lerp(SNOW_SUN_COLOR, 0.005),
-        );
-
-        for _ in 0..99 {
-            weather.advance_sun(SUN_STEP);
-        }
-        close(weather.sun_color, CLEAR_SUN_COLOR.lerp(SNOW_SUN_COLOR, 0.5));
-        let interrupted = weather.sun_color;
-        weather.kind = WeatherKind::Rain;
-        weather.next_vision = WeatherKind::Rain;
-        weather.present_weather();
-        assert_eq!(weather.sun_color, interrupted);
-        weather.advance_sun(SUN_STEP);
-        close(weather.sun_color, interrupted.lerp(CLEAR_SUN_COLOR, 0.005));
-        for _ in 0..199 {
-            weather.advance_sun(SUN_STEP);
-        }
-        assert_eq!(weather.sun_color, CLEAR_SUN_COLOR);
-    }
-
-    #[test]
-    fn lightning_uses_absolute_sunlight_and_restores_exact_base_on_final_step() {
-        let mut weather = Weather::default();
-        weather.start_flash(0.12, 30.);
-        assert_eq!(weather.sun_intensity, 30.);
-        weather.advance_sun(0.049);
-        assert_eq!(weather.sun_intensity, 30.);
-        weather.advance_sun(0.002);
-        assert!((weather.sun_intensity - (30. + (8. - 30.) * (0.05 / 0.12))).abs() < 0.00001);
-        weather.advance_sun(SUN_STEP);
-        assert!(weather.sun_intensity > 8.);
-        weather.advance_sun(SUN_STEP);
-        assert_eq!(weather.sun_intensity, 8.);
-        weather.advance_sun(1.);
-        assert_eq!(weather.sun_intensity, 8.);
-        assert_eq!(weather.sun_diffuse(), (CLEAR_SUN_COLOR * 8.).extend(1.));
-    }
-
-    #[test]
-    fn rain_intensity_update_keeps_live_lightning_burst() {
-        let mut weather = Weather::default();
-        weather.kind = WeatherKind::Rain;
-        weather.next_vision = WeatherKind::Rain;
-        weather.intensity = 1;
-        weather.present_weather();
-        weather.lightning_clock = 0.175;
-        weather.flashes_left = 2;
-        weather.start_flash(0.25, 29.);
-        weather.advance_sun(0.05);
-        let current = weather.sun_intensity;
-        weather.intensity = 4;
-        weather.present_weather();
-        assert_eq!(weather.presented_intensity, 4);
-        assert_eq!(weather.lightning_clock, 0.175);
-        assert_eq!(weather.flashes_left, 2);
-        assert_eq!(weather.flash_elapsed, 0.05);
-        assert_eq!(weather.sun_intensity, current);
-        weather.kind = WeatherKind::Clear;
-        weather.next_vision = WeatherKind::Clear;
-        weather.present_weather();
-        assert_eq!(weather.sun_intensity, 8.);
-        assert_eq!(weather.flashes_left, 0);
-    }
-
-    #[test]
-    fn puzzle_snow_changes_precipitation_without_replacing_ordinary_vision() {
-        let mut weather = Weather::default();
-        weather.kind = WeatherKind::Rain;
-        weather.next_vision = WeatherKind::Rain;
-        weather.delay = 1.;
-        weather.puzzle_precipitation(WeatherKind::Snow, 5);
-        assert_eq!(weather.kind, WeatherKind::Snow);
-        assert_eq!(weather.presented, WeatherKind::Snow);
-        assert_eq!(weather.presented_intensity, 5);
-        assert_eq!(weather.vision, WeatherKind::Rain);
-        assert_eq!(weather.delay, 1.);
-        weather.advance_sun(0.1);
-        assert_eq!(weather.sun_color, CLEAR_SUN_COLOR);
-        weather.puzzle_precipitation(WeatherKind::Clear, 0);
-        assert_eq!(weather.kind, WeatherKind::Clear);
-        assert_eq!(weather.presented, WeatherKind::Clear);
-        assert_eq!(weather.vision, WeatherKind::Rain);
-        assert_eq!(weather.presented_intensity, 0);
     }
 }

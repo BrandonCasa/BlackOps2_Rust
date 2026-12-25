@@ -1,5 +1,3 @@
-// hud_objective_circle_meter: sw4_2d_arc_outline_qez20962.
-// Original material constants: Scale=1, Thickness=0.06, EdgeHarshness=12.
 struct UiVertexOutput {
     @location(0) uv: vec2<f32>,
     @location(1) border_widths: vec4<f32>,

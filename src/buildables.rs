@@ -458,7 +458,6 @@ fn drones(
             }) {
                 drone.revive = None;
             }
-            // The original drone only searches for revive targets in co-op.
             if drone.revive.is_none() && players.iter().len() > 1 {
                 if let Some((target, _, _, _)) = players.iter().find(|(_, _, p, v)| {
                     v.state() == LifeState::Downed

@@ -1,4 +1,3 @@
-//! Source scene attachments, reciprocal-depth resolve and final display transfer.
 use super::native_effect::NativeEffectView;
 use super::native_water::{PreparedWaterView, render_water};
 use bevy::{
@@ -33,15 +32,13 @@ use bevy::{
     shader::ShaderDefVal,
 };
 
-/// Native 00428840 chooses D32_FLOAT_S8X24_UINT. All native scene pipelines
-/// sharing this attachment must use this format and reverse-Z comparisons.
 pub const NATIVE_DEPTH_FORMAT: TextureFormat = TextureFormat::Depth32FloatStencil8;
 pub(crate) const NATIVE_COLOR_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct NativeMainPass;
 
-/// Native blending always quantizes to UNORM8, including when DLSS uses HDR.
+/// Native blending quantizes to UNORM8 even with DLSS.
 #[derive(Component)]
 pub(crate) struct NativeSceneColor {
     pub image: CachedTexture,
@@ -63,7 +60,6 @@ impl NativeSceneColor {
     }
 }
 
-/// Full-resolution encoded E for the source film and later UI camera.
 #[derive(Resource)]
 pub(crate) struct NativeEncodedScene {
     pub ready: bool,
@@ -71,8 +67,6 @@ pub(crate) struct NativeEncodedScene {
     pub size: UVec2,
 }
 
-/// Camera owner marker, also present in the render world. The plugin maintains
-/// its ordinary floatZ Image through NativeEffectView.
 #[derive(Component, Clone, Copy)]
 pub(crate) struct NativeRenderView;
 
@@ -190,9 +184,6 @@ impl Plugin for NativeFramePlugin {
 }
 
 fn source_float_z_sampler() -> SamplerDescriptor<'static> {
-    // Native sampler byte0x61 (0043d110 /00432ba0): point, ClampU/V, WrapW,
-    // bias0. Source floatZ has one mip, so valid WGPU LOD bounds0..0 retain all
-    // reads despite the native descriptor's unbounded LOD range.
     SamplerDescriptor {
         label: Some("T6 floatZ code sampler 0x61"),
         address_mode_u: AddressMode::ClampToEdge,
@@ -225,8 +216,6 @@ pub(crate) fn maintain_float_z(
     >,
 ) {
     for (entity, mut camera, projection, mut tone, input, scene) in &mut cameras {
-        // Acquire the window output normally. The render-world preparation
-        // suppresses only the built-in final blit after attachment creation.
         if matches!(camera.output_mode, CameraOutputMode::Skip) {
             camera.output_mode = CameraOutputMode::default();
         }
@@ -320,8 +309,7 @@ pub(crate) fn maintain_float_z(
     }
 }
 
-// The native 3D shaders produce encoded RGB directly. CompositingSpace is
-// restricted to Bevy's 2D path; set our format before UI derives its subview.
+// Set the encoded format before the UI derives its subview.
 fn extract_native_target_format(
     cameras: Extract<
         Query<
@@ -340,8 +328,6 @@ fn extract_native_target_format(
         };
         if formats.0.contains_key(&entity) {
             formats.0.insert(entity, format);
-            // Extraction defers camera insertion until the render world is ready.
-            // Queue this after that insertion while publishing the UI format now.
             commands.queue(move |world: &mut World| {
                 if let Some(mut view) = world.get_mut::<ExtractedView>(entity) {
                     view.target_format = format;
@@ -353,9 +339,7 @@ fn extract_native_target_format(
 
 fn prepare_native_blit(mut views: Query<&mut ExtractedCamera, With<NativeRenderView>>) {
     for mut camera in &mut views {
-        // prepare_windows and prepare_view_attachments require Write to acquire
-        // the swapchain and output attachment. After those owners finish, Skip
-        // suppresses Bevy's blit while our encoded output pass uses the attachment.
+        // Switching to Skip before attachment preparation prevents swapchain acquisition.
         camera.output_mode = CameraOutputMode::Skip;
     }
 }
@@ -589,8 +573,6 @@ fn prepare_source_depth(
         if let Some(previous) =
             previous.filter(|previous| previous.size == size && previous.samples == msaa.samples())
         {
-            // Retain views and bind groups across frames. The stock preparation
-            // inserts its own depth component, so restore this native attachment.
             previous.attachment.prepare_for_new_frame();
             commands.entity(entity).insert(ViewDepthStencilTexture {
                 attachment: previous.attachment.clone(),
@@ -846,8 +828,6 @@ fn resolve_water_float_z(
 ) {
     let (float_z, prepared, water) = view.into_inner();
     if water.is_some_and(PreparedWaterView::has_draws) {
-        // Native00424ff0 resolves depth again only when post-resolve geometry
-        // ran, making water's depth available to the subsequent FX pass.
         resolve_depth(float_z, prepared, &images, &cache, ctx);
     }
 }
@@ -920,8 +900,7 @@ fn snapshot_scene(
         source.sample_count() == 1 && source.size() == resolved.texture_descriptor.size,
         "Original resolved scene must match the resolved main attachment"
     );
-    // Native004549a0/00453ea0 alias logical code9 resolvedPostSun and code10
-    // resolvedScene. 00468f50 updates that image before opaque water draws.
+    // resolvedPostSun and resolvedScene alias the same image.
     ctx.command_encoder().copy_texture_to_texture(
         TexelCopyTextureInfo {
             texture: source,

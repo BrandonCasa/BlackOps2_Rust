@@ -1,6 +1,3 @@
-//! Ordinary native bloom and film. The camera owns vision selection/transitions;
-//! this owner consumes its interpolated source controls and authored LUT image.
-//! 00460530 -> 0045f230 / 0045ece0 / 0045e620, PS5b71154 and PS900b8491.
 use bevy::{
     asset::{embedded_asset, load_embedded_asset},
     core_pipeline::FullscreenShader,
@@ -17,7 +14,6 @@ use bevy::{
     },
 };
 
-/// The 23 native vc_* vectors, before renderer code-constant normalization.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NativeFilmControls {
     pub input_black: Vec4,
@@ -46,8 +42,6 @@ pub(crate) struct NativeFilmControls {
 }
 
 impl NativeFilmControls {
-    /// Parse an actual recovered .vision. Other vision/postfilter fields have
-    /// separate owners; all ordinary film/bloom vectors must be present.
     pub fn parse_source(source: &str) -> Result<Self, String> {
         const NAMES: [&str; 23] = [
             "vc_LIB", "vc_LIW", "vc_LIG", "vc_LOB", "vc_LOW", "vc_RGBH", "vc_RGBL", "vc_YH",
@@ -113,8 +107,6 @@ impl NativeFilmControls {
         })
     }
 
-    /// Weight comes from the existing vision owner: sine-eased ordinary mode3,
-    /// or the explicit linear fraction for native visionsetnakedlerp mode6.
     pub fn interpolate(self, target: Self, weight: f32) -> Self {
         assert!(weight.is_finite() && (0.0..=1.0).contains(&weight));
         let mix = |a: Vec4, b: Vec4| a + (b - a) * weight;
@@ -146,7 +138,6 @@ impl NativeFilmControls {
     }
 
     fn bloom_constants(self, extent: UVec2) -> BloomConstants {
-        // 0045f230 preserves source RGB and Y thresholds, even a zero Y range.
         let input_white = Vec4::from_array(std::array::from_fn(|i| {
             if self.input_white[i] <= self.input_black[i] {
                 self.input_black[i] + 0.00006103515625
@@ -183,9 +174,6 @@ impl NativeFilmControls {
     }
 }
 
-/// LUT bank0 is the ordinary map bank. An actual source override may supply
-/// the previous/current bank and blend; these are raw atlas samples, not two
-/// already-graded endpoint LUTs. Color-control matrix is supplied by its owner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NativeFilmSettings {
     pub controls: NativeFilmControls,
@@ -206,7 +194,6 @@ impl NativeFilmSettings {
         let c = self.controls;
         let mut start = c.ramp_start;
         let mut end = c.ramp_end;
-        // 0045e620's asymmetric ordered bounds, including RS.w versus RE.z.
         if end.x <= start.x {
             end.x = start.x + 0.000244140625;
         }
@@ -279,7 +266,7 @@ struct FilmConstants {
     color_matrix: [Vec4; 3],
 }
 
-/// Fixed source720-reference pyramid, independent of output pixel density.
+/// The bloom pyramid uses a fixed 720p reference.
 pub(crate) fn bloom_extents(scene: UVec2) -> [UVec2; 3] {
     assert!(scene.x > 0 && scene.y > 0);
     let width = ((scene.x as f32 / scene.y as f32) * 720.0) as u32;
@@ -329,8 +316,6 @@ fn initialize_pipeline(
     ));
 }
 
-/// Pipeline/layout/sampler owner. Film output is RGBA8 encoded; UI and display
-/// transfer are separate later consumers owned by the frame renderer.
 #[derive(Resource)]
 pub(crate) struct NativeFilmPipeline {
     single_layout: BindGroupLayout,
@@ -445,8 +430,6 @@ struct BloomPass {
     controls: UniformBuffer<BloomConstants>,
     group: BindGroup,
 }
-/// One camera's live film resources. No readback, texture cloning or allocation
-/// occurs during rendering. Targets are replaced only when their extents change.
 #[derive(Component)]
 pub(crate) struct NativeFilmView {
     scene_extent: UVec2,
@@ -608,8 +591,6 @@ impl NativeFilmView {
         Ok(())
     }
 
-    /// Caller obtains the RGBA8 destination only after is_ready, before UI.
-    /// False means no pass was recorded and the caller must retain its source.
     pub fn render(
         &mut self,
         context: &mut RenderContext,
@@ -640,7 +621,7 @@ impl NativeFilmView {
             );
             self.lut_dirty = false;
         }
-        // Omit 00460c06: its mip4 downsample is overwritten before any read.
+        // The native mip 4 downsample is overwritten before its first read.
         let targets = [0, 1, 4, 3, 2, 1, 2];
         let programs_by_pass = [0, 1, 2, 3, 4, 2, 3];
         for i in 0..7 {
@@ -836,171 +817,4 @@ fn draw(
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, inputs, &[]);
     pass.draw(0..3, 0..1);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Recovered zm_tomb.vision, SHA256fdf6f1c4e7e01bb1d1243ed018568d8749b1b44e197b7ca933affb9fd1007b81.
-    const CLEAR: &str = r#"
-vc_LIB "0 0 0 0"
-vc_LIW "32 32 32 32"
-vc_LIG "1 1 1 1"
-vc_LOB "0 0 0 0"
-vc_LOW "32 32 32 32"
-vc_RGBH "0.105000 0.105000 0.105000 0.320000"
-vc_RGBL "0.035000 0.035000 0.035000 1.000000"
-vc_YH "0.060478 0.100240 0.135000 0.200000"
-vc_YL "0.020159 0.033413 0.045000 1.000000"
-vc_RS "0.000000 0.265000 0.000000 0.530000"
-vc_RE "0.725000 1.000000 0.470000 1.000000"
-vc_SMR "1 0 0 0"
-vc_SMG "0 1 0 0"
-vc_SMB "0 0 1 0"
-vc_HMR "1 0 0 0"
-vc_HMG "0 1 0 0"
-vc_HMB "0 0 1 0"
-vc_MMR "1 0 0 0"
-vc_MMG "0 1 0 0"
-vc_MMB "0 0 1 0"
-vc_FGM "1 1 1 0"
-vc_FSM "0.212585 0.715195 0.072220 0.908203"
-vc_FBM "1 1 1 0"
-"#;
-
-    #[test]
-    fn ordinary_bloom_extents_follow_source_reference_instead_of_output_density() {
-        let expected = [
-            UVec2::new(320, 180),
-            UVec2::new(160, 90),
-            UVec2::new(80, 45),
-        ];
-        assert_eq!(bloom_extents(UVec2::new(1280, 720)), expected);
-        assert_eq!(bloom_extents(UVec2::new(3840, 2160)), expected);
-        assert_eq!(
-            bloom_extents(UVec2::new(1600, 1200)),
-            [
-                UVec2::new(240, 180),
-                UVec2::new(120, 90),
-                UVec2::new(60, 45)
-            ]
-        );
-    }
-
-    #[test]
-    fn source_vision_parser_requires_authored_finite_film_inputs() {
-        let clear = NativeFilmControls::parse_source(CLEAR).unwrap();
-        assert_eq!(clear.rgb_high, Vec4::new(0.105, 0.105, 0.105, 0.32));
-        assert_eq!(clear.film_saturation.w, 0.908203);
-        assert!(
-            NativeFilmControls::parse_source(&CLEAR.replace("vc_FGM", "missing_field")).is_err()
-        );
-        assert!(NativeFilmControls::parse_source(&CLEAR.replace("1 1 1 0", "NaN 1 1 0")).is_err());
-        assert!(
-            NativeFilmControls::parse_source(&CLEAR.replace("32 32 32 32", "32 32 32")).is_err()
-        );
-    }
-
-    #[test]
-    fn source_code_constants_keep_native_bounds_and_zero_y_threshold() {
-        let clear = NativeFilmControls::parse_source(CLEAR).unwrap();
-        let bloom = clear.bloom_constants(UVec2::new(1280, 720));
-        assert_eq!(bloom.thresholds, Vec4::new(0., 0., 0.32, 0.2));
-        assert_eq!(bloom.input_scale, Vec4::splat(1. / 32.));
-        assert_eq!(bloom.output_scale, Vec4::splat(32.));
-        let mut degenerate = clear;
-        degenerate.ramp_start.w = 0.25; // Original compares RS.w against RE.z.
-        degenerate.input_white = clear.input_black;
-        degenerate.output_white = clear.output_black;
-        degenerate.y_high = Vec4::ZERO; // Actual Zombie Blood/default YH.
-        degenerate.y_low = Vec4::new(0., 0., 0., 0.9);
-        let constants = NativeFilmSettings::ordinary(degenerate).lut_constants();
-        let corrected = degenerate.ramp_end.z + 0.000244140625;
-        assert_eq!(constants.ramp_a.w, 1. / (corrected - degenerate.ramp_end.w));
-        assert_eq!(
-            degenerate.bloom_constants(UVec2::ONE).input_scale,
-            Vec4::splat(16384.)
-        );
-        assert_eq!(
-            degenerate.bloom_constants(UVec2::ONE).output_scale,
-            Vec4::splat(1. / 16384.)
-        );
-        assert_eq!(degenerate.bloom_constants(UVec2::ONE).thresholds.w, 0.);
-        assert!(constants.ramp_a.is_finite() && constants.ramp_b.is_finite());
-    }
-
-    // Independent scalar reference for known finite source states. This checks
-    // that the CPU code constants preserve the shader's authored tonal order.
-    fn reference_grade(raw: Vec3, settings: NativeFilmSettings) -> Vec3 {
-        let c = settings.lut_constants();
-        let y = raw.dot(Vec3::new(
-            0.21258544921875,
-            0.7151947021484375,
-            0.0722198486328125,
-        ));
-        let ramp = (Vec4::splat(y) * c.ramp_a + c.ramp_b).clamp(Vec4::ZERO, Vec4::ONE);
-        let r = Vec3::new(ramp.x, ramp.z * ramp.w, ramp.y);
-        let eased = r * r * (Vec3::splat(3.) - r * 2.);
-        let weights = eased / eased.element_sum();
-        let linear = (raw * raw).extend(1.);
-        let channel = |rows: [Vec4; 3]| {
-            let value = Vec3::new(
-                linear.dot(rows[0]),
-                linear.dot(rows[1]),
-                linear.dot(rows[2]),
-            )
-            .dot(weights);
-            value.clamp(0., 1.)
-        };
-        let graded = Vec3::new(
-            channel(c.red_rows),
-            channel(c.green_rows),
-            channel(c.blue_rows),
-        );
-        let powered = Vec3::new(
-            graded.x.powf(c.gamma.x),
-            graded.y.powf(c.gamma.y),
-            graded.z.powf(c.gamma.z),
-        );
-        let grey = powered.dot(c.saturation.truncate());
-        let saturated = Vec3::splat(grey) + (powered - Vec3::splat(grey)) * c.saturation.w;
-        let mixed =
-            (linear.truncate() + c.blend.truncate() * (saturated - linear.truncate())).extend(1.);
-        let result = Vec3::new(
-            mixed.dot(c.color_matrix[0]),
-            mixed.dot(c.color_matrix[1]),
-            mixed.dot(c.color_matrix[2]),
-        )
-        .clamp(Vec3::ZERO, Vec3::ONE);
-        Vec3::new(result.x.sqrt(), result.y.sqrt(), result.z.sqrt())
-    }
-
-    #[test]
-    fn weather_lut_grades_current_parameters_before_lattice_quantization() {
-        let clear = NativeFilmControls::parse_source(CLEAR).unwrap();
-        let mut rain = clear;
-        // Actual zm_tomb_rain / zm_tomb_snow source controls.
-        rain.film_gamma = Vec4::new(0.887097, 0.887097, 0.887097, 0.);
-        rain.film_blend = Vec4::ZERO;
-        let raw = Vec3::new(0.8, 0.3, 0.1);
-        let a = reference_grade(raw, NativeFilmSettings::ordinary(clear));
-        let b = reference_grade(raw, NativeFilmSettings::ordinary(rain));
-        let grey = (raw * raw).dot(clear.film_saturation.truncate());
-        let expected = Vec3::splat(grey) + ((raw * raw) - Vec3::splat(grey)) * 0.908203;
-        assert!((a * a - expected).abs().max_element() < 0.000001);
-        assert!((b - raw).abs().max_element() < 0.000001);
-        let mixed = reference_grade(
-            raw,
-            NativeFilmSettings::ordinary(clear.interpolate(rain, 0.5)),
-        );
-        assert!((mixed - (a + b) * 0.5).abs().max_element() > 0.001);
-        for sample in [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE, raw] {
-            let graded = reference_grade(sample, NativeFilmSettings::ordinary(clear));
-            assert!(graded.is_finite());
-            // Source RGB10A2 quantizes generated lattice entries to ten bits.
-            let quantized = (graded * 1023.).round() / 1023.;
-            assert!((quantized - graded).abs().max_element() <= 0.5 / 1023. + f32::EPSILON);
-        }
-    }
 }

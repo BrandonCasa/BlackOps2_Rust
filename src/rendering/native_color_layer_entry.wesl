@@ -28,7 +28,6 @@ struct VertexInput {
     @location(3) packed_normal: vec4<f32>,
     @location(4) packed_tangent: vec4<f32>,
     @location(5) lightmap_uv: vec2<f32>,
-    // Original PACKED_WORLD_T1N0 auxiliary stream: one half2, stride4.
     @location(6) layer_uv: vec2<f32>,
 }
 
@@ -81,8 +80,6 @@ fn shade_add(input: Varyings) -> vec4<f32> {
         lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-// Preserve source encoded RGB and the selected program's alpha. Cancel the
-// attachment's transfer only for an sRGB target.
 fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
     let linear = select(encoded.rgb / vec3<f32>(12.92),
         pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),

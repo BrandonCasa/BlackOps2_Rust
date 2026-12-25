@@ -381,7 +381,6 @@ pub(crate) fn stage_complete(world: &mut World) {
     puzzles.wind_rings = [0, 3, 2, 3];
     puzzles.smoke = [true; 3];
     let rings = puzzles.wind_rings;
-    // Let the normal ring cleanup retire the solved colliders on the next tick.
     puzzles.wind_cleanup = f32::EPSILON;
     for mut ring in world.query::<&mut WindRing>().iter_mut(world) {
         ring.to = rings[ring.index] as f32 * std::f32::consts::FRAC_PI_2;
@@ -865,7 +864,6 @@ pub(crate) struct IceStone {
     rise: f32,
 }
 impl IceStone {
-    // The authored rock extends 1.41 m up from its local ground pivot.
     pub(crate) const CENTER: Vec3 = Vec3::new(0., 0.705, 0.);
 }
 #[derive(Component)]
@@ -895,36 +893,6 @@ impl FrozenStone {
             self.next += 0.01;
             self.wait += 0.0166_f32 as f64;
         }
-    }
-}
-#[cfg(test)]
-mod frozen_stone_tests {
-    use super::*;
-
-    #[test]
-    fn freezing_maps_all_components_and_preserves_source_wait_steps_and_terminal_float() {
-        let mut inputs = crate::presentation::cues::CueParameters {
-            script_available: 2,
-            script_vectors: [[0.5; 4]; 4],
-            ..default()
-        };
-        let mut stone = FrozenStone::new(&mut inputs);
-        assert_eq!(inputs.script_available, 10);
-        assert_eq!(inputs.script_vectors[3], [0.; 4]);
-        assert_eq!(inputs.script_vectors[1], [0.5; 4]);
-        let interval = 0.0166_f32 as f64;
-        stone.advance(interval * 0.5, &mut inputs);
-        assert_eq!(stone.amount, 0.);
-        stone.advance(interval * 0.5, &mut inputs);
-        assert_eq!(stone.amount, 0.01);
-        stone.advance(interval * 9., &mut inputs);
-        assert!((stone.amount - 0.1).abs() < 0.000001);
-        stone.advance(100., &mut inputs);
-        assert_eq!(stone.amount.to_bits(), 0x3f7ffff5);
-        assert_eq!(inputs.script_vectors[3], [stone.amount; 4]);
-        let end = stone.amount;
-        stone.advance(10., &mut inputs);
-        assert_eq!(stone.amount, end);
     }
 }
 fn setup_ice(

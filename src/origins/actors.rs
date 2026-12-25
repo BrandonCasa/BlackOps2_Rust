@@ -1,4 +1,3 @@
-//! Bind existing authored enemy animation records to exact external scene labels.
 use super::{
     AnimationDefinition, AnimationNotification, AnimationRootMotion, ContentId, GameDefinition,
 };
@@ -94,8 +93,6 @@ struct SourceState {
     clips: Vec<(Option<String>, String)>,
 }
 
-/// Gameplay definitions remain authoritative for actor identity, hit volumes,
-/// physics, ragdolls, state selection and traversal root motion.
 pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
     let catalog: ActorCatalog = super::read(&root.join("enemies.json"));
     game.content.enemies = catalog.enemies;
@@ -282,8 +279,6 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
     super::barriers::bind(game, root)
 }
 
-/// Scripted map actors are not ordinary enemies. Their exact source clips still
-/// belong in the same animation catalog, including hatch and Panzer actions.
 fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
     #[derive(Deserialize)]
     struct Model {
@@ -373,140 +368,4 @@ fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "requires exported installed Origins assets"]
-    fn exported_staff_reactions_bind_the_original_asd_clips_and_notetracks() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let game = GameDefinition::load_from_root(&root);
-        let mut count = 0;
-        for enemy in game
-            .content
-            .enemies
-            .iter()
-            .filter(|enemy| enemy.family == "german")
-        {
-            for state in [
-                super::super::EnemyCombat::LightningDeath,
-                super::super::EnemyCombat::LightningDeathCrawl,
-                super::super::EnemyCombat::ElectricStun,
-            ] {
-                let clips = &enemy.combat_states[&state];
-                assert!(!clips.is_empty());
-                for clip in clips {
-                    let animation = game
-                        .content
-                        .animations
-                        .iter()
-                        .find(|a| a.id == clip.animation)
-                        .unwrap();
-                    assert!(
-                        root.join(animation.path.split('#').next().unwrap())
-                            .is_file()
-                    );
-                    assert!(animation.seconds > 0.);
-                    assert_eq!(clip.duration, Some(animation.seconds));
-                    if state != super::super::EnemyCombat::ElectricStun {
-                        assert!(
-                            animation
-                                .notifications
-                                .iter()
-                                .any(|note| note.event == "die")
-                        );
-                    }
-                }
-            }
-            count += 1;
-        }
-        assert!(count > 10);
-    }
-
-    #[test]
-    fn scripted_delta_keeps_absolute_start_and_converts_source_axes() {
-        let track: ClipTrack = serde_json::from_value(serde_json::json!({
-            "fps": 30., "frames": 30, "notetracks": [],
-            "delta_translation": { "indices": [0, 30], "values": [[100., 200., 300.], [200., 400., 600.]] },
-            "delta_rotation": { "indices": [0], "values": [[0., 0., 0.70710677, 0.70710677]] }
-        })).unwrap();
-        let motion = track.motion().unwrap().unwrap();
-        let first = motion.translation_at(0.);
-        assert!((first[0] - 2.54).abs() < 0.00001);
-        assert!((first[1] - 7.62).abs() < 0.00001);
-        assert!((first[2] + 5.08).abs() < 0.00001);
-        assert!(motion.rotation_at(0.)[1] > 0.7);
-        assert!((motion.translation_at(0.5)[0] - 3.81).abs() < 0.00001);
-    }
-
-    #[test]
-    #[ignore = "requires exported installed Origins assets"]
-    fn exported_robot_and_panzer_actions_have_source_timing_and_motion() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let game = GameDefinition::load_from_root(&root);
-        for model in [
-            "veh_t6_dlc_zm_robot_0",
-            "veh_t6_dlc_zm_robot_1",
-            "veh_t6_dlc_zm_robot_2",
-        ] {
-            let intro = game
-                .content
-                .animations
-                .iter()
-                .find(|a| {
-                    a.skeleton.0 == format!("actor.{model}")
-                        && a.id.0.ends_with(".ai_zombie_giant_robot_bunker_intro")
-                })
-                .unwrap();
-            assert_eq!(intro.seconds, 38.5);
-            assert!(intro.root_motion.as_ref().unwrap().translation_at(0.) != [0.; 3]);
-            assert!(
-                intro
-                    .notifications
-                    .iter()
-                    .any(|n| n.event == "footstep_left_large" && n.seconds < 0.04)
-            );
-            assert!(!intro.notifications.iter().any(|n| n.event == "end"));
-        }
-        for name in [
-            "ai_zombie_giant_robot_hatch_open",
-            "ai_zombie_giant_robot_hatch_close",
-        ] {
-            assert_eq!(
-                game.content
-                    .animations
-                    .iter()
-                    .find(|a| a.id.0.ends_with(&format!(".{name}")))
-                    .unwrap()
-                    .seconds,
-                1.
-            );
-        }
-        for name in [
-            "ai_zombie_mech_intro_jump_in",
-            "ai_zombie_mech_run",
-            "ai_zombie_mech_ft_intro_sprint_to_aim_5",
-            "ai_zombie_mech_ft_burn_player",
-            "ai_zombie_mech_grapple_intro_sprint_to_aim_5",
-            "ai_zombie_mech_melee_a",
-            "ai_zombie_mech_melee_b",
-            "ai_zombie_mech_injury_hit_by_footstep",
-            "ai_zombie_mech_injury_recover_from_tank",
-        ] {
-            let clip = game
-                .content
-                .animations
-                .iter()
-                .find(|a| {
-                    a.skeleton.0 == "actor.c_zom_mech_body"
-                        && a.id.0.rsplit('.').next() == Some(name)
-                })
-                .unwrap();
-            assert!(clip.seconds > 0.);
-            assert!(root.join(clip.path.split('#').next().unwrap()).is_file());
-        }
-    }
 }

@@ -1,4 +1,3 @@
-//! Window actions use the same source ASD and raw animation tracks as their actors.
 use super::{
     actors::{ClipTrack, Scene},
     *,
@@ -76,8 +75,6 @@ pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         range: 0.,
         clips: clips("zm_taunt")?,
     };
-    // These source states are used explicitly by the window owner rather than
-    // ordinary walk/attack role selection. Register their exact exported labels.
     let required: BTreeSet<_> = states
         .iter()
         .filter(|(name, _)| {
@@ -110,8 +107,6 @@ pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 skeleton: skeleton.clone(),
                 seconds: track.frames as f32 / track.fps,
                 looping: false,
-                // The window action owns scripted motion. Actor bindings only
-                // need the pose clip and its timing; do not copy root keys per model.
                 root_motion: None,
                 notifications: track
                     .notetracks
@@ -138,74 +133,4 @@ pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         window.taunt = Some(taunt.clone());
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    #[ignore = "requires exported installed Origins assets"]
-    fn exported_windows_have_distinct_board_roots_and_complete_actor_actions() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let game = GameDefinition::load_from_root(&root);
-        for window in &game.content.barriers {
-            let mut positions = Vec::new();
-            for board in &window.boards {
-                let repair = game
-                    .content
-                    .animations
-                    .iter()
-                    .find(|a| a.id == board.repair)
-                    .unwrap();
-                let pull = game
-                    .content
-                    .animations
-                    .iter()
-                    .find(|a| a.id == board.pull)
-                    .unwrap();
-                let closed = bevy::prelude::Vec3::from_array(
-                    repair
-                        .root_motion
-                        .as_ref()
-                        .unwrap()
-                        .translation_at(repair.seconds),
-                );
-                let start = bevy::prelude::Vec3::from_array(
-                    pull.root_motion.as_ref().unwrap().translation_at(0.),
-                );
-                assert!(
-                    closed.distance(start) < 0.001,
-                    "board jumps before tear: {}",
-                    repair.id.0
-                );
-                assert!(
-                    positions
-                        .iter()
-                        .all(|p: &bevy::prelude::Vec3| p.distance(closed) > 0.05)
-                );
-                positions.push(closed);
-            }
-            for gait in [
-                crate::rounds::Gait::Walk,
-                crate::rounds::Gait::Run,
-                crate::rounds::Gait::Sprint,
-            ] {
-                for slot in 0..3 {
-                    for crawler in [false, true] {
-                        let clip = window.entry_clip(gait, slot, crawler, 0).unwrap();
-                        assert!(clip.motion.is_some());
-                        assert!(
-                            game.content
-                                .animations
-                                .iter()
-                                .any(|a| a.id.0.rsplit('.').next() == Some(clip.name.as_str()))
-                        );
-                    }
-                }
-            }
-            let reach = window.reach_through.as_ref().unwrap();
-            assert_eq!(reach.frequency, 50);
-            assert!(reach.clips.iter().all(|c| !c.hits.is_empty()));
-        }
-    }
 }

@@ -53,7 +53,6 @@ pub fn read(path: &Path) -> Result<ControlSettings, String> {
     .map_err(|e| format!("Invalid settings: {e}"))?;
     let defaults = ControlSettings::default();
     if settings.version < 2 {
-        // Upgrade only the old stock movement layout; user remaps keep their meaning.
         use super::{Action, Binding, PressMode};
         if settings.bindings.get(&Action::Crouch) == Some(&vec![Binding::Key(KeyCode::ControlLeft)])
             && settings.bindings.get(&Action::Prone) == Some(&vec![Binding::Key(KeyCode::KeyZ)])
@@ -76,8 +75,7 @@ pub fn read(path: &Path) -> Result<ControlSettings, String> {
         }
         settings.version = 2;
     }
-    // A supplied bindings map replaces the entire serde default. Keep explicit
-    // empty lists, but make every action safe to look up after migration.
+    // An explicit empty list means the user unbound the action.
     for (action, mut bindings) in defaults.bindings {
         if settings.bindings.contains_key(&action) {
             continue;

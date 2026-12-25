@@ -41,15 +41,11 @@ asset, = walk.by_type("gfxworld")
 world = asset.record
 surfaces, _, indices = gfxworld.convert(world)
 data = gfxworld.manifest(asset, surfaces, world["draw.vertexCount"])
-# 0043fcf0 loads this exact GfxWorld+0x24 name as the camera-centered sky.
-# It is separate from the BSP's static placements and must survive export.
 sky_model = world["skyBoxModel"]
 assert sky_model, "Original Origins GfxWorld has no authored sky model"
 data["sky"] = {"model": sky_model}
 export_visibility(world, root / "target/assets")
 
-# Original GPU formats already exist in wgpu. Keep the packed streams intact;
-# the generic shell exporter discards tangents and generated-material inputs.
 assets = root / "target/assets"
 for stream in (0, 1):
     source = world[f"draw.vd{stream}.data"]
@@ -62,7 +58,7 @@ for stream in (0, 1):
     data[f"vertexDataFile{stream}"] = name
 (assets / data["indexFile"]).write_bytes(indices)
 
-# Keep the source surface order: material alone is not a complete draw binding.
+# Material alone does not identify a draw binding.
 for surface_index, (output, source) in enumerate(zip(data["surfaces"], world["dpvs.surfaces"], strict=True)):
     output["materialFile"] = "materials/" + material_file_stem(output["material"]) + ".json"
     output["reflectionProbeIndex"] = source["reflectionProbeIndex"]
@@ -87,9 +83,6 @@ data["reflectionProbes"] = [
     }
     for probe in world["draw.reflectionProbes"]
 ]
-# Dynamic reflection selection: explicit probe volumes (00409490), then the
-# camera-space BSP cell (00408ef0) and that cell's ordered probe list (00409230).
-# Outside the BSP, 00409410 considers only probes without authored volumes.
 data["reflectionCells"] = []
 for cell in world["cells"]:
     probes = cell["reflectionProbes"]
@@ -112,8 +105,6 @@ data["outdoorLookupMatrix"] = [
     list(world.unpack("<4f", f"outdoorLookupMatrix[{row}]")) for row in range(4)
 ]
 
-# Static-model lighting uses placement-selected SH coefficients. The placement's
-# lightingSH/lightingHandle fields are runtime scratch, initialized on demand.
 coefficients = world["lightGrid.coeffs"]
 coefficient_bytes = bytes(coefficients.bytes()) if coefficients is not None else b""
 assert len(coefficient_bytes) == world["lightGrid.coeffCount"] * 54
@@ -122,9 +113,6 @@ coefficient_name = f"{asset.name}.lightgrid_coeffs.bin"
 data["lightGridCoefficientsFile"] = coefficient_name
 data["lightGridCoefficientCount"] = world["lightGrid.coeffCount"]
 
-# Moving models sample the spatial grid; a static placement's colorsIndex is
-# not a valid substitute. Preserve the loader's exact sparse rows and entries
-# (GfxLightGrid / Load_GfxLightGrid0058a090), including legacy color volumes.
 grid = {
     key: world[f"lightGrid.{key}"]
     for key in ("sunPrimaryLightIndex", "offset", "rowAxis", "colAxis",
@@ -153,9 +141,7 @@ for field, size in (
     grid[field + "File"] = name
     grid_streams[field] = packed
 
-# 0044c900: row offsets are uint16 word indices into four-byte units; each
-# row starts with four uint16 bounds and a uint32 first-entry index. Runs
-# store column count, sample height, and an 8/16-bit height offset.
+# Row offsets count four-byte units.
 raw_rows = grid_streams["rawRowData"]
 for (row_offset,) in struct.iter_unpack("<H", grid_streams["rowDataStart"]):
     if row_offset == 0xffff:
@@ -191,8 +177,6 @@ for output, source in zip(data["staticModels"], world["dpvs.smodelDrawInsts"], s
     output["visibility"] = source["visibility"] & 255
     output["reflectionProbeIndex"] = source["reflectionProbeIndex"] & 255
     output["primaryLightIndex"] = source["primaryLightIndex"] & 255
-    # 00590e40/00589920: four independently serialized per-placement LOD
-    # color streams, four bytes per vertex. The VB pointer is runtime-only.
     output["vertexLighting"] = []
     for lod in range(4):
         count = source[f"lmapVertexInfo[{lod}].numLmapVertexColors"]
@@ -206,9 +190,7 @@ lighting_name = f"{asset.name}.model_vertex_lighting.bin"
 (assets / lighting_name).write_bytes(model_vertex_lighting)
 data["modelVertexLightingFile"] = lighting_name
 
-# ComWorld owns the authored primary-light array. GfxWorld retains its count
-# and the sun override; R_InitPrimaryLights (00430300) builds GfxLight from these
-# exact values, including its spot/square/round technique selection.
+# ComWorld owns primary lights. GfxWorld supplies the sun override.
 common_world, = walk.by_type("comworld")
 primary_lights = list(common_world.record["primaryLights"] or ())
 assert len(primary_lights) == common_world.record["primaryLightCount"]
@@ -233,8 +215,6 @@ def primary_light(light):
 data["primaryLights"] = [primary_light(light) for light in primary_lights]
 data["sunPrimaryLightIndex"] = world["sunPrimaryLightIndex"]
 sun = world["sunLight"]
-# This destination is initialized by R_UpdateWorldSun0043f830 from sunParse;
-# retain its source bytes, while the existing data["sun"] owns initial values.
 data["sunLight"] = {
     "type": sun["type"],
     "dir": list(sun.unpack("<3f", "dir")),
@@ -247,10 +227,6 @@ for surface in data["surfaces"]:
 for placement in data["staticModels"]:
     assert placement["primaryLightIndex"] < len(primary_lights), "Model primary-light index"
 
-# Preserve native technique slots and flags alongside water's material inputs.
-# Flag1 requests resolvedPostSun; flag2 requests resolvedScene. Native004549a0
-# aliases these logical inputs to one physical texture via00453ea0(6,7), and
-# RB_DrawScene00424ff0 updates it before each corresponding draw group.
 water_materials = [surface["material"] for surface in data["surfaces"]
                    if surface["material"] == "wpc/zm_tm_water_slow"]
 if water_materials:
@@ -265,8 +241,6 @@ if water_materials:
                 "passCount": technique["passCount"],
             })
 
-# Retain the model streams needed by the original PACKED vertex programs.
-# The ordinary GLB scene remains available to animation/gameplay consumers.
 requested_models = {placement["model"] for placement in data["staticModels"]}
 data["modelGeometry"] = {}
 for model_asset in walk.by_type("xmodel"):
@@ -294,8 +268,6 @@ for model_asset in walk.by_type("xmodel"):
                 "baseVertIndex": surface["baseVertIndex"], "flags": surface["flags"],
                 "material": source_material.name,
                 "materialFile": "materials/" + material_file_stem(source_material.name) + ".json",
-                # 0045a470 begins model draw keys with the material's packed
-                # key, then supplies placement light/type and dynamic-light bits.
                 "materialDrawSurf": source_material.record["info.drawSurf.packed"],
             })
             vertices.extend(vertex_bytes)
@@ -311,8 +283,7 @@ for model_asset in walk.by_type("xmodel"):
     data["modelGeometry"][model_asset.name] = model_data
 assert set(data["modelGeometry"]) == requested_models, "Missing original static model streams"
 
-# baseVertIndex addresses the placement's LOD color array, independently of
-# the exported PACKED32 byte offset. Reject incomplete source streams here.
+# baseVertIndex addresses LOD colors independently of the PACKED32 byte offset.
 for placement in data["staticModels"]:
     lods = data["modelGeometry"][placement["model"]]["lods"]
     for lod_index, lighting in enumerate(placement["vertexLighting"]):
@@ -326,8 +297,6 @@ for placement in data["staticModels"]:
                 f"surface {surface['material']}"
             )
 
-# FX references shared-zone materials as well as map-local ones. Export those
-# original definitions through the same SDK, in the game's overlay order.
 fx_catalog = json.loads((root / "gameplay/origins/fx_catalog.json").read_text(encoding="utf-8"))
 fx_materials = set(fx_catalog["materials"])
 model_materials = set()
@@ -339,8 +308,6 @@ dynamic_names = {
     path.stem.rsplit("_lod", 1)[0]
     for path in (assets / "model_export").glob("*_lod*.glb")
 }
-# Source models can serve both static placements and moving gameplay props.
-# Every exported LOD scene needs native metadata when loaded as an instance.
 dynamic_names.update(json.loads((root / "tools/origins_model_animation_bindings.json").read_text(encoding="utf-8")))
 dynamic_names.add(sky_model)
 for source_zone in ("code_post_gfx_zm", "common_zm", "patch_zm", "zm_tomb", "zm_tomb_patch"):
@@ -363,8 +330,7 @@ for source_zone in ("code_post_gfx_zm", "common_zm", "patch_zm", "zm_tomb", "zm_
             "lmapLookupStart": light.record["lmapLookupStart"],
         }
     for source_material in source_walk.by_type("material"):
-        # A comma record references an earlier zone; its empty body must never
-        # overwrite the concrete material. Later concrete definitions do win.
+        # Comma records reference earlier zones. Only concrete definitions can override them.
         if source_material.name.startswith(","):
             continue
         source_materials[source_material.name] = material.material_json(source_material, material_names)
@@ -445,9 +411,6 @@ for name in ("worldFog", "worldFogModifier", "exposure"):
         for plane in world[name + "VolumePlanes"] or ()
     ]
 
-# Native00465600 consumes these original per-primary-light caster lists.
-# Runtime surfaceCastsSunShadow/surfaceCastsShadow are rebuilt by00442ec0
-# from material.gameFlags&0x40 and surface.flags&1; they are not fastfile data.
 data["shadowGeometry"] = []
 data["staticModelCount"] = world["dpvs.smodelCount"]
 for geometry in world["shadowGeom"] or ():

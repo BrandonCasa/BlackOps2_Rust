@@ -1,8 +1,5 @@
 import package::rendering::native_gbuffer::{NativeOutput, native_output, capture_diffuse, capture_gloss};
 import package::rendering::native_world::sample_material;
-// Original COD7 tile blend model LIT programs. Source hashes and disassemblies:
-// target/reports/model-tile-blend-source.json. MC and MLV retain their distinct
-// original per-vertex lighting inputs; specular R is gloss and GBA is reflectance.
 import package::rendering::native_model::{NativeModelScene, NativeModelObject, NativeModelVertexInput};
 import package::rendering::native_scripted_model::{
     NativeModelScriptedScene, native_scripted_model_vertex_lighting,

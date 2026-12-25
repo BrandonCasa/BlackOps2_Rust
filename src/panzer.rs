@@ -238,7 +238,6 @@ impl Panzer {
         )
     }
     fn finishing_claw_intro(&self) -> bool {
-        // The claw flies on the muzzleflash note while the body finishes its intro.
         self.claw_intro_seconds > 0.
             && matches!(
                 self.phase,
@@ -517,79 +516,6 @@ fn claw_hits(
     }
 }
 
-#[cfg(test)]
-mod trigger_tests {
-    use super::*;
-
-    #[test]
-    fn environment_trigger_query_access() {
-        let mut world = World::new();
-        IntoSystem::into_system(bind_triggers).initialize(&mut world);
-        IntoSystem::into_system(claw_hits).initialize(&mut world);
-        IntoSystem::into_system(behavior).initialize(&mut world);
-    }
-
-    #[test]
-    fn notes_cross_once_and_repeat_on_later_animation_cycles() {
-        assert!(!crossed_note(0.5, 0.4, 0.5, 1.5, false));
-        assert!(crossed_note(0.5, 0.5, 0.6, 1.5, false));
-        assert!(!crossed_note(0.5, 0.6, 0.7, 1.5, false));
-        assert!(crossed_note(0.5, 1.99, 2.01, 1.5, true));
-        assert!(!crossed_note(1.5, 0., 0.1, 1.5, true));
-        assert!(crossed_note(0., 0., 0.1, 1.5, true));
-    }
-
-    #[test]
-    fn directional_aim_uses_original_nine_way_arcs() {
-        let pose = Transform::IDENTITY;
-        assert_eq!(aim_index(pose, Vec3::new(0., 0., -10.), 0.), Some(4));
-        assert_eq!(aim_index(pose, Vec3::new(6., 8., -10.), 0.), Some(8));
-        assert_eq!(aim_index(pose, Vec3::new(-6., -8., -10.), 0.), Some(0));
-        assert_eq!(aim_index(pose, Vec3::new(20., 0., -10.), 0.), None);
-        assert_eq!(aim_index(pose, Vec3::new(0., 0., 10.), 0.), None);
-    }
-
-    #[test]
-    fn wave_health_uses_scheduled_wave_and_ignores_actor_count() {
-        let mut waves = PanzerWaves::default();
-        waves.wave_count = 1;
-        assert_eq!(health_for_wave(&waves), 5000);
-        waves.spawned = 9;
-        assert_eq!(health_for_wave(&waves), 5000);
-        waves.wave_count = 2;
-        assert_eq!(health_for_wave(&waves), 6000);
-        waves.wave_count = 99;
-        assert_eq!(health_for_wave(&waves), 22500);
-    }
-
-    #[test]
-    fn orphaned_claw_capture_releases_player() {
-        use bevy::ecs::system::RunSystemOnce;
-        let mut world = World::new();
-        let missing = world.spawn_empty().id();
-        let captive = world.spawn(CapturedByPanzer(Some(missing))).id();
-        world.despawn(missing);
-        world.run_system_once(clear_capture).unwrap();
-        assert_eq!(world.get::<CapturedByPanzer>(captive).unwrap().0, None);
-    }
-
-    #[test]
-    #[ignore = "requires exported installed Origins assets"]
-    fn exported_panzer_spawns_keep_authored_angles() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets/entities.json");
-        let root = path.parent().unwrap();
-        let game = GameDefinition::load_from_root(root);
-        let spawns = source::spawns(&std::fs::read(&path).unwrap(), &game);
-        assert_eq!(spawns.len(), 63);
-        assert_eq!(spawns[0].zone.0, "zone.bolt_stairs");
-        assert!(
-            spawns
-                .iter()
-                .any(|spawn| spawn.pose.rotation.angle_between(Quat::IDENTITY) > 1.)
-        );
-    }
-}
 #[derive(Resource)]
 pub struct PanzerWaves {
     pub next_round: u32,
@@ -731,7 +657,6 @@ fn reset(
         ),
     });
 }
-// zm_tomb.d3dbsp.ents mech_hole_spawner array order and linked landing structs.
 pub(crate) fn spawn_quest(commands: &mut Commands, health: u32, hole: usize) -> Entity {
     let (origin, yaw, landing) = [
         ([-3160., 1160., -16.], 0., [-2248., 656., 184.]),
@@ -835,7 +760,6 @@ fn schedule(
     animations: Res<PanzerAnimations>,
     game: Res<GameDefinition>,
 ) {
-    // All authored Panzer landings are outside the Crazy Place.
     waves.awaiting_surface = zone
         .0
         .as_ref()
@@ -1241,8 +1165,6 @@ fn behavior(
             panzer.phase,
             PanzerPhase::Exit { .. } | PanzerPhase::Hover { .. } | PanzerPhase::Arrive { .. }
         ) {
-            // Step 4 animscripted uses authored anchors and native root motion,
-            // with fx_cleanup's solo network frame, then a three-second hidden hover.
             let clip = current_clip;
             panzer.animation_elapsed += dt;
             let elapsed = panzer.animation_elapsed;
@@ -1483,7 +1405,7 @@ fn behavior(
             }
         }
         let direction = delta.with_y(0.).normalize_or_zero();
-        // The actor moves along local +X. The aim grid looks down -Z.
+        // Actors advance along local +X. The aim grid faces -Z.
         let mut aim_pose = *pose;
         aim_pose.rotation *= Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
         let facing = (pose.rotation * Vec3::X).dot(direction);

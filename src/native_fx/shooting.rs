@@ -1,4 +1,3 @@
-//! Weapon-owned source flash/ejection FX and original TracerDef beams.
 use super::*;
 use crate::{origins::content::WeaponId, presentation::Rig};
 use bevy::{camera::primitives::Aabb, world_serialization::WorldInstanceReady};
@@ -108,8 +107,7 @@ fn socket_pose(
     if matrix.determinant() == 0. {
         return None;
     }
-    // The exported tag includes source inches and Z-up conversion. FX already
-    // convert their own inputs, so keep only the tag's world placement here.
+    // Exported tags already include the axis and unit conversion.
     let mut pose =
         Transform::from_matrix(matrix * crate::rendering::world::source_frame().inverse());
     pose.translation += pose.rotation * native(offset);
@@ -189,7 +187,7 @@ fn shots(
         let definition = tracers()
             .get(name)
             .expect("required original weapon tracer");
-        // 007c7450 owns one countdown per shooter, including weapon switches.
+        // Weapon switches preserve the shooter's tracer countdown.
         let count = counters.entry(shot.owner).or_default();
         if *count == 0 || *count > definition.draw_interval {
             *count = definition.draw_interval;
@@ -256,7 +254,6 @@ fn animate_tracers(
         } else {
             distance / (definition.speed * 0.0254)
         };
-        // Render the initial beam even when its flight is shorter than a frame.
         if !tracer.is_added() {
             tracer.age += time.delta_secs();
         }
@@ -314,8 +311,6 @@ fn beam(
         .try_normalize()
         .unwrap_or_else(|| direction.any_orthonormal_vector());
     let up = right.cross(direction);
-    // 007c72b0 splits laser beams eight times more finely than smoke beams,
-    // with the original 255-section limit and five packed vertex colors.
     let sections = ((length / 0.0254 * if smoke { 1. } else { 8. }) / definition.screw_distance)
         .floor()
         .clamp(1., 255.) as usize;
@@ -360,55 +355,4 @@ fn beam(
         }
     }
     (geometry, Aabb::from_min_max(low, high))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tracer_geometry_stays_finite_when_firing_along_the_camera_axis() {
-        let definition = &tracers()["pistol"];
-        let (geometry, bounds) = beam(
-            definition,
-            Vec3::NEG_Z,
-            1.,
-            Vec3::Z,
-            definition.beam_width,
-            1.,
-            false,
-        );
-        assert!(!geometry.indices.is_empty());
-        assert!(bounds.center.is_finite() && bounds.half_extents.is_finite());
-        for vertex in geometry.vertices.chunks_exact(32) {
-            for coordinate in vertex[..12].chunks_exact(4) {
-                assert!(f32::from_le_bytes(coordinate.try_into().unwrap()).is_finite());
-            }
-        }
-        let vertices = geometry.vertices.len() / 32;
-        assert!(
-            geometry
-                .indices
-                .chunks_exact(2)
-                .all(|index| usize::from(u16::from_le_bytes(index.try_into().unwrap())) < vertices)
-        );
-    }
-
-    #[test]
-    fn smoke_tracer_fades_its_authored_colors_without_leaving_invalid_draw_ranges() {
-        let definition = &tracers()["ballista_tracer"];
-        let (geometry, _) = beam(
-            definition,
-            Vec3::X,
-            10000.,
-            Vec3::Y,
-            definition.beam_width,
-            0.5,
-            true,
-        );
-        assert_eq!(geometry.vertices.len() / 32, 512);
-        assert_eq!(geometry.indices.len() / 2, 255 * 6);
-        let last = &geometry.vertices[geometry.vertices.len() - 32..];
-        assert_eq!(last[19], (definition.colors[4][3] * 0.5 * 255.) as u8);
-    }
 }

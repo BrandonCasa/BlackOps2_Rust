@@ -1,6 +1,4 @@
 import package::rendering::native_world::sample_material;
-// Original objective UNLIT: VS/PS640b2e1. Source shield tint pulses use
-// fractional gameTime.Z and inverse-transpose world/view normals.
 import package::rendering::native_model::{NativeModelScene, NativeModelObject};
 import package::rendering::native_world::native_world_unpack_direction;
 import package::rendering::native_model_draw::NativeModelDrawMatrices;

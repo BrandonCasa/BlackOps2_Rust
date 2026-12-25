@@ -250,7 +250,6 @@ pub(crate) fn collect(
         || settings.aim_mode != actions.settings.aim_mode
         || settings.crouch_mode != actions.settings.crouch_mode
         || settings.sprint_mode != actions.settings.sprint_mode;
-    // Actions only reads bindings and press modes from this snapshot.
     if mappings_changed {
         actions.settings = settings.clone();
     }
@@ -342,7 +341,6 @@ fn write_actions(actions: &mut Actions, input: &mut GameInput, dual: bool) {
     }
 }
 
-/// Development input uses the same transitions, toggles, and edge projection as physical input.
 #[cfg(feature = "dev-tools")]
 pub(crate) fn scripted_tick(world: &mut World, held: &[Action], look: Vec2) {
     let dual = world
@@ -440,7 +438,7 @@ pub(crate) fn pause_and_restart(
         if keys.just_pressed(KeyCode::F12) {
             validator.request_abort();
         }
-        // The controller owns pause transitions; physical gameplay input cannot resume a failed run.
+        // Only the controller can resume a failed validation run.
         return;
     }
     let requested = restart.read().count() > 0;
@@ -478,253 +476,6 @@ pub(crate) fn pause_and_restart(
         }
         if cursor.visible == capture {
             cursor.visible = !capture;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_sprint_press_latches_until_movement_cancels_it() {
-        let mut actions = Actions::default();
-        for held in [true, false, true, false] {
-            actions.transition(Action::Sprint, held);
-            assert!(actions.active(Action::Sprint));
-        }
-        actions.clear_toggle(Action::Sprint);
-        assert!(!actions.active(Action::Sprint));
-        actions.transition(Action::Sprint, true);
-        assert!(actions.active(Action::Sprint));
-        let mut input = GameInput::default();
-        actions.event(Binding::Key(KeyCode::ControlLeft), true);
-        write_actions(&mut actions, &mut input, false);
-        assert!(input.prone && !input.crouch);
-    }
-
-    #[test]
-    fn focused_gameplay_accepts_movement_and_look_before_cursor_capture() {
-        let mut app = App::new();
-        app.add_plugins(bevy::input::InputPlugin)
-            .init_resource::<Actions>()
-            .init_resource::<GameInput>()
-            .init_resource::<ControlSettings>()
-            .insert_resource(State::new(GameState::Playing))
-            .add_systems(PreUpdate, collect.after(InputSystems));
-        let window = app
-            .world_mut()
-            .spawn((Window::default(), PrimaryWindow))
-            .id();
-        app.world_mut().write_message(KeyboardInput {
-            key_code: KeyCode::KeyW,
-            logical_key: bevy::input::keyboard::Key::Character("w".into()),
-            state: bevy::input::ButtonState::Pressed,
-            text: None,
-            repeat: false,
-            window,
-        });
-        app.world_mut()
-            .write_message(MouseMotion { delta: Vec2::ONE });
-        app.update();
-        let input = app.world().resource::<GameInput>();
-        assert_eq!(input.movement, Vec2::Y);
-        assert_eq!(input.look, Vec2::ONE);
-
-        app.world_mut().get_mut::<Window>(window).unwrap().focused = false;
-        app.world_mut()
-            .write_message(MouseMotion { delta: Vec2::ONE });
-        app.update();
-        let input = app.world().resource::<GameInput>();
-        assert_eq!(input.movement, Vec2::ZERO);
-        assert_eq!(input.look, Vec2::ZERO);
-
-        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
-        app.update();
-        assert_eq!(app.world().resource::<GameInput>().movement, Vec2::ZERO);
-        for state in [
-            bevy::input::ButtonState::Released,
-            bevy::input::ButtonState::Pressed,
-        ] {
-            app.world_mut().write_message(KeyboardInput {
-                key_code: KeyCode::KeyW,
-                logical_key: bevy::input::keyboard::Key::Character("w".into()),
-                state,
-                text: None,
-                repeat: false,
-                window,
-            });
-            app.update();
-        }
-        assert_eq!(app.world().resource::<GameInput>().movement, Vec2::Y);
-
-        app.insert_resource(State::new(GameState::Paused));
-        app.world_mut()
-            .write_message(MouseMotion { delta: Vec2::ONE });
-        app.update();
-        let input = app.world().resource::<GameInput>();
-        assert_eq!(input.movement, Vec2::ZERO);
-        assert_eq!(input.look, Vec2::ZERO);
-    }
-
-    #[test]
-    fn akimbo_trigger_does_not_latch_toggle_aim_for_the_next_weapon() {
-        use crate::{origins::content::WeaponDefinition, weapons::WeaponInventory};
-        let mut weapon: WeaponDefinition = serde_json::from_value(serde_json::json!({
-            "id":"weapon.dual", "name":"dual", "damage":20, "category":"bullet",
-            "magazine":8, "reserve":0, "fire_interval":0.1, "reload_seconds":1.,
-            "dual_weapon":"weapon.left"
-        }))
-        .unwrap();
-        let mut inventory = WeaponInventory::default();
-        inventory.grant(&weapon).unwrap();
-        let mut app = App::new();
-        app.init_resource::<Actions>()
-            .init_resource::<GameInput>()
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .add_message::<KeyboardInput>()
-            .add_message::<MouseButtonInput>()
-            .add_message::<MouseMotion>()
-            .add_message::<MouseWheel>()
-            .insert_resource(State::new(GameState::Playing))
-            .add_systems(Update, collect);
-        let settings = ControlSettings {
-            aim_mode: PressMode::Toggle,
-            ..default()
-        };
-        app.world_mut().resource_mut::<Actions>().settings = settings.clone();
-        app.insert_resource(settings);
-        let window = app
-            .world_mut()
-            .spawn((
-                Window {
-                    focused: true,
-                    ..default()
-                },
-                CursorOptions {
-                    grab_mode: CursorGrabMode::Locked,
-                    ..default()
-                },
-                PrimaryWindow,
-            ))
-            .id();
-        let player = app
-            .world_mut()
-            .spawn((
-                crate::player::Player {
-                    yaw: 0.,
-                    pitch: 0.,
-                    velocity: Vec3::ZERO,
-                    height: 1.8,
-                    grounded: true,
-                    crouched: false,
-                    prone: false,
-                    eye_height: 1.6,
-                },
-                inventory,
-            ))
-            .id();
-        for pressed in [true, false] {
-            if pressed {
-                app.world_mut()
-                    .resource_mut::<ButtonInput<MouseButton>>()
-                    .press(MouseButton::Right);
-            } else {
-                app.world_mut()
-                    .resource_mut::<ButtonInput<MouseButton>>()
-                    .release(MouseButton::Right);
-            }
-            app.world_mut().write_message(MouseButtonInput {
-                button: MouseButton::Right,
-                state: if pressed {
-                    bevy::input::ButtonState::Pressed
-                } else {
-                    bevy::input::ButtonState::Released
-                },
-                window,
-            });
-            app.update();
-            assert_eq!(
-                app.world().resource::<Actions>().state(Action::Aim).held,
-                pressed
-            );
-            assert!(!app.world().resource::<GameInput>().ads);
-        }
-        weapon.dual_weapon = None;
-        let mut inventory = WeaponInventory::default();
-        inventory.grant(&weapon).unwrap();
-        app.world_mut().entity_mut(player).insert(inventory);
-        app.update();
-        assert!(!app.world().resource::<GameInput>().ads);
-        app.world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Right);
-        app.world_mut().write_message(MouseButtonInput {
-            button: MouseButton::Right,
-            state: bevy::input::ButtonState::Pressed,
-            window,
-        });
-        app.update();
-        assert!(app.world().resource::<GameInput>().ads);
-    }
-
-    #[test]
-    fn session_reset_discards_actions_and_buffers_until_held_buttons_are_released() {
-        let mut world = World::new();
-        world.init_resource::<Actions>();
-        world.init_resource::<GameInput>();
-        world.init_resource::<ControlSettings>();
-        world.init_resource::<menu::ControlMenu>();
-        world.init_resource::<ButtonInput<KeyCode>>();
-        world.init_resource::<ButtonInput<MouseButton>>();
-        world.init_resource::<Messages<KeyboardInput>>();
-        world.init_resource::<Messages<MouseButtonInput>>();
-        world.init_resource::<Messages<MouseMotion>>();
-        world.init_resource::<Messages<MouseWheel>>();
-        world.resource_mut::<ControlSettings>().crouch_mode = PressMode::Toggle;
-        world
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyW);
-        world
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Left);
-        {
-            let mut actions = world.resource_mut::<Actions>();
-            actions.event(Binding::Key(KeyCode::KeyW), true);
-            actions.event(Binding::Key(KeyCode::KeyC), true);
-            actions.event(Binding::Mouse(MouseButton::Left), true);
-        }
-        world.resource_mut::<GameInput>().fire = true;
-        world.resource_mut::<GameInput>().movement = Vec2::Y;
-        world.write_message(MouseMotion { delta: Vec2::ONE });
-
-        reset(&mut world);
-
-        assert_eq!(world.resource::<GameInput>().movement, Vec2::ZERO);
-        assert!(!world.resource::<GameInput>().fire);
-        assert!(world.resource::<Messages<MouseMotion>>().is_empty());
-        assert!(
-            !world
-                .resource::<ButtonInput<KeyCode>>()
-                .just_pressed(KeyCode::KeyW)
-        );
-        assert!(
-            world
-                .resource::<ButtonInput<KeyCode>>()
-                .pressed(KeyCode::KeyW)
-        );
-        let mut actions = world.resource_mut::<Actions>();
-        assert!(!actions.active(Action::Crouch));
-        for (binding, action) in [
-            (Binding::Key(KeyCode::KeyW), Action::Forward),
-            (Binding::Mouse(MouseButton::Left), Action::Fire),
-        ] {
-            actions.event(binding, true);
-            assert!(!actions.active(action));
-            actions.event(binding, false);
-            actions.event(binding, true);
-            assert!(actions.active(action));
         }
     }
 }

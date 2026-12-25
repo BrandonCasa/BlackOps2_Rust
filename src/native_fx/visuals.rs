@@ -1,4 +1,3 @@
-//! Source FX model dependencies.
 use bevy::prelude::*;
 
 pub(super) fn model(
@@ -13,11 +12,9 @@ pub(super) fn model(
             "Invalid required source FX model identity: {model}"
         ));
     }
-    // The scene owns its handle; GameAssetsPlugin reports asset-load failures.
     let scene = server.load(format!("model_export/{model}_lod0.glb#Scene0"));
     commands.spawn((
         ChildOf(entity),
-        // The shared model loader owns source-unit normalization.
         Transform::IDENTITY,
         Visibility::default(),
         WorldAssetRoot(scene),

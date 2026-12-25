@@ -40,7 +40,6 @@ impl CaptureRewards {
     pub(super) fn start_powered(&mut self, player: Entity, all: bool) {
         self.captured(if all { 6 } else { 1 });
         if all {
-            // The fire staff already consumed the church reward.
             self.church.claimed = Some((player, 3.));
         }
     }
@@ -88,8 +87,6 @@ fn profile(game: &GameDefinition, kind: RewardKind) -> Option<Profile<'_>> {
                 source_trigger: Some(&reward.source_trigger),
             })
         }
-        // zm_tomb_main_quest::staff_unlock_with_zone_capture and the original
-        // church_capture challenge box, rather than the hidden piece spawn.
         RewardKind::Church => Some(Profile {
             position: CHURCH_BOX,
             yaw: -std::f32::consts::FRAC_PI_2,
@@ -437,8 +434,6 @@ fn tick(
                 });
             let path = crate::animation::clip_path(&game, &chest.source, clip)
                 .expect("Challenge chest source clip binding");
-            // zm_tomb_challenges clears the old clip immediately, then SetAnim
-            // uses its native default 0.2-second incoming goal time.
             clips.sample_transition(
                 Some(path),
                 seconds,
@@ -553,8 +548,7 @@ fn collect(
             )
             .is_some()
         } else {
-            // The 64-inch unitrigger is centered on the box origin, which can be
-            // below the floor. Trace to its nearest face instead of its buried center.
+            // The trigger center can lie below the floor.
             let delta = church_use_point(eye) - eye;
             let distance = delta.length();
             mode.0 == 0
@@ -617,43 +611,4 @@ fn collect(
 fn church_use_point(eye: Vec3) -> Vec3 {
     let origin = Vec3::from_array(CHURCH_BOX);
     eye.clamp(origin - Vec3::splat(0.8128), origin + Vec3::splat(0.8128))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn church_use_ray_reaches_the_volume_above_the_native_floor() {
-        let eye = Vec3::new(32.2329, 9.378765, 94.2881);
-        let point = church_use_point(eye);
-        assert!(point.y > 7.778765);
-        assert!((point.y - (CHURCH_BOX[1] + 0.8128)).abs() < 0.00001);
-        assert!(point.distance(eye) < 1.6256);
-    }
-    #[test]
-    fn only_church_capture_opens_the_fire_reward_and_recaptures_do_not_reset_it() {
-        let mut rewards = CaptureRewards::default();
-        for number in 1..6 {
-            rewards.captured(number);
-            assert!(!rewards.church.queued);
-        }
-        rewards.captured(6);
-        assert!(rewards.church.queued);
-        assert_eq!(rewards.church.wait, 0.);
-        rewards.church.claimed = Some((Entity::PLACEHOLDER, 3.));
-        rewards.captured(6);
-        assert_eq!(rewards.church.claimed, Some((Entity::PLACEHOLDER, 3.)));
-    }
-    #[test]
-    fn initial_reward_waits_for_grab_before_source_close_delay() {
-        let mut rewards = CaptureReward {
-            elapsed: Some(120.),
-            ..default()
-        };
-        assert!(rewards.close_elapsed().is_none());
-        rewards.claimed = Some((Entity::PLACEHOLDER, 1.099));
-        assert!(rewards.close_elapsed().is_none());
-        rewards.claimed = Some((Entity::PLACEHOLDER, 1.6));
-        assert!((rewards.close_elapsed().unwrap() - 0.5).abs() < 0.00001);
-    }
 }

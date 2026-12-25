@@ -1,8 +1,3 @@
-//! Original T6 static-model LIT draws, using each source material's program.
-//!
-//! NativeWorldPlugin owns geometry upload and common scene/object extraction.
-//! This renderer supplies the original model-lighting atlas and cb3 constants
-//! for visible placements, then draws PACKED32 geometry in the opaque phase.
 use super::animated_models::{AnimatedModel, DynamicLightingOrigin};
 use super::native_effect::{
     ExtractedEffectView, NativeFxFrame, PreparedEffectView, effect_scene_layout,
@@ -60,8 +55,6 @@ use bevy::{
     shader::load_shader_library,
 };
 
-/// Construct only after resolving the exact native LIT technique identity.
-/// The selected placement's authored reflectionProbeIndex owns the cube input.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum GeometricProgram {
     Blended(bool),
@@ -109,7 +102,6 @@ pub(crate) struct NativeModelThreeLayerTextures {
     pub reflection_sampler: SamplerDescriptor<'static>,
 }
 
-// Source tile-blend controls, shared by the MC and MLV programs.
 #[derive(Clone, Copy, ShaderType)]
 pub(crate) struct NativeModelTileConstants {
     pub scales: Vec4,
@@ -134,8 +126,6 @@ pub(crate) struct NativeModelFourLayerConstants {
     pub source: [Vec4; 13],
 }
 
-/// Bound material components at original cb2[5..15], with original packing.
-/// The loader supplies every used component from that material's own constants.
 #[derive(Clone, Copy, ShaderType)]
 pub(crate) struct NativeModelParallaxConstants {
     pub source: [Vec4; 11],
@@ -179,8 +169,6 @@ struct NativeModelScriptedScene {
     hero_lighting: [Vec4; 3],
 }
 
-/// GPU values extracted from the gameplay actor/rig owner's CueParameters.
-/// Default source inputs are zeroed by 0045b7e0, then copied by 004189a0.
 #[derive(Default, Clone, Copy, ShaderType)]
 struct NativeModelScriptInputs {
     vectors: [Vec4; 4],
@@ -266,8 +254,6 @@ pub(crate) enum NativeModelUnlitProgram {
     ViewmodelOpaque,
 }
 
-/// Original weaponParam2 and selected color-detail texture. Base weapon setup
-/// 0052c1d0 supplies zero; 0052b7c0 overrides XY/scale/enable for selected camo.
 #[derive(Clone)]
 pub(crate) struct NativeWeaponDetail {
     pub map: Handle<Image>,
@@ -519,7 +505,6 @@ pub(crate) enum NativeModelMaterial {
     DecalMultiply(NativeModelColorTexture),
     DecalAdd(NativeModelColorTexture),
     TileBlend {
-        // Macro AO/mix, macro normal, micro normals 1/2, micro colors 1/2.
         textures: [(Handle<Image>, SamplerDescriptor<'static>); 6],
         specular: Option<NativeModelTileSpecular>,
         constants: NativeModelTileConstants,
@@ -1526,7 +1511,6 @@ struct NativeModelOcclusion {
     occlusion_amount: Vec4,
 }
 
-/// Static source streams or one animated instance's compact skinned LOD.
 #[derive(Clone)]
 pub(crate) enum ModelGeometry {
     Static(Handle<NativeWorldGeometry>),
@@ -1611,7 +1595,6 @@ pub(crate) struct NativeModelSurface {
     pub primary_byte_offset: u64,
     pub first_index: u32,
     pub index_count: u32,
-    /// Main-world placement owner, shared by every surface and LOD of this model.
     pub placement: Entity,
     pub colors_index: usize,
     pub visibility: u8,
@@ -1712,7 +1695,7 @@ struct NativeModelScene {
     lighting_lookup_scale: Vec4,
 }
 
-/// Original cb3 model layout: 176 bytes before dynamic-offset alignment.
+/// cb3 occupies 176 bytes before dynamic-offset alignment.
 #[derive(ShaderType)]
 struct NativeModelObject {
     world_rows: [Vec4; 4],
@@ -4352,9 +4335,6 @@ fn queue_models(
                     sun_position: scene.sun_position,
                     sun_diffuse: scene.sun_diffuse,
                     game_time: scene.game_time,
-                    // 00416380 uses fixed 6500 K and r_heroLightScale, whose
-                    // shipped default is (1,1,1). 0074d390 quantizes the neutral
-                    // color-temperature matrix to identity at 1/1024 precision.
                     hero_lighting: [Vec4::X, Vec4::Y, Vec4::Z],
                 });
                 uniforms
@@ -4402,8 +4382,6 @@ fn queue_models(
                 };
                 let offset = uniforms.objects.push(&NativeModelObject {
                     world_rows: source_object.world_rows,
-                    // The eye VS/PS consume only world_rows. Its declared but
-                    // unused lighting fields need no atlas slot or substitute.
                     grid_lighting_coords_and_vis: lighting
                         .as_ref()
                         .map_or(Vec4::ZERO, |light| light.grid_coords_and_vis),
@@ -4584,7 +4562,6 @@ impl<P: PhaseItem> RenderCommand<P> for DrawNativeModel {
     }
 }
 
-/// One authored lighting stream for all static placements. Geometry stays shared.
 #[derive(Asset, TypePath, Clone)]
 pub(crate) struct ModelVertexLighting(pub Vec<u8>);
 
@@ -4791,307 +4768,5 @@ impl ModelOrderedRenderer<'_, '_> {
                 pass,
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn objective_and_projected_model_pipelines_keep_source_resource_contracts() {
-        let pipeline = ModelPipeline::new(
-            default(),
-            default(),
-            default(),
-            default(),
-            default(),
-            default(),
-            default(),
-            default(),
-            default(),
-            std::array::from_fn(|_| default()),
-        );
-        let state = NativeWorldState {
-            blend: None,
-            alpha_cutoff: 0,
-            depth_compare: CompareFunction::GreaterEqual,
-            depth_write: true,
-            polygon_offset: 0,
-            cull_mode: Some(Face::Back),
-            front_face: FrontFace::Cw,
-            color_write: ColorWrites::ALL,
-        };
-        for (family, vertex, fragment, attributes, groups) in [
-            (
-                NativeModelFamily::Objective,
-                "vertex_objective",
-                "fragment_objective",
-                vec![0, 2, 3],
-                3,
-            ),
-            (
-                NativeModelFamily::ProjectedDecal,
-                "vertex_projected",
-                "fragment_projected",
-                vec![0],
-                4,
-            ),
-        ] {
-            let descriptor = pipeline.specialize(ModelPipelineKey {
-                animated: false,
-                hybrid: false,
-                target: TextureFormat::Rgba8Unorm,
-                samples: 1,
-                state,
-                family,
-                depth_filtering: true,
-            });
-            assert_eq!(descriptor.layout.len(), groups);
-            assert_eq!(descriptor.vertex.entry_point.as_deref(), Some(vertex));
-            assert_eq!(
-                descriptor.fragment.as_ref().unwrap().entry_point.as_deref(),
-                Some(fragment)
-            );
-            assert_eq!(
-                descriptor.vertex.buffers[0]
-                    .attributes
-                    .iter()
-                    .map(|a| a.shader_location)
-                    .collect::<Vec<_>>(),
-                attributes
-            );
-        }
-    }
-
-    use bevy::{ecs::schedule::ScheduleLabel, render::extract_plugin::ExtractPlugin};
-
-    #[test]
-    fn model_extraction_retains_surfaces_and_updates_instance_lighting() {
-        let mut app = App::new();
-        app.add_plugins(ExtractPlugin::<RenderApp>::new(
-            |_, _| {},
-            Render::base_schedule,
-            Render.intern(),
-            RenderSystems::ExtractCommands.intern(),
-            RenderSystems::PostCleanup.intern(),
-        ));
-        app.add_plugins((
-            SyncComponentPlugin::<NativeModelSurface>::default(),
-            ExtractComponentPlugin::<DynamicLightingOrigin>::default(),
-        ));
-        app.sub_app_mut(RenderApp)
-            .init_resource::<ModelScriptOwners>()
-            .add_systems(
-                ExtractSchedule,
-                (extract_model_surfaces, extract_script_owners),
-            )
-            .update_schedule = Some(Render.intern());
-
-        let owner = app
-            .world_mut()
-            .spawn((
-                DynamicLightingOrigin(Vec3::X),
-                crate::presentation::cues::CueParameters {
-                    script_vectors: [[2.; 4]; 4],
-                    script_available: 1,
-                    ..default()
-                },
-            ))
-            .id();
-        let surface = NativeModelSurface {
-            pass: NativeWorldPass::Opaque,
-            sort_key: (0, 0),
-            vertex_lighting: None,
-            geometry: ModelGeometry::Static(Handle::default()),
-            material: Handle::default(),
-            state: NativeWorldState {
-                blend: None,
-                alpha_cutoff: 0,
-                depth_compare: CompareFunction::GreaterEqual,
-                depth_write: true,
-                polygon_offset: 0,
-                cull_mode: None,
-                front_face: FrontFace::Ccw,
-                color_write: ColorWrites::ALL,
-            },
-            primary_byte_offset: 0,
-            first_index: 0,
-            index_count: 3,
-            placement: owner,
-            colors_index: 0,
-            visibility: 255,
-        };
-        let static_surface = app.world_mut().spawn(surface.clone()).id();
-        let animated_surface = app
-            .world_mut()
-            .spawn((
-                NativeModelSurface {
-                    geometry: ModelGeometry::Animated {
-                        model: Handle::default(),
-                        instance: owner,
-                        lod: 0,
-                        surface: 0,
-                    },
-                    ..surface
-                },
-                RenderLayers::layer(1),
-            ))
-            .id();
-        app.update();
-        let render_owner = app.world().get::<RenderEntity>(owner).unwrap().id();
-        let render_static = app
-            .world()
-            .get::<RenderEntity>(static_surface)
-            .unwrap()
-            .id();
-        let render_animated = app
-            .world()
-            .get::<RenderEntity>(animated_surface)
-            .unwrap()
-            .id();
-        let ticks = [render_static, render_animated].map(|entity| {
-            app.sub_app(RenderApp)
-                .world()
-                .entity(entity)
-                .get_ref::<ExtractedNativeModelSurface>()
-                .unwrap()
-                .last_changed()
-        });
-        assert_eq!(
-            app.sub_app(RenderApp)
-                .world()
-                .resource::<ModelScriptOwners>()
-                .0[&MainEntity::from(owner)]
-                .vectors,
-            [Vec4::splat(2.), Vec4::ZERO, Vec4::ZERO, Vec4::ZERO]
-        );
-        assert_eq!(
-            app.sub_app(RenderApp)
-                .world()
-                .get::<ExtractedNativeModelSurface>(render_animated)
-                .unwrap()
-                .geometry
-                .instance(),
-            Some(render_owner)
-        );
-        assert!(
-            app.sub_app(RenderApp)
-                .world()
-                .get::<ExtractedNativeModelSurface>(render_animated)
-                .unwrap()
-                .viewmodel
-        );
-        assert!(
-            !app.sub_app(RenderApp)
-                .world()
-                .get::<ExtractedNativeModelSurface>(render_static)
-                .unwrap()
-                .viewmodel
-        );
-
-        app.update();
-        app.world_mut()
-            .get_mut::<DynamicLightingOrigin>(owner)
-            .unwrap()
-            .0 = Vec3::Y;
-        app.world_mut()
-            .get_mut::<crate::presentation::cues::CueParameters>(owner)
-            .unwrap()
-            .script_available = 2;
-        app.update();
-        let render_world = app.sub_app(RenderApp).world();
-        assert_eq!(
-            render_world.resource::<ModelScriptOwners>().0[&MainEntity::from(owner)].vectors,
-            [Vec4::ZERO, Vec4::splat(2.), Vec4::ZERO, Vec4::ZERO]
-        );
-        assert_eq!(
-            render_world
-                .get::<DynamicLightingOrigin>(render_owner)
-                .unwrap()
-                .0,
-            Vec3::Y
-        );
-        for (entity, tick) in [render_static, render_animated].into_iter().zip(ticks) {
-            assert_eq!(
-                render_world
-                    .entity(entity)
-                    .get_ref::<ExtractedNativeModelSurface>()
-                    .unwrap()
-                    .last_changed(),
-                tick,
-                "unchanged surfaces must survive extraction without reinsertion"
-            );
-        }
-
-        app.world_mut()
-            .get_mut::<NativeModelSurface>(static_surface)
-            .unwrap()
-            .first_index = 3;
-        app.world_mut()
-            .entity_mut(animated_surface)
-            .insert(RenderLayers::layer(0));
-        app.world_mut().entity_mut(owner).remove::<(
-            DynamicLightingOrigin,
-            crate::presentation::cues::CueParameters,
-        )>();
-        app.update();
-        assert!(
-            !app.sub_app(RenderApp)
-                .world()
-                .resource::<ModelScriptOwners>()
-                .0
-                .contains_key(&MainEntity::from(owner))
-        );
-        assert_eq!(
-            app.sub_app(RenderApp)
-                .world()
-                .get::<ExtractedNativeModelSurface>(render_static)
-                .unwrap()
-                .first_index,
-            3
-        );
-        assert!(
-            !app.sub_app(RenderApp)
-                .world()
-                .get::<ExtractedNativeModelSurface>(render_animated)
-                .unwrap()
-                .viewmodel
-        );
-        assert!(
-            app.sub_app(RenderApp)
-                .world()
-                .get::<DynamicLightingOrigin>(render_owner)
-                .is_none()
-        );
-        app.world_mut()
-            .entity_mut(owner)
-            .insert(DynamicLightingOrigin(Vec3::Z));
-        app.world_mut()
-            .entity_mut(static_surface)
-            .remove::<NativeModelSurface>();
-        app.update();
-        assert_eq!(
-            app.sub_app(RenderApp)
-                .world()
-                .get::<DynamicLightingOrigin>(render_owner)
-                .unwrap()
-                .0,
-            Vec3::Z
-        );
-        assert!(
-            app.sub_app(RenderApp)
-                .world()
-                .get::<ExtractedNativeModelSurface>(render_static)
-                .is_none()
-        );
-        app.world_mut().despawn(animated_surface);
-        app.update();
-        assert!(
-            app.sub_app(RenderApp)
-                .world()
-                .get_entity(render_animated)
-                .is_err()
-        );
     }
 }

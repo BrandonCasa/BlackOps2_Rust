@@ -1,4 +1,3 @@
-//! One durable log per game process, including failures before Bevy starts.
 use bevy::{log::tracing_subscriber, prelude::*};
 use std::{
     fs::{File, OpenOptions},

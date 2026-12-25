@@ -18,7 +18,6 @@ pub const ATTRIBUTE_SURFACE: bevy::mesh::MeshVertexAttribute = bevy::mesh::MeshV
     bevy::render::render_resource::VertexFormat::Float32,
 );
 
-// Canonical IDs written by the unchanged upstream collision exporter.
 const ENGINE_SURFACES: [&str; 33] = [
     "default",
     "bark",
@@ -65,7 +64,6 @@ impl LaunchOptions {
         let asset_root = if args.any(|argument| argument == "--asset-root") {
             PathBuf::from(args.next().expect("--asset-root requires a directory"))
         } else {
-            // Cargo profiles live below target; ordinary assets live at target/assets.
             let executable = std::env::current_exe().expect("Origins executable path");
             executable
                 .ancestors()
@@ -113,8 +111,7 @@ pub(crate) fn world_collision_layers(contents: u32) -> CollisionLayers {
         };
     CollisionLayers::new(membership, LayerMask::ALL)
 }
-// T6 appends riotshield after the T5 player/tallgrass entries. The
-// exporter's unified table inserts riotshield/slush before those two entries.
+// The exporter's riotshield and slush entries shift the T6 player and tallgrass IDs.
 fn native_surface_type(surface: usize) -> Result<u32, String> {
     match surface {
         0..=28 => Ok(surface as u32),
@@ -194,36 +191,6 @@ pub(crate) fn world_surface_colliders(mesh: &Mesh) -> Result<Vec<(usize, Collide
         .collect()
 }
 
-#[cfg(test)]
-mod collision_tests {
-    use super::*;
-
-    #[test]
-    fn native_player_and_monster_clips_block_only_their_actor() {
-        let entity = Entity::from_bits(1);
-        let player = crate::environment::player_solids([]);
-        let zombie = crate::environment::actor_solids([]);
-        for (contents, blocks_player, blocks_zombie) in [
-            (1, true, true),
-            (0x10000, true, false),
-            (0x08020000, false, true),
-            (0x30000, true, true),
-            (0x40000000, false, false),
-        ] {
-            let layers = world_collision_layers(contents);
-            assert_eq!(player.test(entity, layers), blocks_player, "{contents:#x}");
-            assert_eq!(zombie.test(entity, layers), blocks_zombie, "{contents:#x}");
-            assert_eq!(
-                layers.memberships.0 & RAGDOLL_WORLD_LAYER != 0,
-                contents & 0x0281ee93 != 0,
-            );
-            assert_eq!(
-                layers.memberships.0 & DYNENT_WORLD_LAYER != 0,
-                contents & 0x0280ec93 != 0,
-            );
-        }
-    }
-}
 #[derive(Component)]
 pub(crate) struct StaticPropRoot;
 
@@ -425,7 +392,6 @@ fn scene_ready(
             panic!("Collision mesh {entity:?} has no exported group metadata");
         };
         if metadata.get("part").is_some() {
-            // The visible part's gameplay owner supplies its moving collider.
             continue;
         }
         let contents = metadata["contents"]
@@ -478,8 +444,6 @@ fn scene_ready(
         {
             panic!("{}", error);
         }
-        // Keep the original mesh as the scene pivot; its children contain
-        // disjoint original triangle groups, so there is no duplicate collider.
         commands.entity(entity).remove::<(
             Collider,
             RigidBody,

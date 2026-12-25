@@ -365,7 +365,6 @@ fn observe(
             pose.translation.y = drop.from.y + (FIRE_LANDING.y - drop.from.y) * t * t;
             continue;
         }
-        // Keep the visible model and glow, but only expose a pickup on landing.
         if parts.reveal(FIRE_PIECE, entity) {
             pose.translation = FIRE_LANDING;
             commands
@@ -398,9 +397,6 @@ fn observe(
                         .total_cmp(&Vec3::from_array(*b.1).distance_squared(plane_pose.translation))
                 })
                 .map_or(0, |(i, _)| i);
-            // Step 5 uses the first authored zombie_spawner_dig: basic German.
-            // Its dug initializer has no rise animation; the script links it to
-            // the falling plane position for three seconds before setting sprint.
             let count = game
                 .content
                 .enemies

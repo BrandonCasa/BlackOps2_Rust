@@ -1,7 +1,3 @@
-//! Origins world fog: native camera-volume selection and shader constants.
-//!
-//! Source: 00413340 selects/blends volumes, 004115e0 applies modifiers,
-//! 00465d30 prepares fog constants, 00413bb0/004166b0 prepare exposure.
 use super::native::NativeWorldScene;
 use bevy::prelude::*;
 use serde::Deserialize;
@@ -69,7 +65,6 @@ impl WorldFogDefinition {
         )
     }
 
-    /// Check required source data once when loading the world.
     pub(crate) fn validate(&self) {
         assert!(
             !self.world_fog_volumes.is_empty(),
@@ -123,7 +118,7 @@ fn contains(control: u32, planes: &[[f32; 4]], eye: Vec3) -> bool {
 }
 
 fn transition(now_ms: i32, start_ms: i32, rate: f32) -> f32 {
-    // The authored field is a rate per millisecond; native only clamps above.
+    // The authored rate is per millisecond.
     let t = (now_ms.wrapping_sub(start_ms) as f32 * rate).min(1.);
     (3. - 2. * t) * t * t
 }
@@ -150,7 +145,6 @@ impl WorldFog {
     }
 
     fn write_scene(self, modifier: ModifierFactors, eye: Vec3, scene: &mut NativeWorldScene) {
-        // Native does not use the modifier's heightScale, or premultiply RGB by opacity.
         let depth = (self.half_dist * modifier.depth_scale).max(1.).recip();
         let height = self.half_height.max(1.).recip();
         let density = 1.0_f32.min(depth * 100.).max(depth);
@@ -215,7 +209,6 @@ impl ModifierFactors {
     }
 }
 
-/// History belongs to the camera; replace with default when replacing its world.
 #[derive(Component, Default)]
 pub(crate) struct CameraFog(Option<FogHistory>);
 
@@ -232,10 +225,6 @@ struct FogHistory {
 }
 
 impl CameraFog {
-    /// `eye_native` is absolute native XYZ in inches. The shader separately uses
-    /// eye-to-vertex vectors in those same axes/units. `now_ms` is the game view
-    /// clock; request a reset on session start or when changing its clock source.
-    /// Solo weather masks are clear=1, rain=2, snow=4 (not bit indices).
     pub(crate) fn write_scene(
         &mut self,
         world: &WorldFogDefinition,
@@ -281,7 +270,6 @@ impl CameraFog {
         let history = self.0.as_mut().expect("Camera fog initialized above");
         history.previous_eye = eye_native;
 
-        // Finish the old modifier step before capturing an interrupted transition.
         let modifier_current = history.modifier_start.blend(
             world.modifier(history.modifier_target),
             transition(now_ms, history.modifier_start_ms, history.modifier_rate),
@@ -290,13 +278,12 @@ impl CameraFog {
             history.modifier_target = modifier_target;
             history.modifier_start_ms = now_ms;
             history.modifier_start = modifier_current;
-            // On exit the previous volume's rate remains authoritative.
+            // On exit, the previous volume still controls the transition rate.
             if let Some(index) = modifier_target {
                 history.modifier_rate = world.world_fog_modifier_volumes[index].transition_time;
             }
         }
 
-        // Full fog captures the previous output before evaluating the new target.
         if fog_target != history.fog_target {
             history.fog_target = fog_target;
             history.fog_start_ms = now_ms;
@@ -309,8 +296,6 @@ impl CameraFog {
             .fog_current
             .write_scene(modifier_current, eye_native, scene);
 
-        // Installed Origins has no exposure volumes. Native initialization and
-        // every subsequent update therefore retain the authored sun exposure.
         let exposure = 2.0_f64.powf(f64::from(world.sun.exposure + 2.)) as f32;
         scene.hdr_control0 = Vec4::new(exposure.recip(), 0., exposure, exposure);
     }

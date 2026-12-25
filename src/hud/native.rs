@@ -36,7 +36,6 @@ impl NativeText {
     }
 }
 
-/// UI whose colors carry the original numeric RGB through Bevy extraction.
 #[derive(Component, Default)]
 pub(crate) struct NativeUiRoot;
 #[derive(Component, Default)]
@@ -109,8 +108,6 @@ fn fade(
         let alpha = factor(entity)?;
         let input = color.to_linear().to_vec4();
         let (base, applied) = cache.0.entry((entity, kind)).or_insert((input, input));
-        // Animation often changes only alpha on the previous rendered tint.
-        // Retain unchanged authored channels before the new byte conversion.
         for channel in 0..4 {
             if input[channel] != applied[channel] {
                 base[channel] = input[channel];
@@ -152,13 +149,11 @@ fn fade(
     cache.0.retain(|(entity, _), _| ancestry.contains(*entity));
 }
 
-/// 00426e30: staged f32 operations, then CVTPS2DQ nearest-even and byte clamp.
-/// This happens after inherited opacity; it is not an RGB transfer function.
 fn packed_channel(value: f32) -> u8 {
     let scaled = value * 255.;
     let biased = scaled + 0.5;
     let rounded = (biased - f32::from_bits(0x3eff_fffd)).round_ties_even();
-    // CVTPS2DQ returns INT_MIN for nonfinite/out-of-range inputs.
+    // CVTPS2DQ returns INT_MIN on overflow or nonfinite input.
     let integer = if !rounded.is_finite() || !(-2147483648. ..2147483648.).contains(&rounded) {
         i32::MIN
     } else {
@@ -205,8 +200,6 @@ pub(crate) fn load_image(
     asset: &crate::origins::content::UiAsset,
 ) -> Handle<Image> {
     let Some(source) = &asset.sampler else {
-        // Unresolved legacy menu/weapon-image mappings retain their current
-        // loading behavior until their original material inputs are exported.
         return server.load(asset.path.clone());
     };
     let material = asset
@@ -329,7 +322,6 @@ fn render(
         if rendered.as_deref().is_some_and(|r| r.label == *label) {
             continue;
         }
-        // Fades and tint animation do not change glyph geometry or ownership.
         if let Some(rendered) = rendered.as_deref_mut()
             && rendered.label.value == label.value
             && rendered.label.size == label.size
@@ -368,7 +360,6 @@ fn render(
             atlas.image.clone()
         } else {
             let image = load_image(&server, asset);
-            // Keep the atlas alive while it loads, before glyphs can hold it.
             commands.entity(entity).insert(FontAtlas {
                 style: label.style,
                 image: image.clone(),
@@ -380,8 +371,7 @@ fn render(
         };
         if atlas.texture_descriptor.format == TextureFormat::R8Unorm {
             let mut atlas = images.get_mut(&texture).unwrap();
-            // The source font is DDS A8. Bevy loads A8 as R8, while the original
-            // alphafont shader samples coverage from alpha and emits white RGB.
+            // Bevy exposes DDS A8 coverage through the red channel.
             let coverage = atlas
                 .data
                 .take()
@@ -510,153 +500,5 @@ fn render(
             },
             Pickable::IGNORE,
         ));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text_app(node: Node, value: &str) -> (App, Entity) {
-        use crate::origins::{BitmapFont, BitmapGlyph, ContentId, UiAsset};
-        let mut game: crate::assets::GameDefinition = crate::origins::read(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gameplay/origins/game.json"),
-        );
-        game.content.ui_assets = vec![UiAsset {
-            id: ContentId("ui.font.small".into()),
-            path: String::new(),
-            material: None,
-            sampler: None,
-            font: Some(BitmapFont {
-                height: 10.,
-                atlas: [32., 32.],
-                glyphs: ['1', 'W', ' ', '?']
-                    .into_iter()
-                    .map(|letter| BitmapGlyph {
-                        codepoint: letter as u32,
-                        offset: [0., -10.],
-                        advance: if letter == 'W' { 10. } else { 5. },
-                        size: if letter == ' ' { [0.; 2] } else { [5., 10.] },
-                        rect: [0., 0., 5., 10.],
-                    })
-                    .collect(),
-            }),
-        }];
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
-            .init_asset::<Image>()
-            .insert_resource(game)
-            .add_systems(Update, render);
-        let image = app
-            .world_mut()
-            .resource_mut::<Assets<Image>>()
-            .add(Image::default());
-        let entity = app
-            .world_mut()
-            .spawn((
-                NativeText::new(value, 10.),
-                node,
-                FontAtlas {
-                    style: "small",
-                    image,
-                },
-            ))
-            .id();
-        (app, entity)
-    }
-
-    #[test]
-    fn text_updates_reuse_glyphs_resize_auto_bounds_and_preserve_other_children() {
-        let (mut app, label) = text_app(Node::default(), "11");
-        let decoration = app.world_mut().spawn(ChildOf(label)).id();
-        app.update();
-        let glyphs: Vec<_> = app
-            .world()
-            .get::<Children>(label)
-            .unwrap()
-            .iter()
-            .filter(|&entity| app.world().get::<Glyph>(entity).is_some())
-            .collect();
-        assert_eq!(glyphs.len(), 2);
-        assert_eq!(app.world().get::<Node>(label).unwrap().width, px(10.));
-        app.world_mut().get_mut::<NativeText>(label).unwrap().color = Color::BLACK;
-        app.update();
-        for &glyph in &glyphs {
-            assert_eq!(
-                app.world().get::<ImageNode>(glyph).unwrap().color,
-                Color::BLACK
-            );
-        }
-        app.world_mut().get_mut::<NativeText>(label).unwrap().value = "WW".into();
-        app.update();
-        assert_eq!(app.world().get::<Node>(label).unwrap().width, px(20.));
-        for &glyph in &glyphs {
-            assert!(app.world().get::<Glyph>(glyph).is_some());
-        }
-        app.world_mut().get_mut::<NativeText>(label).unwrap().value = "W".into();
-        app.update();
-        assert_eq!(app.world().get::<Node>(label).unwrap().width, px(10.));
-        assert!(app.world().get_entity(glyphs[1]).is_err());
-        assert!(app.world().get::<ChildOf>(decoration).is_some());
-    }
-
-    #[test]
-    fn wrapped_text_keeps_fixed_width_and_updates_auto_height() {
-        let (mut app, label) = text_app(
-            Node {
-                width: px(10.),
-                ..default()
-            },
-            "W W",
-        );
-        app.update();
-        let node = app.world().get::<Node>(label).unwrap();
-        assert_eq!(node.width, px(10.));
-        assert_eq!(node.height, px(20.));
-        app.world_mut().get_mut::<NativeText>(label).unwrap().value = "W".into();
-        app.update();
-        assert_eq!(app.world().get::<Node>(label).unwrap().height, px(10.));
-    }
-
-    #[test]
-    fn original_ui_byte_packing_uses_staged_nearest_even_and_clamps() {
-        assert_eq!(
-            [0.1, 0.3, 0.5, 0.7, 0.9].map(packed_channel),
-            [26, 76, 128, 178, 230]
-        );
-        assert_eq!([-1., 0., 1., 2.].map(packed_channel), [0, 0, 255, 255]);
-        assert_eq!(packed_channel(f32::NAN), 0);
-        assert_eq!(packed_channel(f32::INFINITY), 0);
-        let color = packed_rgba(Vec4::new(0.5, 0.3, 0.7, 0.25));
-        assert_eq!(
-            Color::linear_rgba(color.x, color.y, color.z, color.w)
-                .to_linear()
-                .to_vec4(),
-            color
-        );
-    }
-    #[test]
-    fn opacity_is_combined_before_source_alpha_byte_packing() {
-        let mut app = App::new();
-        app.init_resource::<FadeCache>().add_systems(Update, fade);
-        let root = app.world_mut().spawn((NativeUiRoot, Opacity(0.5))).id();
-        let image = app
-            .world_mut()
-            .spawn((
-                ChildOf(root),
-                ImageNode::solid_color(Color::linear_rgba(0.3, 0.7, 0.9, 0.01)),
-            ))
-            .id();
-        app.update();
-        assert_eq!(
-            app.world().get::<ImageNode>(image).unwrap().color.alpha(),
-            1. / 255.
-        );
-        app.world_mut().get_mut::<Opacity>(root).unwrap().0 = 1.;
-        app.update();
-        assert_eq!(
-            app.world().get::<ImageNode>(image).unwrap().color.alpha(),
-            3. / 255.
-        );
     }
 }

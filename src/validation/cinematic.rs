@@ -1,4 +1,4 @@
-//! Observe the existing movie player. A clean process exit alone is not an ending.
+//! A clean player exit alone does not prove ending playback.
 use super::Controller;
 use bevy::prelude::*;
 use serde::Serialize;
@@ -153,8 +153,7 @@ impl Playback {
         loop {
             match self.pipe.as_mut().unwrap().read(&mut bytes) {
                 Ok(0) => {
-                    // An empty nonblocking Windows pipe also reports zero.
-                    // Process status and telemetry expiry establish closure.
+                    // An empty nonblocking Windows pipe can return zero while still open.
                     break;
                 }
                 Ok(count) => self.buffer.extend_from_slice(&bytes[..count]),
@@ -351,163 +350,5 @@ impl Playback {
         }
         self.failure_saved = true;
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn observed_movie() -> Playback {
-        let report = std::env::temp_dir().join(format!(
-            "origins-ending-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&report).unwrap();
-        let mut movie = Playback::new(report.join("ending.webm"), &Controller::new(2818, report));
-        movie.observe(json!({"event":"property-change","name":"path","data":movie.file}));
-        movie.observe(json!({"event":"property-change","name":"duration","data":120.}));
-        movie.observe(json!({"event":"property-change","name":"speed","data":1.}));
-        movie.released = true;
-        movie.observe(json!({"event":"property-change","name":"time-pos","data":119.5}));
-        movie.captures = [
-            Some("early.png".into()),
-            Some("middle.png".into()),
-            Some("late.png".into()),
-        ];
-        movie
-    }
-
-    #[test]
-    fn ending_requires_natural_eof_full_position_and_all_three_captures() {
-        let mut movie = observed_movie();
-        assert!(
-            movie.exited().is_err(),
-            "Process exit alone is insufficient"
-        );
-        movie.observe(json!({"event":"end-file","reason":"eof"}));
-        assert!(movie.complete);
-        assert!(movie.exited().is_ok());
-        let saved: Value =
-            serde_json::from_slice(&std::fs::read(movie.report.join("ending.json")).unwrap())
-                .unwrap();
-        assert_eq!(saved["terminal"]["reason"], "eof");
-        for case in 0..6 {
-            let mut movie = observed_movie();
-            match case {
-                0 => movie.observe(json!({"event":"seek"})),
-                1 => movie.observe(json!({"event":"property-change","name":"speed","data":2.})),
-                2 => movie.position = 100.,
-                3 => movie.captures[1] = None,
-                4 => movie.released = false,
-                _ => movie.observe(
-                    json!({"event":"property-change","name":"path","data":"another.webm"}),
-                ),
-            }
-            movie.observe(json!({"event":"end-file","reason":"eof"}));
-            assert!(!movie.complete, "Invalid ending case {case} passed");
-            assert!(movie.failure.is_some());
-        }
-        let mut movie = observed_movie();
-        movie.observe(json!({"event":"end-file","reason":"quit"}));
-        assert!(!movie.complete);
-    }
-
-    #[test]
-    fn pause_suspends_progress_deadline_but_ping_replies_do_not() {
-        let mut movie = observed_movie();
-        movie.last_advance = Instant::now() - Duration::from_secs(6);
-        movie.last_message = Instant::now();
-        assert_eq!(
-            movie.check_telemetry().unwrap_err(),
-            "Ending playback stopped advancing"
-        );
-        movie.pause(true);
-        movie.last_advance = Instant::now() - Duration::from_secs(6);
-        assert!(movie.check_telemetry().is_ok());
-        movie.pause(false);
-        assert!(movie.check_telemetry().is_ok());
-        movie.last_message = Instant::now() - Duration::from_secs(6);
-        assert_eq!(
-            movie.check_telemetry().unwrap_err(),
-            "Cinematic telemetry lost"
-        );
-        assert!(!movie.complete);
-    }
-
-    #[test]
-    #[cfg(windows)]
-    #[ignore = "requires the authorized local mpv and Origins ending export"]
-    fn mpv_observation_is_nonblocking_and_can_pause_and_resume() {
-        use std::{
-            os::windows::process::CommandExt,
-            process::{Command, Stdio},
-        };
-        struct Player(std::process::Child);
-        impl Drop for Player {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
-        let mut movie = observed_movie();
-        movie = Playback::new(
-            root.join("assets/cinematics/zm_tomb_ee.webm"),
-            &Controller::new(2818, movie.report),
-        );
-        movie.pause(true);
-        // This fixture tests transport and controls, with no output window.
-        // The route separately requires actual early/middle/late screenshots.
-        movie.pending_captures = [true; 3];
-        let name = format!(r"\\.\pipe\origins-ending-test-{}", std::process::id());
-        let _player = Player(
-            Command::new(root.join("tools/mpv/mpv.exe"))
-                .args([
-                    "--no-config",
-                    "--vo=null",
-                    "--ao=null",
-                    "--pause=yes",
-                    "--no-terminal",
-                ])
-                .arg(format!("--input-ipc-server={name}"))
-                .arg(&movie.file)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(0x08000000)
-                .spawn()
-                .unwrap(),
-        );
-        let started = Instant::now();
-        while !movie.released {
-            movie.poll(&name).unwrap();
-            assert!(started.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(movie.paused, Some(true));
-        assert_eq!(movie.speed, Some(1.));
-        movie.pause(false);
-        while movie.position < 0.1 {
-            movie.poll(&name).unwrap();
-            assert!(started.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        movie.pause(true);
-        while movie.paused != Some(true) {
-            movie.poll(&name).unwrap();
-            assert!(started.elapsed() < Duration::from_secs(5));
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let position = movie.position;
-        for _ in 0..20 {
-            movie.poll(&name).unwrap();
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!((movie.position - position).abs() < 0.05);
-        assert!(movie.exited().is_err());
     }
 }

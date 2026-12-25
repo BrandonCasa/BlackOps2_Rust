@@ -1,4 +1,3 @@
-//! Original Origins water, submitted after the native opaque scene resolve.
 use std::{collections::BTreeMap, sync::Arc};
 
 use super::native::{
@@ -71,8 +70,6 @@ impl NativeWaterMaterial {
     }
 }
 
-/// Authored ComWorld data. 00430300 copies these values into GfxLight without
-/// changing their source coordinate system or native-inch units.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrimaryLightDefinition {
@@ -107,8 +104,6 @@ pub struct SunLightDefinition {
 }
 
 impl SunLightDefinition {
-    /// 0043f830 rebuilds runtime GfxWorld.sunLight from these current original
-    /// sun settings, using AngleVectors0074e8e0 and sunCd.rgb * sunCd.w.
     pub fn from_world_sun(angles: Vec3, sun_cd: Vec4) -> Self {
         let (sin_pitch, cos_pitch) = (angles.x * 0.017453292).sin_cos();
         let (sin_yaw, cos_yaw) = (angles.y * 0.017453292).sin_cos();
@@ -186,13 +181,10 @@ struct WaterLight {
     kind: WaterLightKind,
     source: PrimaryLightDefinition,
     cookie: Option<Handle<Image>>,
-    // Original row-vector view/projection product, with zero eye translation.
     view_rows: [Vec4; 4],
     projection_rows: [Vec4; 4],
 }
 
-/// Construct only the actual primary lights referenced by water surfaces. The
-/// indexed holes are unused source indices, never substitute lights.
 pub struct NativeWaterLights {
     lights: Vec<Option<WaterLight>>,
 }
@@ -230,8 +222,6 @@ impl NativeWaterLights {
                 source.dir = sun.dir;
                 source.diffuse_color = sun.diffuse_color;
             }
-            // R_InitPrimaryLights00430300: type2 becomes square when roundness0,
-            // or round when roundness1, equal authored axes and no cookie.
             let kind = match source.kind {
                 0 => WaterLightKind::Lit,
                 1 => WaterLightKind::Sun,
@@ -253,9 +243,6 @@ impl NativeWaterLights {
                     ));
                 }
             };
-            // 004658f0/00465b00/00477530 select the WORLD row of the technique
-            // table. Shadow aliases are the same water shader payloads; they
-            // have no shadow-image inputs. Require the selected native pass.
             let technique = techniques
                 .iter()
                 .find(|technique| technique.slot == kind.slot())
@@ -287,8 +274,6 @@ impl NativeWaterLights {
                         "Water primary light{index}: lightDef {name} requires an attenuation image"
                     )
                 })?;
-                // 0047ea30 deliberately uses code sampler0x13, not the stored
-                // lightDef samplerState. No cookie is bound for round/omni.
                 Some(super::material::image(server, image))
             } else {
                 None
@@ -319,8 +304,6 @@ fn multiply_rows(a: [Vec4; 4], b: [Vec4; 4]) -> [Vec4; 4] {
 }
 
 fn source_projection(light: &PrimaryLightDefinition) -> Result<([Vec4; 4], [Vec4; 4]), String> {
-    // 0074b060 selects the axis least parallel to -dir, builds an orthonormal
-    // view basis, then rotates XY by the authored angle.z (already radians).
     let forward = -light.dir;
     if !forward.is_finite() || (forward.length_squared() - 1.0).abs() > 0.001 {
         return Err("Original projected primary-light direction must be normalized".into());
@@ -349,8 +332,6 @@ fn source_projection(light: &PrimaryLightDefinition) -> Result<([Vec4; 4], [Vec4
         Vec4::W,
     ];
     let view = multiply_rows(base, roll);
-    // 0074b450: source light perspective uses falloff.x/y, with the native
-    // near clamp. It is independent of the scene's reverse-Z projection.
     let near = light.falloff.x.max(0.001);
     let far = light.falloff.y;
     let cos_outer = light.cos_half_fov_outer;
@@ -370,8 +351,6 @@ fn source_projection(light: &PrimaryLightDefinition) -> Result<([Vec4; 4], [Vec4
     Ok((view, projection))
 }
 
-// Compact copies of the source code constants actually read by the selected
-// water program. Unread words in a variant are padding, not substitute inputs.
 #[derive(Clone, Copy, Default, ShaderType)]
 struct WaterLightConstants {
     position: Vec4,
@@ -396,8 +375,6 @@ impl WaterLight {
             ..default()
         };
         if self.kind == WaterLightKind::Sun {
-            // 0043f830 rebuilds this source light from the current refdef sun;
-            // the authored primary-light metadata is not its live RGB owner.
             out.position = sun.dir.extend(0.0);
             out.diffuse = sun.diffuse_color;
             return out;
@@ -405,8 +382,6 @@ impl WaterLight {
         if self.kind == WaterLightKind::Lit {
             return out;
         }
-        // 0047ea30's original 1/4096 guard belongs to native light falloff
-        // construction; the shader receives these exact reciprocals/offsets.
         let start = light.falloff.x;
         let end = light.falloff.y;
         let mut inner_start = light.falloff.z.max(start);
@@ -444,8 +419,6 @@ impl WaterLight {
         let matrix = multiply_rows(view, self.projection_rows);
         out.spot_matrix_rows =
             [0, 1, 2].map(|i| Vec4::new(matrix[0][i], matrix[1][i], matrix[2][i], matrix[3][i]));
-        // Native sinf00a21231 / cosf00a21583, confirmed at their tiny-input
-        // branches in the canonical exe. Cookie rotation/scroll uses game time.
         let c0 = light.cookie_control0;
         let c1 = light.cookie_control1;
         let c2 = light.cookie_control2;
@@ -465,9 +438,6 @@ impl WaterLight {
     }
 }
 
-/// Camera owner supplies the original game clock in seconds and eye in native
-/// source axes/inches. Frame owner supplies its code9 scene snapshot; code9/10
-/// alias one physical image in native004549a0 ->00453ea0(target6,target7).
 #[derive(Component, Clone)]
 pub struct NativeWaterView {
     pub resolved_post_sun: Handle<Image>,
@@ -549,7 +519,6 @@ pub struct NativeWaterSurface {
     pub primary_byte_offset: u64,
     pub first_index: u32,
     pub index_count: u32,
-    /// Original draw-surface packed sort order, including primary-light index.
     pub sort_key: u64,
 }
 
@@ -576,8 +545,6 @@ impl Plugin for NativeWaterPlugin {
                 Render,
                 prepare_water.in_set(RenderSystems::PrepareBindGroups),
             );
-        // Frame owner schedules render_water between its scene snapshot and
-        // second floatZ resolve, both before the ordinary transparent pass.
     }
 }
 
@@ -665,8 +632,6 @@ pub(crate) struct WaterPipelineKey {
 impl SpecializedRenderPipeline for WaterPipeline {
     type Key = WaterPipelineKey;
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        // The DLSS main attachment stores the same encoded scene in float16;
-        // its conversion to linear color runs after water and other native draws.
         assert!(
             matches!(
                 key.target,
@@ -808,7 +773,7 @@ impl RenderAsset for PreparedWaterMaterial {
         );
         Ok(Self {
             group,
-            // Negative emission identifies secondary water hits for specular continuation.
+            // Negative emission marks secondary water hits.
             hit_color: source.constants.color_s.truncate().extend(-1.0),
         })
     }
@@ -848,7 +813,6 @@ impl PreparedWaterView {
 }
 
 fn source_scene_sampler() -> SamplerDescriptor<'static> {
-    // Default code sampler0x62,0043d230/00432ba0. Keep every source mip.
     SamplerDescriptor {
         label: Some("T6 resolvedPostSun code sampler0x62"),
         address_mode_u: AddressMode::ClampToEdge,
@@ -1110,9 +1074,6 @@ fn prepare_water(
     }
 }
 
-/// The frame owner places this after code9 resolve and before the second
-/// floatZ resolve. 00424ff0/00468f50: source sortKey16 water is opaque post-
-/// resolve geometry; it writes depth before the ordinary translucent effects.
 pub(crate) fn render_water(
     view: ViewQuery<(
         &super::frame::NativeSceneColor,

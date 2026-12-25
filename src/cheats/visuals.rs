@@ -43,7 +43,6 @@ fn models(
     >,
 ) {
     let active = matches!(**state, GameState::Playing | GameState::Paused);
-    // Hide the ordinary first-person group without changing the player's actual inventory.
     for mut visibility in &mut weapons {
         let wanted = if active && cheats.gun != Gun::Weapon {
             Visibility::Hidden

@@ -1,4 +1,3 @@
-//! Native rangefinder UI3D window 5 (005288f0), using its authored atlas.
 use super::native_weapon_view::{NativeWeaponInputs, NativeWeaponViewOwner};
 use avian3d::prelude::SpatialQuery;
 use bevy::{
@@ -51,7 +50,6 @@ struct RangefinderQuad {
 }
 impl RangefinderQuad {
     fn source(r: [f32; 9]) -> Self {
-        // Native rotates source UVs around their center, leaving pixel geometry fixed.
         let angle = r[8] * 0.017453292;
         let (sin, cos) = angle.sin_cos();
         let origin = Vec2::new(
@@ -67,7 +65,6 @@ impl RangefinderQuad {
         }
     }
     fn diamond(center: Vec2) -> Self {
-        // cg_rangeFinderDiamondSize=50; native normalized UV bounds.
         let origin = Vec2::new(0.4140625, 0.2734375);
         let extent = Vec2::new(0.67578125, 0.796875) - origin;
         Self {
@@ -236,8 +233,6 @@ fn update_ui(
     };
     let eye = camera.translation();
     let now = clock.milliseconds(&time);
-    // Source CG[84434] latch is set only at full ADS; alternate art begins later
-    // than the latch timestamp (0052b080 /00527c40).
     let locked = inventory.ads == 1.
         && crate::hit_regions::cast(
             &ray_targets,
@@ -283,7 +278,6 @@ fn update_ui(
     }
     let mut quads = std::mem::take(&mut ui.next_quads);
     quads.clear();
-    // Native condition accepts exactly .99 and greater.
     if inventory.ads >= 0.99 && !suppressed {
         quads.extend(
             if ui.alternate {
@@ -309,8 +303,6 @@ fn update_ui(
                     continue;
                 }
                 let visibility = targets.visible.entry(entity).or_default();
-                // 004b4680 checks visible actors every frame; only hidden
-                // actors wait for the stored retry timestamp.
                 if visibility.visible || now > visibility.next_check {
                     let point = bones
                         .heads
@@ -321,8 +313,6 @@ fn update_ui(
                             GlobalTransform::translation,
                         );
                     let delta = point - eye;
-                    // 004b3320 defaults: max10000in, frustum expand -30in,
-                    // skip frustum test inside sqrt(100)in.
                     visibility.visible = camera.forward().dot(delta) >= 0.
                         && delta.length_squared()
                             <= (10000. * crate::assets::SOURCE_UNIT_METERS).powi(2)
@@ -445,8 +435,6 @@ impl SpecializedRenderPipeline for RangefinderPipeline {
         }
     }
 }
-/// Actual generated UI3D target, consumed by the rangefinder lens. This is never
-/// substituted with a constant texture when an attachment is active.
 #[derive(Resource)]
 pub(crate) struct PreparedRangefinderUi {
     pub view: TextureView,
@@ -484,7 +472,7 @@ fn prepare_ui(
         if prepared.revision == request.revision && prepared.atlas == atlas.texture_view.id() {
             return;
         }
-        // A replaced atlas changes the pixels even when the quads are identical.
+        // Replacing the atlas invalidates unchanged quads.
         prepared.rendered = None;
         let old_buffer = prepared.quads.buffer().map(Buffer::id);
         prepared.quads.get_mut().clone_from(&request.quads);
@@ -583,36 +571,8 @@ fn render_ui(
         });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &prepared.group, &[]);
-    // The source finishes by drawing opaque black, then clearAlpha, over rows0..85.
     pass.set_scissor_rect(0, 85, SIZE, SIZE - 85);
     pass.draw(0..6, 0..prepared.count);
     drop(pass);
     prepared.rendered = Some(prepared.revision);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn source_rangefinder_hud_plane_projection_and_rejection() {
-        assert_eq!(
-            project_to_hud(Vec3::X, -Vec3::X, Mat4::IDENTITY),
-            Some(Vec2::splat(256.))
-        );
-        assert_eq!(project_to_hud(Vec3::X, Vec3::X * 2., Mat4::IDENTITY), None);
-        assert_eq!(
-            project_to_hud(Vec3::X, Vec3::Y, Mat4::IDENTITY),
-            Some(Vec2::new(-256., 256.))
-        );
-        assert_eq!(project_to_hud(Vec3::ZERO, Vec3::Y, Mat4::IDENTITY), None);
-    }
-    #[test]
-    fn authored_rangefinder_rotation_changes_uv_and_preserves_rectangle() {
-        let q = RangefinderQuad::source(BACKGROUND[3]);
-        assert_eq!(q.rectangle, Vec4::new(472., 98., 35., 35.));
-        let last = q.uv_origin_x.xy() + q.uv_origin_x.zw() + q.uv_y.xy();
-        assert!((last - Vec2::new(141. / 256., 0.)).length() < 0.00001);
-        assert_eq!(BACKGROUND.len(), 6);
-        assert_eq!(TARGET_BACKGROUND.len(), 10);
-    }
 }

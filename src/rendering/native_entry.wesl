@@ -60,8 +60,6 @@ fn fragment(input: Varyings) -> NativeOutput {
     return native_output(shade(input));
 }
 
-// The source result is already encoded. An sRGB attachment encodes writes, so
-// undo that transfer here only for that target; preserve the source alpha.
 @fragment
 fn fragment_srgb(input: Varyings) -> @location(0) vec4<f32> {
     let encoded = shade(input);

@@ -20,8 +20,7 @@ struct Reprojection {
 @if(HYBRID && RR)
 @group(0) @binding(8) var lit_normal: texture_storage_2d<rgba16float, write>;
 
-// Split-sum GGX fit (Ray Tracing Gems, ch. 32). The specular albedo guide
-// describes directional reflectance before multiplying by incoming radiance.
+// Split-sum GGX fit from Ray Tracing Gems, chapter 32.
 @if(RR)
 fn specular_albedo(roughness: f32, cosine: f32) -> f32 {
     let a = roughness * roughness;
@@ -66,7 +65,6 @@ fn fragment(input: Input) -> Output {
     var linear = encoded.rgb * encoded.rgb;
     let z = textureLoad(depth, pixel, 0);
     let ndc = input.position.xy / reprojection.render_size.xy * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    // Homogeneous reconstruction also handles the sky (reverse-Z zero).
     let world = reprojection.world_from_clip * vec4<f32>(ndc, z, 1.0);
     let current = reprojection.clip_from_world * world;
     let previous = reprojection.previous_clip_from_world * world;
@@ -77,9 +75,6 @@ fn fragment(input: Input) -> Output {
     @if(HYBRID) {
         let traced = textureLoad(traced_scene, pixel, 0);
         specular_distance = traced.a;
-        // Native transparency blends in encoded UNORM8. Keep unclipped traced
-        // radiance where the native passes left that quantized pixel untouched.
-        // The trace pass clears the distance to -1 if dispatch was skipped.
         if traced.a >= 0.0 {
             opaque = saturate(sqrt(max(traced.rgb, vec3<f32>(0.0))));
             if all(abs(opaque - encoded.rgb) <= vec3<f32>(0.501 / 255.0)) {
@@ -96,8 +91,6 @@ fn fragment(input: Input) -> Output {
             let ray = normalize(world.xyz - reprojection.eye.xyz * world.w);
             @if(HYBRID) {
                 if specular_distance >= 0.0 {
-                    // trace.wgsl writes the final material as the last packed
-                    // word of each 24-byte History record, including rain.
                     let index = u32(pixel.y) * u32(reprojection.render_size.x) + u32(pixel.x);
                     let shaded = unpack4x8unorm(history[index * 6u + 5u]).a;
                     let n = faceForward(normalize(material.xyz), ray, material.xyz);
@@ -107,9 +100,7 @@ fn fragment(input: Input) -> Output {
             let reflectance = specular_albedo(material.w, saturate(abs(dot(material.xyz, ray))));
             output.specular = vec4<f32>(vec3<f32>(reflectance), 1.0);
             if specular_distance > 0.0 {
-                // A planar mirror's virtual hit is behind the primary
-                // surface along the camera ray by the measured ray length.
-                // Undo the weapon depth viewport before extending that ray.
+                // Undo the weapon depth mapping before extending the ray to the virtual hit.
                 let scene_z = select(z, (z - 63.0 / 64.0) * 2560.0, z > 63.0 / 64.0);
                 let surface = reprojection.world_from_clip * vec4<f32>(ndc, scene_z, 1.0);
                 let virtual_hit = surface + vec4<f32>(ray * (specular_distance * surface.w), 0.0);
@@ -126,8 +117,6 @@ fn fragment(input: Input) -> Output {
     let difference = abs(encoded.rgb - opaque);
     let brightness = max(max(max(encoded.r, encoded.g), encoded.b), max(max(opaque.r, opaque.g), opaque.b));
     let reactive = clamp(max(max(difference.r, difference.g), difference.b) / max(brightness, 1.0 / 255.0), 0.0, 1.0);
-    // Use last frame's raw coverage once, so disappearing effects reject their
-    // former footprint without feeding the rejection mask back indefinitely.
     let previous_uv = (input.position.xy + reprojection.jitter_delta.xy) / reprojection.render_size.xy - velocity;
     var old_reactive = 0.0;
     if reprojection.render_size.z > 0.0 && all(previous_uv >= vec2<f32>(0.0)) && all(previous_uv < vec2<f32>(1.0)) {

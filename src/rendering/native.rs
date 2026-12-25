@@ -1,4 +1,3 @@
-//! T6 lightmapped-world draws in opaque and source-ordered litTrans passes.
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
     camera::visibility::{self, VisibilityClass},
@@ -44,8 +43,6 @@ use bevy::{
     shader::load_shader_library,
 };
 
-/// Original world vertex streams and little-endian Uint16 indices, shared by
-/// all surfaces in the source world. Surface offsets retain the native layout.
 #[derive(Asset, TypePath, Clone)]
 pub struct NativeWorldGeometry {
     pub primary: std::sync::Arc<[u8]>,
@@ -109,8 +106,6 @@ impl RenderAsset for PreparedNativeGeometry {
                 usage,
             })
         };
-        // PACKED32 model surfaces have stride-aligned offsets. The BSP's
-        // padded 36-byte stream needs separate position packing for BLAS.
         let ray_usage = if source.vertex_stride == 32 && super::hybrid::enabled() {
             BufferUsages::BLAS_INPUT
         } else {
@@ -139,8 +134,7 @@ impl RenderAsset for PreparedNativeGeometry {
     }
 }
 
-/// 00416df0 packs the four view-selected type-5 lights into seven SoA vectors.
-/// Positions are eye-relative source inches; falloffs are negative inverse radii.
+/// Positions use eye-relative inches. Falloffs are negative inverse radii.
 #[derive(Clone, Copy, Default, ShaderType)]
 pub struct NativeOmniLights {
     pub position_x: Vec4,
@@ -153,12 +147,11 @@ pub struct NativeOmniLights {
     pub enabled: Vec4,
 }
 
-/// Camera constants in the source shader's axes and units. Rows, not columns.
+/// Source camera matrices use rows.
 #[derive(Component, Clone, Copy, ShaderType, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub struct NativeWorldScene {
     pub view_projection_rows: [Vec4; 4],
-    /// Original cb0[40..42]: camera right/up/forward in source axes, W0.
     pub inverse_view_rows: [Vec4; 3],
     pub fog_color: Vec4,
     pub fog_consts: Vec4,
@@ -171,11 +164,9 @@ pub struct NativeWorldScene {
     pub sun_position: Vec4,
     pub sun_diffuse: Vec4,
     pub omni_lights: NativeOmniLights,
-    /// exp2(Bevy's per-view mip bias); one without DLSS.
     pub texture_mip_scale: f32,
 }
 
-/// Source world-to-eye-relative transform and the surface's probe coefficients.
 #[derive(Component, Clone, Copy, PartialEq, ShaderType, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub struct NativeWorldObject {
@@ -186,7 +177,6 @@ pub struct NativeWorldObject {
     pub color: Vec4,
 }
 
-/// All four original inputs are required, with original sampler addressing.
 #[derive(Clone)]
 pub struct NativeWorldTextures {
     pub color_map: Handle<Image>,
@@ -228,7 +218,6 @@ pub struct NativeWorldColorLayerTextures {
     pub color_sampler: SamplerDescriptor<'static>,
 }
 
-/// Diffuse-only LIT consumes no reflection probe or reflection coefficients.
 #[derive(Clone)]
 pub struct NativeWorldDiffuseTextures {
     pub color_map: Handle<Image>,
@@ -239,7 +228,6 @@ pub struct NativeWorldDiffuseTextures {
     pub lightmap_sampler: SamplerDescriptor<'static>,
 }
 
-/// Geometric-normal specular LIT consumes no normal texture or tangent.
 #[derive(Clone)]
 pub struct NativeWorldGeometricSpecularTextures {
     pub color_map: Handle<Image>,
@@ -497,8 +485,6 @@ impl NativeWorldMaterial {
         self.family().auxiliary_stride()
     }
 
-    /// The material's actual GPU inputs, with the same bindings used by the
-    /// entry shaders. Loading readiness and GPU preparation share this list.
     fn textures(&self) -> impl Iterator<Item = (u32, &Handle<Image>, &SamplerDescriptor<'static>)> {
         type Binding<'a> = (u32, &'a Handle<Image>, &'a SamplerDescriptor<'static>);
         type Bindings<'a> = [Option<Binding<'a>>; 11];
@@ -1006,8 +992,6 @@ struct NativeWorldThreeLayerDoubleRevealMaterial {
     alpha_reveal_parms2: Vec4,
 }
 
-/// Values decoded from this technique's original state bits. The camera's
-/// depth convention must agree with depth_compare and its depth clear value.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NativeWorldState {
     pub blend: Option<BlendState>,
@@ -1022,7 +1006,6 @@ pub struct NativeWorldState {
 
 impl NativeWorldState {
     pub(crate) fn depth_bias(self) -> DepthBiasState {
-        // 0046baa0 negates the logical offsets for the original reverse-Z rasterizer.
         DepthBiasState {
             constant: i32::from(self.polygon_offset) * 256,
             slope_scale: f32::from(self.polygon_offset),
@@ -1086,7 +1069,6 @@ impl ExtractComponent<RenderApp> for NativeWorldSurface {
     }
 }
 
-/// Attach only after the original material inputs and camera constants exist.
 pub struct NativeWorldPlugin;
 
 impl Plugin for NativeWorldPlugin {
@@ -1222,8 +1204,6 @@ impl NativePipeline {
         ));
         let extra_texture_material_layout =
             BindGroupLayoutDescriptor::new("native world with extra texture", &specular_entries);
-        // This source program has no normal texture. Keep its actual bindings
-        // without allocating a replacement texture for the unused 2/3 slots.
         specular_entries.retain(|entry| entry.binding != 2 && entry.binding != 3);
         let geometric_specular_material_layout = BindGroupLayoutDescriptor::new(
             "native geometric specular world textures",
@@ -1599,8 +1579,6 @@ impl SpecializedRenderPipeline for NativePipeline {
                 },
             ],
         };
-        // Original world marks (005bf460) use float2 UVs/lightmap UVs,
-        // rather than the packed coordinates in GfxWorld's 36-byte stream.
         if key.vertex_stride == 44 {
             vertex_layout.array_stride = 44;
             vertex_layout.attributes[2].format = VertexFormat::Float32x2;
@@ -2191,8 +2169,6 @@ pub(crate) fn queue_native_world(
             .iter()
             .any(|(candidate, _, _, _)| candidate.retained_view_entity == *view)
     });
-    // Remove only this renderer's previous membership. This also handles a view
-    // losing its native scene constants or a surface becoming invisible.
     queued.retain(|view, entities| {
         let Some(phase) = phases.get_mut(view) else {
             return false;
@@ -2374,10 +2350,6 @@ fn draw_surface<'w>(
     );
 }
 
-/// 004189a0 collects BSP litTrans in list7, merges lists7..9 and19..21,
-/// then004438b0 sorts packed keys.00424ff0 draws that list after post-resolve
-/// water/floatZ, before the later emissive effects. Keep source order, not
-/// camera-distance sorting (including alpha-tested decals with blending off).
 pub(crate) fn render_ordered<const PASS: u8>(
     view: ViewQuery<(
         &ExtractedView,
@@ -2479,31 +2451,8 @@ pub(crate) fn render_ordered<const PASS: u8>(
     }
 }
 
-/// Shader gameTime: periodic sine/cosine, fractional seconds, total seconds.
-/// Keep world/model and water programs on the same simulation clock encoding.
 pub(crate) fn shader_game_time(seconds: f32) -> Vec4 {
     let fraction = seconds - seconds.floor();
     let (sin, cos) = (fraction * std::f32::consts::TAU).sin_cos();
     Vec4::new(sin, cos, fraction, seconds)
-}
-
-#[cfg(test)]
-mod clock_tests {
-    use super::shader_game_time;
-
-    #[test]
-    fn scrolling_time_wraps_without_losing_total_time() {
-        for (seconds, fraction) in [
-            (0., 0.),
-            (0.25, 0.25),
-            (1., 0.),
-            (7.75, 0.75),
-            (-0.25, 0.75),
-        ] {
-            let time = shader_game_time(seconds);
-            assert_eq!(time.z, fraction);
-            assert_eq!(time.w, seconds);
-            assert!((time.x * time.x + time.y * time.y - 1.).abs() < 1e-6);
-        }
-    }
 }

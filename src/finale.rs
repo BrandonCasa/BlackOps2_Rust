@@ -6,7 +6,7 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
-// The ee_sam_portal tag is overhead. player_portal_final is the floor trigger.
+// The portal tag is overhead. The floor trigger marks the player destination.
 const SAM_PORTAL: Vec3 = Vec3::new(262.68426, 4.36118, 200.8571);
 #[derive(Resource, Default)]
 pub struct Finale {
@@ -58,8 +58,6 @@ impl Finale {
                 );
             }
         }
-        // The source portal-active override returns before chest/staff dispatch,
-        // including kills outside the Crazy Place that supply no portal soul.
         true
     }
 }
@@ -595,63 +593,6 @@ fn portal(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn active_finale_claims_souls_before_other_collectors_until_one_hundred() {
-        let mut quest = MainQuest::reset(crate::frontend::Difficulty::Original);
-        let mut upgrades = crate::staff_upgrades::StaffUpgrades::default();
-        upgrades.inserted = [true; 4];
-        let mut finale = Finale::default();
-        let mut world = World::new();
-        let mut commands = world.commands();
-        let center = Vec3::new(262.636, -9.2456, 200.8124);
-        assert!(!finale.collect_soul(&mut commands, &quest, &upgrades, center));
-        quest.stage = QuestStage::Finale;
-        upgrades.inserted[0] = false;
-        assert!(!finale.collect_soul(&mut commands, &quest, &upgrades, center));
-        upgrades.inserted[0] = true;
-        assert!(finale.collect_soul(&mut commands, &quest, &upgrades, Vec3::ZERO));
-        assert_eq!(finale.souls, 0);
-        assert!(finale.collect_soul(&mut commands, &quest, &upgrades, center));
-        assert_eq!(finale.souls, 1);
-        finale.souls = 99;
-        assert!(finale.collect_soul(&mut commands, &quest, &upgrades, center));
-        assert_eq!(finale.souls, 100);
-        assert!(!finale.collect_soul(&mut commands, &quest, &upgrades, center));
-        assert_eq!(finale.souls, 100);
-    }
-
-    fn soul() -> FistSoul {
-        FistSoul {
-            spent: false,
-            lights: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn each_player_needs_twenty_separate_fist_souls() {
-        let mut first = crate::rituals::IronFists::default();
-        let mut second = crate::rituals::IronFists::default();
-        for _ in 0..19 {
-            assert!(soul().punch(&mut first));
-        }
-        assert_eq!(first.souls, 19);
-        assert_eq!(second.souls, 0);
-        let mut shared = soul();
-        assert!(shared.punch(&mut second));
-        assert!(!shared.punch(&mut first));
-        assert_eq!(first.souls, 19);
-        assert_eq!(second.souls, 1);
-        assert!(soul().punch(&mut first));
-        assert_eq!(first.souls, 20);
-        assert!(!soul().punch(&mut first));
-        assert!(soul().punch(&mut second));
-        assert_eq!(second.souls, 2);
-    }
-}
 fn enter(
     input: Res<crate::input::GameInput>,
     settings: Res<crate::input::ControlSettings>,

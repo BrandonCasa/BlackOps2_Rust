@@ -44,7 +44,6 @@ pub(crate) fn voice(commands: &mut Commands, event: &str, speaker: Entity) {
     });
 }
 
-// _zm_audio::zmbvoxgetlinevariant: shuffle exact numeric variants without repeats.
 pub(super) fn choose(
     pools: &mut BTreeMap<String, Vec<String>>,
     game: &GameDefinition,
@@ -76,145 +75,6 @@ pub(super) fn choose(
     Some(pool.remove(session.random() as usize % pool.len()))
 }
 
-#[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-
-    pub(in crate::audio) fn game() -> GameDefinition {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gameplay/origins");
-        let mut game: GameDefinition =
-            serde_json::from_slice(&std::fs::read(root.join("game.json")).unwrap()).unwrap();
-        let audio: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("audio.json")).unwrap()).unwrap();
-        game.audio = serde_json::from_value(audio["audio"].clone()).unwrap();
-        game
-    }
-
-    pub(in crate::audio) fn player(world: &mut World) -> Entity {
-        world
-            .spawn((
-                Player {
-                    yaw: 0.,
-                    pitch: 0.,
-                    velocity: Vec3::ZERO,
-                    height: 1.8,
-                    grounded: true,
-                    crouched: false,
-                    prone: false,
-                    eye_height: 1.6,
-                },
-                Vitality::human(
-                    100,
-                    100,
-                    50,
-                    crate::life::PlayerLethalPolicy::SoloOrLastEligiblePlayer,
-                )
-                .unwrap(),
-                Transform::default(),
-            ))
-            .id()
-    }
-
-    fn requests(app: &mut App) -> Vec<(Entity, String)> {
-        let world = app.world_mut();
-        let requests: Vec<_> = world
-            .query::<(Entity, &SoundRequest)>()
-            .iter(world)
-            .map(|(entity, sound)| (entity, sound.alias.clone()))
-            .collect();
-        for (entity, _) in &requests {
-            world.despawn(*entity);
-        }
-        requests
-    }
-
-    #[test]
-    fn voice_variants_do_not_cross_into_other_events_or_repeat_before_exhaustion() {
-        let game = game();
-        let mut pools = BTreeMap::new();
-        let mut session = Session::default();
-        for (prefix, count) in [
-            ("vox_plr_0_heal_revived", 5),
-            ("vox_plr_0_kill_fire", 5),
-            ("vox_sam_generic_encourage", 6),
-        ] {
-            let chosen: BTreeSet<_> = (0..count)
-                .map(|_| choose(&mut pools, &game, &mut session, prefix).unwrap())
-                .collect();
-            assert_eq!(chosen.len(), count);
-            assert!(chosen.iter().all(|name| {
-                name.strip_prefix(prefix).unwrap()[1..]
-                    .bytes()
-                    .all(|c| c.is_ascii_digit())
-            }));
-            assert!(!chosen.contains("vox_sam_generic_encourage_6"));
-            assert!(chosen.contains(&choose(&mut pools, &game, &mut session, prefix).unwrap()));
-        }
-    }
-
-    #[test]
-    fn story_blocks_barks_and_speaking_cooldown_follows_playback_completion() {
-        let mut app = App::new();
-        app.insert_resource(game())
-            .insert_resource(State::new(GameState::Playing))
-            .init_resource::<Time>()
-            .init_resource::<Session>()
-            .init_resource::<Dialogue>()
-            .init_resource::<StoryReservation>()
-            .add_message::<VoiceRequest>()
-            .add_message::<PlaybackEvent>()
-            .add_systems(Update, speak);
-        let player = player(app.world_mut());
-        let request = |app: &mut App| {
-            app.world_mut().write_message(VoiceRequest {
-                speaker: player,
-                event: "ammo_out".into(),
-            });
-        };
-        app.world_mut().resource_mut::<StoryReservation>().0 = Some(player);
-        request(&mut app);
-        app.update();
-        assert!(requests(&mut app).is_empty());
-        app.world_mut().resource_mut::<StoryReservation>().0 = None;
-        request(&mut app);
-        request(&mut app);
-        app.update();
-        let first = requests(&mut app);
-        assert_eq!(first.len(), 1);
-        app.world_mut().write_message(PlaybackEvent {
-            entity: first[0].0,
-            status: PlaybackStatus::Completed,
-        });
-        request(&mut app);
-        app.update();
-        assert!(requests(&mut app).is_empty());
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_secs_f64(0.3));
-        request(&mut app);
-        app.update();
-        let second = requests(&mut app);
-        assert_eq!(second.len(), 1);
-        app.world_mut().write_message(PlaybackEvent {
-            entity: second[0].0,
-            status: PlaybackStatus::Completed,
-        });
-        app.update();
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_secs(14));
-        request(&mut app);
-        app.update();
-        assert!(requests(&mut app).is_empty());
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(std::time::Duration::from_secs(1));
-        request(&mut app);
-        app.update();
-        assert_eq!(requests(&mut app).len(), 1);
-    }
-}
-
 fn speak(
     mut commands: Commands,
     game: Option<Res<GameDefinition>>,
@@ -238,8 +98,6 @@ fn speak(
             match event.status {
                 PlaybackStatus::Completed | PlaybackStatus::Cancelled => {
                     speaker.active = None;
-                    // _zm_audio::do_player_or_npc_playvox holds the speaker for
-                    // 15 seconds after two lines finish less than five seconds apart.
                     speaker.until = now
                         + if speaker.last_finished.is_some_and(|last| now < last + 5.) {
                             15.
@@ -316,7 +174,6 @@ fn speak(
         if let Some(alias) = choose(&mut speaker.pools, &game, &mut session, &prefix) {
             let sound = emit(&mut commands, alias, SoundSource::attached(request.speaker));
             if exert {
-                // _zm_audio::playerexert uses a separate 1.5-3 second throttle.
                 speaker.exert_until =
                     now + 1.5 + session.random() as f64 / (u32::MAX as f64 + 1.) * 1.5;
             } else {

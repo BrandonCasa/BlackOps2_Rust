@@ -1,12 +1,5 @@
 import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss};
-// T6 wpc_lit_sm_r0c0n0x0_f488034e, LIT pimp_technique_lmap_46f86ab7.
-// VS b89a2252: DXBC SHA256 141c0bd5e5d3d456fcea5c3a862f7182189495ef4552bdd6a9b6212d02a6e74b.
-// PS 9a71a1e7: DXBC SHA256 87d754bc643d43073c60f47dd53e3a7ca1f5cc75d8e7a458204004096299ca24.
-// Ported from rendering-20261012/shaders/<sha256>.asm and original DXBC literals.
-// Host entrypoints own bindings and interpolation. These are compact input
-// structs, not byte-compatible copies of the original constant buffers.
 
-// 00416df0 / PS cb0[60..66]. Four globally selected lights, in source units.
 struct NativeOmniLights {
     position_x: vec4<f32>,
     position_y: vec4<f32>,
@@ -19,33 +12,28 @@ struct NativeOmniLights {
 }
 
 struct NativeWorldScene {
-    // Original cb0[36..40]: dot products with these ROWS produce clip position.
     view_projection_rows: array<vec4<f32>, 4>,
-    inverse_view_rows: array<vec4<f32>, 3>, // Original cb0[40..42], right/up/forward.
+    inverse_view_rows: array<vec4<f32>, 3>,
 
-    fog_color: vec4<f32>,       // cb0[26]
-    fog_consts: vec4<f32>,      // cb0[27]
-    fog_consts2: vec4<f32>,     // cb0[28]
-    sun_fog_dir: vec4<f32>,     // cb0[29].xyz
-    sun_fog_color: vec4<f32>,   // cb0[30]
-    sun_fog: vec4<f32>,         // cb0[31].xy
-    hdr_control0: vec4<f32>,    // PS cb0[20].x
-    game_time: vec4<f32>,      // original gameTime.w in seconds
-    sun_position: vec4<f32>,   // original cb0[18]
-    sun_diffuse: vec4<f32>,    // original cb0[19]
+    fog_color: vec4<f32>,
+    fog_consts: vec4<f32>,
+    fog_consts2: vec4<f32>,
+    sun_fog_dir: vec4<f32>,
+    sun_fog_color: vec4<f32>,
+    sun_fog: vec4<f32>,
+    hdr_control0: vec4<f32>,
+    game_time: vec4<f32>,
+    sun_position: vec4<f32>,
+    sun_diffuse: vec4<f32>,
     omni_lights: NativeOmniLights,
     texture_mip_scale: f32,
 }
 
-// Apply Bevy's DLSS mip bias to surface textures. Scaling both
-// gradients preserves anisotropic filtering and the authored sampler state.
 fn sample_material(mip_scale: f32, image: texture_2d<f32>, image_sampler: sampler,
     uv: vec2<f32>) -> vec4<f32> {
     return textureSampleGrad(image, image_sampler, uv, dpdx(uv) * mip_scale, dpdy(uv) * mip_scale);
 }
 
-// pimp_shader_lmap_37a44012: combined_glight branch. Preserve the native
-// reciprocal-distance and squared linear falloff, rather than inverse square.
 fn native_omni_diffuse(
     lights: NativeOmniLights, position: vec3<f32>, normal: vec3<f32>,
 ) -> vec3<f32> {
@@ -65,24 +53,20 @@ fn native_omni_diffuse(
 }
 
 struct NativeWorldObject {
-    // Original cb3[0..4]. Native axes/length units must also match fog and probe
-    // data. The resulting xyz is the eye-to-vertex vector used by the shader;
-    // compose the current eye translation here, not a frozen camera position.
     world_rows: array<vec4<f32>, 4>,
-    reflection_lighting_sh0: vec4<f32>, // cb3[8]
-    reflection_lighting_sh1: vec4<f32>, // cb3[9]
-    reflection_lighting_sh2: vec4<f32>, // cb3[10]
-    color: vec4<f32>, // per-mark packed color; ordinary world surfaces use one
+    reflection_lighting_sh0: vec4<f32>,
+    reflection_lighting_sh1: vec4<f32>,
+    reflection_lighting_sh2: vec4<f32>,
+    color: vec4<f32>,
 }
 
 struct NativeWorldVertexInput {
-    // Source POSITION.xyz is in inches; w carries tangent handedness, not a
-    // homogeneous coordinate. The source VS substitutes 1 for transformation.
+    // Position W stores tangent handedness.
     position: vec4<f32>,
     color: vec4<f32>,
     uv: vec2<f32>,
-    packed_normal: vec3<f32>,   // Original NORMAL unsigned packed components.
-    packed_tangent: vec3<f32>,  // Original TEXCOORD2 unsigned packed components.
+    packed_normal: vec3<f32>,
+    packed_tangent: vec3<f32>,
     lightmap_uv: vec2<f32>,
 }
 
@@ -102,8 +86,6 @@ fn native_world_unpack_direction(packed: vec3<f32>) -> vec3<f32> {
     return select(2.0 * packed, 2.0 * packed - vec3<f32>(2.0), packed >= vec3<f32>(0.5));
 }
 
-// This entry also accepts an already decoded source-space basis. A glTF basis
-// must first be converted back to the same source frame as position/world_rows.
 fn native_world_vertex_with_basis(
     input: NativeWorldVertexInput,
     decoded_normal: vec3<f32>,
@@ -186,12 +168,6 @@ fn native_world_vertex(
         native_world_unpack_direction(input.packed_tangent), scene, object);
 }
 
-// Native t0/s0 color, t1/s1 normal, t13/s13 secondary lightmap, t15/s15 probe.
-// Preserve UNORM samples and source samplers. Color alpha is gloss; vertex
-// color multiplies the color sample BEFORE squaring. Normals are RG slopes,
-// not tangent-space XYZ or the usual reconstructed-positive-Z BC5 normals.
-// Lightmap has three vertical bands: ambient, directional color, direction.
-// Probe mip chain and RGB/(alpha+epsilon) encoding are original input data.
 fn native_world_fragment(
     input: NativeWorldVaryings,
     scene: NativeWorldScene,
@@ -239,7 +215,6 @@ fn native_world_fragment(
         * input.reflection_correction;
     let lit = fma(diffuse, diffuse_light, reflected * reflection_light);
     let fogged = fma(vec3<f32>(input.normal_fog.w), lit - input.fog_color, input.fog_color);
-    // Original render-target encoding. This is NOT linear Bevy HDR output and
-    // must not pass through an additional sRGB encode or a PBR tonemapper.
+    // RGB is already encoded. A second sRGB pass would distort it.
     return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), 1.0);
 }

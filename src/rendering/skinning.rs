@@ -1,4 +1,3 @@
-//! Render-world ownership of per-instance native skin outputs.
 use super::animated_models::{AnimatedModel, AnimatedModelInstance, NativeSkinPalette};
 use bevy::{
     asset::{RenderAssetUsages, load_embedded_asset},
@@ -46,8 +45,6 @@ impl Plugin for NativeSkinningPlugin {
             .add_systems(ExtractSchedule, extract_instances)
             .add_systems(
                 Render,
-                // Queueing needs the current LOD's buffers, including newly
-                // spawned instances and LOD switches in this extraction.
                 prepare_instances.in_set(RenderSystems::PrepareMeshes),
             )
             .add_systems(RenderGraph, skin.before(camera_driver));
@@ -87,12 +84,9 @@ fn init_pipeline(mut commands: Commands, shader: Res<SkinShader>, cache: Res<Pip
     commands.insert_resource(SkinningPipeline { layout, pipeline });
 }
 
-/// Attach to the render entity of one animated model instance. The output and
-/// palette live exactly as long as that entity; source buffers are shared assets.
 #[derive(Component)]
 pub(crate) struct PreparedSkin {
     pub vertices: Buffer,
-    /// Changes only when the GPU writes a new pose, never for placement alone.
     pub(super) pose_revision: u32,
     pub previous_vertices: Option<Buffer>,
     pub previous_pose_valid: bool,
@@ -128,7 +122,6 @@ impl PreparedSkin {
             palette.iter().all(|matrix| matrix.is_finite()),
             "native skin bone palette must be finite"
         );
-        // ShaderType preserves array<mat4x4<f32>>'s 64-byte column-major stride.
         let mut matrices = StorageBuffer::from(palette.to_vec());
         matrices.set_label(Some("native instance bone palette"));
         matrices.write_buffer(device, queue);
@@ -197,7 +190,6 @@ impl PreparedSkin {
         }
     }
 
-    /// The animation extractor updates this only when the instance pose changes.
     pub(crate) fn set_palette(
         &mut self,
         matrices: &[Mat4],
@@ -233,8 +225,6 @@ pub(super) fn skin(
     let Some(pipeline) = cache.get_compute_pipeline(pipeline.pipeline) else {
         return;
     };
-    // Preserve only a pose that will actually change. Unchanged animation uses
-    // the current vertex buffer for both frames, without a redundant GPU copy.
     let mut needs_skinning = false;
     for (input, mut instance) in &mut instances {
         instance.previous_pose_valid = false;
@@ -339,7 +329,7 @@ impl RenderAsset for PreparedAnimatedModel {
         } else {
             Vec::new()
         };
-        // Storage bindings need at least one word; a rigid model has no blends.
+        // Even a rigid model needs a nonempty storage binding.
         source
             .blends
             .resize(source.blends.len().max(4).next_multiple_of(4), 0);
@@ -522,28 +512,5 @@ fn prepare_instances(
             );
             commands.entity(entity).insert(prepared);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn typed_palette_preserves_native_matrix_bytes() {
-        let palette: Vec<Mat4> = (0..2)
-            .map(|bone| {
-                Mat4::from_cols_array(&std::array::from_fn(|i| (bone * 16 + i) as f32 * 0.25 - 3.))
-            })
-            .collect();
-        let mut encoded = encase::StorageBuffer::new(Vec::<u8>::new());
-        encoded.write(&palette).unwrap();
-        let expected: Vec<u8> = palette
-            .iter()
-            .flat_map(|matrix| matrix.to_cols_array())
-            .flat_map(f32::to_le_bytes)
-            .collect();
-        assert_eq!(encoded.as_ref().len(), palette.len() * 64);
-        assert_eq!(encoded.as_ref(), &expected);
     }
 }

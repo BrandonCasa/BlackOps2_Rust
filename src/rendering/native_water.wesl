@@ -2,86 +2,51 @@ import package::rendering::native_gbuffer::{capture_water};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{NativeWorldScene, NativeWorldObject};
 
-// Original wpc_cod7water_we876z2f, cameraRegion litOpaque, sortKey16.
-// Native state: reverse-Z depth write, back cull, RGB write, alpha write off,
-// no blending, no alpha test. There is no emissive or depth-prepass technique.
-// Recovered rendering-20261012/source/all/zm_tomb/{techsets,techniques,shader_bin}.
-// LIT VS fcb1a754 SHA256 e48812bea34bc7546f15864eb1d234ef613ac75532b184f49b2ab0f3f9df3bfb.
-// LIT PS fcb1a754 SHA256 b4d0d1ffb68aa541b4293842cc190d0a5b7761081656c09ced8bdd391626f160.
-// SUN PS362781fd SHA256 2188bbabb6422d6edb856fd39f97fd5fde4c408dacc2a4e199e9bda67b8e49ec.
-// SPOT PSa4e65c9e SHA256 cc8aabf1cf3332bac0743a262e3f19aca4f5cc6d3d5de071745537663841b225.
-// SQUARE PS760181ab SHA256 0420a50e8550940938f988d8eef1f683fef73d6209fb49b53049e20dcc385053.
-// ROUND PSaa9d17db SHA256 f87154b53177f8cee0b083945be4c97b05bea7cfa0a6d8bda7039fc0487db9cc.
-// OMNI PS787acaee SHA256 10b2f7ba8af8cdba5cf4545de3b941d7d62a3c51aa1f7727d54c19046cdd60cc.
-// UNLIT VS4eaedd79 SHA256 f223df7a7d5e7de13df5174918a3b75639a220f1176ed212e73f03f5869943b5.
-// UNLIT PS4eaedd79 SHA256 8065bcf3d0d8c4072af52d57160d425652c9679c2876696fe0c23ac08e4337d8.
-// Techset aliases map sun/shadow/sun-dlight to SUN and corresponding spot/
-// square/round/omni variants to their same PS. No shadow texture is read here.
-// Host binds the original primary-light technique and actual view/light data.
-// Refraction reads the resolvedPostSun snapshot before these water draws write
-// scene color/depth; sampling the active color attachment is a different input.
-
 struct NativeWaterScene {
     world: NativeWorldScene,
-    // Source $Globals cb2[0]: [sin(2pi*frac(t)),cos(...),frac(t),t].
-    // 0041ba60/004189a0/00467da0: refdef milliseconds -> float seconds;
-    // 00477780 packs the vector, 00474870 subtracts actual material time offset.
-    // VS consumes unwrapped W, never a chosen loop length or wall-clock delta.
     game_time: vec4<f32>,
-    z_near: vec4<f32>, // Source cb0[58]; X is original native-inch near distance.
-    render_target_size: vec4<f32>, // Source cb0[95], inverse width/height in ZW.
+    z_near: vec4<f32>,
+    render_target_size: vec4<f32>,
 }
 
-// Compact required material inputs; original $Globals slots are documented.
-// SDK hash-only slot names resolve with its unchanged R_HashString:
-// normalMap00=449481359, normalMap01=449481358;
-// waterHiNormalScroll=27397098, waterLoNormalScroll=1855396200,
-// waterNormalScrollSpeed=323802060, waterNormalPositionScale=3341333671,
-// waterControlVar0=2815841959, waterControlVar1=2815841958,
-// waterNormalScale=2251460126. waterColorN/S are already named in the export.
-// Source waterColorF cb2[9] is unused by every selected program; it is omitted.
 struct NativeWaterMaterial {
-    normal_position_scale: vec4<f32>, // cb2[1]
-    lo_normal_scroll: vec4<f32>, // cb2[2]
-    hi_normal_scroll: vec4<f32>, // cb2[3]
-    normal_scroll_speed: vec4<f32>, // cb2[4]
-    control0: vec4<f32>, // cb2[5]
-    control1: vec4<f32>, // cb2[6]
-    color_n: vec4<f32>, // cb2[7]
-    color_s: vec4<f32>, // cb2[8]
-    normal_scale: vec4<f32>, // cb2[10]
+    normal_position_scale: vec4<f32>,
+    lo_normal_scroll: vec4<f32>,
+    hi_normal_scroll: vec4<f32>,
+    normal_scroll_speed: vec4<f32>,
+    control0: vec4<f32>,
+    control1: vec4<f32>,
+    color_n: vec4<f32>,
+    color_s: vec4<f32>,
+    normal_scale: vec4<f32>,
 }
 
 struct NativeWaterSunLight {
-    position: vec4<f32>, // Source cb0[18].xyz: authored source direction to sun.
-    diffuse: vec4<f32>, // Source cb0[19].rgb.
+    position: vec4<f32>,
+    diffuse: vec4<f32>,
 }
 
 struct NativeWaterPointLight {
-    position: vec4<f32>, // Source cb0[77], eye-relative native inches/source axes.
-    diffuse: vec4<f32>, // cb0[78]
-    attenuation: vec4<f32>, // cb0[79], W scales the capped inverse-square falloff.
-    falloff_a: vec4<f32>, // cb0[82]
-    falloff_b: vec4<f32>, // cb0[83]
+    position: vec4<f32>,
+    diffuse: vec4<f32>,
+    attenuation: vec4<f32>,
+    falloff_a: vec4<f32>,
+    falloff_b: vec4<f32>,
 }
 
 struct NativeWaterProjectedLight {
     light: NativeWaterPointLight,
-    spot_matrix_rows: array<vec4<f32>, 3>, // Source cb0[84..86].
+    spot_matrix_rows: array<vec4<f32>, 3>,
 }
 
 struct NativeWaterSpotCookie {
-    spot_direction: vec4<f32>, // Source cb0[80], XYZ builds cookie U.
-    cookie_slide: vec4<f32>, // Source cb0[91], XYZ builds cookie V.
+    spot_direction: vec4<f32>,
+    cookie_slide: vec4<f32>,
 }
 
-// 0047ea30 binds the selected lightDef attenuation image as code texture15
-// with sampler0x13 at SourceState+0x161b. Through 00432ba0 at quality1 this
-// is anisotropic2, linear min/mag/mip, repeatUVW, zero bias and all mips.
-
 struct NativeWaterSpotCone {
-    control1: vec4<f32>, // Source cb0[88].
-    control2: vec4<f32>, // Source cb0[89], XY are the two superellipse powers.
+    control1: vec4<f32>,
+    control2: vec4<f32>,
 }
 
 struct NativeWaterVertexInput {
@@ -98,8 +63,7 @@ struct NativeWaterUnlitVertexInput {
 struct NativeWaterVaryings {
     clip_position: vec4<f32>,
     position_lightmap: vec4<f32>,
-    // Entry shader must use @interpolate(perspective, centroid), as in source
-    // TEXCOORD1. W is homogeneous clip W in native inches, not metres or NDC Z.
+    // TEXCOORD1 requires perspective centroid interpolation. W is clip W in inches.
     eye_and_clip_w: vec4<f32>,
     normal_uv0: vec4<f32>,
     normal_uv1: vec4<f32>,
@@ -135,15 +99,12 @@ fn native_water_vertex_base(
         dot(relative, scene.world.view_projection_rows[1]),
         dot(relative, scene.world.view_projection_rows[2]),
         dot(relative, scene.world.view_projection_rows[3]));
-    // Scroll original local POSITION.xy, independently of the object/eye pose.
     let low_time = scene.game_time.w * material.lo_normal_scroll;
     let low_offset = low_time * material.normal_scroll_speed.xxyy;
     let low_uv = fma(position.xyxy, material.normal_position_scale.xxyy, low_offset);
     let high_time = scene.game_time.w * material.hi_normal_scroll;
     let high_offset = high_time * material.normal_scroll_speed.zzww;
     let high_uv = fma(position.xyxy, material.normal_position_scale.zzww, high_offset);
-    // Original VS assumes a horizontal water normal. It does not sample or
-    // transform a vertex normal/tangent and does not evaluate full normal SH.
     let sh = dot(object.reflection_lighting_sh1.zw, vec2<f32>(1.0))
         + object.reflection_lighting_sh0.w;
     let correction = vec3<f32>(1.0) / max(sh * object.reflection_lighting_sh0.rgb,
@@ -151,8 +112,6 @@ fn native_water_vertex_base(
     return NativeWaterVertexBase(clip, relative.xyz, low_uv, high_uv, correction);
 }
 
-// PACKED_WORLD primary stride36: POSITION at0, COLOR at16, lightmap UV at32;
-// neither packed normal/tangent nor auxiliary stream is required by LIT.
 fn native_water_vertex(
     input: NativeWaterVertexInput, scene: NativeWaterScene,
     material: NativeWaterMaterial, object: NativeWorldObject,
@@ -163,7 +122,6 @@ fn native_water_vertex(
         base.normal_uv1, input.color, base.reflection_correction);
 }
 
-// UNLIT's separate source VS reads material UV at20 instead of lightmap UV.
 fn native_water_unlit_vertex(
     input: NativeWaterUnlitVertexInput, scene: NativeWaterScene,
     material: NativeWaterMaterial, object: NativeWorldObject,
@@ -174,7 +132,6 @@ fn native_water_unlit_vertex(
 }
 
 fn native_water_unlit_fragment(material: NativeWaterMaterial) -> vec4<f32> {
-    // Original unlit PS has no scene HDR, fog, normals, refraction or lighting.
     return vec4<f32>(sqrt((material.color_n.rgb + material.color_s.rgb) * 0.5), material.color_n.a);
 }
 
@@ -195,15 +152,6 @@ fn native_water_fresnel(cosine: f32, control: vec4<f32>) -> f32 {
     return fma(control.w, fourth * complement, control.z);
 }
 
-// Native pairs: normalMap00 t0/s0, normalMap01 t1/s1, floatZ t2/s2,
-// resolvedPostSun refraction t3/s5. All sampled color/normal views are UNORM.
-// floatZ is source reverse-Z R32Float max resolve; its native0x61 code sampler
-// is nearest, clamp UV/repeat W, no mip bias (00433fb0/0043d110).
-// Refraction uses native0x62: R_InitCodeTextureBindings0043d230 writes
-// DAT_0395ca75 next to TEXTURE_SRC_CODE_RESOLVED_POST_SUN (code texture9).
-// 00467520 copies its sampler byte to SourceState+0x1615, 00475ed0 binds it
-// to s5, and 00432ba0 resolves min/maglinear, mipnearest, clampUV/repeatW,
-// anisotropy1, no comparison, all mips and zero bias at source quality1.
 fn native_water_surface(
     input: NativeWaterVaryings, scene: NativeWaterScene, material: NativeWaterMaterial,
     normal00: texture_2d<f32>, normal_sampler00: sampler,
@@ -229,8 +177,6 @@ fn native_water_surface(
     let fresnel = native_water_fresnel(facing, material.control0);
     let water_color = fma(vec4<f32>(facing), material.color_s - material.color_n, material.color_n);
     capture_water(normal, water_color.rgb);
-    // Entry input.clip_position.xy is fragment SV_Position: pixel-centre XY,
-    // independent of the centroid interpolated eye vector / clip W.
     let screen_uv = input.clip_position.xy * scene.render_target_size.zw;
     let z_sample = textureSample(float_z, float_z_sampler, screen_uv).r;
     let thickness = scene.z_near.x / max(abs(z_sample), 0.0) - input.eye_and_clip_w.w;
@@ -244,8 +190,6 @@ fn native_water_surface(
         water_color, depth_amount, refracted);
 }
 
-// Exact common two-band base lighting: ambient + one quarter directional RGB.
-// Water does not use the third-band directional RGB as a lighting direction.
 fn native_water_base_light(
     input: NativeWaterVaryings,
     lightmap: texture_2d<f32>, lightmap_sampler: sampler,
@@ -274,7 +218,6 @@ fn native_water_reflected(
 ) -> vec3<f32> {
     let direction = fma(surface.normal,
         vec3<f32>(-2.0 * dot(surface.incident, surface.normal)), surface.incident);
-    // Original water uses explicit probe LOD0, independently of water roughness.
     let sample = textureSampleLevel(reflection_probe, reflection_sampler, direction, 0.0);
     let probe = (1.0 / (sample.a + 9.999999974752427e-07)) * sample.rgb;
     return surface.fresnel * ((base_light * probe) * input.reflection_correction);
@@ -291,8 +234,6 @@ fn native_water_compose(
     return fma(reflected, vec3<f32>(surface.depth_amount), refracted_diffuse);
 }
 
-// Every lit water PS computes fog per pixel and multiplies its contribution
-// by water depth_amount. A vertex fog varying or ordinary opaque fog differs.
 fn native_water_finish(
     input: NativeWaterVaryings, scene: NativeWaterScene,
     surface: NativeWaterSurface, lit: vec3<f32>,
@@ -334,12 +275,9 @@ fn native_water_fragment(
 
 struct NativeWaterDirectLight {
     direction: vec3<f32>,
-    radiance: vec3<f32>, // Before the third-band lightmap alpha visibility.
+    radiance: vec3<f32>,
 }
 
-// Common direct-light specular instructions in SUN/SPOT/SQUARE/ROUND/OMNI.
-// Original two power lobes, half-vector Fresnel and 1/(4 H.V); no epsilon or
-// denominator replacement. Material control vectors supply all authored values.
 fn native_water_direct_specular(
     surface: NativeWaterSurface, material: NativeWaterMaterial,
     direction: vec3<f32>, radiance: vec3<f32>, n_dot_l: f32,
@@ -356,8 +294,6 @@ fn native_water_direct_specular(
     return radiance * factor;
 }
 
-// This tail is shared by all five native direct-light programs. Shape, cookie
-// and distance attenuation are computed in their separate functions below.
 fn native_water_direct_fragment(
     input: NativeWaterVaryings, scene: NativeWaterScene, material: NativeWaterMaterial,
     light: NativeWaterDirectLight,
@@ -375,7 +311,6 @@ fn native_water_direct_fragment(
         normal01, normal_sampler01, float_z, float_z_sampler, refract_map, refract_sampler);
     let n_dot_l = clamp(dot(surface.normal, light.direction), 0.0, 1.0);
     let diffuse_light = fma(radiance, vec3<f32>(n_dot_l), base_light);
-    // The probe is corrected by base lighting; direct diffuse is excluded.
     let reflected = native_water_reflected(input, surface, base_light, reflection_probe, reflection_sampler);
     let composed = native_water_compose(input, surface, diffuse_light, reflected);
     let specular = native_water_direct_specular(surface, material, light.direction, radiance, n_dot_l);
@@ -433,8 +368,6 @@ fn native_water_cookie(
     return sample.rgb * sample.rgb;
 }
 
-// SPOT superellipse: cb0[88/89] shape, range-Z feather, capped inverse-square
-// distance attenuation and squared attenuationSampler t12/s12 cookie color.
 fn native_water_spot_fragment(
     input: NativeWaterVaryings, scene: NativeWaterScene, material: NativeWaterMaterial,
     light: NativeWaterProjectedLight, cone: NativeWaterSpotCone, cookie: NativeWaterSpotCookie,
@@ -461,7 +394,6 @@ fn native_water_spot_fragment(
         refract_map, refract_sampler, lightmap, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-// SQUARE uses separate absolute U/V feathers and range-Z; no superellipse.
 fn native_water_square_fragment(
     input: NativeWaterVaryings, scene: NativeWaterScene, material: NativeWaterMaterial,
     light: NativeWaterProjectedLight, cookie: NativeWaterSpotCookie,
@@ -486,7 +418,6 @@ fn native_water_square_fragment(
         refract_map, refract_sampler, lightmap, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-// ROUND uses projected radial distance plus range-Z and no cookie texture.
 fn native_water_round_fragment(
     input: NativeWaterVaryings, scene: NativeWaterScene, material: NativeWaterMaterial,
     light: NativeWaterProjectedLight,
@@ -509,7 +440,6 @@ fn native_water_round_fragment(
         refract_map, refract_sampler, lightmap, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-// OMNI uses actual light distance for its range, without projective matrices.
 fn native_water_omni_fragment(
     input: NativeWaterVaryings, scene: NativeWaterScene, material: NativeWaterMaterial,
     light: NativeWaterPointLight,

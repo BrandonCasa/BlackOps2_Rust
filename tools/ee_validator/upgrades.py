@@ -73,8 +73,6 @@ def incense(client):
             continue
         x, y, z = point
         r = distance(point, [0, 0, 0])
-        # The western bank is higher than the smoke source. Shoot through the
-        # upper plume from farther back to keep the wind aimed toward the mound.
         back = (13, 6, 6)[i]
         approach = [x + back*x/r, y - 1, z + back*z/r]
         point = [x, y + 1, z]
@@ -91,7 +89,7 @@ def rotate(client, kind, key, goal):
     value = state["staffs"][field][key]
     label = f"excavation lever {key}" if lever else f"{key} electrical panel"
     target = target_of(state, kind, key)
-    # A crowd can push the player off the prompt between successive turns.
+    # Crowds can push the player off the prompt between turns.
     for _ in range(4):
         turns = (value - goal if lever else goal - value) % 4
         if not turns:
@@ -112,8 +110,7 @@ def lightning(client):
     for i, chord in enumerate(("ace", "egb", "dfa")):
         if client.state()["staffs"]["chords"] > i:
             continue
-        # Zombies can intercept bolts. Replay missing notes, stopping as soon
-        # as the keyboard accepts the chord so we never start the next one early.
+        # An intercepted bolt can leave a chord incomplete.
         for note in chord * 3:
             if fire_at(client, keys[note], f"Play lightning note {note}")["chords"] > i:
                 break
@@ -176,8 +173,7 @@ def church(client):
     points = dict(state["church"])
     torches = state["torches"]
     remaining = set(torches)
-    # Find sightlines before starting the 15-second torch window. A pillar can
-    # block a subset, so group shots by their shared firing positions.
+    # Pillars can block sightlines during the 15 s torch window.
     views = {}
     for xs in ((9, 12, 15, 18), (3, 6, 21, 24)):
         probes = client.rpc("origins/validator/jump_probes", [
@@ -225,7 +221,6 @@ def upgrades(client):
     state = client.state()
     site = state["portals"]["gramophone"]
     if site and state["player"]["feet"][0] < 200:
-        # A previous attempt may have stopped between transit and retrieval.
         client.wait(lambda s: s["portals"]["entrances"][site-1] == "Open", seconds=20)
         target = target_of(state, "gramophone", site)
         stage_near(client, target, "gramophone retrieval", focus=True)
@@ -233,8 +228,6 @@ def upgrades(client):
             raise ValidationFailure("Gramophone was not retrieved")
     for index, chamber, surface in ((1, ice, stones), (2, wind, incense),
                                     (3, lightning, panels), (0, fire, church)):
-        # Resume from observed gameplay. A completed staff can already be back
-        # on its pedestal after a swap, and a charging staff is out of inventory.
         state = client.state()
         staff = state["staffs"]
         inside = state["player"]["feet"][0] > 200

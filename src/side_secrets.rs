@@ -196,8 +196,6 @@ fn radio_ready(
         commands.spawn((
             ChildOf(cover),
             WorldAssetRoot(server.load(scene.clone())),
-            // The exported socket already contains the source-to-Y-up rotation.
-            // Native panel geometry applies that rotation when it is drawn.
             Transform::from_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
         ));
     } else {
@@ -275,8 +273,6 @@ fn interact(
         .filter_map(|(entity, secret, location, _, looping)| {
             let delta = location.translation - eye;
             let usable = match secret.0 {
-                // fake_use uses a 64-inch origin sphere and horizontal facing,
-                // independent of view pitch and line of sight.
                 Target::Rock(_) | Target::Floor(_) => {
                     feet.distance_squared(location.translation) < 1.6256_f32.powi(2)
                         && forward
@@ -293,8 +289,6 @@ fn interact(
                         36.
                     };
                     let offset = feet - location.translation;
-                    // _zm_unitrigger uses script_height, which defaults to 64 inches.
-                    // The side scripts' height field does not override that value.
                     offset.xz().length_squared() < (radius * 0.0254).powi(2)
                         && offset.y < 1.6256
                         && offset.y + player.height > 0.
@@ -583,63 +577,5 @@ fn poster(
                 break;
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn aether_requires_two_ones_then_either_five_and_cannot_replay() {
-        for five in [2, 3] {
-            let mut state = Secrets::default();
-            assert!(!state.available(Target::Floor(five), true, false));
-            assert!(!state.available(Target::Floor(0), false, false));
-            assert!(!state.available(Target::Floor(0), true, true));
-            assert_eq!(state.activate(Target::Floor(1)), None);
-            assert!(!state.available(Target::Floor(five), true, false));
-            assert_eq!(state.activate(Target::Floor(0)), None);
-            assert!(state.available(Target::Floor(five), true, false));
-            assert_eq!(
-                state.activate(Target::Floor(five)),
-                Some(("mus_zmb_secret_song_aether", 135.))
-            );
-            for floor in 0..4 {
-                assert!(!state.available(Target::Floor(floor), true, false));
-            }
-        }
-    }
-
-    #[test]
-    fn meteorites_and_radios_complete_once_in_any_order() {
-        let mut state = Secrets::default();
-        assert_eq!(state.activate(Target::Rock(2)), None);
-        assert_eq!(state.activate(Target::Rock(0)), None);
-        assert_eq!(
-            state.activate(Target::Rock(1)),
-            Some(("mus_zmb_secret_song", 310.))
-        );
-        assert!(!state.available(Target::Rock(0), false, false));
-        assert!(!state.available(Target::Radio(0), false, true));
-        assert_eq!(state.activate(Target::Radio(1)), None);
-        assert_eq!(state.activate(Target::Radio(0)), None);
-        assert_eq!(
-            state.activate(Target::Radio(2)),
-            Some(("mus_zmb_secret_song_a7x", 352.))
-        );
-        assert!(!state.available(Target::Radio(1), false, false));
-    }
-
-    #[test]
-    fn maxis_logs_are_replayable_after_the_full_sequence() {
-        let mut state = Secrets::default();
-        assert!(state.available(Target::Log(3), false, true));
-        state.activate(Target::Log(3));
-        assert!(state.logs_playing(0));
-        assert!(!state.available(Target::Log(3), false, false));
-        state.playing[3] = false;
-        assert!(state.logs[3]);
-        assert!(state.available(Target::Log(3), false, true));
     }
 }

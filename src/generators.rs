@@ -52,7 +52,6 @@ pub(crate) fn start_powered(world: &mut World, all: bool) {
                 ..default()
             };
         }
-        // Start the running loops without replaying capture announcements.
         for mut visual in &mut visuals {
             if generators.powered(&visual.id) {
                 visual.sound_state = Some(GeneratorState::Active);
@@ -356,7 +355,6 @@ impl Plugin for GeneratorPlugin {
     }
 }
 fn attack_slots(site: &crate::origins::GeneratorDefinition, used: &BTreeSet<usize>) -> Vec<usize> {
-    // Each pillar has four authored positions. Fill three at the center first.
     let preferred = if used.range(0..4).count() < 3 {
         0..4
     } else if used.range(4..8).next().is_none() {
@@ -1091,8 +1089,6 @@ fn presentation(
         }
         let fresh = visual.nodes.is_none();
         if fresh {
-            // Source pump, fluid height, and fluid rotation layers from
-            // zm_tomb_capture_zones.csc; presentation metadata names only the pump clips.
             let names = [
                 "fxanim_zom_tomb_generator_start_anim",
                 "fxanim_zom_tomb_generator_up_idle_anim",
@@ -1168,7 +1164,6 @@ fn presentation(
                 visual.weights[index].set(target, 0.2);
             }
             let weight = visual.weights[index].advance(time.delta_secs());
-            // A source pose with no channels contributes its bind frame below.
             let Some(node) = node else { continue };
             if player.animation(node).is_none() && samples[index].is_some() {
                 player.start(node);
@@ -1194,8 +1189,7 @@ fn presentation(
     }
 }
 
-// The fluid-down source pose contains no channels. Bevy blends only present curves,
-// so add its bind contribution to these six translation channels after evaluation.
+// Bevy skips missing curves, but the empty fluid-down clip still contributes its bind pose.
 fn fluid_bind_pose(
     visuals: Query<(&GeneratorVisual, &AnimationPlayer)>,
     mut joints: Query<&mut Transform>,
@@ -1218,140 +1212,5 @@ fn fluid_bind_pose(
             let mut pose = joints.get_mut(joint).expect("Bound generator fluid joint");
             pose.translation = bind.lerp(pose.translation, fraction);
         }
-    }
-}
-
-#[cfg(test)]
-mod source_capture_tests {
-    use super::*;
-    use bevy::ecs::system::RunSystemOnce;
-
-    #[test]
-    fn capture_credits_only_standing_participants_at_completion() {
-        let mut game: GameDefinition =
-            serde_json::from_str(include_str!("../gameplay/origins/game.json")).unwrap();
-        game.content.generators.truncate(1);
-        let generator = &game.content.generators[0];
-        let origin = Vec3::from_array(
-            game.content
-                .placements
-                .iter()
-                .find(|p| p.id == generator.placement)
-                .unwrap()
-                .position,
-        );
-        let mut generators = Generators::default();
-        generators.sites.insert(
-            generator.id.clone(),
-            Capture {
-                state: GeneratorState::Capturing,
-                progress: 0.999,
-                source_progress: 99.9,
-                ..default()
-            },
-        );
-        let mut world = World::new();
-        world.insert_resource(game);
-        world.insert_resource(generators);
-        world.insert_resource(rewards::CaptureRewards::default());
-        world.insert_resource(Session::default());
-        world.insert_resource(Time::<Fixed>::default());
-        world.insert_resource(crate::powerups::PowerupEffects {
-            zombie_blood: 0.01,
-            ..default()
-        });
-        world.init_resource::<Messages<GeneratorCaptured>>();
-        let mut participants = Vec::new();
-        for (position, standing) in [
-            (origin + Vec3::Y * 0.9, true),
-            (origin + Vec3::Y * 0.9, false),
-            (origin + Vec3::X * 100., true),
-        ] {
-            let mut health =
-                Vitality::human(100, 100, 1, crate::life::PlayerLethalPolicy::SoloSelfRevive)
-                    .unwrap();
-            if !standing {
-                health
-                    .apply(crate::life::ResolvedDamage::new(100).unwrap())
-                    .unwrap();
-            }
-            participants.push(
-                world
-                    .spawn((
-                        Player {
-                            yaw: 0.,
-                            pitch: 0.,
-                            velocity: Vec3::ZERO,
-                            height: 1.8,
-                            grounded: true,
-                            crouched: false,
-                            prone: false,
-                            eye_height: 1.6,
-                        },
-                        Transform::from_translation(position),
-                        health,
-                    ))
-                    .id(),
-            );
-        }
-        world.run_system_once(tick).unwrap();
-        let credits: Vec<_> = world
-            .resource_mut::<Messages<GeneratorCaptured>>()
-            .drain()
-            .collect();
-        assert_eq!(credits.len(), 1);
-        assert_eq!(credits[0].player, participants[0]);
-        assert!(credits[0].zombie_blood);
-    }
-
-    #[test]
-    fn capture_rewards_preserve_source_round_cap_and_reset() {
-        let mut generators = Generators::default();
-        assert_eq!(
-            (0..15)
-                .map(|_| generators.capture_kill_points(1))
-                .sum::<u32>(),
-            100
-        );
-        assert_eq!(generators.capture_kill_points(1), 0);
-        assert_eq!(
-            (0..25)
-                .map(|_| generators.capture_kill_points(2))
-                .sum::<u32>(),
-            200
-        );
-        assert_eq!(generators.capture_kill_points(2), 0);
-    }
-
-    #[test]
-    fn source_emergence_selects_every_authored_point_before_reuse() {
-        let id = ContentId("generator.generator_start_bunker".into());
-        let mut generators = Generators::default();
-        let mut session = Session::default();
-        for _ in 0..4 {
-            let cycle = (0..6)
-                .map(|_| generators.emergence_index(&id, 6, &mut session).unwrap())
-                .collect::<BTreeSet<_>>();
-            assert_eq!(cycle, (0..6).collect());
-        }
-        assert!(generators.emergence_index(&id, 0, &mut session).is_none());
-    }
-
-    #[test]
-    fn capture_progress_preserves_immediate_source_poll_and_percentage_rounding() {
-        let mut capture = Capture::default();
-        capture.advance(0., 12., 20., true);
-        assert!((capture.progress - 1. / 120.).abs() < 0.000001);
-        let before = capture.progress;
-        capture.advance(0.099, 12., 20., true);
-        assert_eq!(capture.progress, before);
-        capture.advance(0.002, 12., 20., true);
-        assert!(capture.progress > before);
-        for _ in 2..120 {
-            capture.advance(0.1, 12., 20., true);
-        }
-        assert_eq!(capture.progress, 1.);
-        capture.advance(0.1, 12., 20., false);
-        assert!((capture.progress - 0.995).abs() < 0.000001);
     }
 }

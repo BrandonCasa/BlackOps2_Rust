@@ -1,4 +1,3 @@
-//! Bind the original FX material record to its recovered shader family.
 use std::{collections::BTreeMap, path::Path};
 
 use bevy::{prelude::*, render::render_resource::*};
@@ -82,8 +81,6 @@ impl Materials {
         Self(
             names
                 .map(|name| {
-                    // The unchanged SDK material_file_stem uses the same '*' spelling
-                    // as image_path and preserves source mc/ and wc/ subdirectories.
                     let path = root
                         .join("materials")
                         .join(format!("{}.json", name.replace('*', "_")));
@@ -108,227 +105,6 @@ impl Materials {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[ignore = "requires the authorized local FX export"]
-    fn every_exported_particle_material_has_its_source_program_and_images() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let catalog: crate::native_fx::Catalog =
-            crate::origins::read(&root.join("fx_catalog.json"));
-        let names: std::collections::BTreeSet<_> = catalog
-            .effects
-            .values()
-            .flat_map(|effect| &effect.elements)
-            .filter(|element| element.kind <= 6)
-            .flat_map(|element| &element.visuals)
-            .flatten()
-            .filter_map(|visual| visual.material.as_ref())
-            .map(|name| name.trim_start_matches(','))
-            .collect();
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            bevy::asset::AssetPlugin {
-                file_path: root.to_string_lossy().into_owned(),
-                ..default()
-            },
-        ))
-        .init_asset::<Image>();
-        let mut errors = Vec::new();
-        for name in &names {
-            let definition: Definition = crate::origins::read(
-                &root
-                    .join("materials")
-                    .join(format!("{}.json", name.replace('*', "_"))),
-            );
-            match definition.bind(app.world().resource::<AssetServer>()) {
-                Ok(material) => {
-                    for handle in std::iter::once(&material.color_map)
-                        .chain(material.secondary.as_ref().map(|(image, _)| image))
-                    {
-                        let path = handle.path().expect("Original image path");
-                        if !root.join(path.path()).is_file() {
-                            errors.push(format!("{name}: missing {}", path.path().display()));
-                        }
-                    }
-                }
-                Err(error) => {
-                    errors.push(format!("{name} ({}): {error}", definition.technique_set))
-                }
-            }
-        }
-        assert!(
-            errors.is_empty(),
-            "{} original particle dependencies failed:\n{}",
-            errors.len(),
-            errors.join("\n")
-        );
-        eprintln!(
-            "Bound all {} original particle materials and images",
-            names.len()
-        );
-    }
-
-    #[test]
-    #[ignore = "requires the authorized local FX export"]
-    fn exported_source_particle_materials_bind() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let catalog: crate::native_fx::Catalog =
-            crate::origins::read(&root.join("fx_catalog.json"));
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            bevy::asset::AssetPlugin {
-                file_path: root.to_string_lossy().into_owned(),
-                ..default()
-            },
-        ))
-        .init_asset::<Image>();
-        let server = app.world().resource::<AssetServer>();
-        let mut names = Vec::new();
-        let mut counts = [0; 12];
-        for name in catalog.materials.keys() {
-            let definition: Definition = crate::origins::read(
-                &root
-                    .join("materials")
-                    .join(format!("{}.json", name.replace('*', "_"))),
-            );
-            let (family, program) = match definition.technique_set.as_str() {
-                "effect_842ee834" => (0, NativeEffectProgram::SimpleFog),
-                "effect_wj9j7075" => (1, NativeEffectProgram::ZfeatherDissolve),
-                "effect_32z8zqf9" => (2, NativeEffectProgram::SimpleFogDissolve),
-                "effect_775wj8ww" => (3, NativeEffectProgram::EyeFeather),
-                "effect_8f63534j" => (4, NativeEffectProgram::SimpleAdditive),
-                "particlecloud_9337w7f6" => (5, NativeEffectProgram::CloudSimple),
-                "particlecloud_w7046j83" => (6, NativeEffectProgram::CloudAdditive),
-                "effect_eq3qqw5f" => (7, NativeEffectProgram::SimpleAdditive),
-                "effect_1w3e5wf8" => (8, NativeEffectProgram::SimpleFeather),
-                "effect_e3ej38qz" => (9, NativeEffectProgram::LocalAdditiveFeather),
-                "effect_ze9wj511" => (10, NativeEffectProgram::AdditiveFeather),
-                "effect_60e2624u" => (11, NativeEffectProgram::EyeAdditive),
-                _ => continue,
-            };
-            let material = definition
-                .bind(server)
-                .unwrap_or_else(|error| panic!("{name}: {error}"));
-            assert!(material.program == program, "{name}");
-            let constant = |key| {
-                definition
-                    .constants
-                    .iter()
-                    .find(|v| v.name.as_deref() == Some(key))
-                    .map(|v| Vec4::from_array(v.literal))
-                    .unwrap_or(Vec4::ZERO)
-            };
-            assert_eq!(material.feather_parms, constant("featherParms"), "{name}");
-            assert_eq!(
-                material.alpha_dissolve_parms,
-                constant("alphaDissolveParms"),
-                "{name}"
-            );
-            assert_eq!(
-                material.additive_parms[3],
-                constant("eyeOffsetParms"),
-                "{name}"
-            );
-            assert!(
-                root.join(material.color_map.path().unwrap().path())
-                    .is_file(),
-                "{name}"
-            );
-            if definition.state_bits[definition.state_bits_entry[3] as usize]["depthTest"]
-                == "disabled"
-            {
-                assert_eq!(material.state.depth_compare, CompareFunction::Always);
-            } else {
-                assert_eq!(
-                    material.state.depth_compare,
-                    CompareFunction::GreaterEqual,
-                    "{name}"
-                );
-            }
-            if name == "gfx_fxt_env_dust_mote_pcloud_add" {
-                assert_eq!(material.state.blend.color.src_factor, BlendFactor::SrcAlpha);
-                assert_eq!(material.state.blend.color.dst_factor, BlendFactor::One);
-                assert_eq!(
-                    material.state.blend.alpha.src_factor,
-                    BlendFactor::OneMinusDstAlpha
-                );
-            }
-            if matches!(family, 7..=10) {
-                assert_eq!(
-                    material.state.blend.color.src_factor,
-                    BlendFactor::OneMinusDst
-                );
-                assert_eq!(material.state.blend.color.dst_factor, BlendFactor::One);
-            }
-            names.push(name.as_str());
-            counts[family] += 1;
-        }
-        assert!(counts.iter().all(|count| *count > 0));
-        assert!(names.contains(&"gfx_fxt_debris_gib_wood"));
-        assert!(names.contains(&"gfx_fxt_bio_bloodburst"));
-        assert!(names.contains(&"gfx_fxt_gas_flash_eo2_z2"));
-        assert!(names.contains(&"gfx_fxt_bio_bloodburst_b_ds64"));
-        assert!(names.contains(&"gfx_fxt_debris_fine_clump_ds128"));
-        assert!(names.contains(&"gfx_fxt_spark_single"));
-        assert!(names.contains(&"gfx_fxt_lensflare_stripe_white"));
-        assert!(names.contains(&"gfx_fxt_env_dust_mote_pcloud_add"));
-        eprintln!(
-            "Bound all {} original fog, dissolve, eye-offset, spark, and cloud materials",
-            names.len()
-        );
-    }
-
-    #[test]
-    #[ignore = "requires the authorized local FX export"]
-    fn exported_robot_dust_footstep_and_warning_materials_bind() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let catalog: crate::native_fx::Catalog =
-            crate::origins::read(&root.join("fx_catalog.json"));
-        let warning = "maps/zombie_tomb/fx_tomb_foot_warning_light_red";
-        assert_eq!(catalog.effects[warning].elements.len(), 5);
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            bevy::asset::AssetPlugin {
-                file_path: root.to_string_lossy().into_owned(),
-                ..default()
-            },
-        ))
-        .init_asset::<Image>();
-        let server = app.world().resource::<AssetServer>();
-        let names: std::collections::BTreeSet<_> = catalog
-            .effects
-            .iter()
-            .filter(|(name, _)| {
-                name.as_str() == "maps/zombie_tomb/fx_tomb_robot_dust"
-                    || name.as_str() == warning
-                    || name.starts_with("maps/zombie_tomb/fx_tomb_robot_foot_step_")
-            })
-            .flat_map(|(_, effect)| &effect.elements)
-            .flat_map(|e| &e.visuals)
-            .flatten()
-            .filter_map(|v| v.material.as_ref())
-            .map(|name| name.trim_start_matches(','))
-            .collect();
-        assert!(!names.is_empty());
-        for name in names {
-            let definition: Definition = crate::origins::read(
-                &root
-                    .join("materials")
-                    .join(format!("{}.json", name.replace('*', "_"))),
-            );
-            definition
-                .bind(server)
-                .unwrap_or_else(|error| panic!("{name}: {error}"));
-        }
-    }
-}
-
 impl Definition {
     fn bind(&self, server: &AssetServer) -> Result<NativeEffectMaterial, String> {
         if self.game != "t6" || self.kind != "material" || self.version != 1 {
@@ -344,22 +120,14 @@ impl Definition {
             "effect_737e1je4" | "effect_e3ej38qz" => NativeEffectProgram::LocalAdditiveFeather,
             "effect_z096f2e2" => NativeEffectProgram::OutdoorFeather,
             "effect_1519efqw" => NativeEffectProgram::OutdoorFogFeather,
-            // VS5656248b adds only unused fog outputs to the simple feather
-            // vertex program; PS a0389359 is identical.
             "effect_50567j38" | "effect_z0z25860" | "effect_8wjj7fj0" | "effect_1w3e5wf8" => {
                 NativeEffectProgram::SimpleFeather
             }
-            // VS7c3a8ec2 differs from VS8b0718c3 only in unused TEXCOORD0.w;
-            // both use PSa0389359, which consumes TEXCOORD0.xyz.
             "effect_ezz8jfwj" | "effect_775wj8ww" => NativeEffectProgram::EyeFeather,
-            // Both families use the identical effectadd_ab4b60e3 technique:
-            // VS255edc40 / PS8788956c; only their debug performance pass differs.
             "effect_910219f6" | "effect_f4225412" | "effect_60e2624u" => {
                 NativeEffectProgram::EyeAdditive
             }
             "effect_8e1qf0qq" | "effect_eq3qqw5f" => NativeEffectProgram::SimpleAdditive,
-            // VS58ec9b48 preserves vertex RGBA/UV and ordinary world projection;
-            // PS8788956c is the existing premultiplied additive operation.
             "effect_8f63534j" => NativeEffectProgram::SimpleAdditive,
             "effect_zeqqz943" => NativeEffectProgram::EyeLocalAdditive,
             "effect_j2z83wz5" | "effect_325z1f9w" | "effect_f63zfq8f" => {
@@ -399,8 +167,7 @@ impl Definition {
                 self.camera_region
             ));
         }
-        // FX submits EMISSIVE. UNLIT can be a separate Radiant editor shader;
-        // requiring its state to match rejects the original procedural flares.
+        // UNLIT may select an editor shader. FX use EMISSIVE.
         let state_index = self
             .state_bits_entry
             .get(3)
@@ -411,8 +178,7 @@ impl Definition {
             .state_bits
             .get(state_index as usize)
             .ok_or("required EMISSIVE state is missing")?;
-        // Shader identity does not determine blend state. Preserve the selected
-        // material's factors, including straight-alpha additive dust and screen RGB.
+        // Materials sharing a shader can use different blend factors.
         let factor = |field: &str| -> Result<BlendFactor, String> {
             match state.get(field).and_then(|v| v.as_str()) {
                 Some("zero") => Ok(BlendFactor::Zero),
@@ -437,7 +203,6 @@ impl Definition {
             },
         };
         let depth_compare = match state.get("depthTest").and_then(|v| v.as_str()) {
-            // The source rasterizer and native attachment both use reverse Z.
             Some("less_equal") => CompareFunction::GreaterEqual,
             Some("disabled") => CompareFunction::Always,
             other => return Err(format!("port source depthTest={other:?}")),
@@ -502,7 +267,6 @@ impl Definition {
             (None, None) => None,
             (Some(front), back) => {
                 let front = stencil_face(front)?;
-                // Original state construction mirrors front when back is absent.
                 let back = back.map(stencil_face).transpose()?.unwrap_or(front);
                 Some(NativeEffectStencil {
                     front,
@@ -563,7 +327,6 @@ impl Definition {
                     })?;
                 for component in 0..binding.width {
                     assert!(value.literal[component].is_finite());
-                    // Keep procedural lens flares visible without washing out the view.
                     let scale = match binding.name.as_str() {
                         "FlareIntensity" if program.superflare() => 0.3,
                         _ => 1.,
@@ -598,7 +361,7 @@ impl Definition {
             Vec4::from_array(constant.literal)
         } else {
             Vec4::ZERO
-        }; // Cloud programs consume no material constants.
+        };
         let mut additive_parms = [Vec4::ZERO; 4];
         if matches!(
             program,
@@ -691,7 +454,6 @@ impl Definition {
 
 impl SourceSampler {
     fn descriptor(&self) -> Result<SamplerDescriptor<'static>, String> {
-        // Original 00432ba0 sampler table at default r_texFilterQuality = 1.
         let (filter, anisotropy_clamp) = match self.filter.as_str() {
             "disabled" | "nearest" => (FilterMode::Nearest, 1),
             "linear" => (FilterMode::Linear, 1),

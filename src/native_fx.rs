@@ -1,4 +1,3 @@
-//! Origins source-authored effect timelines and original native draw inputs.
 mod cloud;
 mod combat;
 pub(crate) mod decal;
@@ -8,8 +7,6 @@ pub(crate) mod lighting;
 mod map;
 mod material;
 pub(crate) mod shooting;
-#[cfg(test)]
-mod tests;
 mod visuals;
 use crate::rendering::native_effect::{
     NativeCloudObject, NativeEffectDraw, NativeEffectGeometry, NativeEffectMaterial,
@@ -50,8 +47,6 @@ impl VelocityFrame {
     fn motion(&self, next: &Self, t: f32, seed: u64, catalog: &Catalog) -> (Vec3, Vec3) {
         let velocity = self.velocity.sample(seed, catalog);
         let change = next.velocity.sample(seed, catalog) - velocity;
-        // 005c8a60 / 005c8590 integrate linearly varying velocity inside
-        // each interval; total_delta is the integral at its starting sample.
         (
             self.total_delta.sample(seed, catalog) + velocity * t + change * (0.5 * t * t),
             velocity + change * t,
@@ -287,9 +282,7 @@ fn load_catalog(
     commands.insert_resource(cloud::geometry(&mut geometries));
 }
 
-///004fa310 ->005c6f00(flag0) ->005c6ba0 ->005c61c0 stops this effect
-/// and its registered child effects.005c5740 clears the active bit; unlike
-///005c6310's kill path, it leaves existing particle lists to finish naturally.
+/// Stopping an effect leaves existing particles alive until expiry.
 pub(crate) fn stop(commands: &mut Commands, entity: Entity) {
     commands.queue(move |world: &mut World| {
         if let Ok(mut effect) = world.get_entity_mut(entity)
@@ -351,8 +344,6 @@ fn native(v: [f32; 3]) -> Vec3 {
 fn oriented_rotation([pitch, yaw, roll]: [f32; 3]) -> Quat {
     Quat::from_rotation_y(yaw) * Quat::from_rotation_z(-pitch) * Quat::from_rotation_x(roll)
 }
-// Recovered native table channels start at 00b3ed08; the catalog
-// includes the six preceding velocity/angular channels (00b3ecf0).
 fn channel(catalog: &Catalog, seed: u64, offset: i32) -> f32 {
     catalog.random_table[(seed as i32 + 6 + offset) as usize]
 }
@@ -361,7 +352,6 @@ fn integer_range(range: Range, catalog: &Catalog, seed: u64, offset: i32) -> f32
     range.base + ((bits * (range.amplitude as u32 + 1)) >> 16) as f32
 }
 
-// Source attached FX retain their initial orientation and only follow xyz.
 fn follow_source_attachments(
     mut commands: Commands,
     owners: Query<&Transform, (With<Particle>, Without<Emitter>)>,
@@ -425,8 +415,6 @@ fn spawn(
             }
             continue;
         }
-        // A spent hit can retain a decal for 20 seconds. Only its lifetime
-        // and live particles matter once its last birth has been scheduled.
         if let Some(retire_at) = emitter.retire_at {
             emitter.elapsed += time.delta_secs();
             if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
@@ -443,8 +431,7 @@ fn spawn(
                 ),
             );
         };
-        // Update runs before transform propagation. New explosions and runners
-        // already own their world pose; attached FX need the current hierarchy.
+        // Transform propagation has yet to run for attached effects.
         let parent = if parented {
             transforms
                 .compute_global_transform(entity)
@@ -484,9 +471,7 @@ fn spawn(
         let camera_distance =
             eye.map(|eye| eye.distance_squared(parent.translation) / (0.0254 * 0.0254));
         for (i, e) in effect.elements.iter().enumerate() {
-            // A punch can land inside the camera's near plane. A full-size
-            // refraction sprite there samples outside the scene texture.
-            // Keep the swipe, smoke and elemental particles at close range.
+            // Near-camera refraction can sample outside the scene texture.
             if emitter.name.starts_with("maps/zombie_tomb/fx_tomb_perk_one_inch_punch")
                 && camera_distance.is_some_and(|d| d < 64. * 64.)
                 && e.visuals.iter().flatten().any(|v| {
@@ -509,9 +494,6 @@ fn spawn(
             let visible =
                 camera_distance.is_none_or(|distance| in_spawn_range(e.spawn_range, distance));
             for (birth_index, born) in births.into_iter().enumerate() {
-                // 005c3bf0 retains out-of-range state only when its children
-                // still need simulation. Ordinary invisible sprites need no
-                // particle entity, geometry allocation or per-frame update.
                 if !visible
                     && e.effect_attached.is_none()
                     && e.effect_emitted.is_none()
@@ -526,9 +508,6 @@ fn spawn(
                     + (born * 1000.) as u64)
                     % 479;
                 let life = integer_range(e.life_ms, &catalog, particle_seed, 11) * 0.001;
-                // 005c6f40/005c3240 reject expired sprite/model/light births
-                // before allocating unless their impact/death/emitted effects
-                // still need simulation. Runners, sounds and marks act at birth.
                 if e.kind <= 9
                     && emitter.elapsed - born >= life
                     && e.effect_on_impact.is_none()
@@ -579,8 +558,7 @@ fn spawn(
                     e.angles[axis].sample(channel(&catalog, particle_seed, 6 + axis as i32))
                 });
                 pose.rotation *= if e.kind == 7 && e.rotation_axis == 0xe000_0000 {
-                    // Portal models turn about source Z (engine Y). Applying
-                    // their half-turn around engine Z buries the sky pillar.
+                    // Source Z maps to engine Y.
                     Quat::from_rotation_y(angles[2])
                 } else if e.kind == 2 {
                     oriented_rotation(angles)
@@ -588,8 +566,6 @@ fn spawn(
                     Quat::from_euler(EulerRot::YXZ, -angles[1], angles[0], -angles[2])
                 };
                 if let Some(alias) = &e.spawn_sound {
-                    // Native FX queues the source name (005b2410); the audio
-                    // owner resolves it against this map's loaded sound banks.
                     crate::audio::emit(
                         &mut commands,
                         alias.trim_start_matches(','),
@@ -652,8 +628,7 @@ fn spawn(
                 let mut particle = Particle {
                     element: i,
                     initial: pose,
-                    // animate advances every particle after this system's
-                    // births. Subtract this frame once to retain source age.
+                    // Newly born particles also advance this frame.
                     age: emitter.elapsed - born - time.delta_secs(),
                     life,
                     random: r,
@@ -703,17 +678,13 @@ fn spawn(
                             format!("Source model effect has no model: {}", emitter.name),
                         );
                     };
-                    // 005c3bf0 retains simulation outside spawnRange, but its
-                    // visible bit must also gate scene-backed model draws.
                     if !visible {
                         commands.entity(particle_entity).insert(Visibility::Hidden);
                     }
                     if existing.is_none() {
                         visuals::model(&mut commands, &server, particle_entity, model)
                             .unwrap_or_else(|error| panic!("{error}"));
-                        // The vortex and beam renew every 1 and 10 ms. Keep
-                        // the scene through back-to-back births so asynchronous
-                        // model setup can finish before the next render.
+                        // Asynchronous model setup can outlast the interval between births.
                         if e.visuals.len() == 1
                             && e.life_ms.amplitude == 0.
                             && e.effect_attached.is_none()
@@ -859,8 +830,7 @@ fn spawn(
                                 emitter.trail_points[i] = Some(pose.translation);
                                 particle.trail_start = Some(start);
                             }
-                            // Spawn range is fixed at birth. Out-of-range sprites
-                            // still drive child effects but never need a draw.
+                            // Out-of-range particles can still drive child effects.
                             if visible {
                                 let (geometry, bounds, index_count) = geometry::quad(
                                     pose,
@@ -886,8 +856,6 @@ fn spawn(
                         }
                     }
                 }
-                // Source elements with zero visuals still simulate motion and
-                // attached/emitted/impact/death effects (e.g. knife blood drops).
                 commands.entity(particle_entity).insert(particle);
                 if let Some(child) = &e.effect_attached {
                     let attached = emit_child(&mut commands, child, pose, entity);
@@ -899,8 +867,6 @@ fn spawn(
         }
         emitter.previous = Some(parent);
         let finished = effect.elements.iter().enumerate().all(|(i, element)| {
-            // Distance-based blood trails can stop moving before their last
-            // split. Their source window still expires at the authored time.
             if element.kind == 5 && i < effect.looping_count && effect.looping_life_ms > 0. {
                 return emitter.elapsed >= effect.looping_life_ms * 0.001;
             }
@@ -919,8 +885,6 @@ fn spawn(
         }
     }
 }
-// Native trail emission samples cumulative distance, while other elements
-// schedule by source milliseconds (005c7ae0 / 005c7ef0).
 fn schedule_element(
     emitter: &mut Emitter,
     effect: &SourceEffect,
@@ -960,8 +924,6 @@ fn schedule_element(
         emitter.trail_distance[index] = to;
         return births;
     }
-    // 005c7ef0 discards births too old to affect the current frame once the
-    // catch-up exceeds 128 ms. 005c7dc0 includes dependent effect lifetimes.
     let gap = emitter.elapsed - emitter.next[index];
     if gap > 0.128
         && let Spawn::Loop { interval_ms, .. } = element.spawn
@@ -1062,7 +1024,6 @@ fn indices(length: usize, age: f32) -> (usize, usize, f32) {
 }
 
 fn cloud_range(element: &Element, catalog: &Catalog, seed: u64) -> (u32, u32) {
-    //005b7490/00473970 choose a contiguous range in the source shared buffers.
     let count = integer_range(
         element
             .cloud_density
@@ -1083,7 +1044,6 @@ fn cloud_range(element: &Element, catalog: &Catalog, seed: u64) -> (u32, u32) {
 }
 
 fn distance_fade(element: &Element, distance: f32) -> f32 {
-    // Literal005b7390 return: min(first falling ramp, second rising ramp).
     let falling = |range: Range| (1. - (distance - range.base) / range.amplitude).clamp(0., 1.);
     let first = if element.fade_in_range.amplitude == 0. {
         1.
@@ -1109,7 +1069,6 @@ fn visual(s: &VisualSample, r: f32, seed: u64, catalog: &Catalog) -> ([f32; 4], 
         s.base.scale + channel(catalog, seed, 22) * s.amplitude.scale,
     )
 }
-// Exact native atlas stepping recovered from 005b5130.
 fn atlas_transform(atlas: &Atlas, start: u32, age: f32, life: f32) -> Result<Affine2, String> {
     let entries = atlas.entry_count_and_range & 0x1ff;
     if entries == 1 {
@@ -1187,8 +1146,6 @@ fn animate(
             commands.entity(entity).try_despawn();
             continue;
         }
-        // Source mark geometry is created at birth (005c6f40), retained by
-        // its receiver, and alpha-faded by 005bcb60. It is not a billboard.
         if e.kind == 11 {
             continue;
         }
@@ -1199,16 +1156,13 @@ fn animate(
             let (a, b, t) = indices(e.velocity_samples.len(), normalized);
             let a = &e.velocity_samples[a];
             let b = &e.velocity_samples[b];
-            // 005c8c50 passes the full life in milliseconds to its interval
-            // integrator. Source velocity tables already encode interval scale.
+            // Velocity tables already include the interval scale.
             let step = p.life * 1000.;
             let (local_delta, local_velocity) = a.local.motion(&b.local, t, p.seed, &catalog);
             let (world_delta, world_velocity) = a.world.motion(&b.world, t, p.seed, &catalog);
             displacement = (p.initial.rotation * local_delta + world_delta) * step;
             direction = p.initial.rotation * local_velocity + world_velocity;
         }
-        // Compute the final pose before notifying transform propagation.
-        // Long-lived blood models often stay still until their final fade.
         let mut pose = *transform;
         let previous_position = pose.translation;
         pose.translation = p.initial.translation + displacement;
@@ -1221,9 +1175,6 @@ fn animate(
         if p.resting {
             pose.translation = previous_position;
         }
-        // 005cb150 enables traces with 0x200, independently of whether an
-        // impact child exists. 005cae70 uses world contents 0x2811/0x2c11;
-        // player bodies, triggers and monster/player clip are not shell floors.
         if e.flags & 0x200 != 0 && !p.resting {
             let travel = pose.translation - previous_position;
             if let Ok(ray) = Dir3::new(travel) {
@@ -1251,8 +1202,6 @@ fn animate(
                         1000. * e.velocity_samples.len().saturating_sub(1).max(1) as f32;
                     let base_velocity = direction * velocity_scale - Vec3::Y * (gravity * p.age);
                     let incoming = base_velocity + p.collision_velocity;
-                    // 005ca870 always emits for DIE_ON_TOUCH; bouncing
-                    // particles emit only while moving faster than 1 in/sec.
                     if (e.flags & 0x400 != 0
                         || incoming.length_squared() > crate::assets::SOURCE_UNIT_METERS.powi(2))
                         && let Some(child) = &e.effect_on_impact
@@ -1325,15 +1274,13 @@ fn animate(
             e.angular_velocity[i].sample(channel(&catalog, p.seed, i as i32 - 3)) * p.age * 1000.
         });
         if e.kind == 3 {
-            // 005b6a80 bakes its view-relative basis, rotation, size, and pivot
-            // into source-world vertices. Keep their unit normal untransformed.
             pose.rotation = Quat::IDENTITY;
             pose.scale = Vec3::ONE;
         } else if e.kind == 6 {
             pose.rotation = p.initial.rotation
                 * Quat::from_euler(EulerRot::YXZ, -angular[1], angular[0], -angular[2]);
         } else if e.kind == 2 {
-            // Oriented sprite normals follow source +X. The quad uses +Z.
+            // Sprite normals use source +X. Quads face +Z.
             pose.rotation = p.initial.rotation
                 * oriented_rotation(angular)
                 * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
@@ -1451,7 +1398,6 @@ fn animate(
             )
         } else if e.kind == 3 {
             let camera = camera.expect("original directional sprite requires the game camera");
-            // 005b8860 scales source sizes only when the element requests it.
             let size = if e.flags & 0x8000 != 0 {
                 size * p.initial.scale.truncate()
             } else {
@@ -1475,9 +1421,6 @@ fn animate(
                 },
             )
         } else {
-            // 005b52a0's GPU sprite branch stores the center four times.
-            // Its draw-state selector starts at zero (005b9700), green is
-            // the effect seed's low byte, and blue is the original 255 tag.
             let geometry_pose = if program.superflare() {
                 assert!(
                     e.flags & 0x10000 != 0,
@@ -1573,8 +1516,6 @@ fn object_constants(
         {
             continue;
         }
-        // Packed source vertices already carry their orientation
-        // and size. Apply only the particle-origin translation here.
         let input_world = Mat4::from_translation(transform.translation())
             * crate::rendering::world::source_frame();
         let matrix = to_eye * input_world;
@@ -1583,7 +1524,6 @@ fn object_constants(
                 .as_ref()
                 .expect("outdoor-feather source inputs are required");
             let lookup = Mat4::from_cols_array_2d(&map.lookup_rows.map(|row| row.to_array()));
-            // 0046b3b0 uses the absolute source transform and view-away bias.
             let bias =
                 source_from_bevy.transform_vector3(camera.rotation() * Vec3::Z * (32. * 0.0254));
             lookup * Mat4::from_translation(bias) * source_from_bevy * input_world

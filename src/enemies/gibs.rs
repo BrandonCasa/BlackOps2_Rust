@@ -280,7 +280,6 @@ fn launch(
                 continue;
             }
         }
-        // Slots are unique and sorted, so the first gap is also the insertion index.
         let slot = occupied
             .iter()
             .enumerate()

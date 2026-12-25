@@ -5,8 +5,6 @@ import package::rendering::native_model::{
 };
 import package::rendering::native_model_variants::{native_model_atlas_irradiance};
 
-// Original per-view values consumed by these programs, without light-unit or
-// coordinate conversions: cb0[18], cb0[19], and cb2[4].w respectively.
 struct NativeModelScriptedScene {
     sun_position: vec4<f32>,
     sun_diffuse: vec4<f32>,
@@ -14,20 +12,17 @@ struct NativeModelScriptedScene {
     hero_lighting: array<vec4<f32>, 3>,
 }
 
-// Native scriptVector0..3 at original cb1[23..26], not inferred material names.
 struct NativeModelScriptInputs {
     vectors: array<vec4<f32>, 4>,
 }
 
-// Original cb2[5..15]. The loader fills the bound components from their exact
-// material hashes. Unused padding/components are never shader input controls.
 struct NativeModelParallaxConstants {
     source: array<vec4<f32>, 11>,
 }
 
 struct NativeModelEmissiveConstants {
-    controls: vec4<f32>, // cb2[5]: ReflectionAmount, SpecularAmount, hdrAmount, Specular_Push (Threshold for script-multi).
-    gloss_push: vec4<f32>, // X: Gloss_Push; Y: Emissive_Push (Alcatraz cb2[6].x).
+    controls: vec4<f32>, // Reflection, specular, HDR, specular push (threshold for script-multi)
+    gloss_push: vec4<f32>, // Gloss X, emission Y (Alcatraz uses cb2[6].x for emission)
 }
 
 struct NativeFlickerConstants {
@@ -35,9 +30,6 @@ struct NativeFlickerConstants {
     map_column: vec4<f32>, // FlickerMapCol in X
 }
 
-// LIT37631e0c / PSbb5863e8, with shared VSb7d697d7. Fixed 0.04 dielectric
-// specular, diffuse-alpha gloss, uncorrected atlas and scriptVector1.x suppression.
-// PS SHA256 a7a2654f184ba9b5f18661cf34fdb36726abd40426037a9a5d30480068f596c8.
 fn native_model_flicker_fragment(
     input: NativeScriptedVaryings, scene: NativeModelScene,
     view: NativeModelScriptedScene, scripts: NativeModelScriptInputs,
@@ -114,11 +106,6 @@ struct NativeScriptedVaryings {
     grid_correction: vec3<f32>,
 }
 
-// VS254a3594 SHA82ce1da9277c0d26d87bc9b0164cb3f364ccd3911753225ca614ffc76ff4071e
-// and VSb7d697d7 SHAb1bacc64d083fb8b2a60ab28e346e14bb6f0dd9cbf21930480f7dc647f42dabe.
-// Their position/fog/N/T/SH instruction sequences match the existing model
-// implementation. These VS outputs retain T/sign: their PS reconstructs B
-// from the normalized interpolated N, rather than interpolating a VS-built B.
 fn native_scripted_model_vertex(
     input: NativeModelVertexInput,
     scene: NativeModelScene,
@@ -127,7 +114,6 @@ fn native_scripted_model_vertex(
     return native_scripted_model_vertex_lighting(input, scene, object, vec4<f32>(0.0), false);
 }
 
-// VSbb68573a uses the same basis/fog with authored per-placement vertex light.
 fn native_scripted_model_vertex_lighting(
     input: NativeModelVertexInput, scene: NativeModelScene,
     object: NativeModelObject, vertex_light: vec4<f32>, baked: bool,
@@ -155,8 +141,7 @@ fn native_scripted_parallax_basis(input: NativeScriptedVaryings) -> NativeParall
     let eye = inverseSqrt(dot(-input.eye_fog.xyz, -input.eye_fog.xyz)) * -input.eye_fog.xyz;
     let facing = dot(eye, normal);
     let divided = -vec2<f32>(dot(eye, input.tangent_sign.xyz), dot(eye, bitangent)) / facing;
-    // Original division precedes its bit-mask. Keep zero/back-facing behavior
-    // exactly, including the mask of any division-produced nonfinite bits.
+    // The mask clears nonfinite bits produced by division.
     let mask = select(0u, 0xffffffffu, facing > 0.0);
     let ray = bitcast<vec2<f32>>(bitcast<vec2<u32>>(divided) & vec2<u32>(mask));
     return NativeParallaxBasis(normal, bitangent, ray);
@@ -218,10 +203,6 @@ fn native_scripted_reflection_finish(
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), 1.0);
 }
 
-// mc_sw4_3d_unlit_3layer_normal_script_q0zez5ju, LITb01f538a, PS654e07c7:
-// 1d573639d10331f2045b67ec586b1558ef052b8b739829db9af31e02e821050d.
-// scriptVector0.xy gates separate layers; raw X also gates emission before its
-// square. It is neither a generic brightness multiplier nor an emissive clone.
 fn native_model_crystal_fragment(
     input: NativeScriptedVaryings,
     scene: NativeModelScene, view: NativeModelScriptedScene,
@@ -258,9 +239,6 @@ fn native_model_crystal_fragment(
         reflection_probe, reflection_sampler);
 }
 
-// mc_sw4_3d_emissive_tomb_qww536q2, LIT883af603, PS88e8a7be:
-// 09aae4cb2bde110854a104fba87436bc1055f3f313b9b3ffa2bba3c9bce103b0.
-// Required original sunPosition/sunDiffuse, atlas, probe and scriptVector3.
 fn native_model_phong_emissive_fragment(
     input: NativeScriptedVaryings,
     scene: NativeModelScene, view: NativeModelScriptedScene,
@@ -326,7 +304,6 @@ fn native_model_phong_emissive_fragment(
     capture_emission(gamma_emission * gamma_emission);
     lit = fma(gamma_emission, gamma_emission, lit);
     let fogged = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
-    // PSd217360d outputs square-root alpha; original material state uses gt0.
     let alpha = select(1.0, sqrt(color_sample.a * input.color.a), transparent);
     if transparent && !(alpha > 0.0) { discard; }
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), alpha);
@@ -339,10 +316,6 @@ struct NativeEyeVaryings {
     uv: vec2<f32>,
 }
 
-// mc_sw4_3d_model_unlit_cheap_zombie_eyes_jq3e7eqw, LIT673b5a2b.
-// VS6a8c6a7c SHA21d1d5b4d04d2a48579b4fb1ca3e956e3da7d18768fbd9a9abb593b028075c77.
-// Position and one UV are the complete source input contract: no vertex color,
-// normal, tangent, probe or atlas is sampled by this eye program.
 fn native_model_eye_vertex(
     position_xyz: vec3<f32>, uv: vec2<f32>, scene: NativeModelScene, object: NativeModelObject,
 ) -> NativeEyeVaryings {
@@ -372,9 +345,6 @@ fn native_model_eye_vertex(
     return NativeEyeVaryings(clip, fog.xyz, vec4<f32>(world.xyz, fma(-amount, fog.w, 1.0)), uv);
 }
 
-// PSee6b6abd SHAb675cb3b38c47ca83937763fe741d2926e161b098bd29253a32ecab5cac4c3d2.
-// The source explicitly uses mip0; scriptVector2.y scales gamma RGB before its
-// square, and alpha is opaque. Eye-name heuristics and emissive edits are absent.
 fn native_model_eye_fragment(
     input: NativeEyeVaryings, scene: NativeModelScene, scripts: NativeModelScriptInputs,
     color_map: texture_2d<f32>, color_sampler: sampler,
@@ -386,18 +356,6 @@ fn native_model_eye_fragment(
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), 1.0);
 }
 
-// mc_sw4_3d_char_cloth_4z8fq5wu, LITb0d91c7, PS49ec0efa.
-// SHA256 14053d7a2689973c49430b8cbe7a04e4b8c6d352cda47fd64cb600fab4cf7f19.
-// Cloth squares vertex RGB before the diffuse square; vertex alpha scales both
-// probe and atlas, scriptVector0.x suppresses specular, then cb0[114..116]
-// transforms the combined lighting before fog and HDR encoding.
-// Skin PS07f1d600 SHA256 785e8ef0f0936016ce9dd18f67cdcad1c15bdbed58c174e93049df3f46b79b98
-// adds reflection/specular amounts and a separate diffuse normal slope scale.
-// Cloth PS49ec0efa uses the same calculation with all three controls equal to 1.
-// Transparent viewmodel PSd3851d22 divides specular lighting by raw alpha,
-// uses vertex RGB once, omits hero correction, and outputs square-root alpha.
-// PS SHA256 c6feed7dc04625723b5d8fdf4bba166468c9c40ec41d0c5efb44afa9470d9800.
-// Its VS1a1ccc66 adds only clip depth to an interpolant unused by this PS.
 fn native_model_phong_fragment(
     input: NativeScriptedVaryings,
     scene: NativeModelScene, view: NativeModelScriptedScene,
@@ -505,8 +463,6 @@ fn native_model_phong_shade_samples(
 
 struct NativeClothRevealConstants { source: array<vec4<f32>, 4> }
 
-// LIT35345000/e0e8d5d3: Temporal_Map.r and scriptVector3.xy control
-// the two material states. The cutout variant applies vertex alpha twice.
 fn native_model_cloth_reveal_fragment(
     input: NativeScriptedVaryings, scene: NativeModelScene, view: NativeModelScriptedScene,
     scripts: NativeModelScriptInputs, material: NativeClothRevealConstants, alpha_test: bool,
@@ -542,10 +498,6 @@ fn native_model_cloth_reveal_fragment(
     return vec4<f32>(result.rgb, select(1.0, alpha, alpha_test));
 }
 
-// Script-multi LIT9e60f6fe / PSedc347f5, SHA256 e5b60c20b36e0daea90154c5270d5dd5520579ddf25984ef9712fcea33746121.
-// Red-channel gloss, raw RGB specular, uncorrected atlas, and scriptVector0.z
-// threshold emission are distinct from the Alcatraz/tomb emissive programs.
-// Opaque PSf502551a uses the same RGB evaluation, no discard, and constant alpha 1.
 fn native_model_emissive_multi_fragment(
     input: NativeScriptedVaryings,
     scene: NativeModelScene, view: NativeModelScriptedScene,
@@ -558,7 +510,6 @@ fn native_model_emissive_multi_fragment(
     reflection_probe: texture_cube<f32>, reflection_sampler: sampler,
 ) -> vec4<f32> {
     let color_sample = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv);
-    // Original fused ge128 comparison; output alpha remains the raw product.
     if alpha_test && fma(color_sample.a, input.color.a, -0.501960813999176) < 0.0 { discard; }
     let incident = inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz)) * input.eye_fog.xyz;
     let half_raw = fma(-input.eye_fog.xyz,
@@ -619,12 +570,9 @@ fn native_model_emissive_multi_fragment(
 struct NativeClanTagConstants {
     controls: vec4<f32>, // reflection, detail tiling, specular, row count
     atlas: vec4<f32>, // character dimensions, derivative scales
-    characters: vec4<f32>, // original weaponParam1
+    characters: vec4<f32>,
 }
 
-// Player icon PS616ad5fa SHA256 2036e1b8060a5f5710b1fb043308ae31fe76f5ecdc8847bfb377cc458a7ab2c5.
-// Controls are reflection amount, specular amount and detail normal tiling.
-// VS1a1ccc66 shares every consumed interpolant with the scripted model vertex.
 fn native_model_player_icon_fragment(
     input: NativeScriptedVaryings, scene: NativeModelScene, view: NativeModelScriptedScene,
     controls: vec3<f32>, normal_map: texture_2d<f32>, normal_sampler: sampler,
@@ -679,8 +627,6 @@ fn native_model_player_icon_fragment(
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), alpha);
 }
 
-// PS8e093a29 SHA256 add033436e508c8e918f72bb9628c73cbbfd15eccfd7e03f39069ae0d226819a. VS1a1ccc66 adds only an unused
-// clip-depth interpolant to VSb7d697d7; all consumed inputs are identical.
 fn native_model_clan_tag_fragment(
     input: NativeScriptedVaryings, scene: NativeModelScene,
     view: NativeModelScriptedScene, material: NativeClanTagConstants,

@@ -233,8 +233,6 @@ fn present(
                 Vec3::new(0.5, 0.5, 0.1),
             ][upgrades.rings[disc.0] as usize]
         };
-        // zm_tomb.csc maps client slot0 to ScriptVector3 and submits RGB plus
-        // alpha1. PS88e8a7be consumes it before premultiplication and squaring.
         let vector = color.extend(1.).to_array();
         if let Some(mut inputs) = inputs {
             if inputs.script_vectors[3] != vector || inputs.script_available & 8 == 0 {

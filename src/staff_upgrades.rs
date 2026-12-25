@@ -50,7 +50,6 @@ pub(crate) fn part_glow(commands: &mut Commands, entity: Entity, id: &str) {
     let Some(index) = RECIPES.iter().position(|r| *r == recipe) else {
         return;
     };
-    // Centers of the exported model bounds in meters relative to the pickup root.
     let center = match piece {
         "upper_staff" => Vec3::Y * [0.168, 0.186, 0.073, 0.171][index],
         "middle_staff" => Vec3::X * 0.119,
@@ -73,7 +72,6 @@ pub(crate) fn part_glow(commands: &mut Commands, entity: Entity, id: &str) {
     );
 }
 
-// The craftable_staff_model poses are separate from the lower use triggers.
 const PEDESTALS: [(Vec3, [f32; 3]); 4] = [
     (
         Vec3::new(4.266184, -17.765776, -5.59689),
@@ -133,7 +131,6 @@ pub(crate) enum Target {
 impl Target {
     pub(crate) fn use_point(&self, pose: &Transform) -> Vec3 {
         match self {
-            // The lever model pivots at the foot of the stand.
             Self::Lever(_) => pose.transform_point(Vec3::Y * 0.95),
             Self::Charger(_) => pose.translation,
         }
@@ -192,7 +189,6 @@ pub(crate) fn start_at(world: &mut World, player: Entity, upgraded: bool, insert
     state.charged = [true; 4];
     state.souls = [20; 4];
     state.inserted = [inserted; 4];
-    // Start at the end of each orb's return without replaying its flight.
     for (orb, mut visual, mut pose) in world
         .query::<(&Orb, &mut OrbPresentation, &mut Transform)>()
         .iter_mut(world)
@@ -405,8 +401,6 @@ fn attach_staff_parts(
         .iter()
         .find(|w| w.id.0 == id)
         .expect("staff definition");
-    // The exported world model is only the shaft. Its sockets are in source axes
-    // and already inherit the scene's inch-to-metre scale.
     for (tag, model) in &definition.world_parts {
         let socket = children
             .iter_descendants(event.entity)

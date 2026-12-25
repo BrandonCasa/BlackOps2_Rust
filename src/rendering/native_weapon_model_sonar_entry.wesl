@@ -1,4 +1,3 @@
-// Native MMS lens VS c436f53e / PS fc8afb12. Generated textures remain explicit.
 import package::rendering::native_model::{NativeModelScene, NativeModelObject};
 import package::rendering::native_model_draw::NativeModelDrawMatrices;
 import package::rendering::native_world::NativeWorldObject;
@@ -32,8 +31,6 @@ struct Varyings {
     return Varyings(output.clip_position, input.uv, vec4<f32>(output.fog_color, output.normal_fog.w), native_sonar_noise(scene.world.game_time.w).zw);
 }
 fn shade(input: Varyings) -> vec4<f32> {
-    // weaponParam4 is supplied directly by its prepared producer, after viewport
-    // selection; keeping it in the view group avoids a stale per-draw copy.
     return native_sonar_fragment(input.uv, input.position.xy, code.target_size.xy,
         input.fog.rgb, input.fog.a, input.noise_zw, scene.world.game_time.w,
         code.z_near.x, weapon.parameter0, code.viewport, scene, material,

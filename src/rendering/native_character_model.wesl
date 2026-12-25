@@ -6,8 +6,6 @@ import package::rendering::native_scripted_model::{NativeModelScriptedScene,
 
 struct NativeSourceCharacterConstants { source: array<vec4<f32>, 5> }
 
-// PS910a9f03: no script specular suppression, vertex alpha attenuation or
-// cb0[114..116]. Alpha is twice the fourth root of diffuse/vertex alpha.
 fn native_character_hair(input: NativeScriptedVaryings, scene: NativeModelScene,
     view: NativeModelScriptedScene, material: NativeSourceCharacterConstants,
     normal_map: texture_2d<f32>, normal_sampler: sampler,
@@ -27,8 +25,6 @@ fn native_character_hair(input: NativeScriptedVaryings, scene: NativeModelScene,
     return vec4<f32>(result.rgb, alpha);
 }
 
-// PSf19fb54c / PSc65881e3: scriptVector0.x switches to source warp,
-// squared diffuse luma and moving sparkles; .y independently scales emission.
 fn native_character_fritz(input: NativeScriptedVaryings, scene: NativeModelScene,
     view: NativeModelScriptedScene, scripts: NativeModelScriptInputs, material: NativeSourceCharacterConstants, cutout: bool,
     normal_map: texture_2d<f32>, normal_sampler: sampler,
@@ -77,8 +73,6 @@ fn native_character_fritz(input: NativeScriptedVaryings, scene: NativeModelScene
     return vec4<f32>(result.rgb, select(1.0, colored.a, cutout));
 }
 
-// VSbac46018: both authored fill directions pass through current native
-// inverseViewMatrix rows, normalize and negate before interpolation.
 fn native_character_fill(direction: vec3<f32>, scene: NativeModelScene) -> vec3<f32> {
     let fill = vec3<f32>(dot(direction, scene.world.inverse_view_rows[0].xyz),
         dot(direction, scene.world.inverse_view_rows[1].xyz), dot(direction, scene.world.inverse_view_rows[2].xyz));
@@ -101,8 +95,6 @@ fn native_character_highlight(normal: vec3<f32>, eye_vector: vec3<f32>, fill_vec
     return facing_curve * curve;
 }
 
-// PS566a2eb6: highlight alpha uses mapped normal while lit RGB deliberately
-// uses the geometric normal; the texture is an alpha mask, never diffuse color.
 fn native_character_cornea(input: NativeScriptedVaryings, fill1: vec3<f32>, fill2: vec3<f32>,
     scene: NativeModelScene, material: NativeSourceCharacterConstants,
     normal_map: texture_2d<f32>, normal_sampler: sampler, mask_map: texture_2d<f32>, mask_sampler: sampler,
@@ -128,7 +120,6 @@ fn native_character_cornea(input: NativeScriptedVaryings, fill1: vec3<f32>, fill
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), alpha);
 }
 
-// PSbfafae7f: source cutout uses diffuse alpha times vertex-alpha squared.
 fn native_character_skin_cutout(input: NativeScriptedVaryings, scene: NativeModelScene,
     view: NativeModelScriptedScene, scripts: NativeModelScriptInputs, material: NativeSourceCharacterConstants,
     normal_map: texture_2d<f32>, normal_sampler: sampler,
@@ -146,8 +137,6 @@ fn native_character_skin_cutout(input: NativeScriptedVaryings, scene: NativeMode
     return vec4<f32>(result.rgb, color.a);
 }
 
-// PS111adca3 / PSf4616e1c: source emission is vertex-colored and alpha
-// multiplied before the square, then vertex alpha multiplies the result again.
 fn native_character_emission(input: NativeScriptedVaryings, scene: NativeModelScene,
     view: NativeModelScriptedScene, scripts: NativeModelScriptInputs, material: NativeSourceCharacterConstants,
     normal_map: texture_2d<f32>, normal_sampler: sampler,
@@ -164,8 +153,6 @@ fn native_character_emission(input: NativeScriptedVaryings, scene: NativeModelSc
         specular_map, specular_sampler, atlas, atlas_sampler, probe, probe_sampler);
 }
 
-// PSb6a2f4cb / PSae63e624: reveal controls are interpolated before shading;
-// the temporal edge and pulsing diffuse emission combine before their square.
 fn native_character_reveal_emission(input: NativeScriptedVaryings, scene: NativeModelScene,
     view: NativeModelScriptedScene, scripts: NativeModelScriptInputs, material: NativeSourceCharacterConstants, cutout: bool,
     normal_map: texture_2d<f32>, normal_sampler: sampler,
@@ -199,7 +186,6 @@ fn native_character_reveal_emission(input: NativeScriptedVaryings, scene: Native
     return vec4<f32>(result.rgb, select(1.0, alpha, cutout));
 }
 
-// VSa3e80090: material/time seeded source sequence, quantized at ten Hz.
 fn native_character_ember_flicker(seconds: f32, material: NativeSourceCharacterConstants) -> f32 {
     let ticks = fma(seconds, 10.0, -fract(seconds * 10.0));
     let seed = fma(ticks, 0.10000000149011612, material.source[2].w);
@@ -216,8 +202,6 @@ fn native_character_ember_flicker(seconds: f32, material: NativeSourceCharacterC
     return fma(random, material.source[2].y - material.source[2].z, material.source[2].z);
 }
 
-// PSb04a3ce2. Heat/ember UV scrolling, reveal mask and two vertex-color
-// multiplications stay in the same domains as the original source program.
 fn native_character_ember(input: NativeScriptedVaryings, flicker: f32,
     scene: NativeModelScene, view: NativeModelScriptedScene, scripts: NativeModelScriptInputs,
     material: NativeSourceCharacterConstants,
@@ -251,8 +235,6 @@ fn native_character_ember(input: NativeScriptedVaryings, flicker: f32,
         specular_map, specular_sampler, atlas, atlas_sampler, probe, probe_sampler);
 }
 
-// PS492a869b, VS84960e5a: emission samples the same authored ColorMap
-// at a vertex-calculated depth-displaced UV. Its lighting omits the matrix.
 fn native_character_glass(input: NativeScriptedVaryings, emission_uv: vec2<f32>,
     scene: NativeModelScene, view: NativeModelScriptedScene, material: NativeSourceCharacterConstants,
     normal_map: texture_2d<f32>, normal_sampler: sampler,

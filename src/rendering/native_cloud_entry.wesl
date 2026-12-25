@@ -41,7 +41,6 @@ fn vertex_simple(@location(0) packed: vec4<f32>) -> SimpleOutput {
     return SimpleOutput(source.clip_position, source.uv);
 }
 
-// particlecloud_zwwzq468: VSbb0a1227, PS c6c75f18.
 @vertex
 fn vertex_vertical(@location(0) packed: vec4<f32>) -> SimpleOutput {
     let corners = array<vec2<f32>, 4>(vec2<f32>(0.0,0.0), vec2<f32>(0.0,1.0),
@@ -64,14 +63,12 @@ fn vertex_vertical(@location(0) packed: vec4<f32>) -> SimpleOutput {
 @fragment
 fn fragment_simple(input: SimpleOutput) -> @location(0) vec4<f32> {
     let result = native_cloud_simple_fragment(input.uv, object, color_map, color_sampler);
-    // All particlecloud_9337w7f6 materials use alphaTest=gt0.
     if result.w <= 0.0 { discard; }
     return result;
 }
 
 @fragment
 fn fragment_additive(input: SimpleOutput) -> @location(0) vec4<f32> {
-    // All particlecloud_w7046j83 materials disable alpha testing.
     return native_cloud_additive_fragment(input.uv, object, color_map, color_sampler);
 }
 
@@ -79,12 +76,10 @@ fn fragment_additive(input: SimpleOutput) -> @location(0) vec4<f32> {
 fn fragment(input: Output) -> @location(0) vec4<f32> {
     let result = native_cloud_fragment(NativeCloudVaryings(input.position, input.uv, input.outdoor),
         object, color_map, color_sampler, outdoor_map, outdoor_sampler);
-    // Both original material states use alphaTest=gt0.
     if result.w <= 0.0 { discard; }
     return result;
 }
 
-// particlecloud_zqe90390: VS102ffd67 / PScda0769c.
 @fragment
 fn fragment_outdoor_additive(input: Output) -> @location(0) vec4<f32> {
     let result = native_cloud_fragment(NativeCloudVaryings(input.position, input.uv, input.outdoor),

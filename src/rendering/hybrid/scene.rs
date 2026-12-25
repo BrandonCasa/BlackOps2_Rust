@@ -1,5 +1,3 @@
-//! Offscreen ray geometry follows the gameplay owner, independent of the
-//! camera's BSP visibility, draw slots, and raster LOD selection.
 use std::sync::Arc;
 
 use bevy::{
@@ -38,9 +36,6 @@ pub(super) fn install(render: &mut SubApp) {
         );
 }
 
-/// A static model has a single mesh shared across all its placements and
-/// reflection probes. Each separately moving brush owns a disjoint subset
-/// of the world's index stream, identified by its first index.
 type MeshId = (AssetId<NativeWorldGeometry>, u32);
 
 #[derive(Component, Clone)]
@@ -113,9 +108,7 @@ impl Mesh {
         if index_count == 0 {
             return;
         }
-        // World surfaces share large vertex ranges with byte padding between
-        // blocks. first_vertex in wgpu is a multiple of stride, so copy only
-        // referenced XYZs once, in native triangle order, without quantizing.
+        // BSP padding breaks wgpu's stride alignment for first_vertex.
         let first_vertex = self.world_positions.len() as u32 / 12;
         let first = first_index as usize * 2;
         let end = first + index_count as usize * 2;
@@ -153,8 +146,7 @@ impl Mesh {
     }
 
     fn mask(&self) -> u8 {
-        // Invisible BSP shadow helpers block light but cannot appear in
-        // reflections. The query's mask selects the relevant instances.
+        // Invisible shadow helpers must stay out of reflections.
         if self.surfaces[0].material.is_none() {
             2
         } else {
@@ -214,7 +206,7 @@ impl Mesh {
 }
 
 fn packed_uv(primary: &[u8], offset: usize) -> u32 {
-    // Both native vertex layouts store Float16x2 at byte 20.
+    // Both layouts store Float16x2 at byte 20.
     u32::from_le_bytes(primary[offset + 20..offset + 24].try_into().unwrap())
 }
 
@@ -327,7 +319,6 @@ fn extract(
 #[derive(Resource, Default)]
 pub(in crate::rendering) struct RayScene {
     pub tlas: Option<Tlas>,
-    /// Indexed by instance_custom_data + geometry_index in the ray query.
     pub materials: Vec<MaterialKey>,
     pub triangles: Option<Buffer>,
     uvs: TriangleUvs,
@@ -337,9 +328,6 @@ pub(in crate::rendering) struct RayScene {
     instance_count: usize,
 }
 
-/// Geometry offsets form a small table at the start of the binding. Each
-/// triangle contributes three half2 UVs and packed vertex alpha, in BLAS order.
-/// Poses do not affect UVs. Only upload the animated suffix on LOD changes.
 #[derive(Default)]
 struct TriangleUvs {
     offsets: Vec<u32>,
@@ -363,8 +351,6 @@ impl TriangleUvs {
         self.words.truncate(self.rigid_words);
         self.offsets.truncate(rigid_materials);
         self.lods.clear();
-        // Identical enemy models share their UV stream even with different
-        // bone poses, materials, and model-to-world transforms.
         let mut ranges = HashMap::new();
         for lod in lods {
             let key = Arc::as_ptr(lod);
@@ -493,8 +479,7 @@ impl RayScene {
                 self.meshes.insert(mesh.id(), (input.blas, 0));
             }
         }
-        // Render assets may be uploaded over multiple frames. Do not expose a
-        // partial TLAS while waiting for the remaining native model buffers.
+        // Multi-frame uploads can leave the TLAS incomplete.
         if self.meshes.len() != rigid.meshes.len() {
             self.tlas = None;
             self.triangles = None;

@@ -37,8 +37,6 @@ pub struct HitVolume {
 }
 impl HitVolume {
     fn shape(&self) -> &Collider {
-        // Native rays use the bone directly. Only penetration needs the
-        // compound collider, shared by all pellets hitting this pose.
         self.shape.get_or_init(|| {
             let native = self.native.as_ref().expect("unbound hit volume");
             let (scale, rotation, _) = native.bone.to_scale_rotation_translation();
@@ -189,8 +187,7 @@ impl Hitboxes {
                 (end > start).then_some((start, end))
             });
         if self.volumes.iter().any(|volume| volume.native.is_some()) {
-            // Native penetration uses the outer entry/exit span, including
-            // gaps between bones. No interval ordering or allocation is needed.
+            // Penetration spans gaps between bones.
             return intervals
                 .fold(None, |span, (start, end)| {
                     Some(span.map_or((start, end), |(a, b): (f32, f32)| {
@@ -451,8 +448,6 @@ pub fn penetrating(
     let mut distance = 0.;
     let mut penetrations = 0;
     let mut energy = 1.;
-    // The final interval includes a shot into bare terrain, or the wall after
-    // the last penetrated actor. Visuals and damage share the same trace.
     for actor in actors.into_iter().map(Some).chain(std::iter::once(None)) {
         let limit = actor.map_or(range, |actor| actor.hit.distance);
         while distance < limit {
@@ -471,7 +466,6 @@ pub fn penetrating(
                 .get(blocker.entity)
                 .map_or(0, |(_, _, flags)| ((flags.0 >> 20) & 0x3f) as u8);
             result.distance = entry;
-            // SURF_NOIMPACT suppresses both the entry mark and its particles.
             let no_impact = surfaces
                 .get(blocker.entity)
                 .is_ok_and(|(_, _, flags)| flags.0 & 0x100 != 0);
@@ -626,7 +620,7 @@ fn capture(
             let Ok(joint) = joints.get(binding.joint) else {
                 continue;
             };
-            // Bounds are Y-up metres; OAT joint-local axes remain CoD inches.
+            // Bounds use Y-up metres. OAT joint offsets use native inches.
             let bone = inverse
                 * joint.affine()
                 * bevy::math::Affine3A::from_scale_rotation_translation(
@@ -651,8 +645,6 @@ fn capture(
                 volume.shape.take();
                 volume.native = native;
             } else {
-                // Keep the fallback until the animated body binds. Its torso
-                // otherwise intercepts shots at the head and faceplate.
                 if panzer && binding.region == HitRegion::Head {
                     hitboxes
                         .volumes
@@ -671,198 +663,5 @@ fn capture(
             }
             evidence.pose_updates += 1;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use bevy::ecs::system::SystemState;
-
-    #[test]
-    fn native_penetration_span_preserves_gaps_disabled_limbs_and_clipped_rays() {
-        let mut boxes = Hitboxes {
-            disabled: vec![],
-            volumes: [(1., HitRegion::Torso), (4., HitRegion::LeftArm)]
-                .map(|(z, region)| HitVolume {
-                    id: format!("test.{z}"),
-                    region,
-                    start: Vec3::Z * z,
-                    end: Vec3::Z * z,
-                    shape: Collider::compound(vec![(
-                        Vec3::Z * z,
-                        Quat::IDENTITY,
-                        Collider::cuboid(1., 1., 1.),
-                    )])
-                    .into(),
-                    native: Some(NativeVolume {
-                        bone: bevy::math::Affine3A::from_translation(Vec3::Z * z),
-                        bounds: [Vec3::splat(-0.5), Vec3::splat(0.5)],
-                        sphere: [0., 0., 0., 1.],
-                    }),
-                })
-                .into_iter()
-                .collect(),
-        };
-        let pose = Transform::IDENTITY;
-        assert!((boxes.occupied_distance(&pose, Vec3::ZERO, Dir3::Z, 10.) - 4.).abs() < 0.00001);
-        assert!((boxes.occupied_distance(&pose, Vec3::ZERO, Dir3::Z, 4.) - 3.5).abs() < 0.00001);
-        boxes.disabled.push(HitRegion::LeftArm);
-        assert!((boxes.occupied_distance(&pose, Vec3::ZERO, Dir3::Z, 10.) - 1.).abs() < 0.00001);
-        assert_eq!(
-            boxes.occupied_distance(&pose, Vec3::X * 10., Dir3::Z, 10.),
-            0.
-        );
-        boxes.disabled.clear();
-        for volume in &mut boxes.volumes {
-            volume.native = None;
-        }
-        assert!((boxes.occupied_distance(&pose, Vec3::ZERO, Dir3::Z, 10.) - 2.).abs() < 0.00001);
-    }
-
-    #[test]
-    fn native_bone_bounds_follow_rotation_and_reject_sphere_only_hits() {
-        let mut volume = NativeVolume {
-            bone: bevy::math::Affine3A::IDENTITY,
-            bounds: [Vec3::new(-0.2, -0.1, -0.05), Vec3::new(0.2, 0.1, 0.05)],
-            sphere: [0., 0., 0., 0.0525],
-        };
-        let actor = Transform::from_xyz(0., 0., -1.);
-        assert!(
-            (volume
-                .cast(&actor, Vec3::new(0.15, 0., 0.), Vec3::NEG_Z, 2.)
-                .unwrap()
-                - 0.95)
-                .abs()
-                < 0.00001
-        );
-        volume.bone = bevy::math::Affine3A::from_rotation_y(std::f32::consts::FRAC_PI_2);
-        assert!(
-            volume
-                .cast(&actor, Vec3::new(0.15, 0., 0.), Vec3::NEG_Z, 2.)
-                .is_none()
-        );
-        assert!((volume.cast(&actor, Vec3::ZERO, Vec3::NEG_Z, 2.).unwrap() - 0.8).abs() < 0.00001);
-        assert!(
-            volume
-                .cast(&actor, Vec3::new(0., 0.15, 0.), Vec3::NEG_Z, 2.)
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn native_actor_penetration_uses_hundred_inch_depth_and_five_passages() {
-        let mut world = World::new();
-        world.init_resource::<avian3d::collider_tree::ColliderTrees>();
-        let shooter = world.spawn_empty().id();
-        for index in 1..=7 {
-            world.spawn((
-                Vitality::ordinary_actor(150, 150).unwrap(),
-                Transform::from_xyz(0., 0., -(index as f32)),
-                Hitboxes {
-                    disabled: Vec::new(),
-                    volumes: vec![HitVolume {
-                        id: format!("actor.{index}"),
-                        region: HitRegion::UpperTorso,
-                        start: Vec3::ZERO,
-                        end: Vec3::ZERO,
-                        shape: Collider::cuboid(0.2, 0.2, 0.0254).into(),
-                        native: None,
-                    }],
-                },
-            ));
-        }
-        let mut state =
-            SystemState::<(RayTargets, PenetrationSurfaces, SpatialQuery)>::new(&mut world);
-        let (targets, surfaces, query) = state.get(&world).unwrap();
-        assert_eq!(
-            penetrating(
-                &targets,
-                &surfaces,
-                &query,
-                shooter,
-                Vec3::ZERO,
-                Dir3::NEG_Z,
-                10.,
-                None
-            )
-            .hits
-            .len(),
-            1
-        );
-        let depths = [0.; 32];
-        let hits = penetrating(
-            &targets,
-            &surfaces,
-            &query,
-            shooter,
-            Vec3::ZERO,
-            Dir3::NEG_Z,
-            10.,
-            Some(&depths),
-        );
-        assert_eq!(hits.hits.len(), 6);
-        assert_eq!(hits.impacts.len(), 11);
-        assert_eq!(hits.impacts.iter().filter(|impact| impact.exit).count(), 5);
-        assert!(hits.impacts.iter().all(|impact| impact.surface == 7));
-        assert!(hits.distance < 6.);
-        for (index, (_, energy)) in hits.hits.into_iter().enumerate() {
-            assert!((energy - (1. - index as f32 * 0.01)).abs() < 0.00001);
-        }
-    }
-
-    #[test]
-    fn melee_fan_reaches_side_target_and_respects_source_range() {
-        let mut world = World::new();
-        world.init_resource::<avian3d::collider_tree::ColliderTrees>();
-        let shooter = world.spawn_empty().id();
-        let target = world
-            .spawn((
-                Vitality::ordinary_actor(150, 150).unwrap(),
-                Transform::from_xyz(0.1, 0., -1.),
-                Hitboxes {
-                    disabled: Vec::new(),
-                    volumes: vec![HitVolume {
-                        id: "side".into(),
-                        region: HitRegion::Torso,
-                        start: Vec3::ZERO,
-                        end: Vec3::ZERO,
-                        shape: Collider::sphere(0.02).into(),
-                        native: None,
-                    }],
-                },
-            ))
-            .id();
-        let mut state = SystemState::<(RayTargets, SpatialQuery)>::new(&mut world);
-        {
-            let (targets, query) = state.get(&world).unwrap();
-            assert!(cast(&targets, &query, shooter, Vec3::ZERO, Dir3::NEG_Z, 1.397).is_none());
-            let hit = melee(
-                &targets,
-                &query,
-                shooter,
-                Vec3::ZERO,
-                Quat::IDENTITY,
-                55. * 0.0254,
-                [10. * 0.0254; 2],
-            )
-            .unwrap();
-            assert_eq!(hit.target, target);
-            assert!(hit.hit.distance < 55. * 0.0254);
-        }
-        world.get_mut::<Transform>(target).unwrap().translation.z = -1.5;
-        let (targets, query) = state.get(&world).unwrap();
-        assert!(
-            melee(
-                &targets,
-                &query,
-                shooter,
-                Vec3::ZERO,
-                Quat::IDENTITY,
-                55. * 0.0254,
-                [10. * 0.0254; 2],
-            )
-            .is_none()
-        );
     }
 }

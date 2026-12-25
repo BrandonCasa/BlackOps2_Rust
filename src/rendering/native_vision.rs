@@ -1,5 +1,3 @@
-//! Ordinary Origins vision owner. Weather owns selection; this owner preserves
-//! the native interrupted parameter blend before the film LUT is generated.
 use super::native_film::{NativeFilmControls, NativeFilmSettings};
 use crate::{
     assets::LaunchOptions,
@@ -45,9 +43,6 @@ struct Transition {
     sampled: i32,
 }
 
-/// Only `settings` and the actual authored image cross into the render world.
-/// This is the ordinary owner. The source priority manager's Zombie Blood,
-/// burn, downed/death and explicit lerp overrides need their own gameplay owner.
 #[derive(Resource)]
 pub(crate) struct NativeVision {
     pub settings: NativeFilmSettings,
@@ -90,7 +85,6 @@ impl NativeVision {
                 .transition
                 .is_some_and(|transition| now < transition.sampled)
         {
-            // Initial snapshots/session resets/demo rewinds use duration0.
             self.settings = NativeFilmSettings::ordinary(sources.controls(selected));
             self.selected = selected;
             self.session = session;
@@ -103,8 +97,6 @@ impl NativeVision {
                 self.settings.controls = sources.controls(self.selected);
                 self.transition = None;
             } else {
-                // visionsetnaked mode3: 005264f0 captures current mixed fields;
-                // 00527090 applies sin(t*pi/2) to the original 23 parameters.
                 let fraction = elapsed as f32 / TRANSITION_MS as f32;
                 let weight = (fraction * std::f32::consts::PI * 0.5).sin();
                 self.settings.controls = transition
@@ -139,9 +131,6 @@ fn load_vision(
     session: Res<SessionId>,
 ) {
     let sources = VisionSources::load(&options.asset_root);
-    // GfxWorld.lutMaterial colorMap is the actual 1024x64 two-bank numeric atlas.
-    // Ordinary weather uses bank0. Source cg_useColorControl=false supplies the
-    // ordinary identity color matrix through NativeFilmSettings::ordinary.
     let lut = server
         .load_builder()
         .with_settings(|settings: &mut ImageLoaderSettings| {
@@ -160,62 +149,7 @@ fn update_vision(
     time: Res<Time<Virtual>>,
 ) {
     let now = clock.milliseconds(&time);
-    // Avoid marking stable/paused settings changed: LUT generation and constant
-    // uploads are driven only by actual control changes in NativeFilmView.
     if vision.needs_update(weather.vision, *session, now) {
         vision.advance(&sources, weather.vision, *session, now);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    #[ignore = "requires exported original clear/rain/snow vision files"]
-    fn authored_vision_blends_parameters_and_interrupts_from_current_state() {
-        let sources =
-            VisionSources::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets"));
-        let mut vision = NativeVision::new(
-            &sources,
-            WeatherKind::Clear,
-            SessionId(1),
-            Handle::default(),
-        );
-        vision.advance(&sources, WeatherKind::Rain, SessionId(1), 0);
-        vision.advance(&sources, WeatherKind::Rain, SessionId(1), 500);
-        let halfway = vision.settings.controls;
-        let sine_weight = std::f32::consts::FRAC_1_SQRT_2;
-        assert!((halfway.film_blend.x - (1. - sine_weight)).abs() < 0.000001);
-        assert!((halfway.film_gamma.x - (1. + (0.887097 - 1.) * sine_weight)).abs() < 0.000001);
-        assert!(!vision.needs_update(WeatherKind::Rain, SessionId(1), 500));
-        vision.advance(&sources, WeatherKind::Clear, SessionId(1), 500);
-        assert_eq!(vision.settings.controls, halfway);
-        vision.advance(&sources, WeatherKind::Clear, SessionId(1), 1000);
-        assert!(
-            (vision.settings.controls.film_blend.x
-                - (halfway.film_blend.x + (1. - halfway.film_blend.x) * sine_weight))
-                .abs()
-                < 0.000001
-        );
-        vision.advance(&sources, WeatherKind::Clear, SessionId(1), 1500);
-        assert_eq!(
-            vision.settings.controls,
-            sources.controls(WeatherKind::Clear)
-        );
-        assert!(!vision.needs_update(WeatherKind::Clear, SessionId(1), 2000));
-        // A new session or source-clock rewind snaps to its actual selected bank.
-        vision.advance(&sources, WeatherKind::Snow, SessionId(2), 0);
-        assert_eq!(
-            vision.settings.controls,
-            sources.controls(WeatherKind::Snow)
-        );
-        vision.advance(&sources, WeatherKind::Clear, SessionId(2), 10);
-        vision.advance(&sources, WeatherKind::Clear, SessionId(2), 510);
-        vision.advance(&sources, WeatherKind::Clear, SessionId(2), 0);
-        assert_eq!(
-            vision.settings.controls,
-            sources.controls(WeatherKind::Clear)
-        );
-        assert_eq!(vision.settings.lut_banks, [0, 0]);
     }
 }

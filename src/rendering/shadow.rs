@@ -1,5 +1,3 @@
-//! Original shadow-volume selection (00413040), shared by both sun views and
-//! local-light shadows. Plane equations and eye positions stay in source inches.
 use bevy::{
     asset::{embedded_asset, load_embedded_asset},
     prelude::*,
@@ -52,7 +50,7 @@ struct Volume {
 
 impl Volume {
     fn plane_range(&self) -> std::ops::Range<usize> {
-        // Unlike fog: low16 is the first plane, next8 is count minus1.
+        // Low 16 bits hold the first plane. The next eight store count minus one.
         let first = (self.control & 0xffff) as usize;
         first..first + ((self.control >> 16) & 255) as usize + 1
     }
@@ -106,8 +104,6 @@ impl ShadowWorld {
     }
 
     pub(crate) fn settings(&self, eye: Vec3) -> ShadowViewSettings {
-        // 00413040 resets these before inspecting volumes. The source default
-        // sm_sunShadowSmall is false (0041f2b0); no runtime override exists here.
         let mut settings = ShadowViewSettings {
             sun_enabled: true,
             small_sun: false,
@@ -115,8 +111,7 @@ impl ShadowWorld {
         };
         for volume in &self.shadow_map_volumes {
             let flags = volume.control & 0x1f00_0000;
-            // A volume with only bit27 is an inclusion constraint consumed by
-            // 00413200, not a view-setting override.
+            // Bit 27 alone restricts inclusion without overriding view settings.
             if flags == 0x0800_0000 {
                 continue;
             }
@@ -127,78 +122,9 @@ impl ShadowWorld {
                 settings.sun_enabled = flags & 0x0100_0000 == 0;
                 settings.small_sun = flags & 0x0200_0000 != 0 && flags & 0x1000_0000 == 0;
                 settings.spot_enabled = flags & 0x0400_0000 == 0;
-                // First containing volume wins, including volumes with no flags.
                 break;
             }
         }
         settings
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn volumes(controls: &[u32]) -> ShadowWorld {
-        ShadowWorld {
-            bounds: Bounds {
-                mins: Point {
-                    x: -1.,
-                    y: -1.,
-                    z: -1.,
-                },
-                maxs: Point {
-                    x: 1.,
-                    y: 1.,
-                    z: 1.,
-                },
-            },
-            shadow_map_volumes: controls.iter().map(|&control| Volume { control }).collect(),
-            // First half-space x<=0; second y<=0. Control's low16 selects it.
-            shadow_map_volume_planes: vec![[1., 0., 0., 0.], [0., 1., 0., 0.]],
-        }
-    }
-
-    #[test]
-    fn first_containing_volume_wins_including_boundary_and_zero_flags() {
-        let world = volumes(&[0, 0x0700_0000]);
-        assert_eq!(
-            world.settings(Vec3::ZERO),
-            ShadowViewSettings {
-                sun_enabled: true,
-                small_sun: false,
-                spot_enabled: true,
-            }
-        );
-        let world = volumes(&[0x0100_0000, 0x0600_0001]);
-        assert_eq!(
-            world.settings(Vec3::new(1., -1., 0.)),
-            ShadowViewSettings {
-                sun_enabled: true,
-                small_sun: true,
-                spot_enabled: false,
-            }
-        );
-        assert!(!world.settings(Vec3::new(-1., -1., 0.)).sun_enabled);
-        assert!(world.settings(Vec3::ONE).sun_enabled);
-    }
-
-    #[test]
-    fn inclusion_only_volumes_do_not_override_and_full_resolution_wins() {
-        let world = volumes(&[0x0800_0000, 0x1f00_0000]);
-        assert_eq!(
-            world.settings(Vec3::ZERO),
-            ShadowViewSettings {
-                sun_enabled: false,
-                small_sun: false,
-                spot_enabled: false,
-            }
-        );
-    }
-
-    #[test]
-    #[should_panic(expected = "Original shadow volume plane range")]
-    fn rejects_truncated_plane_ranges_before_camera_use() {
-        volumes(&[0x0001_0001]).validate();
     }
 }

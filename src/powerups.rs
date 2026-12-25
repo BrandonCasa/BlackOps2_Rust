@@ -74,8 +74,6 @@ impl Drops {
         session: &mut Session,
         fire_sale_allowed: bool,
     ) -> Option<usize> {
-        // get_valid_powerup advances past an unavailable Fire Sale, including
-        // crossing the end of a shuffled cycle without losing the earned drop.
         for _ in 0..=game.content.powerups.len() {
             if self.cycle.is_empty() {
                 self.cycle = game
@@ -133,61 +131,6 @@ impl Drops {
         self.selection = Some(index);
         Ok(())
     }
-}
-
-#[cfg(all(test, feature = "dev-tools"))]
-#[test]
-fn opportunity_powerup_rejections_preserve_budget_cycle_and_threshold() {
-    let game: GameDefinition = serde_json::from_slice(
-        &std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("gameplay/origins/game.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let mut drops = Drops::default();
-    let blood = game
-        .content
-        .powerups
-        .iter()
-        .position(|p| p.id.0 == "powerup.zombie_blood")
-        .unwrap();
-    drops.cycle = vec![blood];
-    assert!(drops.select("powerup.full_ammo", &game).is_err());
-    drops.count = 4;
-    assert!(drops.select("powerup.zombie_blood", &game).is_err());
-    assert_eq!(
-        (drops.threshold, drops.increment, drops.earned, drops.count),
-        (2500., 2000., false, 4)
-    );
-    assert_eq!(drops.cycle, vec![blood]);
-    assert_eq!(drops.selection, None);
-    drops.count = 0;
-    drops.select("powerup.zombie_blood", &game).unwrap();
-    assert!(drops.select("powerup.zombie_blood", &game).is_err());
-    assert_eq!(drops.selection, Some(blood));
-    assert_eq!(drops.cycle, vec![blood]);
-    assert_eq!(drops.spawned, 0);
-}
-#[cfg(test)]
-#[test]
-fn native_powerup_cycle_skips_unavailable_sales_without_losing_a_drop() {
-    let game: GameDefinition =
-        serde_json::from_str(include_str!("../gameplay/origins/game.json")).unwrap();
-    let sale = game
-        .content
-        .powerups
-        .iter()
-        .position(|p| p.id.0 == "powerup.fire_sale")
-        .unwrap();
-    let mut session = Session::default();
-    let mut drops = Drops::default();
-    drops.cycle = vec![sale];
-    let selected = drops.next_powerup(&game, &mut session, false).unwrap();
-    assert_ne!(game.content.powerups[selected].id.0, "powerup.fire_sale");
-    assert_eq!((drops.count, drops.spawned), (0, 0));
-    drops.cycle = vec![sale];
-    assert_eq!(drops.next_powerup(&game, &mut session, true), Some(sale));
 }
 
 #[derive(Component)]

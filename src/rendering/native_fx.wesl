@@ -1,27 +1,18 @@
-// T6 effect_w77q49e8, UNLIT/EMISSIVE pimp_technique_zfeather_5d3514a4.
-// VS 409a0e7d: SHA256 39764eb10a784b5128edbfac298c2ee711bc37cfe1c15c58a88562cc86d96160.
-// PS 409a0e7d: SHA256 4b65550e08213987dedbf4d4c96414de2f970244e8124c251734637cf87b7997.
-// Equations and literals come from rendering-20261012/shaders/<sha256>.asm.
-// The host owns source material state, bindings and perspective interpolation.
 import package::rendering::native_world::NativeWorldScene;
 
 struct NativeFxFrame {
     scene: NativeWorldScene,
-    z_near: vec4<f32>,             // PS cb0[58].x, original floatZ encoding.
-    render_target_size: vec4<f32>, // PS cb0[95].zw: reciprocal target size.
+    z_near: vec4<f32>,
+    render_target_size: vec4<f32>,
 }
 
 struct NativeFxObject {
-    // VS cb3[0..4]. Source axes and inches, with the current eye translation.
     world_rows: array<vec4<f32>, 4>,
-    feather_parms: vec4<f32>, // VS/PS cb1[46]; preserve the material literal.
-    dissolve_scale: f32, // PS cb1[51].x for the alpha-dissolve variants.
+    feather_parms: vec4<f32>,
+    dissolve_scale: f32,
 }
 
 struct NativeFxVertexInput {
-    // Source code.position.xyz; its fourth component is ignored by this VS.
-    // GENERIC declaration: position Float32x4 at 0, color Unorm8x4 at 16,
-    // texcoord Float32x2 at 20, stride 32. No normal is consumed by this pass.
     position: vec3<f32>,
     color: vec4<f32>,
     uv: vec2<f32>,
@@ -84,7 +75,6 @@ fn native_fx_vertex(
     let fog_amount = 1.0 - min(exp2(fma(fog_integral, sqrt(distance_squared),
         scene.fog_consts.z)), 1.0);
     let fog_transmission = fma(-fog_amount, fog.w, 1.0);
-    // The source squares transmission before perspective interpolation.
     output.uv_depth_fog = vec4<f32>(input.uv, vertex_depth,
         fog_transmission * fog_transmission);
     return output;
@@ -103,8 +93,7 @@ fn native_fx_fragment(
 ) -> vec4<f32> {
     let screen_uv = fragment_position.xy * frame.render_target_size.zw;
     let sampled_depth = textureSample(float_z, float_z_sampler, screen_uv).x;
-    // floatZ stores zNear/viewDepth. A stock forward-Z depth attachment must
-    // first be resolved to this source encoding, or the intersection fades fail.
+    // floatZ stores zNear / viewDepth.
     let scene_depth = frame.z_near.x / max(abs(sampled_depth), 0.0);
     let depth_feather = clamp((scene_depth - input.uv_depth_fog.z)
         * object.feather_parms.x, 0.0, 1.0);
@@ -113,8 +102,6 @@ fn native_fx_fragment(
         fma(input.color.xyz, sample.xyz, -input.fog_color), input.fog_color);
     var alpha = sample.w * input.color.w;
     if dissolve {
-        // PS b1400bd7: dissolve after interpolating the near-camera-faded alpha,
-        // then apply the depth-intersection fade to the saturated result.
         alpha = clamp(fma(sample.w + input.color.w, object.dissolve_scale,
             -object.dissolve_scale), 0.0, 1.0);
     }

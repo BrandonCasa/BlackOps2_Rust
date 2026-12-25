@@ -1,6 +1,4 @@
 import package::rendering::native_world::sample_material;
-// Original staff LIT PS469eefdb. Charge is scriptVector1.y >= Charge_Level;
-// source chooses the two layer3 textures before composing layer2/layer1.
 import package::rendering::native_model::NativeModelScene;
 import package::rendering::native_scripted_model::{NativeScriptedVaryings, NativeModelScriptedScene,
     NativeModelScriptInputs, NativeModelParallaxConstants, native_scripted_parallax_basis,

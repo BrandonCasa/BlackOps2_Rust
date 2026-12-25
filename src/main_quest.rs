@@ -326,7 +326,6 @@ fn progress(
     }
     if quest.stage == QuestStage::PlaceStaffs && quest.placed.len() == 4 {
         if state.stage_delay.is_none() {
-            // Solo wait_network_frame is 0.1 s after the source three-second alarm.
             state.stage_delay = Some(3.1);
             crate::audio::emit(
                 &mut commands,
@@ -337,8 +336,6 @@ fn progress(
             *remaining = (*remaining - time.delta_secs()).max(0.);
             if *remaining == 0. {
                 quest.transition(QuestStage::PlaceStaffs, QuestStage::BreakSeal);
-                // Authored plinth order is wind, ice, lightning, fire, staggered by
-                // three solo network frames; each staff returns three seconds later.
                 state.staff_returns = Some(STAFF_RETURN_DELAYS);
                 state.stage_delay = None;
             }
@@ -478,7 +475,6 @@ fn progress(
                 );
                 state.encounter_spawned += 1;
             }
-            // The source waits after every attempt, including a full live cap.
             state.spawn_timer = 0.5 + session.random() as f32 / u32::MAX as f32 * 0.5;
         }
     }
@@ -539,7 +535,7 @@ fn buttons(
                 let Target::Button(robot) = target else {
                     unreachable!()
                 };
-                // Fire-link structs are authored in robot order 2, 1, 0.
+                // Fire links follow robot order 2, 1, 0.
                 *phase = ButtonPhase::Start((2 - *robot) as f32 * 0.1);
             }
             ButtonPhase::Start(mut remaining) => {
@@ -598,13 +594,7 @@ fn buttons(
             }
             _ => {}
         }
-        // Native playsoundwithnotify stores an unknown duration (0064b3d0);
-        // the server entity tick (00600e30) notifies after 5000ms if it remains
-        // unknown. Rejected/inaudible voices therefore still release the gate.
-        // Accepted voices retain their encoded playback completion above.
-        // Cancelled voices use the unknown-duration path: the native client
-        // duration update is not recovered, so its post-cancellation deadline
-        // cannot yet be reproduced exactly.
+        // Unknown voice durations release the gate after 5 s. Cancelled voices use that fallback.
         let syncing = matches!(*phase, ButtonPhase::Sync { .. });
         if let ButtonPhase::Sync {
             elapsed, accepted, ..

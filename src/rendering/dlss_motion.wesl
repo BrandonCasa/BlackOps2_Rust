@@ -25,8 +25,6 @@ struct Output {
 @fragment
 fn fragment(input: VertexOutput) -> Output {
     let z = textureLoad(depth, vec2<i32>(input.position.xy), 0);
-    // Match the final source depth, including alpha-cutout holes and occlusion.
-    // A small relative tolerance accounts for matrix/dot-product rounding.
     if abs(z - input.position.z) > max(z * 0.0001, 0.0000001) { discard; }
     if input.current.w <= 0.0 || input.previous.w <= 0.0 {
         return Output(vec2<f32>(0.0), 1.0, 1.0);

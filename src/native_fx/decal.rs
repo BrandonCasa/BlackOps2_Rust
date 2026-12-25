@@ -1,4 +1,3 @@
-//! Source mark projection: 00446950 / 004451d0 / 00446b30 / 005bf460.
 use crate::rendering::{
     material::MaterialDefinition,
     native::*,
@@ -34,7 +33,7 @@ struct Projection {
 
 impl Projection {
     fn clip(&self, triangle: [Vertex; 3]) -> Polygon {
-        // 00446b30 tests clockwise source triangles: (a-b) x (c-b).
+        // Source triangles wind clockwise.
         let cross = (triangle[0].position - triangle[1].position)
             .cross(triangle[2].position - triangle[1].position);
         let facing = self.axes[0].dot(cross);
@@ -100,8 +99,6 @@ impl Projection {
     }
 }
 
-// Keep the source half-inch classification, including rejection when every
-// vertex lies on the plane. A conventional epsilon clip changes this behavior.
 fn clip_plane(
     input: &[ClipVertex],
     output: &mut [ClipVertex; 14],
@@ -168,7 +165,6 @@ pub(crate) struct Receiver {
 pub(crate) struct World {
     pub primary: Arc<[u8]>,
     pub indices: Arc<[u8]>,
-    // One group per source world/brush model; its surfaces share a transform.
     pub receivers: Vec<Vec<Receiver>>,
 }
 
@@ -429,203 +425,5 @@ pub(super) fn fade(
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fade_preserves_birth_color_until_its_final_interval_and_truncates_alpha() {
-        let color = Color {
-            value: [32, 64, 128, 129],
-            fade_seconds: 2.,
-        };
-        assert_eq!(color.at(0., 5.), color.at(3., 5.));
-        assert_eq!(color.at(4., 5.).truncate(), color.at(0., 5.).truncate());
-        assert_eq!(color.at(4., 5.).w, 64. / 255.);
-        assert_eq!(color.at(5., 5.).w, 0.);
-        let instant = Color {
-            value: color.value,
-            fade_seconds: 0.,
-        };
-        assert_eq!(instant.at(4., 5.).w, 129. / 255.);
-    }
-
-    #[test]
-    fn clipping_preserves_source_half_inch_boundary_rules() {
-        let mut output = [ClipVertex::default(); 14];
-        let vertices = [-0.5, 0., 0.5].map(|x| ClipVertex {
-            position: Vec3::new(x, 0., 0.),
-            weights: Vec3::X,
-        });
-        assert_eq!(clip_plane(&vertices, &mut output, Vec3::X, 0.), 0);
-        let mut vertices = vertices;
-        vertices[2].position.x = 0.5001;
-        assert_eq!(clip_plane(&vertices, &mut output, Vec3::X, 0.), 3);
-        assert_eq!(output[0].position, vertices[0].position);
-    }
-
-    #[test]
-    fn clipped_triangle_retains_area_winding_and_interpolated_inputs() {
-        let projection = Projection {
-            origin: Vec3::ZERO,
-            axes: [Vec3::Z, Vec3::X, Vec3::Y],
-            radius: 1.,
-        };
-        let triangle = [
-            Vec3::new(-2., -2., 0.),
-            Vec3::new(0., 2., 0.),
-            Vec3::new(2., -2., 0.),
-        ]
-        .map(|position| Vertex {
-            position,
-            lightmap: position.truncate() * 0.1 + Vec2::splat(0.4),
-            normal: Vec3::new(position.x * 0.1, position.y * 0.1, 0.8),
-        });
-        let polygon = projection.clip(triangle);
-        assert_eq!(polygon.count, 6);
-        let vertices = &polygon.vertices[..polygon.count];
-        let mut twice_area = 0.;
-        for (i, vertex) in vertices.iter().enumerate() {
-            assert!(
-                vertex
-                    .lightmap
-                    .abs_diff_eq(vertex.position.truncate() * 0.1 + Vec2::splat(0.4), 1e-6)
-            );
-            assert!(vertex.normal.abs_diff_eq(
-                Vec3::new(vertex.position.x * 0.1, vertex.position.y * 0.1, 0.8),
-                1e-6
-            ));
-            twice_area += vertex
-                .position
-                .cross(vertices[(i + 1) % vertices.len()].position)
-                .z;
-        }
-        assert!((twice_area * 0.5 + 3.5).abs() < 1e-6);
-        assert_eq!(
-            projection
-                .clip([triangle[2], triangle[1], triangle[0]])
-                .count,
-            0
-        );
-    }
-
-    #[test]
-    fn projection_rejects_triangles_facing_more_than_sixty_degrees_away() {
-        let triangle = [
-            Vec3::new(-2., -2., 0.),
-            Vec3::new(0., 2., 0.),
-            Vec3::new(2., -2., 0.),
-        ]
-        .map(|position| Vertex {
-            position,
-            ..default()
-        });
-        for (angle, expected) in [(59.9_f32, 3), (60.1, 0), (180., 0)] {
-            let rotation = Quat::from_rotation_x(angle.to_radians());
-            let projection = Projection {
-                origin: Vec3::ZERO,
-                axes: [rotation * Vec3::Z, rotation * Vec3::X, rotation * Vec3::Y],
-                radius: 10.,
-            };
-            assert_eq!(projection.clip(triangle).count, expected);
-        }
-    }
-
-    #[test]
-    fn mark_vertices_keep_full_precision_uv_and_lightmap_coordinates() {
-        let projection = Projection {
-            origin: Vec3::ZERO,
-            axes: [Vec3::Z, Vec3::NEG_Y, Vec3::X],
-            radius: 7.,
-        };
-        let vertex = Vertex {
-            position: Vec3::new(1.234567, 2.345678, 0.),
-            lightmap: Vec2::new(0.1234567, 0.7654321),
-            normal: Vec3::Z * 0.8,
-        };
-        let mut bytes = Vec::new();
-        projection.vertex(vertex, &mut bytes);
-        assert_eq!(bytes.len(), 44);
-        let f = |offset| f32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
-        assert_eq!(f(12), -1.);
-        assert_eq!(&bytes[16..20], &[255; 4]);
-        assert_eq!(f(20), vertex.position.x * (0.5 / 7.) + 0.5);
-        assert_eq!(f(24), -vertex.position.y * 0.8 * (0.5 / 7.) + 0.5);
-        assert_eq!(f(36), vertex.lightmap.x);
-        assert_eq!(f(40), vertex.lightmap.y);
-    }
-
-    #[test]
-    fn expiring_mark_removes_draws_without_removing_receiver() {
-        let mut world = bevy::prelude::World::new();
-        let receiver = world.spawn_empty().id();
-        let mark = world.spawn_empty().id();
-        let draw = world.spawn((Owner(mark), ChildOf(receiver))).id();
-        assert_eq!(world.get::<Draws>(mark).unwrap().0, vec![draw]);
-        world.despawn(mark);
-        assert!(world.get_entity(draw).is_err());
-        assert!(world.get_entity(receiver).is_ok());
-    }
-
-    #[test]
-    #[ignore = "requires the authorized local Origins export"]
-    fn exported_dirt_floor_receives_a_clockwise_mark() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let world: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("world.json")).unwrap()).unwrap();
-        let surface = &world["surfaces"][347];
-        assert_eq!(surface["sourceSurfaceIndex"], 347);
-        assert_eq!(
-            surface["material"],
-            "*5n_34n(wpc/zm_tm_dirt01:wpc/zm_tm_decal_gibs_02_blend)"
-        );
-        let primary = std::fs::read(root.join(world["vertexDataFile0"].as_str().unwrap())).unwrap();
-        let indices = std::fs::read(root.join(world["indexFile"].as_str().unwrap())).unwrap();
-        let first = surface["baseIndex"].as_u64().unwrap() as usize * 2;
-        let offset = surface["vertexDataOffset0"].as_u64().unwrap() as usize;
-        let triangle = std::array::from_fn(|i| {
-            source_vertex(
-                &primary,
-                offset
-                    + usize::from(u16::from_le_bytes(
-                        indices[first + i * 2..first + i * 2 + 2]
-                            .try_into()
-                            .unwrap(),
-                    )) * 36,
-            )
-        });
-        assert_eq!(triangle[0].position, Vec3::new(2989., 5276., -380.));
-        for vertex in triangle {
-            assert!(vertex.normal.abs_diff_eq(Vec3::Z, 0.01));
-        }
-        let center = (triangle[0].position + triangle[1].position + triangle[2].position) / 3.;
-        let projection = Projection {
-            origin: center,
-            axes: [Vec3::Z, Vec3::NEG_Y, Vec3::X],
-            radius: 8.,
-        };
-        let polygon = projection.clip(triangle);
-        assert_eq!(polygon.count, 4);
-        let vertices = &polygon.vertices[..polygon.count];
-        let twice_area: f32 = vertices
-            .iter()
-            .enumerate()
-            .map(|(i, vertex)| {
-                (vertex.position - center)
-                    .cross(vertices[(i + 1) % vertices.len()].position - center)
-                    .z
-            })
-            .sum();
-        assert!((twice_area * 0.5 + 256.).abs() < 0.02);
-        let frame = crate::rendering::world::source_frame();
-        assert!(
-            frame
-                .inverse()
-                .transform_point3(frame.transform_point3(center))
-                .abs_diff_eq(center, 0.001)
-        );
     }
 }

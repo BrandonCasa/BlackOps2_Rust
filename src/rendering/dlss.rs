@@ -1,4 +1,3 @@
-//! Adapt the source renderer's encoded color and native depth to Bevy's DLSS inputs.
 use super::{
     frame::NativeRenderView, hybrid::HybridOutput, native::NativeWorldScene,
     native_effect::NativeFxFrame,
@@ -35,8 +34,7 @@ pub(super) type RayReconstruction = Dlss<DlssRayReconstructionFeature>;
 pub(super) type HasDlss = (Has<Dlss>, Has<RayReconstruction>);
 pub(super) type WithDlss = Or<(With<Dlss>, With<RayReconstruction>)>;
 
-// The Bevy support marker checks Vulkan extensions. NGX also requires a
-// sufficiently recent driver for the 310.9.1 Windows reconstruction model.
+// Bevy checks Vulkan extensions only. NGX also checks driver support.
 fn supports_rr_driver(vendor: u32, version: &str) -> bool {
     vendor == 0x10de
         && version
@@ -78,7 +76,6 @@ pub(super) fn configure(
     }
     let hybrid = super::hybrid::enabled();
     let perf_quality_mode = match graphics.dlss {
-        // Preserve the original defaults when loading an existing settings file.
         DlssMode::Default if hybrid => DlssPerfQualityMode::Quality,
         DlssMode::Default | DlssMode::UltraPerformance => DlssPerfQualityMode::UltraPerformance,
         DlssMode::Quality => DlssPerfQualityMode::Quality,
@@ -87,7 +84,7 @@ pub(super) fn configure(
         DlssMode::Performance => DlssPerfQualityMode::Performance,
         DlssMode::Off => unreachable!(),
     };
-    // Reconstruction includes upscaling. Only attach one NGX feature per camera.
+    // Reconstruction already includes upscaling.
     if hybrid && graphics.ray_reconstruction && support.reconstruction {
         camera.insert(RayReconstruction {
             perf_quality_mode,
@@ -193,8 +190,7 @@ pub(super) fn toggle_neural_rendering(
     }
 }
 
-// The native D32S8 main attachment cannot be copied by Bevy's D32 prepass.
-// write_inputs supplies the DLSS prepass textures after the native main pass.
+// Bevy's D32 prepass cannot copy the native D32S8 attachment.
 fn stock_prepass(view: ViewQuery<Has<NativeRenderView>>) -> bool {
     !view.into_inner()
 }
@@ -446,9 +442,6 @@ fn prepare_inputs(
             previous.jitter = jitter.offset;
             continue;
         }
-        // New source attachments allocate new mask history, even at the same resolution.
-        // During loading or an unsupported resize the camera can still have
-        // reconstruction active before a trace target is available.
         let (pipeline_id, layout) = pipeline.variant(&cache, &fullscreen, hdr.is_some(), rr);
         data.render_size.z = 0.;
         let mut uniforms = UniformBuffer::from(data);
@@ -469,8 +462,6 @@ fn prepare_inputs(
         };
         let bias = textures.get(&device, descriptor.clone());
         let reactive = std::array::from_fn(|_| textures.get(&device, descriptor.clone()));
-        // Ray visibility determines wetness, so the pre-lighting raster
-        // roughness alone cannot describe the surface that RR will denoise.
         let lit_normals = traced_guides.map(|out| {
             textures.get(
                 &device,
@@ -484,7 +475,6 @@ fn prepare_inputs(
             )
         });
         if let Some((gbuffer, depth)) = guides {
-            // Reuse the primary diffuse material and resolved motion depth.
             let mut guide = |label, format| {
                 textures.get(
                     &device,

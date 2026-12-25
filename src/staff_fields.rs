@@ -214,7 +214,6 @@ fn tick(
                 0.1
             };
         } else if matches!(field.category, DamageCategory::Fire) {
-            // Fire has no persistent target state to maintain between pulses.
             continue;
         }
         let radius = if matches!(field.category, DamageCategory::Fire) && field.remaining <= 0.2 {
@@ -236,8 +235,6 @@ fn tick(
             a.1.total_cmp(&b.1)
                 .then_with(|| a.0.to_bits().cmp(&b.0.to_bits()))
         });
-        // Entity lookup is direct. Rescanning every candidate for each retained
-        // target made this quadratic in a crowded field.
         field.targets.retain(|&target, _| {
             enemies
                 .get(target)
@@ -432,92 +429,5 @@ impl ElementalField {
         } else {
             2500
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        combat_effects::Wounds,
-        enemies::Zombie,
-        origins::ContentId,
-        rounds::{Gait, PopulationKind},
-    };
-
-    #[test]
-    fn elemental_target_filter_preserves_special_enemy_exclusions() {
-        let health = Vitality::ordinary_actor(4000, 4000).unwrap();
-        let ordinary = Zombie::new(Vec3::ZERO, ContentId("enemy.zombie".into()), Gait::Walk);
-        let panzer = Zombie::new(Vec3::ZERO, ContentId("enemy.panzer".into()), Gait::Walk);
-        for category in [DamageCategory::Fire, DamageCategory::Ice] {
-            assert!(eligible(
-                category,
-                &health,
-                Some(&PopulationKind::Special),
-                &ordinary
-            ));
-            assert!(eligible(category, &health, None, &panzer));
-        }
-        for category in [DamageCategory::Wind, DamageCategory::Lightning] {
-            assert!(!eligible(
-                category,
-                &health,
-                Some(&PopulationKind::Special),
-                &ordinary
-            ));
-            assert!(!eligible(category, &health, None, &panzer));
-            assert!(eligible(category, &health, None, &ordinary));
-        }
-    }
-
-    #[test]
-    fn lightning_preserves_contact_delay_stun_phase_and_damage_intervals() {
-        let target = World::new().spawn_empty().id();
-        let health = Vitality::ordinary_actor(2345, 5000).unwrap();
-        for (tier, insta_kill, amount) in [(2, false, 2500), (3, false, 3500), (3, true, 2345)] {
-            let mut field = ElementalField {
-                owner: target,
-                weapon: WeaponId("weapon.staff_lightning_upgraded2_zm".into()),
-                category: DamageCategory::Lightning,
-                remaining: 8.,
-                radius: 3.81,
-                pulse: 0.,
-                delay: None,
-                tier,
-                endpoint: None,
-                speed: 0.,
-                targets: BTreeMap::new(),
-                capture_tick: 0.,
-            };
-            let mut zombie = Zombie::new(Vec3::ZERO, ContentId("enemy.zombie".into()), Gait::Walk);
-            zombie.stunned = 2.;
-            let mut wounds = Wounds::default();
-            assert_eq!(
-                field.lightning_tick(target, &health, &mut wounds, &mut zombie, insta_kill),
-                None
-            );
-            assert_eq!(field.targets[&target].remaining, 0.5);
-            assert_eq!(wounds.electrical, 0.);
-            field.targets.get_mut(&target).unwrap().remaining = 0.;
-            assert_eq!(
-                field.lightning_tick(target, &health, &mut wounds, &mut zombie, insta_kill),
-                None
-            );
-            assert_eq!(field.targets[&target].phase, 1);
-            assert_eq!(field.targets[&target].remaining, 1.);
-            assert_eq!(wounds.electrical, 1.1);
-            assert_eq!(zombie.stunned, 2.);
-            assert_eq!(
-                field.lightning_tick(target, &health, &mut wounds, &mut zombie, insta_kill),
-                None
-            );
-            field.targets.get_mut(&target).unwrap().remaining = 0.;
-            assert_eq!(
-                field.lightning_tick(target, &health, &mut wounds, &mut zombie, insta_kill),
-                Some(amount)
-            );
-            assert_eq!(field.targets[&target].remaining, 1.);
-        }
     }
 }

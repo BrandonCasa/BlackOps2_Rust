@@ -1,8 +1,3 @@
-// PACKED32 deformation inputs from 00479a60 and 0047acf0/0047b150/
-// 0047b6d0/0047bd80. Matrices are source-space DObjSkelMat columns.
-// The caller dispatches one rigid range or one influence-count bucket at a time.
-// This is the base deformation stage. Source tension correction (004798c0)
-// is not required by the exported models and is rejected by the asset loader.
 struct SkinRange {
     first_vertex: u32,
     vertex_count: u32,
@@ -25,7 +20,6 @@ fn blend_u16(index: u32) -> u32 {
 }
 
 fn unpack_direction(packed: u32) -> vec3<f32> {
-    // Native masks retain each lane's shift before float conversion.
     let lanes = (vec3<u32>(packed) & vec3<u32>(0x3ffu, 0xffc00u, 0x3ff00000u))
         ^ vec3<u32>(0x200u, 0x80000u, 0x20000000u);
     return (vec3<f32>(lanes) - vec3<f32>(512.0, 524288.0, 536870912.0))
@@ -33,7 +27,7 @@ fn unpack_direction(packed: u32) -> vec3<f32> {
 }
 
 fn round_even(value: vec3<f32>) -> vec3<i32> {
-    // CVTPS2DQ uses nearest-even in the original routine. State ties explicitly.
+    // CVTPS2DQ rounds ties to even.
     let lower = floor(value);
     let fraction = value - lower;
     let increment = (fraction > vec3<f32>(0.5))
@@ -42,8 +36,7 @@ fn round_even(value: vec3<f32>) -> vec3<i32> {
 }
 
 fn pack_direction(direction: vec3<f32>) -> u32 {
-    // Do not normalize. Native conversion rounds shifted lanes, then masks;
-    // rounding an unshifted value and shifting afterward changes Y/Z results.
+    // Rounding before shifting changes the packed Y and Z lanes.
     let scaled = clamp(direction, vec3<f32>(-1.0), vec3<f32>(1.0))
         * vec3<f32>(511.0, 523264.0, 535822336.0);
     let packed = bitcast<vec3<u32>>(round_even(scaled))
@@ -57,7 +50,7 @@ fn skin_matrix(vertex: u32) -> mat4x4<f32> {
     }
     let start = range.first_blend_u16 + vertex * (2u * range.influence_count - 1u);
     var weights = array<f32, 4>(1.0, 0.0, 0.0, 0.0);
-    // 00c5def0 is exactly 2^-16, not UNORM16's 1/65535.
+    // Native weights use exactly 2^-16.
     for (var i = range.influence_count - 1u; i > 0u; i--) {
         weights[i] = f32(blend_u16(start + i * 2u)) * (1.0 / 65536.0);
         weights[0] = weights[0] - weights[i];
@@ -82,7 +75,6 @@ fn skin(@builtin(global_invocation_id) invocation: vec3<u32>) {
     skinned_vertices[output] = bitcast<u32>(posed.x);
     skinned_vertices[output + 1u] = bitcast<u32>(posed.y);
     skinned_vertices[output + 2u] = bitcast<u32>(posed.z);
-    // Original binormal sign, color, and packed half-float UV remain untouched.
     for (var i = 3u; i < 6u; i++) { skinned_vertices[output + i] = source_vertices[input + i]; }
     for (var i = 6u; i < 8u; i++) {
         let direction = matrix * vec4<f32>(unpack_direction(source_vertices[input + i]), 0.0);

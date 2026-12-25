@@ -483,7 +483,6 @@ pub(crate) fn combat(
                 .active()
                 .is_some_and(|held| held.definition == weapon.id)
         {
-            // Native missile recoil uses the unspread forward vector, once per emitted shot.
             let recoil = -*direction * (64. * 0.0254);
             player.velocity += recoil.with_y(recoil.y.min(0.));
         }

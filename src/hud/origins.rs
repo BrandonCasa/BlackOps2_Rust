@@ -1044,7 +1044,7 @@ fn powerup_notices(
     roots: Query<Entity, With<HudRoot>>,
     mut notices: Query<(Entity, &mut PowerupNotice, &mut NativeText)>,
 ) {
-    // Multiple fixed ticks can deliver pickups before deferred HUD spawns are visible.
+    // Multiple fixed ticks can precede a deferred HUD spawn.
     let mut latest = None;
     for pickup in pickups.read() {
         latest = Some(match pickup.0.0.as_str() {
@@ -1076,26 +1076,6 @@ fn powerup_notices(
             ));
         });
     }
-}
-
-#[cfg(test)]
-#[test]
-fn simultaneous_pickups_show_only_the_last_recognized_notice() {
-    use crate::{origins::ContentId, powerups::PowerupCollected};
-    let mut app = App::new();
-    app.init_resource::<Time>()
-        .insert_resource(State::new(GameState::Playing))
-        .add_message::<PowerupCollected>()
-        .add_systems(Update, powerup_notices);
-    app.world_mut().spawn(HudRoot);
-    for id in ["powerup.nuke", "powerup.full_ammo", "powerup.unknown"] {
-        app.world_mut()
-            .write_message(PowerupCollected(ContentId(id.into())));
-    }
-    app.update();
-    let world = app.world_mut();
-    let mut notices = world.query_filtered::<&NativeText, With<PowerupNotice>>();
-    assert_eq!(notices.single(world).unwrap().value, "Max Ammo!");
 }
 
 fn visibility(

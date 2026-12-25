@@ -1,4 +1,3 @@
-//! Depth submission for the original transform-only shadowcaster technique.
 use super::{ShadowViewSettings, sun::SunShadowViews};
 use crate::rendering::native::{NativeWorldGeometry, PreparedNativeGeometry};
 use bevy::{
@@ -142,8 +141,6 @@ fn prepare_atlas(
                 depth_write_enabled: Some(true),
                 depth_compare: Some(CompareFunction::GreaterEqual),
                 stencil: default(),
-                // 0046baa0 negates sm_polygonOffsetBias/Scale for reverse Z.
-                // Defaults:8192 (0041f2b0),2.0 (007595b0).
                 bias: DepthBiasState {
                     constant: -8192,
                     slope_scale: -2.0,
@@ -246,8 +243,6 @@ fn render_sun_depth(
     pass.set_render_pipeline(pipeline);
     pass.set_bind_group(1, &atlas.object_group, &[]);
     for (index, group) in atlas.groups.iter().enumerate() {
-        // Each native sun projection has its own caster volume. Camera DPVS
-        // membership cannot reject offscreen geometry that shadows the view.
         let frustum = Frustum(bevy::shape::ViewFrustum::from_clip_from_world(
             &views.clip_from_world[index],
         ));

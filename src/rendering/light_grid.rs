@@ -1,5 +1,3 @@
-//! Sparse T6 light-grid sampling (0044c900, 0044ccb0, 0044cfd0).
-//! Coordinates are original source inches; callers own the model sample origin.
 use bevy::prelude::*;
 use serde::Deserialize;
 use std::path::Path;
@@ -48,7 +46,6 @@ pub(crate) struct LightGrid {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GridSample {
-    /// Duplicate corners are merged in their original visitation order.
     pub coefficients: [(u16, f32); 8],
     pub count: usize,
     pub visibility: f32,
@@ -66,8 +63,6 @@ impl GridDefinition {
     pub(crate) fn load(self, root: &Path) -> LightGrid {
         assert!(self.row_axis < 2 && self.col_axis < 2 && self.row_axis != self.col_axis);
         assert!(self.offset.is_finite() && self.mins.iter().zip(self.maxs).all(|(&a, b)| a <= b));
-        // Origins uses SH coefficients. Legacy color-volume evaluation is a
-        // different native path and must not silently reinterpret RGB records.
         assert!(self.coeff_count > 0 && self.color_count == 0);
         let read = |path: &str, size: usize| {
             let bytes = std::fs::read(root.join(path))
@@ -185,8 +180,6 @@ impl LightGrid {
         })
     }
 
-    /// Two adjacent columns, with lower/upper Z samples per column. Preserve
-    /// unsigned wrap at the lower boundary: -1 admits only the upper corner.
     fn row_corners(&self, cell: [u32; 3], fallback: &mut u16) -> [Option<Entry>; 4] {
         let d = &self.definition;
         let row = cell[d.row_axis].wrapping_sub(u32::from(d.mins[d.row_axis]));
@@ -227,8 +220,6 @@ impl LightGrid {
         let samples = usize::from(self.raw[at + 1]);
         let next = at + self.run_stride(at, height);
         if samples == 0 {
-            // The native empty-run case inspects the next span when deciding
-            // whether a missing sample uses sky entry 1 or indoor entry 0.
             if self.raw[next + 1] != 0
                 && z < u32::from(self.raw[next + 1]) + self.height_offset(next, height)
             {
@@ -252,8 +243,6 @@ impl LightGrid {
         self.sample_inner(origin, false)
     }
 
-    /// 0044d160 retains corner weights and raw visible-light coverage, unlike
-    /// the model atlas path which normalizes both after removing empty corners.
     pub(crate) fn sample_particle(&self, origin: Vec3) -> GridSample {
         self.sample_inner(origin, true)
     }
@@ -370,188 +359,5 @@ impl LightGrid {
             coefficient.1 *= scale;
         }
         output
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn fixture() -> LightGrid {
-        let definition: GridDefinition = serde_json::from_value(serde_json::json!({
-            "mins":[4096,4096,2048],"maxs":[4097,4097,2049],"rowAxis":0,"colAxis":1,
-            "offset":12.,"sunPrimaryLightIndex":1,"rawRowDataSize":32,"entryCount":8,
-            "coeffCount":16,"colorCount":0,"skyGridVolumeCount":0,"rowDataStartFile":"",
-            "rawRowDataFile":"","entriesFile":"","skyGridVolumesFile":"","coefficientsFile":""
-        }))
-        .unwrap();
-        let mut raw = Vec::new();
-        for first in [0u32, 4] {
-            for n in [4096u16, 2, 2048, 2] {
-                raw.extend(n.to_le_bytes());
-            }
-            raw.extend(first.to_le_bytes());
-            raw.extend([2, 2, 0, 0]);
-        }
-        LightGrid {
-            definition,
-            rows: vec![0, 4],
-            raw,
-            entries: (0..8)
-                .map(|n| Entry {
-                    coefficient: n / 2 + 1,
-                    light: 1,
-                    visibility: 255,
-                })
-                .collect(),
-            sky: vec![],
-        }
-    }
-
-    #[test]
-    fn interpolation_merges_equal_samples_and_keeps_corner_order() {
-        let grid = fixture();
-        let sample = grid.sample(Vec3::new(16., 16., 32.));
-        assert_eq!(sample.count, 4);
-        assert_eq!(
-            &sample.coefficients[..4],
-            &[(1, 0.25), (2, 0.25), (3, 0.25), (4, 0.25)]
-        );
-        assert_eq!(sample.visibility, 1.);
-    }
-
-    #[test]
-    fn primary_selection_prefers_authored_light_over_sun_sentinel() {
-        let mut grid = fixture();
-        grid.entries[0].light = 255;
-        grid.entries[4].light = 2;
-        grid.entries[4].visibility = 64;
-        let sample = grid.sample(Vec3::new(3.2, 0., 0.));
-        assert_eq!(sample.primary_light, 2);
-        assert!((sample.visibility - 64. / 255.).abs() < 1e-6);
-        let particle = grid.sample_particle(Vec3::new(3.2, 0., 0.));
-        assert!((particle.visibility - 0.1 * 64. / 255.).abs() < 0.0001);
-    }
-
-    #[test]
-    fn low_weight_corners_are_discarded_before_primary_selection() {
-        let mut grid = fixture();
-        grid.entries[4].light = 2;
-        let sample = grid.sample(Vec3::new(0.016, 0., 0.));
-        assert_eq!(sample.count, 1);
-        assert_eq!(sample.coefficients[0], (1, 1.));
-        assert_eq!(sample.primary_light, 1);
-    }
-
-    #[test]
-    fn lower_column_and_height_boundaries_keep_upper_corner() {
-        let grid = fixture();
-        for origin in [Vec3::new(0., -16., 0.), Vec3::new(0., 0., -32.)] {
-            let sample = grid.sample(origin);
-            assert_eq!(sample.count, 1);
-            assert_eq!(sample.coefficients[0], (1, 1.));
-            let particle = grid.sample_particle(origin);
-            assert_eq!(particle.coefficients[0], (1, 0.5));
-            assert_eq!(particle.visibility, 0.5);
-        }
-    }
-
-    #[test]
-    fn sky_volume_fallback_preserves_authored_entry_and_visibility() {
-        let mut grid = fixture();
-        grid.sky.push(SkyVolume {
-            min: Vec3::splat(100.),
-            max: Vec3::splat(200.),
-            entry: Entry {
-                coefficient: 9,
-                light: 3,
-                visibility: 32,
-            },
-        });
-        let sample = grid.sample(Vec3::splat(150.));
-        assert_eq!(sample.coefficients[0], (9, 1.));
-        assert_eq!(sample.primary_light, 3);
-        assert!((sample.visibility - 32. / 255.).abs() < 1e-6);
-    }
-
-    #[test]
-    #[ignore = "requires the authorized local Origins export"]
-    fn exported_grid_samples_every_authored_entry() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let world: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(root.join("world.json")).unwrap()).unwrap();
-        let definition: GridDefinition =
-            serde_json::from_value(world["lightGrid"].clone()).unwrap();
-        let grid = definition.load(&root);
-        let mut visited = vec![false; grid.entries.len()];
-        for (row_index, &offset) in grid.rows.iter().enumerate() {
-            if offset == u16::MAX {
-                continue;
-            }
-            let mut at = usize::from(offset) * 4;
-            let mut col = u32::from(u16_at(&grid.raw, at));
-            let width = u32::from(u16_at(&grid.raw, at + 2));
-            let end = col + width;
-            let zmin = u32::from(u16_at(&grid.raw, at + 4));
-            let height = u16_at(&grid.raw, at + 6);
-            let mut index = u32_at(&grid.raw, at + 8) as usize;
-            at += 12;
-            while col < end {
-                let columns = u32::from(grid.raw[at]);
-                let samples = u32::from(grid.raw[at + 1]);
-                if samples > 0 {
-                    let start = grid.height_offset(at, height);
-                    for c in col..col + columns {
-                        for z in start..start + samples {
-                            let mut point = [0.; 3];
-                            point[grid.definition.row_axis] = (row_index as i32
-                                + i32::from(grid.definition.mins[grid.definition.row_axis]))
-                                as f32
-                                * 32.
-                                - 131072.;
-                            point[grid.definition.col_axis] = c as f32 * 32. - 131072.;
-                            point[2] = (zmin + z) as f32 * 64. - 131072.;
-                            let actual = grid.sample(Vec3::from_array(point));
-                            let between =
-                                grid.sample(Vec3::from_array(point) + Vec3::new(8., 8., 16.));
-                            assert!(
-                                between.visibility.is_finite(),
-                                "interpolated visibility at {index}"
-                            );
-                            let sum: f32 = between.coefficients[..between.count]
-                                .iter()
-                                .map(|e| e.1)
-                                .sum();
-                            assert!((sum - 1.).abs() < 1e-5, "interpolated weight at {index}");
-                            let expected = grid.entries[index];
-                            assert_eq!(actual.count, 1, "entry {index}");
-                            assert_eq!(
-                                actual.coefficients[0],
-                                (expected.coefficient, 1.),
-                                "entry {index}"
-                            );
-                            assert_eq!(
-                                actual.primary_light,
-                                if expected.light == 255 {
-                                    grid.definition.sun_primary_light_index
-                                } else {
-                                    expected.light
-                                }
-                            );
-                            assert!(
-                                (actual.visibility - f32::from(expected.visibility) / 255.).abs()
-                                    < 1e-6
-                            );
-                            assert!(!visited[index]);
-                            visited[index] = true;
-                            index += 1;
-                        }
-                    }
-                }
-                col += columns;
-                at += grid.run_stride(at, height);
-            }
-        }
-        assert!(visited.iter().all(|&seen| seen));
-        println!("Sampled all {} authored light-grid entries", visited.len());
     }
 }

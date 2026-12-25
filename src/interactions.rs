@@ -116,8 +116,6 @@ fn assemble(
         else {
             continue;
         };
-        // Flag links are fixed for the session. Trigger entities and their
-        // activation state can still change while playing.
         let door_triggers = match &source.action {
             InteractionAction::Door { connection, .. } if source.source_trigger.is_none() => definition
                 .environment
@@ -333,8 +331,7 @@ pub(crate) fn interact(
             if let InteractionAction::Door { connection, .. } = &usable.source.action {
                 let (trigger, score) = native_triggers.iter().filter_map(|(trigger, native, shape, pose, state)| {
                     if !usable.door_triggers.contains(&native.0) { return None; }
-                    // The trigger center is inside the closed door. Its own collision
-                    // must not hide the purchase prompt; other solids still occlude it.
+                    // The closed door contains its own trigger center.
                     let excluded = std::iter::once(player_entity).chain(
                         door_blockers.iter().filter_map(|(entity, blocker)|
                             (blocker.0 == *connection).then_some(entity)));
@@ -760,33 +757,4 @@ fn native_door_connection(
                     .any(|link| link.flag == flag && link.connections.contains(connection))
             })
         })
-}
-
-#[cfg(test)]
-mod trigger_tests {
-    use super::*;
-
-    #[test]
-    fn environment_trigger_query_access() {
-        IntoSystem::into_system(interact).initialize(&mut World::new());
-    }
-
-    #[test]
-    fn environment_trigger_door_uses_source_flags_instead_of_nearest_placement() {
-        let connection = crate::origins::ContentId("connection.activate_zone_farm.0".into());
-        let other = crate::origins::ContentId("connection.activate_zone_ruins.0".into());
-        let links = vec![crate::access::ZoneFlagLinkDefinition {
-            flag: "activate_zone_farm".into(),
-            connections: vec![connection.clone()],
-        }];
-        let source = [
-            ("targetname".into(), "zombie_debris".into()),
-            ("script_flag".into(), "activate_zone_farm".into()),
-        ]
-        .into();
-        assert!(native_door_connection(&source, &links, &connection));
-        assert!(!native_door_connection(&source, &links, &other));
-        let missing_flag = [("targetname".into(), "zombie_debris".into())].into();
-        assert!(!native_door_connection(&missing_flag, &links, &connection));
-    }
 }

@@ -1,5 +1,3 @@
-//! Native character and script-model geometry for secondary rays. Raster and
-//! ray tracing consume the same compact PACKED32 output of the skinning pass.
 use super::materials::MaterialKey;
 use crate::rendering::{
     animated_models::{AnimatedDraws, AnimatedModel, ModelLod, ModelSurface},
@@ -49,8 +47,6 @@ struct Part {
 
 impl Part {
     fn first_vertex(&self, lod: &SkinLod) -> u32 {
-        // The skin pass compacts one LOD, including its non-opaque surfaces.
-        // The source asset byte offset is therefore wrong for this buffer.
         (lod.surface_offsets[self.surface] / 32) as u32
     }
 }
@@ -60,8 +56,6 @@ fn participates(model: &AnimatedModel, file: &str) -> bool {
     definition.has_camera_pass() && definition.world_pass() != NativeWorldPass::Translucent
 }
 
-/// UVs remain unchanged by skinning. Expand just the PACKED32 half2 field in
-/// triangle order while the source bytes are available, once per shared LOD.
 pub(in crate::rendering) fn lod_uvs(model: &AnimatedModel, lod: &ModelLod) -> Arc<[Vec<u32>]> {
     lod.surfaces
         .iter()
@@ -84,9 +78,6 @@ fn triangle_uvs(vertices: &[u8], indices: &[u8], surface: &ModelSurface) -> Vec<
     )
 }
 
-/// Owned by the native draws, so a model/LOD/probe replacement also replaces
-/// the geometry-to-material mapping. Geometry indices are dense even when some
-/// source surfaces (e.g. additive effects) do not intersect opaque rays.
 pub(in crate::rendering) struct SkinGeometry {
     rigid: bool,
     parts: Vec<Part>,
@@ -181,8 +172,6 @@ fn extract(
         if !visible.get() {
             continue;
         }
-        // All surfaces are children of the same mesh with the same source-axis
-        // transform. Read its absolute placement, independent of camera lists.
         let Some(geometry) = &draw.ray_geometry else {
             continue;
         };
@@ -191,7 +180,6 @@ fn extract(
         else {
             continue;
         };
-        // Attachments can be hidden with zero scale without hiding the rig.
         if !visibility.get() || transform.affine().matrix3.determinant() == 0.0 {
             continue;
         }
@@ -240,8 +228,6 @@ pub(super) fn build(
             warn_once!("Animated geometry exceeds the GPU BLAS limits");
             continue;
         }
-        // Rigid GLBs have identity palettes. Share a single BLAS across every
-        // placement, even while the objects move or use different probes.
         let (key, revision, preference) = if geometry.rigid {
             (
                 model.vertices.id(),
@@ -260,8 +246,6 @@ pub(super) fn build(
                 &CreateBlasDescriptor {
                     label: Some("Origins native model BLAS"),
                     flags: preference | AccelerationStructureFlags::ALLOW_RAY_HIT_VERTEX_RETURN,
-                    // wgpu 30 only supports full builds. Unchanged poses are
-                    // reused without submitting another build.
                     update_mode: AccelerationStructureUpdateMode::Build,
                 },
                 BlasGeometrySizeDescriptors::Triangles {

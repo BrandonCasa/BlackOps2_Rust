@@ -236,8 +236,7 @@ pub(crate) fn part_rotation(position: Vec3) -> Option<Quat> {
 }
 
 pub(crate) fn pickup_rotation(id: &str, position: Vec3) -> Option<Quat> {
-    // The map stores the shovel and Panzer pieces offstage. Keep their authored
-    // angles when the pickup moves to the actual dig site or defeated Panzer.
+    // Offstage pickups retain their authored angles at the actual drop site.
     part_rotation(match id {
         "part.elemental_staff_water.upper_staff" => Vec3::new(264.4648, -16.9926, 198.5264),
         "part.elemental_staff_water.middle_staff" => Vec3::new(265.4808, -16.9926, 198.5264),
@@ -347,7 +346,6 @@ pub(crate) fn interact(
     let candidate = targets
         .iter()
         .filter_map(|(entity, target, pose)| {
-            // Empty staff pedestals must not take focus from the quest holder.
             if let CraftTarget::Bench(_, name) = target
                 && let Some(i) = crate::staff_upgrades::RECIPES
                     .iter()
@@ -697,7 +695,6 @@ fn craft_audio(
             }
         }
     } else if let Some(sound) = crafting.sound.take() {
-        // Audio admission and native voice limits may already have retired it.
         commands.entity(sound).try_despawn();
     }
 }

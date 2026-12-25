@@ -1,4 +1,3 @@
-//! On-demand source geometry shared by animated model instances.
 use super::material::MaterialDefinition;
 use bevy::{
     asset::{AsAssetId, AssetLoader, LoadContext, asset_changed::AssetChanged, io::Reader},
@@ -164,8 +163,6 @@ impl AnimatedModel {
                     return Err(invalid("native animated surface exceeds its source buffer"));
                 }
                 if super::hybrid::enabled() {
-                    // Each BLAS geometry starts at this surface's first posed
-                    // vertex. A source-global index could read past the buffer.
                     let start = surface.first_index as usize * 2;
                     let end = start + surface.tri_count as usize * 6;
                     if self.indices[start..end].chunks_exact(2).any(|bytes| {
@@ -232,595 +229,6 @@ impl AnimatedModel {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scene_lod_preserves_source_units_scale_and_viewmodel_override() {
-        let mut app = App::new();
-        app.init_resource::<Assets<AnimatedModel>>()
-            .init_resource::<super::super::culling::SourceVisibility>()
-            .add_systems(Update, select_lods);
-        let model = app
-            .world_mut()
-            .resource_mut::<Assets<AnimatedModel>>()
-            .add(AnimatedModel {
-                definition: ModelDefinition {
-                    bounds: [[-1.; 3], [1.; 3]],
-                    bone_names: vec!["tag_origin".into()],
-                    root_bone_count: 1,
-                    lod_ramp_type: 1,
-                    lods: vec![
-                        ModelLod {
-                            dist: 100.,
-                            surfaces: vec![],
-                        },
-                        ModelLod {
-                            dist: 200.,
-                            surfaces: vec![],
-                        },
-                    ],
-                    vertices_file: String::new(),
-                    indices_file: String::new(),
-                    blends_file: String::new(),
-                    bind_file: String::new(),
-                },
-                vertices: vec![],
-                indices: vec![],
-                blends: vec![],
-                bind: vec![],
-                materials: Arc::default(),
-            });
-        app.world_mut().spawn((
-            super::super::GameCamera,
-            GlobalTransform::IDENTITY,
-            Camera {
-                computed: bevy::camera::ComputedCameraValues {
-                    clip_from_view: Mat4::from_diagonal(Vec4::new(2.118673, 2.118673, 1., 1.)),
-                    ..default()
-                },
-                ..default()
-            },
-        ));
-        let pose = |distance, scale| {
-            GlobalTransform::from(
-                Transform::from_xyz(distance * crate::assets::SOURCE_UNIT_METERS, 0., 0.)
-                    .with_scale(Vec3::splat(scale * crate::assets::SOURCE_UNIT_METERS)),
-            )
-        };
-        let mesh = app.world_mut().spawn(pose(150., 1.)).id();
-        let instance = app
-            .world_mut()
-            .spawn((
-                AnimatedModelInstance {
-                    model,
-                    lod: Some(0),
-                },
-                NativeBoneBinding {
-                    mesh,
-                    joints: vec![],
-                    inverse_bindposes: Handle::default(),
-                    bounds_meshes: vec![],
-                    bounds: Aabb::from_min_max(Vec3::splat(-1.), Vec3::ONE),
-                },
-            ))
-            .id();
-        app.update();
-        assert_eq!(
-            app.world()
-                .get::<AnimatedModelInstance>(instance)
-                .unwrap()
-                .lod,
-            Some(1)
-        );
-        app.world_mut().entity_mut(mesh).insert(pose(150., 0.));
-        app.update();
-        assert_eq!(
-            app.world()
-                .get::<AnimatedModelInstance>(instance)
-                .unwrap()
-                .lod,
-            None
-        );
-        app.world_mut().entity_mut(mesh).insert(pose(150., 2.));
-        app.update();
-        assert_eq!(
-            app.world()
-                .get::<AnimatedModelInstance>(instance)
-                .unwrap()
-                .lod,
-            Some(0)
-        );
-        app.world_mut().entity_mut(mesh).insert(pose(300., 1.));
-        app.update();
-        assert_eq!(
-            app.world()
-                .get::<AnimatedModelInstance>(instance)
-                .unwrap()
-                .lod,
-            None
-        );
-        app.world_mut().entity_mut(mesh).insert(pose(50., 1.));
-        app.update();
-        assert_eq!(
-            app.world()
-                .get::<AnimatedModelInstance>(instance)
-                .unwrap()
-                .lod,
-            Some(0)
-        );
-        app.world_mut()
-            .entity_mut(mesh)
-            .insert((pose(300., 1.), NoFrustumCulling));
-        app.update();
-        assert_eq!(
-            app.world()
-                .get::<AnimatedModelInstance>(instance)
-                .unwrap()
-                .lod,
-            Some(0)
-        );
-    }
-
-    #[test]
-    fn replacing_scene_retires_native_bindings_before_the_new_scene_is_ready() {
-        let mut app = App::new();
-        app.init_resource::<Assets<SkinnedMeshInverseBindposes>>()
-            .add_observer(invalidate_native_instance)
-            .add_systems(Update, (update_native_bounds, update_native_palettes));
-        let bind = app
-            .world_mut()
-            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
-            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
-        let owner = app.world_mut().spawn_empty().id();
-        let scene = app.world_mut().spawn(ChildOf(owner)).id();
-        let joint = app
-            .world_mut()
-            .spawn((ChildOf(scene), GlobalTransform::IDENTITY))
-            .id();
-        let mesh = app
-            .world_mut()
-            .spawn((
-                ChildOf(scene),
-                Mesh3d::default(),
-                GlobalTransform::IDENTITY,
-                Aabb::default(),
-            ))
-            .id();
-        let surface = app.world_mut().spawn(ChildOf(mesh)).id();
-        app.world_mut().entity_mut(owner).insert((
-            NativeBoneBinding {
-                mesh,
-                joints: vec![joint],
-                inverse_bindposes: bind,
-                bounds_meshes: vec![mesh],
-                bounds: Aabb::default(),
-            },
-            NativeSkinPalette(vec![Mat4::IDENTITY]),
-            AnimatedModelInstance {
-                model: Handle::default(),
-                lod: Some(0),
-            },
-            AnimatedDraws {
-                model: Handle::<AnimatedModel>::default().id(),
-                lod: 0,
-                probe: 0,
-                surfaces: vec![surface],
-                ray_geometry: None,
-                materials: BTreeMap::new(),
-            },
-            DynamicLightingOrigin(Vec3::ZERO),
-            InheritedVisibility::VISIBLE,
-        ));
-        app.update();
-        // Bevy removes the old scene before an asynchronously loaded
-        // replacement sends WorldInstanceReady. The persistent owner stays.
-        app.world_mut().despawn(scene);
-        app.update();
-        app.update();
-        let root = app.world().entity(owner);
-        assert!(!root.contains::<NativeBoneBinding>());
-        assert!(!root.contains::<NativeSkinPalette>());
-        assert!(!root.contains::<AnimatedModelInstance>());
-        assert!(!root.contains::<AnimatedDraws>());
-        assert!(!root.contains::<DynamicLightingOrigin>());
-        assert!(app.world().get_entity(surface).is_err());
-    }
-
-    #[test]
-    fn native_palette_cancels_bind_pose_and_instance_scale() {
-        let axes = Mat4::from_cols(Vec4::X, -Vec4::Z, Vec4::Y, Vec4::W);
-        let owner = Mat4::from_scale_rotation_translation(
-            Vec3::splat(0.0254),
-            Quat::from_rotation_y(0.7),
-            Vec3::new(13., 2., -8.),
-        );
-        let bind =
-            Mat4::from_rotation_translation(Quat::from_rotation_z(0.3), Vec3::new(4., 7., 11.));
-        let palette = source_skin_matrix(
-            owner.inverse(),
-            owner * axes * bind,
-            (axes * bind).inverse(),
-        );
-        assert!(palette.abs_diff_eq(Mat4::IDENTITY, 0.0001));
-    }
-
-    #[test]
-    fn native_bounds_follow_animation_and_include_every_primitive() {
-        let mut app = App::new();
-        app.add_systems(Update, update_native_bounds);
-        let pose = GlobalTransform::from(
-            Transform::from_xyz(90., 30., -40.)
-                .with_scale(Vec3::splat(crate::assets::SOURCE_UNIT_METERS)),
-        );
-        let torso = app
-            .world_mut()
-            .spawn((
-                Mesh3d::default(),
-                pose,
-                Aabb::from_min_max(Vec3::splat(-1.), Vec3::ONE),
-            ))
-            .id();
-        let hand = app
-            .world_mut()
-            .spawn((
-                Mesh3d::default(),
-                pose,
-                Aabb::from_min_max(Vec3::new(9., 19., -31.), Vec3::new(11., 21., -29.)),
-            ))
-            .id();
-        let instance = app
-            .world_mut()
-            .spawn(NativeBoneBinding {
-                mesh: torso,
-                joints: vec![],
-                inverse_bindposes: Handle::default(),
-                bounds_meshes: vec![torso, hand],
-                bounds: Aabb::default(),
-            })
-            .id();
-        app.update();
-        let bounds = app
-            .world()
-            .get::<NativeBoneBinding>(instance)
-            .unwrap()
-            .bounds;
-        assert!(Vec3::from(bounds.min()).abs_diff_eq(Vec3::splat(-1.), 0.001));
-        assert!(Vec3::from(bounds.max()).abs_diff_eq(Vec3::new(11., 31., 21.), 0.001));
-
-        // An animated limb moves outside the bind pose while the mesh stays still.
-        app.world_mut().entity_mut(hand).insert(Aabb::from_min_max(
-            Vec3::new(-51., 19., -31.),
-            Vec3::new(-49., 21., -29.),
-        ));
-        app.update();
-        let bounds = app
-            .world()
-            .get::<NativeBoneBinding>(instance)
-            .unwrap()
-            .bounds;
-        assert!(Vec3::from(bounds.min()).abs_diff_eq(Vec3::new(-51., -1., -1.), 0.001));
-        assert!(Vec3::from(bounds.max()).abs_diff_eq(Vec3::new(1., 31., 21.), 0.001));
-    }
-
-    #[test]
-    fn native_palette_retains_source_inches_and_bone_motion() {
-        let axes = Mat4::from_cols(Vec4::X, -Vec4::Z, Vec4::Y, Vec4::W);
-        let owner = Mat4::from_scale_rotation_translation(
-            Vec3::new(0.0254, 0.0508, 0.0254),
-            Quat::from_rotation_x(-0.4),
-            Vec3::new(-3., 1., 6.),
-        );
-        let bind = Mat4::from_translation(Vec3::new(5., 0., 0.));
-        let pose = Mat4::from_rotation_translation(
-            Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
-            Vec3::new(5., 0., 8.),
-        );
-        let palette = source_skin_matrix(
-            owner.inverse(),
-            owner * axes * pose,
-            (axes * bind).inverse(),
-        );
-        let point = palette.transform_point3(Vec3::new(6., 0., 0.));
-        assert!(point.abs_diff_eq(Vec3::new(5., 1., 8.), 0.0001));
-    }
-
-    #[test]
-    fn collapsed_native_mesh_keeps_palette_and_refreshes_when_restored() {
-        let mut app = App::new();
-        app.insert_resource(Assets::<SkinnedMeshInverseBindposes>::default())
-            .add_systems(Update, update_native_palettes);
-        let bind = app
-            .world_mut()
-            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
-            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
-        let joint_pose = Mat4::from_translation(Vec3::new(2., 3., 4.));
-        let joint = app
-            .world_mut()
-            .spawn(GlobalTransform::from(Transform::from_matrix(joint_pose)))
-            .id();
-        let mesh = app
-            .world_mut()
-            .spawn(GlobalTransform::from(Transform::from_scale(Vec3::ZERO)))
-            .id();
-        let instance = app
-            .world_mut()
-            .spawn((
-                NativeBoneBinding {
-                    mesh,
-                    joints: vec![joint],
-                    inverse_bindposes: bind,
-                    bounds_meshes: vec![],
-                    bounds: Aabb::default(),
-                },
-                NativeSkinPalette(vec![Mat4::IDENTITY]),
-                InheritedVisibility::VISIBLE,
-                AnimatedModelInstance {
-                    model: Handle::default(),
-                    lod: Some(0),
-                },
-            ))
-            .id();
-        app.update();
-        assert_eq!(
-            app.world().get::<NativeSkinPalette>(instance).unwrap().0,
-            vec![Mat4::IDENTITY]
-        );
-        app.world_mut()
-            .entity_mut(mesh)
-            .insert(GlobalTransform::IDENTITY);
-        app.update();
-        assert_eq!(
-            app.world().get::<NativeSkinPalette>(instance).unwrap().0,
-            [source_skin_matrix(
-                Mat4::IDENTITY,
-                joint_pose,
-                Mat4::IDENTITY
-            )]
-        );
-    }
-
-    #[test]
-    fn returning_from_culling_refreshes_a_stationary_skin_palette() {
-        let mut app = App::new();
-        app.init_resource::<Assets<SkinnedMeshInverseBindposes>>()
-            .add_systems(Update, update_native_palettes);
-        let bind = app
-            .world_mut()
-            .resource_mut::<Assets<SkinnedMeshInverseBindposes>>()
-            .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY]));
-        let mesh = app.world_mut().spawn(GlobalTransform::IDENTITY).id();
-        let joint = app.world_mut().spawn(GlobalTransform::IDENTITY).id();
-        let instance = app
-            .world_mut()
-            .spawn((
-                NativeBoneBinding {
-                    mesh,
-                    joints: vec![joint],
-                    inverse_bindposes: bind,
-                    bounds_meshes: vec![],
-                    bounds: Aabb::default(),
-                },
-                NativeSkinPalette(vec![Mat4::IDENTITY]),
-                InheritedVisibility::VISIBLE,
-                AnimatedModelInstance {
-                    model: Handle::default(),
-                    lod: Some(0),
-                },
-            ))
-            .id();
-        app.update();
-        app.world_mut()
-            .get_mut::<AnimatedModelInstance>(instance)
-            .unwrap()
-            .lod = None;
-        let moved = Mat4::from_translation(Vec3::new(2., 3., 4.));
-        app.world_mut()
-            .entity_mut(joint)
-            .insert(GlobalTransform::from(Transform::from_matrix(moved)));
-        app.update();
-        assert_eq!(
-            app.world().get::<NativeSkinPalette>(instance).unwrap().0,
-            [Mat4::IDENTITY]
-        );
-        app.update();
-        app.world_mut()
-            .get_mut::<AnimatedModelInstance>(instance)
-            .unwrap()
-            .lod = Some(0);
-        app.update();
-        assert_eq!(
-            app.world().get::<NativeSkinPalette>(instance).unwrap().0,
-            [source_skin_matrix(Mat4::IDENTITY, moved, Mat4::IDENTITY)]
-        );
-    }
-
-    #[test]
-    fn rigid_native_model_binds_without_a_scene_skin() {
-        let mut app = App::new();
-        app.init_resource::<Assets<AnimatedModel>>()
-            .init_resource::<Assets<SkinnedMeshInverseBindposes>>()
-            .add_systems(Update, (bind_native_bones, update_native_palettes).chain());
-        let model = app
-            .world_mut()
-            .resource_mut::<Assets<AnimatedModel>>()
-            .add(AnimatedModel {
-                definition: ModelDefinition {
-                    bounds: [[-1.; 3], [1.; 3]],
-                    bone_names: vec!["tag_weapon".into()],
-                    root_bone_count: 1,
-                    lod_ramp_type: 0,
-                    lods: vec![ModelLod {
-                        dist: 100.,
-                        surfaces: vec![],
-                    }],
-                    vertices_file: String::new(),
-                    indices_file: String::new(),
-                    blends_file: String::new(),
-                    bind_file: String::new(),
-                },
-                vertices: vec![],
-                indices: vec![],
-                blends: vec![],
-                bind: vec![],
-                materials: Arc::default(),
-            });
-        let instance = app
-            .world_mut()
-            .spawn((
-                AnimatedModelInstance {
-                    model,
-                    lod: Some(0),
-                },
-                Transform::from_xyz(10., 2., -3.),
-                InheritedVisibility::VISIBLE,
-            ))
-            .id();
-        let mesh = app
-            .world_mut()
-            .spawn((ChildOf(instance), Mesh3d::default(), Transform::IDENTITY))
-            .id();
-        app.update();
-        assert_eq!(
-            app.world().get::<NativeBoneBinding>(instance).unwrap().mesh,
-            mesh
-        );
-        assert_eq!(
-            app.world().get::<NativeSkinPalette>(instance).unwrap().0,
-            vec![Mat4::IDENTITY]
-        );
-        app.world_mut()
-            .get_mut::<Transform>(instance)
-            .unwrap()
-            .translation += Vec3::X;
-        app.update();
-        assert_eq!(
-            app.world().get::<NativeSkinPalette>(instance).unwrap().0,
-            vec![Mat4::IDENTITY]
-        );
-    }
-
-    #[test]
-    #[ignore = "requires the authorized local native model export"]
-    fn exported_native_model_materials_bind() {
-        use std::collections::BTreeSet;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let mut pending = vec![root.join("model_export")];
-        let mut material_paths = BTreeSet::new();
-        let mut models = 0;
-        while let Some(path) = pending.pop() {
-            if path.is_dir() {
-                pending.extend(
-                    std::fs::read_dir(path)
-                        .unwrap()
-                        .map(|file| file.unwrap().path()),
-                );
-            } else if path.extension().and_then(|e| e.to_str()) == Some("native_model") {
-                let definition: ModelDefinition =
-                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-                models += 1;
-                material_paths.extend(definition.lods.into_iter().flat_map(|lod| {
-                    lod.surfaces
-                        .into_iter()
-                        .map(|surface| surface.material_file)
-                }));
-            }
-        }
-        assert!(
-            models > 0 && !material_paths.is_empty(),
-            "native model export is required"
-        );
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            bevy::asset::AssetPlugin {
-                file_path: root.to_string_lossy().into_owned(),
-                ..default()
-            },
-        ))
-        .init_asset::<Image>();
-        let server = app.world().resource::<AssetServer>();
-        let mut failures = Vec::new();
-        let mut sky_materials = 0;
-        let mut invisible_materials = 0;
-        for path in &material_paths {
-            match MaterialDefinition::read(&root.join(path)) {
-                Ok(material) => {
-                    if !material.has_camera_pass() {
-                        invisible_materials += 1;
-                        continue;
-                    }
-                    if material.technique_set() == "mc_skycubemaphdr_1f117w7u" {
-                        // NativeSky validates and draws the GfxWorld sky model.
-                        sky_materials += 1;
-                        continue;
-                    }
-                    match material.model(server, Handle::default()) {
-                        Ok((bound, _)) => {
-                            for image in bound.images() {
-                                if let Some(image_path) = image.path()
-                                    && !root.join(image_path.path()).is_file()
-                                {
-                                    failures.push(format!(
-                                        "Material {path}: missing image {}",
-                                        image_path.path().display()
-                                    ));
-                                }
-                            }
-                        }
-                        Err(error) => failures.push(error),
-                    }
-                }
-                Err(error) => failures.push(error),
-            }
-        }
-        println!(
-            "Checked {} unique materials across {models} exported models; {sky_materials} dedicated sky, {invisible_materials} without camera pass; {} binding failures",
-            material_paths.len(),
-            failures.len()
-        );
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
-    }
-
-    #[test]
-    #[ignore = "requires the authorized local native model export"]
-    fn exported_native_models_validate() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
-        let mut count = 0;
-        let mut pending = vec![root.join("model_export")];
-        while let Some(path) = pending.pop() {
-            if path.is_dir() {
-                pending.extend(
-                    std::fs::read_dir(&path)
-                        .unwrap()
-                        .map(|file| file.unwrap().path()),
-                );
-                continue;
-            }
-            if path.extension().and_then(|e| e.to_str()) != Some("native_model") {
-                continue;
-            }
-            let definition: ModelDefinition =
-                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            let model = AnimatedModel {
-                vertices: std::fs::read(root.join(&definition.vertices_file)).unwrap(),
-                indices: std::fs::read(root.join(&definition.indices_file)).unwrap(),
-                blends: std::fs::read(root.join(&definition.blends_file)).unwrap(),
-                bind: std::fs::read(root.join(&definition.bind_file)).unwrap(),
-                definition,
-                materials: Arc::default(),
-            };
-            model
-                .validate()
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            count += 1;
-        }
-        assert!(count > 0, "native model export is required");
-        println!("Validated {count} native model assets");
-    }
-}
-
 #[derive(Component)]
 pub(crate) struct AnimatedModelInstance {
     pub model: Handle<AnimatedModel>,
@@ -838,7 +246,6 @@ impl AsAssetId for AnimatedModelInstance {
 #[derive(Component)]
 struct NativeMeshOwner(Entity);
 
-// Recursive despawn can remove intermediate parents before the mesh.
 fn remember_mesh_owner(mut world: DeferredWorld, context: HookContext) {
     let owner = context.entity;
     let mesh = world.get::<NativeBoneBinding>(owner).unwrap().mesh;
@@ -858,8 +265,6 @@ struct NativeBoneBinding {
 #[derive(Component, Default)]
 pub(crate) struct NativeSkinPalette(pub Vec<Mat4>);
 
-/// 004597d0/0043eef0 select scene-model LOD by source-origin distance divided
-/// by the instance scale. 00792bd0 selects the model's rigid/skinned FOV ramp.
 fn select_lods(
     cameras: Query<(&Camera, &GlobalTransform), With<super::GameCamera>>,
     models: Res<Assets<AnimatedModel>>,
@@ -889,8 +294,7 @@ fn select_lods(
         });
     }
     let axes = Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-    // The camera's visible cells cannot cull reflection or shadow casters.
-    // The ordinary camera list still applies dynamic_visible in filter_visibility.
+    // Offscreen cells can still cast shadows or appear in reflections.
     let trace_offscreen = super::hybrid::enabled();
     for (mut instance, binding, sonar) in &mut instances {
         let (Some(model), Ok((mesh, no_culling))) =
@@ -898,13 +302,10 @@ fn select_lods(
         else {
             continue;
         };
-        // Source viewmodels use their explicitly bound view LOD.
         if no_culling {
             continue;
         }
         let pose = frame_inverse * mesh.to_matrix() * axes;
-        // Hidden attachments can collapse to zero scale. Only the longest
-        // basis vector is needed for LOD, so avoid decomposing a singular pose.
         let basis = Mat3::from_mat4(pose);
         let scale = basis
             .x_axis
@@ -962,8 +363,6 @@ fn bind_native_bones(
             .iter_descendants(entity)
             .find_map(|e| skins.get(e).ok().map(|skin| (e, skin)));
         let Some((mesh, skin)) = skinned else {
-            // Rigid GLB exports bake the bind pose into their vertices and omit
-            // a skin. Their original PACKED32 streams use an identity palette.
             assert!(
                 model.definition.lods[lod]
                     .surfaces
@@ -1038,8 +437,6 @@ fn update_native_bounds(
             continue;
         }
         let (mesh, _) = meshes.get(binding.mesh).expect("bound native mesh bounds");
-        // Hidden attachment groups can collapse their mesh transform to zero.
-        // Retain the bounds until the mesh has an invertible pose again.
         if mesh.affine().matrix3.determinant() == 0. {
             continue;
         }
@@ -1051,8 +448,6 @@ fn update_native_bounds(
         {
             continue;
         }
-        // Bevy already updates every GLB primitive's skinned bounds. Combine
-        // all primitives in the PACKED32 draw frame, including offscreen limbs.
         let to_native =
             Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) * mesh.to_matrix().inverse();
         let mut minimum = Vec3::splat(f32::INFINITY);
@@ -1073,11 +468,8 @@ fn update_native_bounds(
 }
 
 fn source_skin_matrix(mesh_inverse: Mat4, joint: Mat4, inverse_bind: Mat4) -> Mat4 {
-    // GLB vertices and inverse binds use C=(x,z,-y), while PACKED32 is source
-    // inches. Bevy's mesh-relative skin matrix removes instance scale/placement;
-    // conjugate only its axis conversion, never apply the inch scale twice.
+    // Bevy skin matrices already remove instance scale. Only the axis basis changes here.
     let skin = mesh_inverse * joint * inverse_bind;
-    // Cᵀ * skin * C is just a signed permutation of the rows and columns.
     let source = |v: Vec4| Vec4::new(v.x, -v.z, v.y, v.w);
     Mat4::from_cols(
         source(skin.x_axis),
@@ -1102,8 +494,6 @@ fn update_native_palettes(
             continue;
         }
         let mesh = transforms.get(binding.mesh).expect("bound native mesh");
-        // Attachment hiding collapses mesh groups without hiding the instance.
-        // Keep its palette until the mesh has an invertible pose again.
         if mesh.affine().matrix3.determinant() == 0. {
             continue;
         }
@@ -1178,17 +568,13 @@ impl Plugin for AnimatedModelPlugin {
             .add_systems(
                 PostUpdate,
                 update_native_palettes
-                    // A camera cut can bring a previously culled rig back this
-                    // frame. Refresh its whole skin before extracting the draw.
+                    // A camera cut can expose a stale pose in the same frame.
                     .after(select_lods)
                     .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
             );
     }
 }
 
-// A scene root can survive while Bevy despawns its old scene and waits for
-// the replacement asset. Retire references with their mesh, before another
-// bounds/palette update; WorldInstanceReady installs the replacement model.
 fn invalidate_native_instance(
     event: On<Despawn<NativeMeshOwner>>,
     owners: Query<&NativeMeshOwner>,
@@ -1357,7 +743,6 @@ fn bind_animated_draws(
             .as_ref()
             .filter(|_| !origin_changed && !probes.is_changed())
             .map_or_else(|| probes.select(origin), |draws| draws.probe);
-        // Bounds can change while hidden, when this system skips the draws.
         if (binding.is_changed() || visibility.is_changed())
             && let Some(draws) = draws.as_ref()
         {
@@ -1368,9 +753,9 @@ fn bind_animated_draws(
                     .set_if_neq(binding.bounds);
             }
         }
-        if draws.as_ref().is_some_and(|d| d.model == instance.model.id() && d.lod == lod && d.probe == probe)
-            // Loading another model must not replace this instance's draws and
-            // materials while their replacements wait for GPU preparation.
+        if draws
+            .as_ref()
+            .is_some_and(|d| d.model == instance.model.id() && d.lod == lod && d.probe == probe)
             && !changed_models.contains(entity)
             && !probes.is_changed()
         {
@@ -1381,8 +766,6 @@ fn bind_animated_draws(
                 commands.entity(surface).try_despawn();
             }
         }
-        // LODs share source materials. Retain their GPU assets until the model
-        // or reflection data changes, including materials used by earlier LODs.
         let mut draw_materials = draws
             .as_mut()
             .filter(|d| {

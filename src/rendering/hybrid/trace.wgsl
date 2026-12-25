@@ -1,8 +1,6 @@
 enable wgpu_ray_query;
 enable wgpu_ray_query_vertex_return;
 
-// Raster visibility, TLAS and view transforms share Bevy world space (Y up,
-// metres). Transport is linear. Only the native scene input is sqrt encoded.
 struct Light {
     position_radius: vec4f,
     rgb_inner: vec4f,
@@ -26,7 +24,7 @@ struct TraceView {
     fog_sun: vec4f,
     fog_fade: vec4f,
 }
-// Two 24-byte buffers alternate. Never read this dispatch's neighbours.
+// Reading neighboring writes from this dispatch would race.
 struct History {
     depth: f32,
     normal: u32,
@@ -53,7 +51,7 @@ struct HitMaterial {
 @group(0) @binding(11) var atlas: texture_2d<f32>;
 @group(0) @binding(12) var<storage, read> triangles: array<u32>;
 
-const MAX_RAY = 1600.0; // covers the diagonal of the exported world
+const MAX_RAY = 1600.0;
 const BIAS = 0.001;
 const PI = 3.14159265;
 const UP = vec3f(0.0, 1.0, 0.0);
@@ -95,8 +93,6 @@ fn fresnel(f0: f32, cosine: f32) -> f32 {
     return f0 + (1.0 - f0) * x * x * x * x * x;
 }
 
-// Sample visible GGX normals in the stretched tangent frame. With this PDF
-// the specular throughput reduces to F(v,h) * G1(l) for separable Smith.
 fn glossy_ray(n: vec3f, v: vec3f, alpha: f32) -> vec3f {
     let tbn = basis(n);
     let stretch = vec3f(alpha, alpha, 1.0);
@@ -115,8 +111,6 @@ fn smith(c: f32, alpha: f32) -> f32 {
     return 2.0 * c / max(1e-6, c + sqrt(a2 + (1.0 - a2) * c * c));
 }
 
-// The TLAS custom index is the first geometry's material. The parallel UV
-// table stores an offset into its own packed per-triangle payload.
 fn hit_uv(hit: RayIntersection, id: u32) -> vec2f {
     let first = triangles[id] + 4u * hit.primitive_index;
     let a = unpack2x16float(triangles[first]);
@@ -126,15 +120,12 @@ fn hit_uv(hit: RayIntersection, id: u32) -> vec2f {
     return fract(uv);
 }
 
-// Opaque triangles commit in hardware. Only masked candidates execute this
-// branch, and holes leave the query live for geometry behind the cutout.
 fn covered(hit: RayIntersection) -> bool {
     let id = hit.instance_custom_data + hit.geometry_index;
     let tile = materials[id].tile;
     if tile.z == 0u { return false; }
     let alpha = unpack4x8unorm(triangles[triangles[id] + 4u * hit.primitive_index + 3u]);
     let vertex = alpha.x + dot(alpha.yz - alpha.xx, hit.barycentrics);
-    // Filter within this tile, wrapping both taps at the material boundary.
     let uv = hit_uv(hit, id) * 64.0 - 0.5;
     let lo = vec2u(vec2i(floor(uv)) + 64) % vec2u(64);
     let hi = (lo + 1u) % vec2u(64);
@@ -195,7 +186,7 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
         if material.tile.z >= 2u {
             let index = material.tile.z - 2u;
             let origin = vec2u(index % 64u, index / 64u) * 64u;
-            // Emission tiles use alpha as an HDR divisor, not coverage.
+            // Emission alpha divides HDR radiance.
             let glow = textureLoad(atlas, origin + pixel, 0);
             let encoded = glow.rgb / max(glow.a, 1.0 / 255.0);
             emission = encoded * encoded;
@@ -206,8 +197,6 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
     return Hit(hit.t, faceForward(n, direction, n), material.color.w < 0.0, albedo, emission);
 }
 
-// The native light axis points from the receiver towards the source.
-// Only a visible light can raise the threshold for subsequent candidates.
 fn local_light(p: vec3f, n: vec3f, budget: u32) -> vec3f {
     let cell = vec2u(clamp(p.xz / 16.0 + 16.0, vec2f(0), vec2f(31)));
     let span = grid.cells[cell.y * 32u + cell.x];
@@ -252,10 +241,6 @@ fn sun_light(p: vec3f, n: vec3f) -> vec3f {
     return vec3f(0);
 }
 
-// The key combines a 20 cm world cell and a quantized face normal. Cache
-// incident diffuse irradiance so texture detail and emission stay per-hit.
-// Updating the tag and RGB together avoids torn entries between invocations.
-// Collisions replace an entry. Only a matching nonzero tag may supply light.
 struct CacheSlot {
     index: u32,
     tag: u32,
@@ -265,8 +250,6 @@ fn slot_for(p: vec3f, n: vec3f) -> CacheSlot {
     let cell = bitcast<vec3u>(vec3i(floor(p * 5.0)));
     let face = pack4x8snorm(vec4f(round(n * 4.0) * 0.25, 0));
     let key = pcg(cell.x ^ pcg(cell.y ^ pcg(cell.z ^ pcg(face))));
-    // Stagger expiry over cells so a moving emitter cannot leave a permanent
-    // contribution, even on a surface that goes unseen for many frames.
     let epoch = (u32(view.eye_frame.w) + (key & 31u)) >> 5u;
     return CacheSlot(key % arrayLength(&cache), max(1u, (key >> 21u) ^ (epoch & 2047u)));
 }
@@ -290,9 +273,6 @@ struct Path {
     distance: f32,
 }
 
-// One or two explicit secondary surfaces. Cache the first surface's incident
-// lighting after next-event estimation and transport from the second.
-// A cached continuation at the second hit propagates longer paths over time.
 fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
     var p = origin;
     var direction = wi;
@@ -305,7 +285,6 @@ fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
     for (var bounce = 0u; bounce < 2u; bounce++) {
         let hit = intersect(p, direction);
         if hit.distance == 0.0 {
-            // The authored atmospheric colour defines the distant environment.
             result.radiance += throughput * view.fog_color.xyz;
             break;
         }
@@ -347,8 +326,6 @@ fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
     return result;
 }
 
-// Native color already contains the height fog. Apply the source transfer
-// only to additional transport, including the sun-dependent opacity.
 fn transmittance(ray: vec3f, distance: f32) -> f32 {
     let c = view.fog_consts;
     let inches = distance * view.fog_fade.z;
@@ -376,8 +353,6 @@ fn previous_at(pixel: vec2i, size: vec2u, expected_depth: f32, n: vec3f,
     return h;
 }
 
-// Analytic sun highlights from the same visibility test as the diffuse lobe.
-// The native directional light is scaled for a unit Lambertian surface.
 fn sun_specular(v: vec3f, n: vec3f, roughness: f32, f0: f32) -> f32 {
     let l = view.sun_direction.xyz;
     let nl = dot(n, l);
@@ -393,8 +368,6 @@ fn sun_specular(v: vec3f, n: vec3f, roughness: f32, f0: f32) -> f32 {
         * fresnel(f0, dot(v, h)) / (4.0 * nl * nv);
 }
 
-// Use a single importance-sampled lobe on settled matte pixels. Trace both
-// lobes on disocclusion/high variance and for RR's independent hit distance.
 fn indirect(p: vec3f, n: vec3f, v: vec3f, diffuse: vec3f, roughness: f32,
     f0: f32, water: bool, both: bool) -> Path {
     let spec = fresnel(f0, dot(n, v));
@@ -432,8 +405,6 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let native_color = encoded * encoded;
     let nr = textureLoad(normal_roughness, pixel, 0);
     let z = textureLoad(depth, pixel, 0);
-    // Preserve the sky and passes without a lit material. Also invalidate any
-    // prior surface at this pixel so it cannot bleed through reprojection.
     if z <= 0.0 || dot(nr.xyz, nr.xyz) < 0.5 {
         current[index] = History();
         textureStore(hdr, pixel, vec4f(native_color, 0));
@@ -442,8 +413,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
 
     rng = pcg(index ^ pcg(u32(view.eye_frame.w)));
     let ndc = ((vec2f(pixel) + 0.5) / vec2f(size)) * vec2f(2, -2) + vec2f(-1, 1);
-    // Reverse native_weapon_view's 0.1 inch near plane and [63/64,1]
-    // viewport mapping before applying the ordinary 4 inch projection.
+    // Weapons use a 0.1-inch near plane and depth range [63/64, 1].
     let world_z = select(z, (z - 63.0 / 64.0) * 2560.0, z > 63.0 / 64.0);
     let world = view.world_from_clip * vec4f(ndc, world_z, 1.0);
     let p = world.xyz / world.w;
@@ -453,12 +423,10 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let n = faceForward(normalize(nr.xyz), -v, nr.xyz);
     let origin = p + n * BIAS + v * BIAS;
     let surface = textureLoad(albedo_emission, pixel, 0);
-    // Animated draws have no previous-pose position in this pass. Camera-only
-    // reprojection would accumulate the surface behind a moving character.
+    // Camera-only reprojection would smear moving characters without previous poses.
     let animated = nr.w < 0.0;
     let water = !animated && nr.w < 0.0625;
     var roughness = clamp(abs(nr.w), 0.04, 1.0);
-    // Rain only wets surfaces that can see the sky through the actual scene.
     if !water && view.options.z > 0.0 && n.y > 0.0 && visible(origin, UP, MAX_RAY) {
         roughness = mix(roughness, min(roughness, 0.12), saturate(view.options.z * n.y));
     }
@@ -499,8 +467,6 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     }
     let incoming = path.radiance * (attenuation * exposure);
     let energy = luminance(incoming);
-    // Filter only stochastic transport. Local lighting and moving shadow edges
-    // stay current. Let RR see unfiltered samples and their hit distances.
     let history_age = min(age + 1u, select(16u, 4u, water));
     let blend = select(1.0 / f32(history_age), 1.0, rr);
     let filtered = mix(history_rgb, incoming, blend);
@@ -510,8 +476,6 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     next.age = history_age;
     current[index] = next;
 
-    // Leave occluded lightmaps, viewmodel lighting and distant fog intact.
-    // Displace baked sunlight only where the traced sun actually reaches.
     let sun_weight = select(0.0, saturate(dot(n, view.sun_direction.xyz)),
         any(sun > vec3f(0)) && z <= 63.0 / 64.0);
     let fill = select(1.0 - 0.55 * sun_weight, transmission, water);

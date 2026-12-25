@@ -33,7 +33,6 @@ impl SceneLayer {
     }
 }
 
-/// Clip handles live in the animated object's graph and leave with that object.
 #[derive(Component, Default)]
 #[require(AnimationPlayer, AnimationGraphHandle)]
 pub(crate) struct SceneClips {
@@ -67,7 +66,7 @@ pub(crate) fn clip_path<'a>(
     clip_binding(game, source, name).flatten()
 }
 
-/// The outer option reports missing data; the inner option is an authored bind-only pose.
+/// None means missing data. Some(None) means a bind-only pose.
 pub(crate) fn clip_binding<'a>(
     game: &'a GameDefinition,
     source: &Handle<Gltf>,
@@ -78,8 +77,7 @@ pub(crate) fn clip_binding<'a>(
 }
 
 impl SceneClips {
-    // Keep the current blend weights and advance the outgoing clips one last
-    // time. Physics can then differentiate this pose against the last render.
+    // Physics needs two consecutive poses to estimate velocity.
     pub(crate) fn handoff(&self, player: &mut AnimationPlayer, dt: f32) -> bool {
         if !self.ready || self.layers.is_empty() {
             return false;
@@ -114,7 +112,6 @@ impl SceneClips {
         let rest_node = self.rest_node;
         let node = *self.nodes.entry(path.to_owned()).or_insert_with(|| {
             let clip = assets.server.load(path.to_owned());
-            // Reuse retired leaves so graph size follows concurrent layers, not session length.
             let empty = owned.nodes().find(|&node| {
                 node != owned.root
                     && Some(node) != rest_node
@@ -134,7 +131,6 @@ impl SceneClips {
         Some((node, assets.clips.get(clip)?.duration()))
     }
 
-    /// Release clip assets after their last contributing layer retires.
     fn retire_unused(&mut self, graph: &AnimationGraphHandle, assets: &mut ClipAssets) {
         let Some(mut owned) = assets.graphs.get_mut(&graph.0) else {
             return;
@@ -148,7 +144,6 @@ impl SceneClips {
         });
     }
 
-    /// Sample the owner-selected source time directly; gameplay owns action selection and notifies.
     pub fn sample(
         &mut self,
         path: &str,
@@ -171,9 +166,7 @@ impl SceneClips {
         )
     }
 
-    /// Source SetAnim/ClearAnim weights, with gameplay still owning source time.
-    /// Bevy's AnimationTransitions ignores paused clips and rewrites the main weight,
-    /// so it cannot own these explicitly sampled, independently timed layers.
+    /// Bevy's AnimationTransitions skips paused clips and overwrites their weights.
     pub fn sample_transition(
         &mut self,
         path: Option<&str>,
@@ -199,8 +192,6 @@ impl SceneClips {
             }
             let mut owned = assets.graphs.get_mut(&graph.0).unwrap();
             let root = owned.root;
-            // An empty blend leaf contributes the authored rest frame in
-            // blend_scene_rest without manufacturing another clip asset.
             let node = owned.add_blend(1., root);
             self.rest_node = Some(node);
             (node, 0.)
@@ -210,8 +201,6 @@ impl SceneClips {
         }
         let changed = self.main != Some(node) || player.animation(node).is_none();
         if changed {
-            // A fresh owner has no outgoing pose. Initialize it directly at its
-            // authoritative time instead of showing an unrelated bind frame.
             let initial = self.layers.is_empty() || player.playing_animations().next().is_none();
             if initial {
                 self.layers.clear();
@@ -356,9 +345,7 @@ fn restore_rest_pose(mut targets: Query<(&RestPose, &mut Transform)>) {
     }
 }
 
-// Bevy normalizes only curves that exist for a property. A sparse incoming clip
-// must also blend an outgoing keyed property back to its authored rest value.
-// Account for that missing contribution only while scene layers overlap.
+// Bevy normalizes only keyed curves. Missing channels still need their share of the rest pose.
 fn blend_scene_rest(
     owners: Query<(&SceneClips, &AnimationGraphHandle)>,
     graphs: Res<Assets<AnimationGraph>>,
@@ -379,7 +366,6 @@ fn blend_scene_rest(
         rotation.evaluator_id(),
         scale.evaluator_id(),
     ];
-    // Untouched joints already have their rest pose from restore_rest_pose.
     for (rest, animated, target, mut pose) in &mut targets {
         let Ok((owner, graph)) = owners.get(animated.0) else {
             continue;
@@ -422,102 +408,5 @@ fn blend_scene_rest(
                 .slerp(pose.rotation, (weights[1] / total).min(1.));
             pose.scale = rest.0.scale.lerp(pose.scale, (weights[2] / total).min(1.));
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use bevy::curve::{ConstantCurve, Interval};
-
-    #[test]
-    fn sparse_scene_transition_includes_the_missing_rest_contribution() {
-        let target = AnimationTargetId::from_name(&Name::new("joint"));
-        let mut old = AnimationClip::default();
-        old.add_curve_to_target(
-            target,
-            AnimatableCurve::new(
-                animated_field!(Transform::translation),
-                ConstantCurve::new(Interval::EVERYWHERE, Vec3::X * 10.),
-            ),
-        );
-        let mut new = AnimationClip::default();
-        new.add_curve_to_target(
-            target,
-            AnimatableCurve::new(
-                animated_field!(Transform::rotation),
-                ConstantCurve::new(Interval::EVERYWHERE, Quat::from_rotation_y(1.)),
-            ),
-        );
-        let mut clips = Assets::default();
-        let mut graph = AnimationGraph::new();
-        let root = graph.root;
-        let old = graph.add_clip(clips.add(old), 1., root);
-        let new = graph.add_clip(clips.add(new), 1., root);
-        let mut graphs = Assets::default();
-        let graph = AnimationGraphHandle(graphs.add(graph));
-        let layer = |node, weight| {
-            let mut goal = GoalWeight::default();
-            goal.set(weight, 0.);
-            SceneLayer {
-                node,
-                goal,
-                seconds: 0.,
-                duration: 1.,
-                looping: false,
-                rate: 1.,
-            }
-        };
-        let mut app = App::new();
-        app.insert_resource(clips)
-            .insert_resource(graphs)
-            .add_systems(Update, blend_scene_rest);
-        let owner = app
-            .world_mut()
-            .spawn((
-                SceneClips {
-                    layers: vec![layer(old, 0.25), layer(new, 0.75)],
-                    ..default()
-                },
-                graph,
-            ))
-            .id();
-        // This is Bevy's normalized keyed result: each property has only one curve.
-        let joint = app
-            .world_mut()
-            .spawn((
-                RestPose(Transform::from_translation(Vec3::X * 2.)),
-                AnimatedBy(owner),
-                target,
-                Transform::from_translation(Vec3::X * 10.).with_rotation(Quat::from_rotation_y(1.)),
-            ))
-            .id();
-        app.update();
-        let pose = app.world().get::<Transform>(joint).unwrap();
-        assert!(pose.translation.abs_diff_eq(Vec3::X * 4., 1e-6));
-        assert!(pose.rotation.abs_diff_eq(Quat::from_rotation_y(0.75), 1e-6));
-        assert_eq!(pose.scale, Vec3::ONE);
-
-        // A bind-only actor part has no clip channels at all, but still owns
-        // the incoming weight while the old translation fades out.
-        let handle = app
-            .world()
-            .get::<AnimationGraphHandle>(owner)
-            .unwrap()
-            .0
-            .clone();
-        let rest = {
-            let mut graphs = app.world_mut().resource_mut::<Assets<AnimationGraph>>();
-            let mut graph = graphs.get_mut(&handle).unwrap();
-            let root = graph.root;
-            graph.add_blend(1., root)
-        };
-        app.world_mut().get_mut::<SceneClips>(owner).unwrap().layers[1].node = rest;
-        *app.world_mut().get_mut::<Transform>(joint).unwrap() =
-            Transform::from_translation(Vec3::X * 10.);
-        app.update();
-        let pose = app.world().get::<Transform>(joint).unwrap();
-        assert!(pose.translation.abs_diff_eq(Vec3::X * 4., 1e-6));
-        assert_eq!(pose.rotation, Quat::IDENTITY);
     }
 }

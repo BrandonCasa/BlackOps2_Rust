@@ -1,4 +1,3 @@
-// Ordinary 00460530 bloom: PS415b15ca/c252223e/7dedbf9c/b147bf02/2620090.
 struct BloomConstants {
     thresholds: vec4<f32>, input_scale: vec4<f32>, input_bias: vec4<f32>,
     gamma: vec4<f32>, output_scale: vec4<f32>, output_bias: vec4<f32>,
@@ -11,7 +10,7 @@ struct BloomConstants {
 @group(0) @binding(3) var low_image: texture_2d<f32>;
 struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }
 
-// D3D saturate maps NaN to zero, including the authored zero-width Y threshold.
+// D3D saturate maps NaN to zero.
 fn source_saturate(value: vec4<f32>) -> vec4<f32> {
     return select(clamp(value, vec4<f32>(0.0), vec4<f32>(1.0)), vec4<f32>(0.0), value != value);
 }
@@ -23,7 +22,6 @@ fn four_taps(uv: vec2<f32>, offset: vec2<f32>) -> vec4<f32> {
     return ((a + b) + c) + d;
 }
 @fragment fn downsample(input: Input) -> @location(0) vec4<f32> {
-    // Filter in the original encoded domain before squaring.
     let encoded = four_taps(input.uv, controls.step.xy).rgb * 0.25;
     let linear = (encoded * encoded) * 4.0;
     let y = dot(linear, vec3<f32>(0.21258544921875, 0.7151947021484375, 0.0722198486328125));
@@ -39,7 +37,6 @@ fn four_taps(uv: vec2<f32>, offset: vec2<f32>) -> vec4<f32> {
 }
 fn blur(uv: vec2<f32>, axis: vec2<f32>, perpendicular: vec2<f32>) -> vec4<f32> {
     let center = uv + perpendicular * 0.5;
-    // Preserve native accumulation order and all RGBA lanes, including luma.
     var result = textureSample(source_image, linear_clamp, center + axis * -2.299999952316284) * 0.234375;
     result = fma(textureSample(source_image, linear_clamp, center + axis * -4.099999904632568), vec4<f32>(0.01953125), result);
     result = fma(textureSample(source_image, linear_clamp, center + axis * -0.5), vec4<f32>(0.4921875), result);

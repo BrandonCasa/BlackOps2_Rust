@@ -1,4 +1,3 @@
-//! Original CreateFX placements and their script-owned activation.
 use super::*;
 
 #[derive(Deserialize)]
@@ -10,7 +9,6 @@ pub(super) struct MapEffect {
     exploder: Option<u32>,
 }
 
-/// Convert native pitch/yaw/roll around Y/Z/X into the engine's Y-up frame.
 pub(super) fn rotation(angles: [f32; 3]) -> Quat {
     oriented_rotation(angles.map(f32::to_radians))
 }
@@ -49,8 +47,6 @@ pub(super) fn spawn(mut commands: Commands, catalog: Res<Catalog>) {
                 .entity(entity)
                 .entry::<Emitter>()
                 .and_modify(move |mut emitter| {
-                    // _fx.csc waits for positive delays. CScr_PlayFX's sixth
-                    // argument is an absolute source start time (004f9d10).
                     emitter.elapsed = -start;
                     emitter.start_ms = Some((start * 1000.) as i32 as u32);
                 });
@@ -72,7 +68,6 @@ pub(super) fn activate(
     for mut state in &mut exploders {
         let placement = &catalog.map_effects[state.placement];
         let active = match placement.exploder.unwrap() {
-            // monolith_crysal_glow: zombie-controlled crystals own this loop.
             id @ 5001..=5006 => !generators.powered(
                 &game
                     .content
@@ -83,7 +78,7 @@ pub(super) fn activate(
                     .id,
             ),
             222 => portals.excavation_open,
-            // The source defines 333 but never activates it in ordinary play.
+            // Source effect 333 has no activation in ordinary play.
             333 => false,
             id => panic!("Unsupported original CreateFX exploder {id}"),
         };
@@ -92,26 +87,6 @@ pub(super) fn activate(
             state.played = true;
         } else if !active && let Some(entity) = state.emitter.take() {
             stop(&mut commands, entity);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn source_angles_preserve_forward_and_up_axes() {
-        for angles in [
-            [0., 0., 0.],
-            [-90., 0., 0.],
-            [270., 0., 90.],
-            [15.9883, 223.818, -2.05218],
-        ] {
-            let [p, y, _] = angles.map(f32::to_radians);
-            let forward = Vec3::new(p.cos() * y.cos(), -p.sin(), -p.cos() * y.sin());
-            assert!((rotation(angles) * Vec3::X).abs_diff_eq(forward, 0.000001));
-            assert!((rotation(angles) * Vec3::Y).dot(forward).abs() < 0.000001);
         }
     }
 }

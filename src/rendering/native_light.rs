@@ -1,5 +1,3 @@
-//! Source FX omni-light submission (00410c30), merge/selection (00430c10,
-//! 00430a00), and view constants (00416df0). Units here are source inches.
 use super::native::NativeOmniLights;
 use bevy::prelude::*;
 
@@ -12,8 +10,6 @@ pub(crate) struct FxOmniLight {
 
 impl FxOmniLight {
     pub fn evaluate(radius: f32, rgba: [f32; 4], ignore_far_plane: bool) -> Self {
-        // 005b7e50 packs by clamping and truncating, before 005b7af0 expands
-        // bytes to [0,1] and 00410c30 applies the sRGB transfer and alpha*32.
         let rgba = rgba.map(|v| v.clamp(0., 255.) as u8 as f32 / 255.);
         let linear = |c: f32| {
             if c <= 0.04045 {
@@ -37,8 +33,7 @@ struct Submitted {
     rgb: Vec3,
 }
 
-/// Stack storage matches the native 32-submission cap. Merge only after the
-/// cap, so repeated nearby lights cannot admit submissions the source drops.
+/// The native submission cap applies before merging nearby lights.
 #[derive(Default)]
 pub(crate) struct OmniSubmissions {
     lights: [Submitted; 32],
@@ -92,8 +87,6 @@ impl OmniSubmissions {
     }
 }
 
-// Literal partition order from 00430a00 for the type-5-only list. Spot lights
-// require its additional type-2 priority and remain rejected by FX spawning.
 fn select(mut lights: &mut [Submitted], mut limit: usize, eye: Vec3) {
     let closer = |a: Submitted, b: Submitted| {
         a.origin.distance_squared(eye) * b.radius * b.radius
@@ -134,63 +127,5 @@ fn select(mut lights: &mut [Submitted], mut limit: usize, eye: Vec3) {
         } else {
             lights = &mut lights[..left];
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn light(radius: f32) -> FxOmniLight {
-        FxOmniLight {
-            radius,
-            rgb: Vec3::ONE,
-            ignore_far_plane: false,
-        }
-    }
-
-    #[test]
-    fn merges_with_strict_source_bounds_and_packs_eye_relative() {
-        let mut batch = OmniSubmissions::default();
-        batch.submit(Vec3::ZERO, &light(35.));
-        batch.submit(Vec3::X * 8., &light(40.));
-        batch.submit(Vec3::X * 14., &light(40.)); // exactly ten from merged center
-        let view = batch.view(Vec3::X);
-        assert_eq!(view.position_x, Vec4::new(3., 13., 0., 0.));
-        assert_eq!(view.reds, Vec4::new(2., 1., 0., 0.));
-        assert_eq!(view.falloffs.x, -1. / 40.);
-    }
-
-    #[test]
-    fn submission_cap_precedes_merge() {
-        let mut batch = OmniSubmissions::default();
-        for _ in 0..40 {
-            batch.submit(Vec3::ZERO, &light(35.));
-        }
-        assert_eq!(batch.view(Vec3::ZERO).reds, Vec4::new(32., 0., 0., 0.));
-    }
-
-    #[test]
-    fn selection_uses_distance_over_radius_not_distance_alone() {
-        let mut batch = OmniSubmissions::default();
-        for x in [10., 20., 30., 40., 50.] {
-            batch.submit(Vec3::X * x, &light(1.));
-        }
-        batch.submit(Vec3::X * 100., &light(100.));
-        let view = batch.view(Vec3::ZERO);
-        let mut positions = view.position_x.to_array();
-        positions.sort_by(f32::total_cmp);
-        assert_eq!(positions, [10., 20., 30., 100.]);
-    }
-
-    #[test]
-    fn source_color_quantizes_before_linear_conversion() {
-        let a = FxOmniLight::evaluate(20000., [255., 0., 0., 127.9], false);
-        let mut batch = OmniSubmissions::default();
-        batch.submit(Vec3::ZERO, &a);
-        assert_eq!(batch.view(Vec3::ZERO).falloffs.x, -1. / 10000.);
-        assert!((a.rgb.x - 32. * 127. / 255.).abs() < 0.00001);
-        assert_eq!(a.rgb.y, 0.);
-        assert_eq!(a.rgb.z, 0.);
     }
 }

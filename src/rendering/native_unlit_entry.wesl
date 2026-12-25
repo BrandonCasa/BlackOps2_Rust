@@ -45,7 +45,6 @@ fn vertex_lava(input: LavaInput) -> LavaVaryings {
         output.normal_fog.xyz, vec4<f32>(output.tangent, sign(input.position.w)), input.uv);
 }
 fn shade_lava(input: LavaVaryings) -> vec4<f32> {
-    // Like the wallbuy decals, this map's lava surface belongs to static BSP.
     return native_lava_fragment(NativeLavaVaryings(input.position, input.fog_color, input.eye_fog,
         input.color, input.normal, input.tangent_sign, input.uv), scene, lava, vec4<f32>(0.0),
         color_map, color_sampler, lava_layer2, lava_sampler2, lava_layer3, lava_sampler3);
@@ -73,8 +72,6 @@ fn vertex_wallbuy(input: WallbuyInput) -> WallbuyVaryings {
     return WallbuyVaryings(output.clip_position, vec3<f32>(output.uv, output.fog_transmittance), output.fog_color);
 }
 fn shade_wallbuy(input: WallbuyVaryings) -> vec4<f32> {
-    // Static BSP uses the original zero-initialized scriptVector0 (code169,
-    // descriptor class2, sourceState+0x1290). Entity overrides are separate.
     return native_wallbuy_fragment(NativeWallbuyVaryings(input.position, input.uv_fog.xy,
         input.uv_fog.z, input.fog_color), scene, wallbuy, vec4<f32>(0.0), color_map, color_sampler);
 }
@@ -95,8 +92,6 @@ struct Varyings {
     @location(2) fog_color: vec3<f32>,
 }
 
-// VS4876d431 and VS5c3f6d9c share the existing native position/fog sequence.
-// Only position and fog transmittance are consumed; no normal or lightmap is read.
 @vertex
 fn vertex_fog(input: Input) -> Varyings {
     let source = NativeWorldGeometricVertexInput(input.position, input.color,
@@ -105,7 +100,6 @@ fn vertex_fog(input: Input) -> Varyings {
     return Varyings(output.clip_position, input.color, vec3<f32>(input.uv, output.normal_fog.w), output.fog_color);
 }
 
-// VS62b62074 explicitly supplies fog=1. Preserve its no-fog behavior.
 @vertex
 fn vertex_no_fog(input: Input) -> Varyings {
     let position = vec4<f32>(input.position, 1.0);
@@ -118,21 +112,18 @@ fn vertex_no_fog(input: Input) -> Varyings {
     return Varyings(clip, input.color, vec3<f32>(input.uv, 1.0), vec3<f32>(0.0));
 }
 
-// PS4b1d2e0b: source gamma color squared, scaleRGB.x, fog, HDR, sqrt.
 fn shade_add(input: Varyings) -> vec4<f32> {
     let color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_fog.xy) * input.color;
     let scaled = (color.rgb * color.rgb) * material.scale_rgb.x;
     return vec4<f32>(sqrt((scaled * input.uv_fog.z) * scene.hdr_control0.x), color.a);
 }
 
-// PS62b62074 weights green twice as much as red/blue, without HDR transfer.
 fn shade_decal_add(input: Varyings) -> vec4<f32> {
     let color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_fog.xy) * input.color;
     let opacity = (color.a * dot(color.rbg, vec3<f32>(0.25, 0.25, 0.5))) * input.uv_fog.z;
     return vec4<f32>(opacity * color.rgb, opacity);
 }
 
-// PS5c3f6d9c fades toward the multiplicative identity in fog.
 fn shade_decal_multiply(input: Varyings) -> vec4<f32> {
     let sample = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_fog.xy);
     let delta = fma(sample.rgb, input.color.rgb, vec3<f32>(-1.0));
@@ -159,7 +150,6 @@ fn fragment_decal_multiply(input: Varyings) -> NativeOutput { return native_outp
 @fragment
 fn fragment_decal_multiply_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_decal_multiply(input)); }
 
-// PS49c3292c: opaque unlit includes the source sun-dependent fog color.
 fn shade_replace(input: Varyings) -> vec4<f32> {
     let color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_fog.xy) * input.color;
     let delta = fma(color.rgb * color.rgb, vec3<f32>(material.scale_rgb.x), -input.fog_color);

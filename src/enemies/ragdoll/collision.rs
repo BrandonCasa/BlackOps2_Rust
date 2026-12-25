@@ -4,9 +4,7 @@ use avian3d::dynamics::solver::{constraint_graph::ConstraintGraph, solver_body::
 use avian3d::prelude::*;
 use bevy::{ecs::system::SystemParam, prelude::*};
 
-// The tank, door blockers, boards and props share the default layer with
-// actors. Swept CCD checks layer masks but bypasses pair hooks. Exclude
-// actors here without changing their memberships (used by aim and movement).
+// Swept CCD bypasses pair hooks. Actors share the default layer with props.
 pub(super) fn exclude_actor<T: Component>(
     event: On<Add<T>>,
     mut commands: Commands,
@@ -40,8 +38,6 @@ pub(crate) struct RagdollCollisionHooks<'w, 's> {
 impl CollisionHooks for RagdollCollisionHooks<'_, '_> {
     fn filter_pairs(&self, a: Entity, b: Entity, _: &mut Commands) -> bool {
         let (Ok(a), Ok(b)) = (self.parts.get(a), self.parts.get(b)) else {
-            // A child collider can have different layers from the kinematic
-            // actor it belongs to. Never let that actor push a falling limb.
             return ![a, b].into_iter().any(|entity| {
                 let body = self.colliders.get(entity).map_or(entity, |c| c.body);
                 self.actors.contains(body)
@@ -53,8 +49,6 @@ impl CollisionHooks for RagdollCollisionHooks<'_, '_> {
         let (Some(a), Some(b)) = (a.bone, b.bone) else {
             return false;
         };
-        // A joint's limits govern its two overlapping capsules. All other
-        // bones can brace against each other, including upper arms and legs.
         a.index != b.index && a.parent != Some(b.index) && b.parent != Some(a.index)
     }
 
@@ -71,13 +65,9 @@ impl CollisionHooks for RagdollCollisionHooks<'_, '_> {
                 return true;
             };
             let siblings = first.parent.is_some() && first.parent == second.parent;
-            // A folded pose can start deeply interlocked. Bound the depth
-            // sent to the solver without discarding the closing velocity.
             let max_depth = 0.1 * a.0.radius.min(b.0.radius);
             pair.manifolds.retain_mut(|manifold| {
                 manifold.points.retain_mut(|point| {
-                    // Ignore only the two crowded ends at a common parent.
-                    // Keep contacts farther down either shaft in this manifold.
                     if siblings && at_socket(a, point.anchor1) && at_socket(b, point.anchor2) {
                         return false;
                     }
@@ -88,15 +78,11 @@ impl CollisionHooks for RagdollCollisionHooks<'_, '_> {
             });
             return !pair.manifolds.is_empty();
         }
-        // Avian sets TOUCHING after this hook. Preserve established contacts
-        // between separate ragdolls.
+        // Avian sets TOUCHING after this hook.
         if pair.is_touching() {
             return true;
         }
-        // Two animated poses can already overlap when they become physical.
-        // Defer just that capsule pair until the overlap clears, so a timer
-        // cannot suddenly force deeply embedded limbs apart. Penetration
-        // includes both 3 mm collision margins.
+        // Initial overlap includes both 3 mm margins. A timer can expire with limbs still interlocked.
         pair.find_deepest_contact()
             .is_none_or(|point| point.penetration <= 2. * LIMB_MARGIN + 0.01)
     }
@@ -106,7 +92,6 @@ const LIMB_MARGIN: f32 = 0.003;
 
 fn at_socket((limb, rotation): (&Limb, &Rotation), anchor: Vec3) -> bool {
     // Avian anchors are world-space offsets from the capsule midpoint.
-    // Local +X already includes the mirror applied at handoff.
     let along = anchor.dot(rotation.0 * Vec3::X) + 0.5 * limb.length;
     along <= limb.radius.min(0.25 * limb.length)
 }
@@ -125,18 +110,12 @@ pub(super) fn limb(owner: Entity, index: usize, bone: &RagdollBone) -> impl Bund
             CLIENT_PHYSICS_LAYER,
             assets::RAGDOLL_WORLD_LAYER | LayerMask::DEFAULT.0 | CLIENT_PHYSICS_LAYER,
         ),
-        // A small skin for triangle seams, plus velocity-expanded contacts
-        // capped at one radius to limit candidate pairs in a pile. Keep
-        // rotation-aware sweeps for fast limbs against solid geometry only:
-        // sweeping other dynamics would also hit the overlapping neighbours.
         CollisionMargin(LIMB_MARGIN),
         SpeculativeCcd::new(bone.radius),
         SweptCcd::new().with_filter(CcdFilter::DEFAULT | CcdFilter::STANDALONE),
     )
 }
 
-// XPBD projects joint corrections into velocity after point friction.
-// Resist residual drift and rolling before writeback and island sleep.
 pub(super) fn ground_resistance(
     graph: Res<ConstraintGraph>,
     mut bodies: ResMut<SolverBodies>,
@@ -146,8 +125,6 @@ pub(super) fn ground_resistance(
         return;
     }
     for contact in graph.colors.iter().flat_map(|c| &c.contact_constraints) {
-        // Static terrain has no solver body. Keep moving platforms and
-        // other ragdolls under the ordinary two-body contact solver.
         let (index, normal) = if !contact.body_index1.is_valid() {
             (contact.body_index2, contact.normal)
         } else if !contact.body_index2.is_valid() {
@@ -164,8 +141,7 @@ pub(super) fn ground_resistance(
         let Ok((limb, mass)) = limbs.get(entity) else {
             continue;
         };
-        // Avian accumulates both the bias and relaxation passes each
-        // substep. Average them, retaining the load of every contact.
+        // Each substep contributes both bias and relaxation impulses.
         let impulse: f32 = contact
             .points
             .iter()

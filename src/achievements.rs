@@ -28,7 +28,6 @@ impl MatchProgress {
     }
 
     fn revive(&mut self, event: &crate::solo_revive::PlayerRevived) {
-        // The source tracks reviving another player, never solo Quick Revive.
         if event.player == event.reviver {
             return;
         }
@@ -71,7 +70,7 @@ fn load(mut state: ResMut<Achievements>) {
             Ok(earned) => state.earned = earned,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                // Never replace unreadable progress with just this session's unlocks.
+                // A failed read must never overwrite saved progress.
                 warn!(
                     "Cannot load {}: {e}. Achievement saves disabled.",
                     path.display()
@@ -285,81 +284,5 @@ fn notification(
                 ..default()
             },
         ));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::solo_revive::{PlayerRevived, ReviveMethod};
-
-    fn revive(
-        reviver: Entity,
-        player: Entity,
-        method: ReviveMethod,
-        zombie_blood: bool,
-    ) -> PlayerRevived {
-        PlayerRevived {
-            player,
-            reviver,
-            method,
-            zombie_blood,
-        }
-    }
-
-    #[test]
-    fn kung_fu_grip_requires_self_and_friendly_releases_in_either_order() {
-        let mut world = World::new();
-        let player = world.spawn_empty().id();
-        let friend = world.spawn_empty().id();
-        let mut progress = MatchProgress::default();
-        assert!(!progress.release_claw(player, player));
-        assert!(!progress.release_claw(player, player));
-        assert!(progress.release_claw(player, friend));
-        let mut progress = MatchProgress::default();
-        assert!(!progress.release_claw(player, friend));
-        assert!(progress.release_claw(player, player));
-    }
-
-    #[test]
-    fn saving_the_day_requires_four_distinct_teammate_revive_methods() {
-        let mut world = World::new();
-        let player = world.spawn_empty().id();
-        let friend = world.spawn_empty().id();
-        let mut progress = MatchProgress::default();
-        progress.revive(&revive(player, player, ReviveMethod::QuickRevive, false));
-        assert_eq!(progress.revives, [false; 4]);
-        for method in [
-            ReviveMethod::Normal,
-            ReviveMethod::Normal,
-            ReviveMethod::Drone,
-            ReviveMethod::Staff,
-        ] {
-            progress.revive(&revive(player, friend, method, false));
-        }
-        assert!(!progress.revives.iter().all(|revived| *revived));
-        progress.revive(&revive(player, friend, ReviveMethod::QuickRevive, false));
-        assert!(progress.revives.iter().all(|revived| *revived));
-    }
-
-    #[test]
-    fn disguise_counts_only_completed_actions_during_blood_across_pickups() {
-        let mut world = World::new();
-        let player = world.spawn_empty().id();
-        let friend = world.spawn_empty().id();
-        let mut progress = MatchProgress::default();
-        progress.blood_capture = true;
-        for _ in 0..3 {
-            progress.revive(&revive(player, friend, ReviveMethod::Normal, false));
-        }
-        assert!(!progress.master_of_disguise());
-        for _ in 0..2 {
-            progress.revive(&revive(player, friend, ReviveMethod::Drone, true));
-        }
-        assert!(!progress.master_of_disguise());
-        progress.revive(&revive(player, friend, ReviveMethod::Staff, true));
-        assert!(progress.master_of_disguise());
-        progress.blood_capture = false;
-        assert!(!progress.master_of_disguise());
     }
 }

@@ -12,8 +12,6 @@ def stereo_pan(preset):
     )
     surround = math.sqrt(0.5)
     sides = front + back * surround
-    # Native 0083d870/0083da00 keep full front/rear gain for both input layouts.
-    # Fold center and subwoofer into stereo instead of dropping those layers.
     mono = [sides * side + (center + lfe) * surround for side in (left, right)]
     stereo = [(sides + (center * 0.7 + lfe * 0.5) * surround) * side
               for side in (left, right)]
@@ -47,7 +45,7 @@ def repair(assets, catalog, pans):
             if secondary and secondary.lower() not in required:
                 required.add(secondary.lower())
                 pending.append(secondary.lower())
-    # Same registration order as the game: map and patch aliases override common banks.
+    # Map and patch aliases override common banks.
     records = {}
     for bank in ("code_post_gfx_zm", "en_code_post_gfx_zm", "common_zm", "en_common_zm",
                  "patch_zm", "dlc3_load_zm", "dlc4_load_zm", "zm_tomb", "zm_tomb_patch", "en_zm_tomb"):

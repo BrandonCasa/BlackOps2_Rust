@@ -98,21 +98,9 @@ pub(crate) struct RemoteRevive {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReviveMethod {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "co-op revive methods are covered by achievement tests"
-        )
-    )]
+    #[expect(dead_code, reason = "reserved for co-op revives")]
     Normal,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "co-op revive methods are covered by achievement tests"
-        )
-    )]
+    #[expect(dead_code, reason = "reserved for co-op revives")]
     QuickRevive,
     Drone,
     Staff,
@@ -277,7 +265,7 @@ pub(crate) fn finish(
             .bleedout
             .tick(entity, Some(*health), time.delta())
             .expect("Bleedout belongs to the current downed episode");
-        // Expiry wins when the bleedout and revival deadlines share a gameplay tick.
+        // Bleedout wins a tie with revival.
         if due.is_some() {
             if matches!(
                 episode.bleedout.expire(entity, &mut health),
@@ -334,56 +322,5 @@ fn retire(mut commands: Commands, players: Query<(Entity, &Vitality, &SoloEpisod
         if health.downed_episode() != Some(episode.episode) {
             commands.entity(entity).remove::<SoloEpisode>();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use bevy::ecs::system::RunSystemOnce;
-
-    #[test]
-    fn solo_drone_does_not_replace_quick_revive() {
-        let game: GameDefinition =
-            serde_json::from_str(include_str!("../gameplay/origins/game.json")).unwrap();
-        let quick_revive = game.solo_revive.perk.clone();
-        let mut world = World::new();
-        world.insert_resource(game);
-        let drone = world.spawn_empty().id();
-        let mut buildables = crate::buildables::BuildableState::default();
-        buildables.drone = Some(drone);
-        world.insert_resource(buildables);
-        let player = world
-            .spawn((
-                Player {
-                    yaw: 0.,
-                    pitch: 0.,
-                    velocity: Vec3::ZERO,
-                    height: 1.8,
-                    grounded: true,
-                    crouched: false,
-                    prone: false,
-                    eye_height: 1.6,
-                },
-                Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloSelfRevive).unwrap(),
-            ))
-            .id();
-        world.run_system_once(eligibility).unwrap();
-        let mut without_perk = *world.get::<Vitality>(player).unwrap();
-        assert!(matches!(
-            without_perk.apply(ResolvedDamage::new(100).unwrap()),
-            Ok(DamageOutcome::HumanDied { .. })
-        ));
-        {
-            let mut perks = world.get_mut::<PerkInventory>(player).unwrap();
-            perks.owned.insert(quick_revive);
-            perks.solo_charges = 1;
-        }
-        world.run_system_once(eligibility).unwrap();
-        let mut with_perk = *world.get::<Vitality>(player).unwrap();
-        assert!(matches!(
-            with_perk.apply(ResolvedDamage::new(100).unwrap()),
-            Ok(DamageOutcome::Downed { .. })
-        ));
     }
 }

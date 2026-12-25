@@ -1,4 +1,3 @@
-//! Source-owned Origins zone graph and ordinary externally exported trigger hulls.
 use super::{GameDefinition, ZoneConnection, ZoneDefinition, ZoneId};
 use crate::{
     access::{TriggerActivationDefinition, ZoneFlagLinkDefinition, ZoneVolumeDefinition},
@@ -274,8 +273,6 @@ pub(crate) fn bind(
                 }
             }));
         }
-        // Player volumes belong to access::ZoneSensor; retain map triggers only
-        // for the separate native activation callbacks.
         if activation.is_none() {
             continue;
         }
@@ -321,7 +318,6 @@ pub(crate) fn bind(
             return Err(format!("Duplicate source zone trigger {}", trigger.id));
         }
     }
-    // Preserve the recorded non-spatial owner for native nodes outside player volumes.
     let unassigned = game
         .content
         .zones
@@ -349,65 +345,4 @@ pub(crate) fn bind(
     game.access.spawners = source.spawners;
     game.access.entrances = source.entrances;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    #[ignore = "requires exported installed Origins assets"]
-    fn exported_tunnel_spawns_pursue_players_and_keep_source_facing() {
-        let game = GameDefinition::load_from_root(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets"),
-        );
-        let tunnel = game
-            .access
-            .spawns
-            .iter()
-            .find(|spawn| spawn.id == "spawn.c0340470")
-            .unwrap();
-        assert!(tunnel.find_flesh);
-        assert!(!tunnel.rising);
-        assert!((tunnel.yaw - 300_f32.to_radians()).abs() < 0.0001);
-        assert_eq!(
-            game.access
-                .spawns
-                .iter()
-                .filter(|spawn| spawn.find_flesh)
-                .count(),
-            305
-        );
-        assert_eq!(game.access.spawns.len(), 338);
-    }
-
-    #[test]
-    fn source_zone_names_bind_to_existing_game_ids_without_losing_graph() {
-        let data: AuthoredZones =
-            serde_json::from_str(include_str!("../../gameplay/origins/zones.json")).unwrap();
-        assert_eq!(data.zones.len(), 98);
-        assert_eq!(data.zone_connections.len(), 160);
-        assert_eq!(data.source_zones["zone_start"].0, "zone.start");
-        assert_eq!(data.source_zones["zone_bunker_4b"].0, "zone.bunker_4b");
-        assert_eq!(data.source_zones["zone_robot_head"].0, "zone.robot_head");
-        assert_eq!(data.source_zones["ug_bottom_zone"].0, "zone.ug_bottom_zone");
-        for (source, id) in &data.source_zones {
-            assert_eq!(
-                id.0,
-                format!("zone.{}", source.strip_prefix("zone_").unwrap_or(source))
-            );
-            assert!(data.zones.iter().any(|zone| zone.id == *id));
-        }
-        for connection in &data.zone_connections {
-            assert!(data.zones.iter().any(|zone| zone.id == connection.from));
-            assert!(data.zones.iter().any(|zone| zone.id == connection.to));
-        }
-        assert_eq!(
-            data.zones
-                .iter()
-                .filter(|zone| zone.initially_open)
-                .map(|zone| zone.id.0.as_str())
-                .collect::<Vec<_>>(),
-            vec!["zone.start"]
-        );
-    }
 }

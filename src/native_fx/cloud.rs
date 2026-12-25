@@ -1,4 +1,3 @@
-//! Original shared cloud geometry (0043f4c0) and draw constants (00473600).
 use crate::rendering::native_effect::{
     NativeCloudObject, NativeEffectGeometry, NativeEffectProgram, NativeEffectVertexLayout,
     NativeOutdoorMap,
@@ -35,8 +34,7 @@ pub(super) fn geometry(assets: &mut Assets<NativeEffectGeometry>) -> Geometry {
         (value.clamp(-1., 1.) * 32767.) as i16
     }
 
-    // Native startup uses CRT's initial holdrand=1. Generate both original
-    // distributions once; every cloud draw selects a contiguous index range.
+    // The native CRT starts with holdrand = 1.
     let mut random = 1;
     let mut permutation = 0x1ffu16;
     let mut point_index = 0usize;
@@ -109,8 +107,6 @@ pub(super) fn constants(
         | NativeEffectProgram::CloudSimple
         | NativeEffectProgram::CloudOutdoorAdditive
         | NativeEffectProgram::CloudAdditive => {
-            // Generic branch of 00473600: preserve the signed comparison and
-            // minimum width, shared by snow and both plain cloud programs.
             if state.size.x == state.size.y
                 || state.velocity.length_squared() < 1.0000001e-6 * 0.0254f32.powi(2)
             {
@@ -137,10 +133,7 @@ pub(super) fn constants(
     };
     let outdoor_rows = if state.program.cloud_outdoor() {
         let outdoor = outdoor.expect("weather cloud requires the original outdoor map");
-        // 0046b3b0: source native matrices use row vectors. Preserve the original
-        // four rows as columns before composing our column-vector world frame.
         let lookup = Mat4::from_cols_array_2d(&outdoor.lookup_rows.map(|row| row.to_array()));
-        // 0041f2b0 defaults: r_outdoorAwayBias 32 inches, r_outdoorDownBias 0.
         let bias = source_from_bevy.transform_vector3(camera_rotation * Vec3::Z * (32. * 0.0254));
         let absolute_world = source_from_bevy * transform.to_matrix();
         let outdoor_matrix = lookup * Mat4::from_translation(bias) * absolute_world;
