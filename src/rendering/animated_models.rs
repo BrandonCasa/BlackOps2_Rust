@@ -6,6 +6,7 @@ use bevy::{
         primitives::Aabb,
         visibility::{NoFrustumCulling, RenderLayers},
     },
+    ecs::{lifecycle::HookContext, world::DeferredWorld},
     mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     prelude::*,
     render::{RenderApp, extract_component::ExtractComponent, sync_world::RenderEntity},
@@ -814,6 +815,17 @@ impl AsAssetId for AnimatedModelInstance {
 }
 
 #[derive(Component)]
+struct NativeMeshOwner(Entity);
+
+// Recursive despawn can remove intermediate parents before the mesh.
+fn remember_mesh_owner(mut world: DeferredWorld, context: HookContext) {
+    let owner = context.entity;
+    let mesh = world.get::<NativeBoneBinding>(owner).unwrap().mesh;
+    world.commands().entity(mesh).insert(NativeMeshOwner(owner));
+}
+
+#[derive(Component)]
+#[component(on_insert = remember_mesh_owner)]
 struct NativeBoneBinding {
     mesh: Entity,
     joints: Vec<Entity>,
@@ -1145,25 +1157,23 @@ impl Plugin for AnimatedModelPlugin {
 // the replacement asset. Retire references with their mesh, before another
 // bounds/palette update; WorldInstanceReady installs the replacement model.
 fn invalidate_native_instance(
-    event: On<Despawn<Mesh3d>>,
-    parents: Query<&ChildOf>,
+    event: On<Despawn<NativeMeshOwner>>,
+    owners: Query<&NativeMeshOwner>,
     instances: Query<&NativeBoneBinding>,
     mut commands: Commands,
 ) {
-    for owner in parents.iter_ancestors(event.entity) {
-        if instances
-            .get(owner)
-            .is_ok_and(|binding| binding.mesh == event.entity)
-        {
-            commands.entity(owner).try_remove::<(
-                NativeBoneBinding,
-                NativeSkinPalette,
-                AnimatedModelInstance,
-                AnimatedDraws,
-                DynamicLightingOrigin,
-            )>();
-            break;
-        }
+    let owner = owners.get(event.entity).unwrap().0;
+    if instances
+        .get(owner)
+        .is_ok_and(|binding| binding.mesh == event.entity)
+    {
+        commands.entity(owner).try_remove::<(
+            NativeBoneBinding,
+            NativeSkinPalette,
+            AnimatedModelInstance,
+            AnimatedDraws,
+            DynamicLightingOrigin,
+        )>();
     }
 }
 
