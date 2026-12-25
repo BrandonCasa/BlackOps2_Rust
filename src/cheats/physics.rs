@@ -1,5 +1,6 @@
 //! Living actors temporarily hand their existing skeleton to the normal ragdoll solver.
 use super::{Cheats, Gun, tools};
+use crate::enemies::ragdoll::{self, Limb, PhysicalRagdoll};
 use crate::{GameState, enemies::Zombie};
 use avian3d::prelude::*;
 use bevy::{ecs::system::SystemState, prelude::*};
@@ -68,18 +69,19 @@ fn sandbox_profile(
 }
 
 #[derive(Resource)]
-pub(super) struct PhysicsGun {
+pub(crate) struct PhysicsGun {
     pub held: Option<Entity>,
     pub distance: f32,
-    body: Option<Entity>,
-    hit: Vec3,
+    // The picked surface point stays attached as the limb turns.
+    grip: Option<(Entity, Vec3)>,
+    pub(super) hit: Vec3,
 }
 impl Default for PhysicsGun {
     fn default() -> Self {
         Self {
             held: None,
             distance: 4.,
-            body: None,
+            grip: None,
             hit: Vec3::ZERO,
         }
     }
@@ -89,12 +91,23 @@ pub(super) fn install(app: &mut App) {
     app.add_systems(
         PostUpdate,
         drive
+            .run_if(active)
             .after(PhysicsSystems::Writeback)
             .before(crate::enemies::ragdoll::apply_pose)
+            .run_if(in_state(GameState::Playing)),
+    )
+    .add_systems(
+        PhysicsSchedule,
+        pull.after(PhysicsStepSystems::First)
+            .before(PhysicsStepSystems::BroadPhase)
             .run_if(in_state(GameState::Playing))
-            .run_if(active),
+            .run_if(holding),
     );
 }
+fn holding(gun: Res<PhysicsGun>) -> bool {
+    gun.held.is_some()
+}
+
 fn active(actors: Query<(), With<LivingRagdoll>>) -> bool {
     !actors.is_empty()
 }
@@ -106,13 +119,51 @@ pub(super) fn grab(world: &mut World) {
     let Some((player, origin, direction, _)) = tools::aim(world) else {
         return;
     };
-    let mut query = SystemState::<(crate::hit_regions::RayTargets, SpatialQuery)>::new(world);
-    let (actors, spatial) = query
-        .get(world)
-        .expect("game physics and hit regions are installed");
-    let Some(hit) = crate::hit_regions::cast(&actors, &spatial, player, origin, direction, 30.)
-    else {
-        world.resource_mut::<Cheats>().notice = "Aim at a living enemy within 30 metres".into();
+    let mut query = SystemState::<(
+        crate::hit_regions::RayTargets,
+        SpatialQuery,
+        Query<(&Limb, &Position, &Rotation)>,
+    )>::new(world);
+    let (actors, spatial, limbs) = query.get(world).expect("game physics is installed");
+    let alive = crate::hit_regions::cast(&actors, &spatial, player, origin, direction, 30.);
+    let mut range = alive.as_ref().map_or(30., |hit| hit.hit.distance);
+    if let Some(wall) = spatial.cast_ray_predicate(
+        origin,
+        direction,
+        range,
+        true,
+        &crate::environment::solids([player]),
+        &|entity| !actors.contains(entity),
+    ) {
+        range = wall.distance;
+    }
+    if let Some(hit) = spatial.cast_ray_predicate(
+        origin,
+        direction,
+        range,
+        true,
+        &ragdoll::client_physics_filter(),
+        &|entity| limbs.contains(entity),
+    ) && let Ok((limb, position, rotation)) = limbs.get(hit.entity)
+    {
+        let owner = limb.owner;
+        let point = origin + *direction * hit.distance;
+        let local = rotation.0.inverse() * (point - position.0);
+        if let Some(mut living) = world.get_mut::<LivingRagdoll>(owner) {
+            living.released = None;
+        }
+        // Wake the connected bodies before the first spring impulse.
+        world.entity_mut(hit.entity).remove::<Sleeping>();
+        *world.resource_mut::<PhysicsGun>() = PhysicsGun {
+            held: Some(owner),
+            distance: hit.distance.clamp(1.5, 30.),
+            grip: Some((hit.entity, local)),
+            hit: point,
+        };
+        return;
+    }
+    let Some(hit) = alive else {
+        world.resource_mut::<Cheats>().notice = "Aim at an enemy or body within 30 metres".into();
         return;
     };
     let owner = hit.target;
@@ -183,7 +234,7 @@ pub(super) fn grab(world: &mut World) {
     *world.resource_mut::<PhysicsGun>() = PhysicsGun {
         held: Some(owner),
         distance: hit.hit.distance.clamp(1.5, 30.),
-        body: None,
+        grip: None,
         hit: hit.hit.point,
     };
 }
@@ -195,7 +246,100 @@ pub(super) fn release(world: &mut World) {
     {
         actor.released = Some(0.);
     }
-    world.resource_mut::<PhysicsGun>().body = None;
+    world.resource_mut::<PhysicsGun>().grip = None;
+}
+
+fn pull(
+    mut commands: Commands,
+    mut gun: ResMut<PhysicsGun>,
+    time: Res<Time<Physics>>,
+    players: Query<(Entity, &crate::player::Player, &Transform)>,
+    actors: Query<(Option<&PhysicalRagdoll>, Has<LivingRagdoll>), With<Zombie>>,
+    mut limbs: Query<(Forces, &Limb, &ComputedMass, &ComputedAngularInertia)>,
+    query: SpatialQuery,
+    rigid: Query<&RigidBody>,
+    stumbling: Query<(), With<ragdoll::motion::Stumble>>,
+) {
+    let Some(owner) = gun.held else { return };
+    let Ok((ragdoll, living)) = actors.get(owner) else {
+        *gun = default();
+        return;
+    };
+    let Some(ragdoll) = ragdoll else {
+        if !living {
+            *gun = default();
+        }
+        return;
+    };
+    let Ok((player, view, pose)) = players.single() else {
+        return;
+    };
+    let Some((origin, direction)) = tools::sightline(view, pose) else {
+        return;
+    };
+    let dt = time.delta_secs();
+    if dt <= 0. {
+        return;
+    }
+    if gun.grip.is_none() {
+        // The living hit used skinned hitboxes. Project it onto the closest
+        // capsule segment once, including the far end of a forearm or shin.
+        gun.grip = ragdoll
+            .bodies()
+            .filter_map(|entity| {
+                let (body, limb, _, _) = limbs.get(entity).ok()?;
+                let local = body.rotation().inverse() * (gun.hit - body.position());
+                let axis = Vec3::X * local.x.clamp(0., limb.length);
+                let radial = local - axis;
+                Some((
+                    entity,
+                    axis + radial.clamp_length_max(limb.radius),
+                    radial.length() - limb.radius,
+                ))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(e, local, _)| (e, local));
+    }
+    let Some((entity, local)) = gun.grip else {
+        return;
+    };
+    let Ok((mut body, limb, mass, inertia)) = limbs.get_mut(entity) else {
+        return;
+    };
+    if !living && stumbling.contains(owner) {
+        commands.entity(owner).remove::<ragdoll::motion::Stumble>();
+    }
+    let distance = query
+        .cast_ray_predicate(
+            origin,
+            direction,
+            gun.distance,
+            true,
+            &crate::environment::solids([player, owner]),
+            &|e| !rigid.get(e).is_ok_and(|body| *body == RigidBody::Dynamic),
+        )
+        .map_or(gun.distance, |wall| (wall.distance - 0.18).max(0.));
+    let target = origin + *direction * distance;
+    let rotation = body.rotation();
+    let point = body.position() + rotation * local;
+    gun.hit = point;
+    // Implicit point spring: damp the picked point, including its tangential
+    // speed. Invert the point mobility so a wrist grab cannot inject the same
+    // spin as an impulse through a much heavier torso.
+    let omega = 40.;
+    let error = (target - point).clamp_length_max(1.25);
+    let dv = (error * omega * omega
+        - body.velocity_at_point(point) * (2. * omega + dt * omega * omega))
+        * (dt / (1. + dt * omega).powi(2));
+    let lever = local - Vec3::X * (limb.length * 0.5);
+    let response = |axis: Vec3| {
+        axis * mass.inverse() + (inertia.inverse_tensor() * lever.cross(axis)).cross(lever)
+    };
+    let mobility = Mat3::from_cols(response(Vec3::X), response(Vec3::Y), response(Vec3::Z));
+    // Offset the chain's weight as the dangling limb aligns with gravity.
+    let impulse = rotation * (mobility.inverse() * (rotation.inverse() * dv))
+        + Vec3::Y * (ragdoll::GRAVITY * dt * limb.carried_mass);
+    body.apply_linear_impulse_at_point(impulse.clamp_length_max(mass.value() * 18.), point);
 }
 
 fn drive(
@@ -207,14 +351,13 @@ fn drive(
     if world.resource::<Cheats>().gun != Gun::Physics {
         release(world);
     }
-    let aim = tools::aim(world);
     let held = world.resource::<PhysicsGun>().held;
     let dt = world.resource::<Time<Virtual>>().delta_secs();
     owners.clear();
     owners.extend(actors.iter(world));
     for &owner in owners.iter() {
         let pelvis = world
-            .get::<crate::enemies::ragdoll::PhysicalRagdoll>(owner)
+            .get::<PhysicalRagdoll>(owner)
             .and_then(|ragdoll| ragdoll.bodies().next());
         let Some(pelvis) = pelvis else {
             // Loading/hidden rigs cannot leave an actor indefinitely suspended.
@@ -238,50 +381,7 @@ fn drive(
             *living.root_offset.get_or_insert(initial - pelvis_position)
         };
         set_position(world, owner, pelvis_position + offset);
-        if held == Some(owner) {
-            let Some((player, origin, direction, _)) = aim else {
-                release(world);
-                continue;
-            };
-            let (distance, hit, selected) = {
-                let gun = world.resource::<PhysicsGun>();
-                (gun.distance, gun.hit, gun.body)
-            };
-            let body = selected.unwrap_or_else(|| {
-                world
-                    .get::<crate::enemies::ragdoll::PhysicalRagdoll>(owner)
-                    .unwrap()
-                    .bodies()
-                    .filter_map(|entity| {
-                        world
-                            .get::<Position>(entity)
-                            .map(|p| (entity, p.0.distance_squared(hit)))
-                    })
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .map_or(pelvis, |pair| pair.0)
-            });
-            world.resource_mut::<PhysicsGun>().body = Some(body);
-            let mut target = origin + *direction * distance;
-            // Keep the grab point in front of walls instead of pulling through map geometry.
-            let query = spatial.get(world).expect("game physics is installed");
-            if let Some(hit) = query.cast_ray_predicate(
-                origin,
-                direction,
-                distance,
-                true,
-                &crate::environment::solids([player, owner]),
-                &|entity| world.get::<RigidBody>(entity) != Some(&RigidBody::Dynamic),
-            ) {
-                target = origin + *direction * (hit.distance - 0.35).max(0.5);
-            }
-            if let Some(position) = world.get::<Position>(body).map(|p| p.0) {
-                let velocity = ((target - position) * 14.).clamp_length_max(25.);
-                world
-                    .entity_mut(body)
-                    .insert(LinearVelocity(velocity))
-                    .remove::<Sleeping>();
-            }
-        } else {
+        if held != Some(owner) {
             let elapsed = {
                 let mut living = world.get_mut::<LivingRagdoll>(owner).unwrap();
                 let elapsed = living.released.get_or_insert(0.);
@@ -300,7 +400,11 @@ fn drive(
                 )
                 .filter(|hit| hit.normal.y > 0.5)
                 .map(|hit| pelvis_position + Vec3::Y * (0.5 - hit.distance));
-            if elapsed >= 0.15
+            let settled = world
+                .get::<LinearVelocity>(pelvis)
+                .is_some_and(|velocity| velocity.0.length_squared() < 1.5_f32.powi(2));
+            if elapsed >= 0.45
+                && (settled || elapsed >= 3.)
                 && let Some(feet) = floor
             {
                 let center = world
@@ -333,17 +437,16 @@ fn drive(
                 if let Some(position) = supported {
                     set_position(world, owner, position);
                     restore(world, owner);
+                    continue;
                 }
-            } else if elapsed > 20. {
+            }
+            if elapsed > 20. {
                 // An actor dropped outside the map returns to its last valid place.
                 let original = world.get::<LivingRagdoll>(owner).unwrap().original_position;
                 set_position(world, owner, original);
                 restore(world, owner);
             }
         }
-    }
-    if held.is_some_and(|owner| world.get_entity(owner).is_err()) {
-        *world.resource_mut::<PhysicsGun>() = default();
     }
 }
 
