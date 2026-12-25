@@ -158,6 +158,36 @@ fn player_bounds(radius: f32, height: f32) -> Collider {
     Collider::cuboid(radius * 2., height, radius * 2.)
 }
 
+impl Player {
+    pub(crate) fn resize(
+        &mut self,
+        pose: &mut Transform,
+        radius: f32,
+        height: f32,
+        slide: &MoveAndSlide,
+        filter: &SpatialQueryFilter,
+    ) -> Option<Collider> {
+        if height == self.height {
+            return None;
+        }
+        let shape = player_bounds(radius, height);
+        let center = pose.translation + Vec3::Y * ((height - self.height) * 0.5);
+        if height > self.height {
+            let mut blocked = false;
+            slide.intersections(&shape, center, Quat::IDENTITY, 0., filter, |_, point, _| {
+                blocked = point.penetration > 0.015;
+                !blocked
+            });
+            if blocked {
+                return None;
+            }
+        }
+        pose.translation = center;
+        self.height = height;
+        Some(shape)
+    }
+}
+
 pub(crate) fn look(
     mut input: ResMut<GameInput>,
     definition: Option<Res<GameDefinition>>,
@@ -394,33 +424,14 @@ pub(crate) fn move_player(
             crate::movement::Stance::Prone => m.prone_height,
         }
     };
-    let mut stance_blocked = false;
-    if desired_height != player.height {
-        let shape = player_bounds(tuning.radius, desired_height);
-        let center = transform.translation + Vec3::Y * ((desired_height - player.height) * 0.5);
-        let mut blocked = false;
-        slide.intersections(
-            &shape,
-            center,
-            Quat::IDENTITY,
-            0.,
-            &filter,
-            |_, point, _| {
-                blocked |= point.penetration > 0.015;
-                true
-            },
-        );
-        if desired_height < player.height || !blocked {
-            transform.translation = center;
-            collider = shape;
-            commands.entity(entity).insert(collider.clone());
-            player.height = desired_height;
-            mobility.stance = requested;
-        } else {
-            stance_blocked = true;
-        }
+    if let Some(shape) =
+        player.resize(&mut transform, tuning.radius, desired_height, &slide, &filter)
+    {
+        collider = shape;
+        commands.entity(entity).insert(collider.clone());
     }
-    if desired_height == player.height && !stance_blocked {
+    let stance_blocked = desired_height != player.height;
+    if !stance_blocked {
         mobility.stance = requested;
     }
     player.crouched = player.height < tuning.standing_height || downed;
