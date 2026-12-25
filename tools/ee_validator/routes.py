@@ -137,6 +137,39 @@ def shoot_at(client, entity, *, shots=4, head=False, label="Fire equipped weapon
     client.send(steps, label=label)
 
 
+def fight(client, label, done, *, melee=False, blood=False, radius=7):
+    """Stay in the objective volume and let the normal round owner supply enemies."""
+    state = client.state()
+    deadline = state["control"]["simulation_seconds"] + 900
+    while not done(state):
+        if state["control"]["simulation_seconds"] >= deadline:
+            raise ValidationFailure(f"{label} stalled in round {state['round']['number']}")
+        center = state["player"]["position"]
+        if blood:
+            client.send({"op": "powerup_choice", "id": "powerup.zombie_blood"}, allow_rejection=True)
+        elif melee and state["quest"]["stage"] == "UpgradeFists":
+            spawn = min((p for p in state["spawn_candidates"] if p["zone"] == "zone.ug_bottom_zone"),
+                        key=lambda p: math.dist(center, p["position"]), default=None)
+            if spawn:
+                client.send({"op": "spawn_choice", "candidate": spawn["candidate"]},
+                            allow_rejection=True)
+        enemy = min((e for e in state["enemies"] if e["life"] == "ActorAlive" and e["visible"]
+                     and e["head"] and e["emerged"]), default=None,
+                    key=lambda e: math.dist(e["position"], center))
+        if not enemy or math.dist(enemy["position"], center) > (2.5 if melee else radius):
+            client.input(45, label=label)
+        elif melee:
+            client.send([{"op": "input", "aim_entity": enemy["entity"], "ticks": n, "held": held}
+                         for n, held in ((55, []), (1, ["melee"]), (30, []))], label=label)
+        else:
+            if state["firing"]["magazine"] < 5:
+                client.send({"op": "assist", "god": True, "points": state["round"]["points"],
+                             "ammo": True, "doors": False})
+            shoot_at(client, enemy["entity"], shots=1 if radius < 2 else 8, head=radius >= 2, label=label)
+        state = client.state()
+    return state
+
+
 def foundation(client):
     results = {}
     client.send({"op": "assist", "god": True, "points": 100000, "ammo": True, "doors": False}, label="Foundation: assistance enabled")
@@ -291,10 +324,11 @@ def activate_generator(client, generator, capture_name):
             break
         if state["control"]["simulation_seconds"] > deadline:
             raise ValidationFailure("Generator capture deadline exceeded")
-        live = [e for e in guards if e["emerged"] and e["life"] == "ActorAlive"]
+        live = [e for e in guards if e["emerged"] and e["life"] == "ActorAlive" and e["head"]]
         if live:
             enemy = min(live, key=lambda e: distance(e["position"], state["player"]["feet"]))
-            shoot_at(client, enemy["entity"], label="Defend the generator at the equipped rifle's native cadence")
+            shoot_at(client, enemy["entity"], head=True, shots=7,
+                     label="Defend the generator at the equipped rifle's native cadence")
             client.send({"op": "assist", "god": True, "points": state["round"]["points"], "ammo": True, "doors": False})
         else:
             client.input(12, label="Hold the generator capture area")
@@ -327,6 +361,9 @@ def generators_tank(client):
     client.input(180 * int(state["speed"]), label="Generator one powered: inspect the scene")
 
     results["boarding"] = board_tank(client)
+    client.input(30, ("crouch",), label="Duck under the church exit before starting the tank")
+    if not client.state()["player"]["crouched"]:
+        raise ValidationFailure("Could not crouch on the tank")
     target = target_of(client.state(), "trig_use_tank")
     state = use_target(client, target, "Tank: purchase the ordinary trip")
     if state["tank"]["phase"] != "Moving":
@@ -397,6 +434,11 @@ def first_lightning_part(client):
             raise ValidationFailure("Tank did not reach the first lightning jump")
         if state["player"]["platform"] != tank["entity"]:
             raise ValidationFailure("Platform support was lost during the tank ride")
+        if state["tank"]["position"][2] < 40 and state["player"]["crouched"]:
+            client.input(1, ("jump",), label="Stand up after clearing the church")
+            client.input(30)
+            if client.state()["player"]["crouched"]:
+                raise ValidationFailure("Could not stand up on the open tank deck")
         supported += 1
         client.input(12, aim=[100.0, state["player"]["eye"][1], state["player"]["feet"][2]],
                      label="Ride the tank to the first lightning-part platform")

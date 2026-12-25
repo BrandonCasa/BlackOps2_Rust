@@ -1,0 +1,157 @@
+"""Little Lost Girl, from the four upgraded staffs through natural ending playback."""
+import math
+
+from client import ValidationFailure
+from preparation import enter_robot, stage_near
+from routes import capture, distance, fight, shoot_at, target_of, use_target, walk_to
+from upgrades import charger, enter, leave, take_staff
+
+
+def rituals(client):
+    for index, volume in enumerate(("pf2277_auto7", "pf2277_auto2", "pf2277_auto3", "pf2277_auto5")):
+        stage_near(client, target_of(client.state(), volume), f"footprint {index}", radii=(1, 2, 4))
+        fight(client, f"Fill footprint chest {index}", lambda s: s["chests"]["complete"][index])
+    box = next(t for t in client.state()["targets"] if t["target"]["kind"] == "challenge_box")
+    stage_near(client, box, "challenge reward", focus=True)
+    for _ in range(4):
+        if "One Inch Punch" in client.state()["interaction"]["prompt"]:
+            break
+        client.input(1, ("buildable",))
+        client.input(1)
+    if "One Inch Punch" not in client.state()["interaction"]["prompt"]:
+        raise ValidationFailure("Missing One Inch Punch reward")
+    state = use_target(client, box, "Take One Inch Punch")
+    if not state["fists"]["unlocked"]:
+        raise ValidationFailure("One Inch Punch was not unlocked")
+    bunker = target_of(state, "trigger_oneinchpunch_bunker_table")
+    church = target_of(state, "trigger_oneinchpunch_church_birdbath")
+    for stage, target in enumerate((bunker, church, church, bunker, bunker), 1):
+        stage_near(client, target, "G-Strike tablet", focus=True, radii=(1.1, 1.4, 1.7))
+        state = use_target(client, target, "Advance the tablet ritual")
+        if state["tablet"]["stage"] != (1, 2, 4, 5, 7)[stage - 1]:
+            raise ValidationFailure(f"Unexpected tablet stage {state['tablet']}")
+        if stage in (2, 4):
+            site = "church" if stage == 2 else "bunker"
+            volume = target_of(state, f"oneinchpunch_{site}_volume")
+            stage_near(client, volume, site, radii=(1, 2, 4))
+            fight(client, f"Charge the {site} tablet", lambda s: s["tablet"]["stage"] in (3, 6),
+                  melee=True)
+            client.input(245, label="Wait for the tablet reward")
+
+
+def placements(client):
+    for index, robot in ((1, 2), (2, 0), (3, 1), (0, None)):
+        take_staff(client, index)
+        target = target_of(client.state(), "quest_pedestal", index)
+        x, y, z = target["position"]
+        aim = [x, y + 0.6, z]
+        if robot is not None:
+            # Shoot the hatch with the other weapon, then switch back inside.
+            client.input(1, ("cycle_weapon",))
+            client.input(120)
+            state = enter_robot(client, robot)
+            client.input(1, ("cycle_weapon",))
+            walk_to(client, aim, tolerance=1.4)
+        else:
+            stage_near(client, target, "fifth pedestal", view=aim, focus=True)
+        placed = use_target(client, target, "Place the upgraded staff", aim=aim)
+        if ("Fire", "Ice", "Wind", "Lightning")[index] not in placed["quest"]["placed"]:
+            raise ValidationFailure("Pedestal did not retain the upgraded staff")
+        if robot is not None:
+            client.wait(lambda s: s["robots"]["evacuations"] > state["robots"]["evacuations"], seconds=120)
+            client.input(1, ("jump",), label="Stand up after ejection")
+    client.wait(lambda s: s["quest"]["stage"] == "BreakSeal" and not s["quest"]["placed"])
+
+
+def rain_fire(client):
+    seal = target_of(client.state(), "fire_link_damage")["position"]
+    # Find an accessible throw position on the Generator 5 side before starting the timer.
+    stage_near(client, {"position": [-70.7, 5, -15.65]}, "Generator 5", radii=(1, 2, 4))
+    feet = client.state()["player"]["feet"]
+    feet[1] += 0.05
+    state = enter_robot(client, 0)
+    button = target_of(state, "strike_button", 0)
+    walk_to(client, button["position"], tolerance=1.45)
+    client.input(120, aim=button["position"])
+    client.wait(lambda s: s["interaction"]["target"] == button["entity"])
+    client.send([{"op": "input", "ticks": n, "held": held, "aim": button["position"]}
+                 for n, held in ((1, ["interact"]), (76, ["backward"]), (10, ["interact"]))],
+                label="Authorize the strike and evacuate Odin")
+    client.wait(lambda s: s["robots"]["evacuations"] > state["robots"]["evacuations"]
+                and s["quest"]["authorized"], seconds=23)
+    client.send({"op": "teleport", "feet": feet}, label="Stage at the throwing position", wait=False)
+    # High arc, with the beacon's native upward impulse and allowance for its first bounce.
+    span = distance(feet, seal)
+    pitch = math.acos((span - 2) / 45) - 0.02
+    aim = [seal[0], feet[1] + 1.62 + span * math.tan(pitch), seal[2]]
+    client.send([{"op": "input", "ticks": n, "held": held, "aim": aim}
+                 for n, held in ((1, ["jump"]), (100, ["tactical"]), (3, []))],
+                label="Throw G-Strike at the sealed pit")
+    client.wait(lambda s: s["encounter"]["seal"])
+    client.input(1, ("drone",), label="Send Maxis through the broken seal")
+    client.wait(lambda s: s["encounter"]["drone"])
+    return fight(client, "Defeat the Panzer wave", lambda s: s["quest"]["stage"] == "RecoverDrone",
+                 radius=40)
+
+
+def recover(client):
+    deadline = client.state()["control"]["simulation_seconds"] + 1200
+    while client.state()["control"]["simulation_seconds"] < deadline:
+        state = client.state()
+        if any(t["target"]["kind"] == "drone_pickup" for t in state["targets"]):
+            target = target_of(state, "drone_pickup")
+            stage_near(client, target, "Maxis Drone", focus=True, radii=(0.4, 0.8))
+            state = use_target(client, target, "Recover the pilot's Maxis Drone")
+            if "equip_dieseldrone_zm" not in state["buildables"]["owned"]:
+                raise ValidationFailure("The recovered drone was not returned to the player")
+            return
+        if not state["blood"]:
+            state = fight(client, "Earn Zombie Blood", lambda s: s["blood"] or s["blood_pickups"], blood=True)
+            if not state["blood"]:
+                stage_near(client, {"position": state["blood_pickups"][0]}, "Zombie Blood", radii=(0.5, 1))
+            stage_near(client, {"position": [20.025, 3.52, -11.96]}, "watch the excavation sky")
+        elif state.get("pilot"):
+            pilot = next(e for e in state["enemies"] if e["entity"] == state["pilot"])
+            stage_near(client, pilot, "pilot", radii=(3, 6, 10), bullet_view=True, view=pilot["aim"])
+            shoot_at(client, pilot["entity"], head=True, shots=10, label="Kill the visible pilot")
+        elif plane := next((p for p in state["planes"] if p["quest"]), None):
+            shoot_at(client, plane["entity"], shots=3, label="Shoot down the Zombie Blood plane")
+        else:
+            client.input(30)
+    raise ValidationFailure("Maxis Drone recovery timed out")
+
+
+def finale(client):
+    client.wait(lambda s: s["quest"]["stage"] == "PlaceStaffs")
+    rituals(client)
+    result = {"g_strike": capture(client, "g-strike")}
+    placements(client)
+    result["panzer"] = rain_fire(client)["encounter"]
+    recover(client)
+    client.wait(lambda s: s["quest"]["stage"] == "UpgradeFists")
+    stage_near(client, target_of(client.state(), "quest_pedestal", 0), "bottom of excavation")
+    state = fight(client, "Punch glowing zombies", lambda s: s["fist_reward"] or s["fists"]["upgraded"],
+                  melee=True)
+    if state["fist_reward"]:
+        stage_near(client, {"position": state["fist_reward"]}, "fists reward", radii=(0.1, 0.25))
+    client.wait(lambda s: s["quest"]["stage"] == "Finale" and s["fists"]["upgraded"])
+    for index in range(4):
+        take_staff(client, index)
+        enter(client, index)
+        charger(client, index)
+        if index < 3:
+            leave(client, index)
+    client.wait(lambda s: s["finale"]["active"] and all(s["staffs"]["inserted"]))
+    center = [262.636, -8.5344, 200.8124]
+    stage_near(client, {"position": center}, "Crazy Place center", radii=(1, 1.5))
+    fight(client, "Open the rift with 100 souls", lambda s: s["finale"]["open"] and s["finale"]["souls"] == 100)
+    result["portal"] = capture(client, "final-rift")
+    client.input(1, ("drone",), label="Send the recovered Maxis Drone through the rift")
+    client.wait(lambda s: s["finale"]["drone"])
+    client.input(125, aim=center)
+    client.wait(lambda s: "enter the final portal" in s["interaction"]["prompt"])
+    client.input(1, ("interact",), aim=center, label="Enter the final portal")
+    state = client.wait(lambda s: s["game_state"] == "GameOver" and s.get("cinematic", {}).get("complete"),
+                        seconds=300, realtime=True)
+    result["ending"] = state["cinematic"]
+    return result

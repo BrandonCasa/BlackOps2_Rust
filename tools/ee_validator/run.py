@@ -12,8 +12,11 @@ import csv
 from client import Client, ValidationFailure
 from routes import foundation, generators_tank
 from preparation import preparation
+from upgrades import upgrades
+from finale import finale
 
-ROUTE = {"foundation": foundation, "generators-tank": generators_tank, "preparation": preparation}
+ROUTE = {"foundation": foundation, "generators-tank": generators_tank, "preparation": preparation,
+         "upgrades": upgrades, "finale": finale}
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -28,6 +31,7 @@ def main():
     parser.add_argument("--assets", type=Path, default=REPO / "target/assets")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--build", action="store_true")
+    parser.add_argument("--background", action="store_true", help="Continue scripted play if the window loses focus")
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.watchdog_probe:
@@ -57,6 +61,8 @@ def main():
             with (report / "build.log").open("wb") as log:
                 subprocess.run(["cargo", "build", "--features", "dev-tools", "--locked"], cwd=REPO, stdout=log, stderr=subprocess.STDOUT, check=True)
         env = os.environ.copy()
+        if args.background:
+            env["ORIGINS_VALIDATOR_BACKGROUND"] = "1"
         env.update(ORIGINS_VALIDATOR_REPORT=str(report), ORIGINS_VALIDATOR_SEED=str(args.seed), ORIGINS_VALIDATOR_PORT=str(args.port),
                    ORIGINS_VALIDATOR_SPEED=str(args.speed),
                    DISABLE_VULKAN_OW_OBS_CAPTURE="1", DISABLE_VK_LAYER_reshade_1="1")

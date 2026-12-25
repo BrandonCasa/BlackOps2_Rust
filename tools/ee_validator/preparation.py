@@ -105,8 +105,7 @@ def bench_target(state, recipe):
 
 def craft(client, recipe):
     target = bench_target(client.state(), "open_table" if recipe == "equip_dieseldrone_zm" else recipe)
-    stage_near(client, target, f"{recipe} workbench")
-    client.input(120, aim=target["position"], label=f"Inspect the {recipe} workbench")
+    stage_near(client, target, f"{recipe} workbench", focus=True, radii=(1.4, 1.8))
     if recipe == "equip_dieseldrone_zm":
         client.input(1, ("buildable",), aim=target["position"], label="Select Maxis Drone on the ordinary workbench")
         client.input(1, aim=target["position"])
@@ -117,12 +116,23 @@ def craft(client, recipe):
     client.input(1)
     if recipe not in client.state()["crafting"]["crafted"]:
         raise ValidationFailure(f"Crafting did not complete: {recipe}")
+    if recipe.startswith("elemental_staff_"):
+        capture(client, f"pedestal-{recipe.removeprefix('elemental_staff_')}")
     state = use_target(client, target, f"Take the crafted {recipe}")
     if recipe == "equip_dieseldrone_zm" and recipe not in state["buildables"]["owned"]:
         raise ValidationFailure("The crafted Maxis Drone was not taken")
+    if recipe.startswith("elemental_staff_"):
+        expected = f"weapon.{recipe.removeprefix('elemental_')}_zm"
+        if state["player"]["weapon"] != expected:
+            raise ValidationFailure(f"Taking {recipe} did not equip {expected}")
 
 
 def collect_crystal(client, element, index):
+    enter_portal(client, element, index)
+    take_crystal_and_return(client, element, index)
+
+
+def enter_portal(client, element, index):
     state = client.state()
     gramophone = target_of(state, "gramophone", index + 1)
     entrance = min((t for t in state["targets"] if t["target"]["kind"] == "portal_entrance"),
@@ -133,20 +143,25 @@ def collect_crystal(client, element, index):
     stage_near(client, entrance, f"open {element} portal approach")
     walk_to(client, entrance["position"], tolerance=0.35, seconds=10, through_portal=True)
     client.input(150, label="Watch the ordinary portal transit finish")
-    take_crystal_and_return(client, element, index)
+    state = client.state()
+    if not state["portals"]["visited"][index] or state["player"]["feet"][0] < 200:
+        raise ValidationFailure(f"The {element} portal did not deliver this player to the Crazy Place")
 
 
 def take_crystal_and_return(client, element, index):
     state = client.state()
-    if not state["portals"]["visited"][index] or state["player"]["feet"][0] < 200:
-        raise ValidationFailure(f"The {element} portal did not deliver this player to the Crazy Place")
     name = f"part.elemental_staff_{element}.gem"
     crystal = part_target(state, name)
     stage_near(client, crystal, f"{element} crystal plinth")
     client.input(900, aim=crystal["position"], label=f"Watch the {element} plinth reveal its crystal")
+    capture(client, f"crazy-place-{element}")
     if not client.state()["portals"]["crystals_ready"][index]:
         raise ValidationFailure(f"The {element} plinth did not reveal its crystal")
     collect_part(client, name, stage=False)
+    leave_portal(client, element, index)
+
+
+def leave_portal(client, element, index):
     returning = target_of(client.state(), "portal_return", index)
     stage_near(client, returning, f"{element} return portal")
     trips = client.state()["portals"]["trips"]
@@ -265,10 +280,72 @@ def fire_and_ice_parts(client):
         result.append(clear_round(client))
 
 
+def pack_a_punch(client, *, powered):
+    machine = target_of(client.state(), "pack_a_punch")
+    aim = machine["position"]
+    stage_near(client, machine, "Pack-a-Punch", focus=True, view=aim, radii=(1.6, 1.9))
+    before = client.state()
+    if not powered:
+        client.input(12, ("interact",), aim=aim, label="Try Pack-a-Punch without full power")
+        client.input(1)
+        after = client.state()
+        if (after["interaction"]["rejection"] != "NoPower" or
+                before["interaction"]["accepted"] != after["interaction"]["accepted"] or
+                before["round"]["points"] != after["round"]["points"]):
+            raise ValidationFailure("Pack-a-Punch did not reject the unpowered purchase")
+        return capture(client, "pack-a-punch-unpowered")
+    after = use_target(client, machine, "Deposit the M14 in Pack-a-Punch", aim=aim)
+    if (before["round"]["points"] - after["round"]["points"] != 5000 or
+            any(w["id"] == "weapon.m14_zm" for w in after["player"]["inventory"])):
+        raise ValidationFailure("Pack-a-Punch did not take the M14 and 5000 points")
+    client.wait(lambda s: s["interaction"]["target"] == machine["entity"]
+                and "collect" in s["interaction"]["prompt"], seconds=10)
+    capture(client, "pack-a-punch-ready")
+    after = use_target(client, machine, "Collect the upgraded M14", aim=aim)
+    if after["player"]["weapon"] != "weapon.m14_upgraded_zm":
+        raise ValidationFailure("Pack-a-Punch did not equip the upgraded M14")
+    return capture(client, "pack-a-punch-upgraded")
+
+
+def enter_robot(client, index):
+    # Stand in an authored right footprint. Selection affects only a future legal pass.
+    footprint = ([32.04, 2.52, 5.97], [13.22, -3.99, -79.34], [24.42, 6.96, 79.26])[index]
+    stage_near(client, {"position": footprint}, f"robot {index} footprint",
+               radii=(0.3, 1.0), elevation=(-2, 3))
+    state = client.state()
+    deadline = state["control"]["simulation_seconds"] + 300
+    while state["control"]["simulation_seconds"] < deadline:
+        robots = state["robots"]
+        if robots["occupancy"]:
+            if robots["occupancy"]["robot"] != index:
+                raise ValidationFailure("Entered the wrong robot")
+            return state
+        if not any(robots["passes"]) and not robots["selection"]:
+            client.send({"op": "robot_choice", "robot": index, "foot": 1}, allow_rejection=True)
+        foot = next((f for f in state["robot_feet"] if f["robot"] == index
+                     and f["side"] == 1 and f["openable"]), None)
+        if foot and distance(foot["position"], footprint) < 36:
+            shoot_at(client, foot["entity"], shots=4, label="Shoot the lit robot hatch")
+        else:
+            client.input(45, label="Wait for the selected foot to reach its footprint")
+        state = client.state()
+    raise ValidationFailure(f"Robot {index} did not admit the player through its hatch")
+
+
+def wind_parts(client):
+    for index, piece in enumerate(("upper_staff", "middle_staff", "lower_staff")):
+        enter_robot(client, index)
+        collect_part(client, f"part.elemental_staff_air.{piece}")
+        capture(client, f"wind-{piece}")
+        client.wait(lambda s: s["robots"]["occupancy"] is None, seconds=90)
+        client.wait(lambda s: s["player"]["grounded"] and s["player"]["feet"][2] < 150, seconds=20)
+
+
 def preparation(client):
     result = {"opportunities": opportunity_rejections(client)}
     speed = int(client.state()["speed"])
     client.input(120 * speed, label="Preparation: power the map, gather parts, and craft the four staffs")
+    result["unpowered"] = pack_a_punch(client, powered=False)
     for suffix in ("tank_trench", "mid_trench", "nml_right", "nml_left", "church"):
         generator = f"generator.generator_{suffix}"
         if client.state()["generators"]["sites"][generator]["state"] != "Active":
@@ -278,6 +355,7 @@ def preparation(client):
     if not all(g["state"] == "Active" for g in client.state()["generators"]["sites"].values()):
         raise ValidationFailure("Preparation did not leave all six generators powered")
     result["generators"] = capture(client, "all-generators-powered")
+    result["pack_a_punch"] = pack_a_punch(client, powered=True)
     collect_part(client, "part.elemental_staff_fire.upper_staff")
     for record in ("player", "master", "fire", "air", "elec", "ice"):
         collect_part(client, f"part.gramophone_vinyl.{record}")
@@ -292,6 +370,9 @@ def preparation(client):
     result["drone"] = capture(client, "maxis-drone-crafted")
     for index, element in enumerate(("fire", "air", "lightning", "water")):
         collect_crystal(client, element, index)
+    for piece in ("middle_staff", "lower_staff"):
+        collect_part(client, f"part.elemental_staff_lightning.{piece}")
+    wind_parts(client)
     result["fire_and_ice"] = fire_and_ice_parts(client)
     pieces = client.state()["parts"]["pieces"]
     missing = [f"part.elemental_staff_{element}.{piece}"
@@ -300,8 +381,15 @@ def preparation(client):
                if pieces.get(f"part.elemental_staff_{element}.{piece}", {}).get("state") != "owned"]
     if missing:
         raise ValidationFailure(f"Preparation still needs normal elemental-part acquisition: {missing}")
+    if client.state()["player"]["weapon"] == "weapon.m14_upgraded_zm":
+        client.input(1, ("cycle_weapon",), label="Keep the upgraded rifle in the other slot")
+        client.input(90)
     for element in ("fire", "air", "lightning", "water"):
         craft(client, f"elemental_staff_{element}")
+    for generator, site in client.state()["generators"]["sites"].items():
+        if site["state"] != "Active":
+            stage_near(client, target_of(client.state(), "generator", generator), generator)
+            activate_generator(client, generator, f"recapture-{generator.split('.')[-1]}")
     result["staffs"] = capture(client, "four-staffs-crafted")
     client.input(180 * speed, label="Preparation complete: inspect the four crafted staffs")
     return result
