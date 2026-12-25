@@ -131,9 +131,11 @@ fn ragdolls(world: &mut World) -> Value {
                 mesh_gap = Some(f32::max(mesh_gap.unwrap_or(0.), gap));
             }
         }
+        let vortex = world.get::<crate::staff_fields::VortexVictim>(owner)
+            .and_then(|victim| world.get::<Transform>(victim.field));
         rows.push(
             json!({"owner":owner.to_bits(),"age":body.age(),"bones":bones,
-            "vortex":world.get::<crate::staff_fields::VortexVictim>(owner).is_some(),
+            "vortex":vortex.is_some(),"axis":vortex.map(|t| t.translation.to_array()),
             "moving_at_death":world.get::<crate::enemies::Zombie>(owner).map(|z| z.moving_at_death),
             "asleep":asleep,"centroid":center.to_array(),"speed":speed / bones as f32,
             "max_linear":linear,"max_angular":angular,"radius":radius,
@@ -163,6 +165,8 @@ fn firing_state(
         "aim_seconds": weapon.mechanics.ads_seconds[0],
         "ready": inventory.fire_ready(),
         "magazine": inventory.active()?.magazine,
+        "reserve": inventory.reserve(weapon),
+        "charge": inventory.charge_level,
     }))
 }
 
@@ -302,8 +306,18 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     let focus = world.resource::<crate::interactions::InteractionFocus>();
     let mut result = json!({"session":world.resource::<crate::session::SessionId>().0,"seed":c.seed,"game_state":format!("{:?}",world.resource::<State<GameState>>().get()),"ready":matches!(world.resource::<State<GameState>>().get(),GameState::Playing|GameState::Paused)&&player.is_some(),"control":{"owned":c.owns_input(),"paused":c.paused,"aborted":c.aborted,"failure":c.failure,"tick":c.tick,"simulation_seconds":c.simulation_seconds,"label":c.label,"queued":c.queue.len(),"active":c.active.as_ref().map(|(r,n)|json!({"id":r.id,"remaining":n})),"god":c.god},"player":player,"round":{"number":session.round,"pending":session.pending,"points":session.points},"interaction":{"target":focus.target.map(Entity::to_bits),"accepted":focus.accepted,"prompt":focus.prompt,"rejection":focus.rejection.map(|r|format!("{r:?}"))},"enemies":enemies,"targets":targets,"evidence":c.evidence});
     result["process_id"] = json!(std::process::id());
+    if let Some(mut firing) = firing {
+        firing["shots"] = json!(session.shots);
+        firing["voices"] = json!(world
+            .query::<(&crate::audio::PlayingSound, &crate::audio::SemanticPlayback)>()
+            .iter(world)
+            .filter(|(sound, playback)| playback.accepted && sound.alias.starts_with("wpn_"))
+            .map(|(sound, playback)| (&sound.alias, playback.rendered_peak()))
+            .collect::<Vec<_>>());
+        result["firing"] = firing;
+    }
     result["ragdolls"] = ragdolls(world);
-    result["firing"] = firing.unwrap_or_default();
+
     if let Some(spawning) = world.get_resource::<crate::rounds::RoundEvidence>() {
         result["spawning"] = json!({"attempts":spawning.attempts,"failed":spawning.failed_admissions,
             "last_rejection":spawning.last_rejection,"cap_waits":spawning.cap_waits,
