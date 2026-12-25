@@ -109,8 +109,10 @@ def shoot_at(client, entity, *, shots=4, head=False, label="Fire equipped weapon
         state = client.wait(lambda s: s["firing"]["ready"] and s["firing"]["magazine"] > 0,
                             seconds=10)
         firing = state["firing"]
-    observed = next(e for e in state["enemies"] + state.get("robot_feet", []) + state.get("planes", [])
-                    if e["entity"] == entity)
+    observed = next((e for e in state["enemies"] + state.get("robot_feet", []) + state.get("planes", [])
+                     if e["entity"] == entity), None)
+    if observed is None:  # Target despawned while reloading or waiting for a shot.
+        return
     target = observed.get("head") if head else observed.get("aim", observed.get("position"))
     if target is None:
         raise ValidationFailure("The requested visible head target has no hit volume")
@@ -140,10 +142,13 @@ def shoot_at(client, entity, *, shots=4, head=False, label="Fire equipped weapon
 def fight(client, label, done, *, melee=False, blood=False, radius=7):
     """Stay in the objective volume and let the normal round owner supply enemies."""
     state = client.state()
-    deadline = state["control"]["simulation_seconds"] + 900
+    last_kill = state["control"]["simulation_seconds"]
+    deadline = last_kill + 900
     while not done(state):
-        if state["control"]["simulation_seconds"] >= deadline:
+        now = state["control"]["simulation_seconds"]
+        if now >= deadline or now - last_kill > 120:
             raise ValidationFailure(f"{label} stalled in round {state['round']['number']}")
+        kills = state["evidence"]["kills"]
         center = state["player"]["position"]
         if blood:
             client.send({"op": "powerup_choice", "id": "powerup.zombie_blood"}, allow_rejection=True)
@@ -155,10 +160,15 @@ def fight(client, label, done, *, melee=False, blood=False, radius=7):
                             allow_rejection=True)
         enemy = min((e for e in state["enemies"] if e["life"] == "ActorAlive" and e["visible"]
                      and e["head"] and e["emerged"]), default=None,
-                    key=lambda e: math.dist(e["position"], center))
-        if not enemy or math.dist(enemy["position"], center) > (2.5 if melee else radius):
+                    key=lambda e: (state["quest"]["stage"] == "PanzerEncounter" and
+                                   e["definition"] != "enemy.panzer", math.dist(e["position"], center)))
+        span = math.dist(enemy["position"], center) if enemy else math.inf
+        if enemy and span > 38.608 and enemy["zone"] and now - last_kill > 6:
+            away = [2 * a - b for a, b in zip(center, enemy["position"])]
+            client.input(120, aim=away, label="Look away for distant zombie relocation")
+        elif not enemy or span > (2.5 if melee else radius) and now - last_kill < 20:
             client.input(45, label=label)
-        elif melee:
+        elif melee and span <= 2.5:
             client.send([{"op": "input", "aim_entity": enemy["entity"], "ticks": n, "held": held}
                          for n, held in ((55, []), (1, ["melee"]), (30, []))], label=label)
         else:
@@ -167,6 +177,8 @@ def fight(client, label, done, *, melee=False, blood=False, radius=7):
                              "ammo": True, "doors": False})
             shoot_at(client, enemy["entity"], shots=1 if radius < 2 else 8, head=radius >= 2, label=label)
         state = client.state()
+        if state["evidence"]["kills"] > kills:
+            last_kill = state["control"]["simulation_seconds"]
     return state
 
 
@@ -308,6 +320,9 @@ def tank_point(tank, local):
 
 def activate_generator(client, generator, capture_name):
     target = target_of(client.state(), "generator", generator)
+    if client.state()["firing"]["magazine"] < 7:
+        client.input(1, ("reload",), label="Reload before starting capture")
+        client.input(210)
     # generators::use_point selects the pump at half of the native use-box height.
     x, y, z = target["position"]
     state = use_target(client, target, "Purchase generator activation", aim=[x, y + 1.6256, z])
@@ -326,10 +341,15 @@ def activate_generator(client, generator, capture_name):
             raise ValidationFailure("Generator capture deadline exceeded")
         live = [e for e in guards if e["emerged"] and e["life"] == "ActorAlive" and e["head"]]
         if live:
+            feet = state["player"]["feet"]
+            probes = client.rpc("origins/validator/jump_probes", [
+                {"feet": feet, "aim": e["aim"], "view": e["aim"], "velocity": [0, 0, 0],
+                 "pose_only": True, "bullet_view": True} for e in live])["results"]
+            live = [e for e, probe in zip(live, probes) if probe["view_clear"]]
+        if live:
             enemy = min(live, key=lambda e: distance(e["position"], state["player"]["feet"]))
-            shoot_at(client, enemy["entity"], head=True, shots=7,
+            shoot_at(client, enemy["entity"], shots=4,
                      label="Defend the generator at the equipped rifle's native cadence")
-            client.send({"op": "assist", "god": True, "points": state["round"]["points"], "ammo": True, "doors": False})
         else:
             client.input(12, label="Hold the generator capture area")
     kills = [e for e in state["evidence"]["events"] if e["sequence"] > sequence
@@ -478,14 +498,19 @@ def first_lightning_part(client):
         raise ValidationFailure("Lightning jump has no native takeoff from the tank")
     # Standing idle releases the native sprint toggle before this narrow path.
     for point in ([37,-2.1,-88.5], [37,-2.62,-87.5], [37.5,-2.82,-87.5],
-                  [37.5,-3.12,-87], [38,-3.29,-87], [38,-3.84,-86],
-                  [46.5,-3.75,-86], [46.5,-3.75,-85], [49,-3.79,-85],
+                  [37.5,-3.12,-87], [38,-3.29,-87], [38,-3.84,-85.5],
+                  [46,-3.75,-85.5], [46,-3.75,-84.5], [49,-3.79,-84.5],
                   [49,-3.71,-84], [52,-3.53,-84], [52,-3.49,-83.5],
                   [52.5,-3.4,-83.5], [52.5,-3.4,-83], [53,-3.38,-83],
                   [53,-3.54,-82.5], [57,-3.56,-82.5], [57.2,-3.4,-76.949554]):
+        if point == [49,-3.71,-84]:
+            # Thor's right foot covers the final bend. Wait on the bank until it clears.
+            client.wait(lambda s: not s["robots"]["passes"][1] or all(
+                f["robot"] != 1 or f["side"] != 1 or not 20 < f["position"][0] < 68
+                for f in s["robot_feet"]), seconds=40)
         walk_to(client, point, tolerance=0.25, seconds=15)
     part = "part.elemental_staff_lightning.upper_staff"
-    target = target_of(client.state(), "part", part)
+    target = target_of(client.state(), "craft_part", part)
     state = use_target(client, target, "Take the lightning staff part through interaction")
     owned = state["parts"]["pieces"][part]
     if owned["state"] != "owned" or owned["player"] != state["player"]["entity"]:

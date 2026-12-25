@@ -75,9 +75,29 @@ def wind(client):
         client.wait(lambda s: s["staffs"]["smoke"][i], seconds=3)
 
 
+def rotate(client, kind, key, goal):
+    state = client.state()
+    lever = kind == "lever"
+    field = "rings" if lever else "relays"
+    value = state["staffs"][field][key]
+    turns = (value - goal if lever else goal - value) % 4
+    if not turns:
+        return
+    label = f"excavation lever {key}" if lever else f"{key} electrical panel"
+    target = target_of(state, kind, key)
+    stage_near(client, target, label, focus=True, radii=(1.3, 2) if lever else (1, 0.7, 1.2))
+    # Release between presses and respect the one-second ring lock and 0.1s panel turn.
+    client.send([{"op": "input", "aim": target["position"], "held": held, "ticks": ticks}
+                 for _ in range(turns) for held, ticks in ((["interact"], 12), ([], 65 if lever else 1))],
+                label=f"Turn {label}")
+    if client.state()["staffs"][field][key] != goal:
+        raise ValidationFailure(f"{label} did not turn from {value} to {goal}")
+
+
 def lightning(client):
     keys = dict(client.state()["staffs"]["keys"])
-    stage_near(client, {"position": [246.82, -8.72, 178.38]}, "lightning keyboard", radii=(0.5, 1))
+    stage_near(client, {"position": [244.7, -8.05, 177.5]}, "lightning keyboard",
+               radii=(0.5, 1), view=keys["f"], bullet_view=True)
     for i, chord in enumerate(("ace", "egb", "dfa")):
         for note in chord:
             fire_at(client, keys[note], f"Play lightning note {note}")
@@ -86,10 +106,7 @@ def lightning(client):
     leave(client, 3)
     for name, goal in zip(("elec", "ice", "village", "air", "start", "tank_platform", "ruins"),
                           (0, 3, 2, 2, 1, 0, 2)):
-        panel = target_of(client.state(), "relay", name)
-        stage_near(client, panel, name, focus=True, radii=(1, 0.7, 1.2))
-        for _ in range((goal - client.state()["staffs"]["relays"][name]) % 4):
-            use_target(client, panel, f"Turn {name} electrical panel")
+        rotate(client, "relay", name, goal)
 
 
 def ice(client):
@@ -97,7 +114,7 @@ def ice(client):
         p = client.state()["staffs"]
         point = dict(p["tiles"])[p["ice_value"]]
         stage_near(client, {"position": point}, "ice ceiling tile", view=point, bullet_view=True,
-                   heights=(-5, -4, -3), elevation=(3, 9))
+                   heights=(-5, -4, -3), elevation=(3, 9), radii=(1.4, 3, 4.5))
         after = fire_at(client, point, f"Flip ice tile {p['ice_value']}", 85)
         if len(after["remaining"]) >= len(p["remaining"]):
             raise ValidationFailure(f"Ice tile {p['ice_value']} did not flip")
@@ -131,38 +148,43 @@ def fire(client):
     client.input(1, ("reload",))
     client.input(235)
     state = client.state()["staffs"]
-    points = [dict(state["church"])[n] for n in state["torches"]]
-    # Pick a single firing position before starting the 15-second torch window.
-    probes = client.rpc("origins/validator/jump_probes", [
-        {"feet": [x, 2.8, z], "velocity": [0, 0, 0], "aim": [x, 2.8, z], "view": p,
-         "bullet_view": True, "include_tank": True}
-        for x in (9, 12, 15, 18) for z in (64, 66, 68, 70) for p in points])["results"]
-    for i in range(0, len(probes), len(points)):
-        spots = probes[i:i+len(points)]
-        if all(s["landed"] and s["clear"] and s["playable"] and s["view_clear"] for s in spots):
-            client.send({"op": "teleport", "feet": spots[0]["staging_feet"]}, label="Stage in the church")
-            client.send([{"op": "input", "aim": p, "ticks": n, "held": held}
-                         for p in points for n, held in ((120, ["aim"]), (1, ["aim", "fire"]), (30, []))],
-                        label="Light the four indicated church torches")
-            return
-    for point in points:
-        stage_near(client, {"position": point}, "church torch", view=point, radii=(1.8, 3),
-                   heights=(-2, -1, 0), elevation=(0.2, 3), bullet_view=True)
-        fire_at(client, point, "Light church torch", 15)
+    points = dict(state["church"])
+    torches = state["torches"]
+    remaining = set(torches)
+    # Find sightlines before starting the 15-second torch window. A pillar can
+    # block a subset, so group shots by their shared firing positions.
+    views = {}
+    for xs in ((9, 12, 15, 18), (3, 6, 21, 24)):
+        probes = client.rpc("origins/validator/jump_probes", [
+            {"feet": [x, 2.8, z], "velocity": [0, 0, 0], "aim": [x, 2.8, z],
+             "view": points[n], "bullet_view": True, "include_tank": True}
+            for x in xs for z in (64, 66, 68, 70) for n in torches])["results"]
+        for i, p in enumerate(probes):
+            if p["landed"] is not None and p["clear"] and p["playable"] and p["view_clear"]:
+                views.setdefault(tuple(p["staging_feet"]), set()).add(torches[i % len(torches)])
+        if any(view == remaining for view in views.values()):
+            break
+    while remaining:
+        feet = max(views, key=lambda spot: len(views[spot] & remaining), default=None)
+        shots = views.pop(feet, set()) & remaining
+        if not shots:
+            raise ValidationFailure(f"No clear church sightline for torch(es) {sorted(remaining)}")
+        receipt = client.send({"op": "teleport", "feet": feet}, label="Stage in the church", allow_rejection=True)
+        if receipt["phase"] == "rejected":
+            continue
+        client.send([{"op": "input", "aim": points[n], "ticks": ticks, "held": held}
+                     for n in sorted(shots) for ticks, held in ((120, ["aim"]), (1, ["aim", "fire"]), (1, []))],
+                    label=f"Light church torches {sorted(shots)}")
+        remaining -= shots
+    client.wait(lambda s: s["staffs"]["second"][0], seconds=3)
 
 
 def align(client, index):
-    state = client.wait(lambda s: s["staffs"]["second"][index]
-                        and index in dict(s["staffs"]["orbs"]), seconds=50)
+    client.wait(lambda s: s["staffs"]["second"][index]
+                and index in dict(s["staffs"]["orbs"]), seconds=50)
     goal = (2, 0, 3, 1)[index]
-    for i, value in enumerate(state["staffs"]["rings"]):
-        if value == goal:
-            continue
-        lever = target_of(state, "lever", i)
-        stage_near(client, lever, f"excavation lever {i}", radii=(1.3, 2), focus=True)
-        for _ in range((value - goal) % 4):
-            use_target(client, lever, f"Align excavation ring {i}")
-            client.input(65)
+    for i in range(4):
+        rotate(client, "lever", i, goal)
     state = client.state()["staffs"]
     if state["rings"] != [goal] * 4:
         raise ValidationFailure(f"Incorrect excavation alignment: {state['rings']}")
@@ -186,7 +208,8 @@ def upgrades(client):
                       lambda s: s["staffs"]["charged"][index])
         if state["staffs"]["souls"][index] != 20:
             raise ValidationFailure("Staff was charged without twenty souls")
-        client.input(45)
+        client.input(120, aim=target_of(state, "charger", index)["position"],
+                     label="Inspect the charged staff before retrieval")
         result[FAMILY[index]] = capture(client, f"charged-{FAMILY[index]}")
         charger(client, index)
         leave(client, index)

@@ -2,16 +2,27 @@
 import math
 
 from client import ValidationFailure
-from preparation import enter_robot, stage_near
+from preparation import enter_robot, exit_robot, stage_near
 from routes import capture, distance, fight, shoot_at, target_of, use_target, walk_to
 from upgrades import charger, enter, leave, take_staff
 
 
+def equip_rifle(client):
+    state = client.wait(lambda s: s["firing"]["ready"], seconds=8)
+    if state["player"]["weapon"] != "weapon.m14_upgraded_zm":
+        client.input(1, ("cycle_weapon",), label="Switch to the Pack-a-Punched M14")
+        client.wait(lambda s: s["player"]["weapon"] == "weapon.m14_upgraded_zm"
+                    and s["firing"]["ready"], seconds=8)
+
+
 def rituals(client):
+    equip_rifle(client)
     for index, volume in enumerate(("pf2277_auto7", "pf2277_auto2", "pf2277_auto3", "pf2277_auto5")):
         stage_near(client, target_of(client.state(), volume), f"footprint {index}", radii=(1, 2, 4))
         fight(client, f"Fill footprint chest {index}", lambda s: s["chests"]["complete"][index])
-    box = next(t for t in client.state()["targets"] if t["target"]["kind"] == "challenge_box")
+    state = client.state()
+    box = min((t for t in state["targets"] if t["target"]["kind"] == "challenge_box"),
+              key=lambda t: distance(state["player"]["feet"], t["position"]))
     stage_near(client, box, "challenge reward", focus=True)
     for _ in range(4):
         if "One Inch Punch" in client.state()["interaction"]["prompt"]:
@@ -47,19 +58,20 @@ def placements(client):
         aim = [x, y + 0.6, z]
         if robot is not None:
             # Shoot the hatch with the other weapon, then switch back inside.
-            client.input(1, ("cycle_weapon",))
-            client.input(120)
+            equip_rifle(client)
             state = enter_robot(client, robot)
-            client.input(1, ("cycle_weapon",))
+            client.wait(lambda s: s["firing"]["ready"], seconds=8)
+            take_staff(client, index)
             walk_to(client, aim, tolerance=1.4)
         else:
             stage_near(client, target, "fifth pedestal", view=aim, focus=True)
         placed = use_target(client, target, "Place the upgraded staff", aim=aim)
         if ("Fire", "Ice", "Wind", "Lightning")[index] not in placed["quest"]["placed"]:
             raise ValidationFailure("Pedestal did not retain the upgraded staff")
+        if placed["player"]["weapon"] != "weapon.m14_upgraded_zm":
+            raise ValidationFailure("Placing the staff did not return the upgraded M14")
         if robot is not None:
-            client.wait(lambda s: s["robots"]["evacuations"] > state["robots"]["evacuations"], seconds=120)
-            client.input(1, ("jump",), label="Stand up after ejection")
+            exit_robot(client, state)
     client.wait(lambda s: s["quest"]["stage"] == "BreakSeal" and not s["quest"]["placed"])
 
 

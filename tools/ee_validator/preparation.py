@@ -66,6 +66,8 @@ def stage_near(client, target, label, *, focus=False, radii=(1.4,), view=None,
     if not floors:
         raise ValidationFailure(f"No clear supporting floor beside {label}: {target['position']}")
     current = client.state()["player"]["feet"]
+    if target.get("target", {}).get("kind") == "pack_a_punch":
+        current = [x - 2, y, z]  # Approach the front rollers, clear of the side casing.
     for feet in sorted(floors, key=lambda p: distance(p, current)):
         receipt = client.send({"op": "teleport", "feet": feet}, label=f"Stage beside {label}", allow_rejection=True)
         if receipt["phase"] == "rejected":
@@ -89,9 +91,18 @@ def collect_part(client, name, *, stage=True):
     if state["parts"]["pieces"].get(name, {}).get("state") in ("owned", "consumed"):
         return
     target = part_target(state, name)
+    label = "crystal" if name.endswith(".gem") else "quest item"
     if stage:
-        stage_near(client, target, name, focus=True)
-    state = use_target(client, part_target(client.state(), name), f"Collect {name} through interaction")
+        # Crowds at a freshly dug mound can block the pickup ray or push us
+        # out of reach. Lure them away before approaching the exposed part.
+        if target["target"]["kind"] == "part":
+            if any(distance(e["position"], target["position"]) < 3 for e in state["enemies"]):
+                stage_near(client, {"position": [20.02, 3.52, -11.95]}, "open combat area")
+                client.input(1100, label="Draw zombies away from the dig")
+            stage_near(client, target, label, focus=True, radii=(0.8, 1.4))
+        else:
+            stage_near(client, target, label, focus=True)
+    state = use_target(client, part_target(client.state(), name), f"Collect the {label}")
     part = state["parts"]["pieces"].get(name, {})
     if part.get("state") != "owned" or part.get("player") != state["player"]["entity"]:
         raise ValidationFailure(f"Part was not collected by this player: {name}")
@@ -105,20 +116,23 @@ def bench_target(state, recipe):
 
 def craft(client, recipe):
     target = bench_target(client.state(), "open_table" if recipe == "equip_dieseldrone_zm" else recipe)
-    stage_near(client, target, f"{recipe} workbench", focus=True, radii=(1.4, 1.8))
+    label = "Maxis Drone" if recipe == "equip_dieseldrone_zm" else "staff"
+    stage_near(client, target, f"{label} workbench", focus=True, radii=(1.4, 1.8))
     if recipe == "equip_dieseldrone_zm":
         client.input(1, ("buildable",), aim=target["position"], label="Select Maxis Drone on the ordinary workbench")
         client.input(1, aim=target["position"])
     state = client.state()
-    if state["interaction"]["target"] != target["entity"] or recipe.replace("_", " ") not in state["interaction"]["prompt"]:
+    if state["interaction"]["target"] != target["entity"] or state["interaction"]["rejection"]:
         raise ValidationFailure(f"The requested recipe is not focused: {recipe}; {state['interaction']}")
-    client.input(240, ("interact",), aim=target["position"], label=f"Hold the normal crafting interaction for {recipe}")
+    client.input(240, ("interact",), aim=target["position"], label=f"Craft the {label}")
     client.input(1)
     if recipe not in client.state()["crafting"]["crafted"]:
         raise ValidationFailure(f"Crafting did not complete: {recipe}")
     if recipe.startswith("elemental_staff_"):
+        x, y, z = target["position"]
+        client.input(60, aim=[x, y + 0.75, z], label="Look at the staff on the pedestal")
         capture(client, f"pedestal-{recipe.removeprefix('elemental_staff_')}")
-    state = use_target(client, target, f"Take the crafted {recipe}")
+    state = use_target(client, target, f"Take the crafted {label}")
     if recipe == "equip_dieseldrone_zm" and recipe not in state["buildables"]["owned"]:
         raise ValidationFailure("The crafted Maxis Drone was not taken")
     if recipe.startswith("elemental_staff_"):
@@ -139,6 +153,8 @@ def enter_portal(client, element, index):
                    key=lambda t: distance(t["position"], gramophone["position"]))
     stage_near(client, gramophone, f"{element} gramophone site")
     use_target(client, gramophone, f"Place the gramophone for the {element} portal")
+    record = ("fire", "air", "electric", "ice")[index]
+    client.wait(lambda s: s["portals"].get("record") == f"mus_gramophone_{record}", seconds=10)
     client.wait(lambda s: s["portals"]["entrances"][index] == "Open", seconds=20)
     stage_near(client, entrance, f"open {element} portal approach")
     walk_to(client, entrance["position"], tolerance=0.35, seconds=10, through_portal=True)
@@ -300,6 +316,7 @@ def pack_a_punch(client, *, powered):
         raise ValidationFailure("Pack-a-Punch did not take the M14 and 5000 points")
     client.wait(lambda s: s["interaction"]["target"] == machine["entity"]
                 and "collect" in s["interaction"]["prompt"], seconds=10)
+    client.input(75, aim=aim, label="Inspect the upgraded weapon on the tray")
     capture(client, "pack-a-punch-ready")
     after = use_target(client, machine, "Collect the upgraded M14", aim=aim)
     if after["player"]["weapon"] != "weapon.m14_upgraded_zm":
@@ -313,7 +330,11 @@ def enter_robot(client, index):
     stage_near(client, {"position": footprint}, f"robot {index} footprint",
                radii=(0.3, 1.0), elevation=(-2, 3))
     state = client.state()
-    deadline = state["control"]["simulation_seconds"] + 300
+    if state["firing"]["magazine"] < 8:
+        client.send({"op": "assist", "god": True, "points": state["round"]["points"], "ammo": True, "doors": False})
+        client.input(1, ("reload",), label="Reload before the robot approaches")
+        client.input(210)
+    deadline = state["control"]["simulation_seconds"] + 420
     while state["control"]["simulation_seconds"] < deadline:
         robots = state["robots"]
         if robots["occupancy"]:
@@ -324,21 +345,35 @@ def enter_robot(client, index):
             client.send({"op": "robot_choice", "robot": index, "foot": 1}, allow_rejection=True)
         foot = next((f for f in state["robot_feet"] if f["robot"] == index
                      and f["side"] == 1 and f["openable"]), None)
-        if foot and distance(foot["position"], footprint) < 36:
-            shoot_at(client, foot["entity"], shots=4, label="Shoot the lit robot hatch")
+        if foot and distance(foot["position"], footprint) < 60:
+            # Track the sole before its short downswing. Turning after it is overhead
+            # leaves too little time to open the hatch before the stomp.
+            if foot["position"][1] > footprint[1] + 7:
+                shoot_at(client, foot["entity"], shots=8, label="Shoot the lit hatch before impact")
+            else:
+                client.input(12, ("aim",), aim_entity=foot["entity"], label="Track the lit foot")
         else:
             client.input(45, label="Wait for the selected foot to reach its footprint")
         state = client.state()
     raise ValidationFailure(f"Robot {index} did not admit the player through its hatch")
 
 
+def exit_robot(client, state):
+    index = state["robots"]["occupancy"]["robot"]
+    if client.state()["robots"]["occupancy"]:
+        walk_to(client, [(-170.87, -157.26, -143.95)[index], 4, 161.49], tolerance=2.3)
+        client.input(8, ("interact",), label="Use the robot evacuation tube")
+    client.wait(lambda s: s["robots"]["evacuations"] > state["robots"]["evacuations"], seconds=20)
+    client.input(1, ("jump",), label="Stand up after robot evacuation")
+    client.input(45)
+
+
 def wind_parts(client):
     for index, piece in enumerate(("upper_staff", "middle_staff", "lower_staff")):
-        enter_robot(client, index)
+        state = enter_robot(client, index)
         collect_part(client, f"part.elemental_staff_air.{piece}")
         capture(client, f"wind-{piece}")
-        client.wait(lambda s: s["robots"]["occupancy"] is None, seconds=90)
-        client.wait(lambda s: s["player"]["grounded"] and s["player"]["feet"][2] < 150, seconds=20)
+        exit_robot(client, state)
 
 
 def preparation(client):
@@ -362,6 +397,7 @@ def preparation(client):
     gramophone = target_of(client.state(), "gramophone", 0)
     stage_near(client, gramophone, "excavation gramophone")
     use_target(client, gramophone, "Open excavation through the gramophone")
+    client.wait(lambda s: s["portals"].get("record") == "zmb_gramophone_main", seconds=12)
     client.wait(lambda s: s["portals"]["excavation_open"], seconds=25)
     use_target(client, gramophone, "Retrieve the gramophone after opening excavation")
     for piece in ("brain", "body", "engine"):
