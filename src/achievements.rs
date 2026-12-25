@@ -66,15 +66,19 @@ impl Plugin for AchievementPlugin {
 fn load(mut state: ResMut<Achievements>) {
     state.path = std::env::var_os("LOCALAPPDATA")
         .map(|p| std::path::PathBuf::from(p).join("Origins/achievements.json"));
-    if let Some(path) = &state.path
-        && path.exists()
-    {
-        match std::fs::read(path)
-            .map_err(|e| e.to_string())
-            .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
-        {
+    if let Some(path) = &state.path {
+        match std::fs::read(path).and_then(|b| serde_json::from_slice(&b).map_err(Into::into)) {
             Ok(earned) => state.earned = earned,
-            Err(e) => state.persistence_error = Some(e),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                // Never replace unreadable progress with just this session's unlocks.
+                warn!(
+                    "Cannot load {}: {e}. Achievement saves disabled.",
+                    path.display()
+                );
+                state.persistence_error = Some(e.to_string());
+                state.path = None;
+            }
         }
     }
 }
