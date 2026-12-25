@@ -15,6 +15,7 @@ mod effects;
 mod raids;
 pub(crate) mod rewards;
 pub use crystals::CrystalProfile;
+pub(crate) use raids::GeneratorAttacker;
 pub use raids::GeneratorRaids;
 pub(crate) use rewards::BoxGlowRamp;
 
@@ -314,6 +315,31 @@ impl Plugin for GeneratorPlugin {
         );
     }
 }
+fn attack_slots(site: &crate::origins::GeneratorDefinition, used: &BTreeSet<usize>) -> Vec<usize> {
+    // Each pillar has four authored positions. Fill three at the center first.
+    let preferred = if used.range(0..4).count() < 3 {
+        0..4
+    } else if used.range(4..8).next().is_none() {
+        4..8
+    } else if used.range(8..12).next().is_none() {
+        8..12
+    } else {
+        0..site.attack_points.len()
+    };
+    let available = |index: &usize| {
+        !used.contains(index)
+            && site
+                .attack_points
+                .get(*index)
+                .is_some_and(|p| !p.inaccessible)
+    };
+    let mut slots: Vec<_> = preferred.filter(available).collect();
+    if slots.is_empty() {
+        slots.extend((0..site.attack_points.len()).filter(available));
+    }
+    slots
+}
+
 fn defender_intent(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -392,25 +418,7 @@ fn defender_intent(
             let index = if let Some(index) = guard.attack_point {
                 index
             } else {
-                let group = if used.range(0..3).count() < 3 {
-                    0..3
-                } else if used.range(4..7).count() < 1 {
-                    4..7
-                } else if used.range(8..11).count() < 1 {
-                    8..11
-                } else {
-                    0..11
-                };
-                let valid = |index: &usize| {
-                    !used.contains(index)
-                        && d.attack_points
-                            .get(*index)
-                            .is_some_and(|point| !point.inaccessible)
-                };
-                let mut choices = group.filter(valid).collect::<Vec<_>>();
-                if choices.is_empty() {
-                    choices = (0..11).filter(valid).collect();
-                }
+                let choices = attack_slots(d, used);
                 let Some(selection) = session.spawn_index(choices.len()) else {
                     continue;
                 };
@@ -430,7 +438,7 @@ fn defender_intent(
             else {
                 continue;
             };
-            let center = crate::enemies::body_center(enemy, false);
+            let center = crate::enemies::body_center(enemy, zombie.crawler());
             let goal = crate::enemies::EnemyGoal {
                 position: Vec3::from_array(point.position) + center,
                 face: Vec3::from_array(point.face) + center,

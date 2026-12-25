@@ -257,11 +257,17 @@ impl Barriers {
                 .any(|state| !matches!(state, BoardState::Missing | BoardState::Opening(_)))
         })
     }
+    pub(crate) fn held_slot(&self, id: &ContentId, owner: Entity) -> Option<usize> {
+        self.owners
+            .get(id)?
+            .iter()
+            .position(|slot| *slot == Some(owner))
+    }
     pub fn slot(&mut self, id: &ContentId, owner: Entity, random: u32) -> Option<usize> {
-        let slots = self.owners.entry(id.clone()).or_insert([None; 3]);
-        if let Some(slot) = slots.iter().position(|slot| *slot == Some(owner)) {
+        if let Some(slot) = self.held_slot(id, owner) {
             return Some(slot);
         }
+        let slots = self.owners.entry(id.clone()).or_insert([None; 3]);
         let available = slots
             .iter()
             .enumerate()

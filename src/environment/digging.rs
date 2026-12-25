@@ -988,13 +988,13 @@ fn dug_zombie(
         return;
     };
     let gait = game.rounds.gait(session.round, session.random());
-    let position = position + Vec3::Y * 0.85;
+    let position = position + crate::enemies::body_center(definition, false);
     let zombie = crate::enemies::Zombie::new(position, definition.id.clone(), gait);
-    let zombie = if let Some(profile) = definition
+    let rise = definition
         .traversals
         .get("rise")
-        .and_then(|profiles| profiles.first())
-    {
+        .and_then(|profiles| profiles.first());
+    let zombie = if let Some(profile) = rise {
         zombie.dug_rising(profile, Quat::IDENTITY)
     } else {
         zombie
@@ -1006,11 +1006,14 @@ fn dug_zombie(
             zombie,
             Vitality::ordinary_actor(health, health).unwrap(),
             crate::rounds::PopulationKind::Special,
-            crate::player::capsule(0.3, 1.7),
+            crate::enemies::body_shape(definition, false),
             Transform::from_translation(position),
             Visibility::Inherited,
         ))
         .id();
+    if rise.is_some() {
+        commands.entity(entity).insert(ColliderDisabled);
+    }
     sound(commands, game, "evt_zombie_dig_dirt", entity);
 }
 
