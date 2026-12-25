@@ -683,32 +683,14 @@ fn tick(
         BottlePhase::Available {
             owner,
             perk,
-            mut remaining,
+            remaining,
             refund,
-        } => {
-            remaining -= dt;
-            if remaining <= 0.
-                || players
-                    .get(owner)
-                    .is_ok_and(|p| p.owned.len() >= p.purchase_limit())
-            {
-                if players
-                    .get(owner)
-                    .is_ok_and(|p| p.owned.len() >= p.purchase_limit())
-                {
-                    session.award(refund);
-                }
-                state.expired += 1;
-                BottlePhase::Idle
-            } else {
-                BottlePhase::Available {
-                    owner,
-                    perk,
-                    remaining,
-                    refund,
-                }
-            }
-        }
+        } => BottlePhase::Available {
+            owner,
+            perk,
+            remaining: remaining - dt,
+            refund,
+        },
         BottlePhase::Moving(mut remaining) => {
             remaining -= dt;
             if remaining <= 0. {
@@ -725,6 +707,24 @@ fn tick(
         }
         BottlePhase::Idle => BottlePhase::Idle,
     };
+    if let BottlePhase::Available {
+        owner,
+        perk,
+        remaining,
+        refund,
+    } = &state.phase
+    {
+        let unavailable = players
+            .get(*owner)
+            .is_ok_and(|p| p.owned.contains(perk) || p.owned.len() >= p.purchase_limit());
+        if unavailable || *remaining <= 0. {
+            if unavailable {
+                session.award(*refund);
+            }
+            state.expired += 1;
+            state.phase = BottlePhase::Idle;
+        }
+    }
 }
 pub(crate) fn interact(
     mut commands: Commands,
