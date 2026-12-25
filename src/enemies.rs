@@ -151,7 +151,7 @@ pub struct Zombie {
     pub(crate) tank_chasing: bool,
     pub(crate) tank_animation: Option<String>,
     burning: bool,
-    velocity: Vec3,
+    pub(crate) velocity: Vec3,
     pub(crate) moving_at_death: bool,
     navigation: f32,
     destination: Vec3,
