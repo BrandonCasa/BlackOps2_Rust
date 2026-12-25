@@ -33,7 +33,11 @@ pub(crate) struct PilotLanding {
 #[derive(Component)]
 struct FirePieceDrop {
     remaining: f32,
+    from: Vec3,
 }
+const FIRE_PIECE: &str = "part.elemental_staff_fire.middle_staff";
+const FIRE_LANDING: Vec3 = Vec3::new(20.024852, 3.519932, -11.958066);
+const DROP_SECONDS: f32 = 5.;
 #[derive(Component)]
 pub(crate) struct DronePickup;
 #[derive(Resource, Default)]
@@ -130,6 +134,12 @@ fn spawn_plane(
     if quest {
         commands.entity(entity).insert(BloodRestricted);
     } else {
+        crate::native_fx::attach(
+            commands,
+            "maps/zombie_tomb/fx_tomb_sky_plane_trail",
+            entity,
+            Transform::IDENTITY,
+        );
         crate::native_fx::attach(
             commands,
             "maps/zombie_tomb/fx_tomb_elem_reveal_fire_glow",
@@ -304,7 +314,10 @@ fn observe(
     mut applied: MessageReader<crate::damage::DamageApplied>,
     mut pilots: Query<(&Transform, &crate::enemies::Zombie, &mut Pilot)>,
     mut parts: ResMut<crate::environment::parts::Parts>,
-    mut drops: Query<(Entity, &mut FirePieceDrop)>,
+    mut drops: Query<
+        (Entity, &mut FirePieceDrop, &mut Transform),
+        (Without<Plane>, Without<Pilot>),
+    >,
     players: Query<(), With<crate::player::Player>>,
 ) {
     if state.village_round.is_none() && access.flags.contains("activate_zone_village_0") {
@@ -318,15 +331,22 @@ fn observe(
         spawn_plane(&mut commands, true, &game, &server);
         state.quest_started = true;
     }
-    for (entity, mut drop) in &mut drops {
+    for (entity, mut drop, mut pose) in &mut drops {
         drop.remaining -= time.delta_secs();
-        if drop.remaining <= 0. {
-            crate::crafting::reveal_part(
-                &mut commands,
-                &mut parts,
-                "part.elemental_staff_fire.middle_staff",
-                Vec3::new(20.024852, 3.519932, -11.958066),
-            );
+        if drop.remaining > 0. {
+            let t = 1. - drop.remaining / DROP_SECONDS;
+            pose.translation = drop.from.lerp(FIRE_LANDING, t);
+            pose.translation.y = drop.from.y + (FIRE_LANDING.y - drop.from.y) * t * t;
+            continue;
+        }
+        // Keep the visible model and glow, but only expose a pickup on landing.
+        if parts.reveal(FIRE_PIECE, entity) {
+            pose.translation = FIRE_LANDING;
+            commands
+                .entity(entity)
+                .remove::<FirePieceDrop>()
+                .insert(crate::crafting::CraftTarget::Part(FIRE_PIECE.into()));
+        } else {
             commands.entity(entity).despawn();
         }
     }
@@ -419,7 +439,24 @@ fn observe(
             ));
         } else if !plane.quest && !state.fire_down {
             state.fire_down = true;
-            commands.spawn((SessionEntity, FirePieceDrop { remaining: 5. }));
+            let from = plane_pose.translation;
+            let scene = crate::assets::native_scene(&game, "t6_wpn_zmb_staff_stem_fire_part")
+                .expect("Fire Staff middle piece");
+            let rotation = crate::crafting::part_rotation(FIRE_LANDING)
+                .expect("Fire Staff middle piece landing pose");
+            let piece = commands
+                .spawn((
+                    SessionEntity,
+                    FirePieceDrop {
+                        remaining: DROP_SECONDS,
+                        from,
+                    },
+                    WorldAssetRoot(server.load(scene.clone())),
+                    Transform::from_translation(from).with_rotation(rotation),
+                    Visibility::Inherited,
+                ))
+                .id();
+            crate::staff_upgrades::part_glow(&mut commands, piece, FIRE_PIECE);
         }
         crate::native_fx::emit(
             &mut commands,

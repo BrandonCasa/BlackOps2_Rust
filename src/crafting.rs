@@ -74,7 +74,7 @@ fn recipe_name(recipe: &str) -> &'static str {
         _ => "Buildable",
     }
 }
-fn part_name(id: &str) -> &'static str {
+pub(crate) fn part_name(id: &str) -> &'static str {
     match id.strip_prefix("part.").and_then(|s| s.split_once('.')) {
         Some(("gramophone_vinyl", "player")) => "Gramophone",
         Some(("gramophone_vinyl", "master")) => "Black Record",
@@ -180,6 +180,25 @@ fn setup(
         ));
     }
 }
+pub(crate) fn part_rotation(position: Vec3) -> Option<Quat> {
+    let (_, [pitch, yaw, roll]) = source::PART_ROTATIONS
+        .iter()
+        .find(|(point, _)| Vec3::from_array(*point).distance_squared(position) < 0.0004)?;
+    Some(crate::staff_puzzles::native_rotation(*pitch, *yaw, *roll))
+}
+
+pub(crate) fn pickup_rotation(id: &str, position: Vec3) -> Option<Quat> {
+    // The map stores the shovel and Panzer pieces offstage. Keep their authored
+    // angles when the pickup moves to the actual dig site or defeated Panzer.
+    part_rotation(match id {
+        "part.elemental_staff_water.upper_staff" => Vec3::new(264.4648, -16.9926, 198.5264),
+        "part.elemental_staff_water.middle_staff" => Vec3::new(265.4808, -16.9926, 198.5264),
+        "part.elemental_staff_water.lower_staff" => Vec3::new(266.15898, -17.04213, 198.528178),
+        "part.elemental_staff_fire.lower_staff" => Vec3::new(260.94182, -17.156684, 203.325222),
+        _ => position,
+    })
+}
+
 fn bind_parts(
     mut commands: Commands,
     game: Res<GameDefinition>,
@@ -197,12 +216,8 @@ fn bind_parts(
             continue;
         };
         let mut transform = *pose;
-        if let Some((_, angles)) = source::PART_ROTATIONS.iter().find(|(position, _)| {
-            Vec3::from_array(*position).distance_squared(pose.translation) < 0.0004
-        }) {
-            transform.rotation = Quat::from_rotation_y(angles[1].to_radians())
-                * Quat::from_rotation_z(-angles[0].to_radians())
-                * Quat::from_rotation_x(angles[2].to_radians());
+        if let Some(rotation) = pickup_rotation(id, pose.translation) {
+            transform.rotation = rotation;
         }
         commands
             .entity(entity)

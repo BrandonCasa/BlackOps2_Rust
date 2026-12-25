@@ -2,6 +2,12 @@ use super::*;
 use crate::equipment::{GrenadeInventory, TacticalInventory, ThrowState};
 use crate::mines::MineInventory;
 
+const FALLING_HANDS: &str = "weapon.falling_hands_tomb_zm";
+pub(super) type Overrides<'a> = (
+    Option<&'a crate::perks::PerkDrinking>,
+    Option<&'a crate::crafting::BuildableInventory>,
+    Option<&'a crate::robots::RobotTransit>,
+);
 pub(super) type Owners<'w, 's> = Query<
     'w,
     's,
@@ -11,8 +17,7 @@ pub(super) type Owners<'w, 's> = Query<
         &'static GrenadeInventory,
         &'static TacticalInventory,
         &'static MineInventory,
-        Option<&'static crate::perks::PerkDrinking>,
-        Option<&'static crate::crafting::BuildableInventory>,
+        Overrides<'static>,
     ),
     With<Player>,
 >;
@@ -24,8 +29,7 @@ pub(super) type Inventories<'w, 's> = Query<
         &'static GrenadeInventory,
         &'static TacticalInventory,
         &'static MineInventory,
-        Option<&'static crate::perks::PerkDrinking>,
-        Option<&'static crate::crafting::BuildableInventory>,
+        Overrides<'static>,
     ),
 >;
 pub(crate) struct Selection {
@@ -38,6 +42,7 @@ pub(super) fn owned(
     lethal: &GrenadeInventory,
     tactical: &TacticalInventory,
     mines: &MineInventory,
+    (drinking, buildables, transit): Overrides,
 ) -> Vec<WeaponId> {
     let mut ids: Vec<_> = inventory
         .owned()
@@ -50,16 +55,39 @@ pub(super) fn owned(
     if let Some(id) = &mines.definition {
         ids.push(id.clone());
     }
+    if buildables.is_some_and(|e| e.shield_health > 0) {
+        ids.push(WeaponId("weapon.tomb_shield_zm".into()));
+    }
+    if let Some(drink) = drinking {
+        ids.push(drink.bottle.clone());
+    }
+    if transit.is_some_and(crate::robots::RobotTransit::falling) {
+        ids.push(WeaponId(FALLING_HANDS.into()));
+    }
     ids.sort();
     ids.dedup();
     ids
 }
-pub(crate) fn selection(
+pub(super) fn selection(
     lethal: &GrenadeInventory,
     tactical: &TacticalInventory,
     mines: &MineInventory,
+    (drinking, buildables, transit): Overrides,
     definition: &GameDefinition,
 ) -> Option<Selection> {
+    if transit.is_some_and(crate::robots::RobotTransit::falling) {
+        return Some(Selection {
+            weapon: WeaponId(FALLING_HANDS.into()),
+            action: WeaponAnimation::Idle,
+            timing: None,
+        });
+    }
+    if let Some(drink) = drinking {
+        return Some(drink.selection());
+    }
+    if let Some(shield) = buildable_selection(buildables) {
+        return Some(shield);
+    }
     for inventory in std::iter::once(lethal).chain(tactical.0.iter()) {
         if !inventory.busy() {
             continue;
@@ -153,11 +181,8 @@ pub(super) fn select_visible(
     let Some(definition) = definition else {
         return;
     };
-    for (owner, primary, lethal, tactical, mines, drinking, buildables) in &owners {
-        let selected = drinking
-            .map(|d| d.selection())
-            .or_else(|| buildable_selection(buildables))
-            .or_else(|| selection(lethal, tactical, mines, &definition));
+    for (owner, primary, lethal, tactical, mines, overrides) in &owners {
+        let selected = selection(lethal, tactical, mines, overrides, &definition);
         let visible = selected
             .as_ref()
             .map(|s| &s.weapon)

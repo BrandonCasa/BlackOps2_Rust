@@ -166,7 +166,7 @@ fn finish_starting_session(
     server: Res<AssetServer>,
     spawner: Res<WorldInstanceSpawner>,
     rigs: Query<&crate::presentation::Rig>,
-    textures: Query<&crate::presentation::camo::CamoTexture>,
+    textures: Res<crate::presentation::camo::PackMaterials>,
     native_models: Query<(
         &crate::rendering::animated_models::AnimatedModelInstance,
         Option<&crate::rendering::animated_models::NativeSkinPalette>,

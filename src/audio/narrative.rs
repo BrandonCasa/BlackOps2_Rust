@@ -582,11 +582,7 @@ fn events(
     {
         let robot = occupancy.robot;
         let origin = SoundSource::World(Vec3::from_array(
-            [
-                [-171.704, 3.90525, 166.03345],
-                [-158.08325, 3.90525, 166.03345],
-                [-144.87425, 3.90525, 166.03345],
-            ][robot],
+            crate::robots::EJECT_WARNING_POSITIONS[robot],
         ));
         push(
             &mut state,

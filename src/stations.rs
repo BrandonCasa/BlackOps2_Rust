@@ -79,6 +79,7 @@ fn present_pack(
                 commands
                     .spawn((
                         ChildOf(entity),
+                        crate::presentation::camo::PackCamo,
                         WorldAssetRoot(assets.server.load(scene.clone())),
                         Transform::from_translation(PACK_TRAY),
                         Visibility::Hidden,

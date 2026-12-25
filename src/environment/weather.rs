@@ -207,11 +207,13 @@ impl Default for Weather {
 pub(crate) fn reset(world: &mut World) {
     let mut weather = Weather::default();
     let mut session = world.resource_mut::<Session>();
+    // RoundEnding carries the round just completed. Schedule weather for the
+    // following round so that the guaranteed snow arrives on round ten.
     weather.overrides.insert(
-        if session.random() % 2 == 0 { 3 } else { 4 },
+        if session.random() % 2 == 0 { 2 } else { 3 },
         WeatherKind::Snow,
     );
-    for round in 5..=9 {
+    for round in 4..=8 {
         weather.overrides.insert(
             round,
             if session.random() % 2 == 0 {
@@ -221,7 +223,7 @@ pub(crate) fn reset(world: &mut World) {
             },
         );
     }
-    weather.overrides.insert(10, WeatherKind::Snow);
+    weather.overrides.insert(9, WeatherKind::Snow);
     world.insert_resource(weather);
 }
 

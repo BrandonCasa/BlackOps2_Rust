@@ -1271,6 +1271,8 @@ pub(super) struct AnimatedDraws {
 
 fn bind_animated_draws(
     mut commands: Commands,
+    packed: Query<(), With<crate::presentation::camo::PackCamo>>,
+    camo: Res<crate::presentation::camo::PackMaterials>,
     models: Res<Assets<AnimatedModel>>,
     changed_models: Query<(), AssetChanged<AnimatedModelInstance>>,
     probes: Option<Res<super::reflection::ReflectionWorld>>,
@@ -1385,15 +1387,18 @@ fn bind_animated_draws(
             let (material, state) = draw_materials
                 .entry(surface.material_file.clone())
                 .or_insert_with(|| {
-                    let (material, state) = source
-                        .model(&server, probe_image.clone())
-                        .unwrap_or_else(|e| {
-                            panic!(
-                                "Animated model {:?} surface {}: {e}",
-                                instance.model.id(),
-                                surface.material
-                            )
-                        });
+                    let (material, state) = if packed.contains(entity) {
+                        camo.bind(&surface.material, source, &server, probe_image.clone())
+                    } else {
+                        source.model(&server, probe_image.clone())
+                    }
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "Animated model {:?} surface {}: {e}",
+                            instance.model.id(),
+                            surface.material
+                        )
+                    });
                     (materials.add(material), state)
                 });
             let mut draw = commands.spawn((

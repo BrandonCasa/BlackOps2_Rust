@@ -168,6 +168,7 @@ pub(crate) struct NativeModelEmissiveConstants {
 #[derive(Clone, Copy, ShaderType)]
 struct NativeModelCamoParameters {
     weapon_param6: Vec4,
+    metal: u32,
 }
 
 #[derive(ShaderType)]
@@ -594,16 +595,13 @@ pub(crate) enum NativeModelMaterial {
         textures: NativeModelThreeLayerTextures,
         constants: NativeModelParallaxConstants,
     },
-    #[expect(
-        dead_code,
-        reason = "native camo rendering is retained until weapon camo selection supplies materials"
-    )]
     Camo3Layer {
         textures: NativeModelThreeLayerTextures,
         constants: NativeModelParallaxConstants,
         weapon_normal_map: Handle<Image>,
         weapon_normal_sampler: SamplerDescriptor<'static>,
         weapon_param6: Vec4,
+        metal: bool,
     },
     PhongEmissive {
         program: EmissiveProgram,
@@ -1494,7 +1492,6 @@ impl NativeModelFamily {
                 | Self::Crystal3Layer(_)
                 | Self::Unlit3Layer { .. }
                 | Self::Feather3Layer
-                | Self::Camo3Layer
                 | Self::Unlit(_)
                 | Self::DecalMultiply
                 | Self::DecalAdd
@@ -3386,9 +3383,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
                         "vertex_eyes"
                     } else if matches!(
                         key.family,
-                        NativeModelFamily::Staff3Layer
-                            | NativeModelFamily::Crystal3Layer(_)
-                            | NativeModelFamily::Camo3Layer
+                        NativeModelFamily::Staff3Layer | NativeModelFamily::Crystal3Layer(_)
                     ) {
                         "vertex_parallax"
                     } else if key.family.scripted_vertex() {
@@ -3723,13 +3718,18 @@ impl RenderAsset for PreparedModelMaterial {
             uniform.write_buffer(device, queue);
         }
         let mut camo_uniform = match &source {
-            NativeModelMaterial::Camo3Layer { weapon_param6, .. } => {
+            NativeModelMaterial::Camo3Layer {
+                weapon_param6,
+                metal,
+                ..
+            } => {
                 assert!(
                     weapon_param6.is_finite() && weapon_param6.x != 0. && weapon_param6.y != 0.,
                     "selected original camo requires its actual delivered weaponParam6"
                 );
                 Some(UniformBuffer::from(NativeModelCamoParameters {
                     weapon_param6: *weapon_param6,
+                    metal: u32::from(*metal),
                 }))
             }
             _ => None,

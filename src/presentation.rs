@@ -170,14 +170,8 @@ fn spawn_viewmodels(
     let (Some(definition), Ok(camera)) = (definition, cameras.single()) else {
         return;
     };
-    for (owner, inventory, lethal, tactical, mines, drinking, buildables) in &owners {
-        let mut wanted = offhand::owned(inventory, lethal, tactical, mines);
-        if buildables.is_some_and(|e| e.shield_health > 0) {
-            wanted.push(WeaponId("weapon.tomb_shield_zm".into()));
-        }
-        if let Some(drink) = drinking {
-            wanted.push(drink.bottle.clone());
-        }
+    for (owner, inventory, lethal, tactical, mines, overrides) in &owners {
+        let wanted = offhand::owned(inventory, lethal, tactical, mines, overrides);
         let parent = groups
             .iter()
             .find(|(_, group)| group.owner == owner)
@@ -365,6 +359,9 @@ fn spawn_viewmodels(
                         },
                     ))
                     .id();
+                if !is_arms && !is_knife && weapon.id.0.ends_with("_upgraded_zm") {
+                    commands.entity(rig).insert(camo::PackCamo);
+                }
                 commands.entity(root).add_child(rig);
             }
         }
@@ -604,6 +601,9 @@ fn attachment_visuals(
                     )),
             ));
         }
+        if rig.weapon.0.ends_with("_upgraded_zm") {
+            holder.insert(camo::PackCamo);
+        }
         let attached = holder.id();
         commands.entity(entity).add_child(attached);
     }
@@ -824,15 +824,10 @@ fn camera_pose(
         if !rig.arms || rig.left || rig.knife || !rig.ready || rig.camera_chain.is_empty() {
             continue;
         }
-        let Ok((inventory, lethal, tactical, mines, drinking, buildables)) =
-            inventories.get(rig.owner)
-        else {
+        let Ok((inventory, lethal, tactical, mines, overrides)) = inventories.get(rig.owner) else {
             continue;
         };
-        let selected = drinking
-            .map(|d| d.selection())
-            .or_else(|| offhand::buildable_selection(buildables))
-            .or_else(|| offhand::selection(lethal, tactical, mines, &definition));
+        let selected = offhand::selection(lethal, tactical, mines, overrides, &definition);
         let visible = selected
             .as_ref()
             .map(|s| &s.weapon)
@@ -1055,15 +1050,10 @@ fn animate(
         return;
     };
     for (mut rig, mut visibility, mut player, mut loaded, mut graph) in &mut rigs {
-        let Ok((inventory, lethal, tactical, mines, drinking, buildables)) =
-            inventories.get(rig.owner)
-        else {
+        let Ok((inventory, lethal, tactical, mines, overrides)) = inventories.get(rig.owner) else {
             continue;
         };
-        let selected = drinking
-            .map(|d| d.selection())
-            .or_else(|| offhand::buildable_selection(buildables))
-            .or_else(|| offhand::selection(lethal, tactical, mines, &definition));
+        let selected = offhand::selection(lethal, tactical, mines, overrides, &definition);
         let visible = selected
             .as_ref()
             .map(|s| &s.weapon)

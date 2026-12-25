@@ -34,6 +34,15 @@ fn reveal_glow(index: usize) -> String {
     format!("maps/zombie_tomb/fx_tomb_elem_reveal_{family}_glow")
 }
 
+#[derive(Component)]
+struct LoosePart;
+
+fn spin_parts(time: Res<Time<Fixed>>, mut parts: Query<&mut Transform, With<LoosePart>>) {
+    for mut pose in &mut parts {
+        pose.rotate_y(time.delta_secs());
+    }
+}
+
 pub(crate) fn part_glow(commands: &mut Commands, entity: Entity, id: &str) {
     let Some((recipe, piece)) = id.strip_prefix("part.").and_then(|s| s.split_once('.')) else {
         return;
@@ -49,6 +58,13 @@ pub(crate) fn part_glow(commands: &mut Commands, entity: Entity, id: &str) {
         "gem" => Vec3::X * 0.162,
         _ => return,
     };
+    if matches!(
+        (recipe, piece),
+        ("elemental_staff_water", "upper_staff" | "middle_staff" | "lower_staff")
+            | ("elemental_staff_fire", "middle_staff" | "lower_staff")
+    ) {
+        commands.entity(entity).insert(LoosePart);
+    }
     crate::native_fx::attach(
         commands,
         reveal_glow(index),
@@ -179,7 +195,7 @@ impl Plugin for StaffUpgradePlugin {
             )
             .add_systems(
                 FixedUpdate,
-                charger_presentation
+                (charger_presentation, spin_parts)
                     .in_set(GameStep::Rewards)
                     .after(progress)
                     .run_if(in_state(GameState::Playing)),

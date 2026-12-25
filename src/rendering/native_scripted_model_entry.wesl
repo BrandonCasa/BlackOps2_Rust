@@ -132,10 +132,10 @@ fn shade_crystal(input: ParallaxVaryings) -> vec4<f32> {
         probe, probe_sampler);
 }
 
-fn shade_camo(input: ParallaxVaryings) -> vec4<f32> {
-    return native_model_camo_fragment(source_parallax(input), scene, view, parallax, camo,
+fn shade_camo(input: Varyings) -> vec4<f32> {
+    return native_model_camo_fragment(source(input), scene, view, parallax, camo,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
-        weapon_normal, weapon_normal_sampler, probe, probe_sampler);
+        weapon_normal, weapon_normal_sampler, probe, probe_sampler, model_lighting, model_lighting_sampler);
 }
 
 fn shade_disc(input: Varyings) -> vec4<f32> {
@@ -161,9 +161,9 @@ fn fragment_crystal(input: ParallaxVaryings) -> NativeOutput { return native_out
 @fragment
 fn fragment_crystal_srgb(input: ParallaxVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_crystal(input)); }
 @fragment
-fn fragment_camo(input: ParallaxVaryings) -> NativeOutput { return native_output(shade_camo(input)); }
+fn fragment_camo(input: Varyings) -> NativeOutput { return native_output(shade_camo(input)); }
 @fragment
-fn fragment_camo_srgb(input: ParallaxVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_camo(input)); }
+fn fragment_camo_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_camo(input)); }
 @fragment
 fn fragment_disc(input: Varyings) -> NativeOutput { return native_output(shade_disc(input)); }
 @fragment
