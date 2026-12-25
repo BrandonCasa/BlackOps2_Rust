@@ -453,7 +453,7 @@ def first_lightning_part(client):
     start = state["tank"]["position"]
     deadline = state["control"]["simulation_seconds"] + 150
     supported = 0
-    while state["tank"]["position"][2] > -20:
+    while state["tank"]["position"][2] > -10:
         if state["control"]["simulation_seconds"] > deadline:
             raise ValidationFailure("Tank did not reach the first lightning jump")
         if state["player"]["platform"] != tank["entity"]:

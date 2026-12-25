@@ -110,8 +110,11 @@ def lightning(client):
     for i, chord in enumerate(("ace", "egb", "dfa")):
         if client.state()["staffs"]["chords"] > i:
             continue
-        for note in chord:
-            fire_at(client, keys[note], f"Play lightning note {note}")
+        # Zombies can intercept bolts. Replay missing notes, stopping as soon
+        # as the keyboard accepts the chord so we never start the next one early.
+        for note in chord * 3:
+            if fire_at(client, keys[note], f"Play lightning note {note}")["chords"] > i:
+                break
         client.wait(lambda s: s["staffs"]["chords"] > i, seconds=5)
         client.input(250)
 

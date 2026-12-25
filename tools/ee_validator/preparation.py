@@ -161,7 +161,7 @@ def enter_portal(client, element, index):
     stage_near(client, gramophone, f"{element} gramophone site")
     use_target(client, gramophone, f"Place the gramophone for the {element} portal")
     record = ("fire", "air", "electric", "ice")[index]
-    client.wait(lambda s: s["portals"].get("record") == f"mus_gramophone_{record}", seconds=10)
+    client.wait(lambda s: s["portals"].get("record") == f"mus_gramophone_{record}", seconds=10, realtime=True)
     client.wait(lambda s: s["portals"]["entrances"][index] == "Open", seconds=20)
     stage_near(client, entrance, f"open {element} portal approach")
     walk_to(client, entrance["position"], tolerance=0.35, seconds=10, through_portal=True)
@@ -412,7 +412,7 @@ def preparation(client):
     gramophone = target_of(client.state(), "gramophone", 0)
     stage_near(client, gramophone, "excavation gramophone")
     use_target(client, gramophone, "Open excavation through the gramophone")
-    client.wait(lambda s: s["portals"].get("record") == "zmb_gramophone_main", seconds=12)
+    client.wait(lambda s: s["portals"].get("record") == "zmb_gramophone_main", seconds=12, realtime=True)
     client.wait(lambda s: s["portals"]["excavation_open"], seconds=25)
     use_target(client, gramophone, "Retrieve the gramophone after opening excavation")
     for piece in ("brain", "body", "engine"):

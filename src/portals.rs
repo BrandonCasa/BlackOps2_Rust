@@ -445,11 +445,6 @@ pub(crate) fn interact(
             if pressed && !busy {
                 portals.returns[*index] = OPEN_SECONDS + 20.;
                 focus.accepted += 1;
-                crate::audio::emit(
-                    &mut commands,
-                    "zmb_teleporter_loop_pre",
-                    crate::audio::SoundSource::attached(entity),
-                );
             }
         }
     }

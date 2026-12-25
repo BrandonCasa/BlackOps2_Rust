@@ -594,6 +594,7 @@ mod trigger_tests {
 pub struct PanzerWaves {
     pub next_round: u32,
     pub pending: u32,
+    pub(crate) awaiting_surface: bool,
     pub spawned: u32,
     pub killed: u32,
     pub fire_part_dropped: bool,
@@ -608,6 +609,7 @@ impl Default for PanzerWaves {
         Self {
             next_round: 8,
             pending: 0,
+            awaiting_surface: false,
             spawned: 0,
             killed: 0,
             fire_part_dropped: false,
@@ -825,6 +827,7 @@ fn schedule(
     mut session: ResMut<Session>,
     mut waves: ResMut<PanzerWaves>,
     access: Res<crate::access::ZoneAccess>,
+    zone: Res<crate::access::CurrentZone>,
     query: SpatialQuery,
     players: Query<&Transform, With<Player>>,
     panzers: Query<&Vitality, With<Panzer>>,
@@ -832,6 +835,11 @@ fn schedule(
     animations: Res<PanzerAnimations>,
     game: Res<GameDefinition>,
 ) {
+    // All authored Panzer landings are outside the Crazy Place.
+    waves.awaiting_surface = zone
+        .0
+        .as_ref()
+        .is_some_and(|z| z.0.starts_with("zone.chamber_"));
     let round_started = rounds.read().count() > 0;
     if round_started {
         waves.used.clear();
@@ -857,7 +865,7 @@ fn schedule(
         return;
     }
     waves.timer -= time.delta_secs();
-    if waves.timer > 0. {
+    if waves.timer > 0. || waves.awaiting_surface {
         return;
     }
     let Ok(player) = players.single() else {
@@ -1106,6 +1114,12 @@ fn behavior(
     for (entity, mut panzer, mut pose, collider, health, mut armor, mut visible) in &mut panzers {
         armor.ice_cooldown = (armor.ice_cooldown - dt).max(0.);
         if health.state() != LifeState::ActorAlive {
+            continue;
+        }
+        if waves.awaiting_surface
+            && !panzer.quest
+            && matches!(panzer.phase, PanzerPhase::Hover { .. })
+        {
             continue;
         }
         if !rigs.iter().any(|rig| rig.ready_for(entity)) {
