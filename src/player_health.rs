@@ -49,6 +49,12 @@ impl Default for Recovery {
     }
 }
 impl Recovery {
+    fn finish_healing(&mut self) {
+        self.critical = false;
+        self.last_immune_ratio = 1.;
+        self.step = 0.;
+    }
+
     pub(crate) fn accepts_swipe(&mut self, attacker: Entity) -> bool {
         if self
             .ignored_attacker
@@ -165,9 +171,7 @@ fn regenerate(
             }
         }
         if health.current() == Some(health.maximum()) {
-            recovery.critical = false;
-            recovery.last_immune_ratio = 1.;
-            recovery.step = 0.;
+            recovery.finish_healing();
             continue;
         }
         recovery.step += dt;
@@ -206,6 +210,10 @@ fn regenerate(
             {
                 evidence.heals.push(serde_json::json!({"target":entity.to_bits(),"before":before,"after":health.current(),
                 "since_hit":recovery.age,"critical":recovery.critical,"delay":delay,"state":format!("{:?}",health.state())}));
+            }
+            if health.current() == Some(health.maximum()) {
+                recovery.finish_healing();
+                break;
             }
         }
     }
@@ -284,6 +292,20 @@ mod tests {
         assert_eq!(world.get::<Vitality>(entity).unwrap().current(), Some(30));
         advance(&mut world, 0.35);
         assert_eq!(world.get::<Vitality>(entity).unwrap().current(), Some(100));
+    }
+
+    #[test]
+    fn hit_immediately_after_full_recovery_grants_regular_immunity() {
+        for (current, seconds) in [(50, 2.4), (20, 5.4)] {
+            let (mut world, entity) = damaged(current);
+            advance(&mut world, seconds);
+            assert_eq!(world.get::<Vitality>(entity).unwrap().current(), Some(100));
+            let profile = world.resource::<GameDefinition>().player_health.clone();
+            let mut recovery = world.get_mut::<Recovery>(entity).unwrap();
+            recovery.hit(100, 50, 100, &profile);
+            assert!(!recovery.critical);
+            assert_eq!(recovery.immunity, profile.immunity_regular);
+        }
     }
 
     #[test]
