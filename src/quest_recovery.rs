@@ -216,7 +216,9 @@ fn movement(
         }
         let feet = pose.translation - center;
         let mut goal = Vec3::from_array(source::PILOT[pilot.node]);
-        if feet.distance_squared(goal) < 0.3_f32.powi(2) {
+        if feet.xz().distance_squared(goal.xz()) < 0.3_f32.powi(2)
+            && (feet.y - goal.y).abs() <= game.tuning.step_height
+        {
             pilot.node = (pilot.node + 1) % source::PILOT.len();
             pilot.destination = None;
             goal = Vec3::from_array(source::PILOT[pilot.node]);
@@ -229,7 +231,8 @@ fn movement(
             pilot.destination = Some(navigation.destination(feet, goal, &access));
             pilot.route_revision = navigation.revision;
         }
-        let delta = (pilot.destination.expect("pilot route") - feet).with_y(0.);
+        let destination = pilot.destination.expect("pilot route");
+        let delta = (destination - feet).with_y(0.);
         let motion = game.content.animations[pilot.sprint_clip]
             .root_motion
             .as_ref()
@@ -261,6 +264,9 @@ fn movement(
             time.delta(),
             &filter,
         );
+        if zombie.needs_reroute(pose.translation, result.position, time.delta_secs()) && grounded {
+            pilot.destination = Some(navigation.alternate(feet, goal, destination, &access));
+        }
         pose.translation = result.position;
         pilot.vertical_velocity = result.projected_velocity.y;
         if direction.length_squared() > 0. {
@@ -271,10 +277,27 @@ fn movement(
 fn restricted_visibility(
     mut commands: Commands,
     effects: Res<crate::powerups::PowerupEffects>,
-    mut entities: Query<&mut Visibility, With<BloodRestricted>>,
+    mut entities: Query<(Entity, &mut Visibility), With<BloodRestricted>>,
+    pilots: Query<
+        (&Vitality, Has<ColliderDisabled>),
+        (
+            With<Pilot>,
+            Without<PilotLanding>,
+            Without<crate::cheats::physics::LivingRagdoll>,
+        ),
+    >,
     mut planes: Query<(Entity, &mut Plane)>,
 ) {
-    for mut visible in &mut entities {
+    for (entity, mut visible) in &mut entities {
+        if let Ok((health, disabled)) = pilots.get(entity)
+            && health.state() == LifeState::ActorAlive
+        {
+            if effects.zombie_blood > 0. && disabled {
+                commands.entity(entity).remove::<ColliderDisabled>();
+            } else if effects.zombie_blood <= 0. && !disabled {
+                commands.entity(entity).insert(ColliderDisabled);
+            }
+        }
         *visible = if effects.zombie_blood > 0. {
             Visibility::Inherited
         } else {
@@ -431,6 +454,7 @@ fn observe(
                     to: Vec3::from_array(source::PILOT[node]) + center,
                 },
                 BloodRestricted,
+                ColliderDisabled,
                 zombie,
                 Transform::from_translation(from).with_rotation(plane_pose.rotation),
                 Visibility::Inherited,
