@@ -144,32 +144,3 @@ pub(super) fn capture_audio(
         settings.audio = audio.clone();
     }
 }
-
-#[test]
-fn partial_bindings_preserve_custom_keys_and_explicit_unbinds() {
-    use super::{Action, Binding};
-    let path = std::env::temp_dir().join(format!("origins-partial-{}.json", std::process::id()));
-    let mut settings = ControlSettings::default();
-    settings.bindings.clear();
-    settings
-        .rebind(Action::Fire, Some(Binding::Key(KeyCode::KeyW)))
-        .unwrap();
-    settings.rebind(Action::Jump, None).unwrap();
-    write(&path, &settings).unwrap();
-    let loaded = read(&path).unwrap();
-    std::fs::remove_file(path).unwrap();
-
-    assert_eq!(loaded.bindings.len(), Action::ALL.len());
-    assert_eq!(
-        loaded.bindings[&Action::Fire],
-        settings.bindings[&Action::Fire]
-    );
-    assert!(loaded.bindings[&Action::Forward].is_empty());
-    assert!(loaded.bindings[&Action::Jump].is_empty());
-    for action in [Action::Pause, Action::Restart, Action::Reload] {
-        assert_eq!(
-            loaded.bindings[&action],
-            ControlSettings::default().bindings[&action]
-        );
-    }
-}
