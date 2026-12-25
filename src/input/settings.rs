@@ -51,17 +51,6 @@ pub fn read(path: &Path) -> Result<ControlSettings, String> {
         &std::fs::read(path).map_err(|e| format!("Cannot read settings: {e}"))?,
     )
     .map_err(|e| format!("Invalid settings: {e}"))?;
-    if !settings.bindings.contains_key(&super::Action::Scoreboard) {
-        let binding = super::Binding::Key(KeyCode::Tab);
-        let available = !settings
-            .bindings
-            .values()
-            .any(|bindings| bindings.contains(&binding));
-        settings.bindings.insert(
-            super::Action::Scoreboard,
-            available.then_some(binding).into_iter().collect(),
-        );
-    }
     let defaults = ControlSettings::default();
     if settings.version < 2 {
         // Upgrade only the old stock movement layout; user remaps keep their meaning.
@@ -87,24 +76,18 @@ pub fn read(path: &Path) -> Result<ControlSettings, String> {
         }
         settings.version = 2;
     }
-    for action in [
-        super::Action::Buildable,
-        super::Action::StaffSecondary,
-        super::Action::Drone,
-    ] {
+    // A supplied bindings map replaces the entire serde default. Keep explicit
+    // empty lists, but make every action safe to look up after migration.
+    for (action, mut bindings) in defaults.bindings {
         if settings.bindings.contains_key(&action) {
             continue;
         }
-        let bindings = defaults.bindings[&action]
-            .iter()
-            .copied()
-            .filter(|binding| {
-                !settings
-                    .bindings
-                    .values()
-                    .any(|owned| owned.contains(binding))
-            })
-            .collect();
+        bindings.retain(|binding| {
+            action == super::Action::Restart
+                || !settings.bindings.iter().any(|(other, owned)| {
+                    *other != super::Action::Restart && owned.contains(binding)
+                })
+        });
         settings.bindings.insert(action, bindings);
     }
     Ok(settings)
