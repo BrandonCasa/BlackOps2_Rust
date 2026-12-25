@@ -831,9 +831,9 @@ fn spatial_gains(emitter: Vec3, left_ear: Vec3, right_ear: Vec3, scale: f32) -> 
 }
 #[derive(Component)]
 pub(crate) struct RetiringSound;
-struct NativeVoice {
+struct NativeVoice<'a> {
     entity: Entity,
-    alias: String,
+    alias: &'a str,
     source: u32,
     priority: f32,
     started: f32,
@@ -844,7 +844,7 @@ struct NativeVoice {
 }
 fn native_limit(
     limit: NativeLimit,
-    voices: &[&NativeVoice],
+    voices: &[&NativeVoice<'_>],
     priority: f32,
     frame: Option<u64>,
 ) -> Result<Option<Entity>, ()> {
@@ -1008,7 +1008,7 @@ fn play(
         let native = &game.audio.aliases[&sound.alias].native[sound.native];
         native_voices.push(NativeVoice {
             entity,
-            alias: sound.alias.clone(),
+            alias: &sound.alias,
             source: sound.source.key(),
             priority: sound.priority,
             started: sound.started,
@@ -1032,7 +1032,7 @@ fn play(
             commands.entity(entity).try_despawn();
             continue;
         }
-        let Some(alias) = game.audio.aliases.get(&request.alias) else {
+        let Some((alias_name, alias)) = game.audio.aliases.get_key_value(&request.alias) else {
             commands.entity(entity).try_despawn();
             events.write(PlaybackEvent {
                 entity,
@@ -1183,7 +1183,7 @@ fn play(
             let candidates = native_voices
                 .iter()
                 .filter(|voice| {
-                    voice.alias == request.alias
+                    voice.alias == alias_name.as_str()
                         && (!per_entity || voice.source == request.source.key())
                         && !victims.contains(&voice.entity)
                 })
@@ -1307,12 +1307,10 @@ fn play(
             PendingRoom(server.load(sound.path.clone())),
         ));
         lifetimes.0.insert(entity, false);
-        mixer
-            .native_played
-            .insert((request.alias.clone(), native_index));
+        mixer.native_played.insert((request.alias, native_index));
         native_voices.push(NativeVoice {
             entity,
-            alias: request.alias.clone(),
+            alias: alias_name,
             source: request.source.key(),
             priority,
             started: mixer.clock,
@@ -1931,7 +1929,7 @@ mod tests {
         let entity = world.spawn_empty().id();
         let voice = NativeVoice {
             entity,
-            alias: "alias".into(),
+            alias: "alias",
             source: 1,
             priority: 17.,
             started: 0.,
