@@ -167,6 +167,7 @@ pub struct Zombie {
     pub(crate) tank_animation: Option<String>,
     burning: bool,
     velocity: Vec3,
+    pub(crate) moving_at_death: bool,
     navigation: f32,
     destination: Vec3,
     pub action: EnemyAnimation,
@@ -227,6 +228,7 @@ impl Zombie {
             tank_animation: None,
             burning: false,
             velocity: Vec3::ZERO,
+            moving_at_death: false,
             navigation: 0.,
             destination: position,
             action: EnemyAnimation::Idle,
@@ -1950,6 +1952,12 @@ fn corpses(
             continue;
         };
         if zombie.action != EnemyAnimation::Death {
+            // An attack can move the upper body even when both feet are planted.
+            // Capture locomotion before the death transition replaces the clip.
+            zombie.moving_at_death = matches!(
+                zombie.action,
+                EnemyAnimation::Walk | EnemyAnimation::Run | EnemyAnimation::Sprint
+            ) && zombie.velocity.xz().length_squared() > 0.2_f32.powi(2);
             zombie.transition(EnemyAnimation::Death);
             zombie.combat_rotation = pose.rotation;
             zombie.start_combat(

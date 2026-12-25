@@ -838,7 +838,7 @@ fn begin(
                 profile,
                 &bodies,
                 hit.is_some_and(|h| h.head),
-                zombie.velocity,
+                zombie.moving_at_death.then_some(zombie.velocity),
                 carried_mass,
             )
         {

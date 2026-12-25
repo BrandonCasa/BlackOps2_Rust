@@ -181,7 +181,7 @@ pub(crate) struct Stumble {
     remaining: f32,
     duration: f32,
     airborne: f32,
-    stride: f32,
+    stride: Option<f32>,
     swing: Option<Step>,
 }
 
@@ -198,7 +198,7 @@ impl Stumble {
         profile: &EnemyRagdoll,
         bodies: &[Option<Entity>],
         headshot: bool,
-        velocity: Vec3,
+        locomotion: Option<Vec3>,
         mass: f32,
     ) -> Option<Self> {
         let find = |name: &str| profile.bones.iter().position(|bone| bone.joint == name);
@@ -213,11 +213,13 @@ impl Stumble {
                 mass: bone.mass,
             })
         };
-        let speed = velocity.xz().length().min(4.);
+        let speed = locomotion.map(|v| v.xz().length().min(4.));
         let duration = if headshot {
             0.22
-        } else {
+        } else if let Some(speed) = speed {
             0.65 + 0.065 * speed + 0.18 * variation(owner, 17)
+        } else {
+            0.38 + 0.10 * variation(owner, 17)
         };
         Some(Self {
             hips: bodies[find("j_mainroot")?]?,
@@ -227,7 +229,7 @@ impl Stumble {
             airborne: 0.,
             duration,
             remaining: duration,
-            stride: 0.29 - 0.022 * speed,
+            stride: speed.map(|v| 0.29 - 0.022 * v),
             swing: None,
         })
     }
@@ -303,7 +305,12 @@ pub(super) fn step(
         }
         // The torso is already free. The legs keep taking weight during the
         // first step, then progressively buckle as the body leans away.
-        let support_left = (state.remaining / (state.duration * 0.75)).min(1.);
+        let support_left = if state.stride.is_some() {
+            (state.remaining / (state.duration * 0.75)).min(1.)
+        } else {
+            // Planted feet stay in stance. Let both knees give way immediately.
+            state.remaining / state.duration
+        };
         let strength = support_left * support_left * (3. - 2. * support_left)
             * ((upright - 0.38) / 0.34).min(1.);
         // Approximate the upper-body centre and predict where the next
@@ -311,7 +318,10 @@ pub(super) fn step(
         let com = pelvis.lerp(chest.position(), 0.45);
         let velocity = hips.linear_velocity().lerp(chest.linear_velocity(), 0.45);
         let capture = com + velocity.with_y(0.) * (0.83 / super::GRAVITY).sqrt();
-        if state.swing.is_none() && state.remaining > state.stride * 0.75 {
+        if let Some(stride) = state.stride
+            && state.swing.is_none()
+            && state.remaining > stride * 0.75
+        {
             let side = match contact {
                 [true, false] => 1,
                 [false, true] => 0,
@@ -342,7 +352,7 @@ pub(super) fn step(
                 });
             }
         }
-        let stride = state.stride;
+        let stride = state.stride.unwrap_or(state.duration);
         if let Some(swing) = &mut state.swing {
             swing.phase = (swing.phase + dt / stride).min(1.);
         }

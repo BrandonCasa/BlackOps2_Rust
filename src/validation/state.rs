@@ -132,6 +132,7 @@ fn ragdolls(world: &mut World) -> Value {
             }
         }
         rows.push(json!({"owner":owner.to_bits(),"age":body.age(),"bones":bones,
+            "moving_at_death":world.get::<crate::enemies::Zombie>(owner).map(|z| z.moving_at_death),
             "asleep":asleep,"centroid":center.to_array(),"speed":speed / bones as f32,
             "max_linear":linear,"max_angular":angular,"radius":radius,
             "mesh_radius":mesh_radius,"mesh_gap":mesh_gap}));
