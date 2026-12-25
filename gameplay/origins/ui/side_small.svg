@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8">
+  <defs>
+    <linearGradient id="tip" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".76" stop-color="#f7fbf7"/>
+      <stop offset="1" stop-color="#a4a7a4"/>
+    </linearGradient>
+  </defs>
+  <path d="M2 8V3Q2 2 3 2H4Q5 2 5 3V8Z"/>
+  <path fill="url(#tip)" d="M3 8V3.5A.5.5 0 0 1 4 3.5V8Z"/>
+</svg>

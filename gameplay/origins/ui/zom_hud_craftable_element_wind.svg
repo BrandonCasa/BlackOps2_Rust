@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+<linearGradient id="pigment" gradientUnits="userSpaceOnUse" x1="4" y1="0" x2="59" y2="0">
+<stop offset="0" stop-color="#ffd700" stop-opacity="0.46"/>
+<stop offset="0.22" stop-color="#ffd700" stop-opacity="0.75"/>
+<stop offset="0.48" stop-color="#ffd700" stop-opacity="1"/>
+<stop offset="0.67" stop-color="#ffd700" stop-opacity="1"/>
+<stop offset="0.82" stop-color="#ffd700" stop-opacity="0.9"/>
+<stop offset="1" stop-color="#ffd700" stop-opacity="0.72"/>
+</linearGradient>
+<path id="mark" d="M4 26.9C14.3 22 22.4 20.5 32 24.7S50.7 30.6 59.2 23" fill="none" stroke="url(#pigment)"/>
+<g id="wave">
+<use href="#mark" stroke-width="3.8" opacity=".065"/>
+<use href="#mark" stroke-width="2.58" opacity=".25"/>
+<use href="#mark" stroke-width="1.85" opacity=".96"/>
+</g>
+</defs>
+<use href="#wave"/>
+<use href="#wave" y="7.45"/>
+<use href="#wave" y="14.95"/>
+</svg>

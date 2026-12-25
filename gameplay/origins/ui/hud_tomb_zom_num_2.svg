@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="64" viewBox="0 0 32 64">
+<defs>
+    <linearGradient id="bone" x2=".06" y2="1">
+      <stop stop-color="#e2cdb4"/>
+      <stop offset=".2" stop-color="#e2cfb8"/>
+      <stop offset=".42" stop-color="#bca28a"/>
+      <stop offset=".56" stop-color="#a28975"/>
+      <stop offset=".8" stop-color="#8c745f"/>
+      <stop offset="1" stop-color="#775e4c"/>
+    </linearGradient>
+    <radialGradient id="stain">
+      <stop stop-color="#650a06" stop-opacity=".67"/>
+      <stop offset=".4" stop-color="#77130d" stop-opacity=".5"/>
+      <stop offset=".72" stop-color="#911d17" stop-opacity=".28"/>
+      <stop offset="1" stop-color="#a62017" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="wear" width="11" height="13" patternUnits="userSpaceOnUse" patternTransform="rotate(29)">
+      <path fill="#341d15" opacity=".39" d="M.7 1l.9.4-.5.6ZM4 1.4l.3-.3.4.8-.5.9ZM7.3 2.5l.5.5-.8.6ZM3.2 4.7l.7-.3.2.7-.6.3ZM5.8 5Q7 4.9 7.1 6L6 6.6ZM.8 7l.7-.4.3.7-.6.9ZM3 8.6l.5 1-.8.3ZM9 8l.2-.6.6.7ZM7.2 10l.9-.4.3 1.1-.6.4ZM4.3 11l1.2.7-.7.4-.6-.2ZM9.5 11.7l.7.3-.4.4Z"/>
+      <path fill="#ffeccc" opacity=".47" d="M2 2l.3-.5.2.9ZM5 3.4l.4-.2-.2.7ZM9 4l.6-.5v.6ZM1 3.6l1 1-.9.1ZM4 6l.4-.5.2.7-.7.3ZM6 7l.8-.3-.4.7ZM2.3 8l.2-.4.6.4-.6.3ZM5 9.6l1 .3-.6.4ZM1.3 10.8l.6-.6.3.6ZM3.3 12l.4-.8.6.3-.5.7ZM8 11.3l.6.1-.5.6Z"/>
+    </pattern>
+    <path id="glyph" fill-rule="evenodd" clip-rule="evenodd" d="M6.4 25.8V19.3Q6.4 12.8 16 12.8T25.6 19.3V25Q25.6 28.5 22.9 31.4L13.1 41.5Q11.1 43.7 11.1 46.4H22.2L24.4 44.4H25.9V52H5.9V46Q5.9 41.5 9.3 37.4L16.5 29.1Q18.5 26.8 18.5 24V18Q18.5 14.8 16 14.8T13.4 18V25.8Z"/>
+    <clipPath id="face"><use href="#glyph"/></clipPath>
+  </defs>
+  <use href="#glyph" fill="url(#bone)" stroke="#492e22" stroke-width=".8" stroke-linejoin="round"/>
+  <g clip-path="url(#face)">
+    <use href="#glyph" transform="translate(-.6 -.6)" stroke="#6c4e39" fill="none" stroke-width="1.5" opacity=".56"/>
+    <use href="#glyph" transform="translate(.6 .45)" stroke="#fff4d7" fill="none" stroke-width="1" opacity=".65"/>
+    <ellipse cx="19" cy="27" rx="6" ry="3" transform="rotate(17 19 27)" fill="url(#stain)"/>
+    <ellipse cx="15" cy="37.3" rx="9" ry="3.3" transform="rotate(-12 15 37.3)" fill="url(#stain)"/>
+    <ellipse cx="8" cy="47.7" rx="8" ry="4" transform="rotate(29 8 47.7)" fill="url(#stain)"/>
+    <ellipse cx="14" cy="51" rx="6" ry="3" transform="rotate(10 14 51)" fill="url(#stain)"/>
+    <ellipse cx="24" cy="45" rx="3" ry="4" transform="rotate(11 24 45)" fill="url(#stain)"/>
+    <path fill="#661108" opacity=".29" d="M16 26Q19 28 21 26L21 28L19 29L16 28ZM9 36Q11 38 14 36L15 34L16 35L20 34L16 39L13 38L11.5 40.6L9 40ZM5 44Q8 47 11 47L12 49L15 49L15 52H10L8 50L7 51H5ZM23 44L26 44L24 47Z"/>
+    <path fill="#382312" opacity=".43" d="M9 22l.6-.7 1 .2-.5 1.3ZM15 38l1.3-2 .6 1-.6.8ZM8 43l.6-1.5.5 1-.6 1.5ZM18 49l1.5-.8.4 1.5-1.7.1ZM24 50l.5-3 1 .4-.4 2Z"/>
+    <path fill="none" stroke="#ffedcf" stroke-width=".32" opacity=".51" d="M8 24l2.4-1.8M14 35l2.7-1M7 45l1.8-1.4M18 50l2.5-.6M23 49l1.6-1.9"/>
+    <path fill="url(#wear)" opacity=".62" d="M0 8H32V54H0Z"/>
+    <path fill="url(#wear)" opacity=".76" transform="rotate(7 16 45)" d="M-3 31H35V64H-3Z"/>
+  </g>
+</svg>

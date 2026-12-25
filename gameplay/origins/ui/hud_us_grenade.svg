@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<g transform="translate(.45 -.32)">
+<defs>
+  <radialGradient id="bomb" cx=".76" cy=".5" r=".8">
+    <stop stop-color="#dddde0"/><stop offset=".2" stop-color="#a8aeb5"/><stop offset=".41" stop-color="#7c8b9c"/><stop offset=".72" stop-color="#374451"/><stop offset="1" stop-color="#14181d"/>
+  </radialGradient>
+  <radialGradient id="glint" cx=".3" cy=".2" r=".55">
+    <stop stop-color="#d9e5ee" stop-opacity=".55"/><stop offset=".5" stop-color="#92b0cc" stop-opacity=".33"/><stop offset="1" stop-color="#8599a8" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="steel" x2=".3" y2="1">
+    <stop stop-color="#768a98"/><stop offset=".31" stop-color="#36404d"/><stop offset=".66" stop-color="#adb8c6"/><stop offset="1" stop-color="#475766"/>
+  </linearGradient>
+  <path id="body" d="M6.2 32Q9 22.5 19.7 17l3-1.3L25 14 43 18l3 6-1 2.1C57 36 54 55 37 62.8 29 66 13 56 9 53 4 49 3 41 6.2 32Z"/>
+</defs>
+<use href="#body" fill="url(#bomb)" stroke="#212832" stroke-width=".7"/>
+<use href="#body" fill="url(#glint)"/>
+<path fill="url(#steel)" stroke="#394754" stroke-width=".65" d="M23 16l14-12 3-3 10 4 9 7.4-.9 1.2-3.3-1-6.3 9.5-4.2 3.2-2-2.5-10.1-2-2.4-3.7z"/>
+<path fill="#273442" d="M28 15l5-6 2 3 2 6-4-1zm12-10 7 2 5 4-2.6 1-2.5-2-4 8-2.8-1 1.7-7-4-3z"/>
+<path fill="#d8dfe6" opacity=".75" d="M34 10l4.9-.9 2 3.6-3 2.6-1.4-2.7zm9.5 7 3.3-4.3-1.3 5.4-1.8 1.6zm3.3 1.1 3.7-5.2-1 5.3-2.2 1.9zm5-9.4 6.6 3.4-.3 1.1-4.8-1.5z"/>
+<path fill="none" stroke="#27313b" stroke-width="1.35" d="M38 10C43-4 17 6 22 14q2 5 13 1l4-4"/>
+<path fill="none" stroke="url(#steel)" stroke-width=".95" d="M38 9.7C43-4 17 6 22 14q2 5 13 1l4-4"/>
+<path fill="none" stroke="#d1d9df" stroke-width=".66" d="M22.6 8.4q2-3.5 7-4.7m4.4 11.2 3-2.4"/>
+<defs>
+  <radialGradient id="rivet" cx=".38" cy=".27" r=".73">
+    <stop stop-color="#e5f0f7"/><stop offset=".54" stop-color="#9cb3c7"/><stop offset=".7" stop-color="#354457"/><stop offset="1" stop-color="#111114"/>
+  </radialGradient>
+  <g id="screw">
+    <circle r="1.25" fill="url(#rivet)" stroke="#24221f" stroke-width=".13"/>
+    <path stroke="#282722" stroke-width=".23" d="M-.65.3.5-.58"/>
+    <path fill="#f5e9dc" d="M-.9.7q.7.7 1.7.2l-.5.4h-.8z"/>
+  </g>
+  <g id="chips">
+    <path fill="#160f0c" opacity=".45" d="M0 0l1.3.3-.4 1-.6-.5zm3 1.6.8.2-.1.7-.5-.1zm1.2-2 1.3.1.2.6-1.4-.4zM2-1.2l.2-.5.5.7zm-4.1-.4 1.7.2.2.5-1.2-.1zm.1 2.9.2-.8.6 1.3zm6.3 2.1.8.3-1.6-.1z"/>
+    <path fill="#fcf4dc" opacity=".64" d="M.2 1l1 .6-.7.1zm2.6 1.3 1 .2-.7.1zM4.2.1 6 .4 5 .6zm-6.1-1.3 1 .8-.7-.1zm2.5 4.1 1.3.2 1.3.6-1.7-.4z"/>
+    <path stroke="#efe5d7" stroke-width=".13" opacity=".63" d="M-.7.4l2.9.8m.6.1 1.4.3m-1.4-.8 2 .5"/>
+  </g>
+</defs>
+<defs>
+  <radialGradient id="burnish">
+    <stop stop-color="#ebedf3" stop-opacity=".46"/><stop offset="1" stop-color="#d2e0f2" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="shade">
+    <stop stop-color="#101216" stop-opacity=".5"/><stop offset="1" stop-color="#0e1014" stop-opacity="0"/>
+  </radialGradient>
+</defs>
+<ellipse cx="15.4" cy="45" rx="10.4" ry="16.5" fill="url(#shade)" transform="rotate(-18 15.4 45)"/>
+<ellipse cx="18" cy="25.4" rx="9" ry="4" fill="url(#burnish)" transform="rotate(-27 18 25.4)"/>
+<ellipse cx="41" cy="39" rx="6.5" ry="7.5" fill="url(#burnish)"/>
+<path fill="#889bb0" opacity=".22" d="M7 33q7-13 14-14l2.7.8-7 4.5L8 35zm18-8.1 6-2.2 2.7 2.3-4.4-.5 1.3 2.3-5.3 1.8zM24 52q3 5 7 4.5L31 58q-4 0-7-6z"/>
+<path fill="none" stroke="#dbe3ea" stroke-width=".27" opacity=".53" d="M9 26.9q2.9-4.5 10.2-8.6M13 26l4-2m6.1.6 3-1m14 8 2.2 1m5.8-.2q4 6.3 2.8 12.7m-4.6 4.1-4.8 4.4"/>
+<path fill="#203140" d="M21.6 17.3l3.1-1.8 6.8 1.8-.8.9-5.9-.5-.7 1.2zm10.8-.7 3.8-1.7 4.8 5.4 3.8-1.1-1 3.7-10.5-2.8zM26 13.6l7.9-6.8 1.3.6-7 6z"/>
+<path fill="url(#steel)" stroke="#374553" stroke-width=".32" d="M23 17.9l3-2.4 8.3 1 1.7 3.3 9.4 2.3-1.7 2.5-11.4-3.2-2.1-2.7zM36.1 3.8l3.9-2.1 8 3 1.4 1.9-9.8-2.5z"/>
+<path fill="none" stroke="#384552" stroke-width=".5" d="M43.4 18l3.3-5.8m-.8 7.7 3.8-6.4m-.8 6 3.5-5.4m-14-9.4 12.7 4.4m-8.3-3.4 2-1.1M32 11l1.6 4.6"/>
+<path fill="#c5d0de" d="M25 17.2l2-.8 3.6.4-.6.6zm7.5 1 1.6-.2.6 3-2.8-.7zm2.9 2.2 6.8 2.2-4.4-.7-2-.5zm6.3-8.8L43 8l1.3.4-1.6 4.1zm-3-9.4 2.6-.2 2.7 1.4-1.7.1z"/>
+<use href="#screw" transform="translate(36.8 11.8) rotate(-39) scale(1.95)" opacity="1"/>
+<use href="#screw" transform="translate(34.1 19.2) rotate(0) scale(0.74)" opacity="1"/>
+<use href="#chips" transform="translate(29 14) rotate(-35) scale(0.43)" opacity="0.38"/>
+<use href="#chips" transform="translate(42.2 7.2) rotate(36) scale(0.46)" opacity="0.38"/>
+<use href="#chips" transform="translate(38.1 15.8) rotate(18) scale(0.31)" opacity="0.38"/>
+<use href="#chips" transform="translate(47.7 16.7) rotate(-72) scale(0.35)" opacity="0.38"/>
+<use href="#chips" transform="translate(14.1 27.9) rotate(-38) scale(0.39)" opacity="0.38"/>
+<use href="#chips" transform="translate(28 24.6) rotate(8) scale(0.72)" opacity="0.38"/>
+<use href="#chips" transform="translate(45 40.1) rotate(57) scale(0.49)" opacity="0.38"/>
+<use href="#chips" transform="translate(33 54.8) rotate(122) scale(0.52)" opacity="0.38"/>
+<use href="#chips" transform="translate(7 36) rotate(-56) scale(0.49)" opacity="0.38"/>
+<use href="#chips" transform="translate(17.8 49.4) rotate(28) scale(0.55)" opacity="0.38"/>
+<use href="#chips" transform="translate(21.8 32.7) rotate(138) scale(0.3)" opacity="0.38"/>
+<use href="#chips" transform="translate(34.4 34.3) rotate(120) scale(0.37)" opacity="0.38"/>
+<use href="#chips" transform="translate(36.6 45.2) rotate(-9) scale(0.48)" opacity="0.38"/>
+<defs>
+  <linearGradient id="pinFace" x2=".9" y2=".35">
+    <stop stop-color="#273543"/><stop offset=".35" stop-color="#7d8c9e"/><stop offset=".4" stop-color="#d1dae1"/><stop offset=".73" stop-color="#8f9eae"/><stop offset="1" stop-color="#425062"/>
+  </linearGradient>
+  <radialGradient id="fuseShadow">
+    <stop stop-color="#25303d" stop-opacity=".76"/><stop offset=".42" stop-color="#303a45" stop-opacity=".58"/><stop offset="1" stop-color="#4c5969" stop-opacity="0"/>
+  </radialGradient>
+</defs>
+<ellipse cx="33.3" cy="21" rx="12.6" ry="3.5" transform="rotate(18 33.3 21)" fill="url(#fuseShadow)"/>
+<path fill="url(#pinFace)" stroke="#344254" stroke-width=".44" d="M34.6 17l2.2-3.2 2.7.3.1 3.9 3.6 2 1 2.4-6.4-1.9-2.9-1.6zM44.2 11.8l2.1-2.2 5 1.2-2.8 7.9-3.5 1.8-2.5-1.6z"/>
+<path fill="#475b71" d="M35 9.2l6.1-3.6 6.8 1.7-4.9.6-2 3.2-.6-2.3L37 10zm-4.5 5.6 3-2.3 1.3 1.4-2.9 2.1zm16.8-4.4 1.5.4-3.5 8.4-.9-.7zM26 18.7l5 1.3 1.1 1-6.6-.9z"/>
+<path fill="none" stroke="#d8e3f3" stroke-width=".58" d="M40 2.1l7.2 2.4m4.6 3.7 6 3.7M36.4 15.5l-1.3 2.8m10.1-6.7-1.8 5.7M21.5 13.9q1.9 3.8 8.7 2.6m-6.9-9.4 3.5-2.3"/>
+<path fill="none" stroke="#313e4f" stroke-width=".36" d="M41 8.3l-2.3 10.4m9.2-7-2.1 6.8m2.7-3.4-1.6 3.6m-10 2.7 6.4 1.6"/>
+<path fill="#dce4f1" opacity=".54" d="M19 19l4.1-1.6 2.4.6-2.9.7zM34 23l5 1 .6 1.2-4.2-1zm-2 30.3 4 .9-2.6.1z"/>
+</g>
+</svg>

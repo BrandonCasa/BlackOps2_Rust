@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+<linearGradient id="steel" x2="1" y2="1"><stop offset="0" stop-color="#101c1f"/><stop offset="0.2" stop-color="#576e72"/><stop offset="0.4" stop-color="#b1c4be"/><stop offset="0.6" stop-color="#607b7f"/><stop offset="0.8" stop-color="#162b30"/><stop offset="1" stop-color="#132524"/></linearGradient>
+<linearGradient id="strut"><stop offset="0" stop-color="#182227"/><stop offset="0.25" stop-color="#738a88"/><stop offset="0.5" stop-color="#eeebde"/><stop offset="0.75" stop-color="#465a60"/><stop offset="1" stop-color="#192428"/></linearGradient>
+<linearGradient id="plate" x2="0" y2="1"><stop offset="0" stop-color="#141d1e"/><stop offset="0.25" stop-color="#516669"/><stop offset="0.5" stop-color="#344748"/><stop offset="0.75" stop-color="#172325"/><stop offset="1" stop-color="#101617"/></linearGradient>
+<linearGradient id="fin" x2="1" y2="1"><stop offset="0" stop-color="#2a3835"/><stop offset="0.333" stop-color="#556550"/><stop offset="0.667" stop-color="#3e524a"/><stop offset="1" stop-color="#1d3130"/></linearGradient>
+<pattern id="patina" patternUnits="userSpaceOnUse" width="11" height="9" patternTransform="rotate(-23) scale(.63)">
+<path fill="#1b140e" opacity=".42" d="M.2 1q.1-.8 1-.6l1.4.3-1.1.2-.2.6zM5.2 1.7l.7-.6.5.4-.3.5zM8 .3l1.2.6-1.8.6zM3.4 3.8q.7-.6 1.6-.3l-1 1zM6.3 3l1.1.2-.1.7-.7.1zM9.4 4.7l-.6-.5.3-.4.5.1zM.1 6l1.6-.8-.7 1.4zM4 6.6l.7-.6 1.4-.3-.6 1.1zM6 8.3l1.7-1.1.6.5-.8.8zM9.7 6l.6-1.2.5 1.8zM2.3 8l.7-.4.6.8z"/>
+<path fill="#dee6dd" opacity=".44" d="M1.2 1.7l.6-.9 1 .3zM3.1.2l.3.6-.3.5-.4-.6zM6.7 2.3l.3-.7.7.2zM10.5 2.7l-.5-.8.6-.5zM.2 3.2l1-.3.9.1-.8.4zM2 4.9l.8-1.2.8.6zM6 4.3l.6-.7.8.7-1 .6zM8.2 4q.1-.7 1-.7l-.3.4zM9.3 6.3l.3-.7.7.3zM1.3 7.6l.9-1.5.4.9zM3.2 6.2l.6-.7.6.5zM5.6 8.3l-.3-.8 1.1.2zM8.8 8.6l1-.8.7.1z"/>
+</pattern>
+</defs>
+<path d="M2.7 31L6 25Q18 23.5 22 28Q26 22 33 28L35 28Q39 23 42 23L62 21.5L48 32Q51 40 48 42Q45 50 41 46L40 42L29 40L24 44L13 41L11 37L3.5 36Z" fill="url(#plate)" stroke="#060d0e" stroke-width="1.4"/>
+<path d="M32 30L41 23L61 21.6L47 32Z" fill="url(#fin)" stroke="#15201c" stroke-width="0.8"/>
+<path d="M34 29L42 23.8L57 22.3M43 26L53 24M42 30L46 30" fill="none" stroke="#a9b5a3" stroke-width="0.65" opacity="0.72"/>
+<path d="M4 30L7 26L17 27L21 30L20 35L5 35L2 33Z" fill="url(#steel)" stroke="#0f1717" stroke-width="0.85"/>
+<path d="M5 35L6 30L7.8 29L9 36ZM14 28L16 29L15.3 35L13 34Z" fill="url(#strut)" stroke="#26312f" stroke-width="0.5"/>
+<path d="M10 32L18 33Q22 25 29 26L35 31L46 33Q50 35 50 39L47 42L30 40L23 42L14 38Z" fill="url(#steel)" stroke="#132123" stroke-width="0.85"/>
+<path d="M19 34Q21 29 22 28Q27 23 31 29L35 36Q32 37 31 38L25 35L22 38Z" fill="url(#plate)" stroke="#142021" stroke-width="0.9"/>
+<ellipse cx="26.5" cy="30" rx="2.3" ry="3.7" fill="#0a0c0c" stroke="#394646" stroke-width="0.6"/>
+<path d="M29 27L32 29L33.6 33L31 32ZM13 28L18 28.5L20 30L16.5 31L15.5 33ZM3 31L5 29L8 30L8.7 32ZM32 32L37 33L39 35L35 35Z" fill="#e4f0ec"/>
+<path d="M16 35L19 36M37 31L41 31.7M41 35L47 36.5M41 39L47 40M20 31L22 29M4 34L6 35M29 27L31 27.8" fill="none" stroke="#a7c3c5" stroke-width="0.74"/>
+<path d="M13 37L16 39L25 42M15 37L15 41M18 38L18 42M21 39L21 43M24 39L24 42M28 37L34 39M41 42L46 42M43 44L45 44" fill="none" stroke="#111919" stroke-width="1"/>
+<path d="M4 33L5 34M7 30L10 31M15 37L18 38M21 39L23 40M25 36L29 37M34 37L40 38M42 32L45 32M40 41L46 42M45 25L47 24M51 24L55 23" fill="none" stroke="#a8bbb5" stroke-width="0.65" opacity="0.63"/>
+<path d="M9 28l2 1-.6 3-1 1zM12 28l1 2-.4 3-1-.4zM14 33l4 1-.5 1.7-3-1zM24 33q3 2 5-1l-1 3-2 .5zM32 36l4-1 6 1-5 1zM43 33l3.5-.2 1 1.6-4 .2zM42 40l5-.6-2 1z" fill="#101d1d" opacity=".72"/>
+<path d="M6 28l3 .5-1 1.8-2-.4zM4 32l1 1 2 .5.8 1-3-.3zM14 28l3 1-1 2-2-1zM20 32l2-3 1 2-1 2zM29 27q2-1 3 2l-2 .5zM31 34l3-.5 4 2-2 .3zM39 32l5-.5-1 1z" fill="#f5f5eb" opacity=".79"/>
+<path d="M7 27l2 1m1-1 3 .5m1 10 2 1m4-2 4 1m1-2 2 1m2-.4 3 1m4-8 6-5 11-2M38 30l8 1M42 26l4 .5M50 26l4-2M42 42h4" fill="none" stroke="#9fae9f" stroke-width=".47"/>
+<path d="M38 28l4-4 6-.5-5 1.2zM46 27l6-2-4 2zM41 29l4-1 2 2zM17 39l6 2 .2 1.6-5-1z" fill="#1c2922" opacity=".58"/>
+<path d="M2.7 31L6 25Q18 23.5 22 28Q26 22 33 28L35 28Q39 23 42 23L62 21.5L48 32Q51 40 48 42Q45 50 41 46L40 42L29 40L24 44L13 41L11 37L3.5 36Z" fill="url(#patina)" fill-rule="evenodd" opacity="0.48"/>
+</svg>

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <path id="rim" d="M6.7 30.3 L19.9 8.6 44.1 10.1 56.9 32.4 43.6 53.7 19.5 52.3Z"/>
+    <clipPath id="outside">
+      <path clip-rule="evenodd" d="M0 0H64V64H0Z M6.7 30.3 L19.9 8.6 44.1 10.1 56.9 32.4 43.6 53.7 19.5 52.3Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#outside)" stroke="#ff7e00" stroke-linejoin="round" fill="none">
+    <use xlink:href="#rim" stroke-width="16" opacity="0.015"/>
+    <use xlink:href="#rim" stroke-width="15" opacity="0.02"/>
+    <use xlink:href="#rim" stroke-width="14" opacity="0.022"/>
+    <use xlink:href="#rim" stroke-width="13" opacity="0.029"/>
+    <use xlink:href="#rim" stroke-width="12" opacity="0.036"/>
+    <use xlink:href="#rim" stroke-width="11" opacity="0.042"/>
+    <use xlink:href="#rim" stroke-width="10" opacity="0.048"/>
+    <use xlink:href="#rim" stroke-width="9" opacity="0.055"/>
+    <use xlink:href="#rim" stroke-width="8" opacity="0.062"/>
+    <use xlink:href="#rim" stroke-width="7" opacity="0.073"/>
+    <use xlink:href="#rim" stroke-width="6" opacity="0.09"/>
+    <use xlink:href="#rim" stroke-width="5" opacity="0.105"/>
+    <use xlink:href="#rim" stroke-width="4" opacity="0.125"/>
+    <use xlink:href="#rim" stroke-width="3" opacity="0.14"/>
+    <use xlink:href="#rim" stroke-width="2" opacity="0.16"/>
+    <use xlink:href="#rim" stroke-width="1" opacity="0.19"/>
+  </g>
+  <use xlink:href="#rim" fill="none" stroke="#ff7e00" stroke-width="1.2" opacity=".26"/>
+</svg>

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+<linearGradient id="steel" x2="1" y2="1"><stop offset="0" stop-color="#101c1f"/><stop offset="0.2" stop-color="#576e72"/><stop offset="0.4" stop-color="#b1c4be"/><stop offset="0.6" stop-color="#607b7f"/><stop offset="0.8" stop-color="#162b30"/><stop offset="1" stop-color="#132524"/></linearGradient>
+<linearGradient id="plate" x2="0" y2="1"><stop offset="0" stop-color="#141d1e"/><stop offset="0.25" stop-color="#516669"/><stop offset="0.5" stop-color="#344748"/><stop offset="0.75" stop-color="#172325"/><stop offset="1" stop-color="#101617"/></linearGradient>
+<linearGradient id="rim" x2="0" y2="1"><stop offset="0" stop-color="#192c32"/><stop offset="0.167" stop-color="#4d6c72"/><stop offset="0.333" stop-color="#172628"/><stop offset="0.5" stop-color="#455f64"/><stop offset="0.667" stop-color="#b2ae96"/><stop offset="0.833" stop-color="#45555a"/><stop offset="1" stop-color="#0d1719"/></linearGradient>
+<radialGradient id="cap" cx=".4" cy=".28" r=".7"><stop offset="0" stop-color="#f9f9dc"/><stop offset="0.25" stop-color="#f0f6df"/><stop offset="0.5" stop-color="#718576"/><stop offset="0.75" stop-color="#596b5f"/><stop offset="1" stop-color="#1e3031"/></radialGradient>
+<pattern id="patina" patternUnits="userSpaceOnUse" width="11" height="9" patternTransform="rotate(-23) scale(.63)">
+<path fill="#1b140e" opacity=".42" d="M.2 1q.1-.8 1-.6l1.4.3-1.1.2-.2.6zM5.2 1.7l.7-.6.5.4-.3.5zM8 .3l1.2.6-1.8.6zM3.4 3.8q.7-.6 1.6-.3l-1 1zM6.3 3l1.1.2-.1.7-.7.1zM9.4 4.7l-.6-.5.3-.4.5.1zM.1 6l1.6-.8-.7 1.4zM4 6.6l.7-.6 1.4-.3-.6 1.1zM6 8.3l1.7-1.1.6.5-.8.8zM9.7 6l.6-1.2.5 1.8zM2.3 8l.7-.4.6.8z"/>
+<path fill="#dee6dd" opacity=".44" d="M1.2 1.7l.6-.9 1 .3zM3.1.2l.3.6-.3.5-.4-.6zM6.7 2.3l.3-.7.7.2zM10.5 2.7l-.5-.8.6-.5zM.2 3.2l1-.3.9.1-.8.4zM2 4.9l.8-1.2.8.6zM6 4.3l.6-.7.8.7-1 .6zM8.2 4q.1-.7 1-.7l-.3.4zM9.3 6.3l.3-.7.7.3zM1.3 7.6l.9-1.5.4.9zM3.2 6.2l.6-.7.6.5zM5.6 8.3l-.3-.8 1.1.2zM8.8 8.6l1-.8.7.1z"/>
+</pattern>
+</defs>
+<g transform="translate(.15 .2)">
+<path d="M30 31L15 44L20 48L31 36L42 47L46 45L34 34L54 42L55 38L35 30L33 27L15 28L15 30Z" fill="url(#steel)" stroke="#0c1214" stroke-width="1.24"/>
+<path d="M5.6 42C5.5 31 18 25.2 32 25C47 25 57.5 32 58 43C58.3 51 47 58 32 58C16 58 5.5 52 5.6 42ZM11 39C11 44 19 48 32 48C45 48 53 44 53 39C53 33 43 29 32 29C21 29 11 33 11 39Z" fill="url(#rim)" stroke="#0a0f10" stroke-width="1.73" fill-rule="evenodd"/>
+<path d="M7.3 42C8 51 20 55 32 55C40 55 50 52 54 48M13 31Q16 29 21 28M44 28Q52 31 55 37M19 45L27 37M36 32L51 38" fill="none" stroke="#c4dedf" stroke-width="0.85" opacity="0.75"/>
+<path d="M10 43Q14 51 30 51M33 51Q45 51 51 46M38 30L49 34M24 42L21 45" fill="none" stroke="#202b2b" stroke-width="0.8"/>
+<path d="M21 18L25 15H39L42 18L41.6 28Q40 30 36 31L35 37Q32 46 28 41L27 33L22 29Z" fill="url(#plate)" stroke="#090d0f" stroke-width="1.73"/>
+<ellipse cx="31.5" cy="18.5" rx="10.4" ry="3.3" fill="url(#steel)" stroke="#10181a" stroke-width="0.9"/>
+<path d="M25 18V11Q27 6 32 6.5Q38 7 38.3 12V18Q34 21 25 18Z" fill="url(#cap)" stroke="#0b1112" stroke-width="1.15"/>
+<path d="M27 10L29 8.8L34 9L36 10M25 19L29 20M23 23V27M25 24V27M32 23V28M37 23V26M23 28L27 30H35M29 35L31 37" fill="none" stroke="#a5b7aa" stroke-width="0.8" opacity="0.82"/>
+<path d="M28 10L31 11L35 11.4M13 47L19 50M24 51L31 52" fill="none" stroke="#fffce7" stroke-width="1.1" stroke-dasharray="2 .5 3 .4"/>
+<path d="M8 37q-1 9 8 12l-5-4-1-6zM16 51q10 5 20 3l-11 2zM41 53q8-2 12-7l-1 3-6 3zM51 34l4 4-1 4zM24 28q7 5 15 1l-5 3-5 1zM29 35l5-1-1 3z" fill="#0e1c1c" opacity=".7"/>
+<path d="M13 32l5-3 2 .8-4 .9zM10 41l2 4 4 2-5-1zM19 49l7 1.3-3 1-3-.8zM34 50q10 0 14-2l-5 2.4-6 .7zM47 30q6 2 7 6l-5-4zM27 11q2-4 8 0l-3 1zM24 20q5 3 11 1l-3 1.4-7-.6z" fill="#d9e5d8" opacity=".8"/>
+<path d="M27 23v5m2-5v6m5-6v6m5-7v5M29 34l5-.4M31 39l1-.4M40 45l2-1M23 42l3-3M9 43l2 2" stroke="#0b1616" stroke-width=".74" fill="none"/>
+<path d="M27 16q4 2 8 .4M27 19l6 .5m-3 4v4m6-3v4m-6 3 4 .2M25 53q5 1 13 0M17 46l4-3M51 44l2-2" stroke="#a2b6ac" stroke-width=".54" fill="none"/>
+<path d="M30 31L15 44L20 48L31 36L42 47L46 45L34 34L54 42L55 38L35 30L33 27L15 28L15 30Z" fill="url(#patina)" fill-rule="evenodd" opacity="0.52"/>
+<path d="M5.6 42C5.5 31 18 25.2 32 25C47 25 57.5 32 58 43C58.3 51 47 58 32 58C16 58 5.5 52 5.6 42ZM11 39C11 44 19 48 32 48C45 48 53 44 53 39C53 33 43 29 32 29C21 29 11 33 11 39Z" fill="url(#patina)" fill-rule="evenodd" opacity="0.61"/>
+<path d="M21 18L25 15H39L42 18L41.6 28Q40 30 36 31L35 37Q32 46 28 41L27 33L22 29Z" fill="url(#patina)" fill-rule="evenodd" opacity="0.65"/>
+<path d="M25 18V11Q27 6 32 6.5Q38 7 38.3 12V18Q34 21 25 18Z" fill="url(#patina)" fill-rule="evenodd" opacity="0.47"/>
+</g>
+</svg>

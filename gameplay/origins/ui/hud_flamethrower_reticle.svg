@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<defs>
+  <path id="arc" d="M19.4 30.4A12.7 12.7 0 0 1 30.4 19.4v3A9.9 9.9 0 0 0 22 30.4Z" fill="#f4f4f4" stroke="#211e21" stroke-width="1.15"/>
+</defs>
+<use href="#arc"/>
+<use href="#arc" transform="rotate(90 32 32)"/>
+<use href="#arc" transform="rotate(180 32 32)"/>
+<use href="#arc" transform="rotate(270 32 32)"/>
+</svg>

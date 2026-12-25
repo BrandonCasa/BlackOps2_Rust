@@ -1,0 +1,181 @@
+use bevy::{
+    asset::{AssetLoader, LoadContext, RenderAssetUsages, io::Reader},
+    image::ImageSampler,
+    prelude::*,
+    render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+};
+use resvg::{
+    tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform},
+    usvg,
+};
+use std::io::{Error, ErrorKind};
+
+#[derive(Default, TypePath)]
+pub(super) struct SvgLoader;
+
+impl AssetLoader for SvgLoader {
+    type Asset = Image;
+    type Settings = ();
+    type Error = Error;
+
+    async fn load(
+        &self,
+        reader: &mut dyn Reader,
+        _: &(),
+        _: &mut LoadContext<'_>,
+    ) -> Result<Image, Error> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await?;
+        render(&bytes)
+    }
+
+    fn extensions(&self) -> &[&str] {
+        &["svg"]
+    }
+}
+
+fn render(bytes: &[u8]) -> Result<Image, Error> {
+    let tree = usvg::Tree::from_data(
+        bytes,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+    let size = tree.size();
+    // Supply enough detail for the 720p canvas at 4K, including tiny equipment
+    // icons. The shared 512 × 1024 font atlas tops out at 2048 × 4096.
+    let edge = size.width().max(size.height());
+    let scale = (edge * 4.).clamp(128., 4096.) / edge;
+    let width = (size.width() * scale).round() as u32;
+    let height = (size.height() * scale).round() as u32;
+    let mut pixels = Pixmap::new(width, height)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "invalid SVG dimensions"))?;
+    resvg::render(
+        &tree,
+        Transform::from_scale(scale, scale),
+        &mut pixels.as_mut(),
+    );
+
+    // Filter premultiplied pixels before converting each level to Bevy UI's
+    // straight alpha. The source HUD colors and reticle masks use linear UNORM.
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    let mut data = Vec::with_capacity(width as usize * height as usize * 16 / 3);
+    loop {
+        data.extend(pixels.pixels().iter().flat_map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        }));
+        let (w, h) = (pixels.width(), pixels.height());
+        if w.min(h) <= 8 {
+            break;
+        }
+        let mut next = Pixmap::new(w / 2, h / 2).unwrap();
+        next.draw_pixmap(
+            0,
+            0,
+            pixels.as_ref(),
+            &PixmapPaint {
+                quality: FilterQuality::Bilinear,
+                ..default()
+            },
+            Transform::from_scale(
+                next.width() as f32 / w as f32,
+                next.height() as f32 / h as f32,
+            ),
+            None,
+        );
+        pixels = next;
+        image.texture_descriptor.mip_level_count += 1;
+    }
+    image.data = Some(data);
+    image.sampler = ImageSampler::linear();
+    Ok(image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeSet, fs, path::Path};
+
+    #[test]
+    fn authored_ui_renders_and_matches_catalogs() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("gameplay/origins");
+        let mut paths = BTreeSet::from([root.join("ui/mtl_t6_attach_rfo_reticle.svg")]);
+        for file in ["game.json", "weapons.json"] {
+            let catalog: serde_json::Value =
+                serde_json::from_slice(&fs::read(root.join(file)).unwrap()).unwrap();
+            let entries = catalog.get("content").unwrap_or(&catalog)["ui_assets"]
+                .as_array()
+                .unwrap();
+            for entry in entries {
+                let path = entry["path"].as_str().unwrap();
+                match entry["id"].as_str().unwrap() {
+                    "ui.hud_homing_beacon" => assert_eq!(path, "ui/hud_homing_beacon.svg"),
+                    "ui.menu_zm_map_tomb" | "ui.loadscreen_zombie_le_tombeau" => {
+                        assert!(path.ends_with(".ktx2"))
+                    }
+                    _ => {}
+                }
+                if path.ends_with(".svg") {
+                    paths.insert(root.join(path));
+                }
+            }
+        }
+        for entry in fs::read_dir(root.join("ui")).unwrap() {
+            let file = entry.unwrap().path();
+            if file.extension().is_some_and(|ext| ext == "svg") {
+                assert!(paths.contains(&file), "unused {file:?}");
+            }
+        }
+        for path in paths {
+            let svg = fs::read_to_string(&path).unwrap();
+            assert!(
+                !svg.contains("<image") && !svg.contains("<text"),
+                "{path:?}"
+            );
+            let image = render(svg.as_bytes()).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            let data = image.data.unwrap();
+            let (w, h) = (
+                image.texture_descriptor.size.width,
+                image.texture_descriptor.size.height,
+            );
+            let bytes: u32 = (0..image.texture_descriptor.mip_level_count)
+                .map(|level| 4 * (w >> level) * (h >> level))
+                .sum();
+            assert_eq!(data.len(), bytes as usize, "{path:?}");
+            let base = &data[..(4 * w * h) as usize];
+            assert!(base.chunks_exact(4).any(|p| p[3] != 0), "empty {path:?}");
+            // The reticle stores two additive masks. All other HUD sprites
+            // must let the world show through around the artwork.
+            if !path.ends_with("mtl_t6_attach_rfo_reticle.svg") {
+                assert!(
+                    base.chunks_exact(4).any(|p| p[3] == 0),
+                    "opaque background on {path:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn coverage_is_converted_to_straight_alpha_at_every_level() {
+        let image = render(br#"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"><rect width="32" height="16" fill="red" opacity=".5"/></svg>"#).unwrap();
+        assert_eq!(image.size(), UVec2::new(128, 64));
+        assert!(image.texture_descriptor.mip_level_count > 1);
+        assert!(
+            image
+                .data
+                .unwrap()
+                .chunks_exact(4)
+                .all(|p| p[0..3] == [255, 0, 0] && (127..=128).contains(&p[3]))
+        );
+    }
+}

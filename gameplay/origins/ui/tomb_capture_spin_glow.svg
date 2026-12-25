@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="light">
+      <stop stop-color="#fff" stop-opacity=".65"/>
+      <stop offset=".35" stop-color="#fff" stop-opacity=".71"/>
+      <stop offset=".57" stop-color="#fff" stop-opacity=".91"/>
+      <stop offset=".83" stop-color="#fff"/>
+      <stop offset=".87" stop-color="#fff" stop-opacity=".99"/>
+      <stop offset=".91" stop-color="#fff" stop-opacity=".59"/>
+      <stop offset=".95" stop-color="#fff" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="tip">
+      <stop offset=".23" stop-color="#fff"/>
+      <stop offset=".47" stop-color="#fff" stop-opacity=".88"/>
+      <stop offset=".73" stop-color="#fff" stop-opacity=".31"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <ellipse id="stud" cx="64" cy="20" rx="7" ry="12.8" fill="url(#tip)"/>
+  </defs>
+  <g transform="translate(0 -.69)">
+    <use xlink:href="#stud" transform="rotate(44 64 63.5)"/>
+    <use xlink:href="#stud" transform="rotate(136 64 63.5)"/>
+    <use xlink:href="#stud" transform="rotate(224 64 63.5)"/>
+    <use xlink:href="#stud" transform="rotate(316 64 63.5)"/>
+    <circle cx="64" cy="63.5" r="48.5" fill="url(#light)"/>
+  </g>
+</svg>

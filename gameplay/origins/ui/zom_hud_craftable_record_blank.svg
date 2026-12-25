@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+<linearGradient id="wax" x2="1" y2="1"><stop offset="0" stop-color="#000000"/><stop offset="0.25" stop-color="#040404"/><stop offset="0.5" stop-color="#0a0a0a"/><stop offset="0.75" stop-color="#161616"/><stop offset="1" stop-color="#0d0d0d"/></linearGradient>
+<linearGradient id="flash"><stop offset="0" stop-color="#757575"/><stop offset="0.333" stop-color="#636363"/><stop offset="0.667" stop-color="#434343"/><stop offset="1" stop-color="#0a0a0b"/></linearGradient>
+<linearGradient id="shine"><stop offset="0" stop-color="#050505"/><stop offset="0.333" stop-color="#252525"/><stop offset="0.667" stop-color="#535353"/><stop offset="1" stop-color="#2d2d2d"/></linearGradient>
+<linearGradient id="falloff" x2="0" y2="1">
+<stop stop-color="#080808" stop-opacity="0"/>
+<stop offset=".33" stop-color="#080808" stop-opacity=".02"/>
+<stop offset=".47" stop-color="#080808" stop-opacity=".62"/>
+<stop offset=".5" stop-color="#080808" stop-opacity=".93"/>
+<stop offset=".62" stop-color="#080808" stop-opacity=".3"/>
+<stop offset=".8" stop-color="#080808" stop-opacity="0"/>
+<stop offset="1" stop-color="#080808" stop-opacity=".1"/>
+</linearGradient>
+</defs>
+<g transform="translate(-.11 -.64) scale(1.01)">
+<circle cx="32" cy="32" r="27.22" fill="url(#wax)" stroke="#060508" stroke-width="1.15"/>
+<path d="M5 32A27 27 0 0 1 38.1 5.7L35 19L18.4 32Z" fill="url(#flash)"/>
+<path d="M26 58.32A27 27 0 0 0 58.72 28.12L45.5 30.4L29.3 45Z" fill="url(#shine)"/>
+<path d="M10.7 15.4A27 27 0 0 1 28 5.4L30 18L21 23Z" fill="#fff" opacity=".075"/>
+<path d="M57.5 40.8L45 36L37 44L41.9 57.1A27 27 0 0 0 57.5 40.8Z" fill="#fff" opacity=".04"/>
+<circle cx="32" cy="32" r="27" fill="url(#falloff)"/>
+<g opacity=".28" fill="none" stroke="#08090a" stroke-width=".24">
+<circle cx="32" cy="32" r="14"/>
+<circle cx="32" cy="32" r="15.5"/>
+<circle cx="32" cy="32" r="16.4"/>
+<circle cx="32" cy="32" r="18"/>
+<circle cx="32" cy="32" r="18.9"/>
+<circle cx="32" cy="32" r="20.1"/>
+<circle cx="32" cy="32" r="21"/>
+<circle cx="32" cy="32" r="22.5"/>
+<circle cx="32" cy="32" r="23.6"/>
+<circle cx="32" cy="32" r="25"/>
+<circle cx="32" cy="32" r="26.5"/>
+</g>
+<circle cx="32" cy="32" r="14.7" fill="none" stroke="#050506" stroke-width=".32"/>
+<circle cx="32" cy="32" r="26.9" fill="none" stroke="#08080a" stroke-width=".53"/>
+<path d="M9 21Q12 15 18 11M14.9 25Q17 20 22 17M22 8L23.7 7.4M47 45Q51 41 51.5 36M39 56Q46 54 50.5 49" stroke="#ebece9" stroke-width=".28" opacity=".16" fill="none"/>
+<circle cx="32" cy="32" r="13.86" fill="#0b0b0b"/>
+<circle cx="32" cy="32" r="10.42" fill="#fff"/>
+<circle cx="32" cy="32" r=".93" fill="#2c2c2c"/>
+</g>
+</svg>

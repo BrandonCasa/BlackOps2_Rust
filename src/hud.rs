@@ -4,6 +4,7 @@ use bevy::prelude::*;
 pub(crate) mod native;
 mod origins;
 mod scoreboard;
+mod svg;
 mod widgets;
 
 #[derive(Component)]

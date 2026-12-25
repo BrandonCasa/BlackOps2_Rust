@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <path id="corner" d="M132 9.5H115.5V26"/>
+    <path id="cell" d="M9 62.5H21.75L24.75 65.5V68.5H12.25L9 65.25Z"/>
+    <g id="battery">
+      <use href="#cell"/>
+      <use href="#cell" x="18"/>
+      <use href="#cell" x="36"/>
+    </g>
+    <g id="idle">
+      <use href="#corner"/>
+      <use href="#battery"/>
+    </g>
+    <path id="diamond" d="M139.5 44.5L163.5 68.5L139.5 92.5L115.5 68.5Z"/>
+    <g id="target">
+      <use href="#corner" x="35"/>
+      <path d="M79.8 62L86.5 76.3L93.2 62"/>
+      <use href="#battery" y="25" fill="currentColor"/>
+    </g>
+    <filter id="halo" x="-15%" y="-20%" width="130%" height="140%">
+      <feGaussianBlur stdDeviation="2"/>
+    </filter>
+  </defs>
+  <!-- Opaque mask planes. Red is emission and green is glow in each state. -->
+  <rect width="256" height="256" fill="black"/>
+  <g fill="none" stroke="currentColor" stroke-linejoin="round">
+    <g color="#00ed00" filter="url(#halo)" stroke-width="3.45">
+      <use href="#idle"/>
+      <use href="#target" y="128"/>
+    </g>
+    <use href="#diamond" y="128" color="#00ff00" stroke-width="4.9" filter="url(#halo)"/>
+    <g color="#ffff00" stroke-width="1">
+      <use href="#idle"/>
+      <use href="#target" y="128"/>
+      <use href="#diamond" y="128"/>
+    </g>
+  </g>
+</svg>

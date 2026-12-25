@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<defs>
+  <linearGradient id="metal" x1="0" y1="1" x2=".24" y2=".08">
+    <stop stop-color="#1f1e1f"/><stop offset=".54" stop-color="#302f2e"/><stop offset=".8" stop-color="#605957"/><stop offset="1" stop-color="#86817c"/>
+  </linearGradient>
+  <linearGradient id="arm" x2=".6" y2="1">
+    <stop stop-color="#a6a5a0"/><stop offset=".34" stop-color="#434343"/><stop offset=".7" stop-color="#292c30"/><stop offset="1" stop-color="#111418"/>
+  </linearGradient>
+  <radialGradient id="joint">
+    <stop stop-color="#eacfb0"/><stop offset=".36" stop-color="#ae9c8d"/><stop offset="1" stop-color="#433e3d"/>
+  </radialGradient>
+  <linearGradient id="display" x2="1" y2=".9">
+    <stop stop-color="#303336"/><stop offset=".5" stop-color="#9aabb5"/><stop offset="1" stop-color="#343a3e"/>
+  </linearGradient>
+  <linearGradient id="bore" x1=".2" y1="0" x2="0" y2="1">
+    <stop stop-color="#8f8a80"/><stop offset=".2" stop-color="#a19d97"/><stop offset=".48" stop-color="#666561"/><stop offset=".9" stop-color="#373635"/>
+  </linearGradient>
+  <linearGradient id="rim" x2=".22" y2="1">
+    <stop stop-color="#bbb9b0"/><stop offset=".6" stop-color="#989890"/><stop offset="1" stop-color="#4e4d4b"/>
+  </linearGradient>
+  <g id="gun">
+    <path fill="url(#metal)" stroke="#262626" d="M1-4l27 5 2.8 9.4-3.6 6.5L-1 4Z"/>
+    <path fill="#191918" d="M2 4l5 1.5 1.5-4.9L12-1l-1.8 6.8 9 4.2-5.1-.1-8.7-3.6z"/>
+    <path fill="none" stroke="#e9e1d7" opacity=".63" stroke-width=".46" d="M6.6-2.7l9 2.3m-3.4.7 7.2 2m-15-4.4.9 2.8"/>
+    <path fill="none" stroke="#312e2e" stroke-width=".86" d="M10-2.5l1 4.8L9.6 6m9.1-5.7 1.3 4.2-1 4.1"/>
+    <path fill="url(#bore)" d="M-.1-4.5L12-2q3.4 3.5-1.1 9L-1 4.5Q2 1 0-4Z"/>
+    <path fill="#22201f" opacity=".8" d="M5.1-3.5Q9 1 4 5.6l.8.1Q9.7 1.4 5.5-3.4zm5 1.1q3.6 4-.6 9l.6.1q4.3-5.3.5-9Z"/>
+    <path fill="#e9e6de" opacity=".36" d="M3.5-3.2l6.5 1.5 1.1 1.4-7.6-2.1zM3.8-1l3.9 1-1.9.6L4 0Z"/>
+    <ellipse rx="4.2" ry="4.6" fill="#121313" stroke="url(#rim)" stroke-width="1.35"/>
+    <ellipse cx="-.25" cy=".4" rx="3.2" ry="3.5" fill="#030404"/>
+    <path fill="none" d="M-4.4-.7Q-3.5-5.5 1.2-4.7" stroke="#e1ddcf" stroke-width=".37"/>
+    <path fill="#b0aaa6" d="M2-3.1l9 2.4-1 .7-6.7-1.7z"/>
+  </g>
+</defs>
+<path fill="url(#arm)" d="M47 103l.8-23 2.6-4.7 30-11.5 1.7-5.8h5l.7 10.6 8.2 10 1.7 19-8.1 5.6-16.4-1.8v6.3H53z"/>
+<path fill="none" stroke="#292b2d" stroke-width="3.2" d="M78 83l41-1 5-11"/>
+<path fill="url(#display)" stroke="#24272b" stroke-width="1.5" d="M96 61l12-10 6 2 12.4 14.4-13.2 10.3z"/>
+<path fill="#6e808c" d="M98 62l6-4 9.1 10.9 8.6-5-6.6 9.3z"/>
+<path fill="url(#arm)" stroke="#353434" d="M17 33l13-5 19 24 23 7.4q13 7.6 7 25l-18 4-13-12-6-5-9-1-4 2-4-3-13-1-6-9z"/>
+<path d="M63 57q12-2 15 15l-1.7 9M72 59l2 6" fill="none" stroke="#e7ae39" stroke-width="2"/>
+<use href="#gun" transform="translate(16 34) rotate(19)"/>
+<use href="#gun" transform="translate(7 51) rotate(5)"/>
+<use href="#gun" transform="translate(25.5 50) rotate(10)"/>
+<path fill="url(#metal)" stroke="#282623" d="M25 28l6 1 20 27 15 2 5 10-4 8-18-2-9-7 3-13z"/>
+<path fill="none" stroke="#9e8d80" stroke-width="1.5" d="M33 33l11 13 6 11 13 3 6 8"/>
+<circle cx="53" cy="64" r="7.8" fill="url(#joint)"/>
+<path fill="#d0bcad" d="M38 39l10 13-4-3-8-10zm13 20 5 2v3h-6z"/>
+<path fill="#33353c" d="M48 83l6-7 2 25 11 1v5H51zm35-8h5v2h-5zm-20 14h13v2H63z"/>
+<path fill="#121417" d="M59 91h19v5H59zm22-4h10v10H81z"/>
+<defs>
+  <radialGradient id="rivet" cx=".38" cy=".27" r=".73">
+    <stop stop-color="#ddd5ca"/><stop offset=".54" stop-color="#82786c"/><stop offset=".7" stop-color="#352f2a"/><stop offset="1" stop-color="#111114"/>
+  </radialGradient>
+  <g id="screw">
+    <circle r="1.25" fill="url(#rivet)" stroke="#24221f" stroke-width=".13"/>
+    <path stroke="#282722" stroke-width=".23" d="M-.65.3.5-.58"/>
+    <path fill="#f5e9dc" d="M-.9.7q.7.7 1.7.2l-.5.4h-.8z"/>
+  </g>
+  <g id="chips">
+    <path fill="#160f0c" opacity=".45" d="M0 0l1.3.3-.4 1-.6-.5zm3 1.6.8.2-.1.7-.5-.1zm1.2-2 1.3.1.2.6-1.4-.4zM2-1.2l.2-.5.5.7zm-4.1-.4 1.7.2.2.5-1.2-.1zm.1 2.9.2-.8.6 1.3zm6.3 2.1.8.3-1.6-.1z"/>
+    <path fill="#fcf4dc" opacity=".64" d="M.2 1l1 .6-.7.1zm2.6 1.3 1 .2-.7.1zM4.2.1 6 .4 5 .6zm-6.1-1.3 1 .8-.7-.1zm2.5 4.1 1.3.2 1.3.6-1.7-.4z"/>
+    <path stroke="#efe5d7" stroke-width=".13" opacity=".63" d="M-.7.4l2.9.8m.6.1 1.4.3m-1.4-.8 2 .5"/>
+  </g>
+</defs>
+<defs>
+  <linearGradient id="bearing" x2=".42" y2="1">
+    <stop stop-color="#c4b9a6"/><stop offset=".41" stop-color="#73665b"/><stop offset=".72" stop-color="#322e2c"/><stop offset="1" stop-color="#1a1919"/>
+  </linearGradient>
+</defs>
+<path fill="url(#bearing)" d="M42 61l3-6 5 3-.6 3.7-4 2.8 4.7 3.5 3 3.9 9 1.7-7.7 2.1-9.7-5.1-3-2.1zm14.1-5.6 7.1.9 3.2 6.8L74 71l-4 5-13.1 2.4 5.4-4.7L68 72zM72 59l6 1.8 5 5.6-1 7-4-6.4z"/>
+<path fill="#716b65" d="M29 31l4.8 2.7 7.3 10.8-8.8-8zm29 32 7.8 4.3 1.7 3-6.4.8-5.7-3zM9 59l4 5.6 13.5 3-10.9-.7-6-3.5z"/>
+<path fill="#353333" d="M9 60q7 6.1 12.9 5.6L41 67l-1.7 3-14.6-2.2-9.4-.5zm27-11 5.2 7.6L41 61l-4.8 3.7 2.7-6.7zm11 4.4 2.6 2.3L46 61l-2-1zm6.9-1.2L61 56l-2.7 3.2-3.2-1.6z"/>
+<path fill="#fff0df" opacity=".74" d="M42.6 46.4l2.7 2.1 1.9 4-2.6-2.1zm8.9 12.7 4.1 1.5-.7 2.7-1.2-.3zm6.9 4.3 4 2.2 1 2.7-3.8-2.2zm6.4-5.6 3.8 1.2-1.4 1.6z"/>
+<path fill="#d79826" d="M69 56.6l3.5.9 1.2 6.1 3.3 1.5 2.6 6.1-1.5 7.8-2.5 1.6 1.6-10.2-3.7-5.5-.9-5.7zm-13.6 21 3.9 5.7-2.6-1.3z"/>
+<path fill="#3e3f43" d="M47 84l4-6 2-1.7 1.7 22.8 8.1 3.3-.1 5.2-8-1.2-1-2.7-4.7-1.2zm9 2.3 17 1.4 5.5-4.1-.6 4.2-2.7 2.2H58zm25-21.1 2.7-6.1 3-.2-1.3 5.7 3.1 5.4-7-1zm5.9 8.6 5 2.6 3.4 3-7.4-.1z"/>
+<path fill="#131415" d="M55.6 93l20.3-.2.2 5.7-17.5-1.2zm22 10 1.3-12.7 4.9-5 8.4.5 5.4 8.5-3.2 5.2-7.8 4.4z"/>
+<path stroke="#42454a" stroke-width="1.2" fill="none" d="M51 83l1 20m7-11h18l5-5.4h9m-9-4.6 33-1.6m-31.4 10.7 6.3-1.4 2.8 4.4-5.4 5.8m-2.2-32.4 4.1 6.6"/>
+<path fill="#242b30" d="M112 74l12.5-8.1-1.2 6.6 2.4 2.1-5.5 9-6.6-2.8zM97 59l6-2.9 10 10.7 8.9-2.1-6.9 6.7-12.1-12.3z"/>
+<path fill="#a2adb5" d="M110 53l5 2 6.7 8.6-6-4.7zm-13 7 4.9-4.7 3.9 2.1-5.3.5zm15 6 5-2.8 1.4 1.3-5.1 2.8z"/>
+<use href="#screw" transform="translate(52.4 64.8) rotate(0) scale(2.35)" opacity="1"/>
+<use href="#screw" transform="translate(71.6 73.3) rotate(0) scale(1.2)" opacity="1"/>
+<use href="#screw" transform="translate(117.9 78.3) rotate(0) scale(2.6)" opacity="1"/>
+<use href="#screw" transform="translate(87 94.3) rotate(0) scale(1.4)" opacity="1"/>
+<use href="#screw" transform="translate(81.3 74) rotate(0) scale(0.78)" opacity="1"/>
+<use href="#chips" transform="translate(20 34) rotate(34) scale(0.68)" opacity="0.53"/>
+<use href="#chips" transform="translate(29 54) rotate(69) scale(0.45)" opacity="0.53"/>
+<use href="#chips" transform="translate(14 53) rotate(1) scale(0.8)" opacity="0.53"/>
+<use href="#chips" transform="translate(42 47) rotate(61) scale(0.6)" opacity="0.53"/>
+<use href="#chips" transform="translate(49 69) rotate(21) scale(0.8)" opacity="0.53"/>
+<use href="#chips" transform="translate(62 66) rotate(45) scale(0.6)" opacity="0.53"/>
+<use href="#chips" transform="translate(72 74) rotate(-25) scale(0.5)" opacity="0.53"/>
+<use href="#chips" transform="translate(60 89) rotate(9) scale(0.7)" opacity="0.53"/>
+<use href="#chips" transform="translate(86 79) rotate(67) scale(0.6)" opacity="0.53"/>
+<use href="#chips" transform="translate(111 59) rotate(31) scale(0.57)" opacity="0.53"/>
+<use href="#chips" transform="translate(121 73) rotate(-27) scale(0.48)" opacity="0.53"/>
+<path fill="#16181a" opacity=".28" d="M48 83l6-5 8 16.3 7 7.3-1 5.1-10.7.3-10.2-4z"/>
+<path fill="#282623" d="M8 59l19 4.9 10.5-.1 5.3 3.5-3.6 2.4L14 68l-4-3.6z"/>
+<path fill="#4b4846" d="M10 64l4.7 3 16.7.3 6 .9-13.4.7-11-.8z"/>
+<path fill="#6f6660" d="M38 38l8.1 10.4 3.5 5-2 1.2-4.8-7.4zm19.4 18 4.5.1 8.5 4.6 6 9.3-4.7-3.3-3.7-4.2zm7.1 17.1 3.4.6 5.2-3.3-.2 4.7-6 2.1-5.7-.2z"/>
+<path fill="#d7c9b7" d="M45.2 45l3.3 4.2 1.2 4.9-2.4-3.9zm15.9 17.4 4.4 2.5 2.2 3.6-6-1.7zm-9.5 3.5 4.4.4-1.7 1.4-3.1-.6z"/>
+<path fill="#525356" d="M78 67l4 3 1.3 5.6-3.3-1.1-.9-4.8zm2.4 15.2 6 1.1 4.3-.3 1.3 1.4-11.2 1.2zM53 80l2 .4 1.5 2.8-2.7 2.7zm17 8.5 8.4-3.5-2.3 3.6-7 1.2z"/>
+<path fill="#e4b452" d="M65 56.2l6.2.1 1.5 1.6-5 .2zM77 68l3 2.3-.7 6.5-2-.6zM59 84l2 1.1-3 .2z"/>
+<path stroke="#707277" fill="none" stroke-width=".71" d="M90 76l4 5 3 .3M105 57l8 8 8-1m-5 10 5-5m-3.6 3.8-5.1 7.4M82.7 85.6l8.5.3m-28.4 3.6h9.4m8.9 1.3-1.2 5"/>
+<path opacity=".52" fill="#252729" d="M84 90l4.9.1 2.6 4-2.8 4.7-6.8-4.4z"/>
+<path fill="#78868f" d="M99 61l5-1.4 8 9-3.3 3zm9-6.5 5.4-.4 6.3 7.4-4 1.5z"/>
+<path fill="#111314" opacity=".6" d="M12 46l11.2 5.9.9 5.4L15 55.2zm3.9-5.3 8.1 1.4-1.1 3.9-6.6-2.4z"/>
+<g fill="none" stroke-linejoin="round">
+  <path stroke="#615c56" stroke-width="1.3" d="M27 29l4 .6 3 4.8 2.2.8 2 4.1 3 1.8 1.7 4.5 4.8 3.3.6 3.2"/>
+  <path stroke="#c8b9a9" stroke-width=".62" d="M32 32l3.3 3.9m1.1.2 3 4m.3 1 2.7 3.8m1.2 1.1 3.9 4.4"/>
+  <path stroke="#6e6e69" stroke-width=".56" d="M64 60l6.5 2 2 4.8 2.7 1.3 1 4.7M59 87.8l14.4.1 4.6-3.7m5.1-2.8 14.1-.2m2 0 12.4-.4"/>
+  <path stroke="#2b2e30" stroke-width="1.1" d="M51 83l1.5 21.5m3-14 1.4 14m2-10 1 12m3-7 .3 7m3.1-6.3.2 6.4"/>
+  <path stroke="#56595a" stroke-width=".45" d="M50 83l1.4 21M55 94l.6 9.9m2.9-5.9.5 7m2.9-5 .2 6M90 74l4.4 5.3-.4 6.4 1.3 5.3-1.6 5"/>
+</g>
+<path fill="#6e6860" d="M62 73l4.5-1.3 3.4 2-1.3 2.2-3 .4zm14.9-12.6 3 1.7 4.2 7.4-3.1-.3z"/>
+<path fill="#2a2d30" d="M85 87h5l1.5 3.1-3.2-1.5-4 .5zM61 96l15 .1 4-4-.2 4-4 3.5H64zM56.6 80l6.2 4.3 8-.1-8.1 2.3-4.2-.7z"/>
+<path fill="#ffd36c" d="M69 57l3.2.6 1 5.1 3.7 2.2-.1 1.9-4.7-3.1-1-4.9zm8.4 12 1.1.6-.7 6.3-1.1.7z"/>
+<use href="#chips" transform="translate(112 58) rotate(48) scale(.84)" opacity=".73"/>
+<use href="#chips" transform="translate(53 95) rotate(82) scale(.75)" opacity=".48"/>
+<use href="#chips" transform="translate(66 77) rotate(22) scale(.76)" opacity=".6"/>
+<path fill="#8e969d" opacity=".19" d="M48 82l4-4 4 8 5 2 15 .3 6-4 10 1 4 9-7 7-15-1v7H53l-6-5z"/>
+<path fill="#9eafb8" opacity=".2" d="M98 61l10-9 6 2 11 13-10 10zm19 19 6-11 2 6-5 9z"/>
+</svg>

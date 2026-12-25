@@ -71835,19 +71835,19 @@
   "ui_assets": [
     {
       "id": "ui.hud_flamethrower_reticle",
-      "path": "images/hud_flamethrower_reticle.png"
+      "path": "ui/hud_flamethrower_reticle.svg"
     },
     {
       "id": "ui.reticle_center_cross",
-      "path": "images/center_cross.png"
+      "path": "ui/center_cross.svg"
     },
     {
       "id": "ui.reticle_m203",
-      "path": "images/m203_reticle.png"
+      "path": "ui/m203_reticle.svg"
     },
     {
       "id": "ui.reticle_side_small",
-      "path": "images/side_small.png"
+      "path": "ui/side_small.svg"
     }
   ],
   "definitions": [

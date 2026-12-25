@@ -40,7 +40,7 @@ For an existing checkout: `git pull --ff-only`, then `git submodule update --ini
 
 ## Assets
 
-You need your own **BO2 Zombies + Origins/Apocalypse** installation. Game assets
+You need your own **BO2 Zombies + Origins/Apocalypse** installation. Original game files
 are not included. Export requires Python 3, Node.js/npm, and 7-Zip at
 `C:\Program Files\7-Zip\7z.exe`.
 
@@ -56,8 +56,22 @@ tools to `target/tools`, and extraction reports to `target/reports`.
 **Fresh exports still need manual work:** FX recovery uses separate local research
 inputs through `tools/export_fx.py` and `tools/export_fx_shaders.py --research`.
 Those inputs are not included. A clone and successful build do not supply a complete
-playable asset set. Cargo stages authored gameplay JSON; it does not extract game files.
+playable asset set. Cargo stages authored gameplay JSON and SVGs. It does not extract game files.
 Preserve local assets and tools before cleaning `target`.
+
+### HUD artwork
+
+Edit the SVGs in `gameplay/origins/ui/`. The UI entries in `game.json` and
+`weapons.json` choose the source for each image. Keep illustrations, photographic
+overlays and texture masks on their original paths when drawing them as shapes
+would lose detail. The rangefinder uses a separate two-state SVG atlas.
+
+Bevy loads SVGs through resvg on demand and caches the resulting textures with
+filtered mip levels. Author outlines with a viewBox and explicit dimensions.
+Use paths for lettering and keep the font atlas aligned to its 512 × 1024 design
+grid. Run `cargo test --locked --features dev-tools --lib hud::svg` to render and
+check the set. For a custom asset root, copy `ui/`, `game.json` and `weapons.json`
+together from `target/assets/` after building.
 
 ## Build and run
 

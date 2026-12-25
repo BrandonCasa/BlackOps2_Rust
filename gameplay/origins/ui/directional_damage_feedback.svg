@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="falloff" x2="0" y2="1">
+      <stop stop-color="#ffd718" stop-opacity=".52"/>
+      <stop offset=".74" stop-color="#ffd718" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#ffd718" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#falloff)" d="M17.5 12.6Q32 1.1 46.5 12.6L41.5 19.5Q32 17.5 22.5 19.5Z"/>
+</svg>
