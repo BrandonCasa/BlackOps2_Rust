@@ -257,6 +257,7 @@ enum TransitPhase {
 }
 #[derive(Component)]
 pub(crate) struct RobotTransit {
+    shake_delay: f32,
     phase: TransitPhase,
     remaining: f32,
     from: Vec3,
@@ -1054,6 +1055,7 @@ fn foot_events(
                 foot.entered = true;
                 commands.entity(owner).insert((
                     RobotTransit {
+                        shake_delay: 1.5,
                         phase: TransitPhase::Enter,
                         remaining: 4.,
                         from: body.translation,
@@ -1074,6 +1076,10 @@ fn foot_events(
                     &mut mobility,
                     Vec3::new(-71.5264, -24.1808, 60.96),
                 );
+                rumble.write(crate::actions::Rumble::player(
+                    body.translation - Vec3::Y * player.height * 0.5,
+                    3,
+                ));
                 crate::audio::emit(
                     &mut commands,
                     "zmb_bot_elevator_ride_up",
@@ -1098,12 +1104,9 @@ fn foot_events(
                         &mut mobility,
                         &game,
                     );
-                    rumble.write(crate::actions::Rumble {
-                        origin: body.translation,
-                        radius: 1.,
-                        seconds: 7.,
-                        strength: 2.,
-                    });
+                    commands
+                        .entity(owner)
+                        .insert(crate::actions::ShellShock::explosion(&time, 7000));
                 }
                 crate::audio::emit(
                     &mut commands,
@@ -1149,7 +1152,7 @@ fn shake(
     time: Res<Time<Fixed>>,
     robots: Res<Robots>,
     mut shakes: Query<(Entity, &mut RobotShake)>,
-    players: Query<(Entity, &Transform, &Vitality, Has<RobotTransit>), With<Player>>,
+    players: Query<(Entity, &Player, &Transform, &Vitality, Has<RobotTransit>)>,
     mut rumble: MessageWriter<crate::actions::Rumble>,
 ) {
     for (entity, mut shake) in &mut shakes {
@@ -1157,7 +1160,8 @@ fn shake(
         if shake.remaining > 0. {
             continue;
         }
-        for (player, pose, health, transit) in &players {
+        for (player, body, pose, health, transit) in &players {
+            let feet = pose.translation - Vec3::Y * body.height * 0.5;
             if health.state() != LifeState::Standing || transit {
                 continue;
             }
@@ -1166,7 +1170,7 @@ fn shake(
             } else if let Some(occupancy) = robots.occupancy.filter(|o| o.player == player) {
                 (occupancy.robot == shake.robot).then_some(2)
             } else {
-                let distance = pose.translation.distance(shake.origin) / 0.0254;
+                let distance = feet.distance(shake.origin) / 0.0254;
                 if distance < 1500. {
                     Some(3)
                 } else if distance < 3000. {
@@ -1178,12 +1182,7 @@ fn shake(
                 }
             };
             if let Some(band) = band {
-                rumble.write(crate::actions::Rumble {
-                    origin: pose.translation,
-                    radius: 100. * 0.0254,
-                    seconds: if band == 1 { 1. } else { 1.5 },
-                    strength: [0., 0.1, 0.3, 0.6][band],
-                });
+                rumble.write(crate::actions::Rumble::player(feet, band));
             }
         }
         commands.entity(entity).despawn();
@@ -1336,6 +1335,7 @@ fn start_eject(
 ) {
     commands.entity(owner).insert((
         RobotTransit {
+            shake_delay: 0.,
             phase: if manual {
                 TransitPhase::Tube
             } else {
@@ -1574,6 +1574,18 @@ fn transit(
             }
         }
         player.velocity = Vec3::ZERO;
+        travel.shake_delay -= dt;
+        if travel.shake_delay <= 0. && !matches!(travel.phase, TransitPhase::Landing) {
+            let feet = pose.translation - Vec3::Y * player.height * 0.5;
+            let mut pulse = crate::actions::Rumble::player(feet, 1);
+            if matches!(travel.phase, TransitPhase::Enter) {
+                pulse.strength = 0.2;
+                travel.shake_delay += 0.15;
+            } else {
+                travel.shake_delay += 0.2;
+            }
+            rumble.write(pulse);
+        }
         travel.remaining = (travel.remaining - dt).max(0.);
         let elapsed = match travel.phase {
             TransitPhase::Enter => 4.,
@@ -1698,12 +1710,10 @@ fn transit(
                         &mut mobility,
                         &game,
                     );
-                    rumble.write(crate::actions::Rumble {
-                        origin: point,
-                        radius: 12.7,
-                        seconds: 2.5,
-                        strength: 2.,
-                    });
+                    rumble.write(crate::actions::Rumble::player(point, 3));
+                    commands
+                        .entity(owner)
+                        .insert(crate::actions::ShellShock::explosion(&time, 2500));
                     crate::native_fx::emit(
                         &mut commands,
                         "maps/zombie_tomb/fx_tomb_beacon_exp",

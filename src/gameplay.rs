@@ -157,7 +157,7 @@ pub(crate) fn combat(
         &crate::solo_revive::PerkInventory,
         Has<crate::actions::HandReservation>,
         &crate::crafting::BuildableInventory,
-        &crate::movement::MotionFeedback,
+        &mut crate::movement::MotionFeedback,
         Has<crate::robots::StompReaction>,
         Has<crate::robots::RobotTransit>,
         Has<crate::tank::TankRescue>,
@@ -199,7 +199,7 @@ pub(crate) fn combat(
         perks,
         reserved,
         buildables,
-        feedback,
+        mut feedback,
         stomp,
         robot_transit,
         tank_rescue,
@@ -269,13 +269,8 @@ pub(crate) fn combat(
         dt,
         &definition.content.weapons,
     );
-    let eye = player.eye_height;
-    let origin = transform.translation + Vec3::Y * (eye - player.height * 0.5);
-    let rotation = Quat::from_rotation_y(
-        player.yaw + inventory.recoil.x + feedback.view_angles.y.to_radians(),
-    ) * Quat::from_rotation_x(
-        (player.pitch + inventory.recoil.y - feedback.view_angles.x.to_radians()).clamp(-1.5, 1.5),
-    );
+    let origin = player.eye(transform);
+    let rotation = feedback.aim_rotation(&player);
     for emission in emissions {
         let (melee, damage, weapon_id, weapon_index) = match emission {
             WeaponEmission::Ads { weapon, aiming } => {
@@ -420,6 +415,12 @@ pub(crate) fn combat(
                                 effects.explosion_pose(hand, forward),
                             );
                         }
+                        commands.write_message(crate::actions::Rumble {
+                            origin: transform.translation - Vec3::Y * player.height * 0.5,
+                            radius: 300. * 0.0254,
+                            seconds: 0.5,
+                            strength: 0.5,
+                        });
                         for hit in &impacts.0[start..] {
                             if let (Some(point), Some(effect)) = (hit.point, &weapon.effects.melee)
                             {
@@ -446,18 +447,12 @@ pub(crate) fn combat(
         } else {
             weapon.map_or(1, |w| w.mechanics.pellets)
         };
-        let (origin, rotation) = if !melee && weapon_id.0.starts_with("weapon.staff_") {
-            (
-                origin + feedback.view_bob(player.yaw, 1.),
-                feedback.view_rotation(&player, inventory.recoil),
-            )
-        } else {
-            (origin, rotation)
-        };
         let direction = Dir3::new(rotation * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z);
         let spread = weapon.map_or(0., |w| inventory.spread_angle(w, player.eye_height));
         if !melee && let Some(weapon) = weapon {
-            inventory.recoil_impulse(weapon, session.shots.wrapping_mul(31) as u64);
+            inventory.shot_spread(weapon);
+            let seed = crate::weapons::sample(session.shots as u64);
+            feedback.fire(weapon, &inventory, (seed * u32::MAX as f32) as u32);
         }
         let copies = if melee {
             1

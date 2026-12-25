@@ -116,7 +116,13 @@ impl InteractionSearch {
 fn begin_search(
     mut search: ResMut<InteractionSearch>,
     input: Res<GameInput>,
-    players: Query<(Entity, &Player, &Transform, &Vitality, &WeaponInventory)>,
+    players: Query<(
+        Entity,
+        &Player,
+        &Transform,
+        &Vitality,
+        &crate::movement::MotionFeedback,
+    )>,
 ) {
     search.best = None;
     search.native_trigger = None;
@@ -124,17 +130,15 @@ fn begin_search(
     if !input.use_held {
         search.locked = None;
     }
-    let Ok((owner, player, body, health, inventory)) = players.single() else {
+    let Ok((owner, player, body, health, feedback)) = players.single() else {
         return;
     };
     if health.state() != LifeState::Standing {
         return;
     }
     search.owner = owner;
-    search.eye = body.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    search.forward = Quat::from_rotation_y(player.yaw + inventory.recoil.x)
-        * Quat::from_rotation_x((player.pitch + inventory.recoil.y).clamp(-1.5, 1.5))
-        * Vec3::NEG_Z;
+    search.eye = player.eye(body);
+    search.forward = feedback.aim_rotation(player) * Vec3::NEG_Z;
 }
 
 fn resolve_focus(

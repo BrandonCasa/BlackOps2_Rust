@@ -524,6 +524,7 @@ pub struct PanzerWaves {
     pub spawned: u32,
     pub killed: u32,
     pub fire_part_dropped: bool,
+    foot_shake_delay: f32,
     wave_count: u32,
     timer: f32,
     activated: bool,
@@ -539,6 +540,7 @@ impl Default for PanzerWaves {
             spawned: 0,
             killed: 0,
             fire_part_dropped: false,
+            foot_shake_delay: 0.,
             wave_count: 0,
             timer: 0.,
             activated: false,
@@ -974,6 +976,7 @@ fn behavior(
         .filter_map(|(_, p, ..)| p.tank_tag)
         .collect();
     let dt = time.delta_secs();
+    waves.foot_shake_delay = (waves.foot_shake_delay - dt).max(0.);
     for event in received.read() {
         if let Ok((entity, mut panzer, pose, _, health, armor, _)) =
             panzers.get_mut(event.impact.target)
@@ -1121,24 +1124,25 @@ fn behavior(
                             Transform::IDENTITY,
                         );
                     }
-                    if let Ok((_, _, player_pose, _, _, _, _, _, _, _)) = players.single()
-                        && (player_pose.translation.y - pose.translation.y).abs() < 100. * 0.0254
+                    if waves.foot_shake_delay == 0.
+                        && let Ok((_, player, player_pose, ..)) = players.single()
                     {
-                        rumble.write(crate::actions::Rumble {
-                            origin: pose.translation,
-                            radius: 1500. * 0.0254,
-                            seconds: 0.1,
-                            strength: if player_pose
-                                .translation
-                                .xz()
-                                .distance(pose.translation.xz())
-                                < 750. * 0.0254
-                            {
-                                0.35
-                            } else {
-                                0.25
-                            },
-                        });
+                        let origin = pose.translation - Vec3::Y * 1.2;
+                        let feet = player_pose.translation - Vec3::Y * player.height * 0.5;
+                        let distance = feet.xz().distance(origin.xz()) / 0.0254;
+                        if (feet.y - origin.y).abs() < 100. * 0.0254
+                            && distance < 1500.
+                            && distance != 750.
+                        {
+                            let close = distance < 750.;
+                            rumble.write(crate::actions::Rumble {
+                                origin,
+                                radius: if close { 750. } else { 1500. } * 0.0254,
+                                seconds: 0.1,
+                                strength: if close { 0.35 } else { 0.25 },
+                            });
+                            waves.foot_shake_delay = 0.1;
+                        }
                     }
                 }
                 event => {
@@ -1697,7 +1701,14 @@ fn behavior(
             }
             PanzerPhase::ShieldBreak(remaining) => {
                 if remaining <= dt {
-                    shield.shield_health = shield.shield_health.saturating_sub(1);
+                    if shield.shield_health > 0 {
+                        shield.shield_health -= 1;
+                        crate::actions::Rumble::shield(
+                            &mut commands,
+                            player_pose.translation - Vec3::Y * player.height * 0.5,
+                            shield.shield_health == 0,
+                        );
+                    }
                     if shield.shield_health == 0 {
                         shield.shield_held = false;
                         shield.owned.remove("tomb_shield_zm");
@@ -1732,6 +1743,11 @@ fn behavior(
                         shield.shield_health = shield
                             .shield_health
                             .saturating_sub(crate::crafting::SHIELD_HEALTH - 1);
+                        crate::actions::Rumble::shield(
+                            &mut commands,
+                            player_pose.translation - Vec3::Y * player.height * 0.5,
+                            shield.shield_health == 0,
+                        );
                         if shield.shield_health == 0 {
                             shield.shield_held = false;
                             shield.owned.remove("tomb_shield_zm");
@@ -1751,7 +1767,6 @@ fn behavior(
                             player.prone = false;
                             player.crouched = false;
                             player.eye_height = game.tuning.eye_height;
-                            mobility.previous_eye = player.eye_height;
                             mobility.stance = crate::movement::Stance::Standing;
                             mobility.stance_eye = default();
                         }
@@ -1926,6 +1941,12 @@ fn deaths(
             "maps/zombie_tomb/fx_tomb_mech_death",
             Transform::from_translation(explosion),
         );
+        commands.write_message(crate::actions::Rumble {
+            origin: explosion,
+            radius: 256. * 0.0254,
+            seconds: 1.,
+            strength: 0.5,
+        });
         crate::audio::emit(
             &mut commands,
             "zmb_ai_mechz_death_explode",

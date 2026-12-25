@@ -180,7 +180,7 @@ fn tick(
     mut session: ResMut<Session>,
     quest: Res<MainQuest>,
     parts: Res<crate::environment::parts::Parts>,
-    players: Query<&Transform, (With<crate::player::Player>, Without<Divider>)>,
+    players: Query<(&Transform, &crate::player::Player), Without<Divider>>,
     mut walls: Query<(Entity, &mut Divider, &mut Transform, &mut Visibility)>,
     mut impacts: MessageWriter<ChamberImpact>,
     mut rumble: MessageWriter<crate::actions::Rumble>,
@@ -197,9 +197,12 @@ fn tick(
                 crate::environment::parts::PartState::Available { .. }
             )
     });
-    let occupied = players
-        .iter()
-        .any(|p| (p.translation - CENTER).with_y(0.).length_squared() < 45.72_f32.powi(2));
+    let occupant = players.iter().find_map(|(pose, player)| {
+        let feet = pose.translation - Vec3::Y * player.height * 0.5;
+        (feet.xz().distance_squared(CENTER.xz()) < 45.72_f32.powi(2)).then_some(feet)
+    });
+    let occupied = occupant.is_some();
+    let mut impact = false;
     let stopped = quest.enabled && quest.stage == QuestStage::Complete;
     let startup = chamber.startup;
     chamber.startup = (startup - dt).max(0.);
@@ -251,13 +254,11 @@ fn tick(
         }
         if previous > 0. && wall.elevation == 0. {
             impacts.write(ChamberImpact { wall: entity });
-            rumble.write(crate::actions::Rumble {
-                origin: CENTER,
-                radius: 45.72,
-                seconds: 0.1,
-                strength: 2.,
-            });
+            impact = true;
         }
+    }
+    if impact && let Some(feet) = occupant {
+        rumble.write(crate::actions::Rumble::player(feet, 2));
     }
 }
 fn connectivity(

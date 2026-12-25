@@ -343,7 +343,14 @@ fn actions(
                 position.translation,
                 0.8,
             );
-            equipment.shield_health = equipment.shield_health.saturating_sub(100);
+            if equipment.shield_health > 0 {
+                equipment.shield_health = equipment.shield_health.saturating_sub(100);
+                crate::actions::Rumble::shield(
+                    &mut commands,
+                    pose.translation - Vec3::Y * player.height * 0.5,
+                    equipment.shield_health == 0,
+                );
+            }
         }
         if equipment.shield_health == 0 {
             equipment.owned.remove("tomb_shield_zm");

@@ -812,11 +812,14 @@ fn camera_tag_pose(local: Mat4) -> Transform {
 fn camera_pose(
     state: Res<State<GameState>>,
     rigs: Query<&Rig>,
-    inventories: offhand::Inventories,
+    owners: offhand::Owners,
     definition: Option<Res<GameDefinition>>,
+    time: Res<Time<Fixed>>,
+    shocks: Query<&crate::actions::ShellShock>,
     mut poses: ParamSet<(
-        Query<(&Transform, Option<&ChildOf>)>,
-        Query<(&mut Transform, Option<&ViewModelGroup>, Option<&GameCamera>)>,
+        Query<&Transform>,
+        Query<&mut Transform, With<GameCamera>>,
+        Query<(&ViewModelGroup, &mut Transform)>,
     )>,
 ) {
     if !matches!(
@@ -825,74 +828,77 @@ fn camera_pose(
     ) {
         return;
     }
-    let Some(definition) = definition else {
+    let (Some(definition), Ok((owner, inventory, lethal, tactical, mines, overrides))) =
+        (definition, owners.single())
+    else {
         return;
     };
-    let mut eyes = Vec::new();
-    for rig in &rigs {
-        if !rig.arms || rig.left || rig.knife || !rig.ready || rig.camera_chain.is_empty() {
-            continue;
-        }
-        let Ok((inventory, lethal, tactical, mines, overrides)) = inventories.get(rig.owner) else {
-            continue;
-        };
-        let selected = offhand::selection(lethal, tactical, mines, overrides, &definition);
-        let visible = selected
-            .as_ref()
-            .map(|s| &s.weapon)
-            .or_else(|| inventory.active().map(|w| &w.definition));
-        if visible != Some(&rig.weapon) {
-            continue;
-        }
-        {
+    let selected = offhand::selection(lethal, tactical, mines, overrides, &definition);
+    let visible = selected
+        .as_ref()
+        .map(|s| &s.weapon)
+        .or_else(|| inventory.active().map(|w| &w.definition));
+    let weapon = visible.and_then(|id| definition.content.weapons.iter().find(|w| &w.id == id));
+    let ads = if selected.is_some() {
+        0.
+    } else {
+        inventory.ads
+    };
+    let eye = rigs
+        .iter()
+        .find(|rig| {
+            rig.owner == owner
+                && rig.arms
+                && !rig.left
+                && !rig.knife
+                && rig.ready
+                && !rig.camera_chain.is_empty()
+                && visible == Some(&rig.weapon)
+        })
+        .map_or(Transform::IDENTITY, |rig| {
             let transforms = poses.p0();
             let mut local = Mat4::IDENTITY;
             for &joint in &rig.camera_chain {
-                let (pose, _) = transforms.get(joint).expect("Bound viewmodel camera joint");
-                local = pose.to_matrix() * local;
+                local = transforms
+                    .get(joint)
+                    .expect("Bound viewmodel camera joint")
+                    .to_matrix()
+                    * local;
             }
-            let eye = camera_tag_pose(local * Mat4::from_quat(rig.bind_rotation.inverse()));
-            eyes.push((
-                rig.owner,
-                eye,
-                if selected.is_none() {
-                    inventory.ads
-                } else {
-                    0.
-                },
-                definition
-                    .content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id == rig.weapon)
-                    .and_then(|w| inventory.effective_ads_sight(w))
-                    .map_or(Quat::IDENTITY, |s| Quat::from_array(s.rotation)),
-                definition
-                    .content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id == rig.weapon)
-                    .and_then(|w| w.mechanics.native_ads_pitch),
-            ));
-        }
+            camera_tag_pose(local * Mat4::from_quat(rig.bind_rotation.inverse()))
+        });
+    let shock = shocks
+        .get(owner)
+        .map_or(Quat::IDENTITY, |shock| shock.rotation(&time));
+    if let Ok(mut camera) = poses.p1().single_mut() {
+        *camera = camera.mul_transform(eye);
+        camera.rotation *= shock;
     }
-    for (owner, eye, ads, calibration, native_pitch) in eyes {
-        let inverse = Transform::from_matrix(eye.to_matrix().inverse());
-        for (mut pose, group, camera) in &mut poses.p1() {
-            if camera.is_some() {
-                *pose = pose.mul_transform(eye);
-            } else if group.is_some_and(|g| g.owner == owner) {
-                *pose = inverse
-                    .mul_transform(Transform::from_rotation(native_pitch.map_or_else(
-                        || Quat::IDENTITY.slerp(calibration, ads),
-                        |pitch| Quat::from_rotation_x(-pitch.to_radians() * ads),
-                    )))
-                    .mul_transform(Transform::from_translation(if native_pitch.is_some() {
-                        Vec3::ZERO
-                    } else {
-                        VIEWMODEL_ORIGIN * (1. - ads)
-                    }));
-            }
+    let native_pitch = weapon.and_then(|w| w.mechanics.native_ads_pitch);
+    let calibration = native_pitch.map_or_else(
+        || {
+            weapon
+                .and_then(|w| inventory.effective_ads_sight(w))
+                .map_or(Quat::IDENTITY, |s| {
+                    Quat::IDENTITY.slerp(Quat::from_array(s.rotation), ads)
+                })
+        },
+        |pitch| Quat::from_rotation_x(-pitch.to_radians() * ads),
+    );
+    let offset = if native_pitch.is_some() {
+        Vec3::ZERO
+    } else {
+        VIEWMODEL_ORIGIN * (1. - ads)
+    };
+    let inverse = Transform::from_rotation(shock.inverse())
+        .mul_transform(Transform::from_matrix(eye.to_matrix().inverse()));
+    for (group, mut pose) in &mut poses.p2() {
+        if group.owner == owner {
+            pose.set_if_neq(
+                inverse
+                    .mul_transform(Transform::from_rotation(calibration))
+                    .mul_transform(Transform::from_translation(offset)),
+            );
         }
     }
 }

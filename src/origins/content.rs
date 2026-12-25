@@ -258,10 +258,6 @@ pub struct WeaponMechanics {
     pub hit_multipliers: [f32; 21],
     pub pellets: u32,
     pub penetration: Option<[f32; 32]>,
-    pub recoil_pitch: [f32; 2],
-    pub recoil_yaw: [f32; 2],
-    pub recoil_recovery: f32,
-    pub ads_recoil_recovery: Option<f32>,
     pub alternate: Option<WeaponId>,
     pub player_damage: [u32; 2],
     pub projectile_trail: Option<String>,
@@ -332,10 +328,6 @@ impl Default for WeaponMechanics {
             ],
             pellets: 1,
             penetration: None,
-            recoil_pitch: [0.2, 0.4],
-            recoil_yaw: [-0.1, 0.1],
-            recoil_recovery: 8.,
-            ads_recoil_recovery: None,
             alternate: None,
             player_damage: [0, 0],
             projectile_trail: None,
@@ -393,7 +385,42 @@ impl Default for WeaponMechanics {
 }
 
 #[derive(Clone, Default, Deserialize)]
+pub struct KickProfile {
+    pub view_pitch: [f32; 2],
+    pub view_yaw: [f32; 2],
+    pub minimum: f32,
+    pub center: f32,
+    pub gun_pitch: [f32; 2],
+    pub gun_yaw: [f32; 2],
+    pub acceleration: f32,
+    pub speed_limit: f32,
+    pub speed_decay: f32,
+    pub static_decay: f32,
+    pub reduced_shots: u32,
+    pub reduced_scale: f32,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct WeaponMovement {
+    pub offset: [f32; 3],
+    pub angles: [f32; 3],
+    pub minimum_speed: f32,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct WeaponViewMotion {
+    pub kick: [KickProfile; 2],
+    pub gun_limit: [f32; 2],
+    pub center_stance: [f32; 2],
+    pub movement: [WeaponMovement; 3],
+    pub stance_offset: [[f32; 3]; 2],
+    pub strafe: WeaponMovement,
+    pub sprint: WeaponMovement,
+    pub dive: WeaponMovement,
+    pub move_rate: [f32; 2],
+    pub rotate_rate: [f32; 2],
+    pub explosion_shake: [f32; 3],
     pub scoped_ads: bool,
     pub sway: [f32; 6],
     pub ads_sway: [f32; 6],
