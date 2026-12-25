@@ -1612,6 +1612,7 @@ pub(crate) struct ExtractedNativeModelSurface {
     first_index: u32,
     index_count: u32,
     placement: MainEntity,
+    script_owner: MainEntity,
     colors_index: usize,
     visibility: u8,
     viewmodel: bool,
@@ -1634,6 +1635,7 @@ fn extract_model_surfaces(
         >,
     >,
     entities: Extract<Query<RenderEntity>>,
+    actors: Extract<Query<&crate::enemies::ActorRig>>,
     mut previous_len: Local<usize>,
 ) {
     if surfaces.is_empty() {
@@ -1679,6 +1681,10 @@ fn extract_model_surfaces(
                 first_index: surface.first_index,
                 index_count: surface.index_count,
                 placement: surface.placement.into(),
+                script_owner: actors
+                    .get(surface.placement)
+                    .map_or(surface.placement, |rig| rig.owner())
+                    .into(),
                 colors_index: surface.colors_index,
                 visibility: surface.visibility,
                 viewmodel: layers.is_some_and(|layers| layers.intersects(&RenderLayers::layer(1))),
@@ -4342,15 +4348,15 @@ fn queue_models(
                     .insert(view.retained_view_entity, offset);
             }
             if material.family.script_inputs()
-                && !uniforms.script_offsets.contains_key(&surface.placement)
+                && !uniforms.script_offsets.contains_key(&surface.script_owner)
             {
                 let source = script_owners
                     .0
-                    .get(&surface.placement)
+                    .get(&surface.script_owner)
                     .copied()
                     .unwrap_or_default();
                 let offset = uniforms.scripts.push(&source);
-                uniforms.script_offsets.insert(surface.placement, offset);
+                uniforms.script_offsets.insert(surface.script_owner, offset);
             }
             let object_key = (surface.placement, material.family.atlas());
             if !uniforms.object_offsets.contains_key(&object_key) {
@@ -4677,7 +4683,7 @@ fn draw_model<'w>(
     } else if material.family.script_inputs() {
         let (Some((_, scripted_object)), Some(&offset)) = (
             &groups.scripted_object,
-            uniforms.script_offsets.get(&surface.placement),
+            uniforms.script_offsets.get(&surface.script_owner),
         ) else {
             return RenderCommandResult::Skip;
         };

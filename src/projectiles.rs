@@ -201,6 +201,15 @@ fn additional(
                 * Quat::from_rotation_x((-5. * index as f32).to_radians());
             let origin = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5)
                 + feedback.view_bob(player.yaw, 1.);
+            crate::audio::binding(
+                &mut commands,
+                &game,
+                &format!("{}.shot", sequence.weapon.0),
+                crate::audio::SoundSource::Entity {
+                    entity: sequence.owner,
+                    offset: origin - pose.translation,
+                },
+            );
             shot_effects.write(crate::native_fx::shooting::Shot {
                 owner: sequence.owner,
                 weapon: sequence.weapon.clone(),
@@ -277,6 +286,11 @@ pub(crate) fn flight(
             weapon.id.0.as_str(),
             "weapon.staff_air_zm" | "weapon.staff_air_upgraded_zm"
         );
+        let lightning_range = match weapon.id.0.as_str() {
+            "weapon.staff_lightning_upgraded2_zm" => Some(20.32),
+            "weapon.staff_lightning_upgraded3_zm" => Some(30.48),
+            _ => None,
+        };
         if !projectile.initialized {
             projectile.initialized = true;
             if wind_blast {
@@ -352,21 +366,17 @@ pub(crate) fn flight(
                     }
                 }
             }
-            if matches!(weapon.category, crate::origins::DamageCategory::Lightning) {
-                let range = if weapon.id.0.contains("upgraded3") {
-                    30.48
-                } else {
-                    20.32
-                };
+            if let Some(range) = lightning_range {
                 let distance = query
-                    .cast_ray(
+                    .cast_ray_predicate(
                         pose.translation,
                         direction,
                         range,
                         true,
                         &crate::environment::solids([entity, projectile.owner]),
+                        &|other| !targets.contains(other),
                     )
-                    .map_or(range, |hit| hit.distance);
+                    .map_or(range, |hit| (hit.distance - projectile.radius).max(0.));
                 crate::staff_fields::traveling(
                     &mut commands,
                     projectile.owner,
@@ -537,6 +547,7 @@ pub(crate) fn flight(
                 environment_hits.write(projectile.environment_hit(weapon, target, center, direction));
             }
         } else if actor_distance <= solid_distance
+            && lightning_range.is_none()
             && let Some(hit) = actor
         {
             if !matches!(weapon.category, crate::origins::DamageCategory::Fire)
@@ -557,7 +568,14 @@ pub(crate) fn flight(
                 });
             }
         }
-        if weapon.mechanics.explosion_radius > 0. {
+        if lightning_range.is_some() {
+            crate::audio::binding(
+                &mut commands,
+                &game,
+                &format!("{}.explode", projectile.weapon.0),
+                crate::audio::SoundSource::World(center),
+            );
+        } else if weapon.mechanics.explosion_radius > 0. {
             blasts.0.push(crate::equipment::BlastRequest {
                 session: *session,
                 owner: projectile.owner,

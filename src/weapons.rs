@@ -443,7 +443,7 @@ impl WeaponInventory {
         if let Some(id) = &self.melee_override {
             return definitions.iter().find(|w| w.id == *id);
         }
-        let active = self.active()?;
+        let active = self.staff_backup.as_ref().or_else(|| self.active())?;
         if !active.definition.0.contains("_upgraded") {
             return None;
         }
@@ -459,14 +459,11 @@ impl WeaponInventory {
     }
     fn restore_staff_mode(&mut self) {
         if let Some(original) = self.staff_backup.take() {
-            let magazine = self.active().map_or(1, |w| w.magazine);
+            let magazine = self.active().expect("equipped revive staff").magazine;
             let reserve = self
                 .ammunition
                 .remove(&ContentId("ammo.staff_revive".into()))
-                .unwrap_or(AmmoPool {
-                    rounds: 3,
-                    capacity: 3,
-                });
+                .expect("equipped revive staff has its own ammunition");
             self.revive_ammo
                 .insert(original.definition.clone(), (magazine, reserve));
             self.slots[self.active] = Some(original);
@@ -491,22 +488,27 @@ impl WeaponInventory {
         if self.action != WeaponAction::Ready {
             return false;
         }
+        let Some(current) = self.definition(definitions) else {
+            return false;
+        };
+        if self.staff_backup.is_some()
+            || current.id.0.starts_with("weapon.staff_") && current.id.0.contains("_upgraded")
+        {
+            self.cancel_charge();
+            let duration = current.mechanics.unequip_seconds;
+            self.action = WeaponAction::Unequipping {
+                remaining: duration,
+                duration,
+                target: self.active,
+            };
+            self.emit(WeaponSignal::Unequip);
+            return true;
+        }
+        self.switch_alternate(definitions)
+    }
+    fn switch_alternate(&mut self, definitions: &[WeaponDefinition]) -> bool {
         if self.staff_backup.is_some() || self.alternate_backup.is_some() {
-            // Sekhmet has a separate clip despite the shared ammo group.
-            let alternate = self.alternate_backup.as_ref().and(self.active()).cloned();
             self.restore_staff_mode();
-            if let Some(previous) = alternate {
-                if let Some(original) = self.slots[self.active].as_mut() {
-                    if let (Some(a), Some(b)) = (
-                        definitions.iter().find(|w| w.id == original.definition),
-                        definitions.iter().find(|w| w.id == previous.definition),
-                    ) {
-                        if a.ammo_group == b.ammo_group {
-                            original.magazine = previous.magazine;
-                        }
-                    }
-                }
-            }
             let duration = self
                 .definition(definitions)
                 .map_or(0.5, |w| w.mechanics.equip_seconds);
@@ -543,18 +545,17 @@ impl WeaponInventory {
         };
         let magazine = if staff {
             let (magazine, reserve) = self.revive_ammo.remove(&active.definition).unwrap_or((
-                1,
+                alternate.magazine,
                 AmmoPool {
-                    rounds: 3,
-                    capacity: 3,
+                    rounds: alternate.mechanics.starting_reserve,
+                    capacity: alternate.reserve,
                 },
             ));
-            self.ammunition
-                .insert(ContentId("ammo.staff_revive".into()), reserve);
+            self.ammunition.insert(Self::group(alternate), reserve);
             self.staff_backup = Some(active);
             magazine
         } else {
-            let shared = current.ammo_group == alternate.ammo_group;
+            let shared = Self::group(current) == Self::group(alternate);
             let magazine = if shared {
                 active.magazine
             } else {
@@ -1066,6 +1067,9 @@ impl WeaponInventory {
             WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
         ) {
             return Err(InventoryError::Busy);
+        }
+        if slot == self.active {
+            self.restore_staff_mode();
         }
         if let Some(previous) = self.slots[slot].replace(OwnedWeapon {
             definition: definition.id.clone(),
@@ -1706,6 +1710,10 @@ impl WeaponInventory {
                         duration,
                         target,
                     };
+                } else if target == self.active {
+                    if !self.switch_alternate(definitions) {
+                        self.cancel_action();
+                    }
                 } else if let Some(next) = self.slots[target]
                     .as_ref()
                     .and_then(|w| definitions.iter().find(|d| d.id == w.definition))

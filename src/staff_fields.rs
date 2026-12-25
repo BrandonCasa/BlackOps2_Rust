@@ -379,7 +379,11 @@ fn tick(
                 continue;
             };
             let delta = pose.translation - center.translation;
-            let origin = center.translation + Vec3::Y * 0.3;
+            let origin = if matches!(category, DamageCategory::Lightning) {
+                center.translation
+            } else {
+                center.translation + Vec3::Y * 0.3
+            };
             let ray = pose.translation - origin;
             if let Ok(direction) = Dir3::new(ray)
                 && query
@@ -556,8 +560,8 @@ impl ElementalField {
         if timer.remaining > 0. {
             return None;
         }
-        timer.remaining = 1.;
-        wounds.electrical = 1.1;
+        timer.remaining += 1.;
+        wounds.electrical = wounds.electrical.max(1.1);
         zombie.stunned = zombie.stunned.max(1.1);
         if timer.phase == 0 {
             timer.phase = 1;

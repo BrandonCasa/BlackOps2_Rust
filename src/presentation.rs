@@ -1004,7 +1004,12 @@ pub(crate) fn hand_action(
         WeaponSignal::Fire => fire,
         WeaponSignal::Rechamber => WeaponAnimation::Rechamber,
         WeaponSignal::Reload => WeaponAnimation::Reload,
-        WeaponSignal::ReloadEmpty => WeaponAnimation::ReloadEmpty,
+        WeaponSignal::ReloadEmpty
+            if weapon.animation_actions.contains_key(&WeaponAnimation::ReloadEmpty) =>
+        {
+            WeaponAnimation::ReloadEmpty
+        }
+        WeaponSignal::ReloadEmpty => WeaponAnimation::Reload,
         WeaponSignal::ShellInsert => WeaponAnimation::Reload,
         WeaponSignal::ReloadStart => WeaponAnimation::ReloadStart,
         WeaponSignal::ReloadEnd => WeaponAnimation::ReloadEnd,

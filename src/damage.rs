@@ -386,19 +386,23 @@ pub(crate) fn resolve(
             && !matches!(impact.source, ImpactSource::Status(_))
             && matches!(impact.category, DamageCategory::Fire)
         {
-            if let ImpactSource::Weapon(id) | ImpactSource::Projectile(id) = &impact.source {
-                impact.amount = crate::combat_effects::elemental_damage(id, impact.amount);
+            if let ImpactSource::Weapon(id) | ImpactSource::Projectile(id) = &impact.source
+                && let Some((damage, multiplier)) =
+                    crate::combat_effects::staff_fire_damage(id, base_amount)
+            {
+                impact.amount = damage;
                 if panzer.is_none()
-                    && id.0.contains("staff_fire")
                     && let Some(wounds) = wounds.as_mut()
                 {
-                    let multiplier = 0.5 + 0.5 * ((base_amount as f32 - 1.) / 10.).clamp(0., 1.);
                     if id.0.contains("upgraded")
                         && multiplier > 0.5
                         && impact.amount > health.current().unwrap_or(0)
                         && session.random() % 2 == 0
                     {
                         wounds.disintegrated = true;
+                        wounds.burning = 0.;
+                        wounds.burned = false;
+                        wounds.initial_fire = None;
                         let _ = session.random();
                         impact.amount = health.current().unwrap_or(0);
                     } else if wounds.burning <= 0. {

@@ -102,6 +102,13 @@ fn update(
     rigs: Query<&ActorRig>,
 ) {
     for (owner, children, wounds, mut effects, mut inputs) in &mut actors {
+        if wounds.shattered {
+            if let Some(effect) = effects.ice.take() {
+                commands.entity(effect).try_despawn();
+            }
+            effects.stop(&mut commands);
+            continue;
+        }
         if let Some((_, age)) = &mut effects.appearance {
             *age += time.delta_secs();
         }
@@ -148,7 +155,7 @@ fn update(
             commands.entity(sound).try_despawn();
         }
         if wounds.frozen > 0. && effects.ice.is_none() {
-            if let Some(spine) = joint("j_spine4") {
+            if let Some(spine) = joint("j_spine4").or_else(|| joint("j_spineupper")) {
                 effects.ice = Some(attach(
                     &mut commands,
                     "weapon/zmb_staff/fx_zmb_staff_ice_trail_bolt",
