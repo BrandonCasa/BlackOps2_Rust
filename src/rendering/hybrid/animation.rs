@@ -98,7 +98,7 @@ impl SkinGeometry {
         model: &AnimatedModel,
         lod: usize,
         rigid: bool,
-        material: impl Fn(&str) -> (AssetId<NativeModelMaterial>, bool),
+        material: impl Fn(&str) -> (AssetId<NativeModelMaterial>, u8),
     ) -> Option<Arc<Self>> {
         if !super::enabled() {
             return None;
@@ -111,7 +111,7 @@ impl SkinGeometry {
     fn from_lod(
         lod: &ModelLod,
         rigid: bool,
-        material: impl Fn(&str) -> Option<(AssetId<NativeModelMaterial>, bool)>,
+        material: impl Fn(&str) -> Option<(AssetId<NativeModelMaterial>, u8)>,
     ) -> Option<Arc<Self>> {
         let mut parts = Vec::new();
         let mut materials = Vec::new();
@@ -130,14 +130,14 @@ impl SkinGeometry {
                     vertex_count: source.vertex_count,
                     index_format: Some(IndexFormat::Uint16),
                     index_count: Some(source.tri_count * 3),
-                    flags: if alpha_test {
+                    flags: if alpha_test != 0 {
                         AccelerationStructureGeometryFlags::empty()
                     } else {
                         AccelerationStructureGeometryFlags::OPAQUE
                     },
                 },
             });
-            materials.push(MaterialKey::Model(material));
+            materials.push(MaterialKey::Model(material, alpha_test));
         }
         (!parts.is_empty()).then(|| {
             Arc::new(Self {
@@ -218,6 +218,7 @@ pub(super) fn build(
         changed,
     } = &mut *scene;
     *changed = false;
+    let limits = context.render_device().limits();
     let mut count = 0;
     let mut pending = Vec::new();
     for input in inputs.iter() {
@@ -228,6 +229,17 @@ pub(super) fn build(
             continue;
         }
         let geometry = &input.geometry;
+        if geometry.parts.len() > limits.max_blas_geometry_count as usize
+            || geometry
+                .parts
+                .iter()
+                .map(|p| u64::from(p.size.index_count.unwrap_or(0) / 3))
+                .sum::<u64>()
+                > u64::from(limits.max_blas_primitive_count)
+        {
+            warn_once!("Animated geometry exceeds the GPU BLAS limits");
+            continue;
+        }
         // Rigid GLBs have identity palettes. Share a single BLAS across every
         // placement, even while the objects move or use different probes.
         let (key, revision, preference) = if geometry.rigid {

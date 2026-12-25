@@ -14,6 +14,7 @@ struct Upload {
     write_emission: u32,
     mask_alpha: u32,
     scale: f32,
+    cutoff: u32,
 }
 @group(0) @binding(2) var<uniform> material: Upload;
 @group(0) @binding(3) var<storage, read_write> table: array<HitMaterial>;
@@ -59,7 +60,7 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
             emission = max(max(glow.r, glow.g), glow.b);
         }
         table[material.record] = HitMaterial(vec4<f32>(albedo, emission),
-            vec4<u32>(material.color_origin, material.emission_tile, 128u));
+            vec4<u32>(material.color_origin, material.emission_tile, material.cutoff));
     }
     if material.write_color != 0u {
         textureStore(atlas, material.color_origin + id.xy, tile_sample(color_map, id.xy));

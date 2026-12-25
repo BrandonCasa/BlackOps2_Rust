@@ -22,8 +22,8 @@ use bevy::{
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(in crate::rendering) enum MaterialKey {
-    World(AssetId<NativeWorldMaterial>),
-    Model(AssetId<NativeModelMaterial>),
+    World(AssetId<NativeWorldMaterial>, u8),
+    Model(AssetId<NativeModelMaterial>, u8),
     Water(AssetId<NativeWaterMaterial>),
 }
 
@@ -138,12 +138,40 @@ struct Upload {
     write_emission: u32,
     mask_alpha: u32,
     scale: f32,
+    cutoff: u32,
 }
 
-fn reserve(tiles: &mut HashMap<TileKey, u32>, key: TileKey) -> (u32, bool) {
-    let next = tiles.len() as u32;
-    let tile = *tiles.entry(key).or_insert(next);
-    (tile, tile == next)
+// Each live material slot holds one reference to its color and optional glow.
+// Reuse released coordinates before growing the texture (at most 64 MiB).
+#[derive(Default)]
+struct Tiles {
+    live: HashMap<TileKey, (u32, usize)>,
+    free: Vec<u32>,
+}
+
+impl Tiles {
+    fn reserve(&mut self, key: TileKey) -> Option<(u32, bool)> {
+        if let Some((index, refs)) = self.live.get_mut(&key) {
+            *refs += 1;
+            return Some((*index, false));
+        }
+        let index = self.free.pop().unwrap_or(self.live.len() as u32);
+        if index >= TILES_PER_ROW * TILES_PER_ROW {
+            warn_once!("Ray material atlas is full");
+            return None;
+        }
+        self.live.insert(key, (index, 1));
+        Some((index, true))
+    }
+
+    fn release(&mut self, key: TileKey) {
+        let (index, refs) = self.live.get_mut(&key).unwrap();
+        *refs -= 1;
+        if *refs == 0 {
+            self.free.push(*index);
+            self.live.remove(&key);
+        }
+    }
 }
 
 #[derive(Resource)]
@@ -156,8 +184,8 @@ struct Integrator {
 pub(in crate::rendering) struct HitMaterials {
     pub buffer: Option<Buffer>,
     pub atlas: Option<TextureView>,
-    tiles: HashMap<TileKey, u32>,
-    slots: Vec<Option<MaterialKey>>,
+    tiles: Tiles,
+    slots: Vec<Option<(MaterialKey, Option<HitTexture>)>>,
     ready_rigid: Option<(u32, usize)>,
 }
 
@@ -277,10 +305,10 @@ fn update(
 ) {
     let table = &mut *table;
     let count = scene.materials.len();
-    if count == 0 {
+    if count == 0 || scene.tlas.is_none() {
         table.buffer = None;
         table.atlas = None;
-        table.tiles.clear();
+        table.tiles = default();
         table.slots.clear();
         table.ready_rigid = None;
         return;
@@ -291,19 +319,22 @@ fn update(
         .as_ref()
         .is_none_or(|buffer| buffer.size() < bytes)
     {
-        table.buffer = Some(device.create_buffer(&BufferDescriptor {
-            label: Some("Origins ray-hit material colors"),
-            size: bytes.next_power_of_two(),
-            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }));
+        table.buffer = Some(
+            device.create_buffer(&BufferDescriptor {
+                label: Some("Origins ray-hit material colors"),
+                size: bytes
+                    .next_power_of_two()
+                    .min(super::storage_limit(&device.limits()) & !31),
+                usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        );
         table.slots.clear();
+        table.tiles = default();
         table.ready_rigid = None;
     }
     let buffer = table.buffer.as_ref().unwrap();
-    if count > table.slots.len() {
-        table.slots.resize(count, None);
-    }
+
     uniforms.clear();
     dispatches.clear();
     // The rigid prefix is immutable until BLAS topology changes. Retry it
@@ -314,6 +345,26 @@ fn update(
     } else {
         0
     };
+    // Retire all replaced and despawned slots before assigning new tiles.
+    for (index, slot) in table.slots.iter_mut().enumerate().skip(first) {
+        if let Some((key, texture)) = *slot
+            && scene.materials.get(index) != Some(&key)
+        {
+            if let Some(texture) = texture {
+                table.tiles.release(TileKey::Color(texture.color));
+                if let Some(glow) = texture.emission {
+                    table.tiles.release(TileKey::Emission(glow));
+                }
+            }
+            *slot = None;
+            queue.write_buffer(
+                buffer,
+                index as u64 * RECORD_SIZE,
+                &[0; RECORD_SIZE as usize],
+            );
+        }
+    }
+    table.slots.resize(count, None);
     table.ready_rigid = Some(revision);
     for (index, (&key, slot)) in scene
         .materials
@@ -322,22 +373,22 @@ fn update(
         .enumerate()
         .skip(first)
     {
-        if *slot == Some(key) {
+        if slot.is_some() {
             continue;
         }
-        let texture = match key {
-            MaterialKey::World(id) => world.get(id).and_then(|m| m.hit_texture),
-            MaterialKey::Model(id) => models.get(id).and_then(|m| m.hit_texture),
+        let (texture, cutoff) = match key {
+            MaterialKey::World(id, cutoff) => (world.get(id).and_then(|m| m.hit_texture), cutoff),
+            MaterialKey::Model(id, cutoff) => (models.get(id).and_then(|m| m.hit_texture), cutoff),
             MaterialKey::Water(id) => {
                 if let Some(water) = water.get(id) {
                     let mut record = [0.0f32; 8];
                     record[..4].copy_from_slice(&water.hit_color.to_array());
                     let bytes = record.map(f32::to_le_bytes);
                     queue.write_buffer(buffer, index as u64 * RECORD_SIZE, bytes.as_flattened());
-                    *slot = Some(key);
+                    *slot = Some((key, None));
                     continue;
                 }
-                None
+                (None, 0)
             }
         };
         let Some(texture) = texture.filter(|t| {
@@ -346,25 +397,25 @@ fn update(
             if index < scene.rigid_material_count {
                 table.ready_rigid = None;
             }
-            // Never reuse an unloaded actor's material for a newly spawned one.
-            if slot.take().is_some() {
-                queue.write_buffer(
-                    buffer,
-                    index as u64 * RECORD_SIZE,
-                    &[0; RECORD_SIZE as usize],
-                );
-            }
             continue;
         };
-        let (tile, color) = reserve(&mut table.tiles, TileKey::Color(texture.color));
-        // Zero means no UV texture, one only a base texture. Other values
-        // identify an independently sampled emission texture in the same atlas.
-        let (emission_tile, glow) = texture.emission.map_or((1, false), |e| {
-            let (index, upload) = reserve(&mut table.tiles, TileKey::Emission(e));
-            (index + 2, upload)
-        });
+        let Some((tile, color)) = table.tiles.reserve(TileKey::Color(texture.color)) else {
+            table.ready_rigid = None;
+            queue.write_buffer(
+                buffer,
+                index as u64 * RECORD_SIZE,
+                &[0; RECORD_SIZE as usize],
+            );
+            continue;
+        };
+        let emission = texture
+            .emission
+            .and_then(|e| table.tiles.reserve(TileKey::Emission(e)));
+        let (emission_tile, glow) =
+            emission.map_or((1, false), |(index, upload)| (index + 2, upload));
         let offset = uniforms.push(&Upload {
             record: index as u32,
+            cutoff: u32::from(cutoff),
             emission_tile,
             color_origin: tile_origin(tile),
             write_color: color as u32,
@@ -375,11 +426,17 @@ fn update(
                 .map_or(0.0, |e| f32::from_bits(e.scale_bits)),
         });
         dispatches.push((texture, offset, color || glow));
-        *slot = Some(key);
+        *slot = Some((
+            key,
+            Some(HitTexture {
+                color: texture.color,
+                emission: texture.emission.filter(|_| emission.is_some()),
+            }),
+        ));
     }
     ensure_atlas(
         &mut table.atlas,
-        table.tiles.len() as u32,
+        (table.tiles.live.len() + table.tiles.free.len()) as u32,
         &device,
         &mut ctx,
     );

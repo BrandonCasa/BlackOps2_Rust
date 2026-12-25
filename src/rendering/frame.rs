@@ -66,6 +66,7 @@ impl NativeSceneColor {
 /// Full-resolution encoded E for the source film and later UI camera.
 #[derive(Resource)]
 pub(crate) struct NativeEncodedScene {
+    pub ready: bool,
     pub image: CachedTexture,
     pub size: UVec2,
 }
@@ -405,6 +406,7 @@ fn prepare_source_color(
     }
     if encoded.as_ref().is_none_or(|encoded| encoded.size != size) {
         commands.insert_resource(NativeEncodedScene {
+            ready: false,
             image: cache.get(
                 &device,
                 TextureDescriptor {
@@ -929,13 +931,26 @@ fn snapshot_scene(
 }
 
 fn encode_scene(
-    view: ViewQuery<(&ViewTarget, &NativeSceneColor, &PreparedNativeFrame), With<NativeRenderView>>,
-    encoded: Option<Res<NativeEncodedScene>>,
+    view: ViewQuery<
+        (
+            &ViewTarget,
+            &NativeSceneColor,
+            &PreparedNativeFrame,
+            &ExtractedView,
+            Option<&super::dlss::DlssInputs>,
+        ),
+        With<NativeRenderView>,
+    >,
+    opaque: Res<ViewBinnedRenderPhases<Opaque3d>>,
+    encoded: Option<ResMut<NativeEncodedScene>>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, color, prepared) = view.into_inner();
-    let Some(encoded) = encoded else { return };
+    let (target, color, prepared, view, dlss) = view.into_inner();
+    let Some(mut encoded) = encoded else { return };
+    if prepared.linear && !dlss.is_some_and(|inputs| inputs.rendered) {
+        return;
+    }
     let source_id = if prepared.linear {
         target.main_texture_view().id()
     } else {
@@ -951,6 +966,15 @@ fn encode_scene(
     else {
         return;
     };
+    if !encoded.ready {
+        encoded.ready = opaque.get(&view.retained_view_entity).is_some_and(|phase| {
+            !phase.non_mesh_items.is_empty()
+                && phase
+                    .non_mesh_items
+                    .keys()
+                    .all(|(key, _)| cache.get_render_pipeline(key.pipeline).is_some())
+        });
+    }
     let attachments = [Some(RenderPassColorAttachment {
         view: &encoded.image.default_view,
         depth_slice: None,

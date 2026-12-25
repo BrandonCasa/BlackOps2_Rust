@@ -93,6 +93,8 @@ impl Plugin for GameRenderingPlugin {
 pub(crate) fn setup(
     mut commands: Commands,
     settings: Res<crate::input::ControlSettings>,
+    device: Res<bevy::render::renderer::RenderDevice>,
+    gpu: Res<bevy::render::renderer::RenderAdapter>,
     dlss_supported: Option<Res<bevy::anti_alias::dlss::DlssSuperResolutionSupported>>,
     reconstruction_supported: Option<Res<bevy::anti_alias::dlss::DlssRayReconstructionSupported>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
@@ -129,8 +131,13 @@ pub(crate) fn setup(
         &mut camera,
         graphics,
         dlss_supported.is_some(),
-        reconstruction_supported.is_some(),
+        reconstruction_supported.is_some()
+            && gpu
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE),
         adapter.as_deref(),
+        &device,
     );
     use bevy::anti_alias::dlss::neural_rendering::{
         DlssNeuralRendering, DlssNeuralRenderingStatus,

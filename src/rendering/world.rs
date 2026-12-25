@@ -520,10 +520,13 @@ impl LoadedWorld {
                 {
                     use super::hybrid::materials::MaterialKey;
                     let material = if let Some((material, state)) = bound_water.get(&key) {
-                        (MaterialKey::Water(material.id()), state.alpha_test)
+                        (MaterialKey::Water(material.id()), state.alpha_cutoff)
                     } else {
                         let (material, state) = &bound[&key];
-                        (MaterialKey::World(material.id()), state.alpha_test)
+                        (
+                            MaterialKey::World(material.id(), state.alpha_cutoff),
+                            state.alpha_cutoff,
+                        )
                     };
                     rays.world_surface(
                         &decal_world.primary,

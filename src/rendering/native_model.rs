@@ -2639,6 +2639,7 @@ impl ModelPipeline {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ModelPipelineKey {
+    animated: bool,
     hybrid: bool,
     target: TextureFormat,
     samples: u32,
@@ -3293,6 +3294,22 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 }],
             });
         }
+        let mut fragment = super::hybrid::gbuffer::fragment(
+            shader,
+            fragment,
+            ColorTargetState {
+                format: key.target,
+                blend: key.state.blend,
+                write_mask: key.state.color_write,
+            },
+            key.hybrid,
+            key.state.depth_write && !matches!(key.family, NativeModelFamily::Effect(_)),
+        );
+        if key.animated && key.hybrid {
+            fragment
+                .shader_defs
+                .push(bevy::shader::ShaderDefVal::Bool("ANIMATED".into(), true));
+        }
         RenderPipelineDescriptor {
             label: Some("T6 original light-probe static model".into()),
             layout,
@@ -3390,17 +3407,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 buffers,
                 ..default()
             },
-            fragment: Some(super::hybrid::gbuffer::fragment(
-                shader,
-                fragment,
-                ColorTargetState {
-                    format: key.target,
-                    blend: key.state.blend,
-                    write_mask: key.state.color_write,
-                },
-                key.hybrid,
-                key.state.depth_write && !matches!(key.family, NativeModelFamily::Effect(_)),
-            )),
+            fragment: Some(fragment),
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleList,
                 front_face: key.state.front_face,
@@ -4436,6 +4443,7 @@ fn queue_models(
                 &cache,
                 &pipeline,
                 ModelPipelineKey {
+                    animated: super::hybrid::enabled() && surface.geometry.instance().is_some(),
                     hybrid: super::hybrid::enabled()
                         && surface.pass != NativeWorldPass::Translucent,
                     target: super::frame::NATIVE_COLOR_FORMAT,
@@ -4806,7 +4814,7 @@ mod tests {
         );
         let state = NativeWorldState {
             blend: None,
-            alpha_test: false,
+            alpha_cutoff: 0,
             depth_compare: CompareFunction::GreaterEqual,
             depth_write: true,
             polygon_offset: 0,
@@ -4831,6 +4839,7 @@ mod tests {
             ),
         ] {
             let descriptor = pipeline.specialize(ModelPipelineKey {
+                animated: false,
                 hybrid: false,
                 target: TextureFormat::Rgba8Unorm,
                 samples: 1,
@@ -4898,7 +4907,7 @@ mod tests {
             material: Handle::default(),
             state: NativeWorldState {
                 blend: None,
-                alpha_test: false,
+                alpha_cutoff: 0,
                 depth_compare: CompareFunction::GreaterEqual,
                 depth_write: true,
                 polygon_offset: 0,

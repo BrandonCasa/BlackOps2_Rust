@@ -44,6 +44,7 @@ fn native_output(encoded: vec4<f32>) -> NativeOutput {
     var output: NativeOutput;
     output.color = encoded;
     @if(HYBRID) {
+        @if(ANIMATED) { guide_roughness = -guide_roughness; }
         output.normal_roughness = vec4<f32>(guide_normal, guide_roughness);
         output.albedo_emission = vec4<f32>(guide_diffuse, guide_emission);
     }

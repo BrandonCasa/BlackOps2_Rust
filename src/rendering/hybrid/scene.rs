@@ -79,7 +79,7 @@ impl Mesh {
         first_index: u32,
         index_count: u32,
         material: AssetId<NativeModelMaterial>,
-        alpha_test: bool,
+        alpha_cutoff: u8,
     ) {
         if index_count > 0 {
             let uvs = packed_model_uvs(
@@ -94,8 +94,8 @@ impl Mesh {
                 vertex_count,
                 first_index,
                 index_count,
-                material: Some(MaterialKey::Model(material)),
-                alpha_test,
+                material: Some(MaterialKey::Model(material, alpha_cutoff)),
+                alpha_test: alpha_cutoff != 0,
                 uvs,
             });
         }
@@ -108,7 +108,7 @@ impl Mesh {
         vertex_offset: u64,
         first_index: u32,
         index_count: u32,
-        material: Option<(MaterialKey, bool)>,
+        material: Option<(MaterialKey, u8)>,
     ) {
         if index_count == 0 {
             return;
@@ -119,13 +119,19 @@ impl Mesh {
         let first_vertex = self.world_positions.len() as u32 / 12;
         let first = first_index as usize * 2;
         let end = first + index_count as usize * 2;
-        let mut uvs = Vec::with_capacity(index_count as usize);
+        let mut uvs = Vec::with_capacity(index_count as usize / 3 * 4);
+        let mut alpha = [0u8; 4];
         for index in indices[first..end].chunks_exact(2) {
             let vertex = u16::from_le_bytes([index[0], index[1]]) as usize;
             let offset = vertex_offset as usize + vertex * 36;
             self.world_positions
                 .extend_from_slice(&primary[offset..offset + 12]);
+            let corner = uvs.len() % 4;
+            alpha[corner] = primary[offset + 19];
             uvs.push(packed_uv(primary, offset));
+            if corner == 2 {
+                uvs.push(u32::from_le_bytes(alpha));
+            }
         }
         self.surfaces.push(Surface {
             first_vertex,
@@ -133,7 +139,7 @@ impl Mesh {
             first_index,
             index_count,
             material: material.map(|(key, _)| key),
-            alpha_test: material.is_some_and(|(_, alpha_test)| alpha_test),
+            alpha_test: material.is_some_and(|(_, cutoff)| cutoff != 0),
             uvs,
         });
     }
@@ -221,13 +227,18 @@ pub(super) fn packed_model_uvs(
 ) -> Vec<u32> {
     let first = first_index as usize * 2;
     let end = first + index_count as usize * 2;
-    indices[first..end]
-        .chunks_exact(2)
-        .map(|pair| {
+    let mut words = Vec::with_capacity(index_count as usize / 3 * 4);
+    for tri in indices[first..end].chunks_exact(6) {
+        let mut alpha = [0u8; 4];
+        for (i, pair) in tri.chunks_exact(2).enumerate() {
             let vertex = u16::from_le_bytes([pair[0], pair[1]]) as usize;
-            packed_uv(vertices, vertex_offset as usize + vertex * 32)
-        })
-        .collect()
+            let offset = vertex_offset as usize + vertex * 32;
+            words.push(packed_uv(vertices, offset));
+            alpha[i] = vertices[offset + 19];
+        }
+        words.push(u32::from_le_bytes(alpha));
+    }
+    words
 }
 
 struct BuildInput {
@@ -327,7 +338,7 @@ pub(in crate::rendering) struct RayScene {
 }
 
 /// Geometry offsets form a small table at the start of the binding. Each
-/// triangle contributes three native packed half2 UVs, in BLAS index order.
+/// triangle contributes three half2 UVs and packed vertex alpha, in BLAS order.
 /// Poses do not affect UVs. Only upload the animated suffix on LOD changes.
 #[derive(Default)]
 struct TriangleUvs {
@@ -402,10 +413,16 @@ impl RayScene {
             .triangles
             .as_ref()
             .is_none_or(|buffer| buffer.size() < size);
+        let limit = super::storage_limit(&device.limits());
+        if size > limit {
+            warn_once!("Ray triangle data exceeds the GPU storage binding limit");
+            self.triangles = None;
+            return;
+        }
         if recreate {
             self.triangles = Some(device.create_buffer(&BufferDescriptor {
                 label: Some("Origins ray hit UVs"),
-                size: size.next_power_of_two(),
+                size: size.next_power_of_two().min(limit & !3),
                 usage: BufferUsages::COPY_DST | BufferUsages::STORAGE,
                 mapped_at_creation: false,
             }));
@@ -438,13 +455,28 @@ impl RayScene {
         assets: &RenderAssets<PreparedNativeGeometry>,
         rigid: &RigidScene,
     ) -> bool {
+        let limits = context.render_device().limits();
         let previous_count = self.meshes.len();
         self.meshes.retain(|id, _| rigid.meshes.contains_key(id));
         let mut pending = Vec::new();
         for (id, mesh) in &rigid.meshes {
-            if !self.meshes.contains_key(id)
-                && let Some(input) = mesh.prepare(context.render_device(), assets)
+            if self.meshes.contains_key(id) {
+                continue;
+            }
+            if mesh.world_positions.len() as u64 > limits.max_buffer_size
+                || mesh.surfaces.len() > limits.max_blas_geometry_count as usize
+                || mesh
+                    .surfaces
+                    .iter()
+                    .map(|s| u64::from(s.index_count / 3))
+                    .sum::<u64>()
+                    > u64::from(limits.max_blas_primitive_count)
             {
+                warn_once!("Rigid geometry exceeds the GPU BLAS limits");
+                self.tlas = None;
+                return false;
+            }
+            if let Some(input) = mesh.prepare(context.render_device(), assets) {
                 pending.push((mesh, input));
             }
         }
@@ -503,7 +535,13 @@ pub(super) fn build(
     }
     let scene = &mut *scene;
     let count = rigid.instances.len() + animated.instances.len();
-    if !rigid.dirty && !animated.changed && count == scene.instance_count {
+    let limits = context.render_device().limits();
+    if count > limits.max_tlas_instance_count as usize {
+        warn_once!("Ray instance count exceeds the GPU TLAS limit");
+        scene.tlas = None;
+        return;
+    }
+    if !rigid.dirty && !animated.changed && count == scene.instance_count && scene.tlas.is_some() {
         return;
     }
     scene.materials.truncate(scene.rigid_material_count);
@@ -513,12 +551,21 @@ pub(super) fn build(
         rigid.dirty = false;
         return;
     }
+    let material_count =
+        scene.rigid_material_count + animated.instances.iter().map(|i| i.2.len()).sum::<usize>();
+    if material_count >= 1 << 24 || material_count as u64 * 32 > super::storage_limit(&limits) {
+        warn_once!("Ray material table exceeds GPU addressing limits");
+        scene.tlas = None;
+        return;
+    }
     let recreate = scene
         .tlas
         .as_ref()
         .is_none_or(|tlas| tlas.get().len() < count);
     if recreate {
-        let capacity = count.next_power_of_two() as u32;
+        let capacity = count
+            .next_power_of_two()
+            .min(limits.max_tlas_instance_count as usize) as u32;
         scene.tlas = Some(context.render_device().wgpu_device().create_tlas(
             &CreateTlasDescriptor {
                 label: Some("Origins scene"),

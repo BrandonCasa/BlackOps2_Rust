@@ -58,12 +58,15 @@ pub(super) fn configure(
     sr_supported: bool,
     rr_supported: bool,
     adapter: Option<&RenderAdapterInfo>,
+    device: &RenderDevice,
 ) -> GraphicsSupport {
     use crate::input::DlssMode;
     let support = GraphicsSupport {
         dlss: sr_supported,
         reconstruction: sr_supported
             && rr_supported
+            && device.limits().max_color_attachments >= 6
+            && device.limits().max_color_attachment_bytes_per_sample >= 32
             && std::env::current_exe()
                 .is_ok_and(|exe| exe.with_file_name("nvngx_dlssd.dll").is_file())
             && adapter.is_some_and(|info| supports_rr_driver(info.vendor, &info.driver_info))
@@ -327,7 +330,7 @@ struct Reprojection {
 }
 
 #[derive(Component)]
-struct DlssInputs {
+pub(super) struct DlssInputs {
     pipeline: CachedRenderPipelineId,
     source_ids: [Option<TextureViewId>; 7],
     group: [BindGroup; 2],
@@ -338,7 +341,7 @@ struct DlssInputs {
     reactive: [CachedTexture; 2],
     index: usize,
     frame: u32,
-    rendered: bool,
+    pub(super) rendered: bool,
     jitter: Vec2,
 }
 

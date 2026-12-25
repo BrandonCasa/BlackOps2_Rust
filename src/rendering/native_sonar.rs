@@ -177,7 +177,7 @@ fn thermal_state() -> NativeWorldState {
                 operation: BlendOperation::Max,
             },
         }),
-        alpha_test: false,
+        alpha_cutoff: 0,
         depth_compare: CompareFunction::GreaterEqual,
         depth_write: true,
         polygon_offset: 0,

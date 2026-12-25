@@ -91,6 +91,7 @@ fn fragment(input: Input) -> Output {
     @if(RR) {
         output.reflected_motion = velocity;
         var material = textureLoad(normal_roughness, pixel, 0);
+        material.w = abs(material.w);
         if z > 0.0 && dot(material.xyz, material.xyz) > 0.5 {
             let ray = normalize(world.xyz - reprojection.eye.xyz * world.w);
             @if(HYBRID) {

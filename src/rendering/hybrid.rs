@@ -117,12 +117,24 @@ impl Plugin for HybridPlugin {
         // prevent the original renderer from starting on non-RT hardware.
         let required =
             WgpuFeatures::EXPERIMENTAL_RAY_QUERY | WgpuFeatures::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN;
+        let limits = device.limits();
         if adapter.backend != wgpu::Backend::Vulkan
             || !device.features().contains(required)
-            || device.limits().max_acceleration_structures_per_shader_stage == 0
+            || limits.max_acceleration_structures_per_shader_stage == 0
+            || limits.max_blas_geometry_count == 0
+            || limits.max_blas_primitive_count == 0
+            || limits.max_tlas_instance_count == 0
+            || limits.max_bindings_per_bind_group < 14
+            || limits.max_storage_buffers_per_shader_stage < 6
+            || limits.max_sampled_textures_per_shader_stage < 6
+            || limits.max_storage_textures_per_shader_stage < 1
+            || limits.max_color_attachments < 3
+            || limits.max_color_attachment_bytes_per_sample < 24
+            || limits.max_texture_dimension_2d < 4096
+            || storage_limit(&limits) < CACHE_BYTES
         {
             warn!(
-                "Vulkan ray queries with vertex fetch unavailable on {}. Using original rendering.",
+                "Required Vulkan ray features or resource limits unavailable on {}. Using original rendering.",
                 adapter.name
             );
             return;
@@ -134,6 +146,14 @@ impl Plugin for HybridPlugin {
             device.limits().max_tlas_instance_count
         );
     }
+}
+
+const CACHE_BYTES: u64 = 8 * 1024 * 1024;
+
+fn storage_limit(limits: &WgpuLimits) -> u64 {
+    limits
+        .max_buffer_size
+        .min(limits.max_storage_buffer_binding_size)
 }
 
 #[derive(Resource)]
@@ -285,6 +305,11 @@ fn extract_lights(
     if grid.lights.is_empty() {
         grid.lights.push(default());
     }
+    if grid.size().get() > storage_limit(&device.limits()) {
+        warn_once!("Local light grid exceeds the GPU storage binding limit");
+        grid.cells.fill(UVec2::ZERO);
+        grid.lights.truncate(1);
+    }
     output.grid.write_buffer(&device, &queue);
     std::mem::swap(&mut *current, &mut output.previous);
 }
@@ -418,7 +443,7 @@ fn allocate(
     });
     let cache = device.create_buffer(&BufferDescriptor {
         label: Some("Origins world radiance cache"),
-        size: 8 * 1024 * 1024,
+        size: CACHE_BYTES,
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -468,8 +493,10 @@ fn prepare(
         let Some(size) = internal.map(|s| s.0).or(camera.physical_target_size) else {
             continue;
         };
+        let limits = device.limits();
         if size.min_element() == 0
-            || history_bytes(size) > u64::from(device.limits().max_storage_buffer_binding_size)
+            || size.max_element().div_ceil(8) > limits.max_compute_workgroups_per_dimension
+            || history_bytes(size) > storage_limit(&limits)
         {
             if previous.is_some() {
                 commands.entity(entity).remove::<HybridOutput>();

@@ -1011,7 +1011,7 @@ struct NativeWorldThreeLayerDoubleRevealMaterial {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NativeWorldState {
     pub blend: Option<BlendState>,
-    pub alpha_test: bool,
+    pub alpha_cutoff: u8,
     pub depth_compare: CompareFunction,
     pub depth_write: bool,
     pub polygon_offset: u8,
@@ -1823,7 +1823,7 @@ impl SpecializedRenderPipeline for NativePipeline {
             NativeWorldFamily::NoBaseGlossRevealLayered => "fragment_no_base_gloss_reveal_layer",
             NativeWorldFamily::GeometricLayered => "fragment_geometric_layer",
         };
-        let fragment = match (key.family, key.state.alpha_test) {
+        let fragment = match (key.family, key.state.alpha_cutoff == 128) {
             (NativeWorldFamily::Diffuse, true) => "fragment_diffuse_cutout",
             (NativeWorldFamily::NormalSpecular, true) => "fragment_specular_cutout",
             _ => fragment,

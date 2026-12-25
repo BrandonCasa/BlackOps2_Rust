@@ -124,14 +124,17 @@ fn spawn_ui_camera(mut commands: Commands) {
 
 #[derive(Resource, Default)]
 struct DisplayRequest {
+    first_frame: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     vision: Option<(NativeFilmSettings, AssetId<Image>)>,
     brightness_offset: Vec4,
 }
 fn extract_display(
     source: Extract<Option<Res<NativeVision>>>,
+    playback: Extract<Res<crate::cinematics::LoadingPlayback>>,
     settings: Extract<Res<NativeDisplaySettings>>,
     mut request: ResMut<DisplayRequest>,
 ) {
+    request.first_frame.clone_from(&playback.first_frame);
     request.vision = source
         .as_ref()
         .map(|vision| (vision.settings, vision.lut.id()));
@@ -357,6 +360,8 @@ fn render_film(
             .render(&mut context, &pipeline, &cache, target.main_texture_view());
 }
 fn render_display(
+    request: Res<DisplayRequest>,
+    encoded: Option<Res<NativeEncodedScene>>,
     view: ViewQuery<(&ViewTarget, &PreparedDisplay), With<GameUiCamera>>,
     cache: Res<PipelineCache>,
     mut context: RenderContext,
@@ -392,6 +397,11 @@ fn render_display(
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
     pass.draw(0..3, 0..1);
+    if let Some(ready) = &request.first_frame
+        && encoded.is_some_and(|scene| scene.ready)
+    {
+        ready.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 #[cfg(test)]

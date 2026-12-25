@@ -16,6 +16,7 @@ use std::{
 pub(crate) struct LoadingPlayback {
     pub done: bool,
     pub skippable: bool,
+    pub first_frame: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     video: Option<Video>,
 }
 #[derive(Resource, serde::Deserialize)]

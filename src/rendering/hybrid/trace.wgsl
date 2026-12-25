@@ -117,13 +117,13 @@ fn smith(c: f32, alpha: f32) -> f32 {
 
 // The TLAS custom index is the first geometry's material. The parallel UV
 // table stores an offset into its own packed per-triangle payload.
-fn tile_pixel(hit: RayIntersection, id: u32) -> vec2u {
-    let first = triangles[id] + 3u * hit.primitive_index;
+fn hit_uv(hit: RayIntersection, id: u32) -> vec2f {
+    let first = triangles[id] + 4u * hit.primitive_index;
     let a = unpack2x16float(triangles[first]);
     let b = unpack2x16float(triangles[first + 1u]);
     let c = unpack2x16float(triangles[first + 2u]);
     let uv = a + (b - a) * hit.barycentrics.x + (c - a) * hit.barycentrics.y;
-    return min(vec2u(fract(uv) * 64.0), vec2u(63));
+    return fract(uv);
 }
 
 // Opaque triangles commit in hardware. Only masked candidates execute this
@@ -131,8 +131,20 @@ fn tile_pixel(hit: RayIntersection, id: u32) -> vec2u {
 fn covered(hit: RayIntersection) -> bool {
     let id = hit.instance_custom_data + hit.geometry_index;
     let tile = materials[id].tile;
-    return tile.z == 0u ||
-        textureLoad(atlas, tile.xy + tile_pixel(hit, id), 0).a >= f32(tile.w) / 255.0;
+    if tile.z == 0u { return false; }
+    let alpha = unpack4x8unorm(triangles[triangles[id] + 4u * hit.primitive_index + 3u]);
+    let vertex = alpha.x + dot(alpha.yz - alpha.xx, hit.barycentrics);
+    // Filter within this tile, wrapping both taps at the material boundary.
+    let uv = hit_uv(hit, id) * 64.0 - 0.5;
+    let lo = vec2u(vec2i(floor(uv)) + 64) % vec2u(64);
+    let hi = (lo + 1u) % vec2u(64);
+    let f = fract(uv);
+    let a = mix(textureLoad(atlas, tile.xy + lo, 0).a,
+        textureLoad(atlas, tile.xy + vec2u(hi.x, lo.y), 0).a, f.x);
+    let b = mix(textureLoad(atlas, tile.xy + vec2u(lo.x, hi.y), 0).a,
+        textureLoad(atlas, tile.xy + hi, 0).a, f.x);
+    let coverage = vertex * mix(a, b, f.y);
+    return select(coverage >= 128.0 / 255.0, coverage > 0.0, tile.w == 1u);
 }
 
 fn visible(p: vec3f, direction: vec3f, distance: f32) -> bool {
@@ -177,7 +189,7 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
     var albedo = material.color.rgb;
     var emission = albedo * max(0.0, material.color.w);
     if material.tile.z > 0u {
-        let pixel = tile_pixel(hit, id);
+        let pixel = min(vec2u(hit_uv(hit, id) * 64.0), vec2u(63));
         let color = textureLoad(atlas, material.tile.xy + pixel, 0).rgb;
         albedo = color * color;
         if material.tile.z >= 2u {
@@ -195,12 +207,12 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
 }
 
 // The native light axis points from the receiver towards the source.
-// Rank unoccluded energy first, then trace only the strongest contributors.
+// Only a visible light can raise the threshold for subsequent candidates.
 fn local_light(p: vec3f, n: vec3f, budget: u32) -> vec3f {
     let cell = vec2u(clamp(p.xz / 16.0 + 16.0, vec2f(0), vec2f(31)));
     let span = grid.cells[cell.y * 32u + cell.x];
     var best = vec2f(0);
-    var ids = vec2u(0);
+
     var colors: array<vec3f, 2>;
     for (var i = span.x; i < span.y; i++) {
         let light = grid.lights[i];
@@ -218,28 +230,18 @@ fn local_light(p: vec3f, n: vec3f, budget: u32) -> vec3f {
         let fade = 1.0 - d / radius;
         let rgb = light.rgb_inner.rgb * (cosine * fade * fade);
         let power = luminance(rgb);
+        if power <= max(0.0001, best[budget - 1u]) { continue; }
+        if d > light.shell && !visible(p, dir, d - light.shell) { continue; }
         if power > best.x {
             best = vec2f(power, best.x);
-            ids = vec2u(i, ids.x);
             colors[1] = colors[0];
             colors[0] = rgb;
-        } else if power > best.y {
+        } else {
             best.y = power;
-            ids.y = i;
             colors[1] = rgb;
         }
     }
-    var sum = vec3f(0);
-    for (var i = 0u; i < budget; i++) {
-        if best[i] <= 0.0001 { break; }
-        let light = grid.lights[ids[i]];
-        let delta = light.position_radius.xyz - p;
-        let d = length(delta);
-        if d <= light.shell || visible(p, delta / d, d - light.shell) {
-            sum += colors[i];
-        }
-    }
-    return sum;
+    return colors[0] + select(vec3f(0), colors[1], budget == 2u);
 }
 
 fn sun_light(p: vec3f, n: vec3f) -> vec3f {
@@ -451,8 +453,11 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let n = faceForward(normalize(nr.xyz), -v, nr.xyz);
     let origin = p + n * BIAS + v * BIAS;
     let surface = textureLoad(albedo_emission, pixel, 0);
-    let water = nr.w < 0.0625;
-    var roughness = clamp(nr.w, 0.04, 1.0);
+    // Animated draws have no previous-pose position in this pass. Camera-only
+    // reprojection would accumulate the surface behind a moving character.
+    let animated = nr.w < 0.0;
+    let water = !animated && nr.w < 0.0625;
+    var roughness = clamp(abs(nr.w), 0.04, 1.0);
     // Rain only wets surfaces that can see the sky through the actual scene.
     if !water && view.options.z > 0.0 && n.y > 0.0 && visible(origin, UP, MAX_RAY) {
         roughness = mix(roughness, min(roughness, 0.12), saturate(view.options.z * n.y));
@@ -460,13 +465,13 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let material = vec4f(surface.rgb, roughness);
     let prev_clip = view.previous_clip_from_world * vec4f(p, 1);
     var old: History;
-    if view.sun_rgb.w > 0.0 && prev_clip.w > 0.0 {
+    if !animated && view.sun_rgb.w > 0.0 && prev_clip.w > 0.0 {
         let uv = prev_clip.xy / prev_clip.w * vec2f(0.5, -0.5) + 0.5;
         let coords = vec2i(floor(uv * vec2f(size)));
         old = previous_at(coords, size, prev_clip.w, n, material);
     }
     var next: History;
-    next.depth = 1.0 / world.w;
+    next.depth = select(1.0 / world.w, -1.0, animated);
     next.normal = pack4x8snorm(vec4f(n, 0));
     next.material = pack4x8unorm(material);
 

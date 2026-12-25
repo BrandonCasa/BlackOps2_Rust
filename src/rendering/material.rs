@@ -4053,7 +4053,11 @@ impl MaterialDefinition {
         }
         Ok(NativeWorldState {
             blend,
-            alpha_test: alpha_test == "ge128",
+            alpha_cutoff: match alpha_test {
+                "ge128" => 128,
+                "gt0" => 1,
+                _ => 0,
+            },
             depth_compare,
             depth_write: state.depth_write,
             polygon_offset,

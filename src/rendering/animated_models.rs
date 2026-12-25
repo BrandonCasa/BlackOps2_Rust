@@ -1439,7 +1439,7 @@ fn bind_animated_draws(
             binding.joints.is_empty(),
             |file| {
                 let (material, state) = &draw_materials[file];
-                (material.id(), state.alpha_test)
+                (material.id(), state.alpha_cutoff)
             },
         );
         commands.entity(entity).insert(AnimatedDraws {
