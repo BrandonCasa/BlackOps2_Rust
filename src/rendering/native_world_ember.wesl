@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{capture_diffuse, capture_emission, capture_gloss};
 import package::rendering::native_world::sample_material;
 // wpc_sw4_3d_burning_embers_nuketown_74j6971w, LIT:
 // VS9e139b80 / PSfbd23a5a. Original disassembly is in ember-{vs,ps}.asm.
@@ -104,6 +105,9 @@ fn native_ember_fragment(input: NativeEmberVaryings, scene: NativeWorldScene,
     let delta = fma(ember, vec4<f32>(6.0, 6.0, 6.0, control.r), -diffuse);
     let composed = fma(vec4<f32>(control.g), delta, diffuse) * input.color;
     let lit = composed.a * fma(composed.rgb * composed.rgb, diffuse_light, specular);
+    capture_diffuse(normal, composed.rgb * composed.rgb);
+    capture_emission(ember.rgb * (control.g * 6.0));
+    capture_gloss(control.b);
     let hero_input = vec4<f32>(lit, 1.0);
     let hero = vec3<f32>(dot(hero_input, light.hero_rows[0]),
         dot(hero_input, light.hero_rows[1]), dot(hero_input, light.hero_rows[2]));

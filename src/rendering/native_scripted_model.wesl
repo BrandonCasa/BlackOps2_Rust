@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{capture_diffuse, capture_emission, capture_gloss};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_model::{
     NativeModelScene, NativeModelObject, NativeModelVertexInput, native_model_vertex_lighting,
@@ -62,6 +63,7 @@ fn native_model_flicker_fragment(
     let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
     let diffuse_sample = sample_material(scene.world.texture_mip_scale, diffuse_map, diffuse_sampler, input.uv);
     let gloss = diffuse_sample.a;
+    capture_gloss(gloss);
     let probe_sample = textureSampleLevel(reflection_probe, reflection_sampler,
         reflection_direction, fma(gloss, -4.0, 4.0));
     let probe = (1.0 / (probe_sample.a + 9.999999974752427e-07)) * probe_sample.rgb;
@@ -85,6 +87,7 @@ fn native_model_flicker_fragment(
     let irradiance = native_model_atlas_irradiance(normal, input.grid_coords_and_vis.xyz,
         scene, model_lighting, model_lighting_sampler) * 32.0;
     let colored = diffuse_sample.rgb * input.color.rgb;
+    capture_diffuse(normal, colored * colored);
     lit = fma(colored * colored, fma(vec3<f32>(ndotsun), sun, irradiance), lit);
     let flicker_uv = vec2<f32>(material.map_column.x, view.game_time.w * material.controls.y);
     let flicker_sample = sample_material(scene.world.texture_mip_scale, flicker_map, flicker_sampler, flicker_uv).r;
@@ -92,6 +95,7 @@ fn native_model_flicker_fragment(
     let emission_scale = (flicker * clamp(1.0 - scripts.vectors[1].x, 0.0, 1.0)) * material.controls.x;
     let emission = sample_material(scene.world.texture_mip_scale, emissive_map, emissive_sampler, input.uv);
     let gamma_emission = emission_scale * (emission.a * emission.rgb);
+    capture_emission(gamma_emission * gamma_emission);
     lit = fma(gamma_emission, gamma_emission, lit);
     let fogged = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), 1.0);
@@ -207,6 +211,9 @@ fn native_scripted_reflection_finish(
     let probe = (1.0 / (sample.a + 9.999999974752427e-07)) * sample.rgb;
     let reflected = (probe * clamp(fma(0.25, gloss, 0.75), 0.0, 1.0)) * reflection_amount;
     let lit = fma(reflected, input.reflection_correction, emission);
+    capture_diffuse(normal, vec3<f32>(0.0));
+    capture_gloss(gloss);
+    capture_emission(emission);
     let fogged = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), 1.0);
 }
@@ -280,6 +287,7 @@ fn native_model_phong_emissive_fragment(
     let hdotsun = clamp(dot(half_vector, view.sun_position.xyz), 0.0, 1.0);
     let specular_sample = sample_material(scene.world.texture_mip_scale, specular_map, specular_sampler, input.uv);
     let gloss = specular_sample.a * material.gloss_push.x;
+    capture_gloss(gloss);
     let exponent = exp2(gloss * 13.0);
     let lobe = exp2(log2(ndoth) * exponent) * fma(exponent, 0.125, 0.25);
     let fresnel_direct = exp2(hdotsun * -10.0);
@@ -308,12 +316,14 @@ fn native_model_phong_emissive_fragment(
     let color_sample = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv);
     let colored = color_sample.rgb * input.color.rgb;
     let diffuse = colored * colored;
+    capture_diffuse(normal, diffuse);
     let irradiance = native_model_atlas_irradiance(normal, input.grid_coords_and_vis.xyz,
         scene, model_lighting, model_lighting_sampler) * input.grid_correction * 32.0;
     let diffuse_light = fma(vec3<f32>(clamp(dot(view.sun_position.xyz, normal), 0.0, 1.0)), sun, irradiance);
     lit = fma(diffuse, diffuse_light, lit);
     let glow = sample_material(scene.world.texture_mip_scale, glow_map, glow_sampler, input.uv) * glow_multiplier;
     let gamma_emission = (glow.a * glow.rgb) * material.controls.z;
+    capture_emission(gamma_emission * gamma_emission);
     lit = fma(gamma_emission, gamma_emission, lit);
     let fogged = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
     // PSd217360d outputs square-root alpha; original material state uses gt0.
@@ -446,6 +456,9 @@ fn native_model_phong_shade_samples(
     let ndoth = clamp(dot(normal, half_vector), 0.0, 1.0);
     let hdotsun = clamp(dot(half_vector, view.sun_position.xyz), 0.0, 1.0);
     let gloss = specular_sample.a;
+    capture_diffuse(normal, diffuse);
+    capture_emission(emission);
+    capture_gloss(gloss);
     let exponent = exp2(gloss * 13.0);
     let lobe = exp2(log2(ndoth) * exponent) * fma(exponent, 0.125, 0.25);
     let fresnel_direct = exp2(hdotsun * -10.0);
@@ -562,6 +575,7 @@ fn native_model_emissive_multi_fragment(
     let hdotsun = clamp(dot(half_vector, view.sun_position.xyz), 0.0, 1.0);
     let specular_sample = sample_material(scene.world.texture_mip_scale, specular_map, specular_sampler, input.uv);
     let gloss = specular_sample.r;
+    capture_gloss(gloss);
     let exponent = exp2(gloss * 13.0);
     let lobe = exp2(log2(ndoth) * exponent) * fma(exponent, 0.125, 0.25);
     let fresnel_direct = exp2(hdotsun * -10.0);
@@ -588,6 +602,7 @@ fn native_model_emissive_multi_fragment(
     var lit = fma(reflected, input.reflection_correction, direct_specular);
     let colored = color_sample.rgb * input.color.rgb;
     let diffuse = colored * colored;
+    capture_diffuse(normal, diffuse);
     let irradiance = native_model_atlas_irradiance(normal, input.grid_coords_and_vis.xyz,
         scene, model_lighting, model_lighting_sampler) * 32.0;
     let diffuse_light = fma(vec3<f32>(clamp(dot(view.sun_position.xyz, normal), 0.0, 1.0)), sun, irradiance);
@@ -595,6 +610,7 @@ fn native_model_emissive_multi_fragment(
     let glow = sample_material(scene.world.texture_mip_scale, glow_map, glow_sampler, input.uv);
     let emission_scale = select(0.0, 1.0, scripts.vectors[0].z >= material.controls.w) * material.controls.z;
     let gamma_emission = emission_scale * (glow.a * glow.rgb);
+    capture_emission(gamma_emission * gamma_emission);
     lit = fma(gamma_emission, gamma_emission, lit);
     let fogged = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), select(1.0, color_sample.a * input.color.a, alpha_test));
@@ -653,6 +669,7 @@ fn native_model_player_icon_fragment(
     let diffuse_light = fma(vec3<f32>(ndotsun), sun, irradiance);
     let color = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv) * input.color;
     let lit = fma(color.rgb * color.rgb, diffuse_light, lit_specular);
+    capture_diffuse(normal, color.rgb * color.rgb);
     let hero_input = vec4<f32>(lit, 1.0);
     let hero = vec3<f32>(dot(hero_input, view.hero_lighting[0]),
         dot(hero_input, view.hero_lighting[1]), dot(hero_input, view.hero_lighting[2]));

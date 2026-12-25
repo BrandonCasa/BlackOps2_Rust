@@ -1879,7 +1879,7 @@ impl Plugin for NativeModelPlugin {
 }
 
 #[derive(Resource)]
-struct ModelPipeline {
+pub(crate) struct ModelPipeline {
     shader: Handle<Shader>,
     scripted_shader: Handle<Shader>,
     tile_shader: Handle<Shader>,
@@ -2638,7 +2638,8 @@ impl ModelPipeline {
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct ModelPipelineKey {
+pub(crate) struct ModelPipelineKey {
+    hybrid: bool,
     target: TextureFormat,
     samples: u32,
     state: NativeWorldState,
@@ -3389,16 +3390,17 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 buffers,
                 ..default()
             },
-            fragment: Some(FragmentState {
-                shader: shader.clone(),
-                entry_point: Some(fragment.into()),
-                targets: vec![Some(ColorTargetState {
+            fragment: Some(super::hybrid::gbuffer::fragment(
+                shader,
+                fragment,
+                ColorTargetState {
                     format: key.target,
                     blend: key.state.blend,
                     write_mask: key.state.color_write,
-                })],
-                ..default()
-            }),
+                },
+                key.hybrid,
+                key.state.depth_write && !matches!(key.family, NativeModelFamily::Effect(_)),
+            )),
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleList,
                 front_face: key.state.front_face,
@@ -3421,9 +3423,10 @@ impl SpecializedRenderPipeline for ModelPipeline {
     }
 }
 
-struct PreparedModelMaterial {
+pub(crate) struct PreparedModelMaterial {
     bind_group: BindGroup,
     family: NativeModelFamily,
+    pub(crate) hit_texture: Option<super::hybrid::materials::HitTexture>,
 }
 
 impl RenderAsset for PreparedModelMaterial {
@@ -3894,7 +3897,16 @@ impl RenderAsset for PreparedModelMaterial {
             &cache.get_bind_group_layout(pipeline.material_layout(family)),
             &entries,
         );
-        Ok(Self { bind_group, family })
+        let hit_texture = if super::hybrid::enabled() {
+            super::hybrid::materials::HitTexture::model(&source)
+        } else {
+            None
+        };
+        Ok(Self {
+            bind_group,
+            family,
+            hit_texture,
+        })
     }
 }
 
@@ -4424,6 +4436,8 @@ fn queue_models(
                 &cache,
                 &pipeline,
                 ModelPipelineKey {
+                    hybrid: super::hybrid::enabled()
+                        && surface.pass != NativeWorldPass::Translucent,
                     target: super::frame::NATIVE_COLOR_FORMAT,
                     samples: msaa.samples(),
                     state: surface.state,
@@ -4817,6 +4831,7 @@ mod tests {
             ),
         ] {
             let descriptor = pipeline.specialize(ModelPipelineKey {
+                hybrid: false,
                 target: TextureFormat::Rgba8Unorm,
                 samples: 1,
                 state,

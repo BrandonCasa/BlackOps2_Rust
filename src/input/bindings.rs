@@ -184,6 +184,7 @@ pub struct ControlSettings {
     pub crouch_mode: PressMode,
     pub sprint_mode: PressMode,
     pub audio: crate::audio::AudioSettings,
+    pub(crate) renderer: crate::rendering::hybrid::Mode,
 }
 impl Default for ControlSettings {
     fn default() -> Self {
@@ -231,6 +232,7 @@ impl Default for ControlSettings {
             crouch_mode: PressMode::Toggle,
             sprint_mode: PressMode::Toggle,
             audio: crate::audio::AudioSettings::default(),
+            renderer: crate::rendering::hybrid::Mode::Original,
         };
         result
             .bindings

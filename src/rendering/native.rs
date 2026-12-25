@@ -109,12 +109,19 @@ impl RenderAsset for PreparedNativeGeometry {
                 usage,
             })
         };
+        // PACKED32 model surfaces have stride-aligned offsets. The BSP's
+        // padded 36-byte stream needs separate position packing for BLAS.
+        let ray_usage = if source.vertex_stride == 32 && super::hybrid::enabled() {
+            BufferUsages::BLAS_INPUT
+        } else {
+            BufferUsages::empty()
+        };
         Ok(Self {
             vertex_stride: source.vertex_stride,
             primary: upload(
                 "native world primary vertices",
                 &source.primary,
-                BufferUsages::VERTEX,
+                BufferUsages::VERTEX | ray_usage,
             ),
             auxiliary: (!source.auxiliary.is_empty()).then(|| {
                 upload(
@@ -126,7 +133,7 @@ impl RenderAsset for PreparedNativeGeometry {
             indices: upload(
                 "native world Uint16 indices",
                 &source.indices,
-                BufferUsages::INDEX,
+                BufferUsages::INDEX | ray_usage,
             ),
         })
     }
@@ -1095,6 +1102,7 @@ impl Plugin for NativeWorldPlugin {
                 RenderAssetPlugin::<PreparedNativeMaterial, GpuImage>::default(),
                 RenderAssetPlugin::<PreparedNativeGeometry>::default(),
             ));
+        load_shader_library!(app, "native_gbuffer.wesl");
         load_shader_library!(app, "native_world.wesl");
         load_shader_library!(app, "native_world_wallbuy.wesl");
         load_shader_library!(app, "native_world_lava.wesl");
@@ -1543,6 +1551,7 @@ impl NativePipeline {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct NativePipelineKey {
+    hybrid: bool,
     target: TextureFormat,
     samples: u32,
     state: NativeWorldState,
@@ -1844,16 +1853,17 @@ impl SpecializedRenderPipeline for NativePipeline {
                 buffers,
                 ..default()
             },
-            fragment: Some(FragmentState {
-                shader: shader.clone(),
-                entry_point: Some(fragment.into()),
-                targets: vec![Some(ColorTargetState {
+            fragment: Some(super::hybrid::gbuffer::fragment(
+                shader,
+                &fragment,
+                ColorTargetState {
                     format: key.target,
                     blend: key.state.blend,
                     write_mask: key.state.color_write,
-                })],
-                ..default()
-            }),
+                },
+                key.hybrid,
+                key.state.depth_write,
+            )),
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleList,
                 front_face: key.state.front_face,
@@ -1879,6 +1889,7 @@ impl SpecializedRenderPipeline for NativePipeline {
 pub(crate) struct PreparedNativeMaterial {
     bind_group: BindGroup,
     family: NativeWorldFamily,
+    pub(crate) hit_texture: Option<super::hybrid::materials::HitTexture>,
 }
 
 impl RenderAsset for PreparedNativeMaterial {
@@ -2099,7 +2110,13 @@ impl RenderAsset for PreparedNativeMaterial {
             &cache.get_bind_group_layout(pipeline.material_layout(family)),
             &entries,
         );
-        Ok(Self { bind_group, family })
+        let hit_texture =
+            super::hybrid::enabled().then(|| super::hybrid::materials::HitTexture::world(&source));
+        Ok(Self {
+            bind_group,
+            family,
+            hit_texture,
+        })
     }
 }
 
@@ -2207,6 +2224,7 @@ pub(crate) fn queue_native_world(
                 continue;
             };
             let key = NativePipelineKey {
+                hybrid: super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent,
                 target: super::frame::NATIVE_COLOR_FORMAT,
                 samples: msaa.samples(),
                 state: surface.state,
@@ -2408,10 +2426,15 @@ pub(crate) fn render_ordered<const PASS: u8>(
     let (Some((_, scene_group)), Some((_, object_group))) = (&groups.scene, &groups.object) else {
         return;
     };
-    let attachments = [Some(target.attachment())];
+    let attachments = target.material_attachments(false);
+    let hybrid = target.gbuffer.is_some() && stage != NativeWorldPass::Translucent;
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
         label: Some(label),
-        color_attachments: &attachments,
+        color_attachments: if hybrid {
+            &attachments
+        } else {
+            &attachments[..1]
+        },
         depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
         timestamp_writes: None,
         occlusion_query_set: None,

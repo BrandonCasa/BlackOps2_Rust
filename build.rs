@@ -30,20 +30,24 @@ fn main() {
         && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
-        // NGX loads Super Resolution dynamically from the executable directory.
+        // NGX loads both Super Resolution and Ray Reconstruction from beside the executable.
         let sdk = std::path::PathBuf::from(
             std::env::var_os("DLSS_SDK").expect("DLSS_SDK is required for the DLSS-enabled game"),
         );
-        let dll = sdk.join("lib/Windows_x86_64/rel/nvngx_dlss.dll");
         println!("cargo:rerun-if-env-changed=DLSS_SDK");
-        println!("cargo:rerun-if-changed={}", dll.display());
         let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         let profile_dir = out_dir.ancestors().nth(3).expect("Cargo profile directory");
-        let bytes = std::fs::read(&dll).expect("read DLSS Super Resolution runtime");
-        for directory in [profile_dir.to_path_buf(), profile_dir.join("deps")] {
-            let destination = directory.join("nvngx_dlss.dll");
-            if std::fs::read(&destination).ok().as_deref() != Some(bytes.as_slice()) {
-                std::fs::write(destination, &bytes).expect("stage DLSS Super Resolution runtime");
+        for name in ["nvngx_dlss.dll", "nvngx_dlssd.dll"] {
+            let dll = sdk.join("lib/Windows_x86_64/rel").join(name);
+            println!("cargo:rerun-if-changed={}", dll.display());
+            let bytes = std::fs::read(&dll)
+                .unwrap_or_else(|error| panic!("Read {}: {error}", dll.display()));
+            for directory in [profile_dir.to_path_buf(), profile_dir.join("deps")] {
+                let destination = directory.join(name);
+                if std::fs::read(&destination).ok().as_deref() != Some(bytes.as_slice()) {
+                    std::fs::write(&destination, &bytes)
+                        .unwrap_or_else(|error| panic!("Stage {}: {error}", destination.display()));
+                }
             }
         }
         println!("cargo:rustc-link-arg-bin=origins=/MANIFEST:EMBED");

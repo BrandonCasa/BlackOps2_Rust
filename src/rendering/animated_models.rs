@@ -162,6 +162,17 @@ impl AnimatedModel {
                 {
                     return Err(invalid("native animated surface exceeds its source buffer"));
                 }
+                if super::hybrid::enabled() {
+                    // Each BLAS geometry starts at this surface's first posed
+                    // vertex. A source-global index could read past the buffer.
+                    let start = surface.first_index as usize * 2;
+                    let end = start + surface.tri_count as usize * 6;
+                    if self.indices[start..end].chunks_exact(2).any(|bytes| {
+                        u32::from(u16::from_le_bytes([bytes[0], bytes[1]])) >= surface.vertex_count
+                    }) {
+                        return Err(invalid("native animated indices must be surface-local"));
+                    }
+                }
                 if surface.tension_byte_length != 0 {
                     return Err(invalid(
                         "native tension deformation must be implemented for this model",
@@ -386,6 +397,7 @@ mod tests {
                 lod: 0,
                 probe: 0,
                 surfaces: vec![surface],
+                ray_geometry: None,
                 materials: BTreeMap::new(),
             },
             DynamicLightingOrigin(Vec3::ZERO),
@@ -856,6 +868,9 @@ fn select_lods(
         });
     }
     let axes = Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    // The camera's visible cells cannot cull reflection or shadow casters.
+    // The ordinary camera list still applies dynamic_visible in filter_visibility.
+    let trace_offscreen = super::hybrid::enabled();
     for (mut instance, binding, sonar) in &mut instances {
         let (Some(model), Ok((mesh, no_culling))) =
             (models.get(&instance.model), meshes.get(binding.mesh))
@@ -872,7 +887,8 @@ fn select_lods(
         let extents = Mat3::from_mat4(pose).abs() * Vec3::from(binding.bounds.half_extents);
         let bounds = [(center - extents).to_array(), (center + extents).to_array()];
         let selected = if scale <= 0.
-            || (sonar.is_none_or(|actor| !actor.active)
+            || (!trace_offscreen
+                && sonar.is_none_or(|actor| !actor.active)
                 && world
                     .as_ref()
                     .is_some_and(|world| !visible.dynamic_visible(world, &bounds)))
@@ -1228,11 +1244,12 @@ fn load_native_instance(
 pub(crate) struct DynamicLightingOrigin(pub Vec3);
 
 #[derive(Component)]
-struct AnimatedDraws {
-    model: AssetId<AnimatedModel>,
-    lod: usize,
+pub(super) struct AnimatedDraws {
+    pub(super) model: AssetId<AnimatedModel>,
+    pub(super) lod: usize,
     probe: usize,
-    surfaces: Vec<Entity>,
+    pub(super) surfaces: Vec<Entity>,
+    pub(super) ray_geometry: Option<Arc<super::hybrid::animation::SkinGeometry>>,
     materials: BTreeMap<
         String,
         (
@@ -1406,11 +1423,21 @@ fn bind_animated_draws(
             }
             surfaces.push(draw.id());
         }
+        let ray_geometry = super::hybrid::animation::SkinGeometry::new(
+            model,
+            lod,
+            binding.joints.is_empty(),
+            |file| {
+                let (material, state) = &draw_materials[file];
+                (material.id(), state.alpha_test)
+            },
+        );
         commands.entity(entity).insert(AnimatedDraws {
             model: instance.model.id(),
             lod,
             probe,
             surfaces,
+            ray_geometry,
             materials: draw_materials,
         });
     }

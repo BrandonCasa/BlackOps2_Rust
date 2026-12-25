@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
     NativeWorldScene, NativeWorldObject, NativeWorldVertexInput,
@@ -136,6 +137,7 @@ fn native_model_fragment(
     let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
     let color_sample = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv);
     let gloss = color_sample.a;
+    capture_gloss(gloss);
     let probe_sample = textureSampleLevel(reflection_probe, reflection_sampler,
         reflection_direction, fma(-4.0, gloss, 4.0));
     let probe = (1.0 / (probe_sample.a + 9.999999974752427e-07)) * probe_sample.rgb;
@@ -144,6 +146,7 @@ fn native_model_fragment(
     // Color samples and vertex RGB multiply before the source square transfer.
     let colored = color_sample.rgb * input.color.rgb;
     let diffuse = colored * colored;
+    capture_diffuse(normal, diffuse);
     let reflected = (reflection_strength * probe) * input.reflection_correction;
 
     let major_axis = max(max(abs(normal.z), abs(normal.y)), abs(normal.x));

@@ -1,6 +1,9 @@
 use super::{Action, Binding, ControlSettings, PressMode, settings::SettingsStore};
 mod neural_rendering;
-use crate::GameState;
+use crate::{
+    GameState,
+    rendering::hybrid::{Mode, active_mode},
+};
 use bevy::{
     input::{
         InputSystems,
@@ -63,6 +66,7 @@ enum Choice {
     Resume,
     Controls,
     Audio,
+    Renderer,
     Master,
     Music,
     Effects,
@@ -100,6 +104,7 @@ fn choices(menu: &ControlMenu) -> Vec<Choice> {
             Choice::Resume,
             Choice::Controls,
             Choice::Audio,
+            Choice::Renderer,
             Choice::Restart,
             Choice::MainMenu,
             Choice::Exit,
@@ -141,6 +146,15 @@ fn label(choice: Choice, settings: &ControlSettings) -> String {
         Choice::Resume => "Resume game".into(),
         Choice::Controls => "Controls".into(),
         Choice::Audio => "Audio".into(),
+        Choice::Renderer => format!(
+            "Renderer     < {} >",
+            match settings.renderer {
+                Mode::Original => "Original",
+                Mode::Balanced => "RT Balanced",
+                Mode::Quality => "RT Quality",
+                Mode::Ultra => "RT Ultra",
+            }
+        ),
         Choice::Master => format!("Master Volume     {:.0}%", settings.audio.master * 100.),
         Choice::Music => format!("Music Volume     {:.0}%", settings.audio.music * 100.),
         Choice::Effects => format!("SFX Volume     {:.0}%", settings.audio.effects * 100.),
@@ -423,6 +437,22 @@ fn activate(
             menu.selected = 0;
             menu.revision += 1;
         }
+        Choice::Renderer => {
+            use Mode::*;
+            settings.renderer = match (settings.renderer, direction < 0.) {
+                (Original, false) | (Quality, true) => Balanced,
+                (Balanced, false) | (Ultra, true) => Quality,
+                (Quality, false) | (Original, true) => Ultra,
+                (Ultra, false) | (Balanced, true) => Original,
+            };
+            menu.notice = if settings.renderer == active_mode() {
+                String::new()
+            } else if std::env::var_os("ORIGINS_RENDERER").is_some() {
+                "Restart the application without ORIGINS_RENDERER to use this setting.".into()
+            } else {
+                "Restart the application to apply this renderer.".into()
+            };
+        }
         Choice::Master | Choice::Music | Choice::Effects | Choice::Dialogue => {
             let value = match choice {
                 Choice::Master => &mut audio.master,
@@ -469,9 +499,11 @@ fn activate(
             menu.revision += 1;
         }
         Choice::Defaults => {
-            let audio = settings.audio.clone();
-            *settings = ControlSettings::default();
-            settings.audio = audio;
+            *settings = ControlSettings {
+                audio: settings.audio.clone(),
+                renderer: settings.renderer,
+                ..default()
+            };
             store.force_save = true;
             menu.notice = "Default controls restored.".into();
         }
@@ -536,6 +568,7 @@ pub(crate) fn navigate(
             choice,
             Choice::Sensitivity
                 | Choice::AdsSensitivity
+                | Choice::Renderer
                 | Choice::Invert
                 | Choice::AimMode
                 | Choice::CrouchMode
@@ -565,7 +598,10 @@ pub(crate) fn navigate(
     }
     if mouse.just_pressed(MouseButton::Right) {
         let choice = choices[selected];
-        if matches!(choice, Choice::Sensitivity | Choice::AdsSensitivity) {
+        if matches!(
+            choice,
+            Choice::Sensitivity | Choice::AdsSensitivity | Choice::Renderer
+        ) {
             activate(
                 choice,
                 -1.,
@@ -605,6 +641,58 @@ fn pointer_activate(event: On<PointerPress>, rows: Query<&MenuRow>, mut menu: Re
         menu.selected = row.index;
         menu.pointer_choice = Some(row.choice);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn renderer_selection_round_trips_without_resetting_controls_or_audio() {
+    let (mut settings, mut store) = SettingsStore::load(None);
+    settings.audio.master = 0.25;
+    settings.sensitivity = 2.;
+    let mut legacy = serde_json::to_value(&settings).unwrap();
+    legacy.as_object_mut().unwrap().remove("renderer");
+    assert_eq!(
+        serde_json::from_value::<ControlSettings>(legacy).unwrap(),
+        settings
+    );
+    let mut menu = ControlMenu::default();
+    let mut audio = settings.audio.clone();
+    let mut next = NextState::default();
+    for (direction, expected) in [
+        (-1., Mode::Ultra),
+        (1., Mode::Original),
+        (1., Mode::Balanced),
+    ] {
+        activate(
+            Choice::Renderer,
+            direction,
+            &mut menu,
+            &mut settings,
+            &mut next,
+            &mut store,
+            &mut audio,
+        );
+        assert_eq!(settings.renderer, expected);
+        assert_eq!(settings.sensitivity, 2.);
+        assert_eq!(settings.audio.master, 0.25);
+        assert_eq!(menu.notice.is_empty(), expected == active_mode());
+    }
+    activate(
+        Choice::Defaults,
+        1.,
+        &mut menu,
+        &mut settings,
+        &mut next,
+        &mut store,
+        &mut audio,
+    );
+    let saved = serde_json::to_value(&settings).unwrap();
+    assert_eq!(saved["renderer"], "balanced");
+    assert_eq!(
+        serde_json::from_value::<ControlSettings>(saved).unwrap(),
+        settings
+    );
+    assert_eq!(settings.audio.master, 0.25);
 }
 
 #[cfg(all(test, feature = "dev-tools"))]

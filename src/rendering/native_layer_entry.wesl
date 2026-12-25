@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{NativeOutput, native_output};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
     NativeWorldScene, NativeWorldObject, NativeWorldVertexInput,
@@ -114,8 +115,8 @@ fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
 }
 
 @fragment
-fn fragment(input: Varyings) -> @location(0) vec4<f32> {
-    return shade(input, false);
+fn fragment(input: Varyings) -> NativeOutput {
+    return native_output(shade(input, false));
 }
 
 @fragment
@@ -124,8 +125,8 @@ fn fragment_srgb(input: Varyings) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fragment_reveal(input: Varyings) -> @location(0) vec4<f32> {
-    return shade_reveal(input);
+fn fragment_reveal(input: Varyings) -> NativeOutput {
+    return native_output(shade_reveal(input));
 }
 
 @fragment
@@ -134,8 +135,8 @@ fn fragment_reveal_srgb(input: Varyings) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fragment_reveal_specular(input: Varyings) -> @location(0) vec4<f32> {
-    return shade_reveal_specular(input);
+fn fragment_reveal_specular(input: Varyings) -> NativeOutput {
+    return native_output(shade_reveal_specular(input));
 }
 
 @fragment
@@ -144,8 +145,8 @@ fn fragment_reveal_specular_srgb(input: Varyings) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fragment_specular(input: Varyings) -> @location(0) vec4<f32> {
-    return shade_specular(input);
+fn fragment_specular(input: Varyings) -> NativeOutput {
+    return native_output(shade_specular(input));
 }
 
 @fragment
@@ -154,6 +155,6 @@ fn fragment_specular_srgb(input: Varyings) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fragment_selected(input: Varyings) -> @location(0) vec4<f32> { return shade(input, true); }
+fn fragment_selected(input: Varyings) -> NativeOutput { return native_output(shade(input, true)); }
 @fragment
 fn fragment_selected_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade(input, true)); }

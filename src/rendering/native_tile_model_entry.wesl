@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{NativeOutput, native_output, capture_diffuse, capture_gloss};
 import package::rendering::native_world::sample_material;
 // Original COD7 tile blend model LIT programs. Source hashes and disassemblies:
 // target/reports/model-tile-blend-source.json. MC and MLV retain their distinct
@@ -109,6 +110,7 @@ fn tile_surface(input: Varyings) -> TileSurface {
     let color1 = sample_material(scene.world.texture_mip_scale, micro_color1, micro_color1_sampler, input.micro_uv.xy).rgb;
     let color2 = sample_material(scene.world.texture_mip_scale, micro_color2, micro_color2_sampler, input.micro_uv.zw).rgb;
     let colored = fma(vec3<f32>(weight), color2 - color1, color1) * input.color.rgb;
+    capture_diffuse(normal, colored * colored);
     return TileSurface(normal, colored * colored, weight, ao);
 }
 fn tile_diffuse_light(input: Varyings, surface: TileSurface) -> vec3<f32> {
@@ -124,6 +126,7 @@ fn tile_specular(input: Varyings, surface: TileSurface) -> vec3<f32> {
     let sample2 = sample_material(scene.world.texture_mip_scale, micro_specular2, micro_specular2_sampler, input.micro_uv.zw);
     let specular = fma(vec4<f32>(surface.layer_weight), sample2 - sample1, sample1);
     let gloss = specular.r;
+    capture_gloss(gloss);
     let reflectance = specular.gba * specular.gba;
     let eye = input.eye_fog.xyz * inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz));
     let reflected = fma(surface.normal, vec3<f32>(-2.0 * dot(eye, surface.normal)), eye);
@@ -169,10 +172,10 @@ fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(linear, encoded.a);
 }
 @fragment
-fn fragment_diffuse(input: Varyings) -> @location(0) vec4<f32> { return shade_diffuse(input); }
+fn fragment_diffuse(input: Varyings) -> NativeOutput { return native_output(shade_diffuse(input)); }
 @fragment
 fn fragment_diffuse_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_diffuse(input)); }
 @fragment
-fn fragment_specular(input: Varyings) -> @location(0) vec4<f32> { return shade_specular(input); }
+fn fragment_specular(input: Varyings) -> NativeOutput { return native_output(shade_specular(input)); }
 @fragment
 fn fragment_specular_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_specular(input)); }

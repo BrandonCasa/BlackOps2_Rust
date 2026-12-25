@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss};
 // T6 wpc_lit_sm_r0c0n0x0_f488034e, LIT pimp_technique_lmap_46f86ab7.
 // VS b89a2252: DXBC SHA256 141c0bd5e5d3d456fcea5c3a862f7182189495ef4552bdd6a9b6212d02a6e74b.
 // PS 9a71a1e7: DXBC SHA256 87d754bc643d43073c60f47dd53e3a7ca1f5cc75d8e7a458204004096299ca24.
@@ -213,12 +214,14 @@ fn native_world_fragment(
     let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
     let color_sample = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
     let gloss = color_sample.a;
+    capture_gloss(gloss);
     let probe_sample = textureSampleLevel(reflection_probe, reflection_sampler, reflection_direction, fma(-4.0, gloss, 4.0));
     let probe = probe_sample.rgb / (probe_sample.a + 9.999999974752427e-07);
     let reflection_strength = fma(gloss, min(fresnel, gloss * 0.4749999940395355),
         fma(gloss, 0.027499999850988388, 0.014999999664723873));
     let colored = color_sample.rgb * input.color.rgb;
     let diffuse = colored * colored;
+    capture_diffuse(normal, diffuse);
     let reflected = reflection_strength * probe;
 
     let lm_uv = input.uv_lightmap.zw;

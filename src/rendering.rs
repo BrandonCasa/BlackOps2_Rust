@@ -6,6 +6,7 @@ mod dlss;
 pub(crate) use dlss::reset_history;
 pub(crate) mod fog;
 pub(crate) mod frame;
+pub(crate) mod hybrid;
 pub(crate) mod light_grid;
 pub(crate) mod lighting;
 pub(crate) mod material;
@@ -50,6 +51,7 @@ impl Plugin for GameRenderingPlugin {
             shadow::ShadowPlugin,
         ))
         .add_plugins((
+            hybrid::HybridPlugin,
             native_film::NativeFilmPlugin,
             native_vision::NativeVisionPlugin,
             display::NativeDisplayPlugin,
@@ -91,6 +93,8 @@ impl Plugin for GameRenderingPlugin {
 pub(crate) fn setup(
     mut commands: Commands,
     dlss_supported: Option<Res<bevy::anti_alias::dlss::DlssSuperResolutionSupported>>,
+    reconstruction_supported: Option<Res<bevy::anti_alias::dlss::DlssRayReconstructionSupported>>,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     neural_rendering: Option<
         Res<bevy::anti_alias::dlss::neural_rendering::DlssNeuralRenderingStatus>,
     >,
@@ -119,18 +123,12 @@ pub(crate) fn setup(
         bevy::audio::SpatialListener::new(0.2),
         Name::new("Origins camera"),
     ));
-    if dlss_supported.is_some() {
-        camera.insert(bevy::anti_alias::dlss::Dlss::<
-            bevy::anti_alias::dlss::DlssSuperResolutionFeature,
-        > {
-            perf_quality_mode: bevy::anti_alias::dlss::DlssPerfQualityMode::UltraPerformance,
-            reset: true,
-            ..default()
-        });
-        info!("DLSS Super Resolution: Ultra Performance");
-    } else {
-        warn!("DLSS Super Resolution unavailable; rendering at native resolution");
-    }
+    dlss::configure(
+        &mut camera,
+        dlss_supported.is_some(),
+        reconstruction_supported.is_some(),
+        adapter.as_deref(),
+    );
     use bevy::anti_alias::dlss::neural_rendering::{
         DlssNeuralRendering, DlssNeuralRenderingStatus,
     };

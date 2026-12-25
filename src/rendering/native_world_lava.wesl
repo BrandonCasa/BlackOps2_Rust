@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{capture_diffuse, capture_emission};
 import package::rendering::native_world::sample_material;
 // Original wpc_sw4_3d_unlit_3layer_normal_script_q1z1f6w1:
 // VS88827d5f / PSc8864f0c. This world PS reads only Layer1/2/3Map.
@@ -44,6 +45,8 @@ fn native_lava_fragment(input: NativeLavaVaryings, scene: NativeWorldScene,
     let colored = color1 * input.color.rgb;
     let amount = fma(script_vector0.x, -c[0].scroll_alpha_hdr.w, c[0].scroll_alpha_hdr.w);
     let emission = amount * colored;
+    capture_diffuse(normal, colored * colored);
+    capture_emission(emission);
     let delta = fma(emission, emission, -input.fog_color);
     let fogged = fma(vec3<f32>(input.eye_fog.w), delta, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), 1.0);

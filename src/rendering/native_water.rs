@@ -715,16 +715,17 @@ impl SpecializedRenderPipeline for WaterPipeline {
                 }],
                 ..default()
             },
-            fragment: Some(FragmentState {
-                shader: self.shader.clone(),
-                entry_point: Some(key.light.entry().into()),
-                targets: vec![Some(ColorTargetState {
+            fragment: Some(super::hybrid::gbuffer::fragment(
+                &self.shader,
+                key.light.entry(),
+                ColorTargetState {
                     format: key.target,
                     blend: None,
                     write_mask: key.state.color_write,
-                })],
-                ..default()
-            }),
+                },
+                super::hybrid::enabled(),
+                true,
+            )),
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleList,
                 front_face: key.state.front_face,
@@ -749,6 +750,7 @@ impl SpecializedRenderPipeline for WaterPipeline {
 
 pub(crate) struct PreparedWaterMaterial {
     group: BindGroup,
+    pub(crate) hit_color: Vec4,
 }
 impl RenderAsset for PreparedWaterMaterial {
     type SourceAsset = NativeWaterMaterial;
@@ -804,7 +806,11 @@ impl RenderAsset for PreparedWaterMaterial {
                 &samplers[3],
             )),
         );
-        Ok(Self { group })
+        Ok(Self {
+            group,
+            // Negative emission identifies secondary water hits for specular continuation.
+            hit_color: source.constants.color_s.truncate().extend(-1.0),
+        })
     }
 }
 
@@ -1130,10 +1136,14 @@ pub(crate) fn render_water(
     if prepared.draws.is_empty() {
         return;
     }
-    let attachments = [Some(target.attachment())];
+    let attachments = target.material_attachments(false);
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
         label: Some("T6 water opaque post-resolve"),
-        color_attachments: &attachments,
+        color_attachments: if target.gbuffer.is_some() {
+            &attachments
+        } else {
+            &attachments[..1]
+        },
         depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
         timestamp_writes: None,
         occlusion_query_set: None,
