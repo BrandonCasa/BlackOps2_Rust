@@ -199,7 +199,7 @@ impl WorldDrawDefinition {
             .count();
         info!(
             shadow_only,
-            sun_casters, "Validated original world shadow inputs; depth rendering remains required"
+            sun_casters, "Validated original world shadow inputs"
         );
         let sky = self.sky.load(root);
         LoadedWorld {
@@ -339,7 +339,6 @@ impl LoadedWorld {
                 .join("\n")
         );
 
-        commands.insert_resource(world.shadow_volumes);
         let water_lights = NativeWaterLights::from_source(
             &world.primary_lights,
             world.sun_primary_light_index,
@@ -428,7 +427,8 @@ impl LoadedWorld {
                 "Duplicate original brush owner {part}"
             );
         }
-        let mut shadow_draws = Vec::new();
+        let mut shadow_rays =
+            super::hybrid::enabled().then(|| super::hybrid::scene::Mesh::new(geometry.id()));
         for (index, model) in world.models.iter().enumerate() {
             if model.surface_count == 0 {
                 continue;
@@ -460,16 +460,17 @@ impl LoadedWorld {
                     && self.materials[&surface.material_file].world_shadow_only()
                 {
                     assert_eq!(index, 0, "Shadow-only brush requires its transform owner");
-                    if surface.flags & 1 != 0 {
-                        shadow_draws.push(super::shadow::gpu::DepthDraw {
-                            primary_offset: surface.vertex_data_offset0,
-                            first_index: surface.base_index,
-                            index_count: surface.tri_count * 3,
-                            bounds: Aabb::from_min_max(
-                                Vec3::from_array(surface.bounds[0]),
-                                Vec3::from_array(surface.bounds[1]),
-                            ),
-                        });
+                    if surface.flags & 1 != 0
+                        && let Some(rays) = &mut shadow_rays
+                    {
+                        rays.world_surface(
+                            &decal_world.primary,
+                            &decal_world.indices,
+                            surface.vertex_data_offset0,
+                            surface.base_index,
+                            surface.tri_count * 3,
+                            None,
+                        );
                     }
                     continue;
                 }
@@ -596,34 +597,13 @@ impl LoadedWorld {
                 commands.entity(owner).insert(mesh);
             }
         }
-        if !shadow_draws.is_empty() {
-            if super::hybrid::enabled() {
-                let mut rays = super::hybrid::scene::Mesh::new(geometry.id());
-                for draw in &shadow_draws {
-                    rays.world_surface(
-                        &decal_world.primary,
-                        &decal_world.indices,
-                        draw.primary_offset,
-                        draw.first_index,
-                        draw.index_count,
-                        None,
-                    );
-                }
-                if let Some(mesh) = rays.finish() {
-                    commands.spawn((
-                        ChildOf(root),
-                        Transform::IDENTITY,
-                        Visibility::Inherited,
-                        mesh,
-                    ));
-                }
-            }
-            commands
-                .entity(root)
-                .insert(super::shadow::gpu::ShadowCasters {
-                    geometry,
-                    draws: shadow_draws.into(),
-                });
+        if let Some(mesh) = shadow_rays.and_then(super::hybrid::scene::Mesh::finish) {
+            commands.spawn((
+                ChildOf(root),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                mesh,
+            ));
         }
         commands.insert_resource(world.reflection);
         commands.insert_resource(self.visibility);
