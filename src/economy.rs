@@ -27,7 +27,6 @@ pub(crate) fn record_downs(
     {
         if players.contains(target) && *counted != Some(target) {
             session.downs = session.downs.saturating_add(1);
-            // _zm_score::player_downed_penalty: truncate 5%, then round up to ten.
             let penalty = (session.points / 20).div_ceil(10) * 10;
             session.points = session.points.saturating_sub(penalty);
             *counted = Some(target);

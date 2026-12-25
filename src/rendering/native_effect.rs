@@ -1,4 +1,3 @@
-//! Original particle shader families in Bevy's transparent 3D phase.
 use super::native::NativeWorldScene;
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
@@ -34,9 +33,7 @@ use bevy::{
     shader::load_shader_library,
 };
 
-/// Required camera input. float_z must contain the original zNear/viewDepth
-/// encoding; this renderer never substitutes a regular forward-Z depth image.
-/// The caller supplies the recovered code sampler and original scene constants.
+/// float_z stores zNear / viewDepth.
 #[derive(Component, Clone)]
 pub struct NativeEffectView {
     pub float_z: Handle<Image>,
@@ -117,7 +114,6 @@ impl ExtractComponent<RenderApp> for NativeEffectView {
     }
 }
 
-/// Eye-relative source axes/inches, updated by the entity's existing owner.
 #[derive(Component, Clone, Copy, ShaderType, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub struct NativeEffectTransform {
@@ -125,8 +121,6 @@ pub struct NativeEffectTransform {
     pub outdoor_rows: [Vec4; 3],
 }
 
-/// Original absolute native-inch outdoor lookup. The world owns this resource;
-/// no default or fabricated mask is substituted for a required source image.
 #[derive(Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
 pub(crate) struct NativeOutdoorMap {
@@ -135,8 +129,6 @@ pub(crate) struct NativeOutdoorMap {
     pub sampler: SamplerDescriptor<'static>,
 }
 
-/// The two original weather vertex programs use source cloud constants rather
-/// than a color/UV quad mesh. world_rows and outdoor_rows transform SNORM xyz.
 #[derive(Component, Clone, Copy, ShaderType, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub(crate) struct NativeCloudObject {
@@ -238,7 +230,6 @@ impl NativeEffectVertexLayout {
     }
 }
 
-/// Source stencil operations share the native scene's depth/stencil attachment.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NativeEffectStencil {
     pub front: StencilFaceState,
@@ -257,7 +248,6 @@ pub struct NativeEffectState {
     pub stencil: Option<NativeEffectStencil>,
 }
 
-/// The owner resolves the exact original technique before constructing an asset.
 #[derive(Asset, TypePath, Clone)]
 pub struct NativeEffectMaterial {
     pub program: NativeEffectProgram,
@@ -281,9 +271,6 @@ struct NativeEffectConstants {
     alpha_test: Vec4,
 }
 
-/// Native PACKED32 vertices and little-endian Uint16 indices. Modified CPU
-/// vectors are moved into extraction. Refill both vectors for the next update;
-/// the prepared GPU buffers keep their allocation while capacity is sufficient.
 #[derive(Asset, TypePath, Clone)]
 pub struct NativeEffectGeometry {
     pub layout: NativeEffectVertexLayout,
@@ -300,7 +287,6 @@ pub struct NativeEffectDraw {
     pub vertex_byte_offset: u64,
     pub first_index: u32,
     pub index_count: u32,
-    /// In the engine's world coordinates, for ordinary transparent depth sort.
     pub sort_center: Vec3,
 }
 
@@ -337,8 +323,7 @@ impl ExtractComponent<RenderApp> for NativeEffectDraw {
 
 pub struct NativeEffectPlugin;
 
-/// Distortion consumes resolvedPostSun after ordinary emissive FX. Reuse the
-/// engine's transparent phase item and draw command in this distinct pass.
+/// Distortion needs resolvedPostSun after emissive FX.
 #[derive(Resource, Default)]
 pub(crate) struct DistortionPhases(pub ViewSortedRenderPhases<Transparent3d>);
 
@@ -440,8 +425,7 @@ impl RenderAsset for PreparedEffectGeometry {
         let vertex_bytes = source.vertices.len() as u64;
         let index_count = u32::try_from(source.indices.len() / 2)
             .expect("native zfeather index count exceeds Uint32");
-        // Queue writes require four-byte alignment; this padding is outside all
-        // source draw ranges and never becomes an additional source index.
+        // GPU queue writes require four-byte alignment.
         source
             .indices
             .resize(source.indices.len().next_multiple_of(4), 0);
@@ -490,7 +474,6 @@ struct EffectPipeline {
     cloud_material_layout: BindGroupLayoutDescriptor,
 }
 
-// Shared by model plinth glows and particles: one owner for floatZ and its frame constants.
 pub(crate) fn effect_scene_layout(filtering: bool) -> BindGroupLayoutDescriptor {
     BindGroupLayoutDescriptor::new(
         "native effect scene",

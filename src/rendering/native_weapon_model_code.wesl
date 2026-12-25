@@ -1,5 +1,3 @@
-// Exact native code-target consumers: UI3D PS229e7ac2 and sonar PSfc8afb12.
-// Every generated texture is an explicit input from its real producer.
 import package::rendering::native_model::NativeModelScene;
 struct NativeUi3dReticleConstants { source: array<vec4<f32>, 5> }
 fn native_ui3d_reticle(uv: vec2<f32>, fragment_xy: vec2<f32>, target_size: vec2<f32>,
@@ -17,7 +15,6 @@ fn native_ui3d_reticle(uv: vec2<f32>, fragment_xy: vec2<f32>, target_size: vec2<
     return vec4<f32>(sqrt((gamma * gamma) * scene.world.hdr_control0.x), 1.0);
 }
 struct NativeSonarConstants { source: array<vec4<f32>, 10> }
-// VS c436f53e's deterministic eight-component noise generator. Only ZW reach PS.
 fn native_sonar_noise(seconds: f32) -> vec4<f32> {
     let k = vec4<f32>(81.23948669433594, 17.348024368286133, 37.34983825683594, 59.394840240478516);
     var noise = vec4<f32>(seconds);

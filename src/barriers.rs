@@ -315,7 +315,6 @@ impl Barriers {
     }
     pub fn release(&mut self, owner: Entity) {
         for (id, slots) in &mut self.owners {
-            // A board claim always holds an attack slot at the same window.
             let Some(slot) = slots.iter_mut().find(|slot| **slot == Some(owner)) else {
                 continue;
             };

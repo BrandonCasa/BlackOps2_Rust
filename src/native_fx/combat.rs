@@ -1,4 +1,3 @@
-//! Original staff client-field effects, attached to the authored actor joints.
 use super::*;
 use crate::{
     combat_effects::Wounds,
@@ -23,7 +22,6 @@ enum Appearance {
 }
 impl Appearance {
     fn sample(self, age: f32) -> Option<[f32; 4]> {
-        // The original client scripts update scriptVector3 in 50 ms steps.
         let poll = ((age + 0.000001) / 0.05) as u32;
         let (amount, frozen) = match self {
             Self::Burn(rate) => {

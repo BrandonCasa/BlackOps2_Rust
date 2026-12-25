@@ -316,8 +316,6 @@ pub fn sample(seed: u64) -> f32 {
     ((value ^ (value >> 31)) >> 40) as f32 / (1_u32 << 24) as f32
 }
 pub fn spread_direction(rotation: Quat, degrees: f32, seed: u64) -> Dir3 {
-    // Native 005cf180 / 0066dd80 sample the radius linearly, concentrating shots
-    // toward the crosshair rather than distributing them uniformly over its area.
     let radius = sample(seed) * degrees.to_radians().tan();
     let angle = sample(seed.wrapping_add(1)) * std::f32::consts::TAU;
     Dir3::new(rotation * Vec3::new(radius * angle.cos(), radius * angle.sin(), -1.))
@@ -326,7 +324,6 @@ pub fn spread_direction(rotation: Quat, degrees: f32, seed: u64) -> Dir3 {
 
 impl WeaponInventory {
     pub(crate) fn jump_spread(&mut self) {
-        // Native 008b3920 adds jump_spreadAdd (64) to the 0..255 spread scale.
         self.spread_amount = (self.spread_amount + 64. / 255.).min(1.);
     }
 
@@ -346,8 +343,6 @@ impl WeaponInventory {
         else {
             return;
         };
-        // Native 008dd2b0: fully aimed weapons clear spread; positive movement,
-        // turn or airborne additions replace decay for this tick.
         if self.ads == 1. {
             self.spread_amount = 0.;
             return;
@@ -389,7 +384,6 @@ impl WeaponInventory {
             .map_or([minimum[0], minimum[1], minimum[2]], |profile| {
                 profile.maximum
             });
-        // Native 008e1230 blends through the actual stance eye transition.
         let eye = (eye_height / crate::assets::SOURCE_UNIT_METERS).clamp(11., 60.);
         let (low, high, fraction) = if eye <= 40. {
             (2, 1, (eye - 11.) / 29.)
@@ -398,7 +392,6 @@ impl WeaponInventory {
         };
         let hip_min = minimum[low] + (minimum[high] - minimum[low]) * fraction;
         let hip_max = maximum[low] + (maximum[high] - maximum[low]) * fraction;
-        // 0066f480 / 00538400 use ADS spread only at full aim, not during the raise.
         let base = if self.ads == 1. { minimum[3] } else { hip_min };
         let spread = base + (hip_max - base) * self.spread_amount;
         let perk_scale = if self.ads == 1. {
@@ -474,7 +467,7 @@ impl WeaponInventory {
             return false;
         }
         if self.staff_backup.is_some() || self.alternate_backup.is_some() {
-            // Sekhmet has its own clip even when the exported ammo group matches.
+            // Sekhmet has a separate clip despite the shared ammo group.
             let alternate = self.alternate_backup.as_ref().and(self.active()).cloned();
             self.restore_staff_mode();
             if let Some(previous) = alternate {
@@ -1215,7 +1208,6 @@ impl WeaponInventory {
         if self.ads != 1.
             && let Some(profile) = definition.mechanics.hip_spread
         {
-            // Native 008d9920 applies fire bloom once per shot, including shotguns.
             self.spread_amount = (self.spread_amount + profile.fire_add).min(1.);
         }
         let yaw = definition.mechanics.recoil_yaw;

@@ -5,17 +5,6 @@ import package::rendering::native_world::{
     native_world_vertex,
 };
 
-// T6 LIT only: lit_sm_r0c0n0x0_b1c1n1, b1c1n1v1 and b1c1n1s1v1.
-// Shared VS layer_lmap_c9b52d6f, SHA256:
-// 426a3d8625a1ef1a53ea0ae7bcf2e20e25ab872d32c7d559ab13b51480343a6f.
-// Plain PS layer_lmap_cd368409, SHA256:
-// ecd2546d039fee1fd49b7e5d41a8d5c3f5bf9306a63d89a0355bdc1d2799669c.
-// Reveal PS layer_lmap_18793676, LIT technique layer_lmap_278e410d, SHA256:
-// f6a7735540658474070253af697b4b27dc439725059d754839ec25ac5a1775ae.
-// Reveal/specular PS layer_lmap_7f753776, SHA256:
-// e8d9c313f784b9c395136138c3d5a043269c535d3c24552b7fbddbbff7bb171c.
-// Original DXBC/disassembly: evidence/rendering-20261012/{source,shaders}.
-
 struct NativeWorldLayerVaryings {
     clip_position: vec4<f32>,
     uv_lightmap: vec4<f32>,
@@ -24,20 +13,15 @@ struct NativeWorldLayerVaryings {
     bitangent: vec3<f32>,
     tangent: vec3<f32>,
     eye_to_vertex: vec3<f32>,
-    blend_uv: vec4<f32>,          // Native TEXCOORD6: primary RG, auxiliary UV.
-    normal_transform: vec4<f32>,  // Native COLOR1: interpolate UNORM Q unchanged.
+    blend_uv: vec4<f32>,
+    normal_transform: vec4<f32>,
     reflection_correction: vec3<f32>,
 }
 
 struct NativeWorldRevealMaterial {
-    // Native PS cb1[59], PerObjectConsts byte 944, alphaRevealParms1.
-    // Only XY are read. The selected material supplies the actual authored value.
     alpha_reveal_parms1: vec4<f32>,
 }
 
-// PACKED_WORLD_T1N1: original primary stride 36, auxiliary stride 8.
-// Auxiliary +0 = Float16x2 UV, +4 = Unorm8x4 Q. All outputs interpolate
-// perspective-correctly. Primary RG are blend inputs, not an albedo tint.
 fn native_world_layer_vertex(
     primary: NativeWorldVertexInput,
     layer_uv: vec2<f32>,
@@ -45,8 +29,6 @@ fn native_world_layer_vertex(
     scene: NativeWorldScene,
     object: NativeWorldObject,
 ) -> NativeWorldLayerVaryings {
-    // Position, fog, decoded basis and inverse reflection SH instructions match
-    // the ordinary world VS. Only the source color/auxiliary outputs differ.
     let world = native_world_vertex(primary, scene, object);
     return NativeWorldLayerVaryings(
         world.clip_position, world.uv_lightmap, world.normal_fog,
@@ -63,8 +45,7 @@ fn native_world_layer_normal(
     weight: f32,
 ) -> vec3<f32> {
     let layer_slope = fma(layer_normal, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
-    // Q is a slope transform, not a packed tangent or an orthonormal basis.
-    // Decode after interpolation, exactly as the original PS does.
+    // Q transforms slopes and must be decoded after interpolation.
     let q = fma(input.normal_transform, vec4<f32>(2.0), vec4<f32>(-1.0));
     let transformed_slope = vec2<f32>(dot(layer_slope, q.xy), dot(layer_slope, q.zw));
     let base_slope = fma(base_normal, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
@@ -95,7 +76,6 @@ fn native_world_layer_probe(
     return NativeWorldLayerProbe(reciprocal_alpha * sample.rgb, fresnel);
 }
 
-// Identical LIT lightmap/fog/HDR tail in both selected layer pixel programs.
 fn native_world_layer_lighting(
     input: NativeWorldLayerVaryings,
     scene: NativeWorldScene,
@@ -118,19 +98,13 @@ fn native_world_layer_lighting(
     let diffuse_light = fma(directional, vec3<f32>(clamp(dot(light_direction, normal), 0.0, 1.0)), ambient);
     let reflection_light = fma(directional, vec3<f32>(clamp(dot(light_direction, input.normal_fog.xyz), 0.0, 1.0)), ambient)
         * input.reflection_correction;
-    // Blend authored colors before their original square transfer. There is no
-    // primary vertex RGB tint and no transparency in either of these programs.
     let diffuse = color_gamma * color_gamma;
     capture_diffuse(normal, diffuse);
     let lit = fma(diffuse, diffuse_light, reflected * reflection_light);
     let fogged = fma(vec3<f32>(input.normal_fog.w), lit - input.fog_color, input.fog_color);
-    // Same original encoded-target contract as native_world_fragment.
     return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), 1.0);
 }
 
-// lit_sm_r0c0n0x0_b1c1n1: native t0/s0 base color, t1/s1 base normal,
-// t2/s2 layer color, t3/s3 layer normal, t13/s13 lightmap, t15/s15 probe.
-// No material constants are bound. Keep source UNORM views and sampler states.
 fn native_world_layer_fragment(
     input: NativeWorldLayerVaryings,
     scene: NativeWorldScene,
@@ -149,7 +123,6 @@ fn native_world_layer_fragment(
     let selected = weight >= 0.5;
     var normal: vec3<f32>;
     if hard_select {
-        // PS5d72fcf0 selects entire slopes at exactly0.5; it never discards.
         let base_slope = fma(base_normal.rg, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
         let layer_slope = fma(layer_normal.rg, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
         let q = fma(input.normal_transform, vec4<f32>(2.0), vec4<f32>(-1.0));
@@ -162,7 +135,6 @@ fn native_world_layer_fragment(
         normal = native_world_layer_normal(input, base_normal.rg, layer_normal.rg, weight);
     }
     let base_color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
-    // Base alpha stays the gloss even where the layer fully replaces the color.
     let gloss = base_color.a;
     let probe = native_world_layer_probe(input, normal, gloss, reflection_probe, reflection_sampler);
     let strength = fma(gloss, min(probe.fresnel, gloss * 0.4749999940395355),
@@ -176,8 +148,6 @@ fn native_world_layer_fragment(
     return result;
 }
 
-// The reveal threshold sequence is identical in PS18793676 and PS7f753776.
-// Keep native div_sat behavior without an epsilon or endpoint override.
 fn native_world_layer_reveal_weight(
     blend: f32,
     layer_alpha: f32,
@@ -192,9 +162,6 @@ fn native_world_layer_reveal_weight(
     return clamp((layer_alpha - thresholds.x) / (thresholds.y - thresholds.x), 0.0, 1.0);
 }
 
-// lit_sm_r0c0n0x0_b1c1n1v1 binds native t0..3, t13, t15 and cb1[59].xy.
-// Its gloss remains C0.a and its reflection response matches the plain layer
-// family. This program never reads a layer specular texture.
 fn native_world_reveal_layer_fragment(
     input: NativeWorldLayerVaryings,
     scene: NativeWorldScene,
@@ -221,11 +188,6 @@ fn native_world_reveal_layer_fragment(
         strength * probe.linear_color, lightmap_secondary, lightmap_sampler);
 }
 
-// Shared specular/color/normal lighting tail of lit_sm_r0c0n0x0_b1c1n1s1
-// (PS aa3a8509, SHA256 304a7e21cae7f4c99a1cb5f50cac7bcb25ce71e991acb05536736dc2ab2e38c0)
-// and its s1v1 reveal variant. Both bind native t4/s4 specular/gloss.
-// The entry points supply their original blend weight and sampled C1 color;
-// only the reveal variant reads alphaRevealParms1. Neither reads colorTint.
 fn native_world_specular_layer_fragment(
     input: NativeWorldLayerVaryings,
     scene: NativeWorldScene,
@@ -243,7 +205,6 @@ fn native_world_specular_layer_fragment(
     let normal = native_world_layer_normal(input, base_normal.rg, layer_normal.rg, weight);
     let layer_specular = sample_material(scene.texture_mip_scale, layer_specular_map, layer_specular_sampler, input.blend_uv.zw);
     let base_color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
-    // Literal base specular is 0.2; base gloss is the actual C0 alpha.
     let base_specular = vec4<f32>(vec3<f32>(0.20000000298023224), base_color.a);
     let specular_gloss = fma(vec4<f32>(weight), layer_specular - base_specular, base_specular);
     let gloss = specular_gloss.a;

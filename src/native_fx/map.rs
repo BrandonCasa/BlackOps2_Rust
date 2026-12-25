@@ -1,4 +1,3 @@
-//! Original CreateFX placements and their script-owned activation.
 use super::*;
 
 #[derive(Deserialize)]
@@ -10,7 +9,6 @@ pub(super) struct MapEffect {
     exploder: Option<u32>,
 }
 
-/// Convert native pitch/yaw/roll around Y/Z/X into the engine's Y-up frame.
 pub(super) fn rotation(angles: [f32; 3]) -> Quat {
     oriented_rotation(angles.map(f32::to_radians))
 }
@@ -49,8 +47,6 @@ pub(super) fn spawn(mut commands: Commands, catalog: Res<Catalog>) {
                 .entity(entity)
                 .entry::<Emitter>()
                 .and_modify(move |mut emitter| {
-                    // _fx.csc waits for positive delays. CScr_PlayFX's sixth
-                    // argument is an absolute source start time (004f9d10).
                     emitter.elapsed = -start;
                     emitter.start_ms = Some((start * 1000.) as i32 as u32);
                 });
@@ -72,7 +68,6 @@ pub(super) fn activate(
     for mut state in &mut exploders {
         let placement = &catalog.map_effects[state.placement];
         let active = match placement.exploder.unwrap() {
-            // monolith_crysal_glow: zombie-controlled crystals own this loop.
             id @ 5001..=5006 => !generators.powered(
                 &game
                     .content
@@ -83,7 +78,7 @@ pub(super) fn activate(
                     .id,
             ),
             222 => portals.excavation_open,
-            // The source defines 333 but never activates it in ordinary play.
+            // Source effect 333 has no activation in ordinary play.
             333 => false,
             id => panic!("Unsupported original CreateFX exploder {id}"),
         };

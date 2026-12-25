@@ -381,7 +381,6 @@ pub(crate) fn stage_complete(world: &mut World) {
     puzzles.wind_rings = [0, 3, 2, 3];
     puzzles.smoke = [true; 3];
     let rings = puzzles.wind_rings;
-    // Let the normal ring cleanup retire the solved colliders on the next tick.
     puzzles.wind_cleanup = f32::EPSILON;
     for mut ring in world.query::<&mut WindRing>().iter_mut(world) {
         ring.to = rings[ring.index] as f32 * std::f32::consts::FRAC_PI_2;
@@ -865,7 +864,6 @@ pub(crate) struct IceStone {
     rise: f32,
 }
 impl IceStone {
-    // The authored rock extends 1.41 m up from its local ground pivot.
     pub(crate) const CENTER: Vec3 = Vec3::new(0., 0.705, 0.);
 }
 #[derive(Component)]

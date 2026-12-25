@@ -1,5 +1,3 @@
-// One per-view model matrix owner for reticles, objective surfaces and
-// depth-projected decal volumes. Weapon component inputs remain with their rig.
 struct NativeModelDrawMatrices {
     world_view: array<vec4<f32>, 4>,
     inverse_world_view: array<vec4<f32>, 4>,

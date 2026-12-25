@@ -44,7 +44,6 @@ pub(crate) fn voice(commands: &mut Commands, event: &str, speaker: Entity) {
     });
 }
 
-// _zm_audio::zmbvoxgetlinevariant: shuffle exact numeric variants without repeats.
 pub(super) fn choose(
     pools: &mut BTreeMap<String, Vec<String>>,
     game: &GameDefinition,
@@ -99,8 +98,6 @@ fn speak(
             match event.status {
                 PlaybackStatus::Completed | PlaybackStatus::Cancelled => {
                     speaker.active = None;
-                    // _zm_audio::do_player_or_npc_playvox holds the speaker for
-                    // 15 seconds after two lines finish less than five seconds apart.
                     speaker.until = now
                         + if speaker.last_finished.is_some_and(|last| now < last + 5.) {
                             15.
@@ -177,7 +174,6 @@ fn speak(
         if let Some(alias) = choose(&mut speaker.pools, &game, &mut session, &prefix) {
             let sound = emit(&mut commands, alias, SoundSource::attached(request.speaker));
             if exert {
-                // _zm_audio::playerexert uses a separate 1.5-3 second throttle.
                 speaker.exert_until =
                     now + 1.5 + session.random() as f64 / (u32::MAX as f64 + 1.) * 1.5;
             } else {

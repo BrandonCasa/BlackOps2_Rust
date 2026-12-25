@@ -1,4 +1,3 @@
-//! Window actions use the same source ASD and raw animation tracks as their actors.
 use super::{
     actors::{ClipTrack, Scene},
     *,
@@ -76,8 +75,6 @@ pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         range: 0.,
         clips: clips("zm_taunt")?,
     };
-    // These source states are used explicitly by the window owner rather than
-    // ordinary walk/attack role selection. Register their exact exported labels.
     let required: BTreeSet<_> = states
         .iter()
         .filter(|(name, _)| {
@@ -110,8 +107,6 @@ pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 skeleton: skeleton.clone(),
                 seconds: track.frames as f32 / track.fps,
                 looping: false,
-                // The window action owns scripted motion. Actor bindings only
-                // need the pose clip and its timing; do not copy root keys per model.
                 root_motion: None,
                 notifications: track
                     .notetracks

@@ -259,7 +259,6 @@ fn shade_geometric_layer(input: GeometricLayerVaryings) -> vec4<f32> {
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-// Source RGB is already encoded. Cancel only an sRGB attachment's transfer.
 fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
     let linear = select(encoded.rgb / vec3<f32>(12.92),
         pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
@@ -332,8 +331,6 @@ fn fragment_geometric_layer_srgb(input: GeometricLayerVaryings) -> @location(0) 
     return attachment_srgb(shade_geometric_layer(input));
 }
 
-
-// VSf26e80c6 / VSe2f44d32: one or two auxiliary half-float UV pairs.
 struct DiffuseColorInput {
     @location(0) position: vec4<f32>,
     @location(1) color: vec4<f32>,
@@ -390,8 +387,6 @@ fn diffuse_color_lighting(input: DiffuseColorVaryings, color: vec3<f32>) -> vec4
     return native_world_diffuse_layer_lighting(source, scene, normal,
         color, lightmap_secondary, lightmap_sampler);
 }
-// PS7982c7aa: C0.rgb * lerp(1, C1.rgb, vertex.g), with diffuse light only.
-// Neither color alpha participates; no probe, normalMap1, or reveal constants.
 fn diffuse_multiply_color(input: DiffuseColorVaryings) -> vec3<f32> {
     let layer = sample_material(scene.texture_mip_scale, color_map1, color_sampler1, input.layer_uvs.xy);
     let multiplier = fma(vec3<f32>(input.weights.x), layer.rgb - vec3<f32>(1.0), vec3<f32>(1.0));
@@ -401,7 +396,6 @@ fn diffuse_multiply_color(input: DiffuseColorVaryings) -> vec3<f32> {
 fn shade_diffuse_multiply(input: DiffuseColorVaryings) -> vec4<f32> {
     return diffuse_color_lighting(input, diffuse_multiply_color(input));
 }
-// PS61a9e8fe applies the second multiplier using vertex.b before squaring RGB.
 fn shade_diffuse_double_multiply(input: DiffuseColorVaryings) -> vec4<f32> {
     let color = diffuse_multiply_color(input);
     let layer = sample_material(scene.texture_mip_scale, color_map2, color_sampler2, input.layer_uvs.zw);
@@ -417,7 +411,6 @@ fn fragment_diffuse_double_multiply(input: DiffuseColorVaryings) -> NativeOutput
 @fragment
 fn fragment_diffuse_double_multiply_srgb(input: DiffuseColorVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_diffuse_double_multiply(input)); }
 
-// VS3250349a PACKED_WORLD_T2N1: UV1/UV2 at0, only Q2 at8, stride12.
 struct ColorThreeInput {
     @location(0) position: vec4<f32>,
     @location(1) color: vec4<f32>,
@@ -451,7 +444,6 @@ fn shade_color_three_reveal(input: ThreeLayerVaryings) -> vec4<f32> {
         NativeWorldRevealMaterial(reveal2.alpha_reveal_parms2));
     return shade_color_three(input, layer, weight);
 }
-// PSa3337049 uses ordinary C2.a * vertex.b and binds no reveal uniform.
 fn shade_color_three_specular(input: ThreeLayerVaryings) -> vec4<f32> {
     let layer = sample_material(scene.texture_mip_scale, color_map2, color_sampler2, input.layer_uvs.zw);
     return shade_color_three(input, layer, layer.a * input.blend_color.b);
@@ -493,7 +485,6 @@ fn fragment_reveal_add(input: ThreeLayerVaryings) -> NativeOutput { return nativ
 @fragment
 fn fragment_reveal_add_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_reveal_overlay(input, true)); }
 
-// VSb0b22809: T2N1 without SH/probe work. Q at byte8 transforms layer1.
 @vertex
 fn vertex_diffuse_three(input: ColorThreeInput) -> ThreeLayerVaryings {
     let primary = NativeWorldVertexInput(input.position, input.color, input.uv,
@@ -504,7 +495,6 @@ fn vertex_diffuse_three(input: ColorThreeInput) -> ThreeLayerVaryings {
         result.normal_fog, result.fog_color, result.bitangent, result.tangent,
         vec3<f32>(0.0), input.layer_uvs, vec4<f32>(0.0), input.normal_transform2, vec3<f32>(0.0));
 }
-// PS89d59c60/5c9a2e1f share normal blending and the complete diffuse multiply tail.
 fn shade_diffuse_layer_multiply(input: ThreeLayerVaryings, layer: vec4<f32>, weight: f32) -> vec4<f32> {
     let source = NativeWorldDiffuseLayerVaryings(input.clip_position, input.uv_lightmap,
         input.normal_fog, input.fog_color, input.bitangent, input.tangent,
@@ -570,7 +560,6 @@ fn fragment_retained_specular(input: ThreeLayerVaryings) -> NativeOutput { retur
 @fragment
 fn fragment_retained_specular_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_retained_specular(input)); }
 
-// VS8b6985a0: T2 auxiliary stream is two UV pairs, without slope transforms.
 @vertex
 fn vertex_color_overlays(input: DiffuseDoubleColorInput) -> ThreeLayerVaryings {
     let primary = NativeWorldVertexInput(input.position, input.color, input.uv,
@@ -598,7 +587,6 @@ fn fragment_color_add_multiply_srgb(input: ThreeLayerVaryings) -> @location(0) v
 
 @group(2) @binding(26) var color_map3: texture_2d<f32>;
 @group(2) @binding(27) var color_sampler3: sampler;
-// VSaaeb8157: T3N1 auxiliary UV1/2 at0, UV3 at8, Q1 at12, stride16.
 struct FourLayerInput {
     @location(0) position: vec4<f32>,
     @location(1) color: vec4<f32>,
@@ -636,7 +624,6 @@ fn vertex_four_layer(input: FourLayerInput) -> FourLayerVaryings {
         result.eye_to_vertex, result.layer_uvs, result.normal_transform1,
         result.normal_transform2, result.reflection_correction, vec3<f32>(input.uv3, input.color.a));
 }
-// PSb81c762c: vertex alpha controls final multiply, after the additive overlay.
 fn shade_four_layer(input: FourLayerVaryings) -> vec4<f32> {
     let source = NativeWorldThreeLayerVaryings(input.clip_position, input.blend_color,
         input.uv_lightmap, input.normal_fog, input.fog_color, input.bitangent,

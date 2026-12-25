@@ -4,8 +4,6 @@ import package::rendering::native_scripted_model::NativeModelScriptedScene;
 import package::rendering::native_model_variants::native_model_atlas_irradiance;
 import package::rendering::native_world_plain::native_world_plain_specular_reflection;
 
-// Source PSfa618ca5, PSc654bb10, PS3a1bfa95 and PSc793a237 apply
-// cb0[114..116] to complete linear lighting before the ordinary fog/encode.
 fn native_source_lit_finish(input: NativeModelVaryings, scene: NativeModelScene,
     view: NativeModelScriptedScene, lighting: vec3<f32>, alpha: f32,
     matrix: bool, premultiplied: bool) -> vec4<f32> {

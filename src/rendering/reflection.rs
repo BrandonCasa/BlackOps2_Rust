@@ -1,5 +1,3 @@
-//! Dynamic probe selection: 00409490 volumes, 00408ef0 BSP, 00409230
-//! cell-local nearest probe, and 00409410 outside-world fallback.
 use super::models::ReflectionProbe;
 use bevy::prelude::*;
 use serde::Deserialize;
@@ -78,7 +76,6 @@ impl ReflectionWorld {
                 return code.checked_sub(1);
             }
             let plane = self.reflection_planes[code - self.reflection_cells.len() - 1];
-            // Preserve the original y, x, z evaluation order and <= split.
             let distance =
                 plane[1] * origin[1] + plane[0] * origin[0] + plane[2] * origin[2] - plane[3];
             at += if distance <= 0. {

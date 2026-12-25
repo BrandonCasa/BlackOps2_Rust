@@ -1,6 +1,3 @@
-// Fragment-local scratch shared by the source material helpers. Capture the
-// *same* texture samples as the native path, after layer and cutout decisions.
-// The original renderer compiles out the writes and both extra outputs.
 struct NativeOutput {
     @location(0) color: vec4<f32>,
     @if(HYBRID) @location(1) normal_roughness: vec4<f32>,
@@ -14,7 +11,6 @@ var<private> guide_emission: f32;
 
 fn capture_diffuse(normal: vec3<f32>, linear_albedo: vec3<f32>) {
     @if(HYBRID) {
-        // Convert source Z-up to the Y-up frame used by the TLAS.
         guide_normal = vec3<f32>(normal.x, normal.z, -normal.y);
         guide_diffuse = linear_albedo;
     }
@@ -22,7 +18,6 @@ fn capture_diffuse(normal: vec3<f32>, linear_albedo: vec3<f32>) {
 
 fn capture_gloss(gloss: f32) {
     @if(HYBRID) {
-        // Inverse gloss convention, reserving the low end for water.
         guide_roughness = clamp(1.0 - gloss, 0.08, 1.0);
     }
 }

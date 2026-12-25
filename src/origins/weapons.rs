@@ -1,4 +1,3 @@
-//! Source-authored Origins weapon gameplay data and ordinary exported clip bindings.
 use super::{
     AnimationDefinition, AnimationNotification, ContentId, GameDefinition, LocalizedString,
     PresentationDefinition, UiAsset, WeaponAnimation, WeaponDefinition,
@@ -356,8 +355,6 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 .bindings
                 .insert(format!("{}.reload_empty", weapon.id.0), alias.into());
         }
-        // zm_tomb.gsc::sndmeleeswipe owns these sounds; the weapon-file
-        // placeholders are intentionally absent from the Origins sound banks.
         let melee = match name {
             "tomb_shield_zm" => Some("fly_riotshield_zm_swing".to_owned()),
             "one_inch_punch_fire_zm" => Some("wpn_one_inch_punch_fire_plr".into()),

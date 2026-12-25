@@ -19,7 +19,7 @@ members = ["."]
 resolver = "3"
 
 [patch.crates-io]
-# Keep the game, Avian, and renderer on one Bevy source and one set of ECS types.
+# Bevy and Avian must share one set of ECS types.
 bevy = { path = "vendor/bevy" }
 bevy_a11y = { path = "vendor/bevy/crates/bevy_a11y" }
 bevy_android = { path = "vendor/bevy/crates/bevy_android" }

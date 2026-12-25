@@ -112,8 +112,6 @@ fn fragment(input: Varyings) -> NativeOutput {
     return native_output(shade(input));
 }
 
-// The original shader already encodes its result. Undo the attachment transfer
-// only when the actual color attachment will apply an sRGB encode itself.
 @fragment
 fn fragment_srgb(input: Varyings) -> @location(0) vec4<f32> {
     return attachment_srgb(shade(input));
@@ -267,7 +265,6 @@ fn fragment_vertex_occlusion_srgb(input: Varyings) -> @location(0) vec4<f32> {
     return attachment_srgb(shade_vertex_occlusion(input));
 }
 
-// Per-placement LOD stream supplied separately from shared model geometry.
 @vertex
 fn vertex_mlv(input: VertexInput, @location(5) vertex_light: vec4<f32>) -> Varyings {
     let result = native_model_vertex_lighting(
@@ -349,7 +346,6 @@ struct NativeModelReveal { reveal: vec4<f32> }
 @group(2) @binding(13) var<uniform> reveal: NativeModelReveal;
 @group(2) @binding(14) var occlusion_map: texture_2d<f32>;
 @group(2) @binding(15) var occlusion_sampler: sampler;
-// Source PS66c64d74: vertex alpha selects a nonlinear reveal interval.
 fn shade_reveal(input: Varyings) -> vec4<f32> {
     let normal = native_model_mapped_normal(source(input), sample_material(scene.world.texture_mip_scale, normal_map, normal_sampler, input.uv).rg);
     let irradiance = native_model_atlas_irradiance(normal, input.grid_coords_and_vis.xyz, scene, model_lighting, model_lighting_sampler);
@@ -370,7 +366,6 @@ fn shade_reveal(input: Varyings) -> vec4<f32> {
     if !(encoded_alpha > 0.0) { discard; }
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), encoded_alpha);
 }
-// Source PS29115a54: occlusion texture G weights reflection, B weights atlas.
 fn shade_mapped_occlusion(input: Varyings) -> vec4<f32> {
     let normal = native_model_mapped_normal(source(input), sample_material(scene.world.texture_mip_scale, normal_map, normal_sampler, input.uv).rg);
     let specular = sample_material(scene.world.texture_mip_scale, specular_map, specular_sampler, input.uv);
@@ -399,7 +394,6 @@ fn fragment_mapped_occlusion(input: Varyings) -> NativeOutput { return native_ou
 @fragment
 fn fragment_mapped_occlusion_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_mapped_occlusion(input)); }
 
-// VSb6c201c: spherical-normal blend and vertex SH. Sway/scatter globals are unused.
 struct NativeModelCanopyConstants { lighting: vec4<f32>, tint: vec4<f32> }
 @group(2) @binding(16) var<uniform> canopy: NativeModelCanopyConstants;
 struct CanopyVaryings {
@@ -431,7 +425,6 @@ fn vertex_canopy(input: GeometricVertexInput) -> CanopyVaryings {
     return CanopyVaryings(transformed.clip_position, vec3<f32>(input.uv, transformed.normal_fog.w),
         irradiance * input.color.a, transformed.fog_color, normal);
 }
-// PSccc7fb2e uses colorTint, not vertex RGB, and no atlas texture or reflection.
 fn shade_canopy(input: CanopyVaryings, quasi: bool) -> vec4<f32> {
     let sample = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv_fog.xy);
     let alpha = select(sample.a, clamp(sample.a + sample.a, 0.0, 1.0), quasi);
@@ -449,7 +442,6 @@ fn fragment_canopy_srgb(input: CanopyVaryings) -> @location(0) vec4<f32> { retur
 
 struct NativeModelFlagParams { params: vec4<f32> }
 @group(2) @binding(17) var<uniform> flag: NativeModelFlagParams;
-// VS3f4a954b / VS037fa2fe: original displacement and derivative normal.
 @vertex
 fn vertex_flag(input: VertexInput) -> Varyings {
     let uv = vec2<f32>(1.0) - input.uv;
@@ -504,15 +496,11 @@ fn fragment_flag_web(input: Varyings) -> NativeOutput { return native_output(sha
 @fragment
 fn fragment_flag_web_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_flag_web(input)); }
 
-// PSd0a663d0: source straight-alpha quasi-opaque canopy, alpha=saturate(2*A).
 @fragment
 fn fragment_canopy_quasi(input: CanopyVaryings) -> NativeOutput { return native_output(shade_canopy(input, true)); }
 @fragment
 fn fragment_canopy_quasi_srgb(input: CanopyVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_canopy(input, true)); }
 
-// VS7bb0619c differs from VS347155f7 by exactly one operation:
-// output UV.y = input UV.y - gameTime.z (native fractional game seconds).
-// The PS is the identical original PS4bceb0cc normal-specular program.
 @vertex
 fn vertex_scrolling(input: VertexInput) -> Varyings {
     let source = NativeModelVertexInput(input.position, input.color, input.uv,
@@ -524,11 +512,8 @@ fn vertex_scrolling(input: VertexInput) -> Varyings {
         result.eye_to_vertex, result.grid_coords_and_vis, result.reflection_correction, result.grid_correction);
 }
 
-// Original PS3c17e0d4, SHA256 7ab5003d6ee9aad875cc883e0b3fcf350f269ba1d44bf5ad3374fc35327c5611.
-// weaponParam2 comes from code (0052c1d0/0052b7c0), not colorDetailScale.
+// Code supplies weaponParam2 independently of colorDetailScale.
 @group(2) @binding(18) var<uniform> weapon_detail: vec4<f32>;
-// PS4dc2aa8d adds only the hero-lighting transform to PS3c17e0d4.
-// SHA256 848b089a23c14d6690923ac2fbd4f15eadbe27facf6531f4ff1a72bb956b6fa4.
 fn weapon_detail_lighting(input: Varyings) -> vec3<f32> {
     let detail_uv = fma(input.uv - vec2<f32>(0.5), vec2<f32>(weapon_detail.z), weapon_detail.xy) + vec2<f32>(0.5);
     let detail_sample = sample_material(scene.world.texture_mip_scale, detail_map, detail_sampler, detail_uv);
@@ -599,8 +584,6 @@ fn shade_source_geometric_hero(input: GeometricVaryings) -> vec4<f32> {
     if !(result.a > 0.0) { discard; }
     return result;
 }
-// PS9eb27c7c: weaponParam2 drives real color-detail UV/mask, and
-// occlusionAmount.X supplies atlas diffuse (ordinary explicit specular uses Z).
 fn shade_source_color_detail(input: Varyings) -> vec4<f32> {
     let uv = fma(input.uv - vec2<f32>(0.5), vec2<f32>(weapon_detail.z), weapon_detail.xy) + vec2<f32>(0.5);
     let detail_sample = sample_material(scene.world.texture_mip_scale, detail_map, detail_sampler, uv) + vec4<f32>(0.5, 0.5, 0.5, -0.5);
@@ -617,8 +600,6 @@ fn shade_source_color_detail(input: Varyings) -> vec4<f32> {
     let lit = source_lit_lighting(input, normal, diffuse, vec4<f32>(reflectance, specular.a), amounts.xyxw);
     return native_source_lit_finish(source(input), scene, view, lit, 1.0, false, false);
 }
-// PS07750f94: original detail normal comes from t2/s3, specular t3/s2.
-// Resource names retain that mapping even though these bind-group slots differ.
 fn shade_source_normal_detail(input: Varyings, cutout: bool) -> vec4<f32> {
     let detail_sample = sample_material(scene.world.texture_mip_scale, detail_map, detail_sampler, input.uv * weapon_detail.xy).rg;
     let normal_sample = sample_material(scene.world.texture_mip_scale, normal_map, normal_sampler, input.uv).rg;

@@ -45,7 +45,6 @@ subprocess.run(["node", str(root / "tools/compact_world.mjs"),
                 str(root / "target/assets/world.glb"), str(root / "target/assets/decals.glb")], check=True)
 print("DONE no baking; missing source images", missing, flush=True)
 
-# Existing upstream hull exporter returns local Y-up metre vertices without placement.
 hulls = {}
 for index in sorted({index for model in clip["cmodels"][1:] for index in model.get("brushes", [])}):
     brush = clip["brushes"][index]
@@ -56,7 +55,6 @@ for index in sorted({index for model in clip["cmodels"][1:] for index in model.g
 (root / "target/assets/brush_hulls.json").write_text(json.dumps(hulls), encoding="utf-8")
 print("External movable brush hulls", len(hulls), flush=True)
 
-# Keep external entity/PATHDATA records ordinary and unchanged for game-owned binding.
 backend = backends.for_fastfile(str(zone))
 work = root / "target/extracted/origins-collision-work"
 backend.dump(str(zone), str(work / "raw"), "rawfile")

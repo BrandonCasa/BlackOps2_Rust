@@ -1,4 +1,3 @@
-//! Particle light sampling (0044d160/005c4890) and PACKED32 color (005b4da0).
 use crate::rendering::{model_lighting::ModelLightingSource, native_water::PrimaryLightDefinition};
 use bevy::prelude::*;
 
@@ -14,8 +13,6 @@ impl Source {
         weather: &crate::environment::weather::Weather,
         position: Vec3,
     ) -> Vec3 {
-        // Ordinary world FX creation supplies a 64-inch Z sample offset and
-        // primary-light scale 1 (005c4e60/005c4f60 -> 005c4890).
         let origin = Vec3::new(position.x, -position.z, position.y) / 0.0254 + Vec3::Z * 64.;
         let sample = grid.grid.sample_particle(origin);
         let ambient = grid
@@ -56,11 +53,10 @@ pub(super) fn pack(color: [f32; 4], fraction: u8, lighting: Vec3, exposure: f32)
     for i in 0..3 {
         let original = f32::from(bytes[i]) * 0.003921569;
         let linear = original * original * rgb[i] * exposure;
-        // Retain the source 0 * rsqrt(0) NaN, which packs to zero.
+        // The source NaN from 0 * rsqrt(0) packs to zero.
         let lit = linear * linear.sqrt().recip();
         let blended = original + fraction * (lit - original);
         packed[i] = ((blended * 0.5).clamp(0., 1.) * 255. + 0.5) as u8;
     }
-    // Native shuffle 00b8f580 selects the original alpha, not the lit lane.
     packed
 }

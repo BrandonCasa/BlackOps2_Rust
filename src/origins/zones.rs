@@ -1,4 +1,3 @@
-//! Source-owned Origins zone graph and ordinary externally exported trigger hulls.
 use super::{GameDefinition, ZoneConnection, ZoneDefinition, ZoneId};
 use crate::{
     access::{TriggerActivationDefinition, ZoneFlagLinkDefinition, ZoneVolumeDefinition},
@@ -274,8 +273,6 @@ pub(crate) fn bind(
                 }
             }));
         }
-        // Player volumes belong to access::ZoneSensor; retain map triggers only
-        // for the separate native activation callbacks.
         if activation.is_none() {
             continue;
         }
@@ -321,7 +318,6 @@ pub(crate) fn bind(
             return Err(format!("Duplicate source zone trigger {}", trigger.id));
         }
     }
-    // Preserve the recorded non-spatial owner for native nodes outside player volumes.
     let unassigned = game
         .content
         .zones

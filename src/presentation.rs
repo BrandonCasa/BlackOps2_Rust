@@ -637,8 +637,7 @@ fn hide_attachment_joints(mut joints: Query<&mut Transform, With<AttachmentHidde
         joint.scale = Vec3::ZERO;
     }
 }
-// Bevy replaces instance entities on asset modification, then sends Ready again.
-// Bindings belong to those entities, not to the persistent WorldAssetRoot.
+// Scene reload replaces the instance entities but keeps WorldAssetRoot.
 fn invalidate_socket_bindings(
     event: On<WorldInstanceReady>,
     mut commands: Commands,
@@ -659,10 +658,6 @@ fn follow_sockets(
     attachments: Query<(Entity, &SocketAttachment)>,
     mut poses: ParamSet<(Query<&Transform>, Query<&mut Transform>)>,
 ) {
-    // A socket already includes the hands' exported source-axis conversion.
-    // Remove the weapon's copy at this boundary, retaining socket translation.
-    // Piece chains include their gun rig. Update guns first so every piece
-    // follows the current pose without becoming a child of a replaceable scene.
     for piece in [false, true] {
         for (entity, socket) in &attachments {
             if socket.piece != piece {
@@ -754,8 +749,7 @@ fn rig_ready(
             commands.entity(child).remove::<AnimationPlayer>();
         }
         if meshes.contains(child) {
-            // First-person bones move outside the model's bind-pose bounds,
-            // especially the small grenade held beside the near plane.
+            // First-person bones can move beyond the bind-pose bounds.
             commands
                 .entity(child)
                 .insert((RenderLayers::layer(1), NoFrustumCulling));
@@ -1140,7 +1134,6 @@ fn animate(
             } else {
                 source_ads || ads == rig.ads
             };
-            // The One Inch Punch viewmodel has empty hands, including on dual weapons.
             let punching = melee.is_some_and(|w| w.id.0.starts_with("weapon.one_inch_punch"));
             *visibility = if rig.attached && visible && !punching {
                 Visibility::Inherited
@@ -1175,7 +1168,6 @@ fn animate(
         if name.is_some_and(|name| {
             crate::animation::clip_binding(&definition, &rig.source, name) == Some(None)
         }) {
-            // This action has no channels for this part; restore its authored bind pose.
             player.stop_all();
             rig.main_node = None;
             rig.playback = Some(action);
@@ -1300,7 +1292,6 @@ fn animate(
                 }
             }
             if let Some(previous) = rig.main_node {
-                // Main action clips have no source crossfade; ADS layers retain their weights.
                 player.stop(previous);
             }
             if let Some(previous) = rig.ads_action_node.take() {
@@ -1328,8 +1319,6 @@ fn animate(
         } else {
             active.pause();
         }
-        // Hip and ADS firing/rechambering are poses of the same accepted action.
-        // Blend them on the live aim fraction without restarting its clock or audio.
         let paired = ads_clip
             .and_then(|id| id.0.rsplit('.').next())
             .and_then(|name| crate::animation::clip_path(&definition, &rig.source, name))

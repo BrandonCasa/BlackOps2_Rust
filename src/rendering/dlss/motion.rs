@@ -1,4 +1,3 @@
-//! Object velocities reuse the native renderer's visible, validated draw lists.
 use super::{DlssInputs, WithDlss};
 use crate::rendering::{
     native::{NativeWorldObject, NativeWorldScene, NativeWorldState},
@@ -117,7 +116,6 @@ impl NativeMotion {
             .retain(|_, history| history.frame == frame.wrapping_sub(1));
     }
 
-    // Called only after the existing native queues validate geometry/materials.
     pub(crate) fn queue(
         &mut self,
         cache: &PipelineCache,
@@ -139,8 +137,7 @@ impl NativeMotion {
         }
         let local = matrix(object.world_rows);
         let absolute = Mat4::from_translation(self.eye) * local;
-        // Match the color/depth draw's first-person projection so recoil inside
-        // the world near plane retains motion and passes the depth coverage test.
+        // Recoil can place the weapon inside the world near plane.
         let projection = |clip: Mat4| {
             if viewmodel {
                 matrix(crate::rendering::native_weapon_view::viewmodel_projection(
@@ -165,7 +162,6 @@ impl NativeMotion {
                 && previous.frame == self.frame.wrapping_sub(1)
                 && previous.geometry == (vertices.id(), offset)
         });
-        // Static BSP and props already have exact camera velocities from depth.
         if skin.is_none()
             && !reactive
             && previous

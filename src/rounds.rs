@@ -252,8 +252,6 @@ pub(crate) fn advance(
         }
         return;
     }
-    // A surface Panzer still occupies an actor slot, but carries over while
-    // the player is in the chamber. Other special enemies still count.
     if session.round_complete(population.ordinary + population.special - waiting_panzers)
         && (panzer_waves.pending == 0 || panzer_waves.awaiting_surface)
     {

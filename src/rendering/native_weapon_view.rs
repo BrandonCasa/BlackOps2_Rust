@@ -1,4 +1,3 @@
-//! Source weapon shader inputs, owned by each first-person rig/attachment.
 use super::native::{NativeWorldObject, NativeWorldScene};
 use bevy::{
     platform::collections::HashMap,
@@ -8,8 +7,6 @@ use bevy::{
     },
 };
 
-/// Source cb1 weaponParam0/4 and UI3D window5 setup. Non-weapon models retain
-/// the zeroed native command-source defaults; attachment owners supply values.
 #[derive(Component, Clone, Copy, Default, PartialEq)]
 pub(crate) struct NativeWeaponInputs {
     pub parameter0: Vec4,
@@ -21,9 +18,7 @@ pub(crate) struct NativeWeaponViewOwner(pub Entity);
 #[derive(Resource, Default)]
 pub(crate) struct NativeWeaponOwners(pub HashMap<MainEntity, NativeWeaponInputs>);
 
-/// Native first-person depth hack: 0046b040 replaces the projection's near
-/// coefficient with 0.1 inches; 0046b7b0 reserves depth [63/64, 1] for it.
-/// Fold the viewport mapping into clip Z so every draw keeps the same viewport.
+/// Weapon depth uses a 0.1-inch near plane and the range [63/64, 1].
 pub(crate) fn viewmodel_projection(mut rows: [Vec4; 4]) -> [Vec4; 4] {
     rows[2] = rows[3] * (63. / 64.) + Vec4::W * (0.1 / 64.);
     rows
@@ -90,8 +85,6 @@ fn update_weapon_inputs(
             continue;
         };
         let mut inputs = previous.copied().unwrap_or_default();
-        // 005393e0 -> 0052bf90: X=GetClipAmmo; W=playerState[0x1e0] ADS.
-        // Y/Z are separately owned source suppression/alternate-color flags.
         inputs.parameter0.x = weapon.magazine as f32;
         inputs.parameter0.w = inventory.ads;
         if rangefinder.owner == Some(owner.0) {
@@ -138,7 +131,6 @@ pub(crate) fn draw_constants(
         scene.view_projection_rows[3],
     )
     .transpose();
-    // Shared native cb0[40..42]: RIGHT, UP, positive FORWARD.
     let rows = scene.inverse_view_rows;
     let camera = Mat4::from_cols(rows[0], rows[1], rows[2], Vec4::W).transpose();
     let world_view = camera * world;

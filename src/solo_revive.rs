@@ -265,7 +265,7 @@ pub(crate) fn finish(
             .bleedout
             .tick(entity, Some(*health), time.delta())
             .expect("Bleedout belongs to the current downed episode");
-        // Expiry wins when the bleedout and revival deadlines share a gameplay tick.
+        // Bleedout wins a tie with revival.
         if due.is_some() {
             if matches!(
                 episode.bleedout.expire(entity, &mut health),

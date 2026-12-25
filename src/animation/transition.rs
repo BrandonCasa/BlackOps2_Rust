@@ -1,5 +1,3 @@
-/// T6 XAnim goal weights (native 00789880 / 0078a880).
-/// The curve is linear in remaining time; a reversal preserves the current weight.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GoalWeight {
     pub weight: f32,
@@ -49,7 +47,6 @@ impl GoalWeight {
     }
 }
 
-/// Incoming SetAnim goal time and outgoing ClearAnim goal time are independent.
 #[derive(Clone, Copy)]
 pub(crate) struct ClipBlend {
     pub incoming: f32,

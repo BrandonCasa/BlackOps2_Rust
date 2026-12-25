@@ -1,4 +1,3 @@
-//! Original world streams, surface bindings and existing gameplay brush owners.
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
@@ -78,7 +77,6 @@ struct Lightmap {
     secondary: String,
 }
 
-/// IO ownership ends when the geometry is handed to Bevy's render assets.
 pub(crate) struct LoadedWorld {
     definition: WorldDrawDefinition,
     sky: super::native_sky::LoadedSky,
@@ -236,8 +234,7 @@ pub(crate) struct WorldSurfaceColor(pub(crate) Vec4);
 #[derive(Resource)]
 pub(crate) struct WorldWaterLighting(pub(crate) Arc<NativeWaterLights>);
 
-/// Native inches / Z up to Bevy metres / Y up. Keep this single boundary for
-/// draw positions, object constants and the manually supplied culling bounds.
+/// Native coordinates are Z-up inches. Bevy uses Y-up metres.
 pub(crate) fn source_frame() -> Mat4 {
     Mat4::from_cols(Vec4::X, -Vec4::Z, Vec4::Y, Vec4::W)
         * Mat4::from_scale(Vec3::splat(crate::assets::SOURCE_UNIT_METERS))
@@ -462,8 +459,6 @@ impl LoadedWorld {
                 if surface.flags & 8 != 0
                     && self.materials[&surface.material_file].world_shadow_only()
                 {
-                    // These original vertices are absolute source coordinates.
-                    // Moving brush casters need their owner's world transform.
                     assert_eq!(index, 0, "Shadow-only brush requires its transform owner");
                     if surface.flags & 1 != 0 {
                         shadow_draws.push(super::shadow::gpu::DepthDraw {
@@ -546,9 +541,6 @@ impl LoadedWorld {
                         primary_byte_offset: surface.vertex_data_offset0,
                         first_index: surface.base_index,
                         index_count: surface.tri_count * 3,
-                        // 00442ec0 builds the world key with primaryLightIndex
-                        // at44. All water shares one material; source order is
-                        // the remaining tie. This is a relative sorting key.
                         sort_key: (u64::from(surface.primary_light_index) << 44)
                             | u64::from(surface.source_surface_index),
                     });
@@ -568,8 +560,6 @@ impl LoadedWorld {
                     }
                     entity.insert(NativeWorldSurface {
                         pass,
-                        // 00442ec0 retains the material key and replaces primary light.
-                        // 004438b0 sorts the packed unsigned key; source index breaks ties.
                         sort_key: (surface.material_draw_surf & 0xfff0_0fff_fe00_ffff)
                             | (u64::from(surface.primary_light_index) << 44),
                         source_surface_index: surface.source_surface_index,

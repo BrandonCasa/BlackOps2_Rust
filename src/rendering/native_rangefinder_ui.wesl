@@ -1,4 +1,3 @@
-// UI3D atlas producer: native VS7ba1465e / PSb2aadbd8, source pixel coordinates.
 struct Quad { rectangle: vec4<f32>, uv_origin_x: vec4<f32>, uv_y: vec4<f32> }
 @group(0) @binding(0) var atlas: texture_2d<f32>;
 @group(0) @binding(1) var atlas_sampler: sampler;

@@ -91,8 +91,7 @@ pub fn cast(
                 .map(|(d, _)| (e, d, foot.map(|foot| foot.0)))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))?;
-    // The robot's solid movement clip surrounds the animated sole. It must
-    // not absorb a shot aimed at that same foot's damage target.
+    // The sole's movement collider surrounds its damage target.
     let blocker = spatial.cast_ray(
         origin,
         direction,

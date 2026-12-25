@@ -489,7 +489,6 @@ fn observe(
                 );
             }
             DamageCategory::Lightning => {
-                // is_electrocuted rejects another stun until this one finishes.
                 if wounds.electrical <= 0. {
                     wounds.electrical = 3.;
                     zombie.stunned = zombie.stunned.max(3.);

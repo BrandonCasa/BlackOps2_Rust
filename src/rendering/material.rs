@@ -1,4 +1,3 @@
-//! Original T6 material inputs for the world LIT programs ported to WESL.
 use std::path::{Path, PathBuf};
 
 use bevy::{
@@ -117,8 +116,7 @@ impl MaterialDefinition {
             .filter(|name| !name.is_empty())
     }
 
-    /// Actual +0x6c override selected by004127d0 for MMS actors. Absence alone
-    /// selects the engine's infrared_white material; unsupported inputs fail.
+    /// Only a missing override selects infrared_white.
     pub(crate) fn sonar_material(
         &self,
         server: &AssetServer,
@@ -174,7 +172,6 @@ impl MaterialDefinition {
     }
 
     pub(crate) fn casts_shadow(&self) -> bool {
-        // Material.info.gameFlags bit 0x40, decoded by the T6 exporter.
         self.game_flags.iter().any(|flag| flag == "CASTS_SHADOW")
     }
 
@@ -185,8 +182,6 @@ impl MaterialDefinition {
         {
             return false;
         }
-        // Technique slot1 is build-shadowmap-depth, not the stencil-tested
-        // camera z-prepass in slot0. Only this recovered state is supported.
         let Some(state) = self
             .state_bits_entry
             .get(1)
@@ -210,9 +205,6 @@ impl MaterialDefinition {
     }
 
     pub(crate) fn world_debug_only(&self) -> bool {
-        // Original wpc_default.techset exposes only UNLIT (2) and SOLID
-        // WIREFRAME (32). Its cameraRegion=none has no gameplay draw, depth,
-        // or shadow technique. Do not apply this to shadowcaster materials.
         self.technique_set == "wpc_default"
             && self.camera_region == "none"
             && self.state_bits_entry.len() == 36
@@ -1381,7 +1373,6 @@ impl MaterialDefinition {
                         self.constant("DDXScale")?.x,
                         self.constant("DDYScale")?.x,
                     ),
-                    // 0052c1d0 initializes weaponParam1 to zero without a tag.
                     characters: Vec4::ZERO,
                 };
                 return Ok((
@@ -2483,8 +2474,6 @@ impl MaterialDefinition {
                     self.lit_state()?,
                 ));
             }
-            // Shared VSb7d697d7. Emissive tomb uses PS88e8a7be and scriptVector3
-            // instead of the Alcatraz pixel program's Emissive_Push constant.
             if matches!(
                 family,
                 "mc_sw4_3d_phong_emissive_alcatraz_90892wq5"
@@ -2791,7 +2780,6 @@ impl MaterialDefinition {
                 };
                 return Ok((material, state));
             }
-            // These LIT programs have source-specific lighting-matrix or detail inputs.
             if matches!(
                 family,
                 "mc_lit_sm_b0c0n0s0_68f25z0u"
@@ -2848,8 +2836,6 @@ impl MaterialDefinition {
                         probe: (probe, code_sampler(MipmapFilterMode::Linear)),
                         detail,
                         occlusion: self.constant("occlusionAmount")?,
-                        // Base weapon setup 0052c1d0 supplies zero weaponParam2;
-                        // only the normal-detail program binds material detailScale.
                         detail_parameters: if matches!(
                             program,
                             SourceLitProgram::NormalDetail | SourceLitProgram::CutoutNormalDetail
@@ -2982,8 +2968,6 @@ impl MaterialDefinition {
             ) {
                 return Err(format!("Port original model LIT techniqueSet {}", family));
             }
-            // These original cutout programs implement the exact ge128 fused
-            // discard. Match the material's logical state to that program.
             let alpha_test = if matches!(
                 family,
                 "mc_lit_sm_t0c0n0_9qf6e4qj"
@@ -3295,11 +3279,7 @@ impl MaterialDefinition {
             }
             if matches!(
                 family,
-                "wpc_lit_sm_t0c0_2w3887e6"
-                    | "wpc_lit_sm_b0c0_6j30z67q"
-                    // World marks select the wc material from FxElemMarkVisuals.
-                    // Its LIT technique uses the same VS bfa6d365 / PS 212e3fab.
-                    | "wc_lit_sm_b0c0_jj25624z"
+                "wpc_lit_sm_t0c0_2w3887e6" | "wpc_lit_sm_b0c0_6j30z67q" | "wc_lit_sm_b0c0_jj25624z"
             ) {
                 let state = self.world_state(if family == "wpc_lit_sm_t0c0_2w3887e6" {
                     "ge128"
@@ -3939,8 +3919,6 @@ impl MaterialDefinition {
         match self.camera_region.as_str() {
             "emissiveOpaque" => NativeWorldPass::EmissiveOpaque,
             "litQuasiOpaque" => NativeWorldPass::QuasiOpaque,
-            // Some paper decals use litTrans ordering but discard uncovered
-            // pixels and replace depth. Trace the surviving texels with BSP.
             "litTrans"
                 if super::hybrid::enabled()
                     && self
@@ -4003,8 +3981,7 @@ impl MaterialDefinition {
         technique: usize,
         alpha_test: &str,
     ) -> Result<NativeWorldState, String> {
-        // T6 MATERIAL_TECHNIQUE_LIT = 4; stateBitsEntry indexes the state table,
-        // independently of the technique's position in that table.
+        // stateBitsEntry indexes the state table independently of technique order.
         let index = self
             .state_bits_entry
             .get(technique)
@@ -4082,9 +4059,6 @@ impl MaterialDefinition {
                 "Add this material's original stencil state to the native pipeline".to_owned(),
             );
         }
-        // Original D3D table00c5e228 translates the logical material depth
-        // states to [Always, Greater, Equal, GreaterEqual]. The native camera
-        // uses reverse Z and R's 00425750 clear sets depth to zero.
         let depth_compare = match state.depth_test.as_str() {
             "always" => CompareFunction::Always,
             "less" => CompareFunction::Greater,
@@ -4120,8 +4094,6 @@ impl MaterialDefinition {
             depth_write: state.depth_write,
             polygon_offset,
             cull_mode,
-            // Original packed world vertices and Uint16 indices retain D3D's
-            // clockwise front-face convention; no CPU winding conversion.
             front_face: FrontFace::Cw,
             color_write,
         })
@@ -4211,9 +4183,6 @@ impl MaterialDefinition {
 
 impl SamplerDefinition {
     fn descriptor(&self) -> Result<SamplerDescriptor<'static>, String> {
-        // R_RegisterRendererDvars (0041f2b0) defaults r_texFilterQuality to 1.
-        // R's native sampler table (00432ba0) then maps material aniso2x and
-        // aniso4x to D3D11_FILTER_ANISOTROPIC (0x55), MaxAnisotropy = 1 << 1.
         let (filter, anisotropy_clamp) = match self.filter.as_str() {
             "disabled" | "nearest" => (FilterMode::Nearest, 1),
             "linear" => (FilterMode::Linear, 1),
@@ -4225,8 +4194,6 @@ impl SamplerDefinition {
             "linear" => MipmapFilterMode::Linear,
             other => return Err(format!("Unknown original sampler mipMap {other}")),
         };
-        // The native quality table selects anisotropic filtering for both
-        // mipMap values of an anisotropic sampler, including a linear mip filter.
         let mipmap_filter = if anisotropy_clamp > 1 {
             MipmapFilterMode::Linear
         } else {
@@ -4256,10 +4223,6 @@ impl SamplerDefinition {
 }
 
 pub(crate) fn code_sampler(mipmap_filter: MipmapFilterMode) -> SamplerDescriptor<'static> {
-    // R's world LIT setup (00475300) binds source sampler 0x62 at s13 and
-    // 0x72 at s15. At quality 1 they resolve through 00432ba0 to min/mag
-    // linear with nearest/linear mip filtering respectively. Both clamp UV,
-    // repeat W, use no comparison, expose every mip and have zero mip bias.
     SamplerDescriptor {
         address_mode_u: AddressMode::ClampToEdge,
         address_mode_v: AddressMode::ClampToEdge,
@@ -4276,8 +4239,7 @@ pub(crate) fn code_sampler(mipmap_filter: MipmapFilterMode) -> SamplerDescriptor
 }
 
 pub(crate) fn image(server: &AssetServer, name: &str) -> Handle<Image> {
-    // Unchanged SDK image_path spelling. A PathBuf preserves literal '#' and
-    // '?' in source image names instead of parsing them as asset labels.
+    // Asset labels would misinterpret literal '#' and '?' in image names.
     let path = AssetPath::from(PathBuf::from(format!(
         "images/{}.ktx2",
         name.replace('*', "_")

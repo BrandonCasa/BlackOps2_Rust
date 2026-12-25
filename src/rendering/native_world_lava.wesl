@@ -1,7 +1,5 @@
 import package::rendering::native_gbuffer::{capture_diffuse, capture_emission};
 import package::rendering::native_world::sample_material;
-// Original wpc_sw4_3d_unlit_3layer_normal_script_q1z1f6w1:
-// VS88827d5f / PSc8864f0c. This world PS reads only Layer1/2/3Map.
 import package::rendering::native_world::{NativeWorldScene};
 import package::rendering::native_world_wallbuy::{NativeWorldParallaxLayer, native_world_parallax_uv};
 

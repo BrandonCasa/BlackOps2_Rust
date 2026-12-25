@@ -94,7 +94,6 @@ fn shade_reveal_specular(input: Varyings) -> vec4<f32> {
         reflection_probe, reflection_sampler);
 }
 
-// Original PS aa3a8509 uses C1.a * primaryG without alpha-reveal constants.
 fn shade_specular(input: Varyings) -> vec4<f32> {
     let color = sample_material(scene.texture_mip_scale, layer_color_map, layer_color_sampler, input.blend_uv.zw);
     return native_world_specular_layer_fragment(source_varyings(input), scene,
@@ -105,8 +104,6 @@ fn shade_specular(input: Varyings) -> vec4<f32> {
         reflection_probe, reflection_sampler);
 }
 
-// The source shaders already encode RGB. Cancel the attachment's transfer only
-// when the selected pipeline targets an sRGB view, preserving source alpha.
 fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
     let linear = select(encoded.rgb / vec3<f32>(12.92),
         pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),

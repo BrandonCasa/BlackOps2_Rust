@@ -16,10 +16,10 @@ class CreateInfo(c.Structure):
                 ("isArray", c.c_bool), ("generateMipmaps", c.c_bool)]
 
 
-# DXGI -> Vulkan format, block width, bytes per block. No format conversion.
+# Vulkan format, block width, bytes per block
 FORMATS = {
     28: (37, 1, 4), 29: (43, 1, 4), 49: (16, 1, 2), 61: (9, 1, 1),
-    # Bevy exposes legacy DDS A8 as R8Unorm as well.
+    # Bevy loads legacy DDS A8 as R8Unorm.
     65: (9, 1, 1),
     10: (97, 1, 8), 2: (109, 1, 16), 41: (100, 1, 4),
     71: (133, 4, 8), 72: (134, 4, 8),
@@ -69,7 +69,6 @@ def dds(data):
                       levels, layers, faces, is_array, False)
     images = []
     offset = header
-    # DDS is layer/face-major; libktx arranges the KTX mip-major layout.
     for layer in range(layers):
         for face in range(faces):
             for level in range(levels):
@@ -168,7 +167,6 @@ def main():
             raise RuntimeError(f"{source}: {error}") from error
     if not count:
         raise ValueError("No staged DDS textures")
-    # Source extraction stays DDS. Only the runtime definition uses KTX2 paths.
     definition = args.assets / "game.json"
     original = definition.read_text(encoding="utf-8")
     text = re.sub(r'("path"\s*:\s*"images/[^"\n]*)\.dds"', r'\1.ktx2"', original)

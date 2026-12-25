@@ -1,9 +1,5 @@
 import package::rendering::native_world::NativeWorldScene;
 
-// Original mc_skycubemaphdr_1f117w7u, UNLIT/EMISSIVE slot2/3.
-// VS2306aa25 SHA256 c487cb809bc9966defa62bd849050c03c69e0ed4450b909d7a8361e7e00b3232.
-// PS2306aa25 SHA256 20df10d8a579a1f007c665fbd2016eebe4194c0ea851f24a930d9c110f16448d.
-// No sunlight input: weather does not multiply the source cube radiance.
 struct NativeSkyUniform {
     scene: NativeWorldScene,
     world_rows: array<vec4<f32>, 4>,
@@ -31,8 +27,6 @@ fn native_sky_fog_amount(position: vec3<f32>, scene: NativeWorldScene) -> f32 {
 }
 
 fn native_sky_vertex(position: vec3<f32>, sky: NativeSkyUniform) -> NativeSkyVaryings {
-    // The source VS uses dp3 for all four world rows. Omitting translation
-    // makes this camera-centered and places depth at the projection far plane.
     let world = vec4<f32>(dot(position, sky.world_rows[0].xyz),
         dot(position, sky.world_rows[1].xyz), dot(position, sky.world_rows[2].xyz),
         dot(position, sky.world_rows[3].xyz));
@@ -44,14 +38,12 @@ fn native_sky_vertex(position: vec3<f32>, sky: NativeSkyUniform) -> NativeSkyVar
     output.cube_directions = vec4<f32>(dot(position.xy, sky.rotation_size.yz),
         dot(position.xy, sky.rotation_size.xy), z, -z);
     let far_position = inverseSqrt(dot(position, position)) * position * 20000000.0;
-    // Original r_skyTransition defaults to zero; no Origins weather changes it.
     output.far_position_transition = vec4<f32>(far_position, 0.0);
     let direction = inverseSqrt(dot(far_position, far_position)) * far_position;
     let sun_amount = clamp(fma(sky.scene.sun_fog.y,
         dot(sky.scene.sun_fog_dir.xyz, direction), sky.scene.sun_fog.x), 0.0, 1.0);
     let fog = fma(vec4<f32>(sun_amount), sky.scene.sun_fog_color - sky.scene.fog_color, sky.scene.fog_color);
     let amount = native_sky_fog_amount(far_position, sky.scene);
-    // Preserve source mad(-amount, opacity, 1), then 1-result rounding.
     output.fog_color_amount = vec4<f32>(fog.xyz, 1.0 - fma(-amount, fog.w, 1.0));
     return output;
 }
@@ -70,7 +62,6 @@ fn native_sky_fragment(input: NativeSkyVaryings, sky: NativeSkyUniform,
         b = second.rgb * second.rgb;
     }
     let blended = fma(vec3<f32>(input.far_position_transition.w), b - a, a);
-    // r_skyColorTemp6500 produces identity, r_skyColorMultiplier defaults1.
     let color = blended * sky.color_parms.y;
     let pixel_fog = native_sky_fog_amount(input.far_position_transition.xyz, sky.scene);
     let amount = pixel_fog * input.fog_color_amount.w;

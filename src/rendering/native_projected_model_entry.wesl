@@ -1,6 +1,4 @@
 import package::rendering::native_world::sample_material;
-// Original projected decal VS/PS6532f59b: a depth-projected volume,
-// local Y/Z texture projection, local X edge alpha and source grid atlas light.
 import package::rendering::native_fx::NativeFxFrame;
 import package::rendering::native_model::{NativeModelObject, NativeModelScene};
 import package::rendering::native_model_draw::NativeModelDrawMatrices;
@@ -29,15 +27,11 @@ fn shade_projected(input: Varyings) -> vec4<f32> {
     let depth = frame.z_near.x / max(abs(stored_z), 0.0);
     let ray = input.view_position.xy / input.view_position.z;
     let view_position = vec4<f32>(depth * ray, depth, 1.0);
-    // VS6532f59b composes inverseWorldMatrix with inverseViewMatrix and emits
-    // three uniform plane rows. The shared draw owner supplies that same inverse
-    // world/view transform directly; constant plane interpolation is unnecessary.
     let local = vec3<f32>(dot(view_position, matrices.inverse_world_view[0]), dot(view_position, matrices.inverse_world_view[1]), dot(view_position, matrices.inverse_world_view[2]));
     let uv = fma(local, vec3<f32>(0.5), vec3<f32>(0.5));
     let color = sample_material(frame.scene.texture_mip_scale, color_map, color_sampler, uv.yz);
     let raw_normal = vec3<f32>(object.world_rows[0].x, object.world_rows[1].x, object.world_rows[2].x);
     let normal = raw_normal * inverseSqrt(dot(raw_normal, raw_normal));
-    // 004189a0 computes1.5/atlas extent; derive it from the one owning texture.
     let lookup_scale = vec3<f32>(1.5) / vec3<f32>(textureDimensions(atlas));
     let scene = NativeModelScene(frame.scene, vec4<f32>(lookup_scale, 0.0));
     let irradiance = native_model_atlas_irradiance(normal, object.grid_lighting_coords_and_vis.xyz, scene, atlas, atlas_sampler);

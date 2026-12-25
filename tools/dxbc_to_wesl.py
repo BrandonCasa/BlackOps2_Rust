@@ -1,9 +1,4 @@
-"""Offline source-instruction port: no runtime interpreter or fallback shader.
-
-Emit static WESL from the exact recovered DXBC instruction sequence, replacing
-only source binding/entrypoint boundaries. Immediate operands come from SHDR
-bytes, never the disassembler's rounded decimal display.
-"""
+"""Use SHDR bytes for immediates. The disassembler rounds decimal operands."""
 from pathlib import Path
 import re, struct, math
 def immediates(path):
@@ -16,7 +11,8 @@ def immediates(path):
         result=[]; i=2
         while i<len(words):
             length=(words[i]>>24)&127
-            if words[i] & 0x7ff == 53: # DXBC custom data, including icb.
+            # DXBC custom data stores its length in the next word.
+            if words[i] & 0x7ff == 53:
                 i += words[i + 1]
                 continue
             assert length>0
@@ -119,7 +115,6 @@ class Port:
                 self.lines.append('    }'); continue
             opcode,args=line.split(' ',1)
             args=splitargs(args)
-            self.lines.append('    // '+line)
             saturated=opcode.endswith('_sat'); opcode=opcode.removesuffix('_sat')
             dest=args[0]
             if opcode in ('if_nz', 'if_z'):

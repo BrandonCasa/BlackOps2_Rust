@@ -331,8 +331,7 @@ fn events(
             _ => {}
         }
     }
-    // rounds::advance increments Session.round before intermission. Use the
-    // ending receipt so Round 1/2 conversations belong to the round just ended.
+    // Session.round has already advanced when intermission starts.
     for event in endings.read().filter(|event| event.session == *session_id) {
         let character = session.character;
         if event.round == 1 {

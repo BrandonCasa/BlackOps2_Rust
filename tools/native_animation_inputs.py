@@ -27,8 +27,7 @@ def correct_translations(gltf, binary, model, asset_type):
             index = channel["target"]["node"]
             node = gltf["nodes"][index]
             name = node["name"]
-            # Roots have no XModel.trans entry. The external writer already
-            # rotates root keys into the exported coordinate frame.
+            # Roots have no XModel.trans entry.
             desired = defaults[name] if parents.get(index) in joints else [0.0, 0.0, 0.0]
             previous = [0.0, 0.0, 0.0] if absolute and name not in OFFSET_BONES else node.get("translation", [0.0, 0.0, 0.0])
             offset = [wanted - old for wanted, old in zip(desired, previous, strict=True)]

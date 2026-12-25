@@ -1,4 +1,3 @@
-// Source VS/PS900b8491 and 0045e620: generate the graded 32^3 lattice.
 struct FilmConstants {
     ramp_a: vec4<f32>, ramp_b: vec4<f32>,
     red_rows: array<vec4<f32>, 3>, green_rows: array<vec4<f32>, 3>, blue_rows: array<vec4<f32>, 3>,
@@ -13,7 +12,6 @@ fn tonal(value: vec4<f32>, rows: array<vec4<f32>, 3>, weights: vec3<f32>) -> f32
 }
 @fragment fn generate(input: Input) -> @location(0) vec4<f32> {
     let lattice = vec2<i32>(input.position.xy);
-    // Point/clamp source sampler0xe1 at texel centers is exactly textureLoad.
     let current = textureLoad(authored_lut, lattice + vec2<i32>(0, i32(film.banks.x) * 32), 0);
     let previous = textureLoad(authored_lut, lattice + vec2<i32>(0, i32(film.banks.y) * 32), 0);
     let raw = fma(current, vec4<f32>(film.banks.z), previous * film.banks.w);
@@ -29,6 +27,5 @@ fn tonal(value: vec4<f32>, rows: array<vec4<f32>, 3>, weights: vec3<f32>) -> f32
     let saturated = fma(vec3<f32>(film.saturation.w), powered - vec3<f32>(grey), vec3<f32>(grey));
     let mixed = vec4<f32>(fma(film.blend.rgb, saturated - linear.rgb, linear.rgb), 1.0);
     let transformed = clamp(vec3<f32>(dot(mixed, film.color_matrix[0]), dot(mixed, film.color_matrix[1]), dot(mixed, film.color_matrix[2])), vec3<f32>(0.0), vec3<f32>(1.0));
-    // The RGB10A2 attachment quantizes this before the later trilinear lookup.
     return vec4<f32>(sqrt(transformed), raw.a);
 }

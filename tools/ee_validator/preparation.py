@@ -23,7 +23,6 @@ def opportunity_rejections(client):
         if any(before[key] != after[key] for key in ("round", "robots", "weather", "parts")):
             raise ValidationFailure(f"Rejected opportunity changed paused gameplay accounting: {action}")
         results.append(receipt)
-    # Snow remains subject to the existing round's schedule and overdue rules.
     accepted = client.send({"op": "weather_choice", "kind": "snow"}, wait=False)
     command = accepted["request"]["id"]
     client.wait(lambda s: client.receipt(command)["phase"] != "accepted", realtime=True)
@@ -67,7 +66,7 @@ def stage_near(client, target, label, *, focus=False, radii=(1.4,), view=None,
         raise ValidationFailure(f"No clear supporting floor beside {label}: {target['position']}")
     current = client.state()["player"]["feet"]
     if target.get("target", {}).get("kind") == "pack_a_punch":
-        current = [x - 2, y, z]  # Approach the front rollers, clear of the side casing.
+        current = [x - 2, y, z]
     for feet in sorted(floors, key=lambda p: distance(p, current)):
         receipt = client.send({"op": "teleport", "feet": feet}, label=f"Stage beside {label}", allow_rejection=True)
         if receipt["phase"] == "rejected":
@@ -93,8 +92,6 @@ def collect_part(client, name, *, stage=True):
     target = part_target(state, name)
     label = "crystal" if name.endswith(".gem") else "quest item"
     if stage and target["target"]["kind"] == "part":
-        # Take freshly dug pieces from the mound while still facing them. If
-        # zombies crowd the pickup, draw them away and inspect a fresh approach.
         if state["interaction"]["target"] == target["entity"]:
             client.input(12, ("interact",), aim=target["position"], label="Take the exposed staff part")
             client.input(1)
@@ -260,7 +257,6 @@ def clear_round(client):
                     and e["generator"] is None]
             if live:
                 enemy = min(live, key=lambda e: (not e["emerged"], math.dist(e["position"], state["player"]["position"])))
-                # Staging stays on native floors; every kill still uses the equipped weapon.
                 if (enemy["emerged"] and distance(enemy["position"], state["player"]["feet"]) > 38.608
                         and enemy["zone"] is not None and enemy["definition"] != "enemy.panzer"):
                     eye = state["player"]["eye"]
@@ -338,7 +334,6 @@ def pack_a_punch(client, *, powered):
 
 
 def enter_robot(client, index):
-    # Stand in an authored right footprint. Selection affects only a future legal pass.
     footprint = ([32.04, 2.52, 5.97], [13.22, -3.99, -79.34], [24.42, 6.96, 79.26])[index]
     stage_near(client, {"position": footprint}, f"robot {index} footprint",
                radii=(0.3, 1.0), elevation=(-2, 3))
@@ -362,8 +357,7 @@ def enter_robot(client, index):
         if walking and walking["hatch"] == "Entered":
             return client.wait(lambda s: (s["robots"]["occupancy"] or {}).get("robot") == index,
                                seconds=6)
-        # The three chosen footprints share the same right-foot swing. Queue
-        # the turn and burst together before the 39.17 s impact notification.
+        # The burst must precede the 39.17 s impact notification.
         if foot and walking["step"] == 1 and 29 <= walking["clock"] < 38.9:
             shoot_at(client, foot["entity"], shots=14, label="Shoot the lit hatch before impact")
         else:

@@ -10,7 +10,6 @@ converted = []
 for path in sorted(images.glob("*.dds")):
     with path.open("rb") as stream:
         header = stream.read(128)
-    # DDS_PIXELFORMAT: DDPF_RGB, no alpha, 32 bits, original BGRX masks.
     if len(header) != 128 or header[:4] != b"DDS " or struct.unpack_from("<8I", header, 76) != (
         32, 64, 0, 32, 0xFF0000, 0xFF00, 0xFF, 0
     ):

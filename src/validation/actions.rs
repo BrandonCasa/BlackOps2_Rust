@@ -318,7 +318,6 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
     }
 }
 
-/// Seed prerequisites once, before the first scripted input of a fresh match.
 fn start_at(world: &mut World, name: &str) -> Result<(), String> {
     use crate::environment::parts::{PartState, Parts};
     use crate::quests::QuestStage::*;

@@ -767,7 +767,7 @@ pub struct SoundFade {
     pub out: bool,
 }
 pub(crate) fn fade_out(commands: &mut Commands, sound: Entity, duration: f32) {
-    // The mixer may reject or retire a voice before its owner stops the loop.
+    // A loop can outlive its mixer voice.
     commands.entity(sound).try_insert(SoundFade {
         remaining: duration,
         duration,
@@ -816,8 +816,6 @@ fn spatial_gains(emitter: Vec3, left_ear: Vec3, right_ear: Vec3, scale: f32) -> 
     } else {
         0.
     };
-    // The nearer ear receives more gain. Keep the existing distance rolloff;
-    // native alias curves supply the remaining attenuation.
     [(left, pan), (right, -pan)]
         .map(|(distance, pan)| (0.75 + 0.25 * pan) * (1. / (distance * scale).powi(2)).min(1.))
 }

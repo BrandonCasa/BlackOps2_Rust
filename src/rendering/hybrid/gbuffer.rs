@@ -1,4 +1,3 @@
-//! Material attachments written by the ordinary depth-tested T6 draws.
 use super::super::frame::NativeSceneColor;
 use bevy::{
     prelude::*,
@@ -76,8 +75,6 @@ impl NativeSceneColor {
     }
 }
 
-/// Keep the native color attachment, blend and write mask. The two guides
-/// describe the frontmost surface. Alpha blending them would corrupt normals.
 pub(crate) fn fragment(
     shader: &Handle<Shader>,
     entry: &str,

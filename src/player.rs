@@ -478,8 +478,7 @@ pub(crate) fn move_player(
                 .filter(|hit| hit.normal.y >= tuning.physics.ground_normal_min)
                 .map(|hit| hit.normal)
         });
-    // Avian can project a floor contact to a tiny positive vertical velocity.
-    // Accept that contact before a second airborne tick overwrites impact energy.
+    // Floor resolution can leave a small upward velocity on impact.
     player.grounded = ground_normal.is_some() && (player.velocity.y <= 1e-3 || !mobility.airborne);
     let surface_flags = support
         .map(|hit| hit.entity)

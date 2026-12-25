@@ -5,34 +5,22 @@ import package::rendering::native_world::{
     native_world_vertex, native_world_vertex_with_basis, native_world_unpack_direction,
 };
 
-// T6 mc_lit_sm_r0c0n0x0_q361191u, LIT pimp_technique_lprobe_235c93bf.
-// VS lprobe_347155f7: SHA256
-// c435f796400eaef72e6849437620e16bc09187e242d6b58fcd9482f3eea53319.
-// PS lprobe_f9c3b462: SHA256
-// f52471b21243d08ca325262d100111d91ad6c9f25fb00d144296f3493ed7298d.
-// Source: rendering-20261012/shaders/<sha256>.asm and original DXBC literals.
-
 struct NativeModelScene {
     world: NativeWorldScene,
-    lighting_lookup_scale: vec4<f32>, // Original PS cb0[56], byte 896; XYZ used.
+    lighting_lookup_scale: vec4<f32>,
 }
 
-// Original cb3[0..11], 176 bytes. Grid lighting and probe lighting are distinct
-// native inputs. The host must supply the selected model's actual coefficients.
 struct NativeModelObject {
     world_rows: array<vec4<f32>, 4>,
-    grid_lighting_coords_and_vis: vec4<f32>, // cb3[4]
-    grid_lighting_sh0: vec4<f32>,           // cb3[5]
-    grid_lighting_sh1: vec4<f32>,           // cb3[6]
-    grid_lighting_sh2: vec4<f32>,           // cb3[7]
-    reflection_lighting_sh0: vec4<f32>,     // cb3[8]
-    reflection_lighting_sh1: vec4<f32>,     // cb3[9]
-    reflection_lighting_sh2: vec4<f32>,     // cb3[10]
+    grid_lighting_coords_and_vis: vec4<f32>,
+    grid_lighting_sh0: vec4<f32>,
+    grid_lighting_sh1: vec4<f32>,
+    grid_lighting_sh2: vec4<f32>,
+    reflection_lighting_sh0: vec4<f32>,
+    reflection_lighting_sh1: vec4<f32>,
+    reflection_lighting_sh2: vec4<f32>,
 }
 
-// Original PACKED model stream, stride 32: Float32x4 at 0 (native inches and
-// binormal sign), Unorm8x4 color at 16, Float16x2 UV at 20, packed UNORM10
-// normal/tangent at 24/28. Pass XYZ of each Unorm10_10_10_2 input unchanged.
 struct NativeModelVertexInput {
     position: vec4<f32>,
     color: vec4<f32>,
@@ -63,8 +51,6 @@ fn native_model_vertex(
     return native_model_vertex_lighting(input, scene, object, vec4<f32>(0.0), false);
 }
 
-// MLV VS 63b41dee: square the authored vertex light, scale by 32, then
-// divide by each SH irradiance before interpolation. MC retains its grid SH.
 fn native_model_vertex_lighting(
     input: NativeModelVertexInput, scene: NativeModelScene,
     object: NativeModelObject, vertex_light: vec4<f32>, baked: bool,
@@ -77,10 +63,6 @@ fn native_model_vertex_lighting_with_basis(
     input: NativeModelVertexInput, scene: NativeModelScene, object: NativeModelObject,
     vertex_light: vec4<f32>, baked: bool, decoded_normal: vec3<f32>, decoded_tangent: vec3<f32>,
 ) -> NativeModelVaryings {
-    // The position/fog/basis instructions match the ordinary world program.
-    // Its lightmap UV output is unused here; models have no lightmap UV input.
-    // Its inverse reflection SH output is also unused: this VS divides the
-    // grid irradiance by reflection irradiance directly, before interpolation.
     let world = native_world_vertex_with_basis(
         NativeWorldVertexInput(input.position, input.color, input.uv,
             input.packed_normal, input.packed_tangent, vec2<f32>(0.0)),
@@ -115,10 +97,6 @@ fn native_model_vertex_lighting_with_basis(
         select(vec3<f32>(1.0), irradiance / grid_irradiance, baked));
 }
 
-// Native t0/s0 color, t1/s1 normal, t13/s13 MODEL LIGHTING 3D texture,
-// t15/s15 reflection cube. The 3D texture is the native lighting lookup, not
-// the world's directional lightmap or a replacement ambient-light constant.
-// Preserve native texture encoding and sampler states; no material CB is used.
 fn native_model_fragment(
     input: NativeModelVaryings,
     scene: NativeModelScene,
@@ -143,7 +121,6 @@ fn native_model_fragment(
     let probe = (1.0 / (probe_sample.a + 9.999999974752427e-07)) * probe_sample.rgb;
     let reflection_strength = fma(gloss, min(fresnel, gloss * 0.4749999940395355),
         fma(gloss, 0.027499999850988388, 0.014999999664723873));
-    // Color samples and vertex RGB multiply before the source square transfer.
     let colored = color_sample.rgb * input.color.rgb;
     let diffuse = colored * colored;
     capture_diffuse(normal, diffuse);
@@ -157,6 +134,5 @@ fn native_model_fragment(
     let diffuse_lighting = diffuse * irradiance;
     let lit = fma(diffuse_lighting, vec3<f32>(32.0), reflected);
     let fogged = fma(vec3<f32>(input.normal_fog.w), lit - input.fog_color, input.fog_color);
-    // Original encoded render-target output, matching the world-port contract.
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), 1.0);
 }

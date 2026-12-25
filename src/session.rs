@@ -194,8 +194,6 @@ fn finish_starting_session(
     {
         return;
     }
-    // Warm the actual scene behind the intro. Asset readiness alone does not
-    // mean the native draws, DLSS inputs and film pipelines have run.
     if let Ok(mut camera) = cameras.single_mut() {
         camera.is_active = true;
         let ready = cinematic.first_frame.get_or_insert_with(Default::default);

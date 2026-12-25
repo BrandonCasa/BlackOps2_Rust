@@ -68,8 +68,6 @@ impl MainQuest {
     }
 
     pub(crate) fn update_prerequisites(&mut self, staffs_crafted: bool, generators_powered: bool) {
-        // sidequest_logic waits for all crafted staffs, then all_zones_captured.
-        // Once step 1 begins, later generator raids do not restart that wait.
         self.started |= self.enabled && staffs_crafted && generators_powered;
     }
 
@@ -247,8 +245,6 @@ pub(crate) fn souls(
         let Ok((pose, shape, kind)) = enemies.get(death.0.impact.target) else {
             continue;
         };
-        // zm_tomb_main_quest::zombie_killed_override dispatches one soul:
-        // active finale first, unfinished footprint chest next, then staff.
         if finale.collect_soul(&mut commands, &quest, &upgrades, pose.translation) {
             continue;
         }

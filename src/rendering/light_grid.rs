@@ -1,5 +1,3 @@
-//! Sparse T6 light-grid sampling (0044c900, 0044ccb0, 0044cfd0).
-//! Coordinates are original source inches; callers own the model sample origin.
 use bevy::prelude::*;
 use serde::Deserialize;
 use std::path::Path;
@@ -48,7 +46,6 @@ pub(crate) struct LightGrid {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct GridSample {
-    /// Duplicate corners are merged in their original visitation order.
     pub coefficients: [(u16, f32); 8],
     pub count: usize,
     pub visibility: f32,
@@ -66,8 +63,6 @@ impl GridDefinition {
     pub(crate) fn load(self, root: &Path) -> LightGrid {
         assert!(self.row_axis < 2 && self.col_axis < 2 && self.row_axis != self.col_axis);
         assert!(self.offset.is_finite() && self.mins.iter().zip(self.maxs).all(|(&a, b)| a <= b));
-        // Origins uses SH coefficients. Legacy color-volume evaluation is a
-        // different native path and must not silently reinterpret RGB records.
         assert!(self.coeff_count > 0 && self.color_count == 0);
         let read = |path: &str, size: usize| {
             let bytes = std::fs::read(root.join(path))
@@ -185,8 +180,6 @@ impl LightGrid {
         })
     }
 
-    /// Two adjacent columns, with lower/upper Z samples per column. Preserve
-    /// unsigned wrap at the lower boundary: -1 admits only the upper corner.
     fn row_corners(&self, cell: [u32; 3], fallback: &mut u16) -> [Option<Entry>; 4] {
         let d = &self.definition;
         let row = cell[d.row_axis].wrapping_sub(u32::from(d.mins[d.row_axis]));
@@ -227,8 +220,6 @@ impl LightGrid {
         let samples = usize::from(self.raw[at + 1]);
         let next = at + self.run_stride(at, height);
         if samples == 0 {
-            // The native empty-run case inspects the next span when deciding
-            // whether a missing sample uses sky entry 1 or indoor entry 0.
             if self.raw[next + 1] != 0
                 && z < u32::from(self.raw[next + 1]) + self.height_offset(next, height)
             {
@@ -252,8 +243,6 @@ impl LightGrid {
         self.sample_inner(origin, false)
     }
 
-    /// 0044d160 retains corner weights and raw visible-light coverage, unlike
-    /// the model atlas path which normalizes both after removing empty corners.
     pub(crate) fn sample_particle(&self, origin: Vec3) -> GridSample {
         self.sample_inner(origin, true)
     }

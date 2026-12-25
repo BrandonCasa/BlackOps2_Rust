@@ -320,7 +320,7 @@ pub(crate) fn resolve(
             continue;
         }
         if player && matches!(impact.source, ImpactSource::Enemy(_)) {
-            // _zm::playswipesound runs before health invulnerability rejection.
+            // Swipe audio precedes the invulnerability check in _zm::playswipesound.
             crate::audio::emit(
                 &mut commands,
                 "evt_player_swiped",
@@ -335,7 +335,6 @@ pub(crate) fn resolve(
             evidence.immunity_rejections += 1;
             continue;
         }
-        // _zm::player_damage_override rejects placeable-mine damage to players.
         if player
             && definition
                 .content

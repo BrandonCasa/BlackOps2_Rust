@@ -1,4 +1,3 @@
-//! Bind the original FX material record to its recovered shader family.
 use std::{collections::BTreeMap, path::Path};
 
 use bevy::{prelude::*, render::render_resource::*};
@@ -82,8 +81,6 @@ impl Materials {
         Self(
             names
                 .map(|name| {
-                    // The unchanged SDK material_file_stem uses the same '*' spelling
-                    // as image_path and preserves source mc/ and wc/ subdirectories.
                     let path = root
                         .join("materials")
                         .join(format!("{}.json", name.replace('*', "_")));
@@ -123,22 +120,14 @@ impl Definition {
             "effect_737e1je4" | "effect_e3ej38qz" => NativeEffectProgram::LocalAdditiveFeather,
             "effect_z096f2e2" => NativeEffectProgram::OutdoorFeather,
             "effect_1519efqw" => NativeEffectProgram::OutdoorFogFeather,
-            // VS5656248b adds only unused fog outputs to the simple feather
-            // vertex program; PS a0389359 is identical.
             "effect_50567j38" | "effect_z0z25860" | "effect_8wjj7fj0" | "effect_1w3e5wf8" => {
                 NativeEffectProgram::SimpleFeather
             }
-            // VS7c3a8ec2 differs from VS8b0718c3 only in unused TEXCOORD0.w;
-            // both use PSa0389359, which consumes TEXCOORD0.xyz.
             "effect_ezz8jfwj" | "effect_775wj8ww" => NativeEffectProgram::EyeFeather,
-            // Both families use the identical effectadd_ab4b60e3 technique:
-            // VS255edc40 / PS8788956c; only their debug performance pass differs.
             "effect_910219f6" | "effect_f4225412" | "effect_60e2624u" => {
                 NativeEffectProgram::EyeAdditive
             }
             "effect_8e1qf0qq" | "effect_eq3qqw5f" => NativeEffectProgram::SimpleAdditive,
-            // VS58ec9b48 preserves vertex RGBA/UV and ordinary world projection;
-            // PS8788956c is the existing premultiplied additive operation.
             "effect_8f63534j" => NativeEffectProgram::SimpleAdditive,
             "effect_zeqqz943" => NativeEffectProgram::EyeLocalAdditive,
             "effect_j2z83wz5" | "effect_325z1f9w" | "effect_f63zfq8f" => {
@@ -178,8 +167,7 @@ impl Definition {
                 self.camera_region
             ));
         }
-        // FX submits EMISSIVE. UNLIT can be a separate Radiant editor shader;
-        // requiring its state to match rejects the original procedural flares.
+        // UNLIT may select an editor shader. FX use EMISSIVE.
         let state_index = self
             .state_bits_entry
             .get(3)
@@ -190,8 +178,7 @@ impl Definition {
             .state_bits
             .get(state_index as usize)
             .ok_or("required EMISSIVE state is missing")?;
-        // Shader identity does not determine blend state. Preserve the selected
-        // material's factors, including straight-alpha additive dust and screen RGB.
+        // Materials sharing a shader can use different blend factors.
         let factor = |field: &str| -> Result<BlendFactor, String> {
             match state.get(field).and_then(|v| v.as_str()) {
                 Some("zero") => Ok(BlendFactor::Zero),
@@ -216,7 +203,6 @@ impl Definition {
             },
         };
         let depth_compare = match state.get("depthTest").and_then(|v| v.as_str()) {
-            // The source rasterizer and native attachment both use reverse Z.
             Some("less_equal") => CompareFunction::GreaterEqual,
             Some("disabled") => CompareFunction::Always,
             other => return Err(format!("port source depthTest={other:?}")),
@@ -281,7 +267,6 @@ impl Definition {
             (None, None) => None,
             (Some(front), back) => {
                 let front = stencil_face(front)?;
-                // Original state construction mirrors front when back is absent.
                 let back = back.map(stencil_face).transpose()?.unwrap_or(front);
                 Some(NativeEffectStencil {
                     front,
@@ -342,7 +327,6 @@ impl Definition {
                     })?;
                 for component in 0..binding.width {
                     assert!(value.literal[component].is_finite());
-                    // Keep procedural lens flares visible without washing out the view.
                     let scale = match binding.name.as_str() {
                         "FlareIntensity" if program.superflare() => 0.3,
                         _ => 1.,
@@ -377,7 +361,7 @@ impl Definition {
             Vec4::from_array(constant.literal)
         } else {
             Vec4::ZERO
-        }; // Cloud programs consume no material constants.
+        };
         let mut additive_parms = [Vec4::ZERO; 4];
         if matches!(
             program,
@@ -470,7 +454,6 @@ impl Definition {
 
 impl SourceSampler {
     fn descriptor(&self) -> Result<SamplerDescriptor<'static>, String> {
-        // Original 00432ba0 sampler table at default r_texFilterQuality = 1.
         let (filter, anisotropy_clamp) = match self.filter.as_str() {
             "disabled" | "nearest" => (FilterMode::Nearest, 1),
             "linear" => (FilterMode::Linear, 1),

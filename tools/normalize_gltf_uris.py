@@ -20,7 +20,6 @@ changed = []
 missing = []
 pattern = rb'"uri"\s*:\s*"[^"]*\.dds"' if a.ktx2 else rb'"uri"\s*:\s*"[^"]*[#?\\][^"]*"'
 for path in paths:
-    # Inspect only the JSON chunk, not every model's geometry and animation data.
     with path.open("rb") as stream:
         magic, version, _, length, kind = struct.unpack("<5I", stream.read(20))
         if magic != 0x46546C67 or version != 2 or kind != 0x4E4F534A:
@@ -59,7 +58,6 @@ for path in paths:
     if edits:
         changed.append({"model":str(path),"images":edits})
         if not a.audit:
-            # Retain the complete original tail, including chunk headers/padding.
             original = path.read_bytes()
             tail = original[20 + length:]
             payload = json.dumps(document, separators=(",", ":")).encode("utf-8")

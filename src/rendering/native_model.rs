@@ -1,8 +1,3 @@
-//! Original T6 static-model LIT draws, using each source material's program.
-//!
-//! NativeWorldPlugin owns geometry upload and common scene/object extraction.
-//! This renderer supplies the original model-lighting atlas and cb3 constants
-//! for visible placements, then draws PACKED32 geometry in the opaque phase.
 use super::animated_models::{AnimatedModel, DynamicLightingOrigin};
 use super::native_effect::{
     ExtractedEffectView, NativeFxFrame, PreparedEffectView, effect_scene_layout,
@@ -60,8 +55,6 @@ use bevy::{
     shader::load_shader_library,
 };
 
-/// Construct only after resolving the exact native LIT technique identity.
-/// The selected placement's authored reflectionProbeIndex owns the cube input.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum GeometricProgram {
     Blended(bool),
@@ -109,7 +102,6 @@ pub(crate) struct NativeModelThreeLayerTextures {
     pub reflection_sampler: SamplerDescriptor<'static>,
 }
 
-// Source tile-blend controls, shared by the MC and MLV programs.
 #[derive(Clone, Copy, ShaderType)]
 pub(crate) struct NativeModelTileConstants {
     pub scales: Vec4,
@@ -134,8 +126,6 @@ pub(crate) struct NativeModelFourLayerConstants {
     pub source: [Vec4; 13],
 }
 
-/// Bound material components at original cb2[5..15], with original packing.
-/// The loader supplies every used component from that material's own constants.
 #[derive(Clone, Copy, ShaderType)]
 pub(crate) struct NativeModelParallaxConstants {
     pub source: [Vec4; 11],
@@ -179,8 +169,6 @@ struct NativeModelScriptedScene {
     hero_lighting: [Vec4; 3],
 }
 
-/// GPU values extracted from the gameplay actor/rig owner's CueParameters.
-/// Default source inputs are zeroed by 0045b7e0, then copied by 004189a0.
 #[derive(Default, Clone, Copy, ShaderType)]
 struct NativeModelScriptInputs {
     vectors: [Vec4; 4],
@@ -266,8 +254,6 @@ pub(crate) enum NativeModelUnlitProgram {
     ViewmodelOpaque,
 }
 
-/// Original weaponParam2 and selected color-detail texture. Base weapon setup
-/// 0052c1d0 supplies zero; 0052b7c0 overrides XY/scale/enable for selected camo.
 #[derive(Clone)]
 pub(crate) struct NativeWeaponDetail {
     pub map: Handle<Image>,
@@ -519,7 +505,6 @@ pub(crate) enum NativeModelMaterial {
     DecalMultiply(NativeModelColorTexture),
     DecalAdd(NativeModelColorTexture),
     TileBlend {
-        // Macro AO/mix, macro normal, micro normals 1/2, micro colors 1/2.
         textures: [(Handle<Image>, SamplerDescriptor<'static>); 6],
         specular: Option<NativeModelTileSpecular>,
         constants: NativeModelTileConstants,
@@ -1526,7 +1511,6 @@ struct NativeModelOcclusion {
     occlusion_amount: Vec4,
 }
 
-/// Static source streams or one animated instance's compact skinned LOD.
 #[derive(Clone)]
 pub(crate) enum ModelGeometry {
     Static(Handle<NativeWorldGeometry>),
@@ -1611,7 +1595,6 @@ pub(crate) struct NativeModelSurface {
     pub primary_byte_offset: u64,
     pub first_index: u32,
     pub index_count: u32,
-    /// Main-world placement owner, shared by every surface and LOD of this model.
     pub placement: Entity,
     pub colors_index: usize,
     pub visibility: u8,
@@ -1712,7 +1695,7 @@ struct NativeModelScene {
     lighting_lookup_scale: Vec4,
 }
 
-/// Original cb3 model layout: 176 bytes before dynamic-offset alignment.
+/// cb3 occupies 176 bytes before dynamic-offset alignment.
 #[derive(ShaderType)]
 struct NativeModelObject {
     world_rows: [Vec4; 4],
@@ -4352,9 +4335,6 @@ fn queue_models(
                     sun_position: scene.sun_position,
                     sun_diffuse: scene.sun_diffuse,
                     game_time: scene.game_time,
-                    // 00416380 uses fixed 6500 K and r_heroLightScale, whose
-                    // shipped default is (1,1,1). 0074d390 quantizes the neutral
-                    // color-temperature matrix to identity at 1/1024 precision.
                     hero_lighting: [Vec4::X, Vec4::Y, Vec4::Z],
                 });
                 uniforms
@@ -4402,8 +4382,6 @@ fn queue_models(
                 };
                 let offset = uniforms.objects.push(&NativeModelObject {
                     world_rows: source_object.world_rows,
-                    // The eye VS/PS consume only world_rows. Its declared but
-                    // unused lighting fields need no atlas slot or substitute.
                     grid_lighting_coords_and_vis: lighting
                         .as_ref()
                         .map_or(Vec4::ZERO, |light| light.grid_coords_and_vis),
@@ -4584,7 +4562,6 @@ impl<P: PhaseItem> RenderCommand<P> for DrawNativeModel {
     }
 }
 
-/// One authored lighting stream for all static placements. Geometry stays shared.
 #[derive(Asset, TypePath, Clone)]
 pub(crate) struct ModelVertexLighting(pub Vec<u8>);
 

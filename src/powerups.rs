@@ -74,8 +74,6 @@ impl Drops {
         session: &mut Session,
         fire_sale_allowed: bool,
     ) -> Option<usize> {
-        // get_valid_powerup advances past an unavailable Fire Sale, including
-        // crossing the end of a shuffled cycle without losing the earned drop.
         for _ in 0..=game.content.powerups.len() {
             if self.cycle.is_empty() {
                 self.cycle = game

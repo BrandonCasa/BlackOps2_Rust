@@ -359,7 +359,6 @@ impl Default for WeaponMechanics {
     }
 }
 
-/// Native weapon-file values, in degrees and source inches.
 #[derive(Clone, Default, Deserialize)]
 pub struct WeaponViewMotion {
     pub scoped_ads: bool,

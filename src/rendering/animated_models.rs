@@ -1,4 +1,3 @@
-//! On-demand source geometry shared by animated model instances.
 use super::material::MaterialDefinition;
 use bevy::{
     asset::{AsAssetId, AssetLoader, LoadContext, asset_changed::AssetChanged, io::Reader},
@@ -164,8 +163,6 @@ impl AnimatedModel {
                     return Err(invalid("native animated surface exceeds its source buffer"));
                 }
                 if super::hybrid::enabled() {
-                    // Each BLAS geometry starts at this surface's first posed
-                    // vertex. A source-global index could read past the buffer.
                     let start = surface.first_index as usize * 2;
                     let end = start + surface.tri_count as usize * 6;
                     if self.indices[start..end].chunks_exact(2).any(|bytes| {
@@ -249,7 +246,6 @@ impl AsAssetId for AnimatedModelInstance {
 #[derive(Component)]
 struct NativeMeshOwner(Entity);
 
-// Recursive despawn can remove intermediate parents before the mesh.
 fn remember_mesh_owner(mut world: DeferredWorld, context: HookContext) {
     let owner = context.entity;
     let mesh = world.get::<NativeBoneBinding>(owner).unwrap().mesh;
@@ -269,8 +265,6 @@ struct NativeBoneBinding {
 #[derive(Component, Default)]
 pub(crate) struct NativeSkinPalette(pub Vec<Mat4>);
 
-/// 004597d0/0043eef0 select scene-model LOD by source-origin distance divided
-/// by the instance scale. 00792bd0 selects the model's rigid/skinned FOV ramp.
 fn select_lods(
     cameras: Query<(&Camera, &GlobalTransform), With<super::GameCamera>>,
     models: Res<Assets<AnimatedModel>>,
@@ -300,8 +294,7 @@ fn select_lods(
         });
     }
     let axes = Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-    // The camera's visible cells cannot cull reflection or shadow casters.
-    // The ordinary camera list still applies dynamic_visible in filter_visibility.
+    // Offscreen cells can still cast shadows or appear in reflections.
     let trace_offscreen = super::hybrid::enabled();
     for (mut instance, binding, sonar) in &mut instances {
         let (Some(model), Ok((mesh, no_culling))) =
@@ -309,13 +302,10 @@ fn select_lods(
         else {
             continue;
         };
-        // Source viewmodels use their explicitly bound view LOD.
         if no_culling {
             continue;
         }
         let pose = frame_inverse * mesh.to_matrix() * axes;
-        // Hidden attachments can collapse to zero scale. Only the longest
-        // basis vector is needed for LOD, so avoid decomposing a singular pose.
         let basis = Mat3::from_mat4(pose);
         let scale = basis
             .x_axis
@@ -373,8 +363,6 @@ fn bind_native_bones(
             .iter_descendants(entity)
             .find_map(|e| skins.get(e).ok().map(|skin| (e, skin)));
         let Some((mesh, skin)) = skinned else {
-            // Rigid GLB exports bake the bind pose into their vertices and omit
-            // a skin. Their original PACKED32 streams use an identity palette.
             assert!(
                 model.definition.lods[lod]
                     .surfaces
@@ -449,8 +437,6 @@ fn update_native_bounds(
             continue;
         }
         let (mesh, _) = meshes.get(binding.mesh).expect("bound native mesh bounds");
-        // Hidden attachment groups can collapse their mesh transform to zero.
-        // Retain the bounds until the mesh has an invertible pose again.
         if mesh.affine().matrix3.determinant() == 0. {
             continue;
         }
@@ -462,8 +448,6 @@ fn update_native_bounds(
         {
             continue;
         }
-        // Bevy already updates every GLB primitive's skinned bounds. Combine
-        // all primitives in the PACKED32 draw frame, including offscreen limbs.
         let to_native =
             Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) * mesh.to_matrix().inverse();
         let mut minimum = Vec3::splat(f32::INFINITY);
@@ -484,11 +468,8 @@ fn update_native_bounds(
 }
 
 fn source_skin_matrix(mesh_inverse: Mat4, joint: Mat4, inverse_bind: Mat4) -> Mat4 {
-    // GLB vertices and inverse binds use C=(x,z,-y), while PACKED32 is source
-    // inches. Bevy's mesh-relative skin matrix removes instance scale/placement;
-    // conjugate only its axis conversion, never apply the inch scale twice.
+    // Bevy skin matrices already remove instance scale. Only the axis basis changes here.
     let skin = mesh_inverse * joint * inverse_bind;
-    // Cᵀ * skin * C is just a signed permutation of the rows and columns.
     let source = |v: Vec4| Vec4::new(v.x, -v.z, v.y, v.w);
     Mat4::from_cols(
         source(skin.x_axis),
@@ -513,8 +494,6 @@ fn update_native_palettes(
             continue;
         }
         let mesh = transforms.get(binding.mesh).expect("bound native mesh");
-        // Attachment hiding collapses mesh groups without hiding the instance.
-        // Keep its palette until the mesh has an invertible pose again.
         if mesh.affine().matrix3.determinant() == 0. {
             continue;
         }
@@ -589,17 +568,13 @@ impl Plugin for AnimatedModelPlugin {
             .add_systems(
                 PostUpdate,
                 update_native_palettes
-                    // A camera cut can bring a previously culled rig back this
-                    // frame. Refresh its whole skin before extracting the draw.
+                    // A camera cut can expose a stale pose in the same frame.
                     .after(select_lods)
                     .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
             );
     }
 }
 
-// A scene root can survive while Bevy despawns its old scene and waits for
-// the replacement asset. Retire references with their mesh, before another
-// bounds/palette update; WorldInstanceReady installs the replacement model.
 fn invalidate_native_instance(
     event: On<Despawn<NativeMeshOwner>>,
     owners: Query<&NativeMeshOwner>,
@@ -768,7 +743,6 @@ fn bind_animated_draws(
             .as_ref()
             .filter(|_| !origin_changed && !probes.is_changed())
             .map_or_else(|| probes.select(origin), |draws| draws.probe);
-        // Bounds can change while hidden, when this system skips the draws.
         if (binding.is_changed() || visibility.is_changed())
             && let Some(draws) = draws.as_ref()
         {
@@ -779,9 +753,9 @@ fn bind_animated_draws(
                     .set_if_neq(binding.bounds);
             }
         }
-        if draws.as_ref().is_some_and(|d| d.model == instance.model.id() && d.lod == lod && d.probe == probe)
-            // Loading another model must not replace this instance's draws and
-            // materials while their replacements wait for GPU preparation.
+        if draws
+            .as_ref()
+            .is_some_and(|d| d.model == instance.model.id() && d.lod == lod && d.probe == probe)
             && !changed_models.contains(entity)
             && !probes.is_changed()
         {
@@ -792,8 +766,6 @@ fn bind_animated_draws(
                 commands.entity(surface).try_despawn();
             }
         }
-        // LODs share source materials. Retain their GPU assets until the model
-        // or reflection data changes, including materials used by earlier LODs.
         let mut draw_materials = draws
             .as_mut()
             .filter(|d| {

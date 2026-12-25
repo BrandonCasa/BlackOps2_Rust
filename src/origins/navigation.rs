@@ -1,4 +1,3 @@
-//! Bind externally exported native path records to the existing game navigation domain.
 use super::{
     ContentId, GameDefinition, NativePathNode, NavigationLink, NavigationNode, Traversal, ZoneId,
 };
@@ -30,8 +29,7 @@ struct PathLink {
     disconnect_count: u8,
 }
 
-/// Authored game-zone ownership is separate from native streaming zones.
-/// No nodes or directed links are filtered by area.
+/// Gameplay zones and streaming zones have independent boundaries.
 pub(crate) fn bind(
     game: &mut GameDefinition,
     bytes: &[u8],
@@ -133,7 +131,6 @@ pub(crate) fn bind(
             links.push(row);
         }
     }
-    // Do not erase separately authored portal/rise connections.
     links.extend(
         game.content
             .navigation_links
@@ -153,8 +150,6 @@ pub(crate) fn bind(
     Ok(())
 }
 
-/// Resolve source node ownership from exact authored source volumes with Avian.
-/// Explicit game-owned overrides resolve overlapping volumes and exterior nodes.
 pub(crate) fn derive_zones(
     game: &GameDefinition,
     bytes: &[u8],

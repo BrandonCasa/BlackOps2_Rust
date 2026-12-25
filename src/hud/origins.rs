@@ -1044,7 +1044,7 @@ fn powerup_notices(
     roots: Query<Entity, With<HudRoot>>,
     mut notices: Query<(Entity, &mut PowerupNotice, &mut NativeText)>,
 ) {
-    // Multiple fixed ticks can deliver pickups before deferred HUD spawns are visible.
+    // Multiple fixed ticks can precede a deferred HUD spawn.
     let mut latest = None;
     for pickup in pickups.read() {
         latest = Some(match pickup.0.0.as_str() {

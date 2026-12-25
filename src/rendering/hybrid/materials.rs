@@ -1,6 +1,3 @@
-//! Secondary-hit colors indexed by TLAS custom index + BLAS geometry index.
-//! Native images are render-only. Reduce their authored UNORM mips directly
-//! on the GPU, retaining no CPU texture copies or camera-dependent history.
 use super::super::{
     native::{NativeUnlitProgram, NativeWorldMaterial, PreparedNativeMaterial},
     native_model::{NativeModelMaterial, PreparedModelMaterial, SourceCharacterProgram},
@@ -73,8 +70,7 @@ impl HitTexture {
 
     pub(crate) fn model(source: &NativeModelMaterial) -> Option<Self> {
         use NativeModelMaterial::*;
-        // Character, Phong and scripted model shaders bind a normal map at
-        // slot zero. Their color texture is not the first material image.
+        // Character, Phong and scripted models bind normals at slot zero.
         let color = match source {
             SourceCharacter { base, .. }
             | PhongEmissive { base, .. }
@@ -141,8 +137,6 @@ struct Upload {
     cutoff: u32,
 }
 
-// Each live material slot holds one reference to its color and optional glow.
-// Reuse released coordinates before growing the texture (at most 64 MiB).
 #[derive(Default)]
 struct Tiles {
     live: HashMap<TileKey, (u32, usize)>,
@@ -197,7 +191,6 @@ fn tile_origin(index: u32) -> UVec2 {
     UVec2::new(index % TILES_PER_ROW, index / TILES_PER_ROW) * TILE_SIZE
 }
 
-// Grow vertically, retaining all previous tile coordinates and contents.
 fn ensure_atlas(
     atlas: &mut Option<TextureView>,
     tile_count: u32,
@@ -337,15 +330,12 @@ fn update(
 
     uniforms.clear();
     dispatches.clear();
-    // The rigid prefix is immutable until BLAS topology changes. Retry it
-    // while any native material is waiting for uploads.
     let revision = (scene.rigid_revision, scene.rigid_material_count);
     let first = if table.ready_rigid == Some(revision) {
         scene.rigid_material_count
     } else {
         0
     };
-    // Retire all replaced and despawned slots before assigning new tiles.
     for (index, slot) in table.slots.iter_mut().enumerate().skip(first) {
         if let Some((key, texture)) = *slot
             && scene.materials.get(index) != Some(&key)
@@ -400,8 +390,6 @@ fn update(
             continue;
         };
         let Some((tile, color)) = table.tiles.reserve(TileKey::Color(texture.color)) else {
-            // Unassigned records are already zero from allocation or retirement.
-            // Animated slots retry every frame without rescanning rigid materials.
             if index < scene.rigid_material_count {
                 table.ready_rigid = None;
             }

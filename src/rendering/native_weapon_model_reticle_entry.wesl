@@ -1,6 +1,5 @@
 import package::rendering::native_model_draw::NativeModelDrawMatrices;
 import package::rendering::native_weapon_model_code::{NativeUi3dReticleConstants, native_ui3d_reticle};
-// Original reticle VS9b0c84e4/dcb3bcbc/b51cfb3a and PS1f5ed1d/8b92cd8b/7069b90a.
 import package::rendering::native_model::{NativeModelScene, NativeModelObject};
 import package::rendering::native_world::native_world_unpack_direction;
 @group(0) @binding(0) var<uniform> scene: NativeModelScene;
@@ -30,7 +29,6 @@ fn clip_position(position: vec3<f32>) -> vec4<f32> {
     let eye = view_position * inverseSqrt(dot(view_position, view_position));
     let normal_input = native_world_unpack_direction(input.packed_normal.xyz);
     let tangent_input = native_world_unpack_direction(input.packed_tangent.xyz);
-    // Preserve the source normal's ZXY row order and its pre-rotation cross.
     let raw_normal = vec3<f32>(dot(normal_input, weapon.inverse_transpose[2].xyz),
         dot(normal_input, weapon.inverse_transpose[0].xyz), dot(normal_input, weapon.inverse_transpose[1].xyz));
     let normal = raw_normal * inverseSqrt(dot(raw_normal, raw_normal));

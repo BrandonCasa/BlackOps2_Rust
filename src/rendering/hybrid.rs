@@ -1,5 +1,3 @@
-//! Hardware ray queries over the native map. The game owns a single Vulkan
-//! device and one native camera. The rendering mode is fixed at device startup.
 pub(super) mod animation;
 pub(super) mod gbuffer;
 pub(super) mod materials;
@@ -112,9 +110,6 @@ impl Plugin for HybridPlugin {
         };
         let device = world.resource::<RenderDevice>();
         let adapter = world.resource::<RenderAdapterInfo>();
-        // Bevy's Functionality priority already requests the available features
-        // and limits. Requiring unsupported features at device creation would
-        // prevent the original renderer from starting on non-RT hardware.
         let required =
             WgpuFeatures::EXPERIMENTAL_RAY_QUERY | WgpuFeatures::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN;
         let limits = device.limits();
@@ -166,7 +161,6 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
-    // Bulb centres in model inches. Only the lit meshes have an emitter.
     pub(super) fn for_model(name: &str) -> Option<Self> {
         let (offset, radius) = match name {
             "p6_zm_tm_portable_lantern_on" => (Vec3::Z * 7.2, 2.6),
@@ -188,7 +182,6 @@ struct Light {
     position_radius: Vec4,
     rgb_inner: Vec4,
     direction_outer: Vec4,
-    // End fixture rays at the glass instead of inside its opaque shell.
     shell: f32,
 }
 
@@ -276,8 +269,6 @@ fn extract_lights(
     if *current == output.previous && output.grid.buffer().is_some() {
         return;
     }
-    // World-space bins include off-camera casters and secondary hits. Clamp
-    // the outer bins so distant geometry still gets an exact radius test.
     cells.resize_with(1024, Vec::new);
     for &light in current.iter() {
         let pos = light.position_radius.xz();
@@ -337,8 +328,6 @@ pub(super) struct Pipelines {
 }
 
 fn create_pipelines(mut commands: Commands, device: Res<RenderDevice>) {
-    // Use wgpu's validated WGSL path directly. Ray queries and vertex fetch
-    // must reach Naga intact, without WESL's source-language transforms.
     let module = device.create_and_validate_shader_module(ShaderModuleDescriptor {
         label: Some("Origins hybrid lighting"),
         source: ShaderSource::Wgsl(include_str!("hybrid/trace.wgsl").into()),
@@ -589,7 +578,6 @@ pub(super) fn trace(
         &materials.atlas,
         &scene.triangles,
     ) else {
-        // Signal missing geometry to DLSS even when the texture was reused.
         let _clear = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("Origins missing ray scene"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -648,8 +636,6 @@ pub(super) fn trace(
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(size.x.div_ceil(8), size.y.div_ceil(8), 1);
     }
-    // Only replace RGB, retaining native coverage for subsequent blend states.
-    // DLSS still reads the unquantized HDR texture and reflection distance.
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("Origins hybrid to source transparency"),
         color_attachments: &[Some(color.attachment())],

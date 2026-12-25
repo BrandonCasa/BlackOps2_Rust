@@ -214,7 +214,6 @@ fn tick(
                 0.1
             };
         } else if matches!(field.category, DamageCategory::Fire) {
-            // Fire has no persistent target state to maintain between pulses.
             continue;
         }
         let radius = if matches!(field.category, DamageCategory::Fire) && field.remaining <= 0.2 {
@@ -236,8 +235,6 @@ fn tick(
             a.1.total_cmp(&b.1)
                 .then_with(|| a.0.to_bits().cmp(&b.0.to_bits()))
         });
-        // Entity lookup is direct. Rescanning every candidate for each retained
-        // target made this quadratic in a crowded field.
         field.targets.retain(|&target, _| {
             enemies
                 .get(target)

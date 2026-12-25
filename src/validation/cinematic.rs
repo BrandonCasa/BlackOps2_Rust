@@ -1,4 +1,4 @@
-//! Observe the existing movie player. A clean process exit alone is not an ending.
+//! A clean player exit alone does not prove ending playback.
 use super::Controller;
 use bevy::prelude::*;
 use serde::Serialize;
@@ -153,8 +153,7 @@ impl Playback {
         loop {
             match self.pipe.as_mut().unwrap().read(&mut bytes) {
                 Ok(0) => {
-                    // An empty nonblocking Windows pipe also reports zero.
-                    // Process status and telemetry expiry establish closure.
+                    // An empty nonblocking Windows pipe can return zero while still open.
                     break;
                 }
                 Ok(count) => self.buffer.extend_from_slice(&bytes[..count]),

@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-// NVIDIA DLSS v310.9.1, matching the Windows SDK used by the renderer.
+// Match the renderer's DLSS 310.9.1 SDK.
 fn download_reconstruction(out: &std::path::Path) -> std::path::PathBuf {
     let dll = out.join("nvngx_dlssd.dll");
     let status = std::process::Command::new("powershell.exe")
@@ -44,7 +44,6 @@ fn main() {
             let destination = checkout.join("target/assets").join(name);
             println!("cargo:rerun-if-changed={}", source.display());
             println!("cargo:rerun-if-changed={}", destination.display());
-            // Stage authored gameplay data; external model/audio extraction stays explicit.
             let bytes = std::fs::read(&source).expect("read authored Origins gameplay definition");
             if std::fs::read(&destination).ok().as_deref() != Some(bytes.as_slice()) {
                 std::fs::create_dir_all(destination.parent().unwrap())
@@ -58,7 +57,7 @@ fn main() {
         && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
-        // NGX loads both Super Resolution and Ray Reconstruction from beside the executable.
+        // NGX expects both DLLs beside the executable.
         let sdk = std::path::PathBuf::from(
             std::env::var_os("DLSS_SDK").expect("DLSS_SDK is required for the DLSS-enabled game"),
         );

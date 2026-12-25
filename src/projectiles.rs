@@ -267,8 +267,7 @@ pub(crate) fn flight(
             projectile.initialized = true;
             if weapon.id.0 == "weapon.staff_air_zm" || weapon.id.0 == "weapon.staff_air_upgraded_zm"
             {
-                // The 400-unit cone limits enemy damage. Puzzle brushes receive
-                // the aimed projectile over its own flight range.
+                // Puzzle brushes use projectile range even beyond the damage cone.
                 if let Some((target, distance)) = crate::environment::support::cast(
                     &environmental,
                     &query,

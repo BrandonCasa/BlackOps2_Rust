@@ -52,7 +52,6 @@ pub(crate) fn start_powered(world: &mut World, all: bool) {
                 ..default()
             };
         }
-        // Start the running loops without replaying capture announcements.
         for mut visual in &mut visuals {
             if generators.powered(&visual.id) {
                 visual.sound_state = Some(GeneratorState::Active);
@@ -356,7 +355,6 @@ impl Plugin for GeneratorPlugin {
     }
 }
 fn attack_slots(site: &crate::origins::GeneratorDefinition, used: &BTreeSet<usize>) -> Vec<usize> {
-    // Each pillar has four authored positions. Fill three at the center first.
     let preferred = if used.range(0..4).count() < 3 {
         0..4
     } else if used.range(4..8).next().is_none() {
@@ -1091,8 +1089,6 @@ fn presentation(
         }
         let fresh = visual.nodes.is_none();
         if fresh {
-            // Source pump, fluid height, and fluid rotation layers from
-            // zm_tomb_capture_zones.csc; presentation metadata names only the pump clips.
             let names = [
                 "fxanim_zom_tomb_generator_start_anim",
                 "fxanim_zom_tomb_generator_up_idle_anim",
@@ -1168,7 +1164,6 @@ fn presentation(
                 visual.weights[index].set(target, 0.2);
             }
             let weight = visual.weights[index].advance(time.delta_secs());
-            // A source pose with no channels contributes its bind frame below.
             let Some(node) = node else { continue };
             if player.animation(node).is_none() && samples[index].is_some() {
                 player.start(node);
@@ -1194,8 +1189,7 @@ fn presentation(
     }
 }
 
-// The fluid-down source pose contains no channels. Bevy blends only present curves,
-// so add its bind contribution to these six translation channels after evaluation.
+// Bevy skips missing curves, but the empty fluid-down clip still contributes its bind pose.
 fn fluid_bind_pose(
     visuals: Query<(&GeneratorVisual, &AnimationPlayer)>,
     mut joints: Query<&mut Transform>,

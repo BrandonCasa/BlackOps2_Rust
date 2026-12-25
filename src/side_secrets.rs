@@ -196,8 +196,6 @@ fn radio_ready(
         commands.spawn((
             ChildOf(cover),
             WorldAssetRoot(server.load(scene.clone())),
-            // The exported socket already contains the source-to-Y-up rotation.
-            // Native panel geometry applies that rotation when it is drawn.
             Transform::from_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
         ));
     } else {
@@ -275,8 +273,6 @@ fn interact(
         .filter_map(|(entity, secret, location, _, looping)| {
             let delta = location.translation - eye;
             let usable = match secret.0 {
-                // fake_use uses a 64-inch origin sphere and horizontal facing,
-                // independent of view pitch and line of sight.
                 Target::Rock(_) | Target::Floor(_) => {
                     feet.distance_squared(location.translation) < 1.6256_f32.powi(2)
                         && forward
@@ -293,8 +289,6 @@ fn interact(
                         36.
                     };
                     let offset = feet - location.translation;
-                    // _zm_unitrigger uses script_height, which defaults to 64 inches.
-                    // The side scripts' height field does not override that value.
                     offset.xz().length_squared() < (radius * 0.0254).powi(2)
                         && offset.y < 1.6256
                         && offset.y + player.height > 0.

@@ -444,8 +444,6 @@ fn machine_presentation(
             };
             let path = crate::animation::clip_path(&game, source, clip_name)
                 .expect("Wunderfizz machine clip exported");
-            // _zm_perk_random::update_animation clears root and sets the new
-            // action with matching 0.2-second goal times.
             scene_clips.sample_transition(
                 Some(path),
                 if looping {

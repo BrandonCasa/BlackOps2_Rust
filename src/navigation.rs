@@ -22,9 +22,6 @@ struct Node {
 }
 impl Node {
     fn accessible(&self, access: &ZoneAccess) -> bool {
-        // Player volumes can overlap the approach outside a window (including
-        // the locked fire stairs above the starting room). Native exterior
-        // paths remain usable; their links and window exits still obey doors.
         self.exterior || self.zone.0 == "zone.unassigned" || access.reachable.contains(&self.zone)
     }
 
@@ -115,8 +112,7 @@ impl Ord for Work {
 }
 impl Navigation {
     fn mark_exterior_approaches(&mut self) {
-        // Follow incoming paths: a one-way drop can lead toward a window,
-        // while the window's exit leads into the playable area.
+        // One-way drops make incoming and outgoing window paths asymmetric.
         let entrances: HashSet<_> = self.entrance_nodes.values().copied().collect();
         let mut incoming = vec![Vec::new(); self.nodes.len()];
         for (from, edges) in self.edges.iter().enumerate() {
@@ -242,8 +238,6 @@ impl Navigation {
     }
 
     fn node_order(&self) -> &[usize] {
-        // Positions never change after the graph is loaded. Zone access and
-        // exterior admission remain live predicates, independent of this order.
         self.nodes_by_x.get_or_init(|| {
             let mut order: Vec<_> = (0..self.nodes.len()).collect();
             order
@@ -266,8 +260,6 @@ impl Navigation {
         let order = self.node_order();
         let split = order.partition_point(|&i| self.nodes[i].point.x < p.x);
         let mut best = None;
-        // X distance bounds the full 3D distance. Stop each side as soon as
-        // no remaining point can win; equal distances keep the authored index.
         for backwards in [true, false] {
             let mut side = if backwards {
                 &order[..split]
@@ -332,8 +324,6 @@ impl Navigation {
         self.approach(position, start, point)
     }
     fn approach(&self, position: Vec3, start: usize, point: Vec3) -> Vec3 {
-        // Reach the negotiation start before aiming at its landing. Otherwise
-        // ordinary collision movement runs straight into the intervening wall.
         if self.nodes[start].point.distance_squared(position) > 0.64
             && self.edges[start].iter().any(|edge| {
                 !matches!(edge.traversal, Traversal::Walk) && self.nodes[edge.to].point == point
@@ -379,8 +369,6 @@ impl Navigation {
             if matches!(edge.traversal, Traversal::Walk) || !self.allowed(from, edge, access) {
                 return None;
             }
-            // The source's 128-unit entrance goal radius starts window slot
-            // selection. Drops and vaults still begin at their negotiation node.
             if edge.animation.as_deref() != Some("zm_mantle_over_40")
                 && position.distance_squared(self.nodes[from].point) > 0.64
             {
@@ -573,7 +561,6 @@ impl Navigation {
         current: &crate::access::SpawnEntranceDefinition,
         access: &ZoneAccess,
     ) -> Option<crate::access::SpawnEntranceDefinition> {
-        // _zm_spawner::zombie_assure_node tries the next entrance on a bad path.
         self.entrance_choices(position, position, access)
             .into_iter()
             .flatten()
@@ -602,8 +589,6 @@ impl Navigation {
         while let Some(from) = pending.pop() {
             let entrance = self.entrance_nodes.values().any(|&node| node == from);
             for edge in &self.edges[from] {
-                // Choosing a window must not cross another window into the
-                // playable area. Authored jumps on its approach remain usable.
                 if (!entrance || matches!(edge.traversal, Traversal::Walk))
                     && !reachable[edge.to]
                     && self.allowed(from, edge, access)
@@ -613,8 +598,6 @@ impl Navigation {
                 }
             }
         }
-        // Spawn selection consumes at most three windows. Keep that stable
-        // nearest-three ordering directly instead of sorting every entrance.
         let mut goals: [Option<&crate::access::SpawnEntranceDefinition>; 3] = [None; 3];
         for entrance in &self.entrances {
             let Some(&from) = self.entrance_nodes.get(&entrance.node) else {

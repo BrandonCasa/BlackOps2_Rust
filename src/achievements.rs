@@ -28,7 +28,6 @@ impl MatchProgress {
     }
 
     fn revive(&mut self, event: &crate::solo_revive::PlayerRevived) {
-        // The source tracks reviving another player, never solo Quick Revive.
         if event.player == event.reviver {
             return;
         }
@@ -71,7 +70,7 @@ fn load(mut state: ResMut<Achievements>) {
             Ok(earned) => state.earned = earned,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                // Never replace unreadable progress with just this session's unlocks.
+                // A failed read must never overwrite saved progress.
                 warn!(
                     "Cannot load {}: {e}. Achievement saves disabled.",
                     path.display()

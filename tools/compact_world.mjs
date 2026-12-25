@@ -1,4 +1,3 @@
-// Use the installed converter to keep only each draw's referenced vertices.
 import { NodeIO } from '../target/tools/gltf-transform/node_modules/@gltf-transform/core/dist/index.js';
 import { compactPrimitive } from '../target/tools/gltf-transform/node_modules/@gltf-transform/functions/dist/index.js';
 

@@ -50,8 +50,6 @@ def export(research: Path, checkout: Path):
             if weapon["info"].get(key)
         )
     for script in scripts.rglob("*.csc"):
-        # Precache-only reference stubs need no emitter. Require every actual
-        # placement and runtime request below, including their child effects.
         required.update(n for n in re.findall(r'loadfx\(\s*"([^"]+)"', script.read_text()) if n in sources)
     missing = []
     for source in (checkout / "src").rglob("*.rs"):

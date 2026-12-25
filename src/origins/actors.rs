@@ -1,4 +1,3 @@
-//! Bind existing authored enemy animation records to exact external scene labels.
 use super::{
     AnimationDefinition, AnimationNotification, AnimationRootMotion, ContentId, GameDefinition,
 };
@@ -94,8 +93,6 @@ struct SourceState {
     clips: Vec<(Option<String>, String)>,
 }
 
-/// Gameplay definitions remain authoritative for actor identity, hit volumes,
-/// physics, ragdolls, state selection and traversal root motion.
 pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
     let catalog: ActorCatalog = super::read(&root.join("enemies.json"));
     game.content.enemies = catalog.enemies;
@@ -282,8 +279,6 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
     super::barriers::bind(game, root)
 }
 
-/// Scripted map actors are not ordinary enemies. Their exact source clips still
-/// belong in the same animation catalog, including hatch and Panzer actions.
 fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
     #[derive(Deserialize)]
     struct Model {

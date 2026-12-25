@@ -1,6 +1,4 @@
-// T6 pc_resolve_floatz1/2/4/8/16. Original 1x PS b02a7e95 copies depth;
-// MSAA PS 3ea57976/f8ca70f1/af6565be/6c852a17 take the sample maximum.
-// Reverse-Z depth is zNear/positiveViewZ, with zero representing infinity.
+// Reverse Z stores zNear / viewDepth. Zero represents infinity.
 @if(MULTISAMPLED)
 @group(0) @binding(0) var source_depth: texture_depth_multisampled_2d;
 @else

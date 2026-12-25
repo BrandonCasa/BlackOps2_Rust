@@ -37,8 +37,6 @@ pub struct HitVolume {
 }
 impl HitVolume {
     fn shape(&self) -> &Collider {
-        // Native rays use the bone directly. Only penetration needs the
-        // compound collider, shared by all pellets hitting this pose.
         self.shape.get_or_init(|| {
             let native = self.native.as_ref().expect("unbound hit volume");
             let (scale, rotation, _) = native.bone.to_scale_rotation_translation();
@@ -189,8 +187,7 @@ impl Hitboxes {
                 (end > start).then_some((start, end))
             });
         if self.volumes.iter().any(|volume| volume.native.is_some()) {
-            // Native penetration uses the outer entry/exit span, including
-            // gaps between bones. No interval ordering or allocation is needed.
+            // Penetration spans gaps between bones.
             return intervals
                 .fold(None, |span, (start, end)| {
                     Some(span.map_or((start, end), |(a, b): (f32, f32)| {
@@ -451,8 +448,6 @@ pub fn penetrating(
     let mut distance = 0.;
     let mut penetrations = 0;
     let mut energy = 1.;
-    // The final interval includes a shot into bare terrain, or the wall after
-    // the last penetrated actor. Visuals and damage share the same trace.
     for actor in actors.into_iter().map(Some).chain(std::iter::once(None)) {
         let limit = actor.map_or(range, |actor| actor.hit.distance);
         while distance < limit {
@@ -471,7 +466,6 @@ pub fn penetrating(
                 .get(blocker.entity)
                 .map_or(0, |(_, _, flags)| ((flags.0 >> 20) & 0x3f) as u8);
             result.distance = entry;
-            // SURF_NOIMPACT suppresses both the entry mark and its particles.
             let no_impact = surfaces
                 .get(blocker.entity)
                 .is_ok_and(|(_, _, flags)| flags.0 & 0x100 != 0);
@@ -626,7 +620,7 @@ fn capture(
             let Ok(joint) = joints.get(binding.joint) else {
                 continue;
             };
-            // Bounds are Y-up metres; OAT joint-local axes remain CoD inches.
+            // Bounds use Y-up metres. OAT joint offsets use native inches.
             let bone = inverse
                 * joint.affine()
                 * bevy::math::Affine3A::from_scale_rotation_translation(
@@ -651,8 +645,6 @@ fn capture(
                 volume.shape.take();
                 volume.native = native;
             } else {
-                // Keep the fallback until the animated body binds. Its torso
-                // otherwise intercepts shots at the head and faceplate.
                 if panzer && binding.region == HitRegion::Head {
                     hitboxes
                         .volumes

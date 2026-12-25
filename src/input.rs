@@ -250,7 +250,6 @@ pub(crate) fn collect(
         || settings.aim_mode != actions.settings.aim_mode
         || settings.crouch_mode != actions.settings.crouch_mode
         || settings.sprint_mode != actions.settings.sprint_mode;
-    // Actions only reads bindings and press modes from this snapshot.
     if mappings_changed {
         actions.settings = settings.clone();
     }
@@ -342,7 +341,6 @@ fn write_actions(actions: &mut Actions, input: &mut GameInput, dual: bool) {
     }
 }
 
-/// Development input uses the same transitions, toggles, and edge projection as physical input.
 #[cfg(feature = "dev-tools")]
 pub(crate) fn scripted_tick(world: &mut World, held: &[Action], look: Vec2) {
     let dual = world
@@ -440,7 +438,7 @@ pub(crate) fn pause_and_restart(
         if keys.just_pressed(KeyCode::F12) {
             validator.request_abort();
         }
-        // The controller owns pause transitions; physical gameplay input cannot resume a failed run.
+        // Only the controller can resume a failed validation run.
         return;
     }
     let requested = restart.read().count() > 0;

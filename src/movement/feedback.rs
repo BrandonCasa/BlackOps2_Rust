@@ -3,7 +3,6 @@ use crate::{assets::SOURCE_UNIT_METERS, origins::content::WeaponViewMotion, play
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-// Native 008ebcc0 / 008eda80: one lateral cycle and two shaped vertical steps.
 pub(super) fn bob(phase: f32, amplitude: Vec2) -> Vec2 {
     Vec2::new(
         phase.sin(),
@@ -26,7 +25,6 @@ impl MotionFeedback {
         let diving = mobility.dive.is_some();
         let moving = speed >= 2. && (player.grounded || diving);
         if moving {
-            // 008c3180 / 008c0660 and native cycle table 00bd049c.
             let cycle = if diving {
                 0.24 * weapon.dive_cycle
             } else if sprint.sprinting && speed >= 185. {
@@ -40,7 +38,6 @@ impl MotionFeedback {
             };
             self.cycle = self.cycle.wrapping_add((dt * 1000. * cycle) as u8);
         }
-        // 008c0020 / 008c00c0 emit the two contacts at byte cycles 64 and 192.
         let step = moving
             && (self.cycle ^ self.previous_cycle) & 0xc0 != 0
             && self.cycle & 0x7f > 63
@@ -86,7 +83,6 @@ impl MotionFeedback {
                 self.idle_factor = 1.;
             }
             self.look = Some(look);
-            // 008ecca0: normalize turn speed to 60 Hz, clamp, then apply weapon scales.
             let sway: [f32; 6] =
                 std::array::from_fn(|i| weapon.sway[i].lerp(weapon.ads_sway[i], ads));
             let delta = delta.clamp(Vec2::splat(-sway[0]), Vec2::splat(sway[0]));
@@ -95,7 +91,6 @@ impl MotionFeedback {
             self.sway_position = self
                 .sway_position
                 .lerp(delta * Vec2::new(sway[5], sway[4]), blend);
-            // 008e0930 / 008ebf80: the idle clock continues across action changes.
             let speed = weapon.idle_speed[0].lerp(weapon.idle_speed[1], ads);
             self.idle_phase += Vec3::new(1., 0.7, 0.5) * (dt * speed);
             self.idle_phase = Vec3::new(
@@ -146,7 +141,6 @@ impl MotionFeedback {
         let view_fraction = if weapon.scoped_ads { ads } else { 0. };
         let mut angles = idle * (1. - view_fraction) - Vec3::new(self.sway.x, self.sway.y, 0.);
         angles += Vec3::new(-weapon_bob.y, -weapon_bob.x, roll) * bob_scale * (1. - view_fraction);
-        // Scoped ADS idle belongs to the view, with the model following the aim axis.
         let view_bob = bob(view_phase, Vec2::splat(0.007 * speed / 0.16));
         self.view_angles = (Vec2::new(idle.x, idle.y)
             - Vec2::new(view_bob.y, view_bob.x) * weapon.ads_view_bob)

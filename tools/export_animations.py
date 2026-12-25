@@ -81,8 +81,7 @@ def model_path(name):
 report = {"tool": "open-fastfile@088dac3bdee0e6e653871f877ad8ee4326d314a4", "decoded_clips": len(clips), "weapons": [], "machines": [], "errors": []}
 (args.out / "model_export").mkdir(parents=True, exist_ok=True)
 
-# Clip identity includes full joint paths and exact exported local bind frames.
-# Geometry remains the upstream export; only the external writer creates clips.
+# Clip identity includes joint paths and local bind frames.
 model_report = {}
 scene_sources = {}
 written_clips = set()
@@ -113,8 +112,6 @@ def export_clips(original, names, scene=None):
         written = sum(bone.name in paths and bool(bone.rotation or bone.translation) for bone in clip.bones)
         unmatched = sum(bone.name not in paths for bone in clip.bones)
         track = {"name":name, "written":written, "unmatched":unmatched, "animation_path":None}
-        # These values belong to the source clip, including scripted root offsets.
-        # Do not use root_path(): it rounds keys and subtracts the initial offset.
         if record["model"] in scripted_models:
             track["source"] = source_track(clip)
         if written:
@@ -149,8 +146,7 @@ def export_weapon_parts(info, wanted):
             raise ValueError(f"Required weapon piece {model} is missing")
         document, _ = read_glb(str(original))
         if not document.get("skins"):
-            # The generic exporter omits a single rigid bone. These pieces need
-            # that original bone for reload animation and ordinary native skinning.
+            # The generic exporter omits the single rigid bone needed for reloads.
             from cod import backends
             from cod.iw5.dumpers import xmodel
             from cod import xmodel_glb
@@ -227,12 +223,10 @@ for weapon, source in sorted(weapon_files.items()):
     source_weapons[weapon]["clip_bindings"] = {track["name"]:track["animation_path"] for track in tracks if track["animation_path"]}
     source_weapons[weapon]["parts"] = export_weapon_parts(info, wanted)
     report["weapons"].append({"weapon":weapon,"scene":f"model_export/weapon_{weapon}.glb","clips":spec["clips"],"roles":spec["roles"],"tracks":tracks,"source_model":info.get("gunModel")})
-# Existing native_scene bindings use one hands model per character. Preserve that interface.
 for character in ("dempsey", "nikolai", "richtofen", "takeo"):
     source = models / f"c_zom_{character}_viewhands_lod0.glb"
     tracks = export_clips(source, [name for name in clips if name.startswith("viewmodel_")])
     hands_bindings[character] = {track["name"]:track["animation_path"] for track in tracks if track["animation_path"]}
-# Source state definitions retain all actual state/alias bindings. They are not mapped to game roles here.
 for source in sorted((args.oat / "animstatedefs").glob("*.asd")):
     states = read_asd(source.read_text())
     names = {name for state in states.values() for alias, name in state["clips"]}
@@ -240,7 +234,6 @@ for source in sorted((args.oat / "animstatedefs").glob("*.asd")):
     output = args.out / "actors" / source.stem
     output.mkdir(parents=True, exist_ok=True)
     _write_json(str(output / "source-clips.json"), {name: clip_entry(clip, path=True) for name, clip in selected.items()})
-    # Preserve decoded source tracks verbatim where the external summary intentionally rounds/drops them.
     _write_json(str(output / "source-tracks.json"), {name:{"fps":clip.fps,"frames":clip.frames,"notetracks":clip.notetracks,"delta_translation":asdict(clip.delta_translation) if clip.delta_translation else None,"delta_rotation":asdict(clip.delta_rotation) if clip.delta_rotation else None} for name,clip in selected.items()})
     _write_json(str(output / "source-states.json"), states)
     report["machines"].append({"source": source.name, "clips": len(selected), "missing": sorted(names - clips.keys())})
@@ -253,20 +246,16 @@ for source in sorted((args.oat / "animstatedefs").glob("*.asd")):
         tracks = export_clips(original, selected)
         report.setdefault("actors",[]).append({"model":model,"machine":source.stem,"scene":"model_export/"+original.name,"tracks":tracks})
 
-# Source-owned animated gameplay props outside actor state machines.
 for model,names in json.loads(args.actor_bindings.read_text()).get("clips",{}).items():
     original=model_path(model)
     if original is None:raise ValueError(f"Required animated source prop {model} is missing")
     export_clips(original, names)
-# Committed source prop/model clip assignments; no native parsing or conversion here.
 model_bindings=json.loads(Path(__file__).with_name("origins_model_animation_bindings.json").read_text())
 for model,names in model_bindings.items():
     original=model_path(model)
     if original is None:
         report["errors"].append({"model":model,"error":"Missing source animated model"});continue
     export_clips(original, names)
-# Existing game-owned presentation records supply exact scene-to-clip bindings.
-# Never infer gameplay identity from a model name, bone overlap or file order.
 if args.game_definition:
     report["presentations"] = []
     for presentation in presentations:

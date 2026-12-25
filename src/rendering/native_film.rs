@@ -1,6 +1,3 @@
-//! Ordinary native bloom and film. The camera owns vision selection/transitions;
-//! this owner consumes its interpolated source controls and authored LUT image.
-//! 00460530 -> 0045f230 / 0045ece0 / 0045e620, PS5b71154 and PS900b8491.
 use bevy::{
     asset::{embedded_asset, load_embedded_asset},
     core_pipeline::FullscreenShader,
@@ -17,7 +14,6 @@ use bevy::{
     },
 };
 
-/// The 23 native vc_* vectors, before renderer code-constant normalization.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NativeFilmControls {
     pub input_black: Vec4,
@@ -46,8 +42,6 @@ pub(crate) struct NativeFilmControls {
 }
 
 impl NativeFilmControls {
-    /// Parse an actual recovered .vision. Other vision/postfilter fields have
-    /// separate owners; all ordinary film/bloom vectors must be present.
     pub fn parse_source(source: &str) -> Result<Self, String> {
         const NAMES: [&str; 23] = [
             "vc_LIB", "vc_LIW", "vc_LIG", "vc_LOB", "vc_LOW", "vc_RGBH", "vc_RGBL", "vc_YH",
@@ -113,8 +107,6 @@ impl NativeFilmControls {
         })
     }
 
-    /// Weight comes from the existing vision owner: sine-eased ordinary mode3,
-    /// or the explicit linear fraction for native visionsetnakedlerp mode6.
     pub fn interpolate(self, target: Self, weight: f32) -> Self {
         assert!(weight.is_finite() && (0.0..=1.0).contains(&weight));
         let mix = |a: Vec4, b: Vec4| a + (b - a) * weight;
@@ -146,7 +138,6 @@ impl NativeFilmControls {
     }
 
     fn bloom_constants(self, extent: UVec2) -> BloomConstants {
-        // 0045f230 preserves source RGB and Y thresholds, even a zero Y range.
         let input_white = Vec4::from_array(std::array::from_fn(|i| {
             if self.input_white[i] <= self.input_black[i] {
                 self.input_black[i] + 0.00006103515625
@@ -183,9 +174,6 @@ impl NativeFilmControls {
     }
 }
 
-/// LUT bank0 is the ordinary map bank. An actual source override may supply
-/// the previous/current bank and blend; these are raw atlas samples, not two
-/// already-graded endpoint LUTs. Color-control matrix is supplied by its owner.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NativeFilmSettings {
     pub controls: NativeFilmControls,
@@ -206,7 +194,6 @@ impl NativeFilmSettings {
         let c = self.controls;
         let mut start = c.ramp_start;
         let mut end = c.ramp_end;
-        // 0045e620's asymmetric ordered bounds, including RS.w versus RE.z.
         if end.x <= start.x {
             end.x = start.x + 0.000244140625;
         }
@@ -279,7 +266,7 @@ struct FilmConstants {
     color_matrix: [Vec4; 3],
 }
 
-/// Fixed source720-reference pyramid, independent of output pixel density.
+/// The bloom pyramid uses a fixed 720p reference.
 pub(crate) fn bloom_extents(scene: UVec2) -> [UVec2; 3] {
     assert!(scene.x > 0 && scene.y > 0);
     let width = ((scene.x as f32 / scene.y as f32) * 720.0) as u32;
@@ -329,8 +316,6 @@ fn initialize_pipeline(
     ));
 }
 
-/// Pipeline/layout/sampler owner. Film output is RGBA8 encoded; UI and display
-/// transfer are separate later consumers owned by the frame renderer.
 #[derive(Resource)]
 pub(crate) struct NativeFilmPipeline {
     single_layout: BindGroupLayout,
@@ -445,8 +430,6 @@ struct BloomPass {
     controls: UniformBuffer<BloomConstants>,
     group: BindGroup,
 }
-/// One camera's live film resources. No readback, texture cloning or allocation
-/// occurs during rendering. Targets are replaced only when their extents change.
 #[derive(Component)]
 pub(crate) struct NativeFilmView {
     scene_extent: UVec2,
@@ -608,8 +591,6 @@ impl NativeFilmView {
         Ok(())
     }
 
-    /// Caller obtains the RGBA8 destination only after is_ready, before UI.
-    /// False means no pass was recorded and the caller must retain its source.
     pub fn render(
         &mut self,
         context: &mut RenderContext,
@@ -640,7 +621,7 @@ impl NativeFilmView {
             );
             self.lut_dirty = false;
         }
-        // Omit 00460c06: its mip4 downsample is overwritten before any read.
+        // The native mip 4 downsample is overwritten before its first read.
         let targets = [0, 1, 4, 3, 2, 1, 2];
         let programs_by_pass = [0, 1, 2, 3, 4, 2, 3];
         for i in 0..7 {

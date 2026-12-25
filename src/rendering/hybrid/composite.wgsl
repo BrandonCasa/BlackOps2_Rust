@@ -1,4 +1,3 @@
-// Preserve the native encoded domain for subsequent fixed-function blending.
 @group(0) @binding(0) var radiance: texture_2d<f32>;
 
 @vertex

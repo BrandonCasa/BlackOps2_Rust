@@ -1,10 +1,8 @@
-//! Original PACKED32 particle inputs; no Bevy material or mesh adapter.
 use super::Trail;
 use crate::rendering::native_effect::{NativeEffectGeometry, NativeEffectVertexLayout};
 use bevy::{camera::primitives::Aabb, math::Affine2, prelude::*};
 
-// 005b52a0 writes this binary16 packing, including its source truncation and
-// saturation. Preserve it instead of changing UVs through an f32 mesh attribute.
+// Native binary16 packing truncates and saturates.
 fn packed_half(value: f32) -> u16 {
     let bits = value.to_bits();
     let narrowed = ((bits.wrapping_mul(2) ^ 0x8000_3fff) as i32) >> 14;
@@ -27,8 +25,7 @@ pub(super) fn vertex(bytes: &mut Vec<u8>, position: Vec3, color: [u8; 4], uv: Ve
     bytes.extend_from_slice(&[0; 4]);
 }
 
-// 005b52a0 / 005b6000 / 005bf460 use CVTPS2DQ with nearest-even MXCSR.
-// Round each full scaled product before masking, including the shifted Y/Z.
+// CVTPS2DQ rounds shifted components to nearest-even before masking.
 pub(super) fn pack_normal(normal: Vec3) -> u32 {
     let normal = normal.clamp(Vec3::NEG_ONE, Vec3::ONE);
     ((normal.x * 511.).round_ties_even() as i32 as u32 & 0x3ff)
@@ -43,8 +40,6 @@ pub(super) fn quad(
     uv: Affine2,
     trim: [f32; 2],
 ) -> (NativeEffectGeometry, Aabb, u32) {
-    // 005b52a0 packs the world-space normal as signed 10-bit components.
-    // Convert the engine's axes back to the original Z-up frame first.
     let normal = Vec3::new(normal.x, -normal.z, normal.y).clamp(Vec3::NEG_ONE, Vec3::ONE);
     let packed_normal = pack_normal(normal);
     let tangent = pose.rotation * Vec3::X;
@@ -52,8 +47,6 @@ pub(super) fn quad(
     let mut vertices = Vec::with_capacity(128);
     let mut minimum = Vec3::splat(f32::INFINITY);
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
-    // Source 005b52a0 A=right*cos+up*sin, B=right*sin-up*cos.
-    // Transform rotates local X/Y normally, so its local Y represents -B.
     let minimum_u = (1. - trim[0]) * 0.5;
     let top_minimum_u = (1. - trim[1]) * 0.5;
     let maximum_u = (1. + trim[1]) * 0.5;
@@ -69,8 +62,7 @@ pub(super) fn quad(
         ),
         (Vec3::new(trim[1] * 0.5, -0.5, 0.), Vec2::new(maximum_u, 1.)),
     ] {
-        // Visibility bounds stay in entity-local coordinates even though the
-        // original vertex stream bakes rotation and size into world offsets.
+        // Visibility bounds must remain entity-local.
         minimum = minimum.min(position);
         maximum = maximum.max(position);
         let position = pose.rotation * (pose.scale * position);
@@ -100,10 +92,6 @@ pub(super) fn quad(
     )
 }
 
-/// Type 3 directional sprite (005b6bf0 / 005b6cc0 -> 005b6a80).
-/// Origin, eye and direction use engine world axes/metres; size is the source
-/// half-size in inches. Positions are source-inch offsets from origin, while
-/// bounds use engine metres. The owner supplies translation only at draw time.
 pub(super) fn directional(
     origin: Vec3,
     eye: Vec3,
@@ -129,9 +117,7 @@ pub(super) fn directional(
     }
     let source_frame = crate::rendering::world::source_frame();
     let source_from_bevy = source_frame.inverse();
-    // Both source normalizations replace an exactly zero divisor with 1.
-    // A zero direction or eye-parallel cross product stays zero, with no
-    // camera-facing substitute and no rejection of the resulting geometry.
+    // A zero divisor leaves the direction at zero.
     let normalize = |value: Vec3| {
         let length = value.length();
         value * (1. / if length > 0. { length } else { 1. })
@@ -140,7 +126,6 @@ pub(super) fn directional(
     let center = -up * size.y;
     let to_eye = source_from_bevy.transform_vector3(eye - origin) - center;
     let right = normalize(up.cross(to_eye));
-    // 005b52a0 packs this world source normal before rotation/size/pivot.
     let normal = pack_normal(right.cross(up));
     let (sin, cos) = rotation.sin_cos();
     let a = (right * cos + up * sin) * size.x;
@@ -200,7 +185,6 @@ pub(super) fn trail(
 ) -> Result<(NativeEffectGeometry, Aabb, u32), String> {
     let local_start = pose.compute_affine().inverse().transform_point3(start);
     let source_from_bevy = crate::rendering::world::source_frame().inverse();
-    // 005b6000: A=right*cos+up*sin, B=right*sin-up*cos.
     let (sin, cos) = rotation.sin_cos();
     let a = Vec3::new(cos, sin, 0.);
     let b = Vec3::new(sin, -cos, 0.);
@@ -241,9 +225,6 @@ pub(super) fn trail(
                 },
                 source_vertex.texcoord,
             );
-            // Emit source-axis inches relative to the entity origin. The object
-            // constant supplies translation only, so source normals retain unit
-            // scale through VS618fd291's object 3x3.
             let source_position =
                 source_from_bevy.transform_vector3(pose.rotation * (pose.scale * position));
             let normal =

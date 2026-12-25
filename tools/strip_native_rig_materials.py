@@ -49,8 +49,6 @@ def main():
     root = args.assets.resolve()
     changed = []
     checked = 0
-    # The runtime also loads weapon scene aliases through this authoritative
-    # scene-to-native-model map; those rigs do not have a _lod suffix.
     scenes = {}
     bindings = root / "source-model-clips.json"
     if bindings.is_file():

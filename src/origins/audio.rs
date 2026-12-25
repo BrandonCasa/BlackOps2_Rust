@@ -1,4 +1,3 @@
-//! Native audio records and ordinary encoded sound assets.
 use super::{GameDefinition, SoundDefinition};
 use crate::audio::AudioDefinition;
 use serde::Deserialize;

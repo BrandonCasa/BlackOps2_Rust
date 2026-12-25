@@ -1,4 +1,3 @@
-// Ordinary bloom_apply PS5b71154. Output remains encoded for source UI blends.
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var linear_clamp: sampler;
 @group(0) @binding(2) var bloom: texture_2d<f32>;

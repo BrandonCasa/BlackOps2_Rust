@@ -177,7 +177,6 @@ pub(super) fn spawn(
         return;
     }
     for trigger in &game.environment.triggers {
-        // The access owner already creates the authoritative zone sensors.
         if trigger
             .source
             .get("script_noteworthy")

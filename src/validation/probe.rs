@@ -1,4 +1,3 @@
-//! Read-only airborne candidate inspection against the live native collision world.
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::Deserialize;

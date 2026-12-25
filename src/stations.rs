@@ -23,7 +23,6 @@ const BOX_POSITIONS: [[f32; 3]; 6] = [
 ];
 const BOX_GENERATORS: [u32; 6] = [3, 1, 2, 4, 5, 6];
 const BOX_YAWS: [f32; 6] = [0., 0., 90., 0., 90., 285.];
-// The assembled lower rollers reach 33.5 inches. The weapon runs across local X.
 pub(crate) const PACK_TRAY: Vec3 = Vec3::new(0., 34. * 0.0254, 24. * 0.0254);
 
 #[derive(Component, Default)]
@@ -60,7 +59,6 @@ fn present_pack(
     }
     match (&stations.upgrade, visual.pickup) {
         (UpgradePhase::Processing { weapon, .. } | UpgradePhase::Ready { weapon, .. }, None) => {
-            // Load the world model while the machine works, before the collection timer.
             let pickup = game
                 .content
                 .weapons
@@ -133,8 +131,6 @@ fn present_pack(
     }
     let scene = source.0.path().expect("Pack-a-Punch scene");
     let paths = &game.scene_animations[scene.path().to_str().expect("Pack-a-Punch scene path")];
-    // Bind pose is the unpowered frame. Clips 1–5 each drive one piece and clip 6
-    // also drives the six rollers. Keep those disjoint tracks at full weight.
     while visual.assembled != count {
         let (part, action, next) = if count > visual.assembled {
             (visual.assembled, "packapunch", visual.assembled + 1)
@@ -875,7 +871,6 @@ pub(crate) fn interact(
                     focus.rejection = Some(InteractionRejection::NoPower);
                     return;
                 }
-                // The upgrade links on elemental staffs and fists belong to the quest.
                 let current = inventory
                     .definition(&definition.content.weapons)
                     .filter(|d| {

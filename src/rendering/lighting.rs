@@ -1,13 +1,6 @@
-//! Original T6 static-model directional lighting and object SH constants.
-//!
-//! Native recovery: 00466b50 builds the 56 cube directions; 00449b70/00449ad0
-//! decode and evaluate light-grid coefficients; 00449f70 encodes atlas texels.
-//! 0044b840 reduces RGB SH, 00457430/00457530 quantize/decode object constants,
-//! and 004576d0/004189a0 supply atlas coordinates and lookup scale.
 use bevy::prelude::{Vec3, Vec4};
 use std::sync::LazyLock;
 
-// Original cube-boundary order and texel indices, shared by both consumers.
 static LIGHTING_DIRECTIONS: LazyLock<[(usize, Vec3); 56]> = LazyLock::new(|| {
     let mut directions = [(0, Vec3::ZERO); 56];
     let mut at = 0;
@@ -31,15 +24,12 @@ pub(crate) struct LightingCoefficients {
 }
 
 pub(crate) struct StaticLighting {
-    /// One original 4x4x4 RGBA8 block, X varying fastest, then Y, then Z.
+    /// RGBA8 blocks are 4x4x4 with X varying fastest.
     pub texels: [u8; 256],
-    /// Original gridLightingSH0/1/2 after the native ushort round trip.
     pub sh: [Vec4; 3],
 }
 
 impl LightingCoefficients {
-    /// 0044d160 averages the 56 unclipped cube-boundary samples after each
-    /// weighted SH record has been evaluated and clamped independently.
     pub(crate) fn particle_ambient(&self, samples: &[(u16, f32)]) -> Vec3 {
         let mut directions = [Vec3::ZERO; 56];
         for &(index, weight) in samples {
@@ -78,17 +68,13 @@ impl LightingCoefficients {
     pub(crate) fn static_lighting(&self, colors_index: usize) -> StaticLighting {
         let mut lighting =
             self.grid_lighting(&[(u16::try_from(colors_index).expect("source colorsIndex"), 1.)]);
-        // Static placements store ushort SH (00457430/00457530); dynamic
-        // 00457600 copies the original float SH directly from its 52-byte slot.
+        // Static placements quantize SH to u16. Dynamic placements keep floats.
         lighting.sh = lighting
             .sh
             .map(|row| Vec4::from_array(row.to_array().map(quantize_sh)));
         lighting
     }
 
-    /// Base grid contribution, before the separate native hero-light stage.
-    /// 0044baf0 weights each decoded record, evaluates/clamps its 56 directions,
-    /// then adds those results. Clamping after blending SH changes the lighting.
     pub(crate) fn grid_lighting(&self, samples: &[(u16, f32)]) -> StaticLighting {
         assert!(!samples.is_empty() && samples.len() <= 8);
         let mut decoded = [[Vec3::ZERO; 9]; 8];
@@ -111,7 +97,6 @@ impl LightingCoefficients {
         }
 
         let mut texels = [0; 256];
-        // The eight interior texels remain zero, as in native 00449f70.
         for &(index, direction) in LIGHTING_DIRECTIONS.iter() {
             let mut rgb = evaluate(&decoded[0], direction);
             for record in &decoded[1..samples.len()] {
@@ -124,9 +109,6 @@ impl LightingCoefficients {
             texels[offset + 3] = 255;
         }
 
-        // 0044b840 fits one chromaticity and nine luminance coefficients into
-        // the three vec4 object constants. Hero lighting changes directional
-        // atlas values separately; it does not enter this grid SH reduction.
         let ambient = luminance(coefficients[0]) + 0.0001;
         let chromaticity = coefficients[0] * ambient.recip();
         let quadratic_z = luminance(coefficients[7]);
@@ -156,8 +138,7 @@ impl LightingCoefficients {
 }
 
 fn decode(value: u16) -> f32 {
-    // Original SSE transfer: multiply by the stored float reciprocal of 65535,
-    // then by 32, then subtract 16. Keep the operation order and f32 precision.
+    // The original SSE conversion depends on f32 operation order.
     value as f32 * 1.5259022e-5 * 32.0 - 16.0
 }
 
@@ -166,8 +147,6 @@ fn luminance(rgb: Vec3) -> f32 {
 }
 
 fn evaluate(c: &[Vec3; 9], n: Vec3) -> Vec3 {
-    // Native 00449ad0 accumulation order; C7 uses 3*z*z-1 here, whereas the
-    // reduced object SH above folds that basis into its Z^2 and constant terms.
     (c[1] * n.x
         + c[0]
         + c[2] * n.y
@@ -181,7 +160,7 @@ fn evaluate(c: &[Vec3; 9], n: Vec3) -> Vec3 {
 }
 
 fn encode_texel(value: f32) -> u8 {
-    // Native RGB8 conversion truncates; it does not add the SH quantizer's 0.5.
+    // RGB8 conversion truncates without the SH rounding bias.
     ((value.min(32.0) * 0.03125).sqrt() * 255.0) as u8
 }
 
@@ -190,7 +169,6 @@ fn quantize_sh(value: f32) -> f32 {
     decode(packed)
 }
 
-/// `slot` is a zero-based atlas block, rather than the native one-based handle.
 pub(crate) fn grid_coordinates(slot: u16, visibility: u8) -> Vec4 {
     assert!(
         slot < 8192,
@@ -205,6 +183,5 @@ pub(crate) fn grid_coordinates(slot: u16, visibility: u8) -> Vec4 {
 }
 
 pub(crate) fn lighting_lookup_scale() -> Vec4 {
-    // 004189a0:1.5/width, 1.5/height, 1.5/depth for the 512x256x4 atlas.
     Vec4::new(0.0029296875, 0.005859375, 0.375, 0.0)
 }

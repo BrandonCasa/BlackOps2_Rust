@@ -319,7 +319,6 @@ fn medallions(
             commands.entity(entity).insert(flight);
             continue;
         };
-        // Main quest movement takes ownership by replacing the side quest goal.
         if !flight.owns_goal(drone.quest_goal)
             || drone.returning
             || health.state() != crate::life::LifeState::ActorAlive

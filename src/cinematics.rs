@@ -27,7 +27,6 @@ pub(crate) struct Cinematics {
 #[derive(serde::Deserialize)]
 struct Sequence {
     video: String,
-    /// Original stereo bed followed by the center narration stem.
     stems: [Stem; 2],
 }
 #[derive(serde::Deserialize)]
@@ -99,7 +98,7 @@ fn start(
         playback.done = true;
         return;
     }
-    // Winit owns the parent window. Do not start a separate player before it exists.
+    // mpv needs the parent window from Winit.
     let Ok(window) = windows.single() else {
         return;
     };
@@ -178,8 +177,7 @@ impl Sequence {
             .arg(root.join(&self.video))
             .stdin(Stdio::null());
         if observed {
-            // Synchronous compression of a full-window PNG can block mpv's
-            // IPC replies long enough for the validator to lose telemetry.
+            // Synchronous PNG compression can stall mpv telemetry past the validator timeout.
             command.args([
                 "--pause=yes",
                 "--screenshot-png-compression=0",
@@ -201,9 +199,8 @@ impl Sequence {
 }
 
 fn send_command(pipe: &mut File, command: serde_json::Value) {
-    // mpv can close the pipe after a keybind or EOF, before try_wait sees the exit.
+    // The IPC pipe can close before try_wait reports exit.
     if let Err(error) = writeln!(pipe, "{{\"command\":{command}}}") {
-        // Windows may also return ERROR_NO_DATA or ERROR_PIPE_NOT_CONNECTED.
         let disconnected = error.kind() == std::io::ErrorKind::BrokenPipe
             || cfg!(windows) && matches!(error.raw_os_error(), Some(232 | 233));
         if !disconnected {
@@ -251,7 +248,6 @@ fn advance(
                 return;
             }
         }
-        // Drain buffered terminal messages before treating process exit as failure.
         if let Some(status) = video.player.try_wait().expect("cinematic player status") {
             let exited = video.exit_seen.get_or_insert_with(std::time::Instant::now);
             if observed.terminal.is_none()

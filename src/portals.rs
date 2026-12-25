@@ -282,8 +282,6 @@ fn open_excavation(
 }
 
 fn unlock_chamber(game: &GameDefinition, access: &mut ZoneAccess) {
-    // The chamber is disconnected from the surface. Give the graph one
-    // entry point and open its authored links for neighboring spawns.
     access
         .activated
         .insert(crate::origins::ZoneId("zone.chamber_0".into()));
@@ -311,7 +309,7 @@ pub(crate) fn start_visited(world: &mut World, in_chamber: bool) {
             portals.return_unlocked = [true; 4];
             portals.crystals_ready = [true; 4];
             portals.crystals = [CrystalStage::Ready; 4];
-            portals.trips = 8; // Four crystal round trips.
+            portals.trips = 8;
             if in_chamber {
                 portals.gramophone = Some(3);
                 portals.entrances[2] = PortalPhase::Open;
@@ -821,15 +819,12 @@ fn presentation(
         }
         let (clip, seconds) = match phase {
             PortalPhase::Opening(t) => ("fxanim_zom_tomb_portal_open_anim", OPEN_SECONDS - t),
-            // The one-frame export omits rotations, which restores the stones'
-            // collapsed angles. Hold the complete final pose until collapse.
             PortalPhase::Open => ("fxanim_zom_tomb_portal_open_anim", OPEN_SECONDS),
             PortalPhase::Closing(t) => ("fxanim_zom_tomb_portal_collapse_anim", CLOSE_SECONDS - t),
             PortalPhase::Closed => ("fxanim_zom_tomb_portal_collapse_anim", CLOSE_SECONDS),
         };
         let path = crate::animation::clip_path(&game, &frame.source, clip)
             .expect("Portal source clip binding");
-        // zm_tomb_teleporter uses a 0.1-second SetAnim goal time.
         clips.sample_transition(
             Some(path),
             seconds,

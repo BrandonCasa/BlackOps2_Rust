@@ -68,8 +68,7 @@ pub(crate) fn sync(
     config: Res<NarrowPhaseConfig>,
     length_unit: Res<PhysicsLengthUnit>,
 ) {
-    // Player movement queries Position/Rotation during FixedUpdate, before
-    // Avian's ordinary PostUpdate transform synchronization.
+    // FixedUpdate runs before Avian syncs transforms in PostUpdate.
     for (entity, shape, key, mut bounds, mut enlarged, margin, collision_margin) in &mut platforms {
         let (position, rotation) = physics
             .update_physics_transform(entity)
@@ -180,9 +179,7 @@ fn track(
             support.entity = None;
             continue;
         };
-        // A descending rider can briefly miss the short movement ground probe.
-        // Keep only their existing platform while its hull remains below them;
-        // this does not grant ground contact or attach an airborne newcomer.
+        // A descending platform can briefly outrun an existing rider's ground probe.
         if !player.grounded && (support.entity != Some(hit.entity) || hit.normal1.y < 0.5) {
             support.entity = None;
             continue;

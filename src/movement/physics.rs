@@ -142,8 +142,6 @@ impl PhysicsTuning {
             } else {
                 velocity * ((speed - friction * dt).max(0.) / speed)
             };
-            // Native PM_WalkMove (008c64b0): friction, slope wish, acceleration.
-            // The caller projects the resulting velocity after acceleration.
             wish = ground_velocity(wish, normal);
         }
         let speed = wish.length();
@@ -196,7 +194,6 @@ impl PhysicsTuning {
 }
 
 pub fn ground_velocity(velocity: Vec3, normal: Vec3) -> Vec3 {
-    // Native PM_ProjectVelocity (008be2b0) leaves near-vertical contacts unchanged.
     if normal.y.abs() < 0.001 || velocity.xz().length_squared() == 0. {
         return velocity;
     }
@@ -217,7 +214,7 @@ pub fn walkable_surface(
     filter: &SpatialQueryFilter,
     tuning: &PhysicsTuning,
 ) -> Option<(Vec3, f32)> {
-    // Animated feet remain solid obstacles, but cannot supply floor or stair support.
+    // Animated feet block movement but cannot support a step.
     if is_robot_foot(slide, entity) {
         return None;
     }

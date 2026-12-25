@@ -73,8 +73,7 @@ def _sources(walks, assets):
     from scripts.cod.t6 import ipak
     from scripts.cod.t6.dumpers.image import LOADDEF, NOMIPMAPS, CUBEMAP, VOLMAP
 
-    # A later concrete zone definition owns the name, including when it changes
-    # format. Reference-only records never override an earlier definition.
+    # Reference records cannot override the last concrete definition.
     selected, unavailable, zones = {}, {}, []
     for walk in walks:
         zones.append(str(walk.path))
@@ -89,9 +88,7 @@ def _sources(walks, assets):
             destination = assets / "images" / (asset.name.replace("*", "_") + ".dds")
             selected[asset.name] = None
             unavailable.pop(asset.name, None)
-            # Legacy sky exports can have reordered/flipped cube faces and no
-            # mip chain. Restore compressed cubes from the source too; an
-            # existing DDS does not establish their face layout is correct.
+            # Legacy DDS cubes can have flipped faces or missing mips.
             cubemap = head is not None and bool(head[1] & CUBEMAP)
             if fmt != 28 and not cubemap and (not streamed or destination.is_file()):
                 continue
@@ -133,7 +130,7 @@ def _sources(walks, assets):
             for k, level in enumerate(levels):
                 if level[:4] != (fmt, max(1, width >> k), max(1, height >> k), faces) or len(level[4]) % faces:
                     raise ValueError(f"Unexpected source mip {k} for {item['name']}")
-            # IWI levels are mip-major; DDS stores each face's whole chain.
+            # IWI groups cube faces by mip. DDS groups mips by face.
             pixels = b"".join(level[4][face * (len(level[4]) // faces):(face + 1) * (len(level[4]) // faces)]
                               for face in range(faces) for level in levels)
             item.update(format=fmt, faces=faces, mips=len(levels), pixels=pixels,
@@ -187,7 +184,6 @@ def stage_source_images(walks, assets, *, write=True):
         entry.update(after=info, payload_verified=verified,
                      dds_sha256=_sha(result) if result is not None else None, png_changed=False)
         if source["format"] == 28:
-            # PNG is the first face's finest level; DDS retains every face/mip.
             png = io.BytesIO()
             Image.frombytes("RGBA", (source["width"], source["height"]),
                             source["pixels"][:source["width"] * source["height"] * 4]).save(png, format="PNG")

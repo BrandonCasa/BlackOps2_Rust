@@ -268,7 +268,7 @@ pub(crate) fn bind_collision(game: &mut GameDefinition, root: &std::path::Path) 
     }
     let data: Collision =
         crate::origins::read(&root.join("model_export/veh_t6_dlc_mkiv_tank.collision.json"));
-    // Native model +X becomes body -Z; source inches/Z-up become metres/Y-up.
+    // Native model +X maps to body -Z.
     let vertices = data
         .vertices
         .into_iter()

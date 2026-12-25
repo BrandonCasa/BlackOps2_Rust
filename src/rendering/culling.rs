@@ -1,6 +1,3 @@
-//! T6 DPVS: 0040f7c0 outside-world handling, 0040d4e0 portal walk,
-//! 00409010 clipping, 00408770 portal cones and 004589a0 cell AABB trees.
-//! Camera admission is independent of gameplay visibility and shadow views.
 use std::{any::TypeId, collections::VecDeque, path::Path};
 
 use bevy::{
@@ -14,8 +11,6 @@ use serde::Deserialize;
 
 type Bounds = [[f32; 3]; 2];
 
-/// zm_tomb.gsc sets 5500 for the ordinary game and 2500 only for more than
-/// two split-screen players. 0050edd0 -> 0040fd20 supplies the DPVS far plane.
 pub(crate) const CULL_DISTANCE: f32 = 5500.;
 
 #[derive(Resource, Deserialize)]
@@ -61,8 +56,7 @@ struct Occluder {
     points: [Vec3; 4],
 }
 
-/// Only immutable BSP surfaces have an index here. Moving brush surfaces use
-/// their current bounds; their authored position must not determine admission.
+/// Moving brushes can leave their original BSP cells.
 #[derive(Component)]
 pub(crate) struct BspSurface(pub usize);
 
@@ -190,8 +184,6 @@ fn normalized(plane: Vec4) -> Vec4 {
     plane / plane.truncate().length()
 }
 
-/// 00409010 classifies at distance 0 and 0.002, intersecting edges at 0.001.
-/// Keep source inches here; a metric epsilon changes doorway admission.
 fn clip_polygon(points: &[Vec3], plane: Vec4, output: &mut Vec<Vec3>) -> bool {
     output.clear();
     if !points
@@ -293,8 +285,6 @@ pub(crate) struct SourceVisibility {
 
 impl SourceVisibility {
     fn occluded(&self, bounds: &Bounds) -> bool {
-        // 004582d0: every positive-support corner must be strictly behind all
-        // five planes of one authored occluder. Straddling boxes remain visible.
         self.occluders
             .iter()
             .any(|planes| planes.iter().all(|p| support(*p, bounds) < 0.))
@@ -339,8 +329,6 @@ impl SourceVisibility {
         ] {
             self.base.push(normalized(plane));
         }
-        // 0040e7a0 permits one tenth of an inch behind the eye for DPVS,
-        // independently of r_znear's four-inch raster clipping plane.
         self.near = forward.extend(0.1 - forward.dot(eye));
         self.far = (-forward).extend(CULL_DISTANCE + forward.dot(eye));
         self.base.push(self.near);
@@ -383,8 +371,6 @@ impl SourceVisibility {
                 let (volume, large) = self.portal_volume();
                 let state = &self.portals[slot];
                 let (depth, ancestors) = (state.depth, state.ancestors);
-                // 00407e60/0040d7c0: small portals stop tightening the cone
-                // after two parents. They still visit connected cells.
                 self.walk(
                     world,
                     portal.cell,
@@ -395,8 +381,6 @@ impl SourceVisibility {
                 );
             }
         } else {
-            // 0040f7c0: an eye outside the BSP submits every cell, never an
-            // empty PVS. The ordinary view frustum and occluders still apply.
             for cell in 0..world.cells.len() {
                 self.cells[cell] = true;
                 self.tree(world, cell, 0, self.base);
@@ -464,8 +448,6 @@ impl SourceVisibility {
                 continue;
             }
             if !flood && distance > -0.125 {
-                // 0040d4e0 handles near-coplanar portals before polygon
-                // clipping: at the eye plane the clipped cone has zero area.
                 let point = self.eye.unwrap() - portal.plane.truncate() * distance;
                 let center = portal.vertices.iter().sum::<Vec3>() / portal.vertices.len() as f32;
                 let inside = (0..portal.vertices.len()).all(|i| {
@@ -578,7 +560,7 @@ impl SourceVisibility {
         );
         for (point, output) in self.polygon.iter().zip(&mut projected) {
             let clip = self.clip * point.extend(1.);
-            // Source clip W is in inches, including its 1/8-inch guard.
+            // Source clip W and its 1/8-inch guard are in inches.
             if clip.w < 0.125 {
                 min = -Vec2::ONE;
                 max = Vec2::ONE;
@@ -640,7 +622,6 @@ impl SourceVisibility {
                 }
             }
         }
-        // Large robots and effects can extend outside the BSP's cells.
         !in_world
     }
 }

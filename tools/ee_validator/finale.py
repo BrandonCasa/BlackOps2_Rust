@@ -63,7 +63,6 @@ def placements(client):
         x, y, z = target["position"]
         aim = [x, y + 0.6, z]
         if robot is not None:
-            # Shoot the hatch with the other weapon, then switch back inside.
             equip_rifle(client)
             state = enter_robot(client, robot)
             client.wait(lambda s: s["firing"]["ready"], seconds=8)
@@ -72,7 +71,7 @@ def placements(client):
         else:
             stage_near(client, target, "fifth pedestal", view=aim, focus=True)
         placed = use_target(client, target, "Place the upgraded staff", aim=aim)
-        # The last staff returns automatically once all four have been accepted.
+        # The fourth accepted staff triggers an automatic return.
         returned = robot is None and placed["quest"]["stage"] == "BreakSeal"
         if not returned and ("Fire", "Ice", "Wind", "Lightning")[index] not in placed["quest"]["placed"]:
             raise ValidationFailure("Pedestal did not retain the upgraded staff")
@@ -86,11 +85,9 @@ def placements(client):
 def rain_fire(client):
     client.wait(lambda s: s["quest"]["stage"] == "BreakSeal" and not s["quest"]["placed"])
     seal = target_of(client.state(), "fire_link_damage")["position"]
-    # Find an accessible throw position on the Generator 5 side before starting the timer.
     stage_near(client, {"position": [-70.7, 5, -15.65]}, "Generator 5", radii=(1, 2, 4))
     feet = client.state()["player"]["feet"]
     feet[1] += 0.05
-    # The pass already under way when the staffs return can still be a solo pass.
     client.wait(lambda s: not any(s["robots"]["passes"]), seconds=140)
     state = enter_robot(client, 0)
     if not all(state["robots"]["passes"]):
@@ -99,8 +96,7 @@ def rain_fire(client):
     walk_to(client, button["position"], tolerance=2.15)
     client.input(120, aim=button["position"])
     client.wait(lambda s: s["interaction"]["target"] == button["entity"])
-    # Hold use as we back into the evacuation tubes. The 25 s window includes
-    # the eight-second exit and more than ten seconds for the first shell.
+    # The 25 s window includes evacuation and shell travel.
     client.send([{"op": "input", "ticks": n, "held": held, "aim": button["position"]}
                  for n, held in ((1, ["interact"]), (1, ["backward"]), (135, ["backward", "interact"]))],
                 label="Authorize the strike and evacuate Odin")
@@ -109,7 +105,6 @@ def rain_fire(client):
     if not landed["quest"]["authorized"]:
         raise ValidationFailure("Odin did not authorize the G-Strike before evacuation")
     staging = client.send({"op": "teleport", "feet": feet}, label="Stage at the throwing position", wait=False)
-    # High arc, with the beacon's native upward impulse and allowance for its first bounce.
     span = distance(feet, seal)
     pitch = math.acos((span - 2) / 45) - 0.02
     aim = [seal[0], feet[1] + 1.62 + span * math.tan(pitch), seal[2]]
@@ -164,8 +159,7 @@ def fists(client):
     stage_near(client, target_of(client.state(), "quest_pedestal", 0), "bottom of excavation")
     state = fight(client, "Punch glowing zombies", lambda s: s["fist_reward"] or s["fists"]["upgraded"],
                   melee=True)
-    # Probe only within the small tablet trigger. A floor probe may otherwise
-    # settle beside a blocking zombie, too far away to collect the upgrade.
+    # A zombie can deflect the floor probe outside the tablet trigger.
     for attempt in range(8):
         if not state["fist_reward"]:
             return
@@ -175,7 +169,6 @@ def fists(client):
                        radii=(10, 12, 8), elevation=(-2, 4))
             client.input(500)
         else:
-            # Some survivors stay beside the pickup even after the horde moves.
             nearby = [e for e in state["enemies"] if e["life"] == "ActorAlive"
                       and e["head"] and math.dist(e["position"], state["fist_reward"]) < 1.7]
             if nearby:
@@ -217,7 +210,7 @@ def ending(client):
         stage_near(client, {"position": RIFT_CENTER}, "open rift", radii=(1, 1.5))
     portal = capture(client, "final-rift")
     client.input(1, ("drone",), label="Send the recovered Maxis Drone through the rift")
-    # Maxis finishes speaking in real time, even during accelerated matches.
+    # Maxis speaks in real time even during accelerated play.
     client.wait(lambda s: s["finale"]["drone"], seconds=60, realtime=True)
     client.input(125, aim=RIFT_CENTER)
     client.wait(lambda s: "enter the final portal" in s["interaction"]["prompt"])

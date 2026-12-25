@@ -1,4 +1,3 @@
-//! Optional sandbox controls. Normal gameplay owns its inventory, damage, and progression.
 mod menu;
 pub(crate) mod physics;
 mod tools;

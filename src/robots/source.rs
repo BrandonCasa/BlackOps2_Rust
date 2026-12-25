@@ -62,8 +62,6 @@ pub(super) struct Footprint {
     pub lights: Vec<Transform>,
 }
 
-/// The client script follows the map's target chains; lights within 800 source
-/// units of the next footprint stay on until one second after that foot lands.
 pub(super) fn warning_paths(bytes: &[u8]) -> [[Vec<Footprint>; 2]; 3] {
     #[derive(serde::Deserialize)]
     struct Map {

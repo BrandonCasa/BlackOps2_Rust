@@ -101,7 +101,7 @@ fn ragdolls(world: &mut World) -> Value {
         }
         let center = points.iter().sum::<Vec3>() / bones as f32;
         let radius = points.iter().map(|p| p.distance(center)).fold(0., f32::max);
-        // Missing limbs are skipped by bodies(), so joint indices cannot be zipped.
+        // Missing limbs break the correspondence between body and joint indices.
         let mut mesh_radius = None;
         let mut mesh_gap = None;
         if let Some(zombie) = world.get::<crate::enemies::Zombie>(owner)

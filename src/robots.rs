@@ -49,10 +49,7 @@ impl RobotPass {
             && self.hatch == HatchState::Closed
     }
 }
-// The purge warning, player reply and countdown take up to 17 seconds
-// including gaps. Leave time for playback startup, but never wait on a sink.
 pub(crate) const PURGE_WARNING_SECONDS: f32 = 20.;
-// eject_warning_fx_robot_0..2 are shared by the purge lights and voice.
 pub(crate) const EJECT_WARNING_POSITIONS: [[f32; 3]; 3] = [
     [-171.704, 3.90525, 166.03345],
     [-158.08325, 3.90525, 166.03345],
@@ -100,7 +97,6 @@ impl Default for Robots {
             stomps: 0,
             triple_round: 0,
             triple_active: false,
-            // the player spawns inside the foot and gets killed somehow, look into this later
             foot_activation_delay: 30.,
             next: 5.,
             last: None,
@@ -190,7 +186,6 @@ pub(crate) struct Foot {
 pub struct FootTarget(pub(crate) Entity);
 #[derive(Component)]
 struct FootSocket(Entity);
-// Additional membership lets character movement recognize the existing solid foot clips.
 pub(crate) const FOOT_COLLISION_LAYER: u32 = 1024;
 #[derive(Component)]
 struct SafeSpot;
@@ -296,7 +291,6 @@ impl Plugin for RobotPlugin {
             )
             .add_systems(
                 OnEnter(GameState::StartingSession),
-                // World setup resets ZoneAccess before we activate the robot heads.
                 setup.in_set(crate::session::SessionSetup::Player),
             )
             .add_systems(
@@ -603,9 +597,6 @@ fn ready(
             if let Ok(handle) = surfaces.get(mesh)
                 && let Some(shape) = meshes.get(&handle.0).and_then(Collider::trimesh_from_mesh)
             {
-                // The render mesh is skinned: its bind triangles stay apart
-                // while the closed animation brings the two doors together.
-                // Shoot the sole's full authored extent in the foot frame.
                 let bounds = shape.aabb(Vec3::ZERO, Quat::IDENTITY, 0.);
                 let size = (bounds.max - bounds.min) * crate::assets::SOURCE_UNIT_METERS;
                 let center = (bounds.min + bounds.max) * (0.5 * crate::assets::SOURCE_UNIT_METERS);
@@ -647,8 +638,7 @@ fn follow_sockets(
                 local = pose.to_matrix() * local;
                 cursor = ancestor.parent();
             }
-            // The attached model imports its own Z-up to Y-up root. Cancel
-            // that frame before applying the robot's authored socket frame.
+            // The attached model already imports a Y-up root.
             Some((
                 entity,
                 Transform::from_matrix(local * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2))
@@ -797,7 +787,6 @@ fn tick(
         let Ok((mut clips, mut player, mut graph)) = animated.get_mut(robot_entity) else {
             continue;
         };
-        // The robot's scripted ASD actions use the native 0.2-second blend.
         if !clips.sample_transition(
             Some(&animation.path),
             (p.clock + dt).min(end),
@@ -1051,7 +1040,7 @@ fn foot_events(
                     player: owner,
                     robot: foot.robot,
                     remaining: 15. + PURGE_WARNING_SECONDS,
-                    log_grace: 35., // Longest Maxis robot log runs just under 34 seconds.
+                    log_grace: 35.,
                     exit: body.translation - Vec3::Y * player.height * 0.5,
                     tank_bunker: foot.robot == 1
                         && zone.0.as_ref().is_some_and(|z| {
@@ -1279,8 +1268,6 @@ fn foot_presentation(
                     *visible = Visibility::Hidden;
                     continue;
                 }
-                // giant_robot_foot_waittill_sole_shot / close_head_entrance:
-                // SetAnim blends in for 0.2s, ClearAnim blends out for 1s.
                 *visible = if clips.sample_transition(
                     Some(&animation.path),
                     if clip == 1 {
@@ -1642,7 +1629,6 @@ fn transit(
                     if let Some((_, _, sound)) = travel.steam.take() {
                         commands.entity(sound).try_despawn();
                     }
-                    // Three seconds of free fall at source gravity starts at the robot's crown.
                     let height = 0.5 * game.tuning.gravity * FALL_SECONDS.powi(2);
                     crate::portals::relocate(
                         &mut commands,

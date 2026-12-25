@@ -22,7 +22,6 @@ impl Spawn {
     }
 }
 
-/// Also identifies the extra stations so ordinary station power/relocation rules stay local.
 #[derive(Component)]
 pub(crate) struct SandboxSpawn;
 #[derive(Resource, Default)]

@@ -266,8 +266,6 @@ fn keyboard(
             focus.set(entity, FocusCause::Navigated);
         }
     }
-    // Native buttons own Enter/Space and Tab/Shift+Tab. List navigation also
-    // works from the search field, without rebuilding or losing pointer targets.
     if !keys.any_just_pressed([
         KeyCode::ArrowUp,
         KeyCode::ArrowDown,
@@ -564,7 +562,6 @@ fn execute(world: &mut World, action: Action) {
                     && let Some(mut inventory) =
                         world.get_mut::<crate::weapons::WeaponInventory>(player)
                 {
-                    // The player may have paused during a reload or weapon raise.
                     inventory.action = crate::weapons::WeaponAction::Ready;
                     if inventory.receive(weapon).is_ok() {
                         inventory.fill_received(weapon);
@@ -602,7 +599,6 @@ fn rebuild(
         }
         return;
     }
-    // Actions and hover/focus changes update existing controls in place.
     if *built == Some(menu.category) && !roots.is_empty() {
         return;
     }

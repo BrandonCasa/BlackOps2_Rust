@@ -32,7 +32,6 @@ pub struct Weather {
     pub intensity: u32,
     pub presented: WeatherKind,
     pub presented_intensity: u32,
-    /// The ordinary weather vision is independent of ice-puzzle precipitation.
     pub vision: WeatherKind,
     pub last_snow: u32,
     pub last_rain: u32,
@@ -78,9 +77,7 @@ impl Weather {
         self.selection = Some((round, kind));
         Ok(())
     }
-    /// zm_tomb_quest_ice changes rain/snow levels, then calls the ordinary
-    /// player callback without changing level.weather_vision. It clears both
-    /// levels after five seconds rather than restoring the preceding weather.
+    /// Ice precipitation expires independently of weather_vision.
     pub(crate) fn puzzle_precipitation(&mut self, kind: WeatherKind, intensity: u32) {
         self.kind = kind;
         self.intensity = intensity;
@@ -94,8 +91,7 @@ impl Weather {
         self.vision = self.next_vision;
         self.audio_delay = 1.1;
         self.precipitation_clock = 0.;
-        // set_player_rain only starts a new lightning thread when entering
-        // rain. An intensity update must retain an in-progress strike/burst.
+        // Updating rain intensity must preserve an active lightning strike.
         if was_raining != (self.presented == WeatherKind::Rain) {
             self.lightning_clock = 0.;
             self.flashes_left = 0;
@@ -112,8 +108,6 @@ impl Weather {
     }
 
     fn advance_sun(&mut self, dt: f32) {
-        // The client script waits 0.05 seconds before each write; retain its
-        // stepped values rather than evaluating a continuous render-frame fade.
         if self.color_elapsed < SUN_COLOR_SECONDS {
             let target = if self.vision == WeatherKind::Snow {
                 SNOW_SUN_COLOR
@@ -141,8 +135,7 @@ impl Weather {
                     + (BASE_SUN_INTENSITY - self.flash_peak)
                         * (self.flash_elapsed / self.flash_duration);
                 if self.flash_elapsed >= self.flash_duration {
-                    // lerp_dvar can overshoot on its last step, then writes the
-                    // exact saved base immediately, with no intervening wait.
+                    // The last lerp step can overshoot with no wait before the exact value.
                     self.sun_intensity = BASE_SUN_INTENSITY;
                 }
             }
@@ -207,8 +200,6 @@ impl Default for Weather {
 pub(crate) fn reset(world: &mut World) {
     let mut weather = Weather::default();
     let mut session = world.resource_mut::<Session>();
-    // RoundEnding carries the round just completed. Schedule weather for the
-    // following round so that the guaranteed snow arrives on round ten.
     weather.overrides.insert(
         if session.random() % 2 == 0 { 2 } else { 3 },
         WeatherKind::Snow,
@@ -408,8 +399,6 @@ pub(crate) fn tick(
                         (weather.random() % 3000) as f32 * 0.0254,
                         (weather.random() % 10000) as f32 * 0.0254 - 127.,
                     );
-                // zm_tomb.csc::_lightning_thread plays the distant source FX
-                // once, before the clap and the subsequent sunlight flashes.
                 crate::native_fx::emit(
                     &mut commands,
                     "maps/zombie_alcatraz/fx_alcatraz_lightning_lg",
@@ -457,8 +446,6 @@ pub(crate) fn tick(
         _ => 0.5 / weather.presented_intensity.max(1) as f32,
     };
     weather.precipitation_bursts += 1;
-    // zm_tomb.csc::_rain_thread/_snow_thread emit the original cloud effect at
-    // self.origin. Its source definition owns particles, velocity and lifetime.
     crate::native_fx::emit(
         &mut commands,
         if weather.presented == WeatherKind::Rain {

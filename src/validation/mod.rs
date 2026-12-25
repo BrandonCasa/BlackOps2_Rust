@@ -1,4 +1,3 @@
-//! Opt-in development BRP. The game owns simulation; this module supplies inputs and observations.
 mod actions;
 pub(crate) mod cinematic;
 mod probe;
@@ -146,7 +145,7 @@ pub(crate) fn install(app: &mut App) {
             .with_address(std::net::Ipv4Addr::LOCALHOST)
             .with_port(port),
     ));
-    // Keep ordinary read-only BRP inspection; gameplay changes go through the input owner.
+    // BRP inspection is read-only. Gameplay changes require the input owner.
     let old = app
         .world_mut()
         .remove_resource::<bevy::remote::RemoteMethods>()
@@ -226,7 +225,6 @@ pub(crate) fn initialize(world: &mut World, session: &mut Session) {
         .chain(c.queue.iter())
         .find(|r| matches!(r.action, Command::Start))
         .map(|r| (r.session, r.id));
-    // Start is already popped by control; retain its receipt across the ordinary lifecycle transition.
     let start = start.or_else(|| {
         c.receipts
             .iter()
@@ -569,8 +567,6 @@ fn tick_input(world: &mut World) {
                             {
                                 let dt = world.resource::<Time<Fixed>>().timestep().as_secs_f32();
                                 let mut velocity = player.velocity.with_y(0.);
-                                // Release input before the waypoint; ordinary ground friction
-                                // still owns the player's remaining travel and stopping.
                                 for _ in 0..120 {
                                     velocity = game.tuning.physics.velocity(
                                         velocity,
@@ -647,7 +643,7 @@ fn finish_frame(world: &mut World) {
     if state == GameState::Playing
         && (!world.resource::<Controller>().paused || world.resource::<Controller>().step_frame)
     {
-        // A completed input batch is acknowledged only after PostUpdate physics.
+        // Input acknowledgments must follow PostUpdate physics.
         let completed = world
             .resource::<Controller>()
             .active
@@ -723,7 +719,7 @@ fn pause(world: &mut World) {
         c.suspended = Some(saved);
     }
     world.resource_mut::<Time<Virtual>>().pause();
-    // Clear this frame's delta too: pausing after TimeSystems must not advance physics.
+    // Pausing after TimeSystems leaves this frame's delta active.
     world
         .resource_mut::<Time<Virtual>>()
         .advance_by(Duration::ZERO);

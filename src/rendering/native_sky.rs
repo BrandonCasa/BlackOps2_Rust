@@ -1,4 +1,3 @@
-//! Authored GfxWorld sky model with the original skycubemaphdr program.
 use std::{path::Path, sync::Arc};
 
 use super::native::{NativeWorldGeometry, NativeWorldScene, PreparedNativeGeometry};
@@ -178,7 +177,6 @@ impl SkyDefinition {
 }
 
 impl LoadedSky {
-    /// The returned image participates in the world's ordinary asset readiness.
     pub(crate) fn install(
         self,
         commands: &mut Commands,
@@ -225,8 +223,7 @@ struct SkyUniform {
     color_parms: Vec4,
 }
 
-/// 004189a0 builds quaternion z=sin(dvar*radians), w=cos(dvar*radians),
-/// using the full angle. Preserve this original pose rather than Euler yaw.
+/// The source quaternion uses the full angle.
 fn rotation_rows(degrees: f32) -> [Vec4; 4] {
     let angle = degrees * 0.017453292;
     let (sin, cos) = angle.sin_cos();
@@ -252,9 +249,6 @@ fn update_rotation(
     let Some(mut sky) = sky else {
         return;
     };
-    // GSC rotate_skydome decrements before its first wait0.1. Repeated f32
-    // subtraction is observable over long sessions, so do not replace it with
-    // an ideal angular-velocity formula. No ticks advance while paused.
     let tick = clock.milliseconds(&time) as u32 / 100 + 1;
     if sky.session == Some(*session) && sky.rotation_tick == tick {
         return;
@@ -379,7 +373,6 @@ fn sky_sampler() -> SamplerDescriptor<'static> {
         min_filter: FilterMode::Linear,
         mipmap_filter: MipmapFilterMode::Nearest,
         lod_min_clamp: 0.,
-        // The authored sky sampler disables mip sampling.
         lod_max_clamp: 0.,
         anisotropy_clamp: 1,
         ..default()
@@ -471,8 +464,6 @@ fn prepare_sky(
     }
 }
 
-/// Source cameraRegion emissiveOpaque, sortKey4: after quasi-opaque, before
-/// ordinary emissive geometry and before the water's scene/floatZ snapshots.
 pub(crate) fn render_sky(
     view: ViewQuery<(
         &super::frame::NativeSceneColor,

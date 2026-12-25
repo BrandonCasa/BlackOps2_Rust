@@ -19,7 +19,6 @@ Copy-Item -LiteralPath $authoredGame -Destination (Join-Path $assets 'game.json'
 if ($GameplayOnly) { return }
 
 
-# First-party mpv CI binary: stock synchronized playback, no generated cinematic frames.
 $mpv = Join-Path $tools 'mpv/mpv.exe'
 if (!(Test-Path -LiteralPath $mpv)) {
     $archive = Join-Path $tools 'mpv-v0.41.0-dev-g7c4f662c0-38598545310-x86_64-w64-mingw32-full.zip'
@@ -27,7 +26,6 @@ if (!(Test-Path -LiteralPath $mpv)) {
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '0C310AA06B77BBF603CA99B024F0CBD5D85BBCEB4C106235373D844DBDA941EC') { throw 'Pinned mpv archive hash mismatch.' }
     Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $tools 'mpv') -Force
 }
-# Unmodified, pinned upstream tools; all downloads and private dependencies stay in target.
 $oat = Join-Path $tools 'oat'
 $unlinker = Join-Path $oat 'Unlinker.exe'
 if (!(Test-Path -LiteralPath $unlinker)) {
@@ -55,7 +53,7 @@ if (!(Test-Path -LiteralPath $python)) {
 }
 
 if (!$SkipOat) {
-# Official Tom Crowley iPak Exporter supplies the images OAT cannot find.
+# OAT misses some images available through iPak.
 $ipakTool = Join-Path $tools 'ipak-exporter/Tom_BO2_iPak/Tom_BO2_iPak.exe'
 if (!(Test-Path -LiteralPath $ipakTool)) {
     $archive = Join-Path $tools 'ipak-exporter.rar'
@@ -88,7 +86,7 @@ try {
                 Start-Sleep -Milliseconds 200
             } while ([DateTime]::UtcNow -lt $deadline)
         } finally {
-            # This process was created above; its legacy exit prompt ignores redirected stdin.
+            # The exit prompt ignores redirected stdin.
             $export.Refresh()
             if (!$export.HasExited) { Stop-Process -Id $export.Id; $export.WaitForExit() }
         }
@@ -98,7 +96,6 @@ try {
         Copy-Item "$rawImages/*.dds" -Destination $runtimeImages -Force
         & $texconv -ft dds -f R8G8B8A8_UNORM -y -o $runtimeImages "$rawImages/*.tga" *> (Join-Path $reports "normals-$pack.log")
         if ($LASTEXITCODE -ne 0) { throw "External normal DDS conversion failed: $pack" }
-        # Exported source channels remain stored intact; built-in runtime materials apply only supported mappings.
         & $texconv -ft png -f R8G8B8A8_UNORM -y -o $images "$rawImages/*.dds" "$rawImages/*.tga" *> (Join-Path $reports "images-$pack.log")
         if ($LASTEXITCODE -ne 0) { throw "External PNG conversion failed: $pack" }
     }
@@ -149,8 +146,7 @@ Push-Location $external
 try {
     & $python -m scripts.cod export zm_tomb --game bo2 --game-dir "bo2=$steam" --zone $zone --search $zone --out $output --work $work --keep-work --collision-only *> $collisionLog
     $collisionExit = $LASTEXITCODE
-    # Upstream Windows path handling looks in gw for this existing entity dump.
-    # Copy the file unchanged and rerun the exact same unmodified external command.
+    # The Windows exporter expects the entity dump in gw.
     $entities = Join-Path $work 'ents/maps/mp/zm_tomb.d3dbsp.ents'
     if (Test-Path -LiteralPath $entities) {
         $destination = Join-Path $work 'gw/maps/mp/zm_tomb.d3dbsp.ents'
@@ -166,8 +162,6 @@ if ($collisionExit -ne 0 -or !(Test-Path -LiteralPath $collision) -or !(Test-Pat
     throw "External collision export failed or required outputs are absent: $collisionLog"
 }
 Copy-Item -LiteralPath $collision -Destination (Join-Path $assets 'collision.glb') -Force
-# Official glTF-Transform converts only the unsupported scalar-byte metadata encoding.
-# Source values, positions, triangles and winding remain intact.
 $gltfTools = Join-Path $tools 'gltf-transform'
 $gltfCli = Join-Path $gltfTools 'node_modules/.bin/gltf-transform.cmd'
 if (!(Test-Path -LiteralPath $gltfCli)) {
@@ -187,7 +181,6 @@ if (!$SkipOat) {
     } finally { Pop-Location }
     & $python (Join-Path $checkout 'tools/export_world_inputs.py') $checkout $external (Join-Path $zone 'zm_tomb.ff') *> (Join-Path $reports 'external-world-inputs.log')
     if ($LASTEXITCODE -ne 0) { throw 'Original world shader input export failed: inspect target/reports/external-world-inputs.log.' }
-    # Preserve source texels and mip counts while replacing unsupported BGRX DDS.
     & $python (Join-Path $checkout 'tools/normalize_dds.py') (Join-Path $assets 'images') $texconv (Join-Path $reports 'opaque-dds-normalization.json')
     if ($LASTEXITCODE -ne 0) { throw 'Original opaque DDS normalization failed.' }
     foreach ($name in @('code_post_gfx_zm', 'en_code_post_gfx_zm', 'common_zm', 'patch_zm', 'zm_tomb', 'zm_tomb_patch')) {
@@ -199,28 +192,25 @@ if (!$SkipOat) {
     if (Test-Path -LiteralPath $definitionPath) { $animationArguments += @('--game-definition', $definitionPath) }
     & $python @animationArguments *> (Join-Path $reports 'external-animations.log')
     if ($LASTEXITCODE -ne 0) { throw 'External animation export failed: inspect target/reports/external-animations.log and full-animation-coverage.json.' }
-    # OAT's nested mlv scenes retain ../images URIs; expose the same ordinary files there.
+    # Nested mlv scenes resolve ../images relative to their own directory.
     $variantImages = Join-Path $assets 'model_export/images'
     New-Item -ItemType Directory -Path $variantImages -Force | Out-Null
     Get-ChildItem (Join-Path $assets 'images') -File | ForEach-Object {
         $destination = Join-Path $variantImages $_.Name
         if (!(Test-Path -LiteralPath $destination)) { New-Item -ItemType HardLink -Path $destination -Target $_.FullName | Out-Null }
     }
-    # OAT model copies can overwrite existing aliases after native RGBA staging.
+    # OAT can overwrite aliases after RGBA staging.
     & $python (Join-Path $checkout 'tools/native_images.py') --assets $assets --report (Join-Path $reports 'native-rgba-source-restage.json') --sync-aliases
     if ($LASTEXITCODE -ne 0) { throw 'Original source image alias synchronization failed.' }
 }
 
-# Native materials own texture loading; glTF retains geometry, skins and animation.
 & $python (Join-Path $checkout 'tools/strip_native_rig_materials.py') --assets $assets --report (Join-Path $reports 'native-rig-material-removal.json')
 if ($LASTEXITCODE -ne 0) { throw 'Native rig material removal failed.' }
 
-# Normalize reserved URI characters without rewriting model binary chunks.
 & $python (Join-Path $checkout 'tools/normalize_gltf_uris.py') --assets $assets *> (Join-Path $reports 'gltf-uri-normalization.json')
 if ($LASTEXITCODE -ne 0) { throw 'glTF source image URI normalization failed; inspect gltf-uri-normalization.json.' }
 
 if ($oatFailed) { throw 'OAT reported extraction errors. This export is incomplete; no complete asset set was produced.' }
-# Recontainer source GPU blocks and raw texels without invoking an encoder.
 $ktxSdk = Join-Path $tools 'ktx/sdk'
 if (!(Test-Path -LiteralPath (Join-Path $ktxSdk 'bin/ktx.dll'))) {
     $archive = Join-Path $tools 'ktx/installer.exe'

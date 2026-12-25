@@ -6,7 +6,7 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
-// The ee_sam_portal tag is overhead. player_portal_final is the floor trigger.
+// The portal tag is overhead. The floor trigger marks the player destination.
 const SAM_PORTAL: Vec3 = Vec3::new(262.68426, 4.36118, 200.8571);
 #[derive(Resource, Default)]
 pub struct Finale {
@@ -58,8 +58,6 @@ impl Finale {
                 );
             }
         }
-        // The source portal-active override returns before chest/staff dispatch,
-        // including kills outside the Crazy Place that supply no portal soul.
         true
     }
 }

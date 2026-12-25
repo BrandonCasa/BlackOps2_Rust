@@ -1,9 +1,3 @@
-// Original weather cloud families: rain particlecloud_ew972295 and snow
-// particlecloud_j32z635q. Source VS SHA256 170d88c0cb878eed1129695ac578c97ad2a8647b41aebc62c1edfe69972abe15
-// /509b95c1ebde73b3681750e93b6ca19275cd5ab6b43a22161f5b1919655f7f60;
-// shared PS db338a2a9dc8b087c0cfc6c9caed96798b8144f2083a7f8c624c4e251fd9148b.
-// Plain clouds particlecloud_9337w7f6 / particlecloud_w7046j83 share VS2993ad3b;
-// PS2993ad3b keeps alpha, PSc6c75f18 premultiplies RGB before the 0.5 scale.
 import package::rendering::native_fx::NativeFxFrame;
 
 struct NativeCloudObject {
@@ -28,7 +22,7 @@ struct NativeCloudSimpleVaryings {
 }
 
 fn cloud_corner(packed: vec4<f32>) -> vec2<f32> {
-    // Original SNORM W shorts 0,8192,16384,24576 encode the source four corners.
+    // SNORM W values encode the corner index in steps of 8192.
     let corners = array<vec2<f32>, 4>(vec2<f32>(0.0,0.0), vec2<f32>(0.0,1.0),
         vec2<f32>(1.0,0.0), vec2<f32>(1.0,1.0));
     return corners[i32(packed.w * 4.0)];
@@ -50,7 +44,6 @@ fn cloud_output(world: vec4<f32>, input: vec4<f32>, uv: vec2<f32>,
     var output: NativeCloudVaryings;
     output.clip_position = cloud_clip(world, frame);
     output.uv = uv;
-    // Source lookup uses the cloud center, before billboard extrusion.
     output.outdoor = vec3<f32>(dot(input, object.outdoor_rows[0]),
         dot(input, object.outdoor_rows[1]), dot(input, object.outdoor_rows[2]));
     return output;
@@ -62,8 +55,6 @@ fn native_cloud_rain_vertex(packed: vec4<f32>, frame: NativeFxFrame,
     let corner = uv - vec2<f32>(0.5);
     let input = vec4<f32>(packed.xyz, 1.0);
     var world = cloud_world(input, object);
-    // Preserve the native instruction swizzles. This source program constructs
-    // its rain-width direction from eye-relative native XY and velocityWorld.
     let inverse_radius = inverseSqrt(dot(world.xy, world.xy));
     let side = vec3<f32>(-world.y * inverse_radius, 0.0, -world.x * inverse_radius);
     let velocity = object.velocity_world.xyz;
@@ -79,8 +70,6 @@ fn cloud_billboard_world(packed: vec4<f32>, uv: vec2<f32>,
     let corner = uv - vec2<f32>(0.5);
     let input = vec4<f32>(packed.xyz, 1.0);
     let world = cloud_world(input, object);
-    // VS102ffd67 and VS2993ad3b offset view XY, then use the projection.
-    // Mapping those same axes back to native world avoids a second camera ABI.
     let view_offset = corner.x * object.cloud_matrix.xy + corner.y * object.cloud_matrix.zw;
     return vec4<f32>(world.xyz + object.view_right.xyz * view_offset.x
         + object.view_up.xyz * view_offset.y, world.w);

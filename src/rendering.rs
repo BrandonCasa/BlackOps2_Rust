@@ -31,9 +31,7 @@ pub(crate) const BASE_FOV_DEGREES: f32 = 55.;
 #[derive(Component)]
 pub struct GameCamera;
 pub(crate) mod animated_models;
-// The KTX2 loader infers D1 for uncompressed single-row images. Native
-// materials sample those lookup strips as 2D textures, including frozen stone.
-// Keep the texels intact and correct the descriptor before render extraction.
+// KTX2 infers D1 for single-row lookup strips, but native materials sample them as 2D.
 fn prepare_single_row_textures(
     mut events: MessageReader<AssetEvent<Image>>,
     mut images: ResMut<Assets<Image>>,
@@ -136,7 +134,6 @@ pub(crate) fn setup(
         bevy::camera::visibility::RenderLayers::from_layers(&[0, 1]),
         Projection::Perspective(PerspectiveProjection {
             fov: BASE_FOV_DEGREES.to_radians(),
-            // Native r_znear defaults to four inches (0041ad50 / 0074b550).
             near: 4. * crate::assets::SOURCE_UNIT_METERS,
             far: culling::CULL_DISTANCE * crate::assets::SOURCE_UNIT_METERS,
             ..default()
@@ -208,7 +205,7 @@ fn source_camera_constants(
         crate::environment::weather::WeatherKind::Rain => 2,
         crate::environment::weather::WeatherKind::Snow => 4,
     };
-    // Native eye-relative inches -> Bevy eye-relative Y-up metres.
+    // Native eye-relative inches to Bevy Y-up metres.
     let basis = world::source_frame();
     let mut sun = world.initial_sun_light();
     sun.diffuse_color = weather.sun_diffuse();
@@ -254,7 +251,6 @@ fn source_camera_constants(
             }
         }
         if let (Some(lights), Some(image)) = (&water_lights, resolved_scene) {
-            // 0041ba60 converts current refdef milliseconds to float seconds.
             let seconds = clock.milliseconds(&time) as f32 * 0.001;
             if let Some(mut water) = water {
                 water.game_time_seconds = seconds;
@@ -274,12 +270,7 @@ fn source_camera_constants(
             }
         }
         let projection = camera.clip_from_view() * Mat4::from_quat(rotation.inverse()) * basis;
-        // Native 00425750 clears depth to zero. Its depth-state table maps the
-        // material's logical less/less_equal names to Greater/GreaterEqual.
-        // Keep Bevy's reverse-Z projection in the same source convention.
-        // Homogeneous clip W is also a source shader input: feathered particles
-        // use it as positive view depth in inches. Cancel the boundary's metre
-        // scale on every row, preserving NDC and the original clip-Z = zNear.
+        // Reverse Z preserves NDC. Feathered particles also need clip W in inches.
         let rows = std::array::from_fn(|i| projection.row(i) / crate::assets::SOURCE_UNIT_METERS);
         if let Some(shadows) = &shadow_volumes
             && (sun_views.is_none()
@@ -384,9 +375,6 @@ fn camera_follow(
     }
 }
 
-// 0074b5a0 constructs source view columns (-refdef.axis[1], axis[2], axis[0]);
-// 0046b5b0 supplies code0xd8, its inverse, directly to 00475c50's row upload.
-// The three register rows are source-space camera right, up and positive-Z forward.
 fn source_inverse_view_rows(rotation: Quat) -> [Vec4; 3] {
     [Vec3::X, Vec3::Y, -Vec3::Z].map(|axis| {
         let direction = rotation * axis;

@@ -24,8 +24,6 @@ import package::rendering::native_water::{
 @group(2) @binding(7) var reflection_probe: texture_cube<f32>;
 @group(2) @binding(8) var reflection_sampler: sampler;
 
-// This compact block contains exactly the selected source cb0 words. Each
-// fragment entry reads only its original light inputs; unused words are padding.
 struct WaterLightConstants {
     position: vec4<f32>,
     diffuse: vec4<f32>,
@@ -39,8 +37,6 @@ struct WaterLightConstants {
     cone_control2: vec4<f32>,
 }
 @group(3) @binding(0) var<uniform> light: WaterLightConstants;
-// Only the SPOT and SQUARE entries read these bindings. LIT has no group3;
-// SUN, ROUND and OMNI use a uniform-only group3, without a placeholder cookie.
 @group(3) @binding(1) var attenuation_map: texture_2d<f32>;
 @group(3) @binding(2) var attenuation_sampler: sampler;
 

@@ -1,7 +1,5 @@
 import package::rendering::native_gbuffer::{capture_diffuse, capture_emission, capture_gloss};
 import package::rendering::native_world::sample_material;
-// wpc_sw4_3d_burning_embers_nuketown_74j6971w, LIT:
-// VS9e139b80 / PSfbd23a5a. Original disassembly is in ember-{vs,ps}.asm.
 import package::rendering::native_world::{NativeWorldScene, NativeWorldObject,
     NativeWorldVertexInput, native_world_vertex};
 

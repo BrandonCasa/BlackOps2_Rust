@@ -1,4 +1,3 @@
-//! Source mark projection: 00446950 / 004451d0 / 00446b30 / 005bf460.
 use crate::rendering::{
     material::MaterialDefinition,
     native::*,
@@ -34,7 +33,7 @@ struct Projection {
 
 impl Projection {
     fn clip(&self, triangle: [Vertex; 3]) -> Polygon {
-        // 00446b30 tests clockwise source triangles: (a-b) x (c-b).
+        // Source triangles wind clockwise.
         let cross = (triangle[0].position - triangle[1].position)
             .cross(triangle[2].position - triangle[1].position);
         let facing = self.axes[0].dot(cross);
@@ -100,8 +99,6 @@ impl Projection {
     }
 }
 
-// Keep the source half-inch classification, including rejection when every
-// vertex lies on the plane. A conventional epsilon clip changes this behavior.
 fn clip_plane(
     input: &[ClipVertex],
     output: &mut [ClipVertex; 14],
@@ -168,7 +165,6 @@ pub(crate) struct Receiver {
 pub(crate) struct World {
     pub primary: Arc<[u8]>,
     pub indices: Arc<[u8]>,
-    // One group per source world/brush model; its surfaces share a transform.
     pub receivers: Vec<Vec<Receiver>>,
 }
 

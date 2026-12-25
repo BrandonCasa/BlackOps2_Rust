@@ -1,4 +1,3 @@
-//! Original ImpactFx selection and networked explosion orientation.
 use bevy::prelude::*;
 use serde::Deserialize;
 
@@ -30,8 +29,6 @@ impl ImpactEffects {
 }
 
 impl super::Catalog {
-    ///00535700 maps WeaponDef.impactType to the expanded internal ImpactFx row.
-    /// A null authored entry deliberately emits nothing.
     pub(crate) fn impact(&self, impact_type: u32, surface: u8, flags: u32) -> Option<&str> {
         let impact_type = if flags & 8 != 0 { 1 } else { impact_type };
         let exit = usize::from(flags & 4 != 0);
@@ -69,8 +66,6 @@ impl super::Catalog {
         effect.as_deref().map(|name| name.trim_start_matches(','))
     }
 
-    ///0060a8f0 ->007490e0 quantizes the server normal;004c1f40 ->00749140
-    /// decodes it and0074e540 constructs the perpendicular source axes.
     pub(crate) fn explosion_pose(&self, center: Vec3, normal: Vec3) -> Transform {
         let native_normal = Vec3::new(normal.x, -normal.z, normal.y);
         let mut selected = self.impacts.impact_directions[0];
@@ -93,7 +88,6 @@ impl super::Catalog {
         let perpendicular = perpendicular.normalize();
         let tangent = perpendicular.cross(normal);
         let convert = |v: Vec3| Vec3::new(v.x, v.z, -v.y);
-        // Local source x/y/z first pass through the runtime's native() basis.
         let rotation = Mat3::from_cols(convert(normal), convert(perpendicular), -convert(tangent));
         Transform::from_translation(center).with_rotation(Quat::from_mat3(&rotation))
     }

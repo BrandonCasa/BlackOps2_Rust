@@ -61,8 +61,7 @@ impl SprintState {
             if was_sprinting {
                 self.restart_blocked = requested && latch_interruptions;
                 if jump_command && !self.exhausted {
-                    // Native sprint end advances 800 ms; recovery subtracts that end twice.
-                    // Keep the debt below zero until recovered, as the source timestamps do.
+                    // Negative sprint time represents outstanding recovery debt.
                     self.remaining -= 1.6;
                 }
                 self.active_seconds = 0.;

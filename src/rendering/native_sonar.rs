@@ -1,4 +1,3 @@
-//! MMS actor draw list and the original half-resolution color/depth attachments.
 use super::{
     animated_models::{AnimatedModel, AnimatedModelInstance},
     frame::{NATIVE_DEPTH_FORMAT, NativeRenderView},
@@ -47,8 +46,6 @@ pub(crate) struct SonarAttachmentSources(pub BTreeMap<String, SonarAttachment>);
 #[derive(Resource)]
 struct SonarThermalSources(BTreeMap<String, MaterialDefinition>);
 
-/// Source renderflag0x1000000 owner. Used only to keep its skin/LOD available
-/// for the independent sonar draw list when ordinary world DPVS rejects it.
 #[derive(Component)]
 pub(crate) struct NativeSonarActor {
     pub owner: Entity,
@@ -84,12 +81,11 @@ impl Default for MotionHistory {
 }
 impl MotionHistory {
     fn sample(&mut self, eye: Vec3, position: Vec3, max_distance: f32) -> Contact {
-        // 004bd0d0: source inches per client frame, not velocity per second.
+        // Source inches per client frame.
         let distance = (eye.distance(position) / max_distance).clamp(0., 1.);
         let threshold = 2.200000047683716 + (1. - distance) * 3.;
         self.ratios[self.cursor] = position.distance(self.previous) / threshold;
         self.previous = position;
-        // cg_sonarAttachmentSpeedDelay=.8; original multiplies by literal60.
         let mut sum = 0.;
         let mut cursor = self.cursor;
         for _ in 0..48 {
@@ -98,7 +94,6 @@ impl MotionHistory {
         }
         self.cursor = (self.cursor + 1) % 60;
         let intensity = (1. - sum / 48.).clamp(0., 1.);
-        // Raw004bd401..41a proves the actual stack order for scriptVector7.
         self.contact = Contact {
             script7: Vec4::new(0., 0., intensity, 1. - distance),
             intensity,
@@ -125,7 +120,6 @@ pub(crate) struct SonarMaterial {
 }
 impl SonarMaterial {
     fn solid() -> Self {
-        // Actual code material mc/infrared_white, VSf24ed319 / PS9e710634.
         Self {
             program: SonarProgram::ThermalSolid,
             constant: Vec4::new(
@@ -415,8 +409,6 @@ struct PreparedDraw {
     pipeline: CachedRenderPipelineId,
     uniform_offset: u32,
 }
-/// Direct SRVs of RT0x39's real RGBA8 color and depth attachment. The depth view
-/// uses DepthOnly, sampled as texture_depth_2d with the ordinary source sampler.
 #[derive(Component)]
 pub(crate) struct PreparedSonarView {
     _color: Texture,
@@ -575,8 +567,6 @@ fn update_contacts(
             attachment.mms_max_dist.is_finite() && attachment.mms_max_dist > 0.,
             "Original MMS attachment mmsMaxDist required"
         );
-        // Source004cd110 single local view +0052c160. FOV=0 takes the original
-        // centered crop path00418dab; attachment aspect is used only by FOV path.
         assert_eq!(
             attachment.mms_fov, 0.,
             "Port original nonzero MMS projection before binding this attachment"
@@ -871,8 +861,6 @@ fn prepare_draws(
     specialized: &mut SpecializedRenderPipelines<SonarPipeline>,
 ) {
     let mut scene = *scene;
-    // Original00418ddf..dfe zooms only copied X/Y projection axes. Centered
-    // single-view offsets cancel; the lens uses the same normalized crop.
     scene.view_projection_rows[0] *= 2.;
     scene.view_projection_rows[1] *= 2.;
     prepared.scene.set(scene);

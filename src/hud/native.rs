@@ -36,7 +36,6 @@ impl NativeText {
     }
 }
 
-/// UI whose colors carry the original numeric RGB through Bevy extraction.
 #[derive(Component, Default)]
 pub(crate) struct NativeUiRoot;
 #[derive(Component, Default)]
@@ -109,8 +108,6 @@ fn fade(
         let alpha = factor(entity)?;
         let input = color.to_linear().to_vec4();
         let (base, applied) = cache.0.entry((entity, kind)).or_insert((input, input));
-        // Animation often changes only alpha on the previous rendered tint.
-        // Retain unchanged authored channels before the new byte conversion.
         for channel in 0..4 {
             if input[channel] != applied[channel] {
                 base[channel] = input[channel];
@@ -152,13 +149,11 @@ fn fade(
     cache.0.retain(|(entity, _), _| ancestry.contains(*entity));
 }
 
-/// 00426e30: staged f32 operations, then CVTPS2DQ nearest-even and byte clamp.
-/// This happens after inherited opacity; it is not an RGB transfer function.
 fn packed_channel(value: f32) -> u8 {
     let scaled = value * 255.;
     let biased = scaled + 0.5;
     let rounded = (biased - f32::from_bits(0x3eff_fffd)).round_ties_even();
-    // CVTPS2DQ returns INT_MIN for nonfinite/out-of-range inputs.
+    // CVTPS2DQ returns INT_MIN on overflow or nonfinite input.
     let integer = if !rounded.is_finite() || !(-2147483648. ..2147483648.).contains(&rounded) {
         i32::MIN
     } else {
@@ -205,8 +200,6 @@ pub(crate) fn load_image(
     asset: &crate::origins::content::UiAsset,
 ) -> Handle<Image> {
     let Some(source) = &asset.sampler else {
-        // Unresolved legacy menu/weapon-image mappings retain their current
-        // loading behavior until their original material inputs are exported.
         return server.load(asset.path.clone());
     };
     let material = asset
@@ -329,7 +322,6 @@ fn render(
         if rendered.as_deref().is_some_and(|r| r.label == *label) {
             continue;
         }
-        // Fades and tint animation do not change glyph geometry or ownership.
         if let Some(rendered) = rendered.as_deref_mut()
             && rendered.label.value == label.value
             && rendered.label.size == label.size
@@ -368,7 +360,6 @@ fn render(
             atlas.image.clone()
         } else {
             let image = load_image(&server, asset);
-            // Keep the atlas alive while it loads, before glyphs can hold it.
             commands.entity(entity).insert(FontAtlas {
                 style: label.style,
                 image: image.clone(),
@@ -380,8 +371,7 @@ fn render(
         };
         if atlas.texture_descriptor.format == TextureFormat::R8Unorm {
             let mut atlas = images.get_mut(&texture).unwrap();
-            // The source font is DDS A8. Bevy loads A8 as R8, while the original
-            // alphafont shader samples coverage from alpha and emits white RGB.
+            // Bevy exposes DDS A8 coverage through the red channel.
             let coverage = atlas
                 .data
                 .take()

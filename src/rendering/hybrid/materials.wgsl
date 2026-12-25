@@ -1,5 +1,3 @@
-// Diffuse ray hits can cover large, unknown texture footprints. Integrate a
-// stratified grid from the small mips in linear light, once per changed slot.
 @group(0) @binding(0) var color_map: texture_2d<f32>;
 @group(0) @binding(1) var emission_map: texture_2d<f32>;
 struct HitMaterial {
@@ -22,8 +20,6 @@ struct Upload {
 
 fn glow_value(sample: vec4<f32>) -> vec3<f32> {
     let mask = select(1.0, sample.a, material.mask_alpha != 0u);
-    // Cap the encoded domain before quantization. Non-finite source
-    // parameters cannot contribute energy to the radiance cache.
     let scale = select(0.0, material.scale, material.scale >= 0.0 && material.scale < 65504.0);
     return min(sample.rgb * (mask * scale), vec3<f32>(16.0));
 }
@@ -50,8 +46,6 @@ fn tile_sample(image: texture_2d<f32>, pixel: vec2<u32>) -> vec4<f32> {
 
 @compute @workgroup_size(8, 8)
 fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
-    // Every geometry receives a record. Only the first user of a texture
-    // dispatches a full tile. Others retain the same texture coordinates.
     if all(id.xy == vec2<u32>(0u)) {
         let albedo = average(color_map, false);
         var emission = 0.0;
@@ -69,8 +63,6 @@ fn integrate(@builtin(global_invocation_id) id: vec3<u32>) {
         let index = material.emission_tile - 2u;
         let origin = vec2<u32>(index % 64u, index / 64u) * 64u;
         let glow = glow_value(tile_sample(emission_map, id.xy));
-        // Use reciprocal peak in alpha so high-radiance material constants
-        // survive storage in UNORM8. The ray hit decodes before squaring.
         let reciprocal = 1.0 / max(1.0, max(max(glow.r, glow.g), glow.b));
         textureStore(atlas, origin + id.xy, vec4<f32>(glow * reciprocal, reciprocal));
     }

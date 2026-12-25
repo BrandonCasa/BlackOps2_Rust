@@ -473,9 +473,6 @@ type ExplosionColliders<'w, 's> = Query<
     ),
 >;
 
-///0060a8f0 traces a point sixteen native inches toward the supporting surface.
-/// Sticky grenades attached to a surface first move the trace start out four
-/// inches. The event retains the missile position, independently of this hit.
 fn explosion_surface(
     query: &SpatialQuery,
     colliders: &ExplosionColliders,
@@ -510,8 +507,6 @@ fn explosion_surface(
                 colliders.get(entity).is_ok_and(|(contents, _, vitality)| {
                     contents.map_or_else(
                         || {
-                            //005d2710 supplies live client BODY contents;
-                            //005f0300 changes a dead client to CORPSE contents.
                             vitality.is_some_and(|vitality| {
                                 matches!(
                                     vitality.state(),
@@ -527,8 +522,6 @@ fn explosion_surface(
     });
     let surface = hit.as_ref().map_or(0, |hit| {
         let (_, flags, _) = colliders.get(hit.entity).expect("traced source collider");
-        // Server box/model traces clear surfaceFlags (006b1900/006b25f0).
-        // The client's separate bullet flesh remap00531e10 does not run here.
         flags.map_or(0, |flags| ((flags.0 >> 20) & 63) as u8)
     });
     let normal = if force_normal_up {
@@ -1283,8 +1276,6 @@ pub(crate) fn flight(
                             );
                         }
                         grenade.motion = if resting {
-                            //00608410 retains the settling surface normal for
-                            // explosion traces that subsequently miss geometry.
                             grenade.rest_normal = normal;
                             GrenadeMotion::Resting
                         } else {
@@ -1401,9 +1392,6 @@ pub(crate) fn resolve_blasts(
             continue;
         }
         let center = blast.center;
-        // Throwables emit while their source missile still exists. Projectile,
-        // perk, and actor owners emit their own authored effects at their sockets
-        // or impact points. Mines reach this resolver directly after detonation.
         if let Some(weapon) = game
             .content
             .weapons

@@ -226,8 +226,6 @@ fn discharge(
             "zmb_cherry_explode",
             crate::audio::SoundSource::World(pose.translation),
         );
-        // _zm_perk_electric_cherry::{electric_cherry_reload_fx, client callback}:
-        // the original ammo fraction selects one attached effect for one second.
         if let Some((emitter, _)) = state.reload_fx.take() {
             crate::native_fx::stop(&mut commands, emitter);
         }

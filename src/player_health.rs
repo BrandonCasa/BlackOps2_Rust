@@ -62,7 +62,6 @@ impl Recovery {
         {
             return false;
         }
-        // _zm::remove_ignore_attacker is separate from the health invulnerability window.
         self.ignored_attacker = Some((attacker, 0.4));
         true
     }
@@ -175,7 +174,6 @@ fn regenerate(
             continue;
         }
         recovery.step += dt;
-        // _zm_playerhealth polls at 20 Hz, including the one-health floor repair.
         let polls = ((recovery.step + 0.000001) / profile.critical_step_seconds) as u32;
         recovery.step = (recovery.step - polls as f32 * profile.critical_step_seconds).max(0.);
         for poll in 0..polls {

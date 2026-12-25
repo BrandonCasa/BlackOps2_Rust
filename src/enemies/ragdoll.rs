@@ -7,14 +7,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 const CLIENT_PHYSICS_LAYER: u32 = 128;
-// Bodies and the physics gun share normal gravity in Avian's metre units.
 pub(crate) const GRAVITY: f32 = 9.81;
 mod collision;
 pub(crate) use collision::{RagdollCollisionHooks, dynamic_piece};
 pub(crate) mod motion;
 use motion::{JointDrive, Stumble, variation};
 
-// Give an impact time to propagate before letting Avian settle the pile.
 const RAGDOLL_ACTIVE_SECONDS: f32 = 0.65;
 
 pub(super) fn handoff_delta(time: &Time) -> f32 {
@@ -89,16 +87,13 @@ fn client_clock(
     );
     #[cfg(feature = "dev-tools")]
     let delta = if controller.as_ref().is_some_and(|c| c.stepping()) {
-        // Assisted ticks supply their own virtual-time advance.
         clock.previous = Some(source.elapsed(&time));
         clock.delta = fixed.timestep();
         clock.delta
     } else {
         delta
     };
-    // Avian shares one solver clock. Keep its configured budget outside
-    // active falls. Match the 60 Hz substep duration across refresh rates,
-    // bounding catch-up cost on a hitch and honoring validator speed scaling.
+    // All Avian bodies share this solver clock, including during accelerated validation.
     let base = *configured.get_or_insert(count.0);
     let steps = if moving.is_empty() || delta.is_zero() {
         base
@@ -127,8 +122,7 @@ fn advance_clocks(
 #[relationship(relationship_target = RagdollParts)]
 struct RagdollEntity(Entity);
 
-// Bodies must stay in world space, so use lifetime ownership without
-// parenting their transforms to the animated actor.
+// Parenting would apply the animated actor's transform twice.
 #[derive(Component, Default)]
 #[relationship_target(relationship = RagdollEntity, linked_spawn)]
 struct RagdollParts(Vec<Entity>);
@@ -316,8 +310,7 @@ pub(super) fn plugin(app: &mut App) {
 }
 
 fn joint_messages(app: &mut App) {
-    // Joint hooks also run while paused. Retain their changes until the solver
-    // consumes them on the next simulation frame.
+    // Joint hooks run during pause, before the next solver step.
     bevy::ecs::message::MessageRegistry::deregister_messages::<JointGraphChange>(app.world_mut());
     app.init_resource::<Messages<JointGraphChange>>()
         .add_systems(
@@ -364,8 +357,6 @@ fn fatal_hits(
     }
 }
 
-// Authored bone masses total about 0.14. Bound the kick even with one-hit
-// damage, and apply it once as momentum, independent of the render interval.
 fn bullet_impulse(damage: u32) -> f32 {
     0.045 + 0.006 * (damage.min(400) as f32).sqrt()
 }
@@ -449,7 +440,6 @@ fn explosions(
         if event.radius <= 0. || !event.radius.is_finite() {
             continue;
         }
-        // Preserve the blast through the animation-to-physics handoff.
         for (owner, vitality, pose, previous) in &dying {
             if vitality.state() == crate::life::LifeState::ActorDead
                 && event.impulse(pose.translation, 18.) != Vec3::ZERO
@@ -492,7 +482,7 @@ fn explosions(
 }
 
 fn capsule(radius: f32, half_length: f32) -> (Collider, Vec3) {
-    // Every source bone, including the pelvis, extends along its local X axis.
+    // All source bones extend along local X, including the pelvis.
     let center = Vec3::X * half_length;
     (
         Collider::capsule_endpoints(radius, Vec3::ZERO, center * 2.),
@@ -507,8 +497,6 @@ fn bone_pose(pose: &GlobalTransform) -> Option<Transform> {
             Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
             Vec3::ZERO,
         );
-    // Hidden or severed chains can collapse. Check after removing the
-    // source scale and decompose only once, before creating rigid bodies.
     if !matrix.is_finite() || matrix.determinant().abs() < f32::EPSILON {
         return None;
     }
@@ -600,8 +588,7 @@ fn begin(
         {
             continue;
         }
-        // GlobalTransform still holds the last rendered frame. Remove actor
-        // motion before differentiating so a fixed tick cannot double the speed.
+        // GlobalTransform still includes actor motion from the last render.
         let last_root = last_root.to_matrix();
         let rebase = (last_root.determinant().abs() >= f32::EPSILON)
             .then(|| root.to_matrix() * last_root.inverse());
@@ -676,8 +663,7 @@ fn begin(
                     .cross(hit.impulse);
             }
             velocity += impulse / bone.mass;
-            // Shoulders follow the blast while the feet lag behind. Vary
-            // leverage per limb without consuming the gameplay random stream.
+            // Ragdoll variation must leave gameplay RNG untouched.
             let kick = if blasts.is_some() {
                 impulse / bone.mass
             } else {
@@ -719,8 +705,6 @@ fn begin(
                     RigidBody::Dynamic,
                     shape,
                     Transform::from_translation(pose.translation).with_rotation(rotation),
-                    // apply_pose runs this frame, before Avian's next prepare.
-                    // Seed physics poses too so new branches never flash at zero.
                     Position(pose.translation),
                     Rotation(rotation),
                     (
@@ -728,8 +712,6 @@ fn begin(
                         AngularInertia::new(inertia),
                         CenterOfMass(center),
                         ColliderDensity(0.),
-                        // The source values describe the whole bone, including
-                        // its massless self-collision shape.
                         NoAutoMass,
                         NoAutoAngularInertia,
                         NoAutoCenterOfMass,
@@ -764,8 +746,6 @@ fn begin(
             let (Some(child), Some(parent_body)) = (bodies[index], bodies[parent]) else {
                 continue;
             };
-            // Use the actual animated pivot, including any clavicle or
-            // partial-rig offsets. Only the angular ranges use the bind pose.
             let parent_pose = placed[parent].unwrap().0;
             let child_pose = placed[index].unwrap().0;
             let orientation = parent_pose.rotation * mirror(profile.bones[parent].mirror);
@@ -817,8 +797,6 @@ fn begin(
                     }
                 }
                 RagdollJointKind::Swivel => {
-                    // One anchor solve. JointDrive handles the three independent
-                    // angular ranges in the same bind frame as the hinges.
                     commands.spawn((
                         RagdollEntity(owner),
                         drive,
@@ -858,8 +836,6 @@ fn begin(
                     let (Ok((pose, _)), Ok(base)) = (poses.get(joint), rest.get(joint)) else {
                         continue;
                     };
-                    // Blend in the real skeleton parent's frame. The exported
-                    // root-relative end pose must not pull a hand off its arm.
                     commands.entity(joint).insert(EndJointLerp {
                         owner,
                         start: *pose,
@@ -871,8 +847,6 @@ fn begin(
             if living.is_some() {
                 continue;
             }
-            // Physics takes ownership of the sampled skeleton. Retire both
-            // animation playback and the per-frame bind-pose restoration.
             for &joint in rig.sockets.values() {
                 commands
                     .entity(joint)
@@ -896,9 +870,7 @@ fn begin(
     }
 }
 
-// An attack can twist the spine or elbow outside its passive hinge plane.
-// Ease out just that mismatch so the first solver iteration never has to
-// remove a whole animation's worth of rotation in one substep.
+// An attack pose can start outside the hinge plane and cause a large first-step impulse.
 #[derive(Component)]
 struct HingeTransition {
     start: Quat,
@@ -925,8 +897,6 @@ fn align_hinges(
     }
 }
 
-// Resolve the skeleton hierarchy once when a visible rig changes hands.
-// Intermediate bones (e.g. clavicles) keep their outgoing local rotation.
 #[derive(Component)]
 pub(crate) struct DrivenPose(Vec<Binding>);
 
@@ -959,7 +929,7 @@ fn bind_pose(
     poses: &Query<(&Transform, Option<&ChildOf>)>,
 ) {
     let first = bindings.len();
-    // Parents precede their descendants in the exported bone list.
+    // Exported parents precede their children.
     for (index, (bone, body)) in profile.bones.iter().zip(bodies).enumerate() {
         let (Some(&joint), Some(body)) = (rig.sockets.get(&bone.joint), *body) else {
             continue;
@@ -1007,7 +977,6 @@ pub(crate) fn apply_pose(
     let source_rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
     let poses = joints.p0();
     for (ragdoll, bindings, living) in &actors {
-        // Living rigs still receive animation writes while suspended.
         if !living
             && ragdoll
                 .bodies()
@@ -1038,8 +1007,6 @@ pub(crate) fn apply_pose(
                     let Some(frame) = animated_world(*parent, &poses) else {
                         continue;
                     };
-                    // The parent includes the inch-to-metre scale. Never
-                    // invert a collapsed branch to place the pelvis.
                     if !frame.is_finite() || frame.determinant().abs() <= f32::EPSILON {
                         continue;
                     }
@@ -1049,8 +1016,7 @@ pub(crate) fn apply_pose(
                     local.rotation = Transform::from_matrix(frame).rotation.inverse() * world;
                 }
             }
-            // Solver rotations are approximately unit length. Any scale in
-            // a local rotation propagates through every child skin joint.
+            // Rotation scale errors compound down the skin hierarchy.
             let length = local.rotation.length_squared();
             if length.is_finite() && length > f32::EPSILON && local.translation.is_finite() {
                 local.rotation = local.rotation.normalize();
@@ -1102,9 +1068,7 @@ fn tick(
             continue;
         }
         ragdoll.active_seconds += dt;
-        // SleepBody would force the entire connected island to sleep,
-        // including other corpses still falling or held by the physics gun.
-        // After this initial grace period leave island sleep to Avian.
+        // SleepBody would also freeze falling or held bodies in the same island.
         for body in ragdoll.bodies() {
             if let Ok(mut timer) = timers.get_mut(body)
                 && timer.0 > 0.

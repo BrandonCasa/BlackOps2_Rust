@@ -1,16 +1,14 @@
 import package::rendering::native_world::sample_material;
-// wpc_sw4_3d_unlit_1layer_8691j77q, LIT VS20d9eb7d / PSc5daea2d.
-// Original DXBC disassembly: target/reports/wallbuy-{vs,ps}.asm.
 import package::rendering::native_world::{NativeWorldScene, NativeWorldObject,
     native_world_unpack_direction};
 import package::rendering::native_world_plain::{NativeWorldGeometricVertexInput,
     native_world_position_fog};
 
 struct NativeWorldParallaxLayer {
-    scale_offset: vec4<f32>,       // cb2[5]: Layer1Scale.xy, Layer1Offset.xy
-    scroll_alpha_hdr: vec4<f32>,   // cb2[6]: Layer1Scroll.xy, Layer1Alpha, hdrAmount
-    rotation_origin: vec4<f32>,    // cb2[7]: Layer1Rotation.xy, Layer1Origin.xy
-    depth: vec4<f32>,              // cb2[8].x: Layer1Depth
+    scale_offset: vec4<f32>,
+    scroll_alpha_hdr: vec4<f32>,
+    rotation_origin: vec4<f32>,
+    depth: vec4<f32>,
 }
 
 struct NativeWallbuyInput {
@@ -45,7 +43,6 @@ fn native_wallbuy_vertex(
         dot(decoded_tangent, object.world_rows[1].xyz), dot(decoded_tangent, object.world_rows[2].xyz));
     let normal = inverseSqrt(dot(transformed_normal, transformed_normal)) * transformed_normal;
     let tangent = inverseSqrt(dot(transformed_tangent, transformed_tangent)) * transformed_tangent;
-    // This VS uses NEGATIVE position.w sign, unlike the ordinary LIT basis.
     let bitangent = -sign(input.position.w) * cross(normal, tangent);
     let eye = -position.eye_to_vertex;
     let direction = inverseSqrt(dot(eye, eye)) * eye;
@@ -54,15 +51,12 @@ fn native_wallbuy_vertex(
     if facing > 0.0 {
         parallax = -vec2<f32>(dot(direction, tangent), dot(direction, bitangent)) / facing;
     }
-    // Source adds this offset even when the authored depth is exactly zero.
     let uv = native_world_parallax_uv(input.uv, parallax,
         material.depth.x + 9.999999747378752e-06, material, game_time_seconds);
     return NativeWallbuyVaryings(position.clip_position, uv,
         position.normal_fog.w, position.fog_color);
 }
 
-// Shared by the source wallbuy VS and lava PS. Lava uses its exact authored
-// depth; only wallbuy adds the source epsilon before calling this sequence.
 fn native_world_parallax_uv(source_uv: vec2<f32>, ray: vec2<f32>, depth: f32,
     material: NativeWorldParallaxLayer, game_time_seconds: f32) -> vec2<f32> {
     var uv = (ray * depth) * material.scale_offset.xy;

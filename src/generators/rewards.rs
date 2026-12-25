@@ -40,7 +40,6 @@ impl CaptureRewards {
     pub(super) fn start_powered(&mut self, player: Entity, all: bool) {
         self.captured(if all { 6 } else { 1 });
         if all {
-            // The fire staff already consumed the church reward.
             self.church.claimed = Some((player, 3.));
         }
     }
@@ -88,8 +87,6 @@ fn profile(game: &GameDefinition, kind: RewardKind) -> Option<Profile<'_>> {
                 source_trigger: Some(&reward.source_trigger),
             })
         }
-        // zm_tomb_main_quest::staff_unlock_with_zone_capture and the original
-        // church_capture challenge box, rather than the hidden piece spawn.
         RewardKind::Church => Some(Profile {
             position: CHURCH_BOX,
             yaw: -std::f32::consts::FRAC_PI_2,
@@ -437,8 +434,6 @@ fn tick(
                 });
             let path = crate::animation::clip_path(&game, &chest.source, clip)
                 .expect("Challenge chest source clip binding");
-            // zm_tomb_challenges clears the old clip immediately, then SetAnim
-            // uses its native default 0.2-second incoming goal time.
             clips.sample_transition(
                 Some(path),
                 seconds,
@@ -553,8 +548,7 @@ fn collect(
             )
             .is_some()
         } else {
-            // The 64-inch unitrigger is centered on the box origin, which can be
-            // below the floor. Trace to its nearest face instead of its buried center.
+            // The trigger center can lie below the floor.
             let delta = church_use_point(eye) - eye;
             let distance = delta.length();
             mode.0 == 0

@@ -1,5 +1,3 @@
-//! Two sun projections: 0045be20, 0045c810, 0045bc40 and 0045c4a0.
-//! Origins uses the native default shadow scale1 and zero center override.
 use bevy::{prelude::*, render::extract_component::ExtractComponent};
 
 #[derive(Component, Clone, Copy, Debug, PartialEq, ExtractComponent)]
@@ -16,9 +14,6 @@ impl SunShadowViews {
         clip_from_eye: Mat4,
         world_bounds: [Vec3; 2],
     ) -> Self {
-        // 00455720: 1024 << sm_sunQuality; 0041f2b0 defaults quality to0.
-        // zm_tomb.csc overrides sm_sunSampleSizeNear to0.3, divided by
-        // 1<<quality in0045d8f0. Scale1 yields a fourfold far sample spacing.
         let size = 1024;
         let near_sample = 0.3;
         let far_sample = near_sample * 4.0;
@@ -38,8 +33,6 @@ impl SunShadowViews {
         let light_xy = |p: Vec3| Vec2::new(right.dot(p), up.dot(p));
         let light_eye = light_xy(eye);
         let inverse = clip_from_eye.inverse();
-        // 00c5e630 contains four z=1 corners. 0074b550 uses reverse Z,
-        // so these are the near plane, not far-frustum corners.
         let mut min = light_eye;
         let mut max = light_eye;
         for corner in [
@@ -59,7 +52,6 @@ impl SunShadowViews {
         );
         let pixel_scale = (size - 1) as f32 / span;
         let middle = (min + max) * 0.5;
-        // The one-texel border and asymmetric ties are from0045c810.
         let anchor = Vec2::new(
             if light_eye.x < middle.x {
                 1.0 + (light_eye.x - min.x) * pixel_scale
@@ -106,8 +98,6 @@ impl SunShadowViews {
 }
 
 fn depth_bounds(eye: Vec3, forward: Vec3, world: [Vec3; 2], radius: f32) -> [f32; 2] {
-    // 0074bce0 unions the world with eye +/-2048. 0045b930 clips the
-    // infinite sun line to that box, expands its hit bounds, then clamps.
     let min = world[0].min(eye - Vec3::splat(2048.0));
     let max = world[1].max(eye + Vec3::splat(2048.0));
     let mut hit_min = Vec3::splat(f32::MAX);

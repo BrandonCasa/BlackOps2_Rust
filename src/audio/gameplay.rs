@@ -744,8 +744,6 @@ fn behind_warning(
         if health.state() != LifeState::ActorAlive {
             continue;
         }
-        // _zm_audio::zombie_behind_vox polls each second, then waits five
-        // additional seconds after warning about a close enemy behind the player.
         let origin = game
             .content
             .enemies
@@ -869,8 +867,6 @@ fn world(
         };
     }
     let position = pose.translation;
-    // zm_tomb::tomb_custom_player_track_ammo_count counts all ammunition,
-    // polls every half second, and waits twenty seconds after a low/out check.
     state.ammo_wait -= time.delta_secs();
     if state.ammo_wait <= 0. {
         state.ammo_wait = 0.5;
@@ -1099,7 +1095,6 @@ fn world(
             (format!("mus_perks_{native}_jingle"), SoundSource::World(p)),
         );
     }
-    // Keep the placed record requested even if the mixer temporarily runs out of streams.
     if let Some(index) = portals.gramophone
         && let Some((entity, _)) = targets.iter().find(|(_, target)| {
             matches!(target, crate::portals::Target::Gramophone(i) if *i == index)
@@ -1134,8 +1129,7 @@ fn world(
             );
         }
     }
-    // Perk jingles and cave wind can otherwise keep seven of ten streams
-    // occupied after leaving their rooms. Their reverb reaches furthest.
+    // Distant reverb can tie up seven of ten streams after room exit.
     wanted.retain(|_, (alias, source)| {
         let Some(definition) = game.audio.aliases.get(alias) else {
             return false;
@@ -1160,7 +1154,6 @@ fn world(
         if !state.loops.contains_key(&key) {
             let entity = emit_loop(&mut commands, alias, source);
             if key.starts_with("mus_gramophone_") {
-                // Boost the four records on the quiet ambience bus by 12 dB.
                 commands.entity(entity).insert(SoundControl {
                     volume: 4.,
                     ..default()
@@ -1304,7 +1297,6 @@ fn feedback(
             wound.is_some_and(|w| w.burning > 0.),
             session.random(),
         );
-        // _zm_audio::player_zombie_kill_vox rolls 1..100 and has a two-second lock.
         if chance > 1 + session.random() % 99 {
             voice(&mut commands, event, player);
             *kill_after = time.elapsed_secs_f64() + 2.;
@@ -1317,8 +1309,7 @@ fn feedback(
     }
 }
 
-// zm_tomb_vo::tomb_audio_get_mod_type_override chooses among every matching
-// cause, using the damage weapon rather than the weapon currently in hand.
+// Kill attribution follows the damage weapon even after a switch.
 fn kill_line(
     receipt: &crate::damage::DamageReceipt,
     distance_squared: f32,

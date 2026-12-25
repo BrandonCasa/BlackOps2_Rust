@@ -1,5 +1,3 @@
-//! Full-resolution source film/UI composition and final native display ramp.
-//! Bevy owns the camera, its RGBA8 ViewTarget, UI lifecycle and output attachment.
 use super::{
     frame::NativeEncodedScene,
     native_film::{NativeFilmPipeline, NativeFilmSettings, NativeFilmView},
@@ -31,13 +29,10 @@ use bevy::{
     ui_render::ui_pass,
 };
 
-/// Ordinary HUD/menu roots target this camera; 3D projection retains GameCamera.
 #[derive(Component, Clone, Copy, ExtractComponent)]
 #[extract_app(RenderApp)]
 pub(crate) struct GameUiCamera;
 
-/// Native renderer initialization uses .9; the recovered brightness setting is
-/// clamped to [.5,1.5]. This changes our final output only, never desktop gamma.
 #[derive(Resource)]
 pub(crate) struct NativeDisplaySettings {
     pub brightness: f32,
@@ -117,7 +112,6 @@ fn spawn_ui_camera(mut commands: Commands) {
         CompositingSpace::Linear,
         Tonemapping::None,
         DebandDither::Disabled,
-        // World sprites/meshes do not belong to this ordinary UI command stream.
         RenderLayers::none(),
     ));
 }
@@ -142,8 +136,7 @@ fn extract_display(
 }
 fn suppress_ui_blit(mut views: Query<&mut ExtractedCamera, With<GameUiCamera>>) {
     for mut camera in &mut views {
-        // Keep MainWorld CameraOutputMode::Write so swapchain acquisition and
-        // prepare_view_attachments run normally; suppress only the later blit.
+        // Swapchain acquisition requires Write until the final blit.
         camera.output_mode = CameraOutputMode::Skip;
     }
 }
@@ -216,9 +209,6 @@ struct PreparedDisplay {
     film_complete: bool,
 }
 
-/// Root's NativeEncodedScene preparation precedes this ordinary bind-group set.
-/// Missing source assets/scene/pipelines follow loading readiness, with no LUT
-/// replacement or ungraded scene presented as a completed native output.
 fn prepare_display(
     mut commands: Commands,
     device: Res<RenderDevice>,
@@ -265,7 +255,6 @@ fn prepare_display(
         );
         let extent = target.main_texture().size();
         if encoded.size != UVec2::new(extent.width, extent.height) {
-            // Camera/scene size ownership is settling during an ordinary resize.
             if previous.is_some() {
                 commands.entity(entity).remove::<PreparedDisplay>();
             }
@@ -352,8 +341,6 @@ fn render_film(
     mut context: RenderContext,
 ) {
     let (target, mut prepared) = view.into_inner();
-    // No ViewTarget swap is required: source film completely overwrites the
-    // current RGBA8 target, which the following ordinary UI pass then loads.
     prepared.film_complete =
         prepared
             .film

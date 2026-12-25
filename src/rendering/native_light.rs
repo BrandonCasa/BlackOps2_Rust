@@ -1,5 +1,3 @@
-//! Source FX omni-light submission (00410c30), merge/selection (00430c10,
-//! 00430a00), and view constants (00416df0). Units here are source inches.
 use super::native::NativeOmniLights;
 use bevy::prelude::*;
 
@@ -12,8 +10,6 @@ pub(crate) struct FxOmniLight {
 
 impl FxOmniLight {
     pub fn evaluate(radius: f32, rgba: [f32; 4], ignore_far_plane: bool) -> Self {
-        // 005b7e50 packs by clamping and truncating, before 005b7af0 expands
-        // bytes to [0,1] and 00410c30 applies the sRGB transfer and alpha*32.
         let rgba = rgba.map(|v| v.clamp(0., 255.) as u8 as f32 / 255.);
         let linear = |c: f32| {
             if c <= 0.04045 {
@@ -37,8 +33,7 @@ struct Submitted {
     rgb: Vec3,
 }
 
-/// Stack storage matches the native 32-submission cap. Merge only after the
-/// cap, so repeated nearby lights cannot admit submissions the source drops.
+/// The native submission cap applies before merging nearby lights.
 #[derive(Default)]
 pub(crate) struct OmniSubmissions {
     lights: [Submitted; 32],
@@ -92,8 +87,6 @@ impl OmniSubmissions {
     }
 }
 
-// Literal partition order from 00430a00 for the type-5-only list. Spot lights
-// require its additional type-2 priority and remain rejected by FX spawning.
 fn select(mut lights: &mut [Submitted], mut limit: usize, eye: Vec3) {
     let closer = |a: Submitted, b: Submitted| {
         a.origin.distance_squared(eye) * b.radius * b.radius

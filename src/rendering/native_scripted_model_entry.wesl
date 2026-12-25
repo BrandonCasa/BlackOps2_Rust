@@ -70,8 +70,6 @@ struct EyeVertexInput {
     @location(2) uv: vec2<f32>,
 }
 
-// Original VS254a3594 omits the grid-coordinate interpolant. It supplies SH
-// correction directly; these two pixel programs never sample the atlas.
 struct ParallaxVaryings {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) fog_color: vec3<f32>,
@@ -119,8 +117,6 @@ fn source(input: Varyings) -> NativeScriptedVaryings {
 }
 
 fn source_parallax(input: ParallaxVaryings) -> NativeScriptedVaryings {
-    // The shared library's grid-coordinate field is unused by both parallax
-    // programs; it is absent from their actual vertex/fragment interface.
     return NativeScriptedVaryings(input.clip_position, input.fog_color, input.eye_fog,
         input.color, input.normal, input.tangent_sign, input.uv, vec4<f32>(0.0),
         input.reflection_correction, vec3<f32>(1.0));
@@ -173,7 +169,6 @@ fn fragment_eyes(input: EyeVaryings) -> NativeOutput { return native_output(shad
 @fragment
 fn fragment_eyes_srgb(input: EyeVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_eyes(input)); }
 
-// Original Alcatraz PS431e7c81 uses Emissive_Push, not scriptVector3.
 fn shade_emissive(input: Varyings, transparent: bool) -> vec4<f32> {
     return native_model_phong_emissive_fragment(source(input), scene, view,
         vec4<f32>(disc.gloss_push.y), disc, transparent,
@@ -200,8 +195,6 @@ fn fragment_emissive_transparent(input: Varyings) -> NativeOutput { return nativ
 @fragment
 fn fragment_emissive_transparent_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_emissive(input, true)); }
 
-// Original VS63533fae uses SH correction, not the ordinary MLV baked RGB path.
-// Its only vertex-light contribution is alpha * 0.00001 added to red correction.
 @vertex
 fn vertex_crystal_mlv(input: VertexInput, @location(5) vertex_light: vec4<f32>) -> ParallaxVaryings {
     var result = parallax_vertex(input);
@@ -213,8 +206,6 @@ fn vertex_crystal_mlv(input: VertexInput, @location(5) vertex_light: vec4<f32>) 
 @vertex
 fn vertex_parallax(input: VertexInput) -> ParallaxVaryings { return parallax_vertex(input); }
 
-// Original four-layer globals cb2[5..17]. Unlike the crystal program, UV
-// parallax and rotation happen in the vertex stage, with depth + 0.00001.
 struct NativeModelFourLayerConstants { source: array<vec4<f32>, 13> }
 @group(2) @binding(15) var<uniform> four: NativeModelFourLayerConstants;
 struct FourVaryings {
@@ -235,7 +226,6 @@ struct FourInput {
 fn four_vertex(input: FourInput, vertex_alpha: f32, fog: bool) -> FourVaryings {
     let result = native_scripted_model_vertex(NativeModelVertexInput(input.position,
         vec4<f32>(1.0), input.uv, input.packed_normal.xyz, input.packed_tangent.xyz), scene, object);
-    // Source VS uses negative position.w handedness for this parallax basis.
     let bitangent = -native_scripted_bitangent(result.normal, result.tangent_sign);
     let eye = -result.eye_fog.xyz * inverseSqrt(dot(result.eye_fog.xyz, result.eye_fog.xyz));
     let facing = dot(eye, result.normal);
@@ -299,8 +289,6 @@ fn fragment_four_nofog(input: FourVaryings) -> NativeOutput { return native_outp
 @fragment
 fn fragment_four_nofog_srgb(input: FourVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_four(input, false)); }
 
-// VS197b665e / VS5f626c64 omit fog. Keep the shared model fog here so the
-// generator's opaque vat, translucent fluid and spiral fade together.
 struct FalloffVaryings {
     @builtin(position) position: vec4<f32>,
     @location(0) eye_fog: vec4<f32>,
@@ -324,8 +312,6 @@ fn vertex_falloff(input: FourInput) -> FalloffVaryings { return falloff_vertex(i
 fn vertex_falloff_mlv(input: FourInput, @location(5) lighting: vec4<f32>) -> FalloffVaryings {
     return falloff_vertex(input, lighting.a);
 }
-// PS597f540d omits coverage. PS997302f8 and PSdf6a08c2 have identical
-// instructions and accumulate coverage from all three script-controlled layers.
 fn shade_falloff(input: FalloffVaryings, mode: u32) -> vec4<f32> {
     let source = NativeScriptedVaryings(input.position, input.fog_color,
         input.eye_fog, vec4<f32>(1.0), input.normal, input.tangent_sign,
@@ -349,7 +335,6 @@ fn shade_falloff(input: FalloffVaryings, mode: u32) -> vec4<f32> {
         if mode == 1u {
             color *= coverage1;
         } else {
-            // PSc21aa953 outputs sqrt(coverage), leaving RGB unmultiplied.
             alpha = sqrt(coverage1);
             if !(alpha > 0.0) { discard; }
         }
@@ -367,7 +352,7 @@ fn shade_falloff(input: FalloffVaryings, mode: u32) -> vec4<f32> {
     let decoded = reflection.rgb * (1.0 / (reflection.a + 9.999999974752427e-07));
     let reflected = (decoded * clamp(fma(0.25, c[9].y, 0.75), 0.0, 1.0)) * c[9].w;
     var lit = fma(reflected, input.reflection_correction, gamma * gamma);
-    // Mode 1 is an additive glow. Mixing in fog color would brighten the background.
+    // Fog color would brighten the background under additive blending.
     if mode != 1u {
         lit = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
     }
@@ -445,8 +430,6 @@ fn fragment_falloff_alpha(input: FalloffVaryings) -> NativeOutput { return nativ
 @fragment
 fn fragment_falloff_alpha_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 2u)); }
 
-// PS61f120bd shares the three-layer blend and sqrt coverage with PSc21aa953,
-// but applies hdrAmount directly, without the angular falloff calculation.
 @fragment
 fn fragment_three_alpha(input: FalloffVaryings) -> NativeOutput { return native_output(shade_falloff(input, 3u)); }
 @fragment

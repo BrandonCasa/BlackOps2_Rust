@@ -238,7 +238,6 @@ impl Panzer {
         )
     }
     fn finishing_claw_intro(&self) -> bool {
-        // The claw flies on the muzzleflash note while the body finishes its intro.
         self.claw_intro_seconds > 0.
             && matches!(
                 self.phase,
@@ -658,7 +657,6 @@ fn reset(
         ),
     });
 }
-// zm_tomb.d3dbsp.ents mech_hole_spawner array order and linked landing structs.
 pub(crate) fn spawn_quest(commands: &mut Commands, health: u32, hole: usize) -> Entity {
     let (origin, yaw, landing) = [
         ([-3160., 1160., -16.], 0., [-2248., 656., 184.]),
@@ -762,7 +760,6 @@ fn schedule(
     animations: Res<PanzerAnimations>,
     game: Res<GameDefinition>,
 ) {
-    // All authored Panzer landings are outside the Crazy Place.
     waves.awaiting_surface = zone
         .0
         .as_ref()
@@ -1168,8 +1165,6 @@ fn behavior(
             panzer.phase,
             PanzerPhase::Exit { .. } | PanzerPhase::Hover { .. } | PanzerPhase::Arrive { .. }
         ) {
-            // Step 4 animscripted uses authored anchors and native root motion,
-            // with fx_cleanup's solo network frame, then a three-second hidden hover.
             let clip = current_clip;
             panzer.animation_elapsed += dt;
             let elapsed = panzer.animation_elapsed;
@@ -1410,7 +1405,7 @@ fn behavior(
             }
         }
         let direction = delta.with_y(0.).normalize_or_zero();
-        // The actor moves along local +X. The aim grid looks down -Z.
+        // Actors advance along local +X. The aim grid faces -Z.
         let mut aim_pose = *pose;
         aim_pose.rotation *= Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
         let facing = (pose.rotation * Vec3::X).dot(direction);

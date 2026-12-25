@@ -20,8 +20,6 @@ const PAGE_SIZE: usize = 8;
 #[derive(Resource)]
 struct MenuFont(Handle<Font>);
 
-// Layout and font sizes share the 720p reference, so Bevy rasterizes the
-// outlines at the actual viewport resolution instead of scaling a text image.
 fn units(value: f32) -> Val {
     vh(value / 7.2)
 }

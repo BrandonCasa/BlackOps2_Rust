@@ -98,7 +98,7 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     let log = run_log::RunLog::open().expect("Create the game run log");
     let options = assets::LaunchOptions::parse(arguments);
     let cinematics = cinematics::Cinematics::load(&options.asset_root);
-    // Reserve stack space for the debug glTF asset-loading task frames.
+    // Debug glTF loader frames need extra stack space.
     bevy::tasks::IoTaskPool::get_or_init(|| {
         bevy::tasks::TaskPoolBuilder::new()
             .num_threads((bevy::tasks::available_parallelism() / 4).clamp(1, 4))
@@ -111,7 +111,6 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     app.insert_resource(bevy::anti_alias::dlss::DlssProjectId(
         bevy::asset::uuid::Uuid::from_u128(0x8e091984_d832_4d03_9f7c_38a3fca674dc),
     ));
-    // The application owns deployment of the optional neural rendering model.
     let neural_rendering_dll = std::env::var_os("ORIGINS_DLSS_NR_DLL")
         .map(std::path::PathBuf::from)
         .or_else(|| {
