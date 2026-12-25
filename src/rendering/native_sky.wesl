@@ -9,8 +9,8 @@ struct NativeSkyUniform {
 
 struct NativeSkyVaryings {
     clip_position: vec4<f32>,
-    cube_directions: vec4<f32>,
-    far_position_transition: vec4<f32>,
+    cube_direction: vec3<f32>,
+    far_position: vec3<f32>,
     fog_color_amount: vec4<f32>,
 }
 
@@ -35,10 +35,10 @@ fn native_sky_vertex(position: vec3<f32>, sky: NativeSkyUniform) -> NativeSkyVar
         dot(world, sky.scene.view_projection_rows[1]), dot(world, sky.scene.view_projection_rows[2]),
         dot(world, sky.scene.view_projection_rows[3]));
     let z = select(position.z, -position.z, sky.rotation_size.w < 0.0);
-    output.cube_directions = vec4<f32>(dot(position.xy, sky.rotation_size.yz),
-        dot(position.xy, sky.rotation_size.xy), z, -z);
+    output.cube_direction = vec3<f32>(dot(position.xy, sky.rotation_size.yz),
+        dot(position.xy, sky.rotation_size.xy), z);
     let far_position = inverseSqrt(dot(position, position)) * position * 20000000.0;
-    output.far_position_transition = vec4<f32>(far_position, 0.0);
+    output.far_position = far_position;
     let direction = inverseSqrt(dot(far_position, far_position)) * far_position;
     let sun_amount = clamp(fma(sky.scene.sun_fog.y,
         dot(sky.scene.sun_fog_dir.xyz, direction), sky.scene.sun_fog.x), 0.0, 1.0);
@@ -50,20 +50,15 @@ fn native_sky_vertex(position: vec3<f32>, sky: NativeSkyUniform) -> NativeSkyVar
 
 fn native_sky_fragment(input: NativeSkyVaryings, sky: NativeSkyUniform,
     cube: texture_cube<f32>, cube_sampler: sampler) -> vec4<f32> {
-    let first = textureSample(cube, cube_sampler, input.cube_directions.xyz);
-    let second = textureSample(cube, cube_sampler, input.cube_directions.xyw);
-    var a: vec3<f32>;
-    var b: vec3<f32>;
+    let texel = textureSample(cube, cube_sampler, input.cube_direction);
+    var decoded: vec3<f32>;
     if sky.color_parms.x > 0.0 {
-        a = first.rgb / (first.a + 9.999999974752427e-07);
-        b = second.rgb / (second.a + 9.999999974752427e-07);
+        decoded = texel.rgb / (texel.a + 9.999999974752427e-07);
     } else {
-        a = first.rgb * first.rgb;
-        b = second.rgb * second.rgb;
+        decoded = texel.rgb * texel.rgb;
     }
-    let blended = fma(vec3<f32>(input.far_position_transition.w), b - a, a);
-    let color = blended * sky.color_parms.y;
-    let pixel_fog = native_sky_fog_amount(input.far_position_transition.xyz, sky.scene);
+    let color = decoded * sky.color_parms.y;
+    let pixel_fog = native_sky_fog_amount(input.far_position, sky.scene);
     let amount = pixel_fog * input.fog_color_amount.w;
     let fog_delta = fma(-color, vec3<f32>(1.0), input.fog_color_amount.rgb) * amount;
     let radiance = fma(vec3<f32>(sky.color_parms.w), fog_delta, color);
