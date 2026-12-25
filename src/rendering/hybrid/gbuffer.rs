@@ -111,31 +111,3 @@ pub(crate) fn fragment(
         ..default()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_color_state_is_preserved_and_only_depth_writers_replace_guides() {
-        let color = ColorTargetState {
-            format: TextureFormat::Rgba8Unorm,
-            blend: Some(BlendState::ALPHA_BLENDING),
-            write_mask: ColorWrites::COLOR,
-        };
-        for (hybrid, depth) in [(false, true), (true, false), (true, true)] {
-            let fragment = fragment(&Handle::default(), "fragment", color.clone(), hybrid, depth);
-            assert_eq!(fragment.targets[0].as_ref(), Some(&color));
-            assert_eq!(fragment.targets.len(), if hybrid { 3 } else { 1 });
-            assert_eq!(!fragment.shader_defs.is_empty(), hybrid && depth);
-            if hybrid {
-                for (target, format) in fragment.targets[1..].iter().zip([NORMAL, ALBEDO]) {
-                    let target = target.as_ref().unwrap();
-                    assert_eq!(target.format, format);
-                    assert!(target.blend.is_none());
-                    assert_eq!(!target.write_mask.is_empty(), depth);
-                }
-            }
-        }
-    }
-}

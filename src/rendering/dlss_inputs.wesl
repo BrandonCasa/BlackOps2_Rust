@@ -16,7 +16,7 @@ struct Reprojection {
 @if(RR)
 @group(0) @binding(6) var normal_roughness: texture_2d<f32>;
 @if(HYBRID && RR)
-@group(0) @binding(7) var<storage, read> history: array<vec4<u32>>;
+@group(0) @binding(7) var<storage, read> history: array<u32>;
 @if(HYBRID && RR)
 @group(0) @binding(8) var lit_normal: texture_storage_2d<rgba16float, write>;
 
@@ -96,9 +96,9 @@ fn fragment(input: Input) -> Output {
             @if(HYBRID) {
                 if specular_distance >= 0.0 {
                     // trace.wgsl writes the final material as the last packed
-                    // word of each 32-byte History record, including rain.
+                    // word of each 24-byte History record, including rain.
                     let index = u32(pixel.y) * u32(reprojection.render_size.x) + u32(pixel.x);
-                    let shaded = unpack4x8unorm(history[index * 2u + 1u].w).a;
+                    let shaded = unpack4x8unorm(history[index * 6u + 5u]).a;
                     let n = faceForward(normalize(material.xyz), ray, material.xyz);
                     material = vec4<f32>(n, shaded);
                 }

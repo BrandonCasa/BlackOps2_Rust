@@ -5,27 +5,34 @@ enable wgpu_ray_query_vertex_return;
 // metres). Transport is linear. Only the native scene input is sqrt encoded.
 struct Light {
     position_radius: vec4f,
-    rgb: vec4f,
+    rgb_inner: vec4f,
+    direction_outer: vec4f,
+    shell: f32,
 }
+struct LightGrid {
+    cells: array<vec2u, 1024>,
+    lights: array<Light>,
+}
+@group(0) @binding(13) var<storage, read> grid: LightGrid;
 struct TraceView {
     world_from_clip: mat4x4f,
     previous_clip_from_world: mat4x4f,
     eye_frame: vec4f,
     sun_direction: vec4f, // xyz points at the sun, w = native exposure multiplier
     sun_rgb: vec4f,       // w = valid previous frame
-    fog_color: vec4f,     // w = extinction per metre at the eye
-    options: vec4f,       // quality, light count, rain, ray reconstruction
-    lights: array<Light, 32>,
+    fog_color: vec4f,
+    options: vec4f,       // quality, fog integral at eye, rain, ray reconstruction
+    fog_consts: vec4f,
+    fog_sun: vec4f,
+    fog_fade: vec4f,
 }
-// Two 32-byte buffers alternate. Never read this dispatch's neighbours.
+// Two 24-byte buffers alternate. Never read this dispatch's neighbours.
 struct History {
     depth: f32,
     normal: u32,
     rg: u32,
     b_second_moment: u32,
-    weight: f32,
-    light_m_age_count: u32,
-    light_signature: u32,
+    age: u32,
     material: u32,
 }
 @group(0) @binding(0) var scene: acceleration_structure<vertex_return>;
@@ -187,87 +194,52 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
     return Hit(hit.t, faceForward(n, direction, n), material.color.w < 0.0, albedo, emission);
 }
 
-fn light_count() -> u32 {
-    return min(u32(view.options.y), 32u);
-}
-
-// Match the source omni lights' finite radius and squared linear attenuation.
-// A zero normal evaluates incident radiance at a scattering event in the fog.
-fn local_light(id: u32, p: vec3f, n: vec3f) -> vec3f {
-    let light = view.lights[id];
-    let delta = light.position_radius.xyz - p;
-    let d = max(length(delta), BIAS);
-    let falloff = saturate(1.0 - d / max(light.position_radius.w, BIAS));
-    let cosine = select(saturate(dot(n, delta) / d), 1.0, all(n == vec3f(0)));
-    return light.rgb.xyz * (cosine * falloff * falloff);
-}
-
-fn light_visible(id: u32, p: vec3f) -> bool {
-    let delta = view.lights[id].position_radius.xyz - p;
-    let distance = length(delta);
-    return distance <= BIAS || visible(p, delta / distance, distance);
-}
-
-// Source submissions can move or reorder. Never use last frame's normalizing
-// weight for a different light at the same array index.
-fn signature(id: u32) -> u32 {
-    let l = view.lights[id];
-    let pos = bitcast<vec3u>(vec3i(floor(l.position_radius.xyz * 8.0)));
-    let shape = pack2x16float(vec2f(l.position_radius.w, luminance(l.rgb.xyz)));
-    return pcg(pos.x ^ pcg(pos.y ^ pcg(pos.z ^ shape)));
-}
-
-struct Reservoir {
-    id: u32,
-    m: u32,
-    sum: f32,
-    selected_rgb: vec3f,
-}
-
-fn offer(r: ptr<function, Reservoir>, id: u32, rgb: vec3f, m: u32, weight: f32) {
-    let w = luminance(rgb) * weight;
-    (*r).m += m;
-    (*r).sum += w;
-    if random() * (*r).sum < w {
-        (*r).id = id;
-        (*r).selected_rgb = rgb;
+// The native light axis points from the receiver towards the source.
+// Rank unoccluded energy first, then trace only the strongest contributors.
+fn local_light(p: vec3f, n: vec3f, budget: u32) -> vec3f {
+    let cell = vec2u(clamp(p.xz / 16.0 + 16.0, vec2f(0), vec2f(31)));
+    let span = grid.cells[cell.y * 32u + cell.x];
+    var best = vec2f(0);
+    var ids = vec2u(0);
+    var colors: array<vec3f, 2>;
+    for (var i = span.x; i < span.y; i++) {
+        let light = grid.lights[i];
+        let delta = light.position_radius.xyz - p;
+        let d2 = dot(delta, delta);
+        let radius = light.position_radius.w;
+        if d2 >= radius * radius || d2 <= BIAS * BIAS { continue; }
+        let d = sqrt(d2);
+        let dir = delta / d;
+        var cosine = saturate(dot(n, dir));
+        let cone = light.direction_outer;
+        if any(cone.xyz != vec3f(0)) {
+            cosine *= saturate((dot(cone.xyz, dir) - cone.w) / max(light.rgb_inner.w - cone.w, 1e-5));
+        }
+        let fade = 1.0 - d / radius;
+        let rgb = light.rgb_inner.rgb * (cosine * fade * fade);
+        let power = luminance(rgb);
+        if power > best.x {
+            best = vec2f(power, best.x);
+            ids = vec2u(i, ids.x);
+            colors[1] = colors[0];
+            colors[0] = rgb;
+        } else if power > best.y {
+            best.y = power;
+            ids.y = i;
+            colors[1] = rgb;
+        }
     }
-}
-
-fn reuse(r: ptr<function, Reservoir>, p: vec3f, n: vec3f, old: History, limit: u32) {
-    let id = old.light_m_age_count & 255u;
-    let count = old.light_m_age_count >> 24u;
-    if old.weight > 0.0 && count == light_count() && id < count && old.light_signature == signature(id) {
-        let m = min((old.light_m_age_count >> 8u) & 255u, limit);
-        offer(r, id, local_light(id, p, n), m, old.weight * f32(m));
+    var sum = vec3f(0);
+    for (var i = 0u; i < budget; i++) {
+        if best[i] <= 0.0001 { break; }
+        let light = grid.lights[ids[i]];
+        let delta = light.position_radius.xyz - p;
+        let d = length(delta);
+        if d <= light.shell || visible(p, delta / d, d - light.shell) {
+            sum += colors[i];
+        }
     }
-}
-
-// ReSTIR DI. Candidates are stratified over the current light list. Temporal
-// and spatial reservoirs are re-evaluated here, then one visibility ray tests
-// the selected light against this frame's TLAS. The sun is sampled separately.
-fn direct_local(p: vec3f, n: vec3f, old: History, neighbour: History,
-    next: ptr<function, History>) -> vec3f {
-    let count = light_count();
-    if count == 0u {
-        return vec3f(0);
-    }
-    var r: Reservoir;
-    let candidates = min(count, 4u * u32(view.options.x));
-    for (var i = 0u; i < candidates; i++) {
-        let id = min(count - 1u, u32((f32(i) + random()) * f32(count) / f32(candidates)));
-        offer(&r, id, local_light(id, p, n), 1u, f32(count));
-    }
-    reuse(&r, p, n, old, 4u * candidates);
-    reuse(&r, p, n, neighbour, 2u * candidates);
-    if r.sum <= 0.0 {
-        return vec3f(0);
-    }
-    let w = r.sum / max(1e-8, f32(r.m) * luminance(r.selected_rgb));
-    (*next).weight = w;
-    (*next).light_signature = signature(r.id);
-    (*next).light_m_age_count = r.id | (r.m << 8u) | (count << 24u);
-    return select(vec3f(0), r.selected_rgb * w, light_visible(r.id, p));
+    return sum;
 }
 
 fn sun_light(p: vec3f, n: vec3f) -> vec3f {
@@ -351,14 +323,7 @@ fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
             result.radiance += throughput * (hit.emission + hit.albedo * cached);
             break;
         }
-        var irradiance = sun_light(p, n);
-        if light_count() > 0u {
-            let id = u32(random() * f32(light_count()));
-            let rgb = local_light(id, p, n);
-            if any(rgb > vec3f(0)) && light_visible(id, p) {
-                irradiance += rgb * f32(light_count());
-            }
-        }
+        let irradiance = sun_light(p, n) + local_light(p, n, 1u);
         if bounce > 0u {
             result.radiance += throughput * (hit.emission + hit.albedo * irradiance);
             break;
@@ -380,29 +345,19 @@ fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
     return result;
 }
 
-// Single scattering along the primary segment. Draw a distance from the
-// normalized Beer-Lambert density, leaving (1 - transmittance) as the weight.
-fn inscatter(ray: vec3f, opacity: f32) -> vec3f {
-    if opacity < 0.01 {
-        return view.fog_color.xyz * opacity;
-    }
-    let t = -log(max(1e-7, 1.0 - random() * opacity)) / view.fog_color.w;
-    let p = view.eye_frame.xyz + ray * t;
-    var scatter = view.fog_color.xyz;
-    if visible(p, view.sun_direction.xyz, MAX_RAY) {
-        let g = 0.4;
-        let phase = (1.0 - g * g) /
-            (4.0 * PI * pow(1.0 + g * g - 2.0 * g * dot(view.sun_direction.xyz, ray), 1.5));
-        scatter += view.sun_rgb.xyz * phase;
-    }
-    if light_count() > 0u {
-        let id = u32(random() * f32(light_count()));
-        let rgb = local_light(id, p, vec3f(0));
-        if any(rgb > vec3f(0)) && light_visible(id, p) {
-            scatter += rgb * (f32(light_count()) / (4.0 * PI));
-        }
-    }
-    return scatter * opacity;
+// Native color already contains the height fog. Apply the source transfer
+// only to additional transport, including the sun-dependent opacity.
+fn transmittance(ray: vec3f, distance: f32) -> f32 {
+    let c = view.fog_consts;
+    let inches = distance * view.fog_fade.z;
+    let dz = ray.y * inches * c.w;
+    let h = c.x + dz;
+    let integral = select(h + 1.0, exp(min(h, 0.0)), h < 0.0);
+    var density = saturate(view.options.y);
+    if abs(dz) >= 0.0001 { density = (integral - view.options.y) / dz; }
+    let sun = saturate(view.fog_fade.x + view.fog_fade.y * dot(view.fog_sun.xyz, ray));
+    let opacity = mix(view.fog_color.w, view.fog_sun.w, sun);
+    return 1.0 - opacity * (1.0 - saturate(exp2(density * c.y * inches + c.z)));
 }
 
 fn previous_at(pixel: vec2i, size: vec2u, expected_depth: f32, n: vec3f,
@@ -505,15 +460,10 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let material = vec4f(surface.rgb, roughness);
     let prev_clip = view.previous_clip_from_world * vec4f(p, 1);
     var old: History;
-    var neighbour: History;
     if view.sun_rgb.w > 0.0 && prev_clip.w > 0.0 {
         let uv = prev_clip.xy / prev_clip.w * vec2f(0.5, -0.5) + 0.5;
         let coords = vec2i(floor(uv * vec2f(size)));
         old = previous_at(coords, size, prev_clip.w, n, material);
-        if light_count() > 0u {
-            let offset = vec2i(round(disk() * 5.0));
-            neighbour = previous_at(coords + offset, size, prev_clip.w, n, material);
-        }
     }
     var next: History;
     next.depth = 1.0 / world.w;
@@ -524,11 +474,11 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let transmission = 1.0 - fresnel(f0, dot(n, v));
     let diffuse = select(surface.rgb * transmission, vec3f(0), water);
     let sun = sun_light(origin, n);
-    let local = direct_local(origin, n, old, neighbour, &next);
+    let local = local_light(origin, n, select(1u, 2u, view.options.x >= 2.0));
     let direct = diffuse * (sun + local) + sun * sun_specular(v, n, roughness, f0);
     let exposure = view.sun_direction.w;
-    let attenuation = exp(-view.fog_color.w * distance);
-    let age = (old.light_m_age_count >> 16u) & 255u;
+    let attenuation = transmittance(-v, distance);
+    let age = old.age;
     let bm = unpack2x16float(old.b_second_moment);
     let history_rgb = vec3f(unpack2x16float(old.rg), bm.x);
     let mean = luminance(history_rgb);
@@ -542,8 +492,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
         let extra = indirect(origin, n, v, diffuse, roughness, f0, water, true);
         path.radiance = 0.5 * (path.radiance + extra.radiance);
     }
-    let volume = inscatter(-v, 1.0 - attenuation);
-    let incoming = (path.radiance * attenuation + volume) * exposure;
+    let incoming = path.radiance * (attenuation * exposure);
     let energy = luminance(incoming);
     // Filter only stochastic transport. Local lighting and moving shadow edges
     // stay current. Let RR see unfiltered samples and their hit distances.
@@ -553,18 +502,15 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let moment = mix(bm.y, energy * energy, 1.0 / f32(history_age));
     next.rg = pack2x16float(filtered.rg);
     next.b_second_moment = pack2x16float(vec2f(filtered.b, min(moment, 65504.0)));
-    next.light_m_age_count |= history_age << 16u;
+    next.age = history_age;
     current[index] = next;
 
-    // Keep authored indirect fill from the lightmaps and native refraction
-    // under the water reflection. The recovered film stage expects E^2.
-    // The weapon uses its own depth range and authored viewmodel lights.
-    // Preserve that rig. Let traced direct lighting displace more of the
-    // baked term on sun-facing terrain than on indirectly lit walls.
-    let facing = saturate(dot(n, view.sun_direction.xyz));
-    let diffuse_fill = select(mix(0.78, 0.25, facing), 1.0, z > 63.0 / 64.0);
-    let fill = select(diffuse_fill, transmission, water);
-    let base = native_color * mix(fill, 1.0, surface.a);
+    // Leave occluded lightmaps, viewmodel lighting and distant fog intact.
+    // Displace baked sunlight only where the traced sun actually reaches.
+    let sun_weight = select(0.0, saturate(dot(n, view.sun_direction.xyz)),
+        any(sun > vec3f(0)) && z <= 63.0 / 64.0);
+    let fill = select(1.0 - 0.55 * sun_weight, transmission, water);
+    let base = native_color * mix(1.0, fill, attenuation * (1.0 - surface.a));
     let color = base + (filtered + direct * (exposure * attenuation)) * (1.0 - surface.a);
     textureStore(hdr, pixel, vec4f(color, path.distance));
 }

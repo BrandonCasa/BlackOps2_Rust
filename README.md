@@ -77,65 +77,6 @@ needs `nvngx_dlssnr.dll` there or an `ORIGINS_DLSS_NR_DLL` path; F11 toggles it.
 See [DLL compatibility](vendor/bevy/crates/bevy_anti_alias/src/dlss/NEURAL_RENDERING.md).
 Cinematics need `<asset-root>/../tools/mpv/mpv.exe`, staged by the exporter.
 
-## Experimental hybrid lighting
-
-The original renderer is the default. Select the renderer in the pause menu,
-then restart the application to change the raster attachments and geometry
-uploads. Set `ORIGINS_RENDERER` before launch to override the saved choice.
-
-```powershell
-$env:ORIGINS_RENDERER = 'balanced'
-& .\target\release\origins.exe
-```
-
-| Mode | Secondary rays |
-| --- | --- |
-| `original` | Native lighting, probes and baked lightmaps. No acceleration structures. |
-| `balanced` | Importance-sample diffuse or specular transport. |
-| `quality` | Sample both lobes on noisy and smooth surfaces. |
-| `ultra` | Sample both lobes and take a second sample on noisy surfaces. |
-
-Hybrid modes require Vulkan ray queries and ray-hit vertex fetch. The game logs
-the selected device and falls back to original rendering when either feature is
-missing. Hybrid modes request DLSS Quality. Ray Reconstruction uses the SDK's
-`nvngx_dlssd.dll` and replaces Super Resolution when available. It requests a
-separate reflection sample for its hit-distance guide. Set `ORIGINS_DLSS_RR=0`
-to use Super Resolution instead. For a comparison at the same input resolution,
-set `ORIGINS_DLSS_QUALITY=1` when running `original`.
-
-For profiling, `ORIGINS_GPU_TIMINGS=1` writes Vulkan timestamps to the game log.
-`scene_ms` spans skinning through camera rendering, `geometry_ms` spans skinning
-and acceleration structure work, and `trace_ms` measures the lighting dispatch.
-These intervals overlap. They exclude presentation. Readback is asynchronous
-and drops samples if all slots are busy.
-
-### Checking the hybrid renderer
-
-Run the GPU test on a Vulkan device with ray queries and hit-position fetch.
-It moves a triangle outside the camera view and checks sunlight, local light,
-reflected hit distance, emissive transport, cutout coverage and history.
-
-```powershell
-cargo test --locked --test hybrid_tracing -- --ignored --nocapture
-cargo build --locked --release --example hybrid_bench
-python tools/hybrid_bench.py original
-python tools/hybrid_bench.py balanced
-```
-
-The benchmark launches the game with an isolated settings copy. Keep the game
-focused. It turns the camera at spawn, fires the weapon and throws a grenade.
-Add `--stress` to each run to exercise the round 19–20 transition in rain.
-Each run writes captures, render submission intervals, WDDM process memory
-samples and GPU timings under `target/hybrid`. The 1% low uses the mean of the
-slowest 1% of submission intervals. These runs cover a short route at spawn.
-
-Secondary rays sample 64×64 tiles of native textures. The path integrator
-traces up to two secondary hits and caches diffuse illumination in world
-space. It keeps a portion of the original lightmap contribution and native
-water refraction. Transparent effects still use their authored raster passes.
-Animated meshes keep their authored distance limits. The reflection motion
-guide approximates a virtual hit behind the primary surface.
-
 ## Developer reference
 
 | Path | Purpose |

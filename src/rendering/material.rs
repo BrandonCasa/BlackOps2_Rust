@@ -3881,6 +3881,23 @@ impl MaterialDefinition {
         match self.camera_region.as_str() {
             "emissiveOpaque" => NativeWorldPass::EmissiveOpaque,
             "litQuasiOpaque" => NativeWorldPass::QuasiOpaque,
+            // Some paper decals use litTrans ordering but discard uncovered
+            // pixels and replace depth. Trace the surviving texels with BSP.
+            "litTrans"
+                if super::hybrid::enabled()
+                    && self
+                        .state_bits_entry
+                        .get(4)
+                        .and_then(|&i| self.state_bits.get(i as usize))
+                        .is_some_and(|s| {
+                            s.depth_write
+                                && s.color_write_rgb
+                                && s.blend_op_rgb == "disabled"
+                                && s.alpha_test != "disabled"
+                        }) =>
+            {
+                NativeWorldPass::QuasiOpaque
+            }
             "litTrans" | "emissiveTrans" => NativeWorldPass::Translucent,
             _ => NativeWorldPass::Opaque,
         }

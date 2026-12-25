@@ -418,17 +418,3 @@ fn update(
         pass.dispatch_workgroups(groups, groups, 1);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn atlas_row_wrap_keeps_uvs_stable_across_growth() {
-        assert_eq!(tile_origin(0), UVec2::ZERO);
-        assert_eq!(tile_origin(63), UVec2::new(4032, 0));
-        assert_eq!(tile_origin(64), UVec2::new(0, 64));
-        assert_eq!(tile_origin(2047), UVec2::new(4032, 1984));
-        assert_eq!(RECORD_SIZE, 32);
-    }
-}

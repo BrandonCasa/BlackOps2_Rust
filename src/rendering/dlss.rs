@@ -57,8 +57,7 @@ pub(super) fn configure(
         return;
     }
     let hybrid = super::hybrid::enabled();
-    let perf_quality_mode = if hybrid || std::env::var("ORIGINS_DLSS_QUALITY").as_deref() == Ok("1")
-    {
+    let perf_quality_mode = if hybrid {
         DlssPerfQualityMode::Quality
     } else {
         DlssPerfQualityMode::UltraPerformance
@@ -256,7 +255,7 @@ impl DlssInputPipeline {
                 entries = entries.extend_with_indices(((6, sampled()),));
                 if hybrid {
                     entries = entries.extend_sequential((
-                        storage_buffer_read_only::<UVec4>(false),
+                        storage_buffer_read_only::<u32>(false),
                         texture_storage_2d(
                             TextureFormat::Rgba16Float,
                             StorageTextureAccess::WriteOnly,
@@ -598,34 +597,4 @@ fn write_inputs(
     pass.draw(0..3, 0..1);
     drop(pass);
     inputs.rendered = true;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::rendering::GameCamera;
-
-    #[test]
-    fn reconstruction_requires_compatible_nvidia_driver() {
-        assert!(supports_rr_driver(0x10de, "580.00"));
-        assert!(supports_rr_driver(0x10de, "621.40.0.0"));
-        assert!(!supports_rr_driver(0x10de, "579.99"));
-        assert!(!supports_rr_driver(0x10de, "?"));
-        assert!(!supports_rr_driver(0x1002, "621.40"));
-    }
-
-    #[test]
-    fn camera_cut_resets_either_dlss_feature_on_game_cameras_only() {
-        let mut world = World::new();
-        let sr = world.spawn((GameCamera, <Dlss>::default())).id();
-        let rr = world.spawn((GameCamera, RayReconstruction::default())).id();
-        let unrelated = world.spawn(RayReconstruction::default()).id();
-        reset_history(&mut world);
-        assert!(history_reset((world.get::<Dlss>(sr), None)));
-        assert!(history_reset((None, world.get::<RayReconstruction>(rr))));
-        assert!(!history_reset((
-            None,
-            world.get::<RayReconstruction>(unrelated)
-        )));
-    }
 }

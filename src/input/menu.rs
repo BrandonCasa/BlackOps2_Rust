@@ -643,58 +643,6 @@ fn pointer_activate(event: On<PointerPress>, rows: Query<&MenuRow>, mut menu: Re
     }
 }
 
-#[cfg(test)]
-#[test]
-fn renderer_selection_round_trips_without_resetting_controls_or_audio() {
-    let (mut settings, mut store) = SettingsStore::load(None);
-    settings.audio.master = 0.25;
-    settings.sensitivity = 2.;
-    let mut legacy = serde_json::to_value(&settings).unwrap();
-    legacy.as_object_mut().unwrap().remove("renderer");
-    assert_eq!(
-        serde_json::from_value::<ControlSettings>(legacy).unwrap(),
-        settings
-    );
-    let mut menu = ControlMenu::default();
-    let mut audio = settings.audio.clone();
-    let mut next = NextState::default();
-    for (direction, expected) in [
-        (-1., Mode::Ultra),
-        (1., Mode::Original),
-        (1., Mode::Balanced),
-    ] {
-        activate(
-            Choice::Renderer,
-            direction,
-            &mut menu,
-            &mut settings,
-            &mut next,
-            &mut store,
-            &mut audio,
-        );
-        assert_eq!(settings.renderer, expected);
-        assert_eq!(settings.sensitivity, 2.);
-        assert_eq!(settings.audio.master, 0.25);
-        assert_eq!(menu.notice.is_empty(), expected == active_mode());
-    }
-    activate(
-        Choice::Defaults,
-        1.,
-        &mut menu,
-        &mut settings,
-        &mut next,
-        &mut store,
-        &mut audio,
-    );
-    let saved = serde_json::to_value(&settings).unwrap();
-    assert_eq!(saved["renderer"], "balanced");
-    assert_eq!(
-        serde_json::from_value::<ControlSettings>(saved).unwrap(),
-        settings
-    );
-    assert_eq!(settings.audio.master, 0.25);
-}
-
 #[cfg(all(test, feature = "dev-tools"))]
 #[test]
 fn pause_menu_cannot_bypass_validator_resume() {

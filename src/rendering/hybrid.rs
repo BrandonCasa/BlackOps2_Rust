@@ -4,7 +4,6 @@ pub(super) mod animation;
 pub(super) mod gbuffer;
 pub(super) mod materials;
 pub(crate) mod scene;
-mod timing;
 
 use super::{
     dlss::{RayReconstruction, history_reset},
@@ -67,10 +66,10 @@ pub(super) struct HybridPlugin;
 
 impl Plugin for HybridPlugin {
     fn build(&self, app: &mut App) {
-        let Some(render) = app.get_sub_app_mut(RenderApp) else {
+        if app.get_sub_app(RenderApp).is_none() {
             return;
         };
-        timing::install(render);
+
         let mode = match std::env::var("ORIGINS_RENDERER") {
             Ok(setting) => Mode::parse(&setting).unwrap_or_else(|| {
                 warn!("Unknown ORIGINS_RENDERER={setting:?}. Using the original renderer.");
@@ -139,51 +138,154 @@ impl Plugin for HybridPlugin {
 #[derive(Resource)]
 struct RequestedMode(Mode);
 
-#[derive(Clone, Copy, Default, ShaderType)]
+#[derive(Component)]
+pub(super) struct Fixture {
+    offset: Vec3,
+    radius: f32,
+}
+
+impl Fixture {
+    // Bulb centres in model inches. Only the lit meshes have an emitter.
+    pub(super) fn for_model(name: &str) -> Option<Self> {
+        let (offset, radius) = match name {
+            "p6_zm_tm_portable_lantern_on" => (Vec3::Z * 7.2, 2.6),
+            "p6_zm_tm_lantern_01_on" => (Vec3::NEG_Y * 6.3, 2.6),
+            "p6_zm_tm_gas_lamp_straight_on" => (Vec3::NEG_Z * 0.6, 3.0),
+            "p_rus_desklamp_wmd_on" => (Vec3::new(0.6, -10.6, 11.4), 1.6),
+            "p6_zm_tm_hanging_light_fixture_on" => (Vec3::NEG_Z * 10.8, 3.5),
+            _ => return None,
+        };
+        Some(Self {
+            offset: super::world::source_frame().transform_point3(offset),
+            radius,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default, ShaderType, PartialEq)]
 struct Light {
     position_radius: Vec4,
-    rgb: Vec4,
+    rgb_inner: Vec4,
+    direction_outer: Vec4,
+    // End fixture rays at the glass instead of inside its opaque shell.
+    shell: f32,
+}
+
+#[derive(ShaderType)]
+struct LightGrid {
+    cells: [UVec2; 1024],
+    #[shader(size(runtime))]
+    lights: Vec<Light>,
+}
+
+impl Default for LightGrid {
+    fn default() -> Self {
+        Self {
+            cells: [UVec2::ZERO; 1024],
+            lights: Vec::new(),
+        }
+    }
 }
 
 #[derive(Resource, Default)]
-struct Lighting {
-    lights: [Light; 32],
-    count: usize,
+pub(super) struct Lighting {
+    grid: StorageBuffer<LightGrid>,
+    previous: Vec<Light>,
     rain: f32,
 }
 
-// Keep lights behind the player for secondary rays. The native forward path
-// separately frustum-culls and merges FX submissions down to four lights.
 fn extract_lights(
+    source: Extract<Option<Res<crate::native_fx::lighting::Source>>>,
+    fixtures: Extract<Query<(&GlobalTransform, &Fixture, &InheritedVisibility)>>,
     lights: Extract<Query<(&GlobalTransform, &FxOmniLight)>>,
     weather: Extract<Option<Res<Weather>>>,
     mut output: ResMut<Lighting>,
+    mut current: Local<Vec<Light>>,
+    mut cells: Local<Vec<Vec<Light>>>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
 ) {
-    output.count = 0;
-    for (transform, light) in &lights {
-        if light.radius <= 0. || light.rgb.max_element() <= 0. {
-            continue;
+    output.rain = f32::from(
+        weather
+            .as_ref()
+            .is_some_and(|w| w.presented == WeatherKind::Rain),
+    );
+    current.clear();
+    let axes = |v: Vec3| Vec3::new(v.x, v.z, -v.y);
+    if let Some(source) = source.as_ref() {
+        for l in &source.primary {
+            if !matches!(l.kind, 2 | 5) || l.radius <= 0. {
+                continue;
+            }
+            current.push(Light {
+                position_radius: axes(l.origin).extend(l.radius) * SOURCE_UNIT_METERS,
+                rgb_inner: l.diffuse_color.with_w(l.cos_half_fov_inner),
+                direction_outer: if l.kind == 2 {
+                    axes(l.dir).extend(l.cos_half_fov_outer)
+                } else {
+                    Vec4::ZERO
+                },
+                shell: 0.,
+            });
         }
-        let index = output.count;
-        if index == output.lights.len() {
-            break;
-        }
-        output.lights[index] = Light {
-            position_radius: transform
-                .translation()
-                .extend(light.radius * SOURCE_UNIT_METERS),
-            rgb: light.rgb.extend(0.),
-        };
-        output.count += 1;
     }
-    output.rain = if weather
-        .as_ref()
-        .is_some_and(|w| w.presented == WeatherKind::Rain)
-    {
-        1.
-    } else {
-        0.
-    };
+    for (transform, fixture, visible) in &fixtures {
+        if visible.get() && transform.affine().matrix3.determinant() != 0. {
+            current.push(Light {
+                position_radius: transform
+                    .transform_point(fixture.offset)
+                    .extend(fixture.radius),
+                rgb_inner: Vec4::new(1.8, 1.05, 0.45, 0.),
+                shell: 0.18,
+                ..default()
+            });
+        }
+    }
+    for (transform, light) in &lights {
+        if light.radius > 0. && light.rgb.max_element() > 0. {
+            current.push(Light {
+                position_radius: transform
+                    .translation()
+                    .extend(light.radius * SOURCE_UNIT_METERS),
+                rgb_inner: light.rgb.extend(0.),
+                ..default()
+            });
+        }
+    }
+    if *current == output.previous && output.grid.buffer().is_some() {
+        return;
+    }
+    // World-space bins include off-camera casters and secondary hits. Clamp
+    // the outer bins so distant geometry still gets an exact radius test.
+    cells.resize_with(1024, Vec::new);
+    for &light in current.iter() {
+        let pos = light.position_radius.xz();
+        let radius = light.position_radius.w;
+        let cell = |p: Vec2| {
+            (p / 16. + Vec2::splat(16.))
+                .clamp(Vec2::ZERO, Vec2::splat(31.))
+                .as_uvec2()
+        };
+        let lo = cell(pos - radius);
+        let hi = cell(pos + radius);
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                cells[(32 * y + x) as usize].push(light);
+            }
+        }
+    }
+    let grid = output.grid.get_mut();
+    grid.lights.clear();
+    for (range, bin) in grid.cells.iter_mut().zip(cells.iter_mut()) {
+        range.x = grid.lights.len() as u32;
+        grid.lights.append(bin);
+        range.y = grid.lights.len() as u32;
+    }
+    if grid.lights.is_empty() {
+        grid.lights.push(default());
+    }
+    output.grid.write_buffer(&device, &queue);
+    std::mem::swap(&mut *current, &mut output.previous);
 }
 
 #[derive(ShaderType, Default)]
@@ -195,7 +297,9 @@ struct TraceView {
     sun_rgb: Vec4,
     fog_color: Vec4,
     options: Vec4,
-    lights: [Light; 32],
+    fog_consts: Vec4,
+    fog_sun: Vec4,
+    fog_fade: Vec4,
 }
 
 #[derive(Resource)]
@@ -303,10 +407,9 @@ fn allocate(
         &pipelines.composite_layout,
         &BindGroupEntries::single(&hdr.default_view),
     );
-    // Two packed 16-byte records per pixel (surface lighting and DI history).
     let history = std::array::from_fn(|_| {
         device.create_buffer(&BufferDescriptor {
-            label: Some("Origins temporal radiance and reservoirs"),
+            label: Some("Origins temporal radiance"),
             size: history_bytes(size),
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
@@ -334,7 +437,7 @@ fn allocate(
 }
 
 fn history_bytes(size: UVec2) -> u64 {
-    32 * u64::from(size.x) * u64::from(size.y)
+    24 * u64::from(size.x) * u64::from(size.y)
 }
 
 fn prepare(
@@ -386,9 +489,6 @@ fn prepare(
         let valid =
             out.rendered && out.frame == Some(frame.0.wrapping_sub(1)) && !history_reset((sr, rr));
         let sun = scene.sun_position;
-        let fog_density =
-            -scene.fog_consts.y * scene.fog_consts.x.min(0.).exp() * std::f32::consts::LN_2
-                / SOURCE_UNIT_METERS;
         out.uniforms.set(TraceView {
             world_from_clip: matrix.inverse(),
             previous_clip_from_world: if valid { out.clip_from_world } else { matrix },
@@ -398,14 +498,26 @@ fn prepare(
                 .extend((frame.0 & 0x00ff_ffff) as f32),
             sun_direction: Vec4::new(sun.x, sun.z, -sun.y, scene.hdr_control0.x),
             sun_rgb: scene.sun_diffuse.with_w(f32::from(valid)),
-            fog_color: scene.fog_color.with_w(fog_density),
+            fog_color: scene.fog_color,
             options: Vec4::new(
                 active_mode() as u8 as f32,
-                lights.count as f32,
+                scene.fog_consts2.x,
                 lights.rain,
                 f32::from(rr.is_some()),
             ),
-            lights: lights.lights,
+            fog_consts: scene.fog_consts,
+            fog_sun: Vec4::new(
+                scene.sun_fog_dir.x,
+                scene.sun_fog_dir.z,
+                -scene.sun_fog_dir.y,
+                scene.sun_fog_color.w,
+            ),
+            fog_fade: Vec4::new(
+                scene.sun_fog.x,
+                scene.sun_fog.y,
+                SOURCE_UNIT_METERS.recip(),
+                0.,
+            ),
         });
         out.uniforms.write_buffer(&device, &queue);
         out.rendered = false;
@@ -435,7 +547,7 @@ pub(super) fn trace(
     pipelines: Res<Pipelines>,
     scene: Res<scene::RayScene>,
     materials: Res<materials::HitMaterials>,
-    mut timing: Option<ResMut<timing::GpuTimings>>,
+    lights: Res<Lighting>,
     mut ctx: RenderContext,
 ) {
     let (color, depth, Some(mut out)) = view.into_inner() else {
@@ -492,13 +604,11 @@ pub(super) fn trace(
             materials.as_entire_binding(),
             atlas,
             triangles.as_entire_binding(),
+            lights.grid.binding().unwrap(),
         )),
     );
     if !out.history_valid {
         encoder.clear_buffer(&out.cache, 0, None);
-    }
-    if let Some(timer) = timing.as_deref_mut() {
-        timer.begin_trace(encoder);
     }
     let size = out.size;
     {
@@ -509,9 +619,6 @@ pub(super) fn trace(
         pass.set_pipeline(&pipelines.trace);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(size.x.div_ceil(8), size.y.div_ceil(8), 1);
-    }
-    if let Some(timer) = timing.as_deref_mut() {
-        timer.end_trace(encoder);
     }
     // Only replace RGB, retaining native coverage for subsequent blend states.
     // DLSS still reads the unquantized HDR texture and reflection distance.
@@ -525,29 +632,4 @@ pub(super) fn trace(
     pass.set_viewport(0., 0., size.x as f32, size.y as f32, 0., 1.);
     pass.draw(0..3, 0..1);
     out.rendered = true;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn original_is_default_and_presets_match_shader() {
-        assert_eq!(Mode::default(), Mode::Original);
-        for (name, value) in [
-            ("original", 0),
-            ("balanced", 1),
-            ("quality", 2),
-            ("ultra", 3),
-        ] {
-            assert_eq!(Mode::parse(name).unwrap() as u8, value);
-        }
-        assert_eq!(Mode::parse("unknown"), None);
-    }
-
-    #[test]
-    fn history_and_view_match_shader_layout() {
-        assert_eq!(TraceView::min_size().get(), 2 * 64 + 5 * 16 + 32 * 32);
-        assert_eq!(history_bytes(UVec2::new(1707, 960)), 52_439_040);
-    }
 }

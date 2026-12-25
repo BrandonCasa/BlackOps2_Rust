@@ -572,6 +572,9 @@ impl LoadedModels {
             let model = models[placement.model.as_str()][&placement.reflection_probe_index].clone();
             let bounds = self.definition.model_geometry[&placement.model].bounds;
             let pose = placement.transform();
+            let fixture = super::hybrid::enabled()
+                .then(|| super::hybrid::Fixture::for_model(&placement.model))
+                .flatten();
             let owner = commands
                 .spawn((
                     ChildOf(root),
@@ -581,6 +584,9 @@ impl LoadedModels {
                     Name::new(placement.model),
                 ))
                 .id();
+            if let Some(fixture) = fixture {
+                commands.entity(owner).insert(fixture);
+            }
             if let Some(Some(mesh)) = ray_meshes.get(&model.geometry.id()) {
                 commands.entity(owner).insert(mesh.clone());
             }
