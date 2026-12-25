@@ -582,7 +582,16 @@ impl Plugin for HitRegionsPlugin {
 fn capture(
     rigs: Query<&HitRig>,
     joints: Query<&GlobalTransform>,
-    mut actors: Query<(&GlobalTransform, &mut Hitboxes), With<SkeletalReady>>,
+    mut actors: Query<
+        (&GlobalTransform, &mut Hitboxes),
+        (
+            With<SkeletalReady>,
+            Or<(
+                Without<crate::enemies::ragdoll::PhysicalRagdoll>,
+                With<crate::cheats::physics::LivingRagdoll>,
+            )>,
+        ),
+    >,
     mut evidence: ResMut<HitEvidence>,
 ) {
     for rig in &rigs {

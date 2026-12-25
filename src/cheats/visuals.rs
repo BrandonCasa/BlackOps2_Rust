@@ -142,7 +142,6 @@ fn hud(
     gun: Res<PhysicsGun>,
     ui: Query<Entity, With<crate::rendering::display::GameUiCamera>>,
     cameras: Query<(&Camera, &GlobalTransform), With<crate::rendering::GameCamera>>,
-    actors: Query<&GlobalTransform, With<crate::enemies::Zombie>>,
     roots: Query<Entity, With<ToolHud>>,
     mut label: Query<&mut Text, With<ToolLabel>>,
     mut beams: Query<(&mut Node, &mut UiTransform, &mut Visibility), With<Beam>>,
@@ -203,7 +202,7 @@ fn hud(
     }
     let caption = match cheats.gun {
         Gun::Tool => format!("TOOL GUN  /  {}\nFire: spawn    Aim: undo    F1: choose spawn    F4: weapon", cheats.spawn.label()),
-        Gun::Physics => "PHYSICS GUN\nHold fire: grab enemy    Release: drop / reactivate    Wheel: distance    F4: weapon".into(),
+        Gun::Physics => "PHYSICS GUN\nHold fire: grab enemy or body    Release: drop    Wheel: distance    F4: weapon".into(),
         Gun::Weapon => return,
     };
     for mut text in &mut label {
@@ -216,10 +215,7 @@ fn hud(
             text.0 = caption;
         }
     }
-    let point = gun
-        .held
-        .and_then(|entity| actors.get(entity).ok())
-        .map(|pose| pose.translation());
+    let point = gun.held.map(|_| gun.hit);
     for (mut node, mut rotation, mut visibility) in &mut beams {
         *visibility = Visibility::Hidden;
         let (Some(point), Ok((camera, pose))) = (point, cameras.single()) else {
