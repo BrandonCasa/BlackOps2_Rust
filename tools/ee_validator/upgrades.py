@@ -89,18 +89,20 @@ def rotate(client, kind, key, goal):
     lever = kind == "lever"
     field = "rings" if lever else "relays"
     value = state["staffs"][field][key]
-    turns = (value - goal if lever else goal - value) % 4
-    if not turns:
-        return
     label = f"excavation lever {key}" if lever else f"{key} electrical panel"
     target = target_of(state, kind, key)
-    stage_near(client, target, label, focus=True, radii=(1.3, 2) if lever else (1, 0.7, 1.2))
-    # Release between presses and respect the one-second ring lock and 0.1s panel turn.
-    client.send([{"op": "input", "aim": target["position"], "held": held, "ticks": ticks}
-                 for _ in range(turns) for held, ticks in ((["interact"], 12), ([], 65 if lever else 1))],
-                label=f"Turn {label}")
-    if client.state()["staffs"][field][key] != goal:
-        raise ValidationFailure(f"{label} did not turn from {value} to {goal}")
+    # A crowd can push the player off the prompt between successive turns.
+    for _ in range(4):
+        turns = (value - goal if lever else goal - value) % 4
+        if not turns:
+            return
+        stage_near(client, target, label, focus=True, radii=(1.3, 2) if lever else (1, 0.7, 1.2))
+        client.send([{"op": "input", "aim": target["position"], "held": held, "ticks": ticks}
+                     for _ in range(turns) for held, ticks in ((["interact"], 12), ([], 65 if lever else 1))],
+                    label=f"Turn {label}")
+        value = client.state()["staffs"][field][key]
+    if value != goal:
+        raise ValidationFailure(f"{label} stopped at {value}, expected {goal}")
 
 
 def lightning(client):
