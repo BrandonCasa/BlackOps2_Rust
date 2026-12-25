@@ -56,7 +56,7 @@ pub(crate) struct NativeMotion {
     histories: HashMap<Entity, ObjectHistory>,
     objects: DynamicUniformBuffer<MotionObject>,
     draws: Vec<MotionDraw>,
-    group: Option<BindGroup>,
+    group: Option<(BufferId, TextureViewId, BindGroup)>,
     active: bool,
     reset: bool,
     frame: u32,
@@ -91,6 +91,16 @@ impl NativeMotion {
             eye: Vec3::ZERO,
             clip: Mat4::IDENTITY,
             unjittered: Mat4::IDENTITY,
+        }
+    }
+
+    pub(super) fn deactivate(&mut self) {
+        if self.active {
+            self.active = false;
+            self.draws.clear();
+            self.objects.clear();
+            self.histories.clear();
+            self.group = None;
         }
     }
 
@@ -282,13 +292,22 @@ pub(super) fn prepare(
         return;
     };
     motion.objects.write_buffer(&device, &queue);
-    motion.group = Some(device.create_bind_group(
-        "native object motion",
-        &cache.get_bind_group_layout(&motion.layout),
-        &BindGroupEntries::sequential((
-            motion.objects.binding().unwrap(),
-            &depth.texture.default_view,
-        )),
+    let buffer = motion.objects.buffer().unwrap().id();
+    let view = depth.texture.default_view.id();
+    if matches!(&motion.group, Some((b, v, _)) if *b == buffer && *v == view) {
+        return;
+    }
+    motion.group = Some((
+        buffer,
+        view,
+        device.create_bind_group(
+            "native object motion",
+            &cache.get_bind_group_layout(&motion.layout),
+            &BindGroupEntries::sequential((
+                motion.objects.binding().unwrap(),
+                &depth.texture.default_view,
+            )),
+        ),
     ));
 }
 
@@ -303,7 +322,7 @@ pub(super) fn render(
     if !inputs.rendered {
         return;
     }
-    let (Some(vectors), Some(group)) = (&prepass.motion_vectors, &motion.group) else {
+    let (Some(vectors), Some((_, _, group))) = (&prepass.motion_vectors, &motion.group) else {
         return;
     };
     if motion.draws.is_empty() {

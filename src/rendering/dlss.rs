@@ -212,6 +212,10 @@ fn jitter_native_scene(
         WithDlss,
     >,
 ) {
+    if views.is_empty() {
+        motion.deactivate();
+        return;
+    }
     for (jitter, size, view, dlss, mip_bias, mut scene, effects, water) in &mut views {
         scene.texture_mip_scale = mip_bias.0.exp2();
         let unjittered = *scene;
