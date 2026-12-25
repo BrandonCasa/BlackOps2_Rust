@@ -230,6 +230,8 @@ pub(super) struct VoiceControl {
     pub(super) speed: AtomicU32,
     pub(super) paused: AtomicBool,
     pub(super) stopped: AtomicBool,
+    #[cfg(feature = "dev-tools")]
+    pub(super) peak: AtomicU32,
     pub(super) dry: AtomicU32,
     pub(super) spatial: [AtomicU32; 2],
     pub(super) done: AtomicBool,
@@ -244,11 +246,17 @@ impl VoiceControl {
             speed: AtomicU32::new(1_f32.to_bits()),
             paused: AtomicBool::new(true),
             stopped: AtomicBool::new(false),
+            #[cfg(feature = "dev-tools")]
+            peak: AtomicU32::new(0),
             dry: AtomicU32::new(0),
             spatial: std::array::from_fn(|_| AtomicU32::new(1_f32.to_bits())),
             done: AtomicBool::new(false),
             positioned: native.spatial && native.panning,
-            pan: if native.panning { [[1.; 2]; 2] } else { native.pan },
+            pan: if native.panning {
+                [[1.; 2]; 2]
+            } else {
+                native.pan
+            },
         }
     }
 }
@@ -259,8 +267,6 @@ struct Reader {
     current: Option<[f32; 2]>,
     next: Option<[f32; 2]>,
     fraction: u32,
-    frame: usize,
-    coefficients: [f32; 2],
     previous: [f32; 2],
     control: Arc<VoiceControl>,
 }
@@ -284,8 +290,6 @@ impl Reader {
             current: None,
             next: None,
             fraction: 0,
-            frame: 0,
-            coefficients: [1., 0.],
             previous: [0.; 2],
             control,
         };
@@ -304,45 +308,70 @@ impl Reader {
         }
         Some([left, right])
     }
-    fn sample(&mut self) -> Option<[f32; 2]> {
-        if self.control.stopped.load(Ordering::Acquire) {
-            return None;
-        }
-        if self.control.paused.load(Ordering::Acquire) {
-            return Some([0.; 2]);
-        }
+    fn sample(&mut self, step: u32, coefficients: [f32; 2]) -> Option<[f32; 2]> {
         let current = self.current?;
         let next = self.next.unwrap_or([0.; 2]);
         let fraction = self.fraction as f32 * 3.051851e-05;
         let mut sample = std::array::from_fn(|channel| {
             current[channel] * (1. - fraction) + next[channel] * fraction
         });
-        let speed = f32::from_bits(self.control.speed.load(Ordering::Relaxed));
-        let step = (speed * self.rate as f32 / 48000. * 32768.).round_ties_even() as u32;
         self.fraction += step;
         while self.fraction >= 32768 {
             self.fraction -= 32768;
             self.current = self.next;
             self.next = self.read();
         }
-        if self.frame % 256 == 0 {
-            self.coefficients = low_pass(
-                f32::from_bits(self.control.filter.load(Ordering::Relaxed)),
-                48000.,
-            );
-        }
-        if self.coefficients != [1., 0.] {
+        if coefficients != [1., 0.] {
             for channel in 0..2 {
-                sample[channel] = sample[channel] * self.coefficients[0]
-                    - self.previous[channel] * self.coefficients[1];
+                sample[channel] =
+                    sample[channel] * coefficients[0] - self.previous[channel] * coefficients[1];
                 self.previous[channel] = sample[channel];
             }
         }
-        self.frame += 1;
         for channel in 0..2 {
             sample[channel] *= self.control.pan[usize::from(self.channels > 1)][channel];
         }
         Some(sample)
+    }
+    fn mix(&mut self, dry: &mut [f32; 512], wet: &mut [[f32; 4]; 256], send: f32) -> bool {
+        if self.control.stopped.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.control.paused.load(Ordering::Acquire) {
+            return true;
+        }
+        let read = |value: &AtomicU32| f32::from_bits(value.load(Ordering::Relaxed));
+        let gain = read(&self.control.dry);
+        let spatial = self.control.spatial.each_ref().map(read);
+        let wet_gain = (read(&self.control.wet) * send).clamp(0., 1.);
+        let coefficients = low_pass(read(&self.control.filter), 48000.);
+        let step = (read(&self.control.speed) * self.rate as f32 / 48000. * 32768.)
+            .round_ties_even() as u32;
+        #[cfg(feature = "dev-tools")]
+        let mut peak = 0_f32;
+        for (output, input) in dry.chunks_exact_mut(2).zip(wet) {
+            let Some(sample) = self.sample(step, coefficients) else {
+                break;
+            };
+            for channel in 0..2 {
+                let value = if self.control.positioned {
+                    (sample[0] + sample[1]) * 0.5 * spatial[channel]
+                } else {
+                    sample[channel]
+                } * gain;
+                output[channel] += value;
+                input[channel * 2] += sample[channel] * wet_gain;
+                #[cfg(feature = "dev-tools")]
+                {
+                    peak = peak.max(value.abs());
+                }
+            }
+        }
+        #[cfg(feature = "dev-tools")]
+        self.control
+            .peak
+            .fetch_max(peak.to_bits(), Ordering::Relaxed);
+        self.current.is_some()
     }
 }
 struct WetMixer {
@@ -356,33 +385,21 @@ impl WetMixer {
     fn render(&mut self, output: &mut [f32; 512]) {
         let preset = *self.room.read().unwrap_or_else(|error| error.into_inner());
         self.network.update(preset);
-        for (frame, output) in output.chunks_exact_mut(2).enumerate() {
-            let mut input = [0.; 4];
-            let mut dry = [0.; 2];
-            self.voices.retain_mut(|voice| {
-                let Some(sample) = voice.sample() else {
-                    voice.control.done.store(true, Ordering::Release);
-                    return false;
-                };
-                let gain = f32::from_bits(voice.control.dry.load(Ordering::Relaxed));
-                for channel in 0..2 {
-                    dry[channel] += if voice.control.positioned {
-                        (sample[0] + sample[1])
-                            * 0.5
-                            * gain
-                            * f32::from_bits(voice.control.spatial[channel].load(Ordering::Relaxed))
-                    } else {
-                        sample[channel] * gain
-                    };
-                }
-                let gain = (f32::from_bits(voice.control.wet.load(Ordering::Relaxed)) * preset.1)
-                    .clamp(0., 1.);
-                input[0] += sample[0] * gain;
-                input[2] += sample[1] * gain;
-                true
-            });
+        output.fill(0.);
+        let mut sends = [[0.; 4]; 256];
+        self.voices.retain_mut(|voice| {
+            let active = voice.mix(output, &mut sends, preset.1);
+            if !active {
+                voice.control.done.store(true, Ordering::Release);
+            }
+            active
+        });
+        for (frame, (output, input)) in output.chunks_exact_mut(2).zip(sends).enumerate() {
             let wet = self.network.sample(input);
-            let mixed = [dry[0] + wet[0] * self.gain, dry[1] + wet[2] * self.gain];
+            let mixed = [
+                output[0] + wet[0] * self.gain,
+                output[1] + wet[2] * self.gain,
+            ];
             output.copy_from_slice(
                 &self
                     .master
@@ -442,38 +459,6 @@ impl Iterator for BusSamples {
     }
 }
 impl Source for BusSamples {
-    fn current_span_len(&self) -> Option<usize> {
-        None
-    }
-    fn channels(&self) -> ChannelCount {
-        ChannelCount::new(2).unwrap()
-    }
-    fn sample_rate(&self) -> SampleRate {
-        SampleRate::new(48000).unwrap()
-    }
-    fn total_duration(&self) -> Option<Duration> {
-        None
-    }
-}
-#[derive(Asset, TypePath)]
-pub(super) struct RoomClip(pub(super) Arc<VoiceControl>);
-impl Decodable for RoomClip {
-    type Decoder = RoomSamples;
-    fn decoder(&self) -> RoomSamples {
-        RoomSamples(self.0.clone())
-    }
-}
-pub(super) struct RoomSamples(Arc<VoiceControl>);
-impl Iterator for RoomSamples {
-    type Item = Sample;
-    fn next(&mut self) -> Option<Sample> {
-        if self.0.done.load(Ordering::Acquire) || self.0.stopped.load(Ordering::Acquire) {
-            return None;
-        }
-        Some(0.)
-    }
-}
-impl Source for RoomSamples {
     fn current_span_len(&self) -> Option<usize> {
         None
     }

@@ -173,7 +173,7 @@ fn events(
                 crate::native_fx::emit(&mut commands, "misc/fx_zombie_bloodsplat", pose);
                 crate::audio::emit(
                     &mut commands,
-                    "zombie_head_gib",
+                    "zmb_zombie_head_gib",
                     crate::audio::SoundSource::World(pose.translation),
                 );
                 commands.spawn((

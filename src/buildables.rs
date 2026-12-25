@@ -208,7 +208,7 @@ fn actions(
             );
             crate::audio::emit_loop(
                 &mut commands,
-                "veh_qrdrone_idle_loop",
+                "veh_qrdrone_turbine_idle",
                 crate::audio::SoundSource::attached(entity),
             );
             equipment.owned.remove("equip_dieseldrone_zm");

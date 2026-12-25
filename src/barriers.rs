@@ -621,7 +621,8 @@ impl Plugin for BarrierPlugin {
                     .after(crate::interactions::interact)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(Update, (animate, audio_evidence))
+            .add_systems(Update, animate)
+            .add_systems(PostUpdate, audio_evidence.after(crate::audio::AudioPlayback))
             .add_systems(
                 Update,
                 audio.after(animate).run_if(in_state(GameState::Playing)),
@@ -797,19 +798,15 @@ fn assemble(
     }
 }
 fn audio_evidence(
-    sinks: Query<
-        (),
-        (
-            With<WoodAudio>,
-            Or<(
-                Added<bevy::audio::SpatialAudioSink>,
-                Added<bevy::audio::AudioSink>,
-            )>,
-        ),
-    >,
+    mut playback: MessageReader<crate::audio::PlaybackEvent>,
+    sounds: Query<(), With<WoodAudio>>,
     mut barriers: ResMut<Barriers>,
 ) {
-    barriers.playing_sounds += sinks.iter().count() as u32;
+    barriers.playing_sounds += playback
+        .read()
+        .filter(|event| event.status == crate::audio::PlaybackStatus::Accepted)
+        .filter(|event| sounds.contains(event.entity))
+        .count() as u32;
 }
 fn tick(
     mut commands: Commands,

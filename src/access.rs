@@ -194,10 +194,15 @@ pub struct DoorEvidence {
 #[derive(Component)]
 struct DoorAudio;
 fn audio_evidence(
-    sinks: Query<(), (With<DoorAudio>, Added<bevy::audio::SpatialAudioSink>)>,
+    mut playback: MessageReader<crate::audio::PlaybackEvent>,
+    sounds: Query<(), With<DoorAudio>>,
     mut evidence: ResMut<DoorEvidence>,
 ) {
-    evidence.playing_sounds += sinks.iter().count() as u32;
+    evidence.playing_sounds += playback
+        .read()
+        .filter(|event| event.status == crate::audio::PlaybackStatus::Accepted)
+        .filter(|event| sounds.contains(event.entity))
+        .count() as u32;
 }
 #[derive(Resource, Default)]
 pub struct CurrentZone(pub Option<ZoneId>);
@@ -392,14 +397,8 @@ impl Plugin for AccessPlugin {
                 OnEnter(GameState::StartingSession),
                 assemble.in_set(crate::session::SessionSetup::World),
             )
-            .add_systems(
-                Update,
-                (
-                    audio_evidence,
-                    synchronize_client_modes,
-                    clear_removed_player_contacts,
-                ),
-            )
+            .add_systems(PostUpdate, audio_evidence.after(crate::audio::AudioPlayback))
+            .add_systems(Update, (synchronize_client_modes, clear_removed_player_contacts))
             .add_systems(
                 FixedUpdate,
                 synchronize_client_modes
