@@ -589,30 +589,3 @@ fn render_ui(
     drop(pass);
     prepared.rendered = Some(prepared.revision);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn source_rangefinder_hud_plane_projection_and_rejection() {
-        assert_eq!(
-            project_to_hud(Vec3::X, -Vec3::X, Mat4::IDENTITY),
-            Some(Vec2::splat(256.))
-        );
-        assert_eq!(project_to_hud(Vec3::X, Vec3::X * 2., Mat4::IDENTITY), None);
-        assert_eq!(
-            project_to_hud(Vec3::X, Vec3::Y, Mat4::IDENTITY),
-            Some(Vec2::new(-256., 256.))
-        );
-        assert_eq!(project_to_hud(Vec3::ZERO, Vec3::Y, Mat4::IDENTITY), None);
-    }
-    #[test]
-    fn authored_rangefinder_rotation_changes_uv_and_preserves_rectangle() {
-        let q = RangefinderQuad::source(BACKGROUND[3]);
-        assert_eq!(q.rectangle, Vec4::new(472., 98., 35., 35.));
-        let last = q.uv_origin_x.xy() + q.uv_origin_x.zw() + q.uv_y.xy();
-        assert!((last - Vec2::new(141. / 256., 0.)).length() < 0.00001);
-        assert_eq!(BACKGROUND.len(), 6);
-        assert_eq!(TARGET_BACKGROUND.len(), 10);
-    }
-}

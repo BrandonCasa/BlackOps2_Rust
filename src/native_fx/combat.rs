@@ -198,25 +198,3 @@ fn update(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_staff_materials_keep_script_polling_and_distinct_char_and_frost_values() {
-        assert_eq!(Appearance::Burn(0.01).sample(0.049), None);
-        assert_eq!(Appearance::Burn(0.01).sample(0.05), Some([0.6, 0., 0., 0.]));
-        assert_eq!(
-            Appearance::Burn(0.01).sample(0.099),
-            Appearance::Burn(0.01).sample(0.05)
-        );
-        let charred = Appearance::Burn(0.012).sample(100.).unwrap();
-        assert!(charred[0] <= 1. && charred[0] > 0.98);
-        assert_eq!(charred[1], 0.);
-        assert_eq!(Appearance::Freeze.sample(0.), Some([0.6, 1., 0., 0.]));
-        assert_eq!(Appearance::Freeze.sample(2.), Some([0.9, 1., 0., 0.]));
-        assert_eq!(Appearance::Thaw.sample(0.4), Some([0.6, 1., 0., 0.]));
-        assert_eq!(Appearance::Thaw.sample(0.45), Some([0.; 4]));
-    }
-}

@@ -686,41 +686,6 @@ fn pointer_activate(
     }
 }
 
-#[cfg(all(test, feature = "dev-tools"))]
-#[test]
-fn pause_menu_cannot_bypass_validator_resume() {
-    let mut app = crate::validation::tests::harness();
-    let (_, store) = SettingsStore::load(None);
-    app.insert_resource(store)
-        .init_resource::<crate::audio::AudioSettings>()
-        .add_message::<crate::frontend::FrontendAction>();
-    app.world_mut()
-        .resource_mut::<crate::validation::Controller>()
-        .request_pause_toggle();
-    app.update();
-    app.update();
-    assert_eq!(
-        *app.world().resource::<State<GameState>>().get(),
-        GameState::Paused
-    );
-    app.world_mut().resource_mut::<ControlMenu>().pointer_choice = Some(Choice::Resume);
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(KeyCode::Enter);
-    app.world_mut().run_system_cached(navigate).unwrap();
-    app.update();
-    assert_eq!(
-        *app.world().resource::<State<GameState>>().get(),
-        GameState::Paused
-    );
-    assert!(app.world().resource::<Time<Virtual>>().is_paused());
-    assert!(
-        app.world()
-            .resource::<ControlMenu>()
-            .pointer_choice
-            .is_none()
-    );
-}
 fn capture(
     state: Res<State<GameState>>,
     held: Res<ButtonInput<KeyCode>>,

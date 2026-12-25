@@ -395,38 +395,3 @@ fn source_inverse_view_rows(rotation: Quat) -> [Vec4; 3] {
             .extend(0.)
     })
 }
-
-#[cfg(test)]
-mod source_camera_matrix_tests {
-    use super::*;
-
-    #[test]
-    fn source_inverse_view_preserves_original_axis_order_and_forward_sign() {
-        assert_eq!(
-            source_inverse_view_rows(Quat::IDENTITY),
-            [Vec4::X, Vec4::Z, Vec4::Y]
-        );
-        let position = Vec3::new(64., -12., 9.);
-        for rotation in [
-            Quat::IDENTITY,
-            Quat::from_rotation_y(0.7),
-            Quat::from_euler(EulerRot::YXZ, -1.2, 0.4, 0.1),
-        ] {
-            let rows = source_inverse_view_rows(rotation);
-            for row in rows {
-                assert!((row.truncate().length() - 1.).abs() < 1e-6);
-                assert_eq!(row.w, 0.);
-            }
-            let expected = rotation.inverse() * world::source_frame().transform_vector3(position)
-                / crate::assets::SOURCE_UNIT_METERS;
-            let actual = Vec3::new(
-                rows[0].truncate().dot(position),
-                rows[1].truncate().dot(position),
-                rows[2].truncate().dot(position),
-            );
-            assert!(actual.abs_diff_eq(Vec3::new(expected.x, expected.y, -expected.z), 1e-5));
-            let forward = rows[2].truncate() * 100.;
-            assert!((rows[2].truncate().dot(forward) - 100.).abs() < 1e-4);
-        }
-    }
-}

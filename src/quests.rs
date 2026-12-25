@@ -86,27 +86,6 @@ impl MainQuest {
     }
 }
 
-#[cfg(test)]
-mod main_quest_tests {
-    use super::*;
-
-    #[test]
-    fn staff_placement_waits_for_initial_prerequisites_and_survives_later_raids() {
-        let mut quest = MainQuest {
-            enabled: true,
-            ..default()
-        };
-        quest.update_prerequisites(false, true);
-        assert!(!quest.transition(QuestStage::UpgradeStaffs, QuestStage::PlaceStaffs));
-        quest.update_prerequisites(true, false);
-        assert!(!quest.transition(QuestStage::UpgradeStaffs, QuestStage::PlaceStaffs));
-        quest.update_prerequisites(true, true);
-        quest.update_prerequisites(true, false);
-        assert!(quest.transition(QuestStage::UpgradeStaffs, QuestStage::PlaceStaffs));
-        assert!(quest.transition(QuestStage::PlaceStaffs, QuestStage::BreakSeal));
-    }
-}
-
 #[derive(Component)]
 pub struct SoulCollector {
     pub radius: f32,

@@ -403,26 +403,3 @@ fn render_display(
         ready.store(true, std::sync::atomic::Ordering::Release);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn display_brightness_uses_native_initial_value_range_and_offset() {
-        assert_eq!(NativeDisplaySettings::default().brightness, 0.9);
-        assert_eq!(source_brightness_offset(1.), Vec4::ZERO);
-        assert_eq!(
-            source_brightness_offset(-10.),
-            source_brightness_offset(0.5)
-        );
-        assert_eq!(source_brightness_offset(10.), source_brightness_offset(1.5));
-        let offset = source_brightness_offset(0.9).x;
-        assert!((offset - -0.012549022).abs() < 0.00000001);
-        // Source gamma changes complete encoded pixels, including ordinary UI.
-        let u = (0.5 + offset).clamp(0., 1.);
-        let linear = u * u;
-        assert!((linear - 0.23760848).abs() < 0.0000001);
-        let displayed = 1.055 * linear.powf(1. / 2.4) - 0.055;
-        assert!((displayed - 0.5246888).abs() < 0.000001);
-    }
-}

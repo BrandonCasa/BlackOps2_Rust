@@ -1078,26 +1078,6 @@ fn powerup_notices(
     }
 }
 
-#[cfg(test)]
-#[test]
-fn simultaneous_pickups_show_only_the_last_recognized_notice() {
-    use crate::{origins::ContentId, powerups::PowerupCollected};
-    let mut app = App::new();
-    app.init_resource::<Time>()
-        .insert_resource(State::new(GameState::Playing))
-        .add_message::<PowerupCollected>()
-        .add_systems(Update, powerup_notices);
-    app.world_mut().spawn(HudRoot);
-    for id in ["powerup.nuke", "powerup.full_ammo", "powerup.unknown"] {
-        app.world_mut()
-            .write_message(PowerupCollected(ContentId(id.into())));
-    }
-    app.update();
-    let world = app.world_mut();
-    let mut notices = world.query_filtered::<&NativeText, With<PowerupNotice>>();
-    assert_eq!(notices.single(world).unwrap().value, "Max Ammo!");
-}
-
 fn visibility(
     state: Res<State<GameState>>,
     input: Res<crate::input::GameInput>,

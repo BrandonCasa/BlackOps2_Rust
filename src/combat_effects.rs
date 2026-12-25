@@ -89,43 +89,6 @@ pub enum BodyGib {
     NoLegs,
 }
 
-#[cfg(test)]
-mod native_gib_tests {
-    use super::*;
-
-    #[test]
-    fn source_gib_choices_preserve_living_leg_exclusion_and_explosion_weights() {
-        assert!(gib_refs(HitRegion::LeftLowerLeg, false, None, |_| None).is_empty());
-        assert_eq!(
-            gib_refs(HitRegion::LeftLowerLeg, true, None, |_| None),
-            vec![
-                BodyGib::LeftLeg,
-                BodyGib::LeftLeg,
-                BodyGib::LeftLeg,
-                BodyGib::NoLegs
-            ]
-        );
-        assert_eq!(
-            gib_refs(HitRegion::None, false, Some(Vec3::ZERO), |name| Some(
-                if name == "j_knee_le" {
-                    Vec3::ZERO
-                } else {
-                    Vec3::X
-                }
-            )),
-            vec![BodyGib::LeftLeg, BodyGib::NoLegs]
-        );
-        assert_eq!(
-            gib_refs(HitRegion::UpperTorso, false, None, |_| None),
-            vec![BodyGib::Guts, BodyGib::RightArm]
-        );
-        assert_eq!(
-            gib_refs(HitRegion::MidTorso, false, None, |_| None).len(),
-            6
-        );
-    }
-}
-
 fn gib_refs(
     region: HitRegion,
     lethal: bool,

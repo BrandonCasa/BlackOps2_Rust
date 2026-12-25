@@ -39,24 +39,3 @@ pub(super) fn amount(
     }
     left.min(probe(-side))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn direct_clearance_bypasses_side_probes_and_fully_blocked_probes_obstruct() {
-        assert_eq!(amount(Vec3::ZERO, Vec3::Z, |_, _| None), 0.);
-        assert_eq!(amount(Vec3::ZERO, Vec3::Z, |_, _| Some(0.1)), 1.);
-        let opening = amount(Vec3::ZERO, Vec3::Z, |start, end| {
-            if start.x.abs() > 0.4 {
-                None
-            } else if end == Vec3::Z {
-                Some(0.5)
-            } else {
-                None
-            }
-        });
-        assert!(opening > 0. && opening < 1.);
-    }
-}

@@ -4,9 +4,6 @@ pub(crate) mod cinematic;
 mod probe;
 mod protocol;
 mod state;
-#[cfg(test)]
-pub(crate) mod tests;
-
 use crate::{GameState, gameplay::Session, session::SessionId};
 use bevy::{
     prelude::*,

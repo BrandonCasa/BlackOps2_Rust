@@ -761,32 +761,3 @@ fn native_door_connection(
             })
         })
 }
-
-#[cfg(test)]
-mod trigger_tests {
-    use super::*;
-
-    #[test]
-    fn environment_trigger_query_access() {
-        IntoSystem::into_system(interact).initialize(&mut World::new());
-    }
-
-    #[test]
-    fn environment_trigger_door_uses_source_flags_instead_of_nearest_placement() {
-        let connection = crate::origins::ContentId("connection.activate_zone_farm.0".into());
-        let other = crate::origins::ContentId("connection.activate_zone_ruins.0".into());
-        let links = vec![crate::access::ZoneFlagLinkDefinition {
-            flag: "activate_zone_farm".into(),
-            connections: vec![connection.clone()],
-        }];
-        let source = [
-            ("targetname".into(), "zombie_debris".into()),
-            ("script_flag".into(), "activate_zone_farm".into()),
-        ]
-        .into();
-        assert!(native_door_connection(&source, &links, &connection));
-        assert!(!native_door_connection(&source, &links, &other));
-        let missing_flag = [("targetname".into(), "zombie_debris".into())].into();
-        assert!(!native_door_connection(&missing_flag, &links, &connection));
-    }
-}

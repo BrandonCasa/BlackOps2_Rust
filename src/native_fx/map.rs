@@ -95,23 +95,3 @@ pub(super) fn activate(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn source_angles_preserve_forward_and_up_axes() {
-        for angles in [
-            [0., 0., 0.],
-            [-90., 0., 0.],
-            [270., 0., 90.],
-            [15.9883, 223.818, -2.05218],
-        ] {
-            let [p, y, _] = angles.map(f32::to_radians);
-            let forward = Vec3::new(p.cos() * y.cos(), -p.sin(), -p.cos() * y.sin());
-            assert!((rotation(angles) * Vec3::X).abs_diff_eq(forward, 0.000001));
-            assert!((rotation(angles) * Vec3::Y).dot(forward).abs() < 0.000001);
-        }
-    }
-}

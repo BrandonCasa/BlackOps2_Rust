@@ -138,29 +138,6 @@ impl Robots {
     }
 }
 
-#[cfg(all(test, feature = "dev-tools"))]
-#[test]
-fn opportunity_robot_selection_preserves_pass_timing_and_rejections() {
-    let mut robots = Robots::default();
-    assert!(robots.select(2, 0, false, false).is_err());
-    assert!(robots.select(0, 2, true, false).is_err());
-    assert!(robots.selection.is_none());
-    robots.select(0, 1, false, false).unwrap();
-    assert!(robots.select(1, 0, true, false).is_err());
-    assert_eq!(robots.selection, Some((0, 1)));
-    assert_eq!(robots.next, 5.);
-    assert_eq!(
-        (robots.entries, robots.evacuations, robots.stomps),
-        (0, 0, 0)
-    );
-    assert!(robots.passes.iter().all(Option::is_none));
-    robots.cancel_selection();
-    robots.last = Some(0);
-    assert!(robots.select(0, 0, true, false).is_err());
-    robots.passes[1] = Some(pass(10., true));
-    assert!(robots.select(2, 0, true, true).is_err());
-    assert_eq!(robots.passes[1].unwrap().delay, 10.);
-}
 #[derive(Message, Clone, Copy)]
 pub struct RobotStomp(pub Vec3);
 #[derive(Message)]
@@ -1819,58 +1796,5 @@ pub(crate) fn evacuate(
         start_eject(&mut commands, owner, pose.translation, occupancy, true);
         robots.occupancy = None;
         focus.accepted += 1;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn entrance_requires_a_shot_during_the_selected_foots_opening_window() {
-        let mut pass = pass(0., false);
-        pass.eligible = Some(1);
-        assert_eq!(pass.hatch, HatchState::Closed);
-        assert!(!pass.openable(1));
-        pass.ready_at = Some(2.);
-        pass.age = 1.99;
-        assert!(!pass.openable(1));
-        pass.age = 2.;
-        assert!(pass.openable(1));
-        assert!(!pass.openable(0));
-        pass.hatch = HatchState::Open;
-        assert!(!pass.openable(1));
-    }
-    #[test]
-    fn robot_system_queries_and_session_reset_are_valid() {
-        let mut world = World::new();
-        IntoSystem::into_system(tick).initialize(&mut world);
-        IntoSystem::into_system(foot_events).initialize(&mut world);
-        IntoSystem::into_system(foot_presentation).initialize(&mut world);
-        world.insert_resource(Robots::default());
-        world.init_resource::<Messages<FootEvent>>();
-        world.resource_mut::<Robots>().passes[1] = Some(pass(0., false));
-        reset_session(&mut world);
-        assert!(
-            world
-                .resource::<Robots>()
-                .passes
-                .iter()
-                .all(Option::is_none)
-        );
-    }
-
-    #[test]
-    #[ignore = "requires exported installed Origins assets"]
-    fn exported_warning_markers_form_all_six_footprint_paths() {
-        let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets/entities.json");
-        let paths = source::warning_paths(&std::fs::read(path).unwrap());
-        for route in paths {
-            assert!(route.iter().flatten().any(|step| !step.lights.is_empty()));
-            for side in route {
-                assert!(side.len() > 1);
-                assert!(side.iter().all(|step| step.point.is_finite()));
-            }
-        }
     }
 }

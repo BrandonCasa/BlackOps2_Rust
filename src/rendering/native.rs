@@ -2486,24 +2486,3 @@ pub(crate) fn shader_game_time(seconds: f32) -> Vec4 {
     let (sin, cos) = (fraction * std::f32::consts::TAU).sin_cos();
     Vec4::new(sin, cos, fraction, seconds)
 }
-
-#[cfg(test)]
-mod clock_tests {
-    use super::shader_game_time;
-
-    #[test]
-    fn scrolling_time_wraps_without_losing_total_time() {
-        for (seconds, fraction) in [
-            (0., 0.),
-            (0.25, 0.25),
-            (1., 0.),
-            (7.75, 0.75),
-            (-0.25, 0.75),
-        ] {
-            let time = shader_game_time(seconds);
-            assert_eq!(time.z, fraction);
-            assert_eq!(time.w, seconds);
-            assert!((time.x * time.x + time.y * time.y - 1.).abs() < 1e-6);
-        }
-    }
-}

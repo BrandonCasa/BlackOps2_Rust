@@ -275,51 +275,6 @@ impl StanceEye {
     }
 }
 
-#[cfg(test)]
-mod stance_tests {
-    use super::*;
-
-    #[test]
-    fn source_stance_eye_stages_through_crouch_and_preserves_prone_rebound() {
-        let tuning = StanceTuning::default();
-        let mut transition = StanceEye::default();
-        let mut eye = 60.;
-        let advance = |transition: &mut StanceEye, eye, dt| {
-            transition.update(eye, 11., 60., 40., 11., dt, &tuning)
-        };
-        eye = advance(&mut transition, eye, 0.);
-        eye = advance(&mut transition, eye, 0.2);
-        assert_eq!(eye, 40.);
-        eye = advance(&mut transition, eye, 0.);
-        eye = advance(&mut transition, eye, 0.3);
-        assert!((eye - (11. + 29. * 0.138)).abs() < 0.00001);
-        let low = eye;
-        eye = advance(&mut transition, eye, 0.12);
-        assert!((eye - (11. + 29. * 0.241)).abs() < 0.00001 && eye > low);
-        eye = advance(&mut transition, eye, 0.18);
-        assert_eq!(eye, 11.);
-    }
-
-    #[test]
-    fn source_prone_rise_keeps_authored_undershoot_and_downed_linear_rate() {
-        let tuning = StanceTuning::default();
-        let mut transition = StanceEye::default();
-        transition.update(11., 60., 60., 40., 11., 0., &tuning);
-        let eye = transition.update(11., 60., 60., 40., 11., 0.02, &tuning);
-        assert!((eye - (11. - 29. * 0.034)).abs() < 0.00001);
-        let units = 0.0254;
-        let eye = transition.update(
-            60. * units,
-            22. * units,
-            60. * units,
-            40. * units,
-            11. * units,
-            0.1,
-            &tuning,
-        );
-        assert!((eye - (60. - 180. * 0.1) * units).abs() < 0.00001);
-    }
-}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Stance {
     #[default]

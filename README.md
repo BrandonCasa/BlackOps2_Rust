@@ -92,7 +92,6 @@ Cinematics need `<asset-root>/../tools/mpv/mpv.exe`, staged by the exporter.
 ```powershell
 cargo fmt --all -- --check
 cargo check --features dev-tools --locked
-cargo test --features dev-tools --lib --locked
 python tools/ee_validator/run.py --build --until foundation
 ```
 

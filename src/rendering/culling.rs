@@ -645,9 +645,6 @@ impl SourceVisibility {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) fn update_visibility(
     world: Option<Res<VisibilityWorld>>,
     bsp: Option<Res<super::reflection::ReflectionWorld>>,

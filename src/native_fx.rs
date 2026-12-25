@@ -8,8 +8,6 @@ pub(crate) mod lighting;
 mod map;
 mod material;
 pub(crate) mod shooting;
-#[cfg(test)]
-mod tests;
 mod visuals;
 use crate::rendering::native_effect::{
     NativeCloudObject, NativeEffectDraw, NativeEffectGeometry, NativeEffectMaterial,

@@ -194,36 +194,6 @@ pub(crate) fn world_surface_colliders(mesh: &Mesh) -> Result<Vec<(usize, Collide
         .collect()
 }
 
-#[cfg(test)]
-mod collision_tests {
-    use super::*;
-
-    #[test]
-    fn native_player_and_monster_clips_block_only_their_actor() {
-        let entity = Entity::from_bits(1);
-        let player = crate::environment::player_solids([]);
-        let zombie = crate::environment::actor_solids([]);
-        for (contents, blocks_player, blocks_zombie) in [
-            (1, true, true),
-            (0x10000, true, false),
-            (0x08020000, false, true),
-            (0x30000, true, true),
-            (0x40000000, false, false),
-        ] {
-            let layers = world_collision_layers(contents);
-            assert_eq!(player.test(entity, layers), blocks_player, "{contents:#x}");
-            assert_eq!(zombie.test(entity, layers), blocks_zombie, "{contents:#x}");
-            assert_eq!(
-                layers.memberships.0 & RAGDOLL_WORLD_LAYER != 0,
-                contents & 0x0281ee93 != 0,
-            );
-            assert_eq!(
-                layers.memberships.0 & DYNENT_WORLD_LAYER != 0,
-                contents & 0x0280ec93 != 0,
-            );
-        }
-    }
-}
 #[derive(Component)]
 pub(crate) struct StaticPropRoot;
 

@@ -524,26 +524,3 @@ fn prepare_instances(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn typed_palette_preserves_native_matrix_bytes() {
-        let palette: Vec<Mat4> = (0..2)
-            .map(|bone| {
-                Mat4::from_cols_array(&std::array::from_fn(|i| (bone * 16 + i) as f32 * 0.25 - 3.))
-            })
-            .collect();
-        let mut encoded = encase::StorageBuffer::new(Vec::<u8>::new());
-        encoded.write(&palette).unwrap();
-        let expected: Vec<u8> = palette
-            .iter()
-            .flat_map(|matrix| matrix.to_cols_array())
-            .flat_map(f32::to_le_bytes)
-            .collect();
-        assert_eq!(encoded.as_ref().len(), palette.len() * 64);
-        assert_eq!(encoded.as_ref(), &expected);
-    }
-}

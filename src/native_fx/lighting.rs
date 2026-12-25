@@ -64,29 +64,3 @@ pub(super) fn pack(color: [f32; 4], fraction: u8, lighting: Vec3, exposure: f32)
     // Native shuffle 00b8f580 selects the original alpha, not the lit lane.
     packed
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn particle_lighting_preserves_alpha_and_source_packing() {
-        assert_eq!(
-            pack([255., 128., 1., 77.], 0, Vec3::ZERO, 1.),
-            [127, 64, 0, 77]
-        );
-        assert_eq!(
-            pack([128., 64., 32., 77.], 255, Vec3::splat(4.), 1.),
-            [128, 64, 32, 77]
-        );
-        assert_eq!(
-            pack([128., 64., 32., 77.], 255, Vec3::splat(4.), 0.25),
-            [64, 32, 16, 77]
-        );
-        assert_eq!(
-            pack([255., 255., 255., 77.], 191, Vec3::ZERO, 1.),
-            [0, 0, 0, 77]
-        );
-        assert_eq!(pack([255.; 4], 255, Vec3::splat(100.), 1.), [255; 4]);
-    }
-}

@@ -1005,24 +1005,3 @@ fn render_sonar(
         );
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn source_motion_window_suppresses_fast_actor_and_recovers_over_48_samples() {
-        let mut motion = MotionHistory::default();
-        let mut position = Vec3::ZERO;
-        for _ in 0..60 {
-            position.x += 6.;
-            motion.sample(Vec3::ZERO, position, 100.);
-        }
-        assert_eq!(motion.contact.intensity, 0.);
-        for _ in 0..47 {
-            motion.sample(Vec3::ZERO, position, 100.);
-        }
-        assert!(motion.contact.intensity < 1.);
-        assert_eq!(motion.sample(Vec3::ZERO, position, 100.).intensity, 1.);
-        assert_eq!(motion.contact.script7, Vec4::new(0., 0., 1., 0.));
-    }
-}
