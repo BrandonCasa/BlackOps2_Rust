@@ -104,21 +104,9 @@ fn shade_specular(input: Varyings) -> vec4<f32> {
         reflection_probe, reflection_sampler);
 }
 
-fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
-
 @fragment
 fn fragment(input: Varyings) -> NativeOutput {
     return native_output(shade(input, false));
-}
-
-@fragment
-fn fragment_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade(input, false));
 }
 
 @fragment
@@ -127,18 +115,8 @@ fn fragment_reveal(input: Varyings) -> NativeOutput {
 }
 
 @fragment
-fn fragment_reveal_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_reveal(input));
-}
-
-@fragment
 fn fragment_reveal_specular(input: Varyings) -> NativeOutput {
     return native_output(shade_reveal_specular(input));
-}
-
-@fragment
-fn fragment_reveal_specular_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_reveal_specular(input));
 }
 
 @fragment
@@ -147,11 +125,4 @@ fn fragment_specular(input: Varyings) -> NativeOutput {
 }
 
 @fragment
-fn fragment_specular_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_specular(input));
-}
-
-@fragment
 fn fragment_selected(input: Varyings) -> NativeOutput { return native_output(shade(input, true)); }
-@fragment
-fn fragment_selected_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade(input, true)); }

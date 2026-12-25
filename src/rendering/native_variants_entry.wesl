@@ -259,76 +259,37 @@ fn shade_geometric_layer(input: GeometricLayerVaryings) -> vec4<f32> {
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
-
 @fragment
 fn fragment_base_specular_layer(input: LayerVaryings) -> NativeOutput {
     return native_output(shade_base_specular_layer(input));
-}
-@fragment
-fn fragment_base_specular_layer_srgb(input: LayerVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_base_specular_layer(input));
 }
 @fragment
 fn fragment_base_specular_reveal_layer(input: LayerVaryings) -> NativeOutput {
     return native_output(shade_base_specular_reveal_layer(input));
 }
 @fragment
-fn fragment_base_specular_reveal_layer_srgb(input: LayerVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_base_specular_reveal_layer(input));
-}
-@fragment
 fn fragment_base_specular_three_layer_reveal(input: ThreeLayerVaryings) -> NativeOutput {
     return native_output(shade_base_specular_three_layer_reveal(input));
-}
-@fragment
-fn fragment_base_specular_three_layer_reveal_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_base_specular_three_layer_reveal(input));
 }
 @fragment
 fn fragment_base_specular_three_layer_double_reveal(input: ThreeLayerVaryings) -> NativeOutput {
     return native_output(shade_base_specular_three_layer_double_reveal(input));
 }
 @fragment
-fn fragment_base_specular_three_layer_double_reveal_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_base_specular_three_layer_double_reveal(input));
-}
-@fragment
 fn fragment_no_base_gloss_reveal_layer(input: LayerVaryings) -> NativeOutput {
     return native_output(shade_no_base_gloss_reveal_layer(input));
-}
-@fragment
-fn fragment_no_base_gloss_reveal_layer_srgb(input: LayerVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_no_base_gloss_reveal_layer(input));
 }
 @fragment
 fn fragment_diffuse_layer(input: DiffuseLayerVaryings) -> NativeOutput {
     return native_output(shade_diffuse_layer(input));
 }
 @fragment
-fn fragment_diffuse_layer_srgb(input: DiffuseLayerVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_diffuse_layer(input));
-}
-@fragment
 fn fragment_diffuse_reveal_layer(input: DiffuseLayerVaryings) -> NativeOutput {
     return native_output(shade_diffuse_reveal_layer(input));
 }
 @fragment
-fn fragment_diffuse_reveal_layer_srgb(input: DiffuseLayerVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_diffuse_reveal_layer(input));
-}
-@fragment
 fn fragment_geometric_layer(input: GeometricLayerVaryings) -> NativeOutput {
     return native_output(shade_geometric_layer(input));
-}
-@fragment
-fn fragment_geometric_layer_srgb(input: GeometricLayerVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_geometric_layer(input));
 }
 
 struct DiffuseColorInput {
@@ -405,11 +366,7 @@ fn shade_diffuse_double_multiply(input: DiffuseColorVaryings) -> vec4<f32> {
 @fragment
 fn fragment_diffuse_multiply(input: DiffuseColorVaryings) -> NativeOutput { return native_output(shade_diffuse_multiply(input)); }
 @fragment
-fn fragment_diffuse_multiply_srgb(input: DiffuseColorVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_diffuse_multiply(input)); }
-@fragment
 fn fragment_diffuse_double_multiply(input: DiffuseColorVaryings) -> NativeOutput { return native_output(shade_diffuse_double_multiply(input)); }
-@fragment
-fn fragment_diffuse_double_multiply_srgb(input: DiffuseColorVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_diffuse_double_multiply(input)); }
 
 struct ColorThreeInput {
     @location(0) position: vec4<f32>,
@@ -450,13 +407,9 @@ fn shade_color_three_specular(input: ThreeLayerVaryings) -> vec4<f32> {
 }
 @fragment
 fn fragment_color_three_reveal(input: ThreeLayerVaryings) -> NativeOutput { return native_output(shade_color_three_reveal(input)); }
-@fragment
-fn fragment_color_three_reveal_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_color_three_reveal(input)); }
 
 @fragment
 fn fragment_color_three_specular(input: ThreeLayerVaryings) -> NativeOutput { return native_output(shade_color_three_specular(input)); }
-@fragment
-fn fragment_color_three_specular_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_color_three_specular(input)); }
 
 fn shade_color_three_normal(input: ThreeLayerVaryings) -> vec4<f32> {
     return native_world_color_three_layer_normal_fragment(source_three(input), scene,
@@ -466,8 +419,6 @@ fn shade_color_three_normal(input: ThreeLayerVaryings) -> vec4<f32> {
 }
 @fragment
 fn fragment_color_three_normal(input: ThreeLayerVaryings) -> NativeOutput { return native_output(shade_color_three_normal(input)); }
-@fragment
-fn fragment_color_three_normal_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_color_three_normal(input)); }
 
 fn shade_reveal_overlay(input: ThreeLayerVaryings, additive: bool) -> vec4<f32> {
     return native_world_reveal_overlay_fragment(source_three(input), scene, reveal, additive, vec4<f32>(1.0),
@@ -477,13 +428,9 @@ fn shade_reveal_overlay(input: ThreeLayerVaryings, additive: bool) -> vec4<f32> 
 }
 @fragment
 fn fragment_reveal_multiply(input: ThreeLayerVaryings) -> NativeOutput { return native_output(shade_reveal_overlay(input, false)); }
-@fragment
-fn fragment_reveal_multiply_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_reveal_overlay(input, false)); }
 
 @fragment
 fn fragment_reveal_add(input: ThreeLayerVaryings) -> NativeOutput { return native_output(shade_reveal_overlay(input, true)); }
-@fragment
-fn fragment_reveal_add_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_reveal_overlay(input, true)); }
 
 @vertex
 fn vertex_diffuse_three(input: ColorThreeInput) -> ThreeLayerVaryings {
@@ -520,11 +467,7 @@ fn diffuse_reveal_multiply(input: ThreeLayerVaryings) -> vec4<f32> {
 @fragment
 fn fragment_diffuse_layer_multiply(input: ThreeLayerVaryings) -> NativeOutput { return native_output(diffuse_layer_multiply(input)); }
 @fragment
-fn fragment_diffuse_layer_multiply_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(diffuse_layer_multiply(input)); }
-@fragment
 fn fragment_diffuse_reveal_multiply(input: ThreeLayerVaryings) -> NativeOutput { return native_output(diffuse_reveal_multiply(input)); }
-@fragment
-fn fragment_diffuse_reveal_multiply_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(diffuse_reveal_multiply(input)); }
 
 fn shade_layer_add(input: ThreeLayerVaryings) -> vec4<f32> {
     return native_world_layer_add_fragment(source_three(input), scene,
@@ -534,8 +477,6 @@ fn shade_layer_add(input: ThreeLayerVaryings) -> vec4<f32> {
 }
 @fragment
 fn fragment_layer_add(input: ThreeLayerVaryings) -> NativeOutput { return native_output(shade_layer_add(input)); }
-@fragment
-fn fragment_layer_add_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_layer_add(input)); }
 
 fn shade_three_normals(input: ThreeLayerVaryings) -> vec4<f32> {
     return native_world_three_normals_fragment(source_three(input), scene,
@@ -545,8 +486,6 @@ fn shade_three_normals(input: ThreeLayerVaryings) -> vec4<f32> {
 }
 @fragment
 fn fragment_three_normals(input: ThreeLayerVaryings) -> NativeOutput { return native_output(shade_three_normals(input)); }
-@fragment
-fn fragment_three_normals_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_three_normals(input)); }
 
 fn shade_retained_specular(input: ThreeLayerVaryings) -> vec4<f32> {
     return native_world_three_layer_retained_specular_fragment(source_three(input), scene, double_reveal,
@@ -557,8 +496,6 @@ fn shade_retained_specular(input: ThreeLayerVaryings) -> vec4<f32> {
 }
 @fragment
 fn fragment_retained_specular(input: ThreeLayerVaryings) -> NativeOutput { return native_output(shade_retained_specular(input)); }
-@fragment
-fn fragment_retained_specular_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_retained_specular(input)); }
 
 @vertex
 fn vertex_color_overlays(input: DiffuseDoubleColorInput) -> ThreeLayerVaryings {
@@ -579,11 +516,7 @@ fn shade_color_overlays(input: ThreeLayerVaryings, add_multiply: bool) -> vec4<f
 @fragment
 fn fragment_color_double_blend(input: ThreeLayerVaryings) -> NativeOutput { return native_output(shade_color_overlays(input, false)); }
 @fragment
-fn fragment_color_double_blend_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_color_overlays(input, false)); }
-@fragment
 fn fragment_color_add_multiply(input: ThreeLayerVaryings) -> NativeOutput { return native_output(shade_color_overlays(input, true)); }
-@fragment
-fn fragment_color_add_multiply_srgb(input: ThreeLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_color_overlays(input, true)); }
 
 @group(2) @binding(26) var color_map3: texture_2d<f32>;
 @group(2) @binding(27) var color_sampler3: sampler;
@@ -639,5 +572,3 @@ fn shade_four_layer(input: FourLayerVaryings) -> vec4<f32> {
 }
 @fragment
 fn fragment_four_layer(input: FourLayerVaryings) -> NativeOutput { return native_output(shade_four_layer(input)); }
-@fragment
-fn fragment_four_layer_srgb(input: FourLayerVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_four_layer(input)); }

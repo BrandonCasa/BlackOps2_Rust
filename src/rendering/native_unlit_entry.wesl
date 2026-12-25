@@ -51,8 +51,6 @@ fn shade_lava(input: LavaVaryings) -> vec4<f32> {
 }
 @fragment
 fn fragment_lava(input: LavaVaryings) -> NativeOutput { return native_output(shade_lava(input)); }
-@fragment
-fn fragment_lava_srgb(input: LavaVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_lava(input)); }
 
 struct WallbuyInput {
     @location(0) position: vec4<f32>,
@@ -77,8 +75,6 @@ fn shade_wallbuy(input: WallbuyVaryings) -> vec4<f32> {
 }
 @fragment
 fn fragment_wallbuy(input: WallbuyVaryings) -> NativeOutput { return native_output(shade_wallbuy(input)); }
-@fragment
-fn fragment_wallbuy_srgb(input: WallbuyVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_wallbuy(input)); }
 
 struct Input {
     @location(0) position: vec3<f32>,
@@ -131,24 +127,12 @@ fn shade_decal_multiply(input: Varyings) -> vec4<f32> {
     return vec4<f32>(fma(vec3<f32>(opacity), delta, vec3<f32>(1.0)), opacity);
 }
 
-fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
 @fragment
 fn fragment_add(input: Varyings) -> NativeOutput { return native_output(shade_add(input)); }
 @fragment
-fn fragment_add_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_add(input)); }
-@fragment
 fn fragment_decal_add(input: Varyings) -> NativeOutput { return native_output(shade_decal_add(input)); }
 @fragment
-fn fragment_decal_add_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_decal_add(input)); }
-@fragment
 fn fragment_decal_multiply(input: Varyings) -> NativeOutput { return native_output(shade_decal_multiply(input)); }
-@fragment
-fn fragment_decal_multiply_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_decal_multiply(input)); }
 
 fn shade_replace(input: Varyings) -> vec4<f32> {
     let color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_fog.xy) * input.color;
@@ -158,5 +142,3 @@ fn shade_replace(input: Varyings) -> vec4<f32> {
 }
 @fragment
 fn fragment_replace(input: Varyings) -> NativeOutput { return native_output(shade_replace(input)); }
-@fragment
-fn fragment_replace_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_replace(input)); }

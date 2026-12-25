@@ -80,21 +80,9 @@ fn shade_add(input: Varyings) -> vec4<f32> {
         lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
-
 @fragment
 fn fragment_multiply(input: Varyings) -> NativeOutput {
     return native_output(shade_multiply(input));
-}
-
-@fragment
-fn fragment_multiply_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_multiply(input));
 }
 
 @fragment
@@ -103,16 +91,6 @@ fn fragment_blend(input: Varyings) -> NativeOutput {
 }
 
 @fragment
-fn fragment_blend_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_blend(input));
-}
-
-@fragment
 fn fragment_add(input: Varyings) -> NativeOutput {
     return native_output(shade_add(input));
-}
-
-@fragment
-fn fragment_add_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_add(input));
 }
