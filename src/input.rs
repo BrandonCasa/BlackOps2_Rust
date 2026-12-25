@@ -250,9 +250,12 @@ pub(crate) fn collect(
         || settings.aim_mode != actions.settings.aim_mode
         || settings.crouch_mode != actions.settings.crouch_mode
         || settings.sprint_mode != actions.settings.sprint_mode;
+    // Actions only reads bindings and press modes from this snapshot.
+    if mappings_changed {
+        actions.settings = settings.clone();
+    }
     if !active || mappings_changed {
         input.clear();
-        actions.settings = settings.clone();
         actions.reset(
             &keys,
             &mouse,
@@ -263,9 +266,6 @@ pub(crate) fn collect(
         motion.clear();
         wheel.clear();
         return;
-    }
-    if *settings != actions.settings {
-        actions.settings = settings.clone();
     }
     for event in key_events.read().filter(|e| !e.repeat) {
         if event.key_code == KeyCode::Enter
