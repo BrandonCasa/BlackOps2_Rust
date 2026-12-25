@@ -14,7 +14,7 @@ use bevy::{
 
 use super::{
     animation::{self, AnimatedBlas},
-    materials::MaterialKey,
+    materials::{MaterialKey, RECORD_SIZE},
 };
 use crate::rendering::{
     native::{NativeWorldGeometry, PreparedNativeGeometry},
@@ -538,7 +538,9 @@ pub(super) fn build(
     }
     let material_count =
         scene.rigid_material_count + animated.instances.iter().map(|i| i.2.len()).sum::<usize>();
-    if material_count >= 1 << 24 || material_count as u64 * 32 > super::storage_limit(&limits) {
+    if material_count >= 1 << 24
+        || material_count as u64 * RECORD_SIZE > super::storage_limit(&limits)
+    {
         warn_once!("Ray material table exceeds GPU addressing limits");
         scene.tlas = None;
         return;
