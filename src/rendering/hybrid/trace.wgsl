@@ -558,7 +558,12 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
 
     // Keep authored indirect fill from the lightmaps and native refraction
     // under the water reflection. The recovered film stage expects E^2.
-    let fill = select(0.25, transmission, water);
+    // The weapon uses its own depth range and authored viewmodel lights.
+    // Preserve that rig. Let traced direct lighting displace more of the
+    // baked term on sun-facing terrain than on indirectly lit walls.
+    let facing = saturate(dot(n, view.sun_direction.xyz));
+    let diffuse_fill = select(mix(0.78, 0.25, facing), 1.0, z > 63.0 / 64.0);
+    let fill = select(diffuse_fill, transmission, water);
     let base = native_color * mix(fill, 1.0, surface.a);
     let color = base + (filtered + direct * (exposure * attenuation)) * (1.0 - surface.a);
     textureStore(hdr, pixel, vec4f(color, path.distance));
