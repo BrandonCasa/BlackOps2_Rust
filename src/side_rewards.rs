@@ -166,7 +166,7 @@ fn fires(
     server: Res<AssetServer>,
     mut hits: MessageReader<crate::environment::support::EnvironmentalHit>,
     triggers: Query<&crate::environment::triggers::MapTrigger>,
-    players: Query<&crate::weapons::WeaponInventory, With<Player>>,
+    players: Query<(), With<Player>>,
 ) {
     if let Some(round) = state.blood_round {
         if session.round <= round || weather.kind == crate::environment::weather::WeatherKind::Rain
@@ -181,15 +181,7 @@ fn fires(
         state.fires_out = [false; 3];
     }
     for hit in hits.read() {
-        let Ok(inventory) = players.get(hit.attacker) else {
-            continue;
-        };
-        if !inventory.active().is_some_and(|w| {
-            matches!(
-                w.definition.0.as_str(),
-                "weapon.staff_water_zm" | "weapon.staff_water_upgraded_zm"
-            )
-        }) {
+        if !hit.weapon.0.starts_with("weapon.staff_water_") || !players.contains(hit.attacker) {
             continue;
         }
         let Ok(trigger) = triggers.get(hit.target) else {
