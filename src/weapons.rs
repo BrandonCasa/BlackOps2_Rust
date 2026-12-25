@@ -1670,6 +1670,9 @@ impl WeaponInventory {
             .flatten()
             .find(|weapon| weapon.definition == definition.id)
         {
+            if let Some(left) = &mut weapon.left_magazine {
+                *left = left.saturating_sub(magazine_used.saturating_sub(weapon.magazine));
+            }
             weapon.magazine = weapon.magazine.saturating_sub(magazine_used);
         }
     }
