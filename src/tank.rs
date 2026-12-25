@@ -401,6 +401,17 @@ mod trigger_tests {
     }
 
     #[test]
+    fn flame_cone_follows_the_nozzle_across_the_map() {
+        for z in [-70., 70.] {
+            let nozzle = Vec3::new(10., 1.8, z);
+            let ahead = nozzle + Vec3::NEG_Z * 2.;
+            assert!(in_flame_cone(nozzle, Vec3::NEG_Z, ahead));
+            assert!(!in_flame_cone(nozzle, Vec3::NEG_Z, ahead + Vec3::X));
+            assert!(!in_flame_cone(nozzle, Vec3::NEG_Z, nozzle));
+        }
+    }
+
+    #[test]
     fn church_tank_model_uses_the_native_start_node_origin_and_heading() {
         let body = source::initial_pose();
         let model = body.mul_transform(model_offset());
@@ -1007,6 +1018,12 @@ fn board(
         }
     }
 }
+fn in_flame_cone(tag: Vec3, forward: Vec3, target: Vec3) -> bool {
+    let offset = target.xz() - tag.xz();
+    let direction = forward.xz();
+    offset.distance_squared(direction * 2.032) <= 2.032_f32.powi(2)
+        && direction.dot(offset.normalize_or_zero()) >= 0.95
+}
 fn flames(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -1077,14 +1094,12 @@ fn flames(
             continue;
         }
         let (tag, forward) = tag_pose(pose, index);
-        let kill = tag + forward * 2.032;
         let targets: Vec<_> = zombies
             .iter()
             .filter(|(_, p, h, _, m, _)| {
                 h.state() == LifeState::ActorAlive
                     && m.is_none()
-                    && p.translation.xz().distance_squared(kill.xz()) <= 2.032_f32.powi(2)
-                    && forward.dot(p.translation) >= 0.95
+                    && in_flame_cone(tag, forward, p.translation)
             })
             .map(|(e, _, _, _, _, _)| e)
             .collect();
