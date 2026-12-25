@@ -192,7 +192,7 @@ impl LightGrid {
         let height = u16_at(&self.raw, header + 6);
         let mut col = cell[d.col_axis].wrapping_sub(u32::from(u16_at(&self.raw, header)));
         let z = cell[2].wrapping_sub(zmin);
-        if width < col.wrapping_add(1) {
+        if width == 0 || width < col.wrapping_add(1) {
             return [None; 4];
         }
         if u32::from(height) < z.wrapping_add(1) {
@@ -205,11 +205,12 @@ impl LightGrid {
         let mut at = header + 12;
         if col == u32::MAX {
             let right = self.pair(at, height, first, z);
-            if z < self.height_offset(at, height) {
+            if self.raw[at + 1] != 0 && z < self.height_offset(at, height) {
                 *fallback = 0;
             }
             return [None, None, right[0], right[1]];
         }
+        let remaining = width - col;
         while u32::from(self.raw[at]) <= col {
             let columns = u32::from(self.raw[at]);
             first += columns as usize * usize::from(self.raw[at + 1]);
@@ -220,7 +221,8 @@ impl LightGrid {
         let samples = usize::from(self.raw[at + 1]);
         let next = at + self.run_stride(at, height);
         if samples == 0 {
-            if self.raw[next + 1] != 0
+            if columns - col < remaining
+                && self.raw[next + 1] != 0
                 && z < u32::from(self.raw[next + 1]) + self.height_offset(next, height)
             {
                 *fallback = 0;
@@ -231,7 +233,7 @@ impl LightGrid {
         let left = self.pair(at, height, first + col as usize * samples, z);
         let right = if col + 1 < columns {
             self.pair(at, height, first + (col as usize + 1) * samples, z)
-        } else if cell[d.col_axis] + 1 == u32::from(u16_at(&self.raw, header)) + width {
+        } else if remaining == 1 {
             [None; 2]
         } else {
             self.pair(next, height, first + columns as usize * samples, z)
