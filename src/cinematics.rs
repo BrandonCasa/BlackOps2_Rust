@@ -193,6 +193,18 @@ impl Sequence {
     }
 }
 
+fn send_command(pipe: &mut File, command: serde_json::Value) {
+    // mpv can close the pipe after a keybind or EOF, before try_wait sees the exit.
+    if let Err(error) = writeln!(pipe, "{{\"command\":{command}}}") {
+        // Windows may also return ERROR_NO_DATA or ERROR_PIPE_NOT_CONNECTED.
+        let disconnected = error.kind() == std::io::ErrorKind::BrokenPipe
+            || cfg!(windows) && matches!(error.raw_os_error(), Some(232 | 233));
+        if !disconnected {
+            panic!("cinematic command failed: {error}");
+        }
+    }
+}
+
 fn advance(
     state: Res<State<GameState>>,
     mut playback: ResMut<LoadingPlayback>,
@@ -255,12 +267,10 @@ fn advance(
     }
     if video.connection.is_none() {
         if let Ok(mut pipe) = OpenOptions::new().read(true).write(true).open(&video.pipe) {
-            writeln!(
-                pipe,
-                "{}",
-                serde_json::json!({"command":["show-text", "Loading world...", 600000]})
-            )
-            .expect("cinematic loading prompt");
+            send_command(
+                &mut pipe,
+                serde_json::json!(["show-text", "Loading world...", 600000]),
+            );
             video.connection = Some(pipe);
         }
     }
@@ -277,24 +287,14 @@ fn advance(
         if let Some(pipe) = video.connection.as_mut() {
             let binding = if skippable { "quit" } else { "ignore" };
             for key in ["ESC", "SPACE"] {
-                writeln!(
-                    pipe,
-                    "{}",
-                    serde_json::json!({"command":["keybind", key, binding]})
-                )
-                .expect("cinematic skip binding");
+                send_command(pipe, serde_json::json!(["keybind", key, binding]));
             }
             let prompt = if skippable {
                 "ESC / SPACE   Skip"
             } else {
                 "Loading world..."
             };
-            writeln!(
-                pipe,
-                "{}",
-                serde_json::json!({"command":["show-text", prompt, 600000]})
-            )
-            .expect("cinematic skip prompt");
+            send_command(pipe, serde_json::json!(["show-text", prompt, 600000]));
             video.skip_enabled = skippable;
         }
     }
@@ -303,8 +303,7 @@ fn advance(
         && (keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::Space))
         && let Some(pipe) = video.connection.as_mut()
     {
-        writeln!(pipe, "{}", serde_json::json!({"command":["quit"]}))
-            .expect("skip cinematic from game window");
+        send_command(pipe, serde_json::json!(["quit"]));
     }
 }
 fn close(
