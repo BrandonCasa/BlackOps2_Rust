@@ -187,21 +187,9 @@ fn shade_geometric_specular(input: GeometricSpecularVaryings, blended: bool) -> 
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler, blended);
 }
 
-fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
-
 @fragment
 fn fragment_diffuse(input: DiffuseVaryings) -> NativeOutput {
     return native_output(shade_diffuse(input, false, false));
-}
-
-@fragment
-fn fragment_diffuse_srgb(input: DiffuseVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_diffuse(input, false, false));
 }
 
 @fragment
@@ -210,18 +198,8 @@ fn fragment_specular(input: SpecularVaryings) -> NativeOutput {
 }
 
 @fragment
-fn fragment_specular_srgb(input: SpecularVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_specular(input, false, false));
-}
-
-@fragment
 fn fragment_geometric_specular(input: GeometricSpecularVaryings) -> NativeOutput {
     return native_output(shade_geometric_specular(input, false));
-}
-
-@fragment
-fn fragment_geometric_specular_srgb(input: GeometricSpecularVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_geometric_specular(input, false));
 }
 
 @vertex
@@ -271,34 +249,17 @@ fn fragment_geometric_diffuse(input: GeometricSpecularVaryings) -> NativeOutput 
 }
 
 @fragment
-fn fragment_geometric_diffuse_srgb(input: GeometricSpecularVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_geometric_diffuse(input, false));
-}
-
-@fragment
 fn fragment_diffuse_cutout(input: DiffuseVaryings) -> NativeOutput {
     return native_output(shade_diffuse(input, true, false));
-}
-@fragment
-fn fragment_diffuse_cutout_srgb(input: DiffuseVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_diffuse(input, true, false));
 }
 @fragment
 fn fragment_specular_cutout(input: SpecularVaryings) -> NativeOutput {
     return native_output(shade_specular(input, true, false));
 }
-@fragment
-fn fragment_specular_cutout_srgb(input: SpecularVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_specular(input, true, false));
-}
 
 @fragment
 fn fragment_specular_blend(input: SpecularVaryings) -> NativeOutput {
     return native_output(shade_specular(input, false, true));
-}
-@fragment
-fn fragment_specular_blend_srgb(input: SpecularVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_specular(input, false, true));
 }
 
 // Fog and lit RGB both use opacity before square-root encoding.
@@ -307,42 +268,22 @@ fn fragment_diffuse_blend(input: DiffuseVaryings) -> NativeOutput {
     return native_output(shade_diffuse(input, false, true));
 }
 @fragment
-fn fragment_diffuse_blend_srgb(input: DiffuseVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_diffuse(input, false, true));
-}
-@fragment
 fn fragment_geometric_diffuse_blend(input: GeometricSpecularVaryings) -> NativeOutput {
     return native_output(shade_geometric_diffuse(input, true));
 }
 @fragment
-fn fragment_geometric_diffuse_blend_srgb(input: GeometricSpecularVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_geometric_diffuse(input, true));
-}
-@fragment
 fn fragment_geometric_specular_blend(input: GeometricSpecularVaryings) -> NativeOutput {
     return native_output(shade_geometric_specular(input, true));
-}
-@fragment
-fn fragment_geometric_specular_blend_srgb(input: GeometricSpecularVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_geometric_specular(input, true));
 }
 
 @fragment
 fn fragment_specular_reveal(input: SpecularVaryings) -> NativeOutput {
     return native_output(shade_specular_reveal(input));
 }
-@fragment
-fn fragment_specular_reveal_srgb(input: SpecularVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_specular_reveal(input));
-}
 
 @fragment
 fn fragment_diffuse_reveal(input: DiffuseVaryings) -> NativeOutput {
     return native_output(shade_diffuse_reveal(input));
-}
-@fragment
-fn fragment_diffuse_reveal_srgb(input: DiffuseVaryings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_diffuse_reveal(input));
 }
 
 fn shade_geometric_gloss(input: GeometricSpecularVaryings) -> vec4<f32> {
@@ -351,5 +292,3 @@ fn shade_geometric_gloss(input: GeometricSpecularVaryings) -> vec4<f32> {
 }
 @fragment
 fn fragment_geometric_gloss(input: GeometricSpecularVaryings) -> NativeOutput { return native_output(shade_geometric_gloss(input)); }
-@fragment
-fn fragment_geometric_gloss_srgb(input: GeometricSpecularVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_geometric_gloss(input)); }

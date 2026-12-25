@@ -98,29 +98,12 @@ fn shade_double_reveal(input: Varyings) -> vec4<f32> {
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
-
 @fragment
 fn fragment(input: Varyings) -> NativeOutput {
     return native_output(shade(input));
 }
 
 @fragment
-fn fragment_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade(input));
-}
-
-@fragment
 fn fragment_double_reveal(input: Varyings) -> NativeOutput {
     return native_output(shade_double_reveal(input));
-}
-
-@fragment
-fn fragment_double_reveal_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    return attachment_srgb(shade_double_reveal(input));
 }

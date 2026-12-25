@@ -1532,7 +1532,6 @@ impl NativePipeline {
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct NativePipelineKey {
     hybrid: bool,
-    target: TextureFormat,
     samples: u32,
     state: NativeWorldState,
     family: NativeWorldFamily,
@@ -1813,11 +1812,6 @@ impl SpecializedRenderPipeline for NativePipeline {
             (NativeWorldFamily::GeometricSpecular, true) => "fragment_geometric_specular_blend",
             _ => fragment,
         };
-        let fragment = if key.target.is_srgb() {
-            format!("{fragment}_srgb")
-        } else {
-            fragment.to_owned()
-        };
         RenderPipelineDescriptor {
             label: Some("T6 lightmapped world".into()),
             layout: vec![
@@ -1833,9 +1827,9 @@ impl SpecializedRenderPipeline for NativePipeline {
             },
             fragment: Some(super::hybrid::gbuffer::fragment(
                 shader,
-                &fragment,
+                fragment,
                 ColorTargetState {
-                    format: key.target,
+                    format: super::frame::NATIVE_COLOR_FORMAT,
                     blend: key.state.blend,
                     write_mask: key.state.color_write,
                 },
@@ -2201,7 +2195,6 @@ pub(crate) fn queue_native_world(
             };
             let key = NativePipelineKey {
                 hybrid: super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent,
-                target: super::frame::NATIVE_COLOR_FORMAT,
                 samples: msaa.samples(),
                 state: surface.state,
                 family: material.family,

@@ -56,11 +56,3 @@ fn shade(input: Varyings) -> vec4<f32> {
 }
 @fragment
 fn fragment(input: Varyings) -> NativeOutput { return native_output(shade(input)); }
-@fragment
-fn fragment_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    let encoded = shade(input);
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
