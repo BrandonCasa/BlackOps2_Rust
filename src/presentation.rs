@@ -44,7 +44,7 @@ struct AttachmentHidden;
 struct FirstPerson {
     owner: Entity,
     weapon: WeaponId,
-    _shot_audio: Vec<Handle<AudioSource>>,
+    _weapon_audio: Vec<Handle<AudioSource>>,
 }
 #[derive(Component)]
 pub(crate) struct ViewModelGroup {
@@ -97,7 +97,8 @@ impl Rig {
         &'a self,
         player: &AnimationPlayer,
     ) -> Option<(Entity, bool, &'a ContentId, u64, f32, bool)> {
-        if !self.arms || self.knife || self.playback.is_none() {
+        let action = self.playback?;
+        if !self.arms || self.knife || self.phase.is_none() && action.equip_event().is_some() {
             return None;
         }
         let active = player.animation(self.main_node?)?;
@@ -236,7 +237,7 @@ fn spawn_viewmodels(
                     FirstPerson {
                         owner,
                         weapon: weapon.id.clone(),
-                        _shot_audio: definition.load_shot_audio(weapon, &server),
+                        _weapon_audio: definition.load_weapon_audio(weapon, &server),
                     },
                     Transform::from_translation(Vec3::from_array(weapon.view_offset))
                         .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
@@ -1007,17 +1008,6 @@ fn hand_action(
             };
         }
         WeaponSignal::Prime => WeaponAnimation::Prime,
-        WeaponSignal::Equip if empty && has(WeaponAnimation::EquipEmpty) => {
-            WeaponAnimation::EquipEmpty
-        }
-        WeaponSignal::Equip => WeaponAnimation::Equip,
-        WeaponSignal::FirstEquip => WeaponAnimation::FirstEquip,
-        WeaponSignal::QuickEquip if has(WeaponAnimation::QuickEquip) => WeaponAnimation::QuickEquip,
-        WeaponSignal::QuickEquip => WeaponAnimation::Equip,
-        WeaponSignal::Unequip if empty && has(WeaponAnimation::UnequipEmpty) => {
-            WeaponAnimation::UnequipEmpty
-        }
-        WeaponSignal::Unequip => WeaponAnimation::Unequip,
         WeaponSignal::Rechamber => WeaponAnimation::Rechamber,
         WeaponSignal::ReloadEmpty if has(WeaponAnimation::ReloadEmpty) => WeaponAnimation::ReloadEmpty,
         WeaponSignal::Reload | WeaponSignal::ReloadEmpty | WeaponSignal::ShellInsert => {
@@ -1026,7 +1016,7 @@ fn hand_action(
         WeaponSignal::ReloadStart => WeaponAnimation::ReloadStart,
         WeaponSignal::ReloadEnd => WeaponAnimation::ReloadEnd,
         WeaponSignal::Melee => WeaponAnimation::Melee,
-        _ => idle,
+        _ => weapon.equip_animation(signal, empty).unwrap_or(idle),
     };
     (action, None)
 }
@@ -1285,14 +1275,10 @@ fn animate(
                 .map_or(1., |a| a.seconds / source_duration);
             if rig.arms {
                 let event = match action {
-                    WeaponAnimation::Equip
-                    | WeaponAnimation::EquipEmpty
-                    | WeaponAnimation::QuickEquip => Some("equip"),
-                    WeaponAnimation::FirstEquip => Some("first_equip"),
-                    WeaponAnimation::Unequip | WeaponAnimation::UnequipEmpty => Some("unequip"),
                     WeaponAnimation::Prime => Some("prime"),
                     WeaponAnimation::Melee => Some("melee"),
                     WeaponAnimation::Fire if selected.is_some() => Some("throw"),
+                    _ if selected.is_some() => action.equip_event(),
                     _ => None,
                 };
                 if let Some(event) = event {

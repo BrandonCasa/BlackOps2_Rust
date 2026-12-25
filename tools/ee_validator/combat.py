@@ -9,7 +9,7 @@ def combat(client):
     shots, rifle_peak = ballista(client)
     staff_peak, lift, turn = wind_staff(client)
     if min(rifle_peak, staff_peak) <= 0.001:
-        raise ValidationFailure(f"Silent shot in mixer: Ballista {rifle_peak}, Wind {staff_peak}")
+        raise ValidationFailure(f"Low shot level in mixer: Ballista {rifle_peak}, Wind {staff_peak}")
     return {"ballista_shots": shots, "ballista_peak": rifle_peak, "wind_peak": staff_peak,
             "lift_m": lift, "turn_rad": turn}
 
@@ -67,7 +67,7 @@ def wind_staff(client):
 
     def orbiting(state):
         nonlocal motion, staff_peak
-        staff_peak = max(staff_peak, peak(state, "wpn_airstaff_fire_plr"))
+        staff_peak = max(staff_peak, peak(state, "wpn_airstaff_fire_plr_last"))
         for body in state["ragdolls"]:
             if not body["vortex"]:
                 continue

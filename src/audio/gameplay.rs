@@ -20,6 +20,94 @@ struct WeaponNotes {
     sampled: f32,
 }
 #[derive(Default)]
+struct EquipClock {
+    weapon: Option<crate::origins::WeaponId>,
+    sequence: u64,
+    clip: Option<usize>,
+    sampled: f32,
+}
+impl EquipClock {
+    fn update(
+        &mut self,
+        commands: &mut Commands,
+        game: &GameDefinition,
+        player: Entity,
+        inventory: &crate::weapons::WeaponInventory,
+    ) {
+        use crate::weapons::WeaponAction;
+        let Some(held) = inventory.active() else {
+            *self = Self::default();
+            return;
+        };
+        let switched = self.weapon.as_ref() != Some(&held.definition);
+        let source = SoundSource::attached(player);
+        if switched || self.sequence != inventory.sequence {
+            self.sequence = inventory.sequence;
+            self.clip = None;
+            self.sampled = -0.001;
+            if switched {
+                self.weapon = Some(held.definition.clone());
+            }
+            if !switched
+                && !matches!(
+                    inventory.action,
+                    WeaponAction::Equipping { .. } | WeaponAction::Unequipping { .. }
+                )
+            {
+                return;
+            }
+            let Some(weapon) = inventory.definition(&game.content.weapons) else {
+                return;
+            };
+            let action = weapon.equip_animation(inventory.signal, held.magazine == 0);
+            let event = action
+                .and_then(|action| action.equip_event())
+                .unwrap_or("equip");
+            binding(
+                commands,
+                game,
+                &format!("{}.{event}", held.definition.0),
+                source,
+            );
+            self.clip = action
+                .and_then(|action| weapon.animation_actions.get(&action))
+                .and_then(|id| {
+                    game.content
+                        .animations
+                        .iter()
+                        .position(|clip| clip.id == *id)
+                });
+        }
+        let Some(index) = self.clip else { return };
+        let (WeaponAction::Equipping {
+            remaining,
+            duration,
+        }
+        | WeaponAction::Unequipping {
+            remaining,
+            duration,
+            ..
+        }) = inventory.action
+        else {
+            return;
+        };
+        let clip = &game.content.animations[index];
+        let sample = if duration > 0. {
+            (1. - remaining / duration).clamp(0., 1.) * clip.seconds
+        } else {
+            clip.seconds
+        };
+        if let Some(notes) = game.audio.timelines.get(&clip.id.0) {
+            for note in notes {
+                if note.seconds > self.sampled && note.seconds <= sample {
+                    emit(commands, note.alias.clone(), source);
+                }
+            }
+        }
+        self.sampled = sample;
+    }
+}
+#[derive(Default)]
 struct ActorClock {
     position: Option<Vec3>,
     vocal: f32,
@@ -33,6 +121,7 @@ struct AudioJoints([Option<Entity>; 3]);
 #[derive(Resource, Default)]
 struct AudioState {
     player: Option<Entity>,
+    equip: EquipClock,
     actions: BTreeMap<Entity, WeaponNotes>,
     actors: BTreeMap<Entity, ActorClock>,
     loops: BTreeMap<String, Entity>,
@@ -40,8 +129,6 @@ struct AudioState {
     perks: BTreeSet<crate::origins::PerkId>,
     round: u32,
     intermission: bool,
-    health_heartbeat: f32,
-    health_heartbeat_wait: f32,
     downed: bool,
     downed_origin: Vec3,
     heartbeat: f32,
@@ -508,7 +595,10 @@ fn actors(
     )>,
     joints: Query<&GlobalTransform>,
     spatial: SpatialQuery,
-    surfaces: Query<(&crate::movement::physics::SurfaceFlags, Option<&SurfaceSound>)>,
+    surfaces: Query<(
+        &crate::movement::physics::SurfaceFlags,
+        Option<&SurfaceSound>,
+    )>,
 ) {
     let finished = playback
         .read()
@@ -821,7 +911,12 @@ fn note_crossings(
     }
 }
 const GAITS: [&str; 6] = [
-    "sprint", "run", "walk", "crouch_run", "crouch_walk", "prone_npc",
+    "sprint",
+    "run",
+    "walk",
+    "crouch_run",
+    "crouch_walk",
+    "prone_npc",
 ];
 
 fn gait(speed_squared: f32, sprint: bool, crouch: bool) -> usize {
@@ -881,12 +976,11 @@ fn world(
         }
         *state = AudioState {
             player: Some(player),
-            health_heartbeat: 2.2,
-            health_heartbeat_wait: 0.2,
             ammo_wait: 0.5,
             ..default()
         };
     }
+    state.equip.update(&mut commands, &game, player, inventory);
     let position = pose.translation;
     state.ammo_wait -= time.delta_secs();
     if state.ammo_wait <= 0. {
@@ -946,24 +1040,17 @@ fn world(
             wanted.insert(alias.clone(), (alias, source));
         }
     }
-    state.health_heartbeat -= time.delta_secs();
-    if state.health_heartbeat <= 0. && health.current().is_some_and(|health| health > 0) {
-        state.health_heartbeat += 0.2;
-        if health.current().unwrap() as f32 >= health.maximum() as f32 * 0.35 {
-            state.health_heartbeat_wait = 0.3;
-        } else {
-            emit(
-                &mut commands,
-                "mpl_player_heartbeat",
-                SoundSource::attached(player),
-            );
-            state.health_heartbeat += state.health_heartbeat_wait;
-            if state.health_heartbeat_wait <= 0.6 {
-                state.health_heartbeat_wait += 0.1;
-            }
-        }
-    }
     let downed = health.state() == LifeState::Downed;
+    if downed
+        || health
+            .current()
+            .is_some_and(|hp| hp > 0 && (hp as f32) < health.maximum() as f32 * 0.35)
+    {
+        wanted.insert(
+            "player.heartbeat".into(),
+            ("wpn_sniper_heartbeat".into(), SoundSource::attached(player)),
+        );
+    }
     if downed && !state.downed {
         state.downed_origin = position;
         state.heartbeat = 0.;
@@ -981,15 +1068,6 @@ fn world(
         );
         state.heartbeat -= time.delta_secs();
         if state.heartbeat <= 0. {
-            let heartbeat = emit(
-                &mut commands,
-                "chr_heart_beat",
-                SoundSource::attached(player),
-            );
-            commands.entity(heartbeat).insert(SoundControl {
-                volume: state.heartbeat_volume,
-                ..default()
-            });
             state.heartbeat += state.heartbeat_interval;
             state.heartbeat_interval = (state.heartbeat_interval * 1.05).min(2.);
             state.heartbeat_volume = (state.heartbeat_volume * 1.05).min(1.);
@@ -1011,7 +1089,11 @@ fn world(
     if !last_stand_ended && let Some(remaining) = state.revive_gasp.as_mut() {
         *remaining -= time.delta_secs();
         if *remaining <= 0. {
-            emit(&mut commands, "revive_gasp", SoundSource::attached(player));
+            emit(
+                &mut commands,
+                "chr_revive_gasp",
+                SoundSource::attached(player),
+            );
             state.revive_gasp = None;
         }
     }
@@ -1123,9 +1205,9 @@ fn world(
         );
     }
     if let Some(index) = portals.gramophone
-        && let Some((entity, _)) = targets.iter().find(|(_, target)| {
-            matches!(target, crate::portals::Target::Gramophone(i) if *i == index)
-        })
+        && let Some((entity, _)) = targets.iter().find(
+            |(_, target)| matches!(target, crate::portals::Target::Gramophone(i) if *i == index),
+        )
     {
         let alias = [
             "zmb_gramophone_main",
@@ -1156,20 +1238,7 @@ fn world(
             );
         }
     }
-    // Distant reverb can tie up seven of ten streams after room exit.
-    wanted.retain(|_, (alias, source)| {
-        let Some(definition) = game.audio.aliases.get(alias) else {
-            return false;
-        };
-        let SoundSource::World(origin) = source else {
-            return true;
-        };
-        definition.native.iter().any(|n| {
-            !n.spatial
-                || n.ignore_max_distance
-                || position.distance_squared(*origin) <= n.wet_distance[1].powi(2)
-        })
-    });
+    wanted.retain(|_, (alias, _)| game.audio.aliases.contains_key(alias));
     state.loops.retain(|key, e| {
         let keep = wanted.contains_key(key) && exists.contains(*e);
         if !keep && exists.contains(*e) {
@@ -1201,6 +1270,17 @@ fn world(
             }
             state.loops.insert(key, entity);
         }
+    }
+    if let Some(&heartbeat) = state.loops.get("player.heartbeat") {
+        let control = if downed {
+            SoundControl {
+                volume: state.heartbeat_volume,
+                pitch: 0.77 / state.heartbeat_interval,
+            }
+        } else {
+            SoundControl::default()
+        };
+        commands.entity(heartbeat).insert(control);
     }
 }
 fn perk_music(id: &str) -> Option<&'static str> {

@@ -1,5 +1,9 @@
 use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity, origins::ContentId};
-use bevy::{audio::AddAudioSource, prelude::*, transform::helper::TransformHelper};
+use bevy::{
+    audio::{AddAudioSource, AudioSinkPlayback, Volume},
+    prelude::*,
+    transform::helper::TransformHelper,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -309,13 +313,12 @@ impl Default for AudioSettings {
     }
 }
 impl AudioSettings {
-    pub(crate) fn gain(&self, channel: Channel) -> f32 {
-        self.master
-            * match channel {
-                Channel::Music => self.music,
-                Channel::Dialogue => self.dialogue,
-                _ => self.effects,
-            }
+    pub(crate) fn channel_gain(&self, channel: Channel) -> f32 {
+        match channel {
+            Channel::Music => self.music,
+            Channel::Dialogue => self.dialogue,
+            Channel::Effects | Channel::Ambience => self.effects,
+        }
     }
 }
 #[derive(Resource, Default)]
@@ -1448,7 +1451,7 @@ fn maintain(
         } else {
             0.
         };
-        let mut gain = settings.gain(sound.channel).powi(2) * ducks.gain(native.duck_group);
+        let mut gain = settings.channel_gain(sound.channel) * ducks.gain(native.duck_group);
         if native.spatial && native.obstruction > 0. && playing {
             if !semantic.accepted
                 || (entity.to_bits() as u32).wrapping_add(*obstruction_frame) & 3 == 0
@@ -1621,10 +1624,24 @@ fn route(
     streams: Res<Assets<AudioSource>>,
     mut room: ResMut<reverb::ListenerRoom>,
     mut buses: ResMut<Assets<reverb::RoomBus>>,
+    settings: Res<AudioSettings>,
+    mut output: Query<
+        (&mut PlaybackSettings, Option<&mut AudioSink>),
+        With<AudioPlayer<reverb::RoomBus>>,
+    >,
     mut pending: Query<(Entity, &PendingRoom, &mut SemanticPlayback, &PlayingSound)>,
     game: Option<Res<GameDefinition>>,
 ) {
     let Some(game) = game else { return };
+    let master = Volume::Linear(settings.master);
+    if settings.is_changed() {
+        for (mut playback, sink) in &mut output {
+            playback.volume = master;
+            if let Some(mut sink) = sink {
+                sink.set_volume(master);
+            }
+        }
+    }
     for (entity, pending, mut semantic, sound) in &mut pending {
         if matches!(
             server.get_load_state(pending.0.id()),
@@ -1643,7 +1660,7 @@ fn route(
                 commands.spawn((
                     SessionEntity,
                     AudioPlayer::<reverb::RoomBus>(bus),
-                    PlaybackSettings::ONCE,
+                    PlaybackSettings::ONCE.with_volume(master),
                 ));
             }
             semantic.voice = Some(voice);

@@ -69,6 +69,38 @@ impl SourceClip {
         Ok(())
     }
 }
+impl WeaponAnimation {
+    pub(crate) fn equip_event(self) -> Option<&'static str> {
+        match self {
+            Self::Equip | Self::EquipEmpty | Self::QuickEquip => Some("equip"),
+            Self::FirstEquip => Some("first_equip"),
+            Self::Unequip | Self::UnequipEmpty => Some("unequip"),
+            _ => None,
+        }
+    }
+}
+
+impl WeaponDefinition {
+    pub(crate) fn equip_animation(
+        &self,
+        signal: crate::weapons::WeaponSignal,
+        empty: bool,
+    ) -> Option<WeaponAnimation> {
+        use crate::weapons::WeaponSignal;
+        use WeaponAnimation::*;
+        let has = |action| self.animation_actions.contains_key(&action);
+        Some(match signal {
+            WeaponSignal::FirstEquip => FirstEquip,
+            WeaponSignal::QuickEquip if has(QuickEquip) => QuickEquip,
+            WeaponSignal::Equip if empty && has(EquipEmpty) => EquipEmpty,
+            WeaponSignal::Equip | WeaponSignal::QuickEquip => Equip,
+            WeaponSignal::Unequip if empty && has(UnequipEmpty) => UnequipEmpty,
+            WeaponSignal::Unequip => Unequip,
+            _ => return None,
+        })
+    }
+}
+
 fn canonical_clip(id: &mut ContentId) {
     if let Some((prefix, name)) = id.0.rsplit_once('.') {
         id.0 = format!("{prefix}.{}", name.to_ascii_lowercase());
@@ -355,6 +387,33 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             _ => text("meleeSwipeSoundPlayer"),
         };
         let shot = text("fireSoundPlayer");
+        let family = match name.split('_').next().unwrap_or(name) {
+            "c96" => "1911",
+            "mp44" => "ak47",
+            "thompson" => "tommy",
+            "fivesevendw" | "fivesevenlh" => "fiveseven",
+            "870mcs" | "ksg" | "srm1216" => "shotgun",
+            family => family,
+        };
+        let raise = format!("wpn_{family}_raise_plr");
+        let first_raise = format!("wpn_{family}_1straise_plr");
+        let equip = |key, specific: &str, alternate: &str| {
+            let declared = text(key);
+            match declared {
+                Some("fly_generic_raise_plr" | "fly_generic_first_raise_plr") => game
+                    .audio
+                    .aliases
+                    .get_key_value(specific)
+                    .or_else(|| game.audio.aliases.get_key_value(alternate))
+                    .map(|(name, _)| name.as_str())
+                    .or(declared),
+                Some("wpn_raygun_foley") => Some("wpn_weap_raise_plr"),
+                None if name.starts_with("raygun_mark2_") => Some("wpn_weap_raise_plr"),
+                _ => declared,
+            }
+        };
+        let equipped = equip("raiseSoundPlayer", &raise, &first_raise);
+        let first = equip("firstRaiseSoundPlayer", &first_raise, &raise).or(equipped);
         let reload = text("reloadSoundPlayer");
         for (event, alias) in [
             ("shot", shot),
@@ -362,8 +421,8 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ("start_fire", text("startFireSoundPlayer")),
             ("zoom", text("adsZoomSound")),
             ("dry_fire", text("emptyFireSoundPlayer")),
-            ("equip", text("raiseSoundPlayer")),
-            ("first_equip", text("firstRaiseSoundPlayer")),
+            ("equip", equipped),
+            ("first_equip", first),
             ("unequip", text("putawaySoundPlayer")),
             ("ads_enter", text("adsRaiseSoundPlayer")),
             ("ads_leave", text("adsLowerSoundPlayer")),
@@ -378,7 +437,8 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             let Some(alias) = alias else { continue };
             let alias = match alias {
                 _ if game.audio.aliases.contains_key(alias) => alias,
-                "wpn_waterstaff1straise_plr" | "wpn_airstaff_1straise_plr"
+                "wpn_waterstaff1straise_plr"
+                | "wpn_airstaff_1straise_plr"
                 | "wpn_tesla_1straise_plr" => "wpn_waterstaff_1straise_plr",
                 "wpn_airstaff_raise_plr" | "wpn_tesla_raise_plr" => "wpn_waterstaff_raise_plr",
                 "wpn_airstaff_pickup_plr" | "wpn_tesla_pickup_plr" => "wpn_waterstaff_pickup_plr",

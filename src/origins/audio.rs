@@ -32,7 +32,7 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) {
 }
 
 impl GameDefinition {
-    pub(crate) fn load_shot_audio(
+    pub(crate) fn load_weapon_audio(
         &self,
         weapon: &WeaponDefinition,
         server: &AssetServer,
@@ -44,9 +44,24 @@ impl GameDefinition {
             if !visited.insert(&weapon.id) {
                 continue;
             }
-            for event in ["shot", "last_shot", "start_fire", "dry_fire"] {
+            for event in [
+                "shot",
+                "last_shot",
+                "start_fire",
+                "dry_fire",
+                "equip",
+                "first_equip",
+                "unequip",
+            ] {
                 if let Some(alias) = self.audio.bindings.get(&format!("{}.{event}", weapon.id.0)) {
                     aliases.push(alias.as_str());
+                }
+            }
+            for (action, clip) in &weapon.animation_actions {
+                if action.equip_event().is_some()
+                    && let Some(notes) = self.audio.timelines.get(&clip.0)
+                {
+                    aliases.extend(notes.iter().map(|note| note.alias.as_str()));
                 }
             }
             for id in weapon.dual_weapon.iter().chain(&weapon.mechanics.alternate) {
