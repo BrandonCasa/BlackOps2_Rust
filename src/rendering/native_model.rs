@@ -1394,8 +1394,8 @@ impl NativeModelFamily {
     }
 
     fn view_constants(self) -> bool {
-        if matches!(self, Self::Effect(_)) {
-            return true;
+        if let Self::Effect(program) = self {
+            return program == NativeEffectModelProgram::WaterReveal;
         }
         matches!(self, Self::SourceLit(_))
             || self.scripted_vertex()
@@ -1412,10 +1412,15 @@ impl NativeModelFamily {
         if let Self::Effect(program) = self {
             return program.scripts();
         }
+        if let Self::SourceCharacter(program) = self {
+            return !matches!(
+                program,
+                SourceCharacterProgram::Glass | SourceCharacterProgram::Hair
+            );
+        }
         matches!(
             self,
-            Self::SourceCharacter(_)
-                | Self::SingleLayer
+            Self::SingleLayer
                 | Self::Staff3Layer
                 | Self::Crystal3Layer(_)
                 | Self::Unlit3Layer { .. }
