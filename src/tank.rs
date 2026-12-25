@@ -48,7 +48,7 @@ pub(crate) struct TankMotion {
     down: bool,
 }
 #[derive(Component)]
-struct TankChase {
+pub(crate) struct TankChase {
     tag: usize,
     remaining: f32,
     onboard: bool,
@@ -112,7 +112,12 @@ impl Plugin for TankPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (board.before(crate::enemies::lifecycle), flames)
+                (
+                    board
+                        .after(crate::buildables::shield_targets)
+                        .before(crate::enemies::lifecycle),
+                    flames,
+                )
                     .in_set(GameStep::EnemyIntent)
                     .run_if(in_state(GameState::Playing)),
             )
@@ -772,6 +777,10 @@ fn board(
             Without<TankBody>,
             Without<Player>,
             Without<crate::panzer::Panzer>,
+            Without<crate::quest_recovery::Pilot>,
+            Without<crate::generators::GeneratorDefender>,
+            Without<crate::generators::GeneratorAttacker>,
+            Without<crate::buildables::ShieldAggro>,
             Without<crate::cheats::physics::LivingRagdoll>,
         ),
     >,
@@ -855,13 +864,13 @@ fn board(
             pose.translation = body.transform_point(
                 Vec3::from_array(source::TAGS[motion.tag].1)
                     + rotation * Vec3::new(sample[1], sample[2], sample[3])
-                    + Vec3::Y * if wounds.crawler { 0.35 } else { 0.85 },
+                    + crate::enemies::body_center(enemy, zombie.crawler()),
             );
             pose.rotation = body.rotation * rotation;
             if motion.elapsed >= profile.seconds {
                 zombie.tank_animation = None;
-                zombie.elapsed = 0.;
-                zombie.action = crate::origins::EnemyAnimation::Idle;
+                zombie.tank_chasing = false;
+                zombie.transition(crate::origins::EnemyAnimation::Idle);
                 commands
                     .entity(entity)
                     .remove::<(TankMotion, ColliderDisabled)>();
@@ -869,7 +878,6 @@ fn board(
                     commands
                         .entity(entity)
                         .remove::<(TankChase, crate::enemies::EnemyGoal)>();
-                    zombie.tank_chasing = false;
                 } else if let Some(mut chase) = chase {
                     chase.onboard = true;
                     chase.previous = *body;
@@ -920,7 +928,7 @@ fn board(
             }
             let (point, _) = tag_pose(body, chase.tag);
             commands.entity(entity).insert(crate::enemies::EnemyGoal {
-                position: point + Vec3::Y * 0.85,
+                position: point + crate::enemies::body_center(enemy, zombie.crawler()),
                 face: body.translation,
                 radius: 0.,
             });
@@ -939,6 +947,8 @@ fn board(
             if pose.translation.xz().distance_squared(point.xz()) < range * range
                 && !claimed.contains(&chase.tag)
                 && crowd < 4
+                && zombie.stunned <= 0.
+                && zombie.action != crate::origins::EnemyAnimation::Attack
                 && zombie.completed_emerging()
             {
                 let tag = source::TAGS[chase.tag].0;
@@ -963,8 +973,7 @@ fn board(
                 {
                     zombie.tank_animation =
                         profile.animation.0.rsplit('.').next().map(str::to_owned);
-                    zombie.action = crate::origins::EnemyAnimation::Traverse;
-                    zombie.elapsed = 0.;
+                    zombie.transition(crate::origins::EnemyAnimation::Traverse);
                     claimed.insert(chase.tag);
                     commands
                         .entity(entity)

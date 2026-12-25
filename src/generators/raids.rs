@@ -68,7 +68,7 @@ pub fn tick(
     mut generators: ResMut<Generators>,
     mut raids: ResMut<GeneratorRaids>,
     mut rounds: MessageReader<crate::rounds::RoundStarted>,
-    mut attackers: Query<(Entity, &Vitality, &Transform, &mut GeneratorAttacker)>,
+    mut attackers: Query<(Entity, &Vitality, &Zombie, &mut GeneratorAttacker)>,
     actors: Query<&Vitality, (With<Zombie>, Without<crate::enemies::ActorCorpse>)>,
 ) {
     let dt = time.delta_secs();
@@ -154,67 +154,6 @@ pub fn tick(
         })
         .map(|(_, _, _, a)| a.slot)
         .collect();
-    let number = game
-        .content
-        .generators
-        .iter()
-        .find(|g| g.id == target)
-        .map_or(1, |g| g.number) as usize;
-    let yaw = [270_f32, 90., 90., 270., 0., 90.][number - 1].to_radians();
-    let forward = Vec3::new(yaw.cos(), 0., -yaw.sin());
-    let right = Vec3::new(yaw.sin(), 0., yaw.cos());
-    for (entity, health, _, mut attacker) in &mut attackers {
-        if health.state() != LifeState::ActorAlive {
-            continue;
-        }
-        if attacker.target.as_ref() != Some(&target) {
-            let allowed = |i: usize| {
-                !claimed.contains(&i)
-                    && !(number == 1 && [5, 11].contains(&i))
-                    && !(number == 2 && [4, 5, 6].contains(&i))
-            };
-            let group = if claimed.range(0..3).count() < 3 {
-                0..3
-            } else if claimed.range(4..7).count() < 1 {
-                4..7
-            } else if claimed.range(8..11).count() < 1 {
-                8..11
-            } else {
-                0..11
-            };
-            let mut candidates: Vec<_> = group.filter(|i| allowed(*i)).collect();
-            if candidates.is_empty() {
-                candidates = (0..11).filter(|i| allowed(*i)).collect();
-            }
-            if candidates.is_empty() {
-                continue;
-            }
-            attacker.slot = candidates[session.random() as usize % candidates.len()];
-            claimed.insert(attacker.slot);
-            attacker.target = Some(target.clone());
-            attacker.attacking = false;
-        }
-        let pillar = match attacker.slot / 4 {
-            1 => right * 4.318,
-            2 => right * -4.318,
-            _ => Vec3::ZERO,
-        };
-        let scale = if attacker.slot < 4 { 1.3208 } else { 0.8128 };
-        let offset = [forward, right, -forward, -right][attacker.slot % 4] * scale;
-        commands.entity(entity).insert(EnemyGoal {
-            position: center + pillar + offset + Vec3::Y * 0.85,
-            face: center + pillar + Vec3::Y * 0.85,
-            radius: 0.762,
-        });
-    }
-    raids.spawn_clock -= dt;
-    if raids.spawned >= 4
-        || raids.spawn_clock > 0.
-        || actors.iter().count() >= game.rounds.actor_cap as usize
-    {
-        return;
-    }
-    raids.spawn_clock = 0.5;
     let Some(site) = game.content.generators.iter().find(|g| g.id == target) else {
         return;
     };
@@ -226,6 +165,36 @@ pub fn tick(
     else {
         return;
     };
+    for (entity, health, zombie, mut attacker) in &mut attackers {
+        if health.state() != LifeState::ActorAlive {
+            continue;
+        }
+        if attacker.target.as_ref() != Some(&target) {
+            let candidates = super::attack_slots(site, &claimed);
+            if candidates.is_empty() {
+                continue;
+            }
+            attacker.slot = candidates[session.random() as usize % candidates.len()];
+            claimed.insert(attacker.slot);
+            attacker.target = Some(target.clone());
+            attacker.attacking = false;
+        }
+        let point = &site.attack_points[attacker.slot];
+        let body_center = crate::enemies::body_center(enemy, zombie.crawler());
+        commands.entity(entity).insert(EnemyGoal {
+            position: Vec3::from_array(point.position) + body_center,
+            face: Vec3::from_array(point.face) + body_center,
+            radius: 0.762,
+        });
+    }
+    raids.spawn_clock -= dt;
+    if raids.spawned >= 4
+        || raids.spawn_clock > 0.
+        || actors.iter().count() >= game.rounds.actor_cap as usize
+    {
+        return;
+    }
+    raids.spawn_clock = 0.5;
     let Some(index) = generators.emergence_index(&target, site.emergence.len(), &mut session)
     else {
         return;

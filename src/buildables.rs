@@ -350,7 +350,7 @@ fn actions(
         }
     }
 }
-fn shield_targets(
+pub(crate) fn shield_targets(
     mut commands: Commands,
     shields: Query<(Entity, &Transform, &Vitality), With<DeployedShield>>,
     enemies: Query<
@@ -361,7 +361,7 @@ fn shield_targets(
             Option<&crate::enemies::EnemyGoal>,
             Has<ShieldAggro>,
         ),
-        With<crate::enemies::Zombie>,
+        (With<crate::enemies::Zombie>, Without<crate::tank::TankChase>),
     >,
 ) {
     for (entity, pose, kind, goal, assigned) in &enemies {

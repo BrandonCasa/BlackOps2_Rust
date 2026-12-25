@@ -313,10 +313,11 @@ pub(crate) fn advance(
         let admission = navigation.choose_spawn(&mut session)?.clone();
         let base = admission.position;
         evidence.last_rejection = "supporting floor";
+        let lift = definition.tuning.step_height + definition.tuning.physics.ground_probe;
         let floor = query.cast_ray(
-            base + Vec3::Y * 0.1,
+            base + Vec3::Y * lift,
             Dir3::NEG_Y,
-            4.,
+            3.9 + lift,
             false,
             &crate::environment::actor_solids([]),
         )?;
