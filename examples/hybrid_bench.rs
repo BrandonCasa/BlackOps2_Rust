@@ -109,11 +109,13 @@ fn quality(
     eprintln!("DLSS {mode} Quality configured");
 }
 
-fn skip_intro(mut keys: ResMut<ButtonInput<KeyCode>>, mut frame: Local<u32>) {
+fn skip_intro(mut keys: ResMut<ButtonInput<KeyCode>>, time: Res<Time<Real>>, mut next: Local<f64>) {
     keys.reset(KeyCode::Space);
-    *frame += 1;
-    if *frame % 10 == 0 {
+    // mpv closes its command pipe before the child process exits. Never
+    // submit a second skip during that shutdown at high rendering rates.
+    if time.elapsed_secs_f64() >= *next {
         keys.press(KeyCode::Space);
+        *next = time.elapsed_secs_f64() + 2.;
     }
 }
 
