@@ -18,8 +18,9 @@ def equip_rifle(client):
 def rituals(client):
     equip_rifle(client)
     for index, volume in enumerate(("pf2277_auto7", "pf2277_auto2", "pf2277_auto3", "pf2277_auto5")):
-        stage_near(client, target_of(client.state(), volume), f"footprint {index}", radii=(1, 2, 4))
-        fight(client, f"Fill footprint chest {index}", lambda s: s["chests"]["complete"][index])
+        stage_near(client, target_of(client.state(), volume), f"footprint {index}", radii=(0.5, 1))
+        fight(client, f"Fill footprint chest {index}", lambda s: s["chests"]["complete"][index],
+              radius=3)
     state = client.state()
     box = min((t for t in state["targets"] if t["target"]["kind"] == "challenge_box"),
               key=lambda t: distance(state["player"]["feet"], t["position"]))
@@ -66,7 +67,9 @@ def placements(client):
         else:
             stage_near(client, target, "fifth pedestal", view=aim, focus=True)
         placed = use_target(client, target, "Place the upgraded staff", aim=aim)
-        if ("Fire", "Ice", "Wind", "Lightning")[index] not in placed["quest"]["placed"]:
+        # The last staff returns automatically once all four have been accepted.
+        returned = robot is None and placed["quest"]["stage"] == "BreakSeal"
+        if not returned and ("Fire", "Ice", "Wind", "Lightning")[index] not in placed["quest"]["placed"]:
             raise ValidationFailure("Pedestal did not retain the upgraded staff")
         if placed["player"]["weapon"] != "weapon.m14_upgraded_zm":
             raise ValidationFailure("Placing the staff did not return the upgraded M14")
@@ -81,24 +84,37 @@ def rain_fire(client):
     stage_near(client, {"position": [-70.7, 5, -15.65]}, "Generator 5", radii=(1, 2, 4))
     feet = client.state()["player"]["feet"]
     feet[1] += 0.05
+    # The pass already under way when the staffs return can still be a solo pass.
+    client.wait(lambda s: not any(s["robots"]["passes"]), seconds=140)
     state = enter_robot(client, 0)
+    if not all(state["robots"]["passes"]):
+        raise ValidationFailure("Odin entered without the other two robots")
     button = target_of(state, "strike_button", 0)
-    walk_to(client, button["position"], tolerance=1.45)
+    walk_to(client, button["position"], tolerance=2.15)
     client.input(120, aim=button["position"])
     client.wait(lambda s: s["interaction"]["target"] == button["entity"])
+    # Hold use as we back into the evacuation tubes. The 25 s window includes
+    # the eight-second exit and more than ten seconds for the first shell.
     client.send([{"op": "input", "ticks": n, "held": held, "aim": button["position"]}
-                 for n, held in ((1, ["interact"]), (76, ["backward"]), (10, ["interact"]))],
+                 for n, held in ((1, ["interact"]), (1, ["backward"]), (135, ["backward", "interact"]))],
                 label="Authorize the strike and evacuate Odin")
-    client.wait(lambda s: s["robots"]["evacuations"] > state["robots"]["evacuations"]
-                and s["quest"]["authorized"], seconds=23)
-    client.send({"op": "teleport", "feet": feet}, label="Stage at the throwing position", wait=False)
+    landed = client.wait(lambda s: s["robots"]["evacuations"] > state["robots"]["evacuations"],
+                         seconds=14)
+    if not landed["quest"]["authorized"]:
+        raise ValidationFailure("Odin did not authorize the G-Strike before evacuation")
+    staging = client.send({"op": "teleport", "feet": feet}, label="Stage at the throwing position", wait=False)
     # High arc, with the beacon's native upward impulse and allowance for its first bounce.
     span = distance(feet, seal)
     pitch = math.acos((span - 2) / 45) - 0.02
     aim = [seal[0], feet[1] + 1.62 + span * math.tan(pitch), seal[2]]
+    yaw = math.atan2(feet[0] - seal[0], feet[2] - seal[2])
+    turn = abs((yaw - landed["player"]["yaw"] + math.pi) % math.tau - math.pi)
+    prime = max(94, math.ceil(turn * 120 / math.pi))
     client.send([{"op": "input", "ticks": n, "held": held, "aim": aim}
-                 for n, held in ((1, ["jump"]), (100, ["tactical"]), (3, []))],
+                 for n, held in ((prime, ["tactical"]), (3, []))],
                 label="Throw G-Strike at the sealed pit")
+    if client.receipt(staging["request"]["id"])["phase"] != "executed":
+        raise ValidationFailure("Could not reach the throwing position")
     client.wait(lambda s: s["encounter"]["seal"])
     client.input(1, ("drone",), label="Send Maxis through the broken seal")
     client.wait(lambda s: s["encounter"]["drone"])
@@ -159,7 +175,8 @@ def finale(client):
     fight(client, "Open the rift with 100 souls", lambda s: s["finale"]["open"] and s["finale"]["souls"] == 100)
     result["portal"] = capture(client, "final-rift")
     client.input(1, ("drone",), label="Send the recovered Maxis Drone through the rift")
-    client.wait(lambda s: s["finale"]["drone"])
+    # Maxis finishes speaking in real time, even during accelerated matches.
+    client.wait(lambda s: s["finale"]["drone"], seconds=60, realtime=True)
     client.input(125, aim=center)
     client.wait(lambda s: "enter the final portal" in s["interaction"]["prompt"])
     client.input(1, ("interact",), aim=center, label="Enter the final portal")

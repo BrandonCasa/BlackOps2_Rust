@@ -56,6 +56,8 @@ def fire_at(client, point, label, wait=65):
 
 def wind(client):
     for i, goal in enumerate((0, 3, 2, 3)):
+        if client.state()["staffs"]["wind"][i] == goal:
+            continue
         p = [285.877 + 2.286 + i * 1.524, -1.7748, 220.0402]
         stage_near(client, {"position": p}, "wind ceiling ring", heights=(-7, -6, -5),
                    elevation=(5, 10), view=p, bullet_view=True)
@@ -63,12 +65,19 @@ def wind(client):
             if client.state()["staffs"]["wind"][i] == goal:
                 break
             fire_at(client, p, f"Turn wind ring {i}")
-    client.wait(lambda s: s["staffs"]["first"][2], seconds=5)
-    leave(client, 2)
+
+
+def incense(client):
     for i, point in client.state()["staffs"]["incense"]:
+        if client.state()["staffs"]["smoke"][i]:
+            continue
         x, y, z = point
         r = distance(point, [0, 0, 0])
-        approach = [x + 4*x/r, y - 1, z + 4*z/r]
+        # The western bank is higher than the smoke source. Shoot through the
+        # upper plume from farther back to keep the wind aimed toward the mound.
+        back = (8, 4, 6)[i]
+        approach = [x + back*x/r, y - 1, z + back*z/r]
+        point = [x, y + 1, z]
         stage_near(client, {"position": approach}, "incense facing excavation",
                    radii=(0.4, 1), heights=(-2, 0, 2), elevation=(-2, 4), view=point, bullet_view=True)
         fire_at(client, point, f"Blow incense {i} toward excavation", 78)
@@ -99,18 +108,22 @@ def lightning(client):
     stage_near(client, {"position": [244.7, -8.05, 177.5]}, "lightning keyboard",
                radii=(0.5, 1), view=keys["f"], bullet_view=True)
     for i, chord in enumerate(("ace", "egb", "dfa")):
+        if client.state()["staffs"]["chords"] > i:
+            continue
         for note in chord:
             fire_at(client, keys[note], f"Play lightning note {note}")
         client.wait(lambda s: s["staffs"]["chords"] > i, seconds=5)
         client.input(250)
-    leave(client, 3)
+
+
+def panels(client):
     for name, goal in zip(("elec", "ice", "village", "air", "start", "tank_platform", "ruins"),
                           (0, 3, 2, 2, 1, 0, 2)):
         rotate(client, "relay", name, goal)
 
 
 def ice(client):
-    for _ in range(6):
+    for _ in range(len(client.state()["staffs"]["remaining"])):
         p = client.state()["staffs"]
         point = dict(p["tiles"])[p["ice_value"]]
         stage_near(client, {"position": point}, "ice ceiling tile", view=point, bullet_view=True,
@@ -118,12 +131,18 @@ def ice(client):
         after = fire_at(client, point, f"Flip ice tile {p['ice_value']}", 85)
         if len(after["remaining"]) >= len(p["remaining"]):
             raise ValidationFailure(f"Ice tile {p['ice_value']} did not flip")
-    leave(client, 1)
+
+
+def stones(client):
     for i, point in client.state()["staffs"]["stones"]:
+        staff = client.state()["staffs"]
+        if staff["broken"][i]:
+            continue
         stage_near(client, {"position": point}, "ice stone", radii=(2, 4, 6, 8),
                    heights=(-3, -1, 1), elevation=(-1, 5), view=point, bullet_view=True)
-        fire_at(client, point, f"Freeze stone {i}")
-        client.wait(lambda s: s["staffs"]["frozen"][i], seconds=3)
+        if not staff["frozen"][i]:
+            fire_at(client, point, f"Freeze stone {i}")
+            client.wait(lambda s: s["staffs"]["frozen"][i], seconds=3)
         client.input(1, ("cycle_weapon",))
         client.wait(lambda s: "staff" not in s["player"]["weapon"] and s["firing"]["ready"], seconds=6)
         fire_at(client, point, f"Shatter stone {i}")
@@ -143,8 +162,9 @@ def fire(client):
         fight(client, "Kill zombies on the fire grate",
               lambda s: s["evidence"]["kills"] >= kills + 6 or s["staffs"]["first"][0], radius=1.8)
         fire_at(client, [x, y, z - 0.9], "Ignite the grate with the fire staff", 380)
-    client.wait(lambda s: s["staffs"]["first"][0], seconds=8)
-    leave(client, 0)
+
+
+def church(client):
     client.input(1, ("reload",))
     client.input(235)
     state = client.state()["staffs"]
@@ -191,29 +211,69 @@ def align(client, index):
     point = dict(state["orbs"])[index]
     stage_near(client, {"position": point}, "excavation orb", view=point, bullet_view=True,
                radii=(2, 3, 4), heights=(-4, -3), elevation=(3, 6))
-    fire_at(client, point, f"Shoot the {FAMILY[index]} orb")
-    client.wait(lambda s: s["staffs"]["unlocked"][index], seconds=30)
+    if not fire_at(client, point, f"Shoot the {FAMILY[index]} orb")["shot"][index]:
+        raise ValidationFailure(f"The {FAMILY[index]} orb did not register the staff shot")
 
 
 def upgrades(client):
     result = {}
-    for index, puzzle in ((1, ice), (2, wind), (3, lightning), (0, fire)):
-        take_staff(client, index)
-        enter(client, index)
-        puzzle(client)
-        align(client, index)
-        enter(client, index)
-        charger(client, index)
+    state = client.state()
+    site = state["portals"]["gramophone"]
+    if site and state["player"]["feet"][0] < 200:
+        # A previous attempt may have stopped between transit and retrieval.
+        client.wait(lambda s: s["portals"]["entrances"][site-1] == "Open", seconds=20)
+        target = target_of(state, "gramophone", site)
+        stage_near(client, target, "gramophone retrieval", focus=True)
+        if not use_target(client, target, "Recover placed gramophone")["crafting"]["gramophone"]:
+            raise ValidationFailure("Gramophone was not retrieved")
+    for index, chamber, surface in ((1, ice, stones), (2, wind, incense),
+                                    (3, lightning, panels), (0, fire, church)):
+        # Resume from observed gameplay. A completed staff can already be back
+        # on its pedestal after a swap, and a charging staff is out of inventory.
+        state = client.state()
+        staff = state["staffs"]
+        inside = state["player"]["feet"][0] > 200
+        if staff["charged"][index] and not staff["inserted"][index]:
+            if inside and state["portals"]["gramophone"] == PORTAL[index] + 1:
+                leave(client, index)
+            continue
+        if not staff["inserted"][index]:
+            take_staff(client, index)
+            if not staff["first"][index]:
+                if not inside:
+                    enter(client, index)
+                chamber(client)
+                client.wait(lambda s: s["staffs"]["first"][index], seconds=8)
+                inside = True
+            if not staff["unlocked"][index]:
+                if inside:
+                    leave(client, index)
+                if not staff["second"][index]:
+                    surface(client)
+                if not staff["shot"][index]:
+                    align(client, index)
+                client.wait(lambda s: s["staffs"]["unlocked"][index], seconds=30)
+                inside = False
+        if not inside:
+            enter(client, index)
+        if not staff["inserted"][index]:
+            charger(client, index)
         state = fight(client, f"Charge the {FAMILY[index]} staff with 20 souls",
                       lambda s: s["staffs"]["charged"][index])
         if state["staffs"]["souls"][index] != 20:
             raise ValidationFailure("Staff was charged without twenty souls")
         client.input(120, aim=target_of(state, "charger", index)["position"],
                      label="Inspect the charged staff before retrieval")
-        result[FAMILY[index]] = capture(client, f"charged-{FAMILY[index]}")
+        name = f"charged-{FAMILY[index]}"
+        if (client.report / f"{name}.png").exists():
+            name += f"-{state['control']['tick']}"
+        result[FAMILY[index]] = capture(client, name)
         charger(client, index)
         leave(client, index)
     state = client.wait(lambda s: s["quest"]["stage"] == "PlaceStaffs", seconds=15)
-    if len(state["quest"]["upgraded"]) != 4 or any(state["staffs"]["inserted"]):
+    staff = state["staffs"]
+    if not all(all(staff[k]) for k in ("first", "second", "shot", "unlocked", "charged")):
+        raise ValidationFailure("Missing staff puzzle, orb or charging completion")
+    if len(state["quest"]["upgraded"]) != 4 or any(staff["inserted"]) or staff["souls"] != [20] * 4:
         raise ValidationFailure("Not all four upgraded staffs were retrieved")
     return result

@@ -92,17 +92,24 @@ def collect_part(client, name, *, stage=True):
         return
     target = part_target(state, name)
     label = "crystal" if name.endswith(".gem") else "quest item"
-    if stage:
-        # Crowds at a freshly dug mound can block the pickup ray or push us
-        # out of reach. Lure them away before approaching the exposed part.
-        if target["target"]["kind"] == "part":
-            if any(distance(e["position"], target["position"]) < 3 for e in state["enemies"]):
-                stage_near(client, {"position": [20.02, 3.52, -11.95]}, "open combat area")
-                client.input(1100, label="Draw zombies away from the dig")
+    if stage and target["target"]["kind"] == "part":
+        # Take freshly dug pieces from the mound while still facing them. If
+        # zombies crowd the pickup, draw them away and inspect a fresh approach.
+        if state["interaction"]["target"] == target["entity"]:
+            client.input(12, ("interact",), aim=target["position"], label="Take the exposed staff part")
+            client.input(1)
+            state = client.state()
+        if state["parts"]["pieces"][name]["state"] != "owned":
+            stage_near(client, {"position": [20.02, 3.52, -11.95]}, "open combat area")
+            client.input(1100, label="Draw zombies away from the dig")
             stage_near(client, target, label, focus=True, radii=(0.8, 1.4))
-        else:
+            state = use_target(client, target, "Collect the exposed staff part")
+    else:
+        if stage:
             stage_near(client, target, label, focus=True)
-    state = use_target(client, part_target(client.state(), name), f"Collect the {label}")
+        if name == "part.elemental_staff_fire.lower_staff":
+            capture(client, "panzer-fire-part")
+        state = use_target(client, target, f"Collect the {label}")
     part = state["parts"]["pieces"].get(name, {})
     if part.get("state") != "owned" or part.get("player") != state["player"]["entity"]:
         raise ValidationFailure(f"Part was not collected by this player: {name}")
@@ -248,9 +255,9 @@ def clear_round(client):
             live = [e for e in state["enemies"] if e["life"] == "ActorAlive" and e["visible"] and e["head"] is not None
                     and e["generator"] is None]
             if live:
-                enemy = min(live, key=lambda e: distance(e["position"], state["player"]["feet"]))
+                enemy = min(live, key=lambda e: (not e["emerged"], math.dist(e["position"], state["player"]["position"])))
                 # Staging stays on native floors; every kill still uses the equipped weapon.
-                if (distance(enemy["position"], state["player"]["feet"]) > 38.608
+                if (enemy["emerged"] and distance(enemy["position"], state["player"]["feet"]) > 38.608
                         and enemy["zone"] is not None and enemy["definition"] != "enemy.panzer"):
                     eye = state["player"]["eye"]
                     away = [2 * eye[0] - enemy["position"][0], eye[1],
@@ -264,8 +271,9 @@ def clear_round(client):
                                heights=(-1.3, -0.2, 0.8, 2, 4), elevation=(-4, 6),
                                view=enemy["aim"], bullet_view=True)
                     last_progress = client.state()["control"]["simulation_seconds"]
-                client.send({"op": "assist", "god": True, "points": state["round"]["points"], "ammo": True, "doors": False})
-                shoot_at(client, enemy["entity"], shots=8, head=enemy["definition"] == "enemy.panzer",
+                if state["firing"]["magazine"] < 4:
+                    client.send({"op": "assist", "god": True, "points": state["round"]["points"], "ammo": True, "doors": False})
+                shoot_at(client, enemy["entity"], shots=8 if enemy["definition"] == "enemy.panzer" else 4, head=enemy["definition"] == "enemy.panzer",
                          label=f"Clear round {round_number} with player-attributed weapon fire")
             else:
                 client.input(60, label=f"Wait for the next native round {round_number} spawn")
@@ -285,12 +293,13 @@ def fire_and_ice_parts(client):
         for name in names:
             if state["parts"]["pieces"].get(name, {}).get("state") == "available":
                 collect_part(client, name)
-        state = client.state()
-        if all(state["parts"]["pieces"].get(name, {}).get("state") == "owned" for name in names):
-            return result
         if state["round"]["number"] > 15:
             raise ValidationFailure("Fire and snow opportunities did not yield their normal parts by round 15")
-        dig_snow_parts(client)
+        if state["weather"]["kind"] == "snow":
+            dig_snow_parts(client)
+        pieces = client.state()["parts"]["pieces"]
+        if all(pieces.get(name, {}).get("state") == "owned" for name in names):
+            return result
         select_snow(client)
         stage_near(client, {"position": [20.024852, 3.519932, -11.958066]}, "open No Man's Land combat area")
         result.append(clear_round(client))
@@ -363,6 +372,11 @@ def exit_robot(client, state):
     if client.state()["robots"]["occupancy"]:
         walk_to(client, [(-170.87, -157.26, -143.95)[index], 4, 161.49], tolerance=2.3)
         client.input(8, ("interact",), label="Use the robot evacuation tube")
+        if state["robots"]["entries"] == 1:
+            exit_y = state["robots"]["occupancy"]["exit"][1]
+            client.wait(lambda s: s["player"]["feet"][1] > exit_y + 60, seconds=8)
+            client.input(76, label="Watch the fall from the robot head")
+            capture(client, "robot-ejection")
     client.wait(lambda s: s["robots"]["evacuations"] > state["robots"]["evacuations"], seconds=20)
     client.input(1, ("jump",), label="Stand up after robot evacuation")
     client.input(45)

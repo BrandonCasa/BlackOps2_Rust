@@ -511,6 +511,8 @@ def first_lightning_part(client):
         walk_to(client, point, tolerance=0.25, seconds=15)
     part = "part.elemental_staff_lightning.upper_staff"
     target = target_of(client.state(), "craft_part", part)
+    client.input(120, aim=target["position"], label="Inspect the lightning part before pickup")
+    capture(client, "lightning-on-bank")
     state = use_target(client, target, "Take the lightning staff part through interaction")
     owned = state["parts"]["pieces"][part]
     if owned["state"] != "owned" or owned["player"] != state["player"]["entity"]:
