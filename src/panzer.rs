@@ -194,9 +194,9 @@ impl Panzer {
                 | PanzerPhase::Dead(_)
         )
     }
-    pub fn animation(&self) -> (&'static str, bool) {
+    fn finishing_claw_intro(&self) -> bool {
         // The claw flies on the muzzleflash note while the body finishes its intro.
-        if self.claw_intro_seconds > 0.
+        self.claw_intro_seconds > 0.
             && matches!(
                 self.phase,
                 PanzerPhase::Claw { .. }
@@ -205,7 +205,9 @@ impl Panzer {
                     | PanzerPhase::Pulling(_)
                     | PanzerPhase::ShieldBreak(_)
             )
-        {
+    }
+    pub fn animation(&self) -> (&'static str, bool) {
+        if self.finishing_claw_intro() {
             return ("ai_zombie_mech_grapple_intro_sprint_to_aim_5", false);
         }
         match self.phase {
@@ -1141,7 +1143,7 @@ fn behavior(
                 panzer.animation_elapsed = 0.;
             }
         }
-        if panzer.claw_intro_seconds > 0. && panzer.animation_elapsed >= panzer.claw_intro_seconds {
+        if panzer.finishing_claw_intro() && panzer.animation_elapsed >= panzer.claw_intro_seconds {
             panzer.claw_intro_seconds = 0.;
             panzer.animation_elapsed = 0.;
         }
@@ -1811,7 +1813,7 @@ fn behavior(
                 });
                 let contact = blocker.is_some_and(|hit| hit.entity == owner)
                     || blocker.is_none() && (tip + step).distance(player_pose.translation) < 0.65;
-                if contact {
+                if contact && captured.0.is_none() {
                     if shield.shield_held && shield.shield_health > 0 {
                         shield.shield_health = shield
                             .shield_health
@@ -1822,16 +1824,26 @@ fn behavior(
                         }
                         panzer.phase = PanzerPhase::ShieldBreak(1.);
                     } else {
-                        player.prone = false;
-                        player.crouched = false;
-                        player.height = game.tuning.standing_height;
-                        player.eye_height = game.tuning.eye_height;
+                        if let Some(shape) = player.resize(
+                            &mut player_pose,
+                            game.tuning.radius,
+                            game.tuning.standing_height,
+                            &slide,
+                            &crate::environment::player_solids([owner]),
+                        ) {
+                            commands.entity(owner).insert(shape);
+                        }
+                        if player.height == game.tuning.standing_height {
+                            player.prone = false;
+                            player.crouched = false;
+                            player.eye_height = game.tuning.eye_height;
+                            mobility.previous_eye = player.eye_height;
+                            mobility.stance = crate::movement::Stance::Standing;
+                            mobility.stance_eye = default();
+                        }
                         player.yaw = delta.x.atan2(delta.z);
-                        mobility.stance = crate::movement::Stance::Standing;
+                        player.velocity = Vec3::ZERO;
                         mobility.dive = None;
-                        commands
-                            .entity(owner)
-                            .insert(crate::player::capsule(game.tuning.radius, player.height));
                         captured.0 = Some(entity);
                         panzer.captured = Some(owner);
                         panzer.claw_baseline = armor.explosive_damage;
@@ -1840,7 +1852,7 @@ fn behavior(
                             remaining: 0.5,
                         };
                     }
-                } else if blocker.is_some() || remaining <= dt {
+                } else if contact || blocker.is_some() || remaining <= dt {
                     panzer.phase = PanzerPhase::ClawCatch {
                         tip: tip + direction * blocker.map_or(step.length(), |hit| hit.distance),
                         remaining: 0.5,
