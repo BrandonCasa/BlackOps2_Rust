@@ -683,32 +683,14 @@ fn tick(
         BottlePhase::Available {
             owner,
             perk,
-            mut remaining,
+            remaining,
             refund,
-        } => {
-            remaining -= dt;
-            if remaining <= 0.
-                || players
-                    .get(owner)
-                    .is_ok_and(|p| p.owned.len() >= p.purchase_limit())
-            {
-                if players
-                    .get(owner)
-                    .is_ok_and(|p| p.owned.len() >= p.purchase_limit())
-                {
-                    session.award(refund);
-                }
-                state.expired += 1;
-                BottlePhase::Idle
-            } else {
-                BottlePhase::Available {
-                    owner,
-                    perk,
-                    remaining,
-                    refund,
-                }
-            }
-        }
+        } => BottlePhase::Available {
+            owner,
+            perk,
+            remaining: remaining - dt,
+            refund,
+        },
         BottlePhase::Moving(mut remaining) => {
             remaining -= dt;
             if remaining <= 0. {
@@ -725,6 +707,69 @@ fn tick(
         }
         BottlePhase::Idle => BottlePhase::Idle,
     };
+    if let BottlePhase::Available {
+        owner,
+        perk,
+        remaining,
+        refund,
+    } = &state.phase
+    {
+        let unavailable = players
+            .get(*owner)
+            .is_ok_and(|p| p.owned.contains(perk) || p.owned.len() >= p.purchase_limit());
+        if unavailable || *remaining <= 0. {
+            if unavailable {
+                session.award(*refund);
+            }
+            state.expired += 1;
+            state.phase = BottlePhase::Idle;
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn wunderfizz_refunds_a_perk_acquired_while_the_bottle_was_pending() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    world.init_resource::<Time<Fixed>>();
+    world.init_resource::<Session>();
+    world.init_resource::<Wunderfizz>();
+    let owner = world
+        .spawn(Player {
+            yaw: 0.,
+            pitch: 0.,
+            velocity: Vec3::ZERO,
+            height: 1.8,
+            grounded: true,
+            crouched: false,
+            prone: false,
+            eye_height: 1.62,
+        })
+        .id();
+    let perk = PerkId("perk.juggernog".into());
+    world.resource_mut::<Wunderfizz>().phase = BottlePhase::Rolling {
+        owner,
+        perk: perk.clone(),
+        remaining: 0.,
+        bear: false,
+        refund: 1500,
+    };
+    world
+        .get_mut::<PerkInventory>(owner)
+        .unwrap()
+        .owned
+        .insert(perk);
+    world.run_system_once(tick).unwrap();
+    assert!(matches!(
+        world.resource::<Wunderfizz>().phase,
+        BottlePhase::Idle
+    ));
+    world.run_system_once(tick).unwrap();
+    let vendor = world.resource::<Wunderfizz>();
+    assert_eq!((vendor.expired, vendor.collected), (1, 0));
+    assert_eq!(world.resource::<Session>().points, 2000);
 }
 pub(crate) fn interact(
     mut commands: Commands,
