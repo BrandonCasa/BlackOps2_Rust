@@ -301,6 +301,13 @@ pub(crate) fn resolve(
                     })
                 {
                     shield.shield_health = shield.shield_health.saturating_sub(100);
+                    if shield.shield_held || shield.shield_health == 0 {
+                        crate::actions::Rumble::shield(
+                            &mut commands,
+                            pose.translation - Vec3::Y * body.height * 0.5,
+                            shield.shield_health == 0,
+                        );
+                    }
                     if shield.shield_health == 0 {
                         shield.owned.remove("tomb_shield_zm");
                         shield.shield_held = false;

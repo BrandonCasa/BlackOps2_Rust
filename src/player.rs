@@ -15,6 +15,7 @@ use bevy::prelude::*;
     SessionEntity = SessionEntity,
     crate::environment::TerrainMotion,
     crate::movement::MotionFeedback,
+    crate::actions::CameraShake,
     crate::player_health::Recovery,
     crate::solo_revive::PerkInventory,
     crate::perk_effects::CherryState,
@@ -35,11 +36,11 @@ pub struct Player {
 }
 
 #[derive(Component)]
-pub(crate) struct PreviousTranslation(pub Vec3);
+pub(crate) struct PreviousEye(pub Vec3);
 
-fn remember_translation(mut players: Query<(&Transform, &mut PreviousTranslation), With<Player>>) {
-    for (pose, mut previous) in &mut players {
-        previous.0 = pose.translation;
+fn remember_eye(mut players: Query<(&Player, &Transform, &mut PreviousEye)>) {
+    for (player, pose, mut previous) in &mut players {
+        previous.0 = player.eye(pose);
     }
 }
 
@@ -76,7 +77,7 @@ impl Plugin for PlayerPlugin {
             .add_systems(PreUpdate, look_system)
             .add_systems(
                 FixedUpdate,
-                remember_translation
+                remember_eye
                     .before(GameStep::Movement)
                     .run_if(in_state(GameState::Playing)),
             )
@@ -131,7 +132,7 @@ fn spawn_player(
         },
         player_bounds(definition.tuning.radius, height),
         crate::movement::SprintState::new(definition.tuning.sprint_seconds),
-        crate::movement::Mobility::new(definition.tuning.eye_height),
+        crate::movement::Mobility::default(),
         vitality,
         inventory,
         crate::equipment::GrenadeInventory::new(
@@ -145,7 +146,7 @@ fn spawn_player(
                 .expect("validated starting grenade"),
         ),
         Transform::from_translation(Vec3::from_array(spawn) + Vec3::Y * (height * 0.5)),
-        PreviousTranslation(Vec3::from_array(spawn) + Vec3::Y * (height * 0.5)),
+        PreviousEye(Vec3::from_array(spawn) + Vec3::Y * definition.tuning.eye_height),
         Name::new("Player"),
     ));
 }
@@ -159,6 +160,10 @@ fn player_bounds(radius: f32, height: f32) -> Collider {
 }
 
 impl Player {
+    pub(crate) fn eye(&self, pose: &Transform) -> Vec3 {
+        pose.translation + Vec3::Y * (self.eye_height - self.height * 0.5)
+    }
+
     pub(crate) fn resize(
         &mut self,
         pose: &mut Transform,
@@ -207,7 +212,8 @@ pub(crate) fn look(
     let sensitivity = hip_sensitivity + (ads_sensitivity - hip_sensitivity) * inventory.ads;
     player.yaw -= input.look.x * sensitivity;
     let vertical = if settings.invert_mouse_y { -1. } else { 1. };
-    player.pitch = (player.pitch - input.look.y * sensitivity * vertical).clamp(-1.5, 1.5);
+    let limit = 85_f32.to_radians();
+    player.pitch = (player.pitch - input.look.y * sensitivity * vertical).clamp(-limit, limit);
     input.look = Vec2::ZERO;
 }
 
@@ -295,6 +301,7 @@ pub(crate) fn move_player(
     if drinking.is_some() || reserved.contains(entity) {
         *actions = TickActions::default();
     }
+    mobility.step_adjustment = 0.;
     let downed = vitality.state() == crate::life::LifeState::Downed;
     if downed {
         actions.melee = false;
@@ -326,8 +333,6 @@ pub(crate) fn move_player(
     mobility.recovery = (mobility.recovery - dt).max(0.);
     mobility.jump_recovery = (mobility.jump_recovery - dt).max(0.);
     mobility.landing_recovery = (mobility.landing_recovery - dt).max(0.);
-    mobility.landing_dip = (mobility.landing_dip - m.landing_dip / m.landing_seconds * dt).max(0.);
-    mobility.previous_eye = player.eye_height;
     if let Some(age) = mobility.since_dive.as_mut() {
         *age += dt;
     }
@@ -523,7 +528,6 @@ pub(crate) fn move_player(
         if diving {
             mobility.dive.as_mut().unwrap().slide_remaining = Some(m.dive_slide);
         }
-        mobility.landing_dip = (mobility.fall_speed / 20.).clamp(0., 1.) * m.landing_dip;
     }
     if launch_dive {
         crate::audio::emit(
@@ -568,16 +572,15 @@ pub(crate) fn move_player(
     } else {
         tuning.eye_height
     };
-    let landing_dip = mobility.landing_dip;
     player.eye_height = mobility.stance_eye.update(
-        player.eye_height + landing_dip,
+        player.eye_height,
         target_eye,
         tuning.eye_height,
         tuning.crouch_eye,
         m.prone_eye,
         dt,
         &m.stance,
-    ) - landing_dip;
+    );
     let (duration_scale, speed_scale) = definition
         .content
         .perks
@@ -815,6 +818,7 @@ pub(crate) fn move_player(
     );
     let result = motion.slide;
     let step_scale = if player.grounded {
+        mobility.step_adjustment = motion.step_adjustment;
         tuning.physics.step_scale(
             motion.step_adjustment,
             result.position.y - transform.translation.y,

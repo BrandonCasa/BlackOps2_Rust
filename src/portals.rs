@@ -374,7 +374,7 @@ pub fn relocate(
     mobility.dive = None;
     commands.entity(entity).insert((
         crate::movement::platforms::PlatformSupport::default(),
-        crate::player::PreviousTranslation(pose.translation),
+        crate::player::PreviousEye(player.eye(pose)),
     ));
     commands.queue(crate::rendering::reset_history);
 }

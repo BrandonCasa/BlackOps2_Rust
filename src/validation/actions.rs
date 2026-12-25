@@ -475,7 +475,7 @@ fn teleport(
                 .collect::<Vec<_>>()
         ));
     }
-    *mobility = crate::movement::Mobility::new(player.eye_height);
+    *mobility = crate::movement::Mobility::default();
     mobility.fall_origin = feet.y;
     crate::portals::relocate(
         &mut commands,
@@ -507,12 +507,10 @@ pub(super) fn look_delta(world: &mut World, target: Vec3) -> Vec2 {
     else {
         return Vec2::ZERO;
     };
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let direction = (target - eye).normalize_or_zero();
+    let direction = (target - player.eye(pose)).normalize_or_zero();
     let yaw = (-direction.x).atan2(-direction.z);
-    let pitch = direction.y.asin().clamp(-1.5, 1.5);
-    let view_yaw = player.yaw + inventory.recoil.x + feedback.view_angles.y.to_radians();
-    let view_pitch = player.pitch + inventory.recoil.y - feedback.view_angles.x.to_radians();
+    let pitch = direction.y.asin().clamp(-85_f32.to_radians(), 85_f32.to_radians());
+    let (view_yaw, view_pitch, _) = feedback.aim_rotation(player).to_euler(EulerRot::YXZ);
     let dy = (yaw - view_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
         - std::f32::consts::PI;
     let dp = pitch - view_pitch;

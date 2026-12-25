@@ -205,16 +205,42 @@ fn feedback(
         &mut crate::movement::MotionFeedback,
     )>,
     mut steps: MessageWriter<Footstep>,
+    mut landings: MessageReader<crate::movement::Landing>,
+    hands: crate::presentation::offhand::Inventories,
 ) {
+    for landing in landings.read() {
+        if let Ok((.., mut motion)) = players.get_mut(landing.owner) {
+            motion.land(landing);
+        }
+    }
     for (owner, player, pose, health, sprint, mobility, inventory, mut motion) in &mut players {
-        let Some(weapon) = inventory.definition(&game.content.weapons) else {
-            continue;
+        let selected = hands
+            .get(owner)
+            .ok()
+            .and_then(|(_, lethal, tactical, mines, overrides)| {
+                crate::presentation::offhand::selection(lethal, tactical, mines, overrides, &game)
+            });
+        let weapon = if let Some(selected) = &selected {
+            game.content
+                .weapons
+                .iter()
+                .find(|w| w.id == selected.weapon)
+        } else {
+            inventory.definition(&game.content.weapons)
         };
-        if motion.advance_bob(
+        let Some(weapon) = weapon else { continue };
+        if motion.advance(
             player,
             sprint,
             mobility,
-            &weapon.mechanics.view_motion,
+            inventory,
+            weapon,
+            if selected.is_some() {
+                0.
+            } else {
+                inventory.ads
+            },
+            game.tuning.walk_speed / crate::assets::SOURCE_UNIT_METERS,
             time.delta_secs(),
         ) && health.state() == crate::life::LifeState::Standing
         {

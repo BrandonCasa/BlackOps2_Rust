@@ -87,7 +87,13 @@ impl Plugin for GameRenderingPlugin {
             culling::filter_visibility
                 .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         )
-        .add_systems(Update, (camera_follow, dlss::toggle_neural_rendering))
+        .add_systems(
+            Update,
+            (
+                camera_follow.before(crate::presentation::PresentationAnimation),
+                dlss::toggle_neural_rendering,
+            ),
+        )
         .add_systems(
             PostUpdate,
             (source_camera_constants, world::object_constants)
@@ -277,14 +283,17 @@ fn source_camera_constants(
     }
 }
 fn camera_follow(
-    players: Query<
+    clock: Res<Time<Virtual>>,
+    session: Res<crate::session::SessionClock>,
+    mut events: MessageReader<crate::actions::Rumble>,
+    mut players: Query<
         (
             &Player,
             &Transform,
-            &crate::player::PreviousTranslation,
+            &crate::player::PreviousEye,
             &crate::weapons::WeaponInventory,
-            &crate::movement::Mobility,
             &crate::movement::MotionFeedback,
+            &mut crate::actions::CameraShake,
         ),
         Without<GameCamera>,
     >,
@@ -300,31 +309,24 @@ fn camera_follow(
         return;
     }
     let (
-        Ok((player, body, previous, inventory, mobility, feedback)),
+        Ok((player, body, previous, inventory, feedback, mut shake)),
         Some(definition),
         Ok((mut camera, mut projection)),
-    ) = (players.single(), definition, camera.single_mut())
+    ) = (players.single_mut(), definition, camera.single_mut())
     else {
         return;
     };
-    let eye = if **state == GameState::Playing {
-        mobility
-            .previous_eye
-            .lerp(player.eye_height, time.overstep_fraction())
-    } else {
-        player.eye_height
-    };
-    let target = Transform {
-        translation: (if **state == GameState::Playing {
-            previous.0.lerp(body.translation, time.overstep_fraction())
-        } else {
-            body.translation
-        }) + Vec3::Y * (eye - player.height * 0.5)
-            + feedback.view_bob(player.yaw, time.overstep_fraction()),
-        rotation: feedback.view_rotation(player, inventory.recoil),
+    let fraction = time.overstep_fraction();
+    let base = previous.0.lerp(player.eye(body), fraction);
+    let now = session.milliseconds(&clock) as f64 * 0.001;
+    let (offset, angles) = feedback.camera(player, fraction);
+    let translation = base + offset;
+    let shake = shake.sample(translation, now, &mut events);
+    camera.set_if_neq(Transform {
+        translation,
+        rotation: crate::movement::MotionFeedback::rotation(player, angles + shake),
         ..*camera
-    };
-    camera.set_if_neq(target);
+    });
     if **state == GameState::Playing
         && let Projection::Perspective(perspective) = &mut *projection
     {

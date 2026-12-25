@@ -158,7 +158,6 @@ pub struct WeaponInventory {
     weapon_ammo: BTreeMap<WeaponId, (ContentId, u32, u32)>,
     ads_leaving: bool,
     ads_requested: bool,
-    pub recoil: Vec2,
     spread_amount: f32,
     spread_angles: Option<Vec2>,
     pending: WeaponIntent,
@@ -193,7 +192,6 @@ impl Default for WeaponInventory {
             weapon_ammo: BTreeMap::new(),
             ads_leaving: false,
             ads_requested: false,
-            recoil: Vec2::ZERO,
             spread_amount: 0.,
             spread_angles: None,
             pending: WeaponIntent::default(),
@@ -1263,20 +1261,12 @@ impl WeaponInventory {
         };
         self.emit(WeaponSignal::QuickEquip);
     }
-    pub fn recoil_impulse(&mut self, definition: &WeaponDefinition, seed: u64) {
+    pub(crate) fn shot_spread(&mut self, definition: &WeaponDefinition) {
         if self.ads != 1.
             && let Some(profile) = definition.mechanics.hip_spread
         {
             self.spread_amount = (self.spread_amount + profile.fire_add).min(1.);
         }
-        let yaw = definition.mechanics.recoil_yaw;
-        let pitch = definition.mechanics.recoil_pitch;
-        self.recoil += Vec2::new(
-            yaw[0] + (yaw[1] - yaw[0]) * sample(seed),
-            pitch[0] + (pitch[1] - pitch[0]) * sample(seed.wrapping_add(1)),
-        )
-        .map(f32::to_radians);
-        self.recoil = self.recoil.clamp(Vec2::splat(-0.4), Vec2::splat(0.4));
     }
     fn emit(&mut self, signal: WeaponSignal) {
         if !matches!(signal, WeaponSignal::Fire | WeaponSignal::Idle) {
@@ -1743,25 +1733,6 @@ impl WeaponInventory {
         } else {
             (self.ads - step).max(target)
         };
-        let center_scale = if self.ads > 0.5 && !definition.mechanics.dual_wield {
-            match self.attachment() {
-                "grip" | "acog" => 1.02,
-                "silencer" => 0.98,
-                _ => 1.,
-            }
-        } else {
-            1.
-        };
-        let hip_recovery = definition.mechanics.recoil_recovery;
-        let ads_recovery = definition
-            .mechanics
-            .ads_recoil_recovery
-            .unwrap_or(hip_recovery);
-        let recovery = hip_recovery + (ads_recovery - hip_recovery) * self.ads;
-        let recovery = recovery.to_radians() * dt * center_scale;
-        self.recoil = self
-            .recoil
-            .map(|value| value.signum() * (value.abs() - recovery).max(0.));
         let melee_definition = self
             .melee_definition(definitions)
             .or_else(|| definitions.iter().find(|w| w.id.0 == "weapon.knife_zm"))

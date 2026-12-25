@@ -4,7 +4,7 @@ use crate::equipment::{GrenadeInventory, TacticalInventory, ThrowState};
 use crate::mines::MineInventory;
 
 const FALLING_HANDS: &str = "weapon.falling_hands_tomb_zm";
-pub(super) type Overrides<'a> = (
+pub(crate) type Overrides<'a> = (
     Option<&'a crate::perks::PerkDrinking>,
     Option<&'a crate::crafting::BuildableInventory>,
     Option<&'a crate::robots::RobotTransit>,
@@ -23,7 +23,7 @@ pub(super) type Owners<'w, 's> = Query<
     ),
     With<Player>,
 >;
-pub(super) type Inventories<'w, 's> = Query<
+pub(crate) type Inventories<'w, 's> = Query<
     'w,
     's,
     (
@@ -73,7 +73,7 @@ pub(super) fn owned(
     ids.dedup();
     ids
 }
-pub(super) fn selection(
+pub(crate) fn selection(
     lethal: &GrenadeInventory,
     tactical: &TacticalInventory,
     mines: &MineInventory,
@@ -184,15 +184,9 @@ pub(super) fn select_visible(
     definition: Option<Res<GameDefinition>>,
     owners: Owners,
     mut views: Query<(&FirstPerson, &mut Visibility, &mut Transform)>,
-    mut motions: Query<(
-        &crate::player::Player,
-        &crate::movement::SprintState,
-        &crate::movement::Mobility,
-        &mut crate::movement::MotionFeedback,
-    )>,
-    time: Res<Time>,
+    motions: Query<&crate::movement::MotionFeedback>,
+    camera: Query<&Transform, (With<GameCamera>, Without<FirstPerson>)>,
     fixed: Res<Time<Fixed>>,
-    state: Res<State<GameState>>,
 ) {
     let Some(definition) = definition else {
         return;
@@ -204,42 +198,23 @@ pub(super) fn select_visible(
             .map(|s| &s.weapon)
             .or_else(|| primary.active().map(|w| &w.definition));
         let weapon = visible.and_then(|id| definition.content.weapons.iter().find(|w| &w.id == id));
-        let feedback = if let (Some(weapon), Ok((player, sprint, mobility, mut motion))) =
-            (weapon, motions.get_mut(owner))
-        {
+        let feedback = motions.get(owner).map_or(Transform::IDENTITY, |motion| {
             motion.weapon_pose(
-                player,
-                sprint,
-                mobility,
-                &weapon.mechanics.view_motion,
-                if selected.is_some() { 0. } else { primary.ads },
-                if **state == GameState::Playing {
-                    time.delta_secs()
-                } else {
-                    0.
-                },
                 fixed.overstep_fraction(),
+                camera.single().map_or(Quat::IDENTITY, |pose| pose.rotation),
             )
-        } else {
-            Transform::IDENTITY
-        };
+        });
         for (view, mut visibility, mut pose) in &mut views {
-            if view.owner == owner {
-                if let Some(weapon) = definition
-                    .content
-                    .weapons
-                    .iter()
-                    .find(|w| w.id == view.weapon)
-                {
-                    pose.translation = Vec3::from_array(weapon.view_offset) + feedback.translation;
-                    pose.rotation =
-                        feedback.rotation * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-                }
-                *visibility = if visible == Some(&view.weapon) {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                };
+            if view.owner != owner {
+                continue;
+            }
+            if let Some(weapon) = weapon.filter(|weapon| weapon.id == view.weapon) {
+                pose.translation = Vec3::from_array(weapon.view_offset) + feedback.translation;
+                pose.rotation =
+                    feedback.rotation * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+                *visibility = Visibility::Inherited;
+            } else {
+                *visibility = Visibility::Hidden;
             }
         }
     }

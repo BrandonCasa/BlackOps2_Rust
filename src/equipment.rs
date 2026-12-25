@@ -317,61 +317,38 @@ impl Grenade {
         )
     }
 }
-#[derive(Component)]
-pub struct WeaponViewKick {
-    started: f64,
-    angles: Vec2,
-}
-impl WeaponViewKick {
-    pub fn rotation(&self, now: f64) -> Quat {
-        let age = (now - self.started) as f32;
-        let ease = |value: f32| (2. - value.abs()) * value;
-        let scale = if age < 0. {
-            0.
-        } else if age < 0.1 {
-            ease(age * 10.)
-        } else if age < 0.5 {
-            1. - ease((age - 0.1) * 2.5)
-        } else {
-            0.
-        };
-        Quat::from_euler(
-            EulerRot::XYZ,
-            self.angles.x * scale,
-            0.,
-            self.angles.y * scale,
-        )
-    }
-}
 fn damage_view_kick(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     mut damage: MessageReader<crate::player_health::PlayerDamage>,
-    players: Query<(&Player, &Transform, &Vitality), With<GrenadeInventory>>,
+    mut players: Query<(
+        &Player,
+        &Transform,
+        &Vitality,
+        &mut crate::movement::MotionFeedback,
+    )>,
     poses: Query<&Transform>,
 ) {
-    let Some(native) = game
+    if damage.is_empty() {
+        return;
+    }
+    let [scale, min, max] = game
         .content
         .weapons
         .iter()
         .find(|weapon| weapon.id.0 == "weapon.frag_grenade_zm")
         .and_then(|weapon| weapon.throwable.as_ref())
         .and_then(|profile| profile.native_launch.as_ref())
-    else {
-        return;
-    };
+        .map_or([0.175, 0.5, 90.], |native| native.view_kick);
     for event in damage.read() {
-        let Ok((player, pose, vitality)) = players.get(event.impact.target) else {
+        let Ok((player, pose, vitality, mut feedback)) = players.get_mut(event.impact.target)
+        else {
             continue;
         };
         if vitality.state() != LifeState::Standing {
             continue;
         }
         let percent = event.impact.amount.saturating_mul(100) / game.player_health.maximum.max(1);
-        let amount = (percent.min(127) as f32 * native.view_kick[0])
-            .clamp(native.view_kick[1], native.view_kick[2])
-            .to_radians();
+        let amount = (percent.min(127) as f32 * scale).clamp(min, max);
         let direction = event
             .impact
             .point
@@ -381,18 +358,15 @@ fn damage_view_kick(
                     .ok()
                     .map(|pose| pose.translation)
             })
-            .map(|origin| (pose.translation - origin).normalize_or_zero());
-        let rotation = Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch);
-        let angles = direction.map_or(Vec2::new(amount, 0.), |direction| {
+            .and_then(|origin| (pose.translation - origin).try_normalize());
+        let rotation = feedback.aim_rotation(player);
+        let angles = direction.map_or(Vec2::new(-amount, 0.), |direction| {
             Vec2::new(
-                -direction.dot(rotation * Vec3::NEG_Z) * amount,
+                direction.dot(rotation * Vec3::NEG_Z) * amount,
                 direction.dot(rotation * Vec3::X) * amount,
             )
         });
-        commands.entity(event.impact.target).insert(WeaponViewKick {
-            started: time.elapsed_secs_f64() - 0.02,
-            angles,
-        });
+        feedback.damage(angles);
     }
 }
 pub(crate) fn dig_grenade(
@@ -648,7 +622,7 @@ pub(crate) fn throw_input(
         Has<crate::robots::StompReaction>,
         Has<crate::robots::RobotTransit>,
         Has<crate::tank::TankRescue>,
-        Option<&WeaponViewKick>,
+        &crate::movement::MotionFeedback,
     )>,
     mut evidence: ResMut<EquipmentEvidence>,
     mut impacts: ResMut<crate::damage::DamageQueue>,
@@ -667,7 +641,7 @@ pub(crate) fn throw_input(
         stomp,
         robot_transit,
         tank_rescue,
-        view_kick,
+        feedback,
     ) in &mut players
     {
         let standing = health.state() == LifeState::Standing;
@@ -786,14 +760,9 @@ pub(crate) fn throw_input(
                         amount: 100000,
                     });
                 }
-                let rotation = Quat::from_rotation_y(player.yaw)
-                    * Quat::from_rotation_x(player.pitch)
-                    * view_kick.map_or(Quat::IDENTITY, |kick| {
-                        kick.rotation(time.elapsed_secs_f64())
-                    });
+                let rotation = feedback.aim_rotation(player);
                 let forward = rotation * Vec3::NEG_Z;
-                let eye =
-                    transform.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
+                let eye = player.eye(transform);
                 let position = if tuning.native_launch.is_some() {
                     if dropped || cooked {
                         transform.translation + Vec3::Y * (40. * 0.0254 - player.height * 0.5)
@@ -1396,27 +1365,34 @@ pub(crate) fn resolve_blasts(
             .content
             .weapons
             .iter()
-            .find(|weapon| weapon.id == blast.definition && weapon.mine.is_some())
+            .find(|weapon| weapon.id == blast.definition)
         {
-            let mechanics = &weapon.mechanics;
-            let (surface, normal) = explosion_surface(
-                &query,
-                &effect_colliders,
-                center,
-                Vec3::ZERO,
-                false,
-                mechanics.projectile_clipmask,
-                mechanics.projectile_explosion_force_normal_up,
-                None,
-            );
-            effects.emit_explosion(
+            crate::actions::Rumble::explosion(
                 &mut commands,
-                mechanics.impact_type,
-                surface,
-                mechanics.projectile_effect.as_deref(),
                 center,
-                normal,
+                weapon.mechanics.view_motion.explosion_shake,
             );
+            if weapon.mine.is_some() {
+                let mechanics = &weapon.mechanics;
+                let (surface, normal) = explosion_surface(
+                    &query,
+                    &effect_colliders,
+                    center,
+                    Vec3::ZERO,
+                    false,
+                    mechanics.projectile_clipmask,
+                    mechanics.projectile_explosion_force_normal_up,
+                    None,
+                );
+                effects.emit_explosion(
+                    &mut commands,
+                    mechanics.impact_type,
+                    surface,
+                    mechanics.projectile_effect.as_deref(),
+                    center,
+                    normal,
+                );
+            }
         }
         if matches!(
             blast.category.unwrap_or(DamageCategory::Explosive),

@@ -96,8 +96,6 @@ pub struct MobilityTuning {
     pub dive_fall_fatal: f32,
     pub fall_minimum: f32,
     pub fall_fatal: f32,
-    pub landing_dip: f32,
-    pub landing_seconds: f32,
 }
 impl Default for MobilityTuning {
     fn default() -> Self {
@@ -120,8 +118,6 @@ impl Default for MobilityTuning {
             dive_fall_fatal: 200. * 0.0254,
             fall_minimum: 3.2512,
             fall_fatal: 7.62,
-            landing_dip: 0.12,
-            landing_seconds: 0.3,
         }
     }
 }
@@ -300,17 +296,10 @@ pub struct Mobility {
     pub fall_speed: f32,
     pub fall_origin: f32,
     pub fall_velocity: f32,
-    pub previous_eye: f32,
-    pub landing_dip: f32,
+    pub(crate) step_adjustment: f32,
     pub stance_eye: StanceEye,
 }
 impl Mobility {
-    pub fn new(eye: f32) -> Self {
-        Self {
-            previous_eye: eye,
-            ..default()
-        }
-    }
     pub fn busy(&self) -> bool {
         self.dive.is_some() || self.recovery > 0.
     }
@@ -332,29 +321,4 @@ pub struct Landing {
     pub diving: bool,
     pub damage_percent: u32,
 }
-#[derive(Component, Default)]
-pub struct MotionFeedback {
-    pub rumble: Vec2,
-    pub bob: Vec2,
-    pub previous_bob: Vec2,
-    pub cycle: u8,
-    pub previous_cycle: u8,
-    pub look: Option<Vec2>,
-    pub sway: Vec2,
-    pub sway_position: Vec2,
-    pub idle_phase: Vec3,
-    pub idle_factor: f32,
-    pub view_angles: Vec2,
-}
-
-impl MotionFeedback {
-    pub(crate) fn view_rotation(&self, player: &crate::player::Player, recoil: Vec2) -> Quat {
-        let yaw = player.yaw + recoil.x + self.rumble.x + self.view_angles.y.to_radians();
-        let pitch = player.pitch + recoil.y + self.rumble.y - self.view_angles.x.to_radians();
-        Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch.clamp(-1.5, 1.5))
-    }
-
-    pub(crate) fn view_bob(&self, yaw: f32, fraction: f32) -> Vec3 {
-        Quat::from_rotation_y(yaw) * self.previous_bob.lerp(self.bob, fraction).extend(0.)
-    }
-}
+pub use feedback::MotionFeedback;

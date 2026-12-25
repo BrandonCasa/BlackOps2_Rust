@@ -216,11 +216,9 @@ fn additional(
         let index = sequence.shots.next().expect("pending fire shot");
         let yaw = (session.random() as f32 / u32::MAX as f32 * 30. - 15.).to_radians();
         let rotation = Quat::from_rotation_y(yaw)
-            * feedback.view_rotation(player, inventory.recoil)
+            * feedback.aim_rotation(player)
             * Quat::from_rotation_x((-5. * index as f32).to_radians());
-        let origin = pose.translation
-            + Vec3::Y * (player.eye_height - player.height * 0.5)
-            + feedback.view_bob(player.yaw, 1.);
+        let origin = player.eye(pose);
         crate::audio::binding(
             &mut commands,
             &game,
@@ -489,6 +487,11 @@ pub(crate) fn flight(
             crate::native_fx::finish_trail(&mut commands, trail, pose.with_translation(center));
         }
         if wind_blast {
+            crate::actions::Rumble::explosion(
+                &mut commands,
+                center,
+                weapon.mechanics.view_motion.explosion_shake,
+            );
             let normal = solid
                 .filter(|hit| hit.distance == impact_distance)
                 .map_or(-*direction, |hit| hit.normal1);
@@ -583,6 +586,11 @@ pub(crate) fn flight(
             }
         }
         if whirlwind || matches!(projectile.flight, Flight::LightningBall { .. }) {
+            crate::actions::Rumble::explosion(
+                &mut commands,
+                center,
+                weapon.mechanics.view_motion.explosion_shake,
+            );
             projectile_sound(&mut commands, &game, weapon, center, "explode");
         } else if weapon.mechanics.explosion_radius > 0. {
             blasts.0.push(crate::equipment::BlastRequest {

@@ -262,7 +262,67 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 motion_number("hipSpreadProneDecay")?,
             ],
         });
+        let kick = |prefix: &str| -> Result<super::content::KickProfile, String> {
+            let value = |key: &str| motion_number(&format!("{prefix}{key}"));
+            let range = |key: &str| -> Result<_, String> {
+                Ok([value(&format!("{key}Min"))?, value(&format!("{key}Max"))?])
+            };
+            Ok(super::content::KickProfile {
+                view_pitch: range("ViewKickPitch")?,
+                view_yaw: range("ViewKickYaw")?,
+                minimum: value("ViewKickMinMagnitude")?,
+                center: value("ViewKickCenterSpeed")?,
+                gun_pitch: range("GunKickPitch")?,
+                gun_yaw: range("GunKickYaw")?,
+                acceleration: value("GunKickAccel")?,
+                speed_limit: value("GunKickSpeedMax")?,
+                speed_decay: value("GunKickSpeedDecay")?,
+                static_decay: value("GunKickStaticDecay")?,
+                reduced_shots: value("GunKickReducedKickBullets")? as u32,
+                reduced_scale: value("GunKickReducedKickPercent")? * 0.01,
+            })
+        };
+        let vector = |prefix: &str, axes: [char; 3]| -> Result<_, String> {
+            let [x, y, z] = axes.map(|axis| motion_number(&format!("{prefix}{axis}")));
+            Ok([x?, y?, z?])
+        };
+        let offset = |prefix: &str| vector(prefix, ['F', 'R', 'U']);
+        let movement = |prefix: &str, suffix: &str| -> Result<_, String> {
+            Ok(super::content::WeaponMovement {
+                offset: offset(&format!("{prefix}{suffix}"))?,
+                angles: vector(&format!("{prefix}Rot"), ['P', 'Y', 'R'])?,
+                minimum_speed: number(&format!("{prefix}MoveMinSpeed"))?,
+            })
+        };
         weapon.mechanics.view_motion = super::content::WeaponViewMotion {
+            kick: [kick("hip")?, kick("ads")?],
+            gun_limit: [motion_number("gunMaxPitch")?, motion_number("gunMaxYaw")?],
+            center_stance: [
+                motion_number("adsViewKickCenterDuckedScale")?,
+                motion_number("adsViewKickCenterProneScale")?,
+            ],
+            movement: [
+                movement("stand", "Move")?,
+                movement("ducked", "Move")?,
+                movement("prone", "Move")?,
+            ],
+            stance_offset: [offset("duckedOfs")?, offset("proneOfs")?],
+            strafe: movement("strafe", "Move")?,
+            sprint: movement("sprint", "Ofs")?,
+            dive: movement("dtp", "Ofs")?,
+            move_rate: [
+                motion_number("posMoveRate")?,
+                motion_number("posProneMoveRate")?,
+            ],
+            rotate_rate: [
+                motion_number("posRotRate")?,
+                motion_number("posProneRotRate")?,
+            ],
+            explosion_shake: [
+                motion_number("explosionCameraShakeScale")?,
+                motion_number("explosionCameraShakeDuration")? * 0.001,
+                motion_number("explosionCameraShakeRadius")? * crate::assets::SOURCE_UNIT_METERS,
+            ],
             scoped_ads: text("adsOverlayReticle").is_some_and(|value| value != "none"),
             sway: sway("sway")?,
             ads_sway: sway("adsSway")?,
