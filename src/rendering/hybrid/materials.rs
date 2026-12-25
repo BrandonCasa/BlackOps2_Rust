@@ -400,12 +400,11 @@ fn update(
             continue;
         };
         let Some((tile, color)) = table.tiles.reserve(TileKey::Color(texture.color)) else {
-            table.ready_rigid = None;
-            queue.write_buffer(
-                buffer,
-                index as u64 * RECORD_SIZE,
-                &[0; RECORD_SIZE as usize],
-            );
+            // Unassigned records are already zero from allocation or retirement.
+            // Animated slots retry every frame without rescanning rigid materials.
+            if index < scene.rigid_material_count {
+                table.ready_rigid = None;
+            }
             continue;
         };
         let emission = texture
