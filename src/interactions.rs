@@ -381,16 +381,24 @@ pub(crate) fn interact(
         || mines.busy()
         || tactical.busy()
         || drinking;
+    let perk = match &usable.source.action {
+        InteractionAction::Perk { perk } => definition.content.perks.iter().find(|p| p.id == *perk),
+        _ => None,
+    };
     if usable
         .source
         .generator
-        .as_ref()
-        .is_some_and(|id| !generators.powered(id))
+        .iter()
+        .chain(perk.and_then(|p| p.generator.as_ref()))
+        .any(|id| !generators.powered(id))
     {
         focus.prompt = "Requires generator power".into();
         focus.progress = 0.;
         focus.rejection = Some(InteractionRejection::NoPower);
         return;
+    }
+    if focus.rejection == Some(InteractionRejection::NoPower) {
+        focus.rejection = None;
     }
     if let InteractionAction::Generator { generator } = &usable.source.action {
         let Some(d) = definition
@@ -456,6 +464,9 @@ pub(crate) fn interact(
             {
                 focus.accepted += 1;
                 focus.rejection = None;
+                if !barriers.repairable(barrier) {
+                    focus.cancel();
+                }
             }
         }
         return;
@@ -563,10 +574,7 @@ pub(crate) fn interact(
         }
         return;
     }
-    if let InteractionAction::Perk { perk } = &usable.source.action {
-        let Some(perk) = definition.content.perks.iter().find(|p| p.id == *perk) else {
-            return;
-        };
+    if let Some(perk) = perk {
         if perk.id != definition.solo_revive.perk && !perk.has_supported_effect() {
             focus.prompt.clear();
             return;
@@ -593,13 +601,6 @@ pub(crate) fn interact(
                 perks.can_buy_solo(&definition.solo_revive)?;
             } else if perks.owned.contains(&perk.id) {
                 return Err(InteractionRejection::Duplicate);
-            }
-            if perk
-                .generator
-                .as_ref()
-                .is_some_and(|generator| !generators.powered(generator))
-            {
-                return Err(InteractionRejection::NoPower);
             }
             if perks.owned.len() >= perks.purchase_limit() {
                 return Err(InteractionRejection::PerkLimit);

@@ -35,6 +35,7 @@ pub struct Portals {
     pub return_unlocked: [bool; 4],
     pub crystals_ready: [bool; 4],
     crystals: [CrystalStage; 4],
+    excavation_covers: Vec<Entity>,
     opening_stairs: f32,
     latched: bool,
     cooldown: f32,
@@ -100,8 +101,35 @@ fn setup(
     server: Res<AssetServer>,
     props: Query<(Entity, &Name), With<crate::assets::StaticPropRoot>>,
     children: Query<&Children>,
+    brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
 ) {
     *portals = default();
+    for source in &game.environment.brush_entities {
+        let Some(name) = source.source.get("targetname") else {
+            continue;
+        };
+        if !matches!(
+            name.as_str(),
+            "chamber_entrance" | "junk_nml_chamber_clip" | "junk_nml_chamber"
+        ) {
+            continue;
+        }
+        let Some((entity, _)) = brushes.iter().find(|(_, brush)| brush.id == source.id) else {
+            continue;
+        };
+        portals.excavation_covers.push(entity);
+        let mut cover = commands.entity(entity);
+        cover
+            .remove::<ColliderDisabled>()
+            .insert(Visibility::Inherited);
+        if name == "chamber_entrance" {
+            cover.remove::<Sensor>().insert((
+                RigidBody::Static,
+                crate::assets::WorldContents(1),
+                crate::assets::world_collision_layers(1),
+            ));
+        }
+    }
     for (entity, name) in &props {
         if name.as_str() == "fxanim_zom_tomb_portal_mod"
             || name.as_str().starts_with("p6_zm_tm_elm_plinth_top_")
@@ -219,7 +247,6 @@ fn tick(
     mut portals: ResMut<Portals>,
     mut access: ResMut<ZoneAccess>,
     game: Res<GameDefinition>,
-    brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
 ) {
     let dt = time.delta_secs();
     portals.cooldown = (portals.cooldown - dt).max(0.);
@@ -244,12 +271,19 @@ fn tick(
             portals.return_closing[index] = CLOSE_SECONDS;
         }
     }
-    if portals.opening_stairs > 0. {
+    if portals.excavation_open {
+        return;
+    }
+    let unlocked = access.is_changed()
+        && game.access.flag_links.iter().any(|link| {
+            link.flag == "activate_zone_crypt" && link.connections.iter().any(|id| access.opened(id))
+        });
+    let opening = portals.opening_stairs > 0.;
+    if opening {
         portals.opening_stairs -= dt;
-        if portals.opening_stairs <= 0. {
-            portals.excavation_open = true;
-            open_excavation(&mut commands, &game, &mut access, &brushes);
-        }
+    }
+    if unlocked || (opening && portals.opening_stairs <= 0.) {
+        open_excavation(&mut commands, &game, &mut access, &mut portals);
     }
 }
 
@@ -257,27 +291,15 @@ fn open_excavation(
     commands: &mut Commands,
     game: &GameDefinition,
     access: &mut ZoneAccess,
-    brushes: &Query<(Entity, &crate::environment::brushes::MapBrush)>,
+    portals: &mut Portals,
 ) {
+    portals.opening_stairs = 0.;
+    portals.excavation_open = true;
     access.set_flag(&game.content, &game.access, "activate_zone_crypt");
-    for (entity, brush) in brushes {
-        if game
-            .environment
-            .brush_entities
-            .iter()
-            .find(|b| b.id == brush.id)
-            .and_then(|b| b.source.get("targetname"))
-            .is_some_and(|n| {
-                matches!(
-                    n.as_str(),
-                    "chamber_entrance" | "junk_nml_chamber_clip" | "junk_nml_chamber"
-                )
-            })
-        {
-            commands
-                .entity(entity)
-                .insert((ColliderDisabled, Visibility::Hidden));
-        }
+    for &entity in &portals.excavation_covers {
+        commands
+            .entity(entity)
+            .insert((ColliderDisabled, Visibility::Hidden));
     }
 }
 
@@ -298,13 +320,11 @@ pub(crate) fn start_visited(world: &mut World, in_chamber: bool) {
               game: Res<GameDefinition>,
               mut portals: ResMut<Portals>,
               mut access: ResMut<ZoneAccess>,
-              brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
               mut sites: Query<(&Target, &mut Visibility)>,
               player: Single<(Entity, &mut Player, &mut Transform, &mut Mobility)>| {
-            open_excavation(&mut commands, &game, &mut access, &brushes);
+            open_excavation(&mut commands, &game, &mut access, &mut portals);
             unlock_chamber(&game, &mut access);
             access.refresh(&game.content);
-            portals.excavation_open = true;
             portals.visited = [true; 4];
             portals.return_unlocked = [true; 4];
             portals.crystals_ready = [true; 4];

@@ -66,7 +66,6 @@ fn recipe_name(recipe: &str) -> &'static str {
     match recipe {
         SHIELD => "Zombie Shield",
         DRONE => "Maxis Drone",
-        "gramophone" => "Gramophone",
         "elemental_staff_air" => "Wind Staff",
         "elemental_staff_water" => "Ice Staff",
         "elemental_staff_fire" => "Fire Staff",
@@ -221,6 +220,9 @@ fn setup(
     for (index, bench) in game.environment.crafting_benches.iter().enumerate() {
         let position = Vec3::from_array(bench.position);
         crafting.bench_positions.push(position);
+        if bench.equipname == "gramophone" {
+            continue;
+        }
         commands.spawn((
             CraftTarget::Bench(index, bench.equipname.clone()),
             SessionEntity,
