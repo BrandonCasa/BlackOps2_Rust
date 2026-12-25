@@ -23,7 +23,6 @@ struct AdditionalFireShots {
     owner: Entity,
     weapon: WeaponId,
     remaining: u32,
-    index: u32,
     delay: f32,
 }
 pub fn spawn(
@@ -46,7 +45,6 @@ pub fn spawn(
                 } else {
                     1
                 },
-                index: 1,
                 delay: 0.35,
             },
         ));
@@ -59,13 +57,16 @@ fn spawn_one(
     origin: Vec3,
     direction: Dir3,
 ) {
+    let mut velocity = *direction * weapon.mechanics.projectile_speed;
+    if !weapon.id.0.starts_with("weapon.staff_fire_") {
+        velocity.y += weapon.mechanics.projectile_up_speed;
+    }
     let entity = commands
         .spawn((
             WeaponProjectile {
                 owner,
                 weapon: weapon.id.clone(),
-                velocity: direction.as_vec3() * weapon.mechanics.projectile_speed
-                    + Vec3::Y * weapon.mechanics.projectile_up_speed,
+                velocity,
                 remaining: weapon.mechanics.projectile_lifetime,
                 radius: 0.0254,
                 traveled: 0.,
@@ -113,12 +114,12 @@ fn additional(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
-    mut session: ResMut<crate::gameplay::Session>,
     mut sequences: Query<(Entity, &mut AdditionalFireShots)>,
     players: Query<(
         &crate::player::Player,
         &Transform,
         &crate::weapons::WeaponInventory,
+        &crate::movement::MotionFeedback,
         &crate::life::Vitality,
         Has<crate::actions::HandReservation>,
         Option<&crate::crafting::BuildableInventory>,
@@ -133,6 +134,7 @@ fn additional(
             player,
             pose,
             inventory,
+            feedback,
             health,
             reserved,
             buildables,
@@ -167,10 +169,9 @@ fn additional(
             .iter()
             .find(|w| w.id == sequence.weapon)
         {
-            let random = session.random() as f32 / u32::MAX as f32;
-            let rotation = Quat::from_rotation_y(player.yaw + (-15. + random * 30.).to_radians())
-                * Quat::from_rotation_x(player.pitch - (5. * sequence.index as f32).to_radians());
-            let origin = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
+            let rotation = feedback.view_rotation(player, inventory.recoil);
+            let origin = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5)
+                + feedback.view_bob(player.yaw, 1.);
             shot_effects.write(crate::native_fx::shooting::Shot {
                 owner: sequence.owner,
                 weapon: sequence.weapon.clone(),
@@ -194,7 +195,6 @@ fn additional(
             );
         }
         sequence.remaining -= 1;
-        sequence.index += 1;
         sequence.delay += 0.35;
         if sequence.remaining == 0 {
             commands.entity(entity).despawn();
@@ -337,7 +337,9 @@ pub(crate) fn flight(
                 );
             }
         }
-        let gravity_step = if weapon.mechanics.projectile_bounce {
+        let gravity_step = if weapon.mechanics.projectile_bounce
+            || weapon.mechanics.weapon_class.as_deref() == Some("grenade")
+        {
             game.tuning.gravity * dt
         } else {
             0.

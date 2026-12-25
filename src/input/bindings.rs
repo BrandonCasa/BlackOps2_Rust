@@ -105,7 +105,8 @@ impl Action {
         )
     }
     pub fn gameplay(self) -> bool {
-        !matches!(self, Self::Pause | Self::Restart)
+        // Pause is active during gameplay. Only restart has a separate input context.
+        self != Self::Restart
     }
 }
 

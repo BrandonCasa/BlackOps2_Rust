@@ -49,6 +49,12 @@ impl Default for Recovery {
     }
 }
 impl Recovery {
+    fn finish_healing(&mut self) {
+        self.critical = false;
+        self.last_immune_ratio = 1.;
+        self.step = 0.;
+    }
+
     pub(crate) fn accepts_swipe(&mut self, attacker: Entity) -> bool {
         if self
             .ignored_attacker
@@ -165,9 +171,7 @@ fn regenerate(
             }
         }
         if health.current() == Some(health.maximum()) {
-            recovery.critical = false;
-            recovery.last_immune_ratio = 1.;
-            recovery.step = 0.;
+            recovery.finish_healing();
             continue;
         }
         recovery.step += dt;
@@ -206,6 +210,10 @@ fn regenerate(
             {
                 evidence.heals.push(serde_json::json!({"target":entity.to_bits(),"before":before,"after":health.current(),
                 "since_hit":recovery.age,"critical":recovery.critical,"delay":delay,"state":format!("{:?}",health.state())}));
+            }
+            if health.current() == Some(health.maximum()) {
+                recovery.finish_healing();
+                break;
             }
         }
     }
