@@ -282,6 +282,7 @@ pub struct NativeEffectGeometry {
 #[require(VisibilityClass)]
 #[component(on_add = visibility::add_visibility_class::<NativeEffectDraw>)]
 pub struct NativeEffectDraw {
+    pub viewmodel: bool,
     pub geometry: Handle<NativeEffectGeometry>,
     pub material: Handle<NativeEffectMaterial>,
     pub vertex_byte_offset: u64,
@@ -292,6 +293,7 @@ pub struct NativeEffectDraw {
 
 #[derive(Component)]
 pub struct ExtractedEffectDraw {
+    viewmodel: bool,
     geometry: AssetId<NativeEffectGeometry>,
     material: AssetId<NativeEffectMaterial>,
     vertex_byte_offset: u64,
@@ -311,6 +313,7 @@ impl ExtractComponent<RenderApp> for NativeEffectDraw {
 
     fn extract_component(draw: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
         Some(ExtractedEffectDraw {
+            viewmodel: draw.viewmodel,
             geometry: draw.geometry.id(),
             material: draw.material.id(),
             vertex_byte_offset: draw.vertex_byte_offset,
@@ -1118,6 +1121,10 @@ fn queue_effects(
                         .is_some_and(|end| end <= geometry.index_count),
                 "native effect draw must reference complete triangles inside its index buffer"
             );
+            let mut state = material.state;
+            if draw.viewmodel {
+                state.depth_compare = CompareFunction::Always;
+            }
             let pipeline = variants.specialize(
                 &cache,
                 &pipeline,
@@ -1130,7 +1137,7 @@ fn queue_effects(
                     } else {
                         effect_view.filtering
                     },
-                    state: material.state,
+                    state,
                     outdoor_filtering: material.program.outdoor()
                         && filtering(&cloud_view.expect("outdoor view selected").sampler),
                 },

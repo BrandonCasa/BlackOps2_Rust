@@ -468,7 +468,9 @@ fn collision_masks<'de, D: serde::Deserializer<'de>>(source: D) -> Result<[u32; 
     let mut masks = [0u32; 32];
     for [a, b] in Vec::<[usize; 2]>::deserialize(source)? {
         if a >= masks.len() || b >= masks.len() {
-            return Err(serde::de::Error::custom("ragdoll pair exceeds collision mask"));
+            return Err(serde::de::Error::custom(
+                "ragdoll pair exceeds collision mask",
+            ));
         }
         masks[a] |= 1 << b;
         masks[b] |= 1 << a;
@@ -627,6 +629,8 @@ pub enum EnemyCombat {
     Death,
     DeathCrawl,
     FireDeath,
+    FreezeDeath,
+    FreezeDeathCrawl,
     LightningDeath,
     LightningDeathCrawl,
     ElectricStun,

@@ -3,7 +3,7 @@ use crate::{
     assets::GameDefinition,
     gameplay::SessionEntity,
     hud::PlayerOverlay,
-    origins::content::{ContentId, WeaponAnimation, WeaponId},
+    origins::content::{ContentId, WeaponAnimation, WeaponDefinition, WeaponId},
     player::Player,
     rendering::GameCamera,
     weapons::{WeaponInventory, WeaponSignal},
@@ -44,6 +44,7 @@ struct AttachmentHidden;
 struct FirstPerson {
     owner: Entity,
     weapon: WeaponId,
+    _weapon_audio: Vec<Handle<AudioSource>>,
 }
 #[derive(Component)]
 pub(crate) struct ViewModelGroup {
@@ -83,11 +84,21 @@ pub(crate) struct Rig {
     ads_requested: Option<bool>,
 }
 impl Rig {
+    fn hand_weapon<'a>(&self, game: &'a GameDefinition) -> Option<&'a WeaponDefinition> {
+        let weapons = &game.content.weapons;
+        let held = weapons.iter().find(|w| w.id == self.weapon)?;
+        if self.left && let Some(id) = &held.dual_weapon {
+            return weapons.iter().find(|w| w.id == *id);
+        }
+        Some(held)
+    }
+
     pub(crate) fn action_sample<'a>(
         &'a self,
         player: &AnimationPlayer,
     ) -> Option<(Entity, bool, &'a ContentId, u64, f32, bool)> {
-        if !self.arms || self.knife || self.playback.is_none() {
+        let action = self.playback?;
+        if !self.arms || self.knife || self.phase.is_none() && action.equip_event().is_some() {
             return None;
         }
         let active = player.animation(self.main_node?)?;
@@ -226,6 +237,7 @@ fn spawn_viewmodels(
                     FirstPerson {
                         owner,
                         weapon: weapon.id.clone(),
+                        _weapon_audio: definition.load_weapon_audio(weapon, &server),
                     },
                     Transform::from_translation(Vec3::from_array(weapon.view_offset))
                         .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
@@ -898,12 +910,7 @@ fn build_graphs(
         if rig.prefetched {
             continue;
         }
-        let Some(weapon) = definition
-            .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == rig.weapon)
-        else {
+        let Some(weapon) = rig.hand_weapon(&definition) else {
             continue;
         };
         let mut complete = true;
@@ -933,15 +940,22 @@ fn build_graphs(
     }
 }
 
-pub(crate) fn hand_action(
+fn shot_animation(action: WeaponAnimation) -> bool {
+    matches!(
+        action,
+        WeaponAnimation::Fire | WeaponAnimation::FireIntro | WeaponAnimation::LastShot
+    )
+}
+
+fn hand_action(
     inventory: &WeaponInventory,
-    weapon: &crate::origins::content::WeaponDefinition,
+    weapon: &WeaponDefinition,
     game: &GameDefinition,
-    left: bool,
+    rig: &Rig,
+    signal: WeaponSignal,
 ) -> (WeaponAnimation, Option<f32>) {
-    let signal = inventory.hand_signal(left);
     let empty = inventory.active().is_some_and(|w| {
-        if left {
+        if rig.left {
             w.left_magazine == Some(0)
         } else {
             w.magazine == 0
@@ -953,27 +967,47 @@ pub(crate) fn hand_action(
     } else {
         WeaponAnimation::Idle
     };
-    let fire = if empty && has(WeaponAnimation::LastShot) {
-        WeaponAnimation::LastShot
-    } else if weapon.intro_shot(inventory.shots_in_run) && has(WeaponAnimation::FireIntro) {
-        WeaponAnimation::FireIntro
-    } else {
-        WeaponAnimation::Fire
-    };
     let action = match signal {
+        WeaponSignal::Fire | WeaponSignal::Idle => {
+            let Some(age) = inventory.hand_shot_elapsed(rig.left) else {
+                return (idle, None);
+            };
+            let fire = if signal == WeaponSignal::Fire {
+                if inventory.hand_last_shot(rig.left) && has(WeaponAnimation::LastShot) {
+                    WeaponAnimation::LastShot
+                } else if weapon.intro_shot(inventory.shots_in_run)
+                    && has(WeaponAnimation::FireIntro)
+                {
+                    WeaponAnimation::FireIntro
+                } else {
+                    WeaponAnimation::Fire
+                }
+            } else if let Some(shot) = rig.playback
+                && shot_animation(shot)
+                && rig.phase.is_none()
+            {
+                shot
+            } else {
+                return (idle, None);
+            };
+            if weapon.mechanics.rechamber.is_some() {
+                return (
+                    if signal == WeaponSignal::Fire { fire } else { idle },
+                    None,
+                );
+            }
+            let duration = weapon
+                .animation_actions
+                .get(&fire)
+                .and_then(|id| game.content.animations.iter().find(|a| a.id == *id))
+                .map_or(0., |a| a.seconds);
+            return if age < duration {
+                (fire, Some(age))
+            } else {
+                (idle, None)
+            };
+        }
         WeaponSignal::Prime => WeaponAnimation::Prime,
-        WeaponSignal::Equip if empty && has(WeaponAnimation::EquipEmpty) => {
-            WeaponAnimation::EquipEmpty
-        }
-        WeaponSignal::Equip => WeaponAnimation::Equip,
-        WeaponSignal::FirstEquip => WeaponAnimation::FirstEquip,
-        WeaponSignal::QuickEquip if has(WeaponAnimation::QuickEquip) => WeaponAnimation::QuickEquip,
-        WeaponSignal::QuickEquip => WeaponAnimation::Equip,
-        WeaponSignal::Unequip if empty && has(WeaponAnimation::UnequipEmpty) => {
-            WeaponAnimation::UnequipEmpty
-        }
-        WeaponSignal::Unequip => WeaponAnimation::Unequip,
-        WeaponSignal::Fire => fire,
         WeaponSignal::Rechamber => WeaponAnimation::Rechamber,
         WeaponSignal::ReloadEmpty if has(WeaponAnimation::ReloadEmpty) => WeaponAnimation::ReloadEmpty,
         WeaponSignal::Reload | WeaponSignal::ReloadEmpty | WeaponSignal::ShellInsert => {
@@ -982,22 +1016,8 @@ pub(crate) fn hand_action(
         WeaponSignal::ReloadStart => WeaponAnimation::ReloadStart,
         WeaponSignal::ReloadEnd => WeaponAnimation::ReloadEnd,
         WeaponSignal::Melee => WeaponAnimation::Melee,
-        _ => idle,
+        _ => weapon.equip_animation(signal, empty).unwrap_or(idle),
     };
-    if weapon.mechanics.rechamber.is_none()
-        && matches!(signal, WeaponSignal::Fire | WeaponSignal::Idle)
-        && let Some(age) = inventory.hand_shot_elapsed(left)
-    {
-        let fire_duration = weapon
-            .animation_actions
-            .get(&fire)
-            .and_then(|id| game.content.animations.iter().find(|a| a.id == *id))
-            .map_or(0., |a| a.seconds);
-        if age < fire_duration {
-            return (fire, Some(age));
-        }
-        return (idle, None);
-    }
     (action, None)
 }
 fn animate(
@@ -1043,22 +1063,8 @@ fn animate(
                 inputs.script_available |= 1 << 1;
             }
         }
-        let Some(weapon) = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == rig.weapon)
-        else {
+        let Some(weapon) = rig.hand_weapon(&definition) else {
             continue;
-        };
-        let weapon = if rig.left {
-            weapon
-                .dual_weapon
-                .as_ref()
-                .and_then(|id| definition.content.weapons.iter().find(|w| w.id == *id))
-                .unwrap_or(weapon)
-        } else {
-            weapon
         };
         let sequence = inventory.hand_sequence(rig.left);
         let signal = inventory.hand_signal(rig.left);
@@ -1082,7 +1088,7 @@ fn animate(
             continue;
         }
         let (mut action, mut shot_seek) = selected.as_ref().map_or_else(
-            || hand_action(inventory, weapon, &definition, rig.left),
+            || hand_action(inventory, weapon, &definition, &rig, signal),
             |s| (s.action, None),
         );
         let locomotion = (selected.is_none()
@@ -1221,9 +1227,17 @@ fn animate(
                 None
             }
         })();
-        let looping = locomotion.is_some_and(|(_, _, _, looping)| looping)
-            || action == WeaponAnimation::SprintLoop
-            || source_animation.is_some_and(|source| source.looping);
+        let firing = selected.is_none()
+            && (shot_animation(action) || action == WeaponAnimation::Rechamber);
+        let source_sample = if firing && !changed {
+            source_sample.map(|now| now.max(rig.source_sample.unwrap_or_default()))
+        } else {
+            source_sample
+        };
+        let looping = !firing
+            && (locomotion.is_some_and(|(_, _, _, looping)| looping)
+                || action == WeaponAnimation::SprintLoop
+                || source_animation.is_some_and(|source| source.looping));
         let ads_clip = (selected.is_none())
             .then(|| match action {
                 WeaponAnimation::FireIntro
@@ -1261,14 +1275,10 @@ fn animate(
                 .map_or(1., |a| a.seconds / source_duration);
             if rig.arms {
                 let event = match action {
-                    WeaponAnimation::Equip
-                    | WeaponAnimation::EquipEmpty
-                    | WeaponAnimation::QuickEquip => Some("equip"),
-                    WeaponAnimation::FirstEquip => Some("first_equip"),
-                    WeaponAnimation::Unequip | WeaponAnimation::UnequipEmpty => Some("unequip"),
                     WeaponAnimation::Prime => Some("prime"),
                     WeaponAnimation::Melee => Some("melee"),
                     WeaponAnimation::Fire if selected.is_some() => Some("throw"),
+                    _ if selected.is_some() => action.equip_event(),
                     _ => None,
                 };
                 if let Some(event) = event {

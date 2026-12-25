@@ -407,6 +407,7 @@ fn spawn(
         Has<ChildOf>,
         Has<Stopped>,
         Option<&AttachedSource>,
+        Has<shooting::ViewmodelFx>,
     )>,
     transforms: (bevy::transform::helper::TransformHelper, Query<&Transform>),
     particles: Query<&Owned>,
@@ -419,7 +420,7 @@ fn spawn(
     occupied.clear();
     occupied.extend(particles.iter().map(|owner| owner.0));
     let eye = lighting.3.iter().next().map(GlobalTransform::translation);
-    for (entity, mut emitter, local, parented, stopped, source) in &mut emitters {
+    for (entity, mut emitter, local, parented, stopped, source, viewmodel) in &mut emitters {
         if stopped {
             if !occupied.contains(&entity) {
                 commands.entity(entity).despawn();
@@ -430,6 +431,10 @@ fn spawn(
             emitter.elapsed += time.delta_secs();
             if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
                 commands.entity(entity).despawn();
+            } else if viewmodel
+                && let Ok(pose) = transforms.0.compute_global_transform(entity)
+            {
+                emitter.previous = Some(pose.compute_transform());
             }
             continue;
         }
@@ -580,6 +585,9 @@ fn spawn(
                             e.offset_height.sample(channel(&catalog, particle_seed, 4)),
                         ]);
                     }
+                }
+                if viewmodel {
+                    position *= parent.scale;
                 }
                 pose.translation += if e.flags & 2 != 0 {
                     parent.rotation * position
@@ -807,6 +815,7 @@ fn spawn(
                                     Vec3::ONE,
                                 ),
                                 NativeEffectDraw {
+                                    viewmodel: viewmodel && e.follows_emitter(),
                                     geometry: cloud_geometry.0.clone(),
                                     material: handle,
                                     vertex_byte_offset: 0,
@@ -876,6 +885,7 @@ fn spawn(
                                 commands.entity(particle_entity).insert((
                                     bounds,
                                     NativeEffectDraw {
+                                        viewmodel: viewmodel && e.follows_emitter(),
                                         geometry: geometries.add(geometry),
                                         material: handle,
                                         vertex_byte_offset: 0,
@@ -1212,10 +1222,11 @@ fn animate(
         }
         let mut pose = *transform;
         let previous_position = pose.translation;
-        pose.translation = p.initial.translation + displacement;
-        if e.follows_emitter() {
-            pose.translation += emitter.previous.unwrap().translation;
-        }
+        pose.translation = p.initial.translation + if e.follows_emitter() {
+            displacement * p.initial.scale + emitter.previous.unwrap().translation
+        } else {
+            displacement
+        };
         let gravity = e.gravity.sample(channel(&catalog, p.seed, 9)) * 20.32;
         pose.translation.y -= gravity * p.age * p.age * 0.5;
         let uncollided_position = pose.translation;

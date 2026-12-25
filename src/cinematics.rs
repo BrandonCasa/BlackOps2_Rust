@@ -143,7 +143,7 @@ impl Sequence {
         let tracks = self.stems.each_ref().map(|stem| {
             (
                 root.join(&stem.path),
-                stem.volume * audio.gain(stem.channel),
+                stem.volume * audio.channel_gain(stem.channel) * audio.master,
             )
         });
         let filter = format!(

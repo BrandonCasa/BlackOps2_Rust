@@ -321,10 +321,8 @@ impl Plugin for GeneratorPlugin {
                 .before(crate::enemies::EnemyRetirement)
                 .run_if(in_state(GameState::Playing)),
         )
-        .add_systems(
-            Update,
-            (presentation, audio_evidence).run_if(in_state(GameState::Playing)),
-        );
+        .add_systems(Update, presentation.run_if(in_state(GameState::Playing)))
+        .add_systems(PostUpdate, audio_evidence.after(crate::audio::AudioPlayback));
         app.add_systems(
             FixedUpdate,
             raids::attack_state
@@ -931,10 +929,15 @@ fn tick(
     }
 }
 fn audio_evidence(
-    sinks: Query<(), (With<GeneratorAudio>, Added<bevy::audio::SpatialAudioSink>)>,
+    mut playback: MessageReader<crate::audio::PlaybackEvent>,
+    sounds: Query<(), With<GeneratorAudio>>,
     mut generators: ResMut<Generators>,
 ) {
-    generators.playing_sounds += sinks.iter().count() as u32;
+    generators.playing_sounds += playback
+        .read()
+        .filter(|event| event.status == crate::audio::PlaybackStatus::Accepted)
+        .filter(|event| sounds.contains(event.entity))
+        .count() as u32;
 }
 fn presentation(
     mut commands: Commands,

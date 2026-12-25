@@ -1078,16 +1078,19 @@ fn blend_end_joints(
 
 fn tick(
     clock: Res<ClientPhysicsClock>,
-    mut actors: Query<&mut PhysicalRagdoll>,
+    mut actors: Query<(&mut PhysicalRagdoll, Has<crate::staff_fields::VortexVictim>)>,
     mut timers: Query<&mut SleepTimer, Without<Sleeping>>,
 ) {
     let dt = clock.delta.as_secs_f32();
-    for mut ragdoll in &mut actors {
+    for (mut ragdoll, in_vortex) in &mut actors {
         ragdoll.seconds += dt;
-        if ragdoll.active_seconds >= RAGDOLL_ACTIVE_SECONDS {
+        if in_vortex {
+            ragdoll.active_seconds = 0.;
+        } else if ragdoll.active_seconds >= RAGDOLL_ACTIVE_SECONDS {
             continue;
+        } else {
+            ragdoll.active_seconds += dt;
         }
-        ragdoll.active_seconds += dt;
         // SleepBody would also freeze falling or held bodies in the same island.
         for body in ragdoll.bodies() {
             if let Ok(mut timer) = timers.get_mut(body)

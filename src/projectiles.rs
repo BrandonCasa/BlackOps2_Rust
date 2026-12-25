@@ -511,6 +511,13 @@ pub(crate) fn flight(
         let actor_impact = actor.is_some()
             && actor_distance <= solid_distance
             && actor_distance <= environment_distance;
+        if actor_impact && matches!(weapon.category, DamageCategory::Ice) {
+            crate::audio::emit(
+                &mut commands,
+                "wpn_waterstaff_impact_zombie",
+                crate::audio::SoundSource::World(center),
+            );
+        }
         let normal = if actor_impact {
             -*direction
         } else {
@@ -545,12 +552,15 @@ pub(crate) fn flight(
                 effects.explosion_pose(center, normal),
             );
         }
+        let charged = matches!(weapon.staff_tier(), Some(2 | 3));
+        let whirlwind = charged && weapon.category == DamageCategory::Wind;
         if environment_distance <= solid_distance && environment_distance <= actor_distance {
             if let Some((target, _)) = environment {
                 environment_hits
                     .write(projectile.environment_hit(weapon, target, center, direction));
             }
         } else if actor_distance <= solid_distance
+            && !whirlwind
             && matches!(projectile.flight, Flight::Standard)
             && let Some(hit) = actor
         {
@@ -572,7 +582,7 @@ pub(crate) fn flight(
                 });
             }
         }
-        if matches!(projectile.flight, Flight::LightningBall { .. }) {
+        if whirlwind || matches!(projectile.flight, Flight::LightningBall { .. }) {
             projectile_sound(&mut commands, &game, weapon, center, "explode");
         } else if weapon.mechanics.explosion_radius > 0. {
             blasts.0.push(crate::equipment::BlastRequest {
@@ -592,7 +602,16 @@ pub(crate) fn flight(
         } else {
             projectile_sound(&mut commands, &game, weapon, center, "impact");
         }
-        crate::staff_fields::spawn(&mut commands, projectile.owner, weapon, center);
+        if charged && !matches!(projectile.flight, Flight::LightningBall { .. }) {
+            let field_origin = if projectile.detonate || !impact_distance.is_finite() {
+                center
+            } else if solid_distance == impact_distance {
+                center + normal * PROJECTILE_RADIUS
+            } else {
+                center - *direction * PROJECTILE_RADIUS.min(impact_distance)
+            };
+            crate::staff_fields::spawn(&mut commands, projectile.owner, weapon, field_origin);
+        }
         commands.entity(entity).despawn();
     }
 }
