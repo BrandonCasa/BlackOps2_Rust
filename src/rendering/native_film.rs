@@ -426,10 +426,6 @@ impl NativeFilmPipeline {
     }
 }
 
-struct BloomPass {
-    controls: UniformBuffer<BloomConstants>,
-    group: BindGroup,
-}
 #[derive(Component)]
 pub(crate) struct NativeFilmView {
     scene_extent: UVec2,
@@ -438,7 +434,8 @@ pub(crate) struct NativeFilmView {
     settings: NativeFilmSettings,
     bloom: [TextureView; 5],
     lut: TextureView,
-    passes: [BloomPass; 7],
+    passes: [BindGroup; 7],
+    controls: UniformBuffer<BloomConstants>,
     film: UniformBuffer<FilmConstants>,
     lut_group: BindGroup,
     apply_group: BindGroup,
@@ -476,30 +473,26 @@ impl NativeFilmView {
             TextureFormat::Rgb10a2Unorm,
             "native generated film LUT",
         );
-        let pass_extents = [
-            scene_extent,
-            sizes[0],
-            sizes[2],
-            sizes[2],
-            sizes[1],
-            sizes[1],
-            sizes[1],
-        ];
+        let upload = |extent| {
+            let mut buffer = UniformBuffer::from(settings.controls.bloom_constants(extent));
+            buffer.write_buffer(device, queue);
+            buffer
+        };
+        let controls = upload(scene_extent);
+        // Convolution and blur only read the step for their fixed pyramid level.
+        let [high, mid, low] = sizes.map(upload);
+        let pass_controls = [&controls, &high, &low, &low, &controls, &mid, &mid];
         let sources = [
             input, &bloom[0], &bloom[1], &bloom[4], &bloom[1], &bloom[2], &bloom[1],
         ];
         let passes = std::array::from_fn(|i| {
-            let mut controls =
-                UniformBuffer::from(settings.controls.bloom_constants(pass_extents[i]));
-            controls.write_buffer(device, queue);
-            let group = bloom_group(
+            bloom_group(
                 device,
                 pipeline,
                 sources[i],
-                &controls,
+                pass_controls[i],
                 (i == 4).then_some(&bloom[3]),
-            );
-            BloomPass { controls, group }
+            )
         });
         let mut film = UniformBuffer::from(settings.lut_constants());
         film.write_buffer(device, queue);
@@ -513,6 +506,7 @@ impl NativeFilmView {
             bloom,
             lut,
             passes,
+            controls,
             film,
             lut_group,
             apply_group,
@@ -549,22 +543,10 @@ impl NativeFilmView {
             return Ok(());
         }
         if settings.controls != self.settings.controls || scene_extent != self.scene_extent {
-            let sizes = bloom_extents(scene_extent);
-            let extents = [
-                scene_extent,
-                sizes[0],
-                sizes[2],
-                sizes[2],
-                sizes[1],
-                sizes[1],
-                sizes[1],
-            ];
-            for (pass, extent) in self.passes.iter_mut().zip(extents) {
-                let controls = settings.controls.bloom_constants(extent);
-                if *pass.controls.get() != controls {
-                    pass.controls.set(controls);
-                    pass.controls.write_buffer(device, queue);
-                }
+            let controls = settings.controls.bloom_constants(scene_extent);
+            if *self.controls.get() != controls {
+                self.controls.set(controls);
+                self.controls.write_buffer(device, queue);
             }
         }
         if settings != self.settings {
@@ -580,8 +562,7 @@ impl NativeFilmView {
             self.lut_dirty = true;
         }
         if input.id() != self.input {
-            self.passes[0].group =
-                bloom_group(device, pipeline, input, &self.passes[0].controls, None);
+            self.passes[0] = bloom_group(device, pipeline, input, &self.controls, None);
             self.apply_group = apply_group(device, pipeline, input, &self.bloom[2], &self.lut);
         }
         self.scene_extent = scene_extent;
@@ -629,7 +610,7 @@ impl NativeFilmView {
                 context,
                 &self.bloom[targets[i]],
                 programs[programs_by_pass[i]],
-                &self.passes[i].group,
+                &self.passes[i],
                 "native source bloom",
             );
         }
