@@ -321,11 +321,7 @@ fn fists(
                 (crate::quests::Element::Ice, "water"),
             ]
             .into_iter()
-            .find(|(_, family)| {
-                inventory
-                    .owned()
-                    .any(|(_, w)| w.definition.0 == format!("weapon.staff_{family}_upgraded_zm"))
-            })
+            .find(|(_, family)| inventory.owns_staff(&format!("weapon.staff_{family}_upgraded_zm")))
             .map(|(e, _)| e);
             commands.entity(entity).despawn();
             commands.entity(owner).insert((

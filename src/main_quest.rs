@@ -628,11 +628,13 @@ pub(crate) fn interact(
     match target {
         Target::Staff { index, .. } => {
             let id = crate::staff_upgrades::WEAPONS[*index].replace("_zm", "_upgraded_zm");
-            if !inventory.active().is_some_and(|w| w.definition.0 == id)
-                || inventory.deposit_active().is_err()
-            {
+            if !inventory.active().is_some_and(|w| w.definition.0 == id) {
                 return;
             }
+            let Ok(staff) = inventory.deposit_active() else {
+                return;
+            };
+            inventory.store_staff(&staff);
             quest.placed.insert(crate::staff_upgrades::ELEMENTS[*index]);
             if inventory.active().is_none()
                 && let Some(fists) = game
