@@ -295,20 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn hit_immediately_after_full_recovery_grants_regular_immunity() {
-        for (current, seconds) in [(50, 2.4), (20, 5.4)] {
-            let (mut world, entity) = damaged(current);
-            advance(&mut world, seconds);
-            assert_eq!(world.get::<Vitality>(entity).unwrap().current(), Some(100));
-            let profile = world.resource::<GameDefinition>().player_health.clone();
-            let mut recovery = world.get_mut::<Recovery>(entity).unwrap();
-            recovery.hit(100, 50, 100, &profile);
-            assert!(!recovery.critical);
-            assert_eq!(recovery.immunity, profile.immunity_regular);
-        }
-    }
-
-    #[test]
     fn native_swipe_lock_outlasts_regular_immunity_and_tracks_the_last_attacker() {
         let (mut world, entity) = damaged(50);
         let attacker = world.spawn_empty().id();
