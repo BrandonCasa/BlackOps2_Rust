@@ -462,12 +462,11 @@ fn sun_specular(v: vec3f, n: vec3f, roughness: f32, f0: f32) -> f32 {
 }
 
 fn indirect(p: vec3f, n: vec3f, v: vec3f, diffuse: vec3f, roughness: f32,
-    f0: f32, water: bool, both: bool) -> Path {
-    let spec = fresnel(f0, dot(n, v));
-    let probability = clamp(spec / (spec + luminance(diffuse)), 0.1, 0.9);
-    let glossy = water || both || random() < probability;
+    f0: f32, spec: f32, has_diffuse: bool, both: bool) -> Path {
+    let probability = select(1.0, clamp(spec / (spec + luminance(diffuse)), 0.1, 0.9), has_diffuse);
+    let glossy = !has_diffuse || both || random() < probability;
     var result: Path;
-    if !glossy || (both && !water) {
+    if has_diffuse && (!glossy || both) {
         let gi = indirect_ray(p, cosine_ray(n));
         result.radiance = diffuse * gi.radiance / select(1.0 - probability, 1.0, both);
     }
@@ -479,7 +478,7 @@ fn indirect(p: vec3f, n: vec3f, v: vec3f, diffuse: vec3f, roughness: f32,
             let reflection = indirect_ray(p, l);
             let vh = sqrt(saturate(0.5 + 0.5 * dot(v, l)));
             let weight = smith(cosine, alpha) * fresnel(f0, vh);
-            result.radiance += reflection.radiance * weight / select(probability, 1.0, water || both);
+            result.radiance += reflection.radiance * weight / select(probability, 1.0, both);
             result.distance = reflection.distance;
         }
     }
@@ -545,11 +544,13 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     next.material = pack4x8unorm(material);
 
     let f0 = select(0.04, 0.02037, water);
-    let transmission = 1.0 - fresnel(f0, dot(n, v));
+    let spec = fresnel(f0, dot(n, v));
+    let transmission = 1.0 - spec;
     let diffuse = select(surface.rgb * transmission, vec3f(0), water);
+    let has_diffuse = any(diffuse > vec3f(0));
     let sun = sun_light(origin, n);
     var local = vec3f(0);
-    if any(diffuse > vec3f(0)) {
+    if has_diffuse {
         local = local_light(origin, n, select(1u, 2u, view.options.x >= 2.0));
     }
     let direct = diffuse * (sun + local) + sun * sun_specular(v, n, roughness, f0);
@@ -572,9 +573,9 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     } else {
         let both = rr || view.options.x >= 3.0 ||
             (view.options.x >= 2.0 && (noisy || roughness < 0.4));
-        path = indirect(origin, n, v, diffuse, roughness, f0, water, both);
+        path = indirect(origin, n, v, diffuse, roughness, f0, spec, has_diffuse, both);
         if view.options.x >= 3.0 && noisy {
-            let extra = indirect(origin, n, v, diffuse, roughness, f0, water, true);
+            let extra = indirect(origin, n, v, diffuse, roughness, f0, spec, has_diffuse, true);
             path.radiance = 0.5 * (path.radiance + extra.radiance);
         }
         let incoming = path.radiance * (attenuation * exposure);
