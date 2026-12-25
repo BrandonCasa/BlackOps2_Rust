@@ -314,6 +314,15 @@ mod tests {
                 .lod,
             Some(1)
         );
+        app.world_mut().entity_mut(mesh).insert(pose(150., 0.));
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<AnimatedModelInstance>(instance)
+                .unwrap()
+                .lod,
+            None
+        );
         app.world_mut().entity_mut(mesh).insert(pose(150., 2.));
         app.update();
         assert_eq!(
@@ -894,9 +903,17 @@ fn select_lods(
             continue;
         }
         let pose = frame_inverse * mesh.to_matrix() * axes;
-        let scale = pose.to_scale_rotation_translation().0.abs().max_element();
+        // Hidden attachments can collapse to zero scale. Only the longest
+        // basis vector is needed for LOD, so avoid decomposing a singular pose.
+        let basis = Mat3::from_mat4(pose);
+        let scale = basis
+            .x_axis
+            .length_squared()
+            .max(basis.y_axis.length_squared())
+            .max(basis.z_axis.length_squared())
+            .sqrt();
         let center = pose.transform_point3(binding.bounds.center.into());
-        let extents = Mat3::from_mat4(pose).abs() * Vec3::from(binding.bounds.half_extents);
+        let extents = basis.abs() * Vec3::from(binding.bounds.half_extents);
         let bounds = [(center - extents).to_array(), (center + extents).to_array()];
         let selected = if scale <= 0.
             || (!trace_offscreen
