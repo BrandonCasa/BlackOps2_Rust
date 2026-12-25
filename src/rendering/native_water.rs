@@ -419,6 +419,9 @@ impl WaterLight {
         let matrix = multiply_rows(view, self.projection_rows);
         out.spot_matrix_rows =
             [0, 1, 2].map(|i| Vec4::new(matrix[0][i], matrix[1][i], matrix[2][i], matrix[3][i]));
+        if !self.kind.cookie() {
+            return out;
+        }
         let c0 = light.cookie_control0;
         let c1 = light.cookie_control1;
         let c2 = light.cookie_control2;
@@ -1038,7 +1041,12 @@ fn prepare_water(
                             old.buffer.get().position != view.sun.dir.extend(0.)
                                 || old.buffer.get().diffuse != view.sun.diffuse_color
                         } else {
-                            old.eye != view.eye || old.time != view.time
+                            old.eye != view.eye
+                                || (old.time != view.time
+                                    && light.kind.cookie()
+                                    && (light.source.cookie_control1.z != 0.0
+                                        || light.source.cookie_control1.w != 0.0
+                                        || light.source.cookie_control2.w != 0.0))
                         }
                     }) {
                         let existing = existing.as_mut().expect("existing water light");
