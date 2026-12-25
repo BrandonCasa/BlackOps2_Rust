@@ -302,28 +302,28 @@ fn detect(
         }
         let trigger = Collider::cylinder(profile.trigger_radius, 4.8768);
         for (target, life, target_pose, collider) in &targets {
-            if life.state() != LifeState::ActorAlive {
-                continue;
-            }
-            if target == mine.owner
-                || !avian3d::collision::collider::contact_query::intersection_test(
-                    &trigger,
-                    pose.translation,
-                    Quat::IDENTITY,
-                    collider,
-                    target_pose.translation,
-                    target_pose.rotation,
-                )
-                .unwrap_or(false)
-            {
+            if life.state() != LifeState::ActorAlive || target == mine.owner {
                 continue;
             }
             let delta = target_pose.translation - pose.translation;
+            if forward.dot(delta) < profile.minimum_forward {
+                continue;
+            }
             let Ok(direction) = Dir3::new(delta) else {
                 continue;
             };
-            if forward.dot(delta) < profile.minimum_forward
-                || forward.dot(direction.as_vec3()) <= profile.trigger_cos
+            if forward.dot(direction.as_vec3()) <= profile.trigger_cos {
+                continue;
+            }
+            if !avian3d::collision::collider::contact_query::intersection_test(
+                &trigger,
+                pose.translation,
+                Quat::IDENTITY,
+                collider,
+                target_pose.translation,
+                target_pose.rotation,
+            )
+            .unwrap_or(false)
             {
                 continue;
             }
