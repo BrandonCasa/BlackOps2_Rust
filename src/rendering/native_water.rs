@@ -875,6 +875,12 @@ fn prepare_water(
         objects.buffer(),
         objects.binding(),
     ) else {
+        object_group.0 = None;
+        for (entity, _, _, _, _, previous) in &mut views {
+            if previous.is_some() {
+                commands.entity(entity).remove::<PreparedWaterView>();
+            }
+        }
         return;
     };
     if object_group
@@ -895,6 +901,9 @@ fn prepare_water(
         let (Some(depth), Some(scene)) =
             (images.get(view.float_z), images.get(view.resolved_post_sun))
         else {
+            if previous.is_some() {
+                commands.entity(entity).remove::<PreparedWaterView>();
+            }
             continue;
         };
         assert!(
