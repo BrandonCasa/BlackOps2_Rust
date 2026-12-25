@@ -35,6 +35,7 @@ struct AudioState {
     actions: BTreeMap<Entity, WeaponNotes>,
     actors: BTreeMap<Entity, ActorClock>,
     loops: BTreeMap<String, Entity>,
+    staff_charge: Option<(u32, Entity)>,
     perks: BTreeSet<crate::origins::PerkId>,
     round: u32,
     intermission: bool,
@@ -83,7 +84,7 @@ pub(super) fn install(app: &mut App) {
         );
     app.init_resource::<AudioState>().add_systems(
         FixedUpdate,
-        (actors, world, feedback, behind_warning)
+        (actors, world, movement, feedback, behind_warning)
             .chain()
             .after(GameStep::Rounds)
             .run_if(in_state(GameState::Playing)),
@@ -506,7 +507,7 @@ fn actors(
     )>,
     joints: Query<&GlobalTransform>,
     spatial: SpatialQuery,
-    surfaces: Query<&crate::movement::physics::SurfaceFlags>,
+    surfaces: Query<(&crate::movement::physics::SurfaceFlags, Option<&SurfaceSound>)>,
 ) {
     let finished = playback
         .read()
@@ -614,7 +615,7 @@ fn actors(
                 let foot = joint_position(usize::from(note.event.starts_with("footstep_right_")))
                     .unwrap_or(pose.translation);
                 let mainroot = joint_position(2);
-                let mut surface = spatial
+                let (mut surface, mut material) = spatial
                     .cast_ray_predicate(
                         foot + Vec3::Y * 15. * 0.0254,
                         Dir3::NEG_Y,
@@ -624,24 +625,58 @@ fn actors(
                         &|entity| surfaces.contains(entity),
                     )
                     .and_then(|hit| surfaces.get(hit.entity).ok())
-                    .map_or(0, |flags| (flags.0 >> 20 & 63) as usize);
+                    .map_or((0, "default"), |(flags, sound)| {
+                        (
+                            (flags.0 >> 20 & 63) as usize,
+                            sound.map_or("default", |sound| sound.0.as_str()),
+                        )
+                    });
                 if game.audio.water.touches(foot) {
                     surface = 20;
+                    material = "water";
                 }
                 let movement =
                     footstep_movement(speed_squared, mainroot.map(|root| root.y - foot.y));
-                let alias = game
+                let native = game
                     .audio
                     .footsteps
                     .get(surface)
                     .and_then(|aliases| aliases[movement].as_ref());
+                let prefix = if panzer.is_some() {
+                    [
+                        "fly_step_mechz_sprint",
+                        "fly_step_mechz_run",
+                        "fly_step_mechz_walk",
+                    ][movement.min(2)]
+                } else if capture_actor {
+                    [
+                        "fly_step_crusader_sprint",
+                        "fly_step_crusader_run",
+                        "fly_step_crusader_walk",
+                    ][movement.min(2)]
+                } else {
+                    [
+                        "fly_step_sprint",
+                        "fly_step_run",
+                        "fly_step_walk",
+                        "fly_step_crouch_run",
+                        "fly_step_crouch_walk",
+                        "fly_step_prone_npc",
+                    ][movement]
+                };
                 for _ in 0..count {
                     if footstep_frame.1 >= 16 {
                         break;
                     }
                     footstep_frame.1 += 1;
-                    if let Some(alias) = alias {
+                    if let Some(alias) = native {
                         emit(&mut commands, alias.clone(), SoundSource::World(foot));
+                    } else if game.audio.footsteps.is_empty() {
+                        emit(
+                            &mut commands,
+                            surface_alias(&game.audio, prefix, material),
+                            SoundSource::World(foot),
+                        );
                     }
                 }
             }
@@ -830,7 +865,6 @@ fn world(
             &Transform,
             &Vitality,
             &crate::solo_revive::PerkInventory,
-            &Player,
             &crate::weapons::WeaponInventory,
         ),
         With<Player>,
@@ -839,8 +873,6 @@ fn world(
     portals: Res<crate::portals::Portals>,
     targets: Query<(Entity, &crate::portals::Target)>,
     exists: Query<Entity>,
-    query: SpatialQuery,
-    surfaces: Query<&SurfaceSound>,
     (time, generators, music): (
         Res<Time<Fixed>>,
         Res<crate::generators::Generators>,
@@ -849,7 +881,7 @@ fn world(
     session_id: Res<crate::session::SessionId>,
     mut started: MessageReader<crate::rounds::RoundStarted>,
 ) {
-    let Ok((player, pose, health, perks, body, inventory)) = players.single() else {
+    let Ok((player, pose, health, perks, inventory)) = players.single() else {
         return;
     };
     if state.player != Some(player) {
@@ -897,28 +929,34 @@ fn world(
             }
         }
     }
-    let distance = state
-        .position
-        .map_or(0., |p| p.xz().distance(position.xz()));
-    state.position = Some(position);
-    if (body.prone || health.state() == LifeState::Downed) && body.grounded && distance < 0.5 {
-        state.crawl_distance += distance;
-        if state.crawl_distance >= 0.6 {
-            state.crawl_distance %= 0.6;
-            let surface = ground_surface(&query, &surfaces, position);
-            let alias = if surface == "water" {
-                "fly_prone_water".to_owned()
-            } else {
-                format!("fly_prone_{surface}_plr")
-            };
-            if game.audio.aliases.contains_key(&alias) {
-                emit(&mut commands, alias, SoundSource::attached(player));
-            }
-        }
-    } else {
-        state.crawl_distance = 0.;
-    }
     let mut wanted = BTreeMap::<String, (String, SoundSource)>::new();
+    if let Some((level, cue)) = state.staff_charge
+        && level != inventory.charge_level
+    {
+        commands.entity(cue).try_despawn();
+        state.staff_charge = None;
+    }
+    if inventory.charge_level > 0
+        && let Some((element, _)) = inventory
+            .active()
+            .and_then(|weapon| weapon.definition.0.strip_prefix("weapon.staff_"))
+            .and_then(|name| name.split_once('_'))
+    {
+        let source = SoundSource::attached(player);
+        if state.staff_charge.is_none() {
+            let level = inventory.charge_level;
+            let cue = emit(
+                &mut commands,
+                format!("wpn_{element}staff_charge_{level}"),
+                source,
+            );
+            state.staff_charge = Some((level, cue));
+        }
+        if inventory.charge_level == 3 {
+            let alias = format!("wpn_{element}staff_charge_loop");
+            wanted.insert(alias.clone(), (alias, source));
+        }
+    }
     state.health_heartbeat -= time.delta_secs();
     if state.health_heartbeat <= 0. && health.current().is_some_and(|health| health > 0) {
         state.health_heartbeat += 0.2;
@@ -1190,25 +1228,110 @@ fn perk_music(id: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+fn movement(
+    mut commands: Commands,
+    game: Res<GameDefinition>,
+    mut state: ResMut<AudioState>,
+    mut steps: MessageReader<crate::environment::Footstep>,
+    mut landings: MessageReader<crate::movement::Landing>,
+    players: Query<(
+        Entity,
+        &Transform,
+        &Player,
+        &Vitality,
+        &crate::movement::SprintState,
+        &crate::environment::TerrainMotion,
+    )>,
+    query: SpatialQuery,
+    surfaces: Query<&SurfaceSound>,
+) {
+    let Ok((player, pose, body, health, sprint, terrain)) = players.single() else {
+        return;
+    };
+    let source = SoundSource::Entity {
+        entity: player,
+        offset: Vec3::NEG_Y * body.height * 0.5,
+    };
+    let surface_at = |feet| {
+        if terrain.muddy {
+            "mud"
+        } else if game.audio.water.touches(feet) {
+            "water"
+        } else {
+            ground_surface(&query, &surfaces, feet + Vec3::Y * 0.25)
+        }
+    };
+    for step in steps.read().filter(|step| step.owner == player) {
+        let running = body.velocity.xz().length_squared()
+            >= (100. * crate::assets::SOURCE_UNIT_METERS).powi(2);
+        let prefix = match (sprint.sprinting, body.crouched, running) {
+            (true, _, _) => "fly_step_sprint_plr",
+            (_, true, true) => "fly_step_crouch_run_plr",
+            (_, true, false) => "fly_step_crouch_walk_plr",
+            (_, _, true) => "fly_step_run_plr",
+            _ => "fly_step_walk_plr",
+        };
+        let surface = surface_at(step.position);
+        let alias = surface_alias(&game.audio, prefix, surface);
+        emit(&mut commands, alias, source);
+    }
+    for landing in landings.read().filter(|landing| landing.owner == player) {
+        if !landing.diving && landing.impact_height < 12. * crate::assets::SOURCE_UNIT_METERS {
+            continue;
+        }
+        let prefix = if landing.diving {
+            "fly_dtp_land_plr"
+        } else {
+            "fly_land_plr"
+        };
+        let alias = surface_alias(&game.audio, prefix, surface_at(landing.position));
+        emit(&mut commands, alias, source);
+    }
+    let position = pose.translation;
+    let distance = state
+        .position
+        .map_or(0., |p| p.xz().distance(position.xz()));
+    state.position = Some(position);
+    if (body.prone || health.state() == LifeState::Downed) && body.grounded && distance < 0.5 {
+        state.crawl_distance += distance;
+        if state.crawl_distance >= 0.6 {
+            state.crawl_distance %= 0.6;
+            let surface = surface_at(position - Vec3::Y * body.height * 0.5);
+            let alias = match surface {
+                "water" => "fly_prone_water".to_owned(),
+                "mud" => "fly_prone_mud_plr".to_owned(),
+                _ => surface_alias(&game.audio, "fly_step_prone_plr", surface),
+            };
+            emit(&mut commands, alias, source);
+        }
+    } else {
+        state.crawl_distance = 0.;
+    }
+}
+fn surface_alias(audio: &AudioDefinition, prefix: &str, surface: &str) -> String {
+    let alias = format!("{prefix}_{surface}");
+    if audio.aliases.contains_key(&alias) {
+        alias
+    } else {
+        format!("{prefix}_default")
+    }
+}
 fn feedback(
     mut commands: Commands,
     game: Res<GameDefinition>,
     mut session: ResMut<Session>,
     mut choke: ResMut<VocalChoke>,
-    mut steps: MessageReader<crate::environment::Footstep>,
     mut deaths: MessageReader<crate::damage::EnemyDeath>,
     mut damages: MessageReader<crate::player_health::PlayerDamage>,
     mut applied: MessageReader<crate::damage::DamageApplied>,
     poses: Query<&Transform>,
     populations: Query<&crate::rounds::PopulationKind, Without<crate::panzer::Panzer>>,
     nuked: Query<(), With<crate::powerups::NukeTarget>>,
-    players: Query<(Entity, &crate::movement::SprintState, &Player), With<Player>>,
-    query: SpatialQuery,
-    surfaces: Query<&SurfaceSound>,
+    players: Query<Entity, With<Player>>,
     wounds: Query<&crate::combat_effects::Wounds>,
     (time, mut kill_after): (Res<Time<Fixed>>, Local<f64>),
 ) {
-    let Ok((player, _, _)) = players.single() else {
+    let Ok(player) = players.single() else {
         return;
     };
     for damage in applied.read() {
@@ -1224,29 +1347,6 @@ fn feedback(
                 SoundSource::World(pose.translation),
             );
         }
-    }
-    for step in steps.read() {
-        let surface = match step.surface {
-            crate::environment::FootstepSurface::Mud => "mud",
-            _ => ground_surface(&query, &surfaces, step.position + Vec3::Y * 0.25),
-        };
-        let gait = if players.get(step.owner).is_ok_and(|(_, s, _)| s.sprinting) {
-            "sprint"
-        } else if players.get(step.owner).is_ok_and(|(_, _, p)| p.crouched) {
-            "crouch_walk"
-        } else {
-            "walk"
-        };
-        emit(
-            &mut commands,
-            format!("fly_step_{gait}_plr_{surface}"),
-            SoundSource::Entity {
-                entity: step.owner,
-                offset: players
-                    .get(step.owner)
-                    .map_or(Vec3::ZERO, |(_, _, body)| Vec3::NEG_Y * body.height * 0.5),
-            },
-        );
     }
     for crate::damage::EnemyDeath(receipt) in deaths.read() {
         if populations.contains(receipt.impact.target) && choke.allow() {

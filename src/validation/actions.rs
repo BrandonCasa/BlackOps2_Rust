@@ -334,6 +334,21 @@ fn start_at(world: &mut World, name: &str) -> Result<(), String> {
     {
         return Err("A checkpoint requires a fresh validator match".into());
     }
+    let player = world
+        .query_filtered::<Entity, With<Player>>()
+        .single(world)
+        .map_err(|e| e.to_string())?;
+    if name == "combat" {
+        let game = world.resource::<crate::assets::GameDefinition>();
+        let weapon = |id: &str| game.content.weapons.iter()
+            .find(|weapon| weapon.id.0 == id)
+            .ok_or_else(|| format!("Missing {id}"));
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(weapon("weapon.staff_air_upgraded_zm")?).map_err(|e| format!("{e:?}"))?;
+        inventory.receive(weapon("weapon.ballista_zm")?).map_err(|e| format!("{e:?}"))?;
+        world.entity_mut(player).insert(inventory);
+        return Ok(());
+    }
     let (round, stage, souls) = match name {
         "generators-tank" => (1, UpgradeStaffs, None),
         "preparation" => (2, UpgradeStaffs, None),
@@ -348,10 +363,6 @@ fn start_at(world: &mut World, name: &str) -> Result<(), String> {
         "ending" => (23, Finale, Some(100)),
         _ => return Err(format!("Unknown quest checkpoint: {name}")),
     };
-    let player = world
-        .query_filtered::<Entity, With<Player>>()
-        .single(world)
-        .map_err(|e| e.to_string())?;
     world
         .get_mut::<crate::environment::digging::Digger>(player)
         .unwrap()

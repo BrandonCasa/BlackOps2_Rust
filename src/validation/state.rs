@@ -132,6 +132,7 @@ fn ragdolls(world: &mut World) -> Value {
             }
         }
         rows.push(json!({"owner":owner.to_bits(),"age":body.age(),"bones":bones,
+            "vortex":world.get::<crate::staff_fields::VortexVictim>(owner).is_some(),
             "moving_at_death":world.get::<crate::enemies::Zombie>(owner).map(|z| z.moving_at_death),
             "asleep":asleep,"centroid":center.to_array(),"speed":speed / bones as f32,
             "max_linear":linear,"max_angular":angular,"radius":radius,
@@ -145,10 +146,16 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         let active = inventory.active()?;
         let game = world.get_resource::<crate::assets::GameDefinition>()?;
         let definition = game.content.weapons.iter().find(|weapon| weapon.id == active.definition)?;
-        Some(json!({"interval":definition.fire_interval * inventory.firing.interval_scale,
+        let cycle = definition.mechanics.rechamber;
+        let rechamber = cycle.map_or(0., |cycle| cycle.seconds) * inventory.firing.interval_scale;
+        let interval = definition.fire_interval * inventory.firing.interval_scale
+            + if cycle.is_some_and(|cycle| cycle.shots == 1) { rechamber } else { 0. };
+        Some(json!({"interval":interval,
+            "rechamber_seconds":rechamber,
+            "rechambering":inventory.signal == crate::weapons::WeaponSignal::Rechamber,
             "automatic":matches!(definition.mechanics.fire, crate::origins::content::FirePattern::Automatic),
             "aim_seconds":definition.mechanics.ads_seconds[0],
-            "ready":inventory.action == crate::weapons::WeaponAction::Ready,
+            "ready":inventory.fire_ready(),
             "magazine":active.magazine}))
     });
     let player=world.query_filtered::<(Entity,&Player,&Transform,&Vitality,&crate::weapons::WeaponInventory,Option<&crate::environment::digging::Digger>,Option<&crate::movement::platforms::PlatformSupport>),With<Player>>().single(world).ok().map(|(entity,p,t,h,w,d,s)| {

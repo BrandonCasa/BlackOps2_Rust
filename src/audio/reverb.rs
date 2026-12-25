@@ -240,20 +240,17 @@ impl VoiceControl {
     pub(super) fn new(
         gain: Arc<AtomicU32>,
         filter: Arc<AtomicU32>,
-        speed: f32,
-        paused: bool,
         pan: [[f32; 2]; 2],
-        dry: f32,
         done: Arc<AtomicBool>,
         positioned: bool,
     ) -> Self {
         Self {
             gain,
             filter,
-            speed: AtomicU32::new(speed.to_bits()),
-            paused: AtomicBool::new(paused),
+            speed: AtomicU32::new(1_f32.to_bits()),
+            paused: AtomicBool::new(true),
             stopped: AtomicBool::new(false),
-            dry: AtomicU32::new(dry.to_bits()),
+            dry: AtomicU32::new(0),
             spatial: std::array::from_fn(|_| AtomicU32::new(1_f32.to_bits())),
             done,
             positioned,
@@ -317,7 +314,7 @@ impl Reader {
         if self.control.stopped.load(Ordering::Acquire) {
             return None;
         }
-        if self.control.paused.load(Ordering::Relaxed) {
+        if self.control.paused.load(Ordering::Acquire) {
             return Some([0.; 2]);
         }
         let current = self.current?;

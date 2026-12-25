@@ -526,6 +526,11 @@ pub(crate) fn move_player(
         mobility.landing_dip = (mobility.fall_speed / 20.).clamp(0., 1.) * m.landing_dip;
     }
     if launch_dive {
+        crate::audio::emit(
+            &mut commands,
+            "fly_dtp_launch_plr",
+            crate::audio::SoundSource::attached(entity),
+        );
         mobility.dive = Some(crate::movement::Dive {
             launch_height: feet.y,
             elapsed: 0.,
@@ -596,7 +601,9 @@ pub(crate) fn move_player(
         )
         && !matches!(
             inventory.signal,
-            crate::weapons::WeaponSignal::Fire | crate::weapons::WeaponSignal::DryFire
+            crate::weapons::WeaponSignal::Fire
+                | crate::weapons::WeaponSignal::Rechamber
+                | crate::weapons::WeaponSignal::DryFire
         )
         && !actions.fire
         && !actions.fire_held
@@ -697,6 +704,10 @@ pub(crate) fn move_player(
             player.velocity.y.min(0.)
         };
     } else if jump_started {
+        commands.write_message(crate::environment::Footstep {
+            owner: entity,
+            position: feet,
+        });
         inventory.jump_spread();
         player.velocity.y = tuning.jump_speed;
         mobility.jump_recovery = m.jump_recovery;

@@ -146,6 +146,8 @@ pub enum WeaponAnimation {
     IdleEmpty,
     LastShot,
     Rechamber,
+    FireIntro,
+    AdsFireIntro,
     AdsFire,
     AdsLastShot,
     AdsRechamber,
@@ -221,6 +223,13 @@ pub struct WeaponHipSpread {
     pub stance_decay: [f32; 2],
 }
 
+#[derive(Clone, Copy)]
+pub struct Rechamber {
+    pub seconds: f32,
+    pub bolt_seconds: f32,
+    pub shots: u32,
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct WeaponMechanics {
@@ -263,6 +272,11 @@ pub struct WeaponMechanics {
     pub native_ads_pitch: Option<f32>,
     pub no_ads_auto_reload: bool,
     pub burst_delay: f32,
+    pub intro_fire_shots: u32,
+    pub intro_fire_seconds: f32,
+    pub last_fire_seconds: f32,
+    #[serde(skip)]
+    pub rechamber: Option<Rechamber>,
     pub movement: [f32; 2],
     pub empty_reload: f32,
     pub reload_transfer_seconds: Option<[f32; 2]>,
@@ -332,6 +346,10 @@ impl Default for WeaponMechanics {
             native_ads_pitch: None,
             no_ads_auto_reload: false,
             burst_delay: 0.,
+            intro_fire_shots: 0,
+            intro_fire_seconds: 0.,
+            last_fire_seconds: 0.,
+            rechamber: None,
             movement: [1., 0.5],
             empty_reload: 1.8,
             reload_transfer_seconds: None,
@@ -427,6 +445,7 @@ pub struct EnemyRagdoll {
     pub bones: Vec<RagdollBone>,
     pub joints: Vec<RagdollJoint>,
     pub baselerp: Vec<RagdollBaseLerp>,
+    pub self_pairs: Vec<[usize; 2]>,
 }
 
 #[derive(Clone, Deserialize)]

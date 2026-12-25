@@ -18,6 +18,7 @@ pub(super) fn exclude_actor<T: Component>(
 #[derive(Clone, Copy)]
 struct BoneLink {
     index: usize,
+    collides_with: u32,
     parent: Option<usize>,
 }
 
@@ -49,7 +50,7 @@ impl CollisionHooks for RagdollCollisionHooks<'_, '_> {
         let (Some(a), Some(b)) = (a.bone, b.bone) else {
             return false;
         };
-        a.index != b.index && a.parent != Some(b.index) && b.parent != Some(a.index)
+        a.collides_with & (1 << b.index) != 0
     }
 
     fn modify_contacts(&self, pair: &mut ContactPair, _: &mut Commands) -> bool {
@@ -96,12 +97,18 @@ fn at_socket((limb, rotation): (&Limb, &Rotation), anchor: Vec3) -> bool {
     along <= limb.radius.min(0.25 * limb.length)
 }
 
-pub(super) fn limb(owner: Entity, index: usize, bone: &RagdollBone) -> impl Bundle {
+pub(super) fn limb(
+    owner: Entity,
+    index: usize,
+    bone: &RagdollBone,
+    collides_with: u32,
+) -> impl Bundle {
     (
         Part {
             owner,
             bone: Some(BoneLink {
                 index,
+                collides_with,
                 parent: bone.parent,
             }),
         },

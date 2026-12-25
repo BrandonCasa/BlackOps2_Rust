@@ -260,6 +260,12 @@ pub(crate) fn combat(
                 .is_some_and(|a| a.ads_fov.len() > 1)
         {
             inventory.toggle_zoom(weapon);
+            crate::audio::binding(
+                &mut commands,
+                &definition,
+                &format!("{}.zoom", weapon.id.0),
+                crate::audio::SoundSource::attached(entity),
+            );
         } else {
             inventory.toggle_staff_mode(&definition.content.weapons);
         }
@@ -322,6 +328,20 @@ pub(crate) fn combat(
                 );
                 continue;
             }
+            WeaponEmission::Eject(id) => {
+                shot_effects.write(crate::native_fx::shooting::Shot {
+                    owner: entity,
+                    view_weapon: id.clone(),
+                    weapon: id,
+                    left: false,
+                    origin,
+                    end: None,
+                    muzzle: false,
+                    eject: true,
+                    last: false,
+                });
+                continue;
+            }
             WeaponEmission::DryFire(id) => {
                 crate::audio::binding(
                     &mut commands,
@@ -368,6 +388,26 @@ pub(crate) fn combat(
             }
             WeaponEmission::Shot(id) => {
                 session.shots += 1;
+                let Some(weapon) = definition.content.weapons.iter().find(|w| w.id == id) else {
+                    continue;
+                };
+                let source = crate::audio::SoundSource::Entity {
+                    entity,
+                    offset: Vec3::Y * (player.eye_height - player.height * 0.5),
+                };
+                if inventory.shots_in_run == 1
+                    && matches!(
+                        weapon.mechanics.fire,
+                        crate::origins::content::FirePattern::Burst { .. }
+                    )
+                {
+                    crate::audio::binding(
+                        &mut commands,
+                        &definition,
+                        &format!("{}.start_fire", id.0),
+                        source,
+                    );
+                }
                 crate::audio::binding(
                     &mut commands,
                     &definition,
@@ -375,10 +415,10 @@ pub(crate) fn combat(
                         "{}.{}",
                         id.0,
                         if inventory.active().is_some_and(|w| {
-                            if w.definition == id {
-                                w.magazine == 0
-                            } else {
+                            if w.left_magazine.is_some() && w.definition != id {
                                 w.left_magazine == Some(0)
+                            } else {
+                                w.magazine == 0
                             }
                         }) {
                             "last_shot"
@@ -386,14 +426,8 @@ pub(crate) fn combat(
                             "shot"
                         }
                     ),
-                    crate::audio::SoundSource::Entity {
-                        entity,
-                        offset: Vec3::Y * (player.eye_height - player.height * 0.5),
-                    },
+                    source,
                 );
-                let Some(weapon) = definition.content.weapons.iter().find(|w| w.id == id) else {
-                    continue;
-                };
                 (false, weapon.damage, id, Some(weapon))
             }
             WeaponEmission::Melee => {
@@ -516,6 +550,7 @@ pub(crate) fn combat(
                             held.left_magazine.is_some() && held.definition != weapon_id
                         }),
                         muzzle: true,
+                        eject: true,
                         last: inventory.active().is_some_and(|held| held.magazine == 0),
                     });
                 }
@@ -588,27 +623,24 @@ pub(crate) fn combat(
                         );
                     }
                 }
+                let held = inventory.active().expect("emitted shot has an active weapon");
+                let left = held.left_magazine.is_some() && held.definition != weapon_id;
+                let last = if left {
+                    held.left_magazine == Some(0)
+                } else {
+                    held.magazine == 0
+                };
                 shot_effects.write(crate::native_fx::shooting::Shot {
                     owner: entity,
                     weapon: weapon_id.clone(),
                     origin,
-                    view_weapon: inventory
-                        .active()
-                        .expect("emitted shot has an active weapon")
-                        .definition
-                        .clone(),
-                    left: inventory.active().is_some_and(|held| {
-                        held.left_magazine.is_some() && held.definition != weapon_id
-                    }),
+                    view_weapon: held.definition.clone(),
+                    left,
                     end: Some(origin + *direction * distance),
                     muzzle: ray == 0,
-                    last: inventory.active().is_some_and(|held| {
-                        if held.definition == weapon_id {
-                            held.magazine == 0
-                        } else {
-                            held.left_magazine == Some(0)
-                        }
-                    }),
+                    eject: ray == 0
+                        && (last || weapon.is_none_or(|w| w.mechanics.rechamber.is_none())),
+                    last,
                 });
             }
             let category = if melee {

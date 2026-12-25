@@ -12,6 +12,7 @@ pub(crate) struct Shot {
     pub origin: Vec3,
     pub end: Option<Vec3>,
     pub muzzle: bool,
+    pub eject: bool,
     pub last: bool,
 }
 
@@ -166,6 +167,8 @@ fn shots(
             if let (Some(effect), Some(pose)) = (&effects.flash, flash) {
                 super::emit(&mut commands, effect, pose);
             }
+        }
+        if shot.eject {
             let shell = if shot.last {
                 effects.last_shell.as_ref()
             } else {

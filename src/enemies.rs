@@ -1000,6 +1000,12 @@ pub(crate) fn lifecycle(
             .unwrap_or(shape);
         zombie.burning = wounds.burning > 0.;
         let half_height = body_center(enemy, zombie.crawler).y;
+        if wounds.wind_pull.is_some() {
+            zombie.elapsed += dt;
+            zombie.stunned = (zombie.stunned - dt).max(0.);
+            zombie.navigation = 0.;
+            continue;
+        }
         if zombie.stunned > 0. {
             zombie.stunned = (zombie.stunned - dt).max(0.);
             if !zombie.scripted_motion() {
@@ -1953,7 +1959,7 @@ fn corpses(
                     EnemyCombat::Death
                 },
             );
-            // Death audio still follows the clip after the physics handoff.
+            zombie.tank_animation = None;
             zombie.motion_clip = zombie.combat_clip(enemy).and_then(|combat| {
                 zombie.clip_index(&definition, |clip| clip.id == combat.animation)
             });
@@ -1966,10 +1972,9 @@ fn corpses(
                         "weapon/zmb_staff/fx_zmb_staff_ice_exp",
                         Transform::from_translation(pose.translation),
                     );
-                    crate::audio::binding(
+                    crate::audio::emit(
                         &mut commands,
-                        &definition,
-                        "weapon.staff_water_upgraded_zm.impact",
+                        "wpn_waterstaff_shatter_zombie",
                         crate::audio::SoundSource::World(pose.translation),
                     );
                 }
@@ -1980,22 +1985,33 @@ fn corpses(
         let death_seconds = zombie
             .combat_clip(enemy)
             .map_or(enemy.death_seconds, |c| c.seconds);
-        if enemy.ragdoll.is_some() && !wounds.shattered && !wounds.disintegrated {
-            if physical.is_none() && ragdoll.is_none() {
+        if physical.is_none() && ragdoll.is_none() && !wounds.shattered && !wounds.disintegrated {
+            let clip = zombie.motion_clip.map(|i| &definition.content.animations[i]);
+            let handoff = if wounds.headless
+                && matches!(zombie.combat, Some((EnemyCombat::Death, _)))
+            {
+                0.
+            } else {
+                clip.map_or(0., ragdoll::handoff_time).min(death_seconds)
+            };
+            if enemy.ragdoll.is_none() || handoff > 0. {
+                if let Some(motion) = clip.and_then(|clip| clip.root_motion.as_ref()) {
+                    let start = motion.translation_at(previous.min(death_seconds));
+                    let end = motion.translation_at(zombie.elapsed.min(death_seconds));
+                    let delta = zombie.combat_rotation
+                        * Vec3::from_array(std::array::from_fn(|axis| end[axis] - start[axis]));
+                    pose.translation += delta;
+                    pose.rotation = zombie.combat_rotation
+                        * Quat::from_array(motion.rotation_at(zombie.elapsed.min(death_seconds)))
+                        * Quat::from_array(motion.rotation_at(0.)).inverse();
+                    zombie.velocity = delta / time.delta_secs();
+                } else {
+                    zombie.velocity = Vec3::ZERO;
+                }
+            }
+            if enemy.ragdoll.is_some() && zombie.elapsed >= handoff {
                 commands.entity(entity).insert(ClientRagdollRequested);
             }
-        } else if physical.is_none()
-            && let Some(motion) = zombie
-                .motion_clip
-                .and_then(|i| definition.content.animations[i].root_motion.as_ref())
-        {
-            let start = motion.translation_at(previous.min(death_seconds));
-            let end = motion.translation_at(zombie.elapsed.min(death_seconds));
-            pose.translation += zombie.combat_rotation
-                * Vec3::from_array(std::array::from_fn(|axis| end[axis] - start[axis]));
-            pose.rotation = zombie.combat_rotation
-                * Quat::from_array(motion.rotation_at(zombie.elapsed.min(death_seconds)))
-                * Quat::from_array(motion.rotation_at(0.)).inverse();
         }
         let retirement = (death_seconds / definition.rounds.actor_think_seconds).ceil()
             * definition.rounds.actor_think_seconds;
@@ -2346,6 +2362,10 @@ fn animate(
         };
         let panzer = panzers.get(rig.owner).ok();
         let selected = zombie.animation_clip(enemy, &definition);
+        let pull = wounds
+            .wind_pull
+            .map(|wind| wind.clip(zombie.locomotion_seed))
+            .filter(|name| crate::animation::clip_binding(&definition, &rig.source, name).is_some());
         let name = panzer
             .map(|panzer| {
                 if rig.presentation.0 == "actor.c_zom_mech_claw" {
@@ -2358,6 +2378,7 @@ fn animate(
                     panzer.animation().0
                 }
             })
+            .or(pull)
             .or_else(|| selected.and_then(|clip| clip.id.0.rsplit('.').next()));
         let Some(name) = name else { continue };
         let path = match crate::animation::clip_binding(&definition, &rig.source, name) {
@@ -2372,7 +2393,7 @@ fn animate(
             }
         };
         let looping = panzer.map_or_else(
-            || selected.is_some_and(|clip| clip.looping),
+            || pull.is_some() || selected.is_some_and(|clip| clip.looping),
             |panzer| panzer.animation().1,
         );
         let elapsed = panzer.map_or(zombie.elapsed, |panzer| panzer.animation_elapsed);

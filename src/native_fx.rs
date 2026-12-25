@@ -197,6 +197,8 @@ struct Owned(Entity);
 #[derive(Component)]
 struct AttachedSource(Entity);
 #[derive(Component)]
+struct FinalFrame;
+#[derive(Component)]
 #[relationship(relationship_target = EffectChildren)]
 struct EffectParent(Entity);
 #[derive(Component, Default)]
@@ -338,6 +340,26 @@ pub(crate) fn attach(
     commands.entity(owner).add_child(entity);
     entity
 }
+
+pub(crate) fn follow(
+    commands: &mut Commands,
+    name: &str,
+    owner: Entity,
+    origin: Transform,
+) -> Entity {
+    let entity = emit(commands, name, origin);
+    commands
+        .entity(entity)
+        .insert(AttachedSource(owner))
+        .entry::<Emitter>()
+        .and_modify(move |mut emitter| emitter.previous = Some(origin));
+    entity
+}
+
+pub(crate) fn finish_trail(commands: &mut Commands, entity: Entity, pose: Transform) {
+    commands.entity(entity).try_insert((pose, FinalFrame));
+}
+
 fn native(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[2], -v[1]) * 0.0254
 }
@@ -354,15 +376,23 @@ fn integer_range(range: Range, catalog: &Catalog, seed: u64, offset: i32) -> f32
 
 fn follow_source_attachments(
     mut commands: Commands,
-    owners: Query<&Transform, (With<Particle>, Without<Emitter>)>,
+    owners: Query<(&Transform, Has<Particle>), Without<Emitter>>,
     mut attached: Query<
         (Entity, &AttachedSource, &mut Transform),
-        (With<Emitter>, Without<Particle>, Without<Stopped>),
+        (
+            With<Emitter>,
+            Without<Particle>,
+            Without<Stopped>,
+            Without<FinalFrame>,
+        ),
     >,
 ) {
     for (entity, source, mut pose) in &mut attached {
-        if let Ok(owner) = owners.get(source.0) {
+        if let Ok((owner, particle)) = owners.get(source.0) {
             pose.translation = owner.translation;
+            if !particle {
+                pose.rotation = owner.rotation;
+            }
         } else {
             stop(&mut commands, entity);
         }
@@ -397,6 +427,7 @@ fn spawn(
         &Transform,
         Has<ChildOf>,
         Option<&Stopped>,
+        Has<FinalFrame>,
     )>,
     transforms: bevy::transform::helper::TransformHelper,
     particles: Query<&Owned>,
@@ -408,7 +439,7 @@ fn spawn(
     occupied.clear();
     occupied.extend(particles.iter().map(|owner| owner.0));
     let eye = lighting.3.iter().next().map(GlobalTransform::translation);
-    for (entity, mut emitter, local, parented, stopped) in &mut emitters {
+    for (entity, mut emitter, local, parented, stopped, final_frame) in &mut emitters {
         if stopped.is_some() {
             if !occupied.contains(&entity) {
                 commands.entity(entity).despawn();
@@ -463,7 +494,8 @@ fn spawn(
                 emitter.next.push(delay);
                 emitter.counts.push(0);
                 emitter.limits.push(limit);
-                emitter.trail_points.push(None);
+                let start = emitter.previous.map(|pose| pose.translation);
+                emitter.trail_points.push(start);
                 emitter.trail_distance.push(0.);
             }
         }
@@ -489,6 +521,7 @@ fn spawn(
                 parent,
                 time.delta_secs(),
                 &catalog,
+                final_frame,
             );
             let prior_count = emitter.counts[i] - births.len() as u32;
             let visible =
@@ -638,7 +671,13 @@ fn spawn(
                     seed: particle_seed,
                     trail_start: None,
                     atlas_start: e.atlas.index,
-                    emitted_at: pose.translation,
+                    emitted_at: if e.flags & 0xc0 == 0x80 && e.effect_emitted.is_some() {
+                        emitter.previous.map_or(pose.translation, |previous| {
+                            pose.translation + previous.translation - parent.translation
+                        })
+                    } else {
+                        pose.translation
+                    },
                     emit_step: (e.emit_distance.sample(channel(&catalog, particle_seed, 14))
                         + e.emit_distance_variance
                             .sample(channel(&catalog, particle_seed, 14)))
@@ -856,6 +895,9 @@ fn spawn(
                         }
                     }
                 }
+                if e.flags & 0xc0 == 0x80 {
+                    particle.initial.translation -= parent.translation;
+                }
                 commands.entity(particle_entity).insert(particle);
                 if let Some(child) = &e.effect_attached {
                     let attached = emit_child(&mut commands, child, pose, entity);
@@ -875,7 +917,9 @@ fn spawn(
                     && effect.looping_life_ms > 0.
                     && emitter.next[i] > effect.looping_life_ms * 0.001)
         });
-        if finished {
+        if final_frame {
+            emitter.retire_at = Some(0.);
+        } else if finished {
             let retire_at = effect.non_looping_life_ms * 0.001;
             if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
                 commands.entity(entity).despawn();
@@ -893,6 +937,7 @@ fn schedule_element(
     current: Transform,
     delta: f32,
     catalog: &Catalog,
+    final_frame: bool,
 ) -> Vec<f32> {
     let mut births = Vec::new();
     if element.kind == 5 {
@@ -920,6 +965,10 @@ fn schedule_element(
             births.push(emitter.elapsed - delta + delta * (crossing - from) / distance);
             emitter.counts[index] += 1;
             crossing += step;
+        }
+        if final_frame && to - (crossing - step) > f32::EPSILON {
+            births.push(emitter.elapsed);
+            emitter.counts[index] += 1;
         }
         emitter.trail_distance[index] = to;
         return births;
@@ -1166,6 +1215,9 @@ fn animate(
         let mut pose = *transform;
         let previous_position = pose.translation;
         pose.translation = p.initial.translation + displacement;
+        if e.flags & 0xc0 == 0x80 {
+            pose.translation += emitter.previous.unwrap().translation;
+        }
         let gravity = e.gravity.sample(channel(&catalog, p.seed, 9)) * 20.32;
         pose.translation.y -= gravity * p.age * p.age * 0.5;
         let uncollided_position = pose.translation;

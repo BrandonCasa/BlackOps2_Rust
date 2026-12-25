@@ -15,6 +15,23 @@ use motion::{JointDrive, Stumble, variation};
 
 const RAGDOLL_ACTIVE_SECONDS: f32 = 0.65;
 
+pub(super) fn handoff_time(clip: &crate::origins::content::AnimationDefinition) -> f32 {
+    if let Some(note) = clip
+        .notifications
+        .iter()
+        .find(|note| matches!(note.event.as_str(), "start_ragdoll" | "die"))
+    {
+        return note.seconds;
+    }
+    // Unmarked dazed clips first lower j_mainroot to knee height on these 30 Hz frames.
+    match clip.id.0.rsplit('.').next() {
+        Some("ch_dazed_a_death" | "ch_dazed_c_death") => 16. / 30.,
+        Some("ch_dazed_b_death") => 26. / 30.,
+        Some("ch_dazed_d_death") => 28. / 30.,
+        _ => 0.,
+    }
+}
+
 pub(super) fn handoff_delta(time: &Time) -> f32 {
     time.delta_secs().clamp(1. / 120., 1. / 30.)
 }
@@ -331,7 +348,7 @@ fn fatal_hits(
     mut commands: Commands,
     mut deaths: MessageReader<crate::damage::EnemyDeath>,
     attackers: Query<(&Transform, Option<&crate::player::Player>)>,
-    victims: Query<(), With<Zombie>>,
+    victims: Query<(), (With<Zombie>, With<ClientRagdollRequested>)>,
 ) {
     use crate::origins::DamageCategory;
     for crate::damage::EnemyDeath(receipt) in deaths.read() {
@@ -582,10 +599,12 @@ fn begin(
                 }
             }
         }
-        if !visible
+        let Some(primary) = visible
             .first()
-            .is_some_and(|&e| rigs.get(e).is_ok_and(|(_, rig, _)| rig.primary))
-        {
+            .and_then(|&entity| rigs.get(entity).ok())
+            .map(|(_, rig, _)| rig)
+            .filter(|rig| rig.primary)
+        else {
             continue;
         }
         // GlobalTransform still includes actor motion from the last render.
@@ -597,6 +616,9 @@ fn begin(
             .bones
             .iter()
             .map(|bone| {
+                if bone.joint == "j_neck" && wounds.is_some_and(|w| w.headless) {
+                    return None;
+                }
                 let joint = visible
                     .iter()
                     .find_map(|&e| rigs.get(e).ok()?.1.sockets.get(&bone.joint).copied())?;
@@ -637,6 +659,11 @@ fn begin(
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|pair| pair.0)
         });
+        let mut contacts = [0u32; 32];
+        for &[a, b] in &profile.self_pairs {
+            contacts[a] |= 1 << b;
+            contacts[b] |= 1 << a;
+        }
         for (index, bone) in profile.bones.iter().enumerate() {
             let Some((pose, old)) = placed[index] else {
                 continue;
@@ -733,7 +760,7 @@ fn begin(
                         Friction::new(bone.friction).with_combine_rule(CoefficientCombine::Max),
                         Restitution::ZERO,
                     ),
-                    collision::limb(owner, index, bone),
+                    collision::limb(owner, index, bone, contacts[index]),
                 ))
                 .id();
             bodies[index] = Some(entity);
@@ -809,13 +836,14 @@ fn begin(
         }
         if living.is_none()
             && blasts.is_none()
+            && let Some(hit) = hit
             && !zombie.crawler()
             && !wounds.is_some_and(|w| w.crawler)
             && let Some(stumble) = Stumble::new(
                 owner,
                 profile,
                 &bodies,
-                hit.is_some_and(|h| h.head),
+                hit.head,
                 zombie.moving_at_death.then_some(zombie.velocity),
                 carried_mass,
             )
@@ -827,8 +855,9 @@ fn begin(
             if !rig.ready {
                 continue;
             }
-            if rig.socket.is_none() && *visibility != Visibility::Hidden {
-                bind_pose(&mut bindings, rig, profile, &bodies, &poses);
+            if *visibility != Visibility::Hidden {
+                let skeleton = if rig.socket.is_some() { primary } else { rig };
+                bind_pose(&mut bindings, rig, skeleton, profile, &bodies, &poses);
                 for bone in &profile.baselerp {
                     let Some(&joint) = rig.sockets.get(&bone.joint) else {
                         continue;
@@ -924,23 +953,26 @@ fn mirror(reversed: bool) -> Quat {
 fn bind_pose(
     bindings: &mut Vec<Binding>,
     rig: &ActorRig,
+    skeleton: &ActorRig,
     profile: &crate::origins::content::EnemyRagdoll,
     bodies: &[Option<Entity>],
     poses: &Query<(&Transform, Option<&ChildOf>)>,
 ) {
-    let first = bindings.len();
     // Exported parents precede their children.
     for (index, (bone, body)) in profile.bones.iter().zip(bodies).enumerate() {
         let (Some(&joint), Some(body)) = (rig.sockets.get(&bone.joint), *body) else {
             continue;
         };
-        let Ok((_, Some(parent))) = poses.get(joint) else {
+        let Some(&source) = skeleton.sockets.get(&bone.joint) else {
+            continue;
+        };
+        let Ok((_, Some(parent))) = poses.get(source) else {
             continue;
         };
         let mut cursor = parent.parent();
         let mut offset = Quat::IDENTITY;
         let parent = loop {
-            if let Some(binding) = bindings[first..].iter().find(|b| b.joint == cursor) {
+            if let Some(binding) = bindings.iter().find(|b| b.joint == cursor) {
                 break ParentFrame::Simulated {
                     body: binding.body,
                     offset: binding.mirror

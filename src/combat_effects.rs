@@ -181,7 +181,7 @@ pub struct Wounds {
     pub hatless: bool,
     pub(crate) gib_events: Vec<u8>,
     pub ice_recovery: f32,
-    pub field_captured: bool,
+    pub(crate) wind_pull: Option<crate::staff_fields::WindPull>,
     pub disintegrated: bool,
     pub(crate) initial_fire: Option<(f32, Impact)>,
     burn_tick: f32,
@@ -203,7 +203,7 @@ impl Wounds {
         }
     }
     pub fn melee_disabled(&self) -> bool {
-        self.burning > 0. || self.field_captured
+        self.burning > 0. || self.wind_pull.is_some()
     }
     pub fn ignite(&mut self, owner: Entity, weapon: WeaponId, multiplier: f32) {
         if self.burning > 0. {
@@ -297,6 +297,7 @@ pub fn elemental_damage(weapon: &WeaponId, native: u32) -> u32 {
     }
 }
 fn observe(
+    mut commands: Commands,
     mut applied: MessageReader<DamageApplied>,
     mut actors: Query<(
         &Vitality,
@@ -322,6 +323,13 @@ fn observe(
         if status {
             if event.lethal && matches!(hit.category, DamageCategory::Ice) {
                 wounds.shattered = true;
+            } else if event.lethal && matches!(hit.category, DamageCategory::Wind)
+                && let Some(pull) = wounds.wind_pull
+            {
+                commands.entity(hit.target).insert((
+                    crate::staff_fields::VortexVictim(pull.field),
+                    crate::enemies::ClientRagdollRequested,
+                ));
             }
         }
         let weapon = match &hit.source {
@@ -605,7 +613,9 @@ fn tick(
                 damage.0.push(impact);
             }
         }
-        if wounds.knockback.length_squared() > 0.01 {
+        if wounds.wind_pull.is_some() {
+            wounds.knockback = Vec3::ZERO;
+        } else if wounds.knockback.length_squared() > 0.01 {
             let result = slide.move_and_slide(
                 collider,
                 pose.translation,
@@ -619,7 +629,7 @@ fn tick(
             pose.translation = result.position;
             wounds.knockback *= (1. - dt * 5.).max(0.);
         }
-        if wounds.electrical > 0. || wounds.field_captured {
+        if wounds.electrical > 0. {
             zombie.stunned = zombie.stunned.max(dt * 2.);
         }
     }

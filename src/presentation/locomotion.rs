@@ -142,7 +142,7 @@ fn update(
     };
     if life.state() != LifeState::Standing
         || inventory.action != WeaponAction::Ready && !actions.sprint
-        || inventory.signal == WeaponSignal::Fire
+        || matches!(inventory.signal, WeaponSignal::Fire | WeaponSignal::Rechamber)
         || lethal.busy()
         || tactical.busy()
         || mines.busy()

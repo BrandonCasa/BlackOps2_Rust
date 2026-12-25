@@ -1,6 +1,7 @@
 use crate::{
     GameState,
     assets::GameDefinition,
+    audio::{self, SoundSource},
     damage::{DamageQueue, Impact, ImpactSource},
     gameplay::{GameStep, SessionEntity},
     life::{LifeState, Vitality},
@@ -10,6 +11,36 @@ use crate::{
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+pub(crate) struct WindPull {
+    pub field: Entity,
+    pub fast: bool,
+}
+
+impl WindPull {
+    pub fn clip(self, seed: u32) -> &'static str {
+        let clips: &[&str] = if self.fast {
+            &[
+                "ai_zombie_airstaff_death_vacuumed_midair_a",
+                "ai_zombie_airstaff_death_vacuumed_midair_b",
+                "ai_zombie_airstaff_death_vacuumed_midair_c",
+                "ai_zombie_airstaff_death_vacuumed_midair_d",
+            ]
+        } else {
+            &[
+                "ai_zombie_airstaff_death_vacuumed_a",
+                "ai_zombie_airstaff_death_vacuumed_b",
+                "ai_zombie_airstaff_death_vacuumed_c",
+            ]
+        };
+        clips[seed as usize % clips.len()]
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct VortexVictim(pub Entity);
+
 #[derive(Component)]
 pub struct ElementalField {
     pub owner: Entity,
@@ -44,6 +75,12 @@ impl Plugin for StaffFieldsPlugin {
                 tick.in_set(GameStep::Combat)
                     .before(crate::gameplay::combat)
                     .run_if(in_state(GameState::Playing)),
+            )
+            .add_systems(
+                PhysicsSchedule,
+                lift.after(PhysicsStepSystems::First)
+                    .before(PhysicsStepSystems::BroadPhase)
+                    .run_if(in_state(GameState::Playing)),
             );
     }
 }
@@ -65,7 +102,7 @@ pub fn traveling(
             commands,
             owner,
             weapon,
-            origin + *direction * 2.54,
+            origin + *direction * origin.distance(endpoint).min(2.54),
             Some(endpoint),
         );
     }
@@ -135,12 +172,63 @@ fn create(
         }
     });
 }
+fn lift(
+    mut commands: Commands,
+    time: Res<Time<Physics>>,
+    fields: Query<(&Transform, &ElementalField)>,
+    victims: Query<(
+        Entity,
+        &VortexVictim,
+        &crate::enemies::Zombie,
+        &crate::enemies::ragdoll::PhysicalRagdoll,
+    )>,
+    mut limbs: Query<Forces>,
+) {
+    let dt = time.delta_secs();
+    if dt <= 0. {
+        return;
+    }
+    for (owner, victim, zombie, body) in &victims {
+        let Ok((center, field)) = fields.get(victim.0) else {
+            commands.entity(owner).remove::<VortexVictim>();
+            continue;
+        };
+        let Some(hips) = body.bodies().next().and_then(|id| limbs.get(id).ok()) else {
+            continue;
+        };
+        let hips_position = hips.position();
+        let offset = hips_position - center.translation;
+        let duration = (if field.tier == 3 { 110. } else { 160. }) / 30.;
+        if offset.y >= field.radius || zombie.elapsed >= duration {
+            commands.entity(owner).remove::<VortexVictim>();
+            continue;
+        }
+        // The midair clips travel 1338 source units over 110 or 160 frames.
+        let speed = 1338. * crate::assets::SOURCE_UNIT_METERS / duration;
+        let radial = offset.with_y(0.).try_normalize().unwrap_or(Vec3::X);
+        let radius = 0.762 + offset.y.max(0.) * 0.16;
+        let orbit = Vec3::Y.cross(radial) * (speed * 0.7)
+            + radial * ((radius - offset.xz().length()) * 4.);
+        let flow = orbit + Vec3::Y * (speed * 0.7);
+        for limb in body.bodies() {
+            if let Ok(mut bone) = limbs.get_mut(limb) {
+                let spin = Vec3::Y.cross(bone.position() - hips_position) * 2.;
+                let acceleration = (flow + spin - bone.linear_velocity()) * (12. / (1. + 12. * dt));
+                bone.apply_linear_acceleration(
+                    acceleration + Vec3::Y * crate::enemies::ragdoll::GRAVITY,
+                );
+            }
+        }
+    }
+}
+
 fn tick(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     query: SpatialQuery,
     slide: MoveAndSlide,
+    actors: Query<Entity, With<Vitality>>,
     mut fields: Query<
         (Entity, &mut Transform, &mut ElementalField),
         Without<crate::enemies::Zombie>,
@@ -164,7 +252,9 @@ fn tick(
 ) {
     let dt = time.delta_secs();
     for (_, _, _, _, _, mut wounds, _) in &mut enemies {
-        wounds.field_captured = false;
+        if wounds.wind_pull.is_some() {
+            wounds.wind_pull = None;
+        }
     }
     for (entity, mut center, mut field) in &mut fields {
         if !game.content.weapons.iter().any(|w| w.id == field.weapon) {
@@ -185,19 +275,57 @@ fn tick(
                 continue;
             }
             field.delay = None;
-            let effect = match field.category {
-                DamageCategory::Fire => "weapon/zmb_staff/fx_zmb_staff_fire_ug_impact_exp_loop",
-                DamageCategory::Ice => "weapon/zmb_staff/fx_zmb_staff_ice_ug_impact_hit",
-                DamageCategory::Wind => "weapon/zmb_staff/fx_zmb_staff_air_ug_impact_miss",
-                DamageCategory::Lightning => "weapon/zmb_staff/fx_zmb_staff_elec_ug_impact_miss",
+            let sound = match field.category {
+                DamageCategory::Fire => "wpn_firestaff_grenade_loop",
+                DamageCategory::Wind => "wpn_airstaff_tornado",
+                DamageCategory::Ice => "wpn_waterstaff_storm",
+                DamageCategory::Lightning => "wpn_lightningstaff_ball",
                 _ => unreachable!(),
             };
-            crate::native_fx::attach(&mut commands, effect, entity, Transform::default());
+            audio::emit_loop(&mut commands, sound, SoundSource::attached(entity));
+            if matches!(field.category, DamageCategory::Ice) {
+                audio::emit(
+                    &mut commands,
+                    "wpn_waterstaff_storm_imp",
+                    SoundSource::World(center.translation),
+                );
+                let origin = center.translation + Vec3::Y * 0.0254;
+                if let Some(hit) = query.cast_ray(
+                    origin,
+                    Dir3::NEG_Y,
+                    field.radius,
+                    false,
+                    &crate::environment::solids([field.owner]),
+                ) {
+                    crate::native_fx::emit(
+                        &mut commands,
+                        "weapon/zmb_staff/fx_zmb_staff_ice_ug_impact_hit_decal",
+                        Transform::from_translation(origin - Vec3::Y * hit.distance)
+                            .with_rotation(Quat::from_rotation_arc(Vec3::X, hit.normal)),
+                    );
+                }
+            }
+            let effect = match field.category {
+                DamageCategory::Ice => Some("weapon/zmb_staff/fx_zmb_staff_ice_ug_impact_hit"),
+                DamageCategory::Wind => Some("weapon/zmb_staff/fx_zmb_staff_air_ug_impact_miss"),
+                DamageCategory::Lightning => Some("weapon/zmb_staff/fx_zmb_staff_elec_ug_impact_miss"),
+                _ => None,
+            };
+            if let Some(effect) = effect {
+                crate::native_fx::follow(&mut commands, effect, entity, *center);
+            }
         }
         if !matches!(field.category, DamageCategory::Wind) {
             field.remaining -= dt;
         }
         if field.remaining <= 0. {
+            if matches!(field.category, DamageCategory::Lightning) {
+                audio::emit(
+                    &mut commands,
+                    "wpn_lightningstaff_ball_explo",
+                    SoundSource::World(center.translation),
+                );
+            }
             commands.entity(entity).despawn();
             continue;
         }
@@ -213,7 +341,7 @@ fn tick(
             } else {
                 0.1
             };
-        } else if matches!(field.category, DamageCategory::Fire) {
+        } else if matches!(field.category, DamageCategory::Fire | DamageCategory::Ice) {
             continue;
         }
         let radius = if matches!(field.category, DamageCategory::Fire) && field.remaining <= 0.2 {
@@ -243,6 +371,7 @@ fn tick(
                         && pose.translation.distance_squared(center.translation) <= radius_squared
                 })
         });
+        let mut wind_filter = None;
         for &(target, _) in candidates.iter() {
             let Ok((_, mut pose, shape, health, kind, mut wounds, mut zombie)) =
                 enemies.get_mut(target)
@@ -250,21 +379,22 @@ fn tick(
                 continue;
             };
             let delta = pose.translation - center.translation;
-            let distance = delta.length();
-            if let Ok(direction) = Dir3::new(delta) {
-                if query
-                    .cast_ray(
-                        center.translation + Vec3::Y * 0.3,
+            let origin = center.translation + Vec3::Y * 0.3;
+            let ray = pose.translation - origin;
+            if let Ok(direction) = Dir3::new(ray)
+                && query
+                    .cast_ray_predicate(
+                        origin,
                         direction,
-                        (distance - 0.4).max(0.),
+                        ray.length(),
                         true,
-                        &crate::environment::solids([target, entity]),
+                        &crate::environment::solids([]),
+                        &|other| !actors.contains(other),
                     )
                     .is_some()
-                {
-                    field.targets.remove(&target);
-                    continue;
-                }
+            {
+                field.targets.remove(&target);
+                continue;
             }
             match field.category {
                 DamageCategory::Fire => {
@@ -279,7 +409,7 @@ fn tick(
                         amount: native,
                     });
                 }
-                DamageCategory::Ice if pulse => {
+                DamageCategory::Ice => {
                     if kind == Some(&crate::rounds::PopulationKind::Special)
                         || zombie.definition.0 == "enemy.panzer"
                     {
@@ -293,9 +423,7 @@ fn tick(
                                 point: None,
                                 attacker: field.owner,
                                 target,
-                                source: ImpactSource::Status(WeaponId(
-                                    "weapon.staff_water_upgraded_zm".into(),
-                                )),
+                                source: ImpactSource::Status(field.weapon.clone()),
                                 category: DamageCategory::Ice,
                                 region: HitRegion::Torso,
                                 amount: 3300,
@@ -332,6 +460,8 @@ fn tick(
                 }
                 DamageCategory::Wind => {
                     if !field.targets.contains_key(&target) && field.capture_tick <= 0. {
+                        zombie.knockdown(dt * 2.);
+                        zombie.elapsed = 0.;
                         field.targets.insert(
                             target,
                             FieldTarget {
@@ -344,7 +474,10 @@ fn tick(
                     if !field.targets.contains_key(&target) {
                         continue;
                     }
-                    wounds.field_captured = true;
+                    wounds.wind_pull = Some(WindPull {
+                        field: entity,
+                        fast: field.tier == 3 || zombie.crawler(),
+                    });
                     if delta.xz().length_squared() <= 0.762_f32.powi(2) {
                         damage.0.push(Impact {
                             point: None,
@@ -357,29 +490,36 @@ fn tick(
                         });
                         continue;
                     }
+                    let Some(enemy) = game.content.enemies.iter().find(|e| e.id == zombie.definition)
+                    else {
+                        continue;
+                    };
                     let speed = 1.27 / if field.tier == 3 { 0.8 } else { 1. };
-                    let mut velocity = -delta.with_y(0.).normalize_or_zero() * speed;
-                    let ahead = pose.translation + velocity * dt + Vec3::Y * 1.27;
-                    if let Some(floor) = query.cast_ray(
-                        ahead,
-                        Dir3::NEG_Y,
-                        3.81,
-                        false,
-                        &crate::environment::actor_solids([target]),
-                    ) {
-                        velocity.y = ((ahead.y - floor.distance + 0.85) - pose.translation.y) / dt;
-                    }
-                    let result = slide.move_and_slide(
-                        shape,
+                    let pull = -delta.with_y(0.).normalize_or_zero() * speed;
+                    pose.rotation = Quat::from_rotation_y((-delta.z).atan2(delta.x));
+                    let feet = pose.translation - crate::enemies::body_center(enemy, zombie.crawler());
+                    let filter = wind_filter.get_or_insert_with(|| {
+                        crate::environment::actor_solids(actors.iter())
+                    });
+                    let grounded = query
+                        .cast_ray(feet + Vec3::Y * 0.1, Dir3::NEG_Y, 0.25, false, filter)
+                        .is_some_and(|hit| hit.normal.y > 0.65);
+                    let result = crate::player::slide_character(
+                        &slide,
+                        &query,
+                        crate::player::MotionShape {
+                            collider: shape,
+                            radius: enemy.physics.map_or(0.3, |physics| physics.radius),
+                            step_height: game.tuning.step_height,
+                            grounded,
+                        },
                         pose.translation,
-                        pose.rotation,
-                        velocity,
+                        pull.with_y(zombie.velocity.y - game.tuning.gravity * dt),
                         time.delta(),
-                        &MoveAndSlideConfig::default(),
-                        &crate::environment::actor_solids([target]),
-                        |_| MoveAndSlideHitResponse::Accept,
+                        filter,
                     );
                     pose.translation = result.position;
+                    zombie.velocity = result.projected_velocity;
                 }
                 _ => {}
             }
@@ -394,6 +534,7 @@ fn eligible(
     zombie: &crate::enemies::Zombie,
 ) -> bool {
     health.state() == LifeState::ActorAlive
+        && (!matches!(category, DamageCategory::Wind) || zombie.completed_emerging())
         && (!matches!(category, DamageCategory::Wind | DamageCategory::Lightning)
             || kind != Some(&crate::rounds::PopulationKind::Special)
                 && zombie.definition.0 != "enemy.panzer")

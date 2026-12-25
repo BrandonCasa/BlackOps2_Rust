@@ -327,6 +327,11 @@ fn land(
             tuning,
         );
         if percent > 0 {
+            crate::audio::emit(
+                &mut commands,
+                "fly_land_damage_plr",
+                crate::audio::SoundSource::attached(landing.owner),
+            );
             let fraction = if percent == 100 {
                 1.1
             } else {

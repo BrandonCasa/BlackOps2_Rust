@@ -193,6 +193,21 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 motion_number(&format!("{prefix}VertScale"))?,
             ])
         };
+        let fire_time = number("fireTime")?;
+        if fire_time > 0. {
+            weapon.fire_interval = fire_time;
+        }
+        weapon.mechanics.burst_delay = number("burstFireDelay")?;
+        weapon.mechanics.intro_fire_shots = number("introFireLength")? as u32;
+        weapon.mechanics.intro_fire_seconds = number("introFireTime")?;
+        weapon.mechanics.last_fire_seconds = number("lastFireTime")?;
+        if text("boltAction") == Some("1") {
+            weapon.mechanics.rechamber = Some(super::content::Rechamber {
+                seconds: number("rechamberTime")?,
+                bolt_seconds: number("rechamberBoltTime")?,
+                shots: (number("shotsBeforeRechamber")? as u32).max(1),
+            });
+        }
         weapon.mechanics.sprint_duration_scale = motion_number("sprintDurationScale")?;
         weapon.mechanics.spread = [
             motion_number("hipSpreadStandMin")?,
@@ -289,6 +304,8 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         for (action, key) in [
             (WeaponAnimation::AdsEnter, "adsUpAnim"),
             (WeaponAnimation::AdsLeave, "adsDownAnim"),
+            (WeaponAnimation::FireIntro, "fireIntroAnim"),
+            (WeaponAnimation::AdsFireIntro, "adsFireIntroAnim"),
             (WeaponAnimation::FirstEquip, "firstRaiseAnim"),
             (WeaponAnimation::EquipEmpty, "emptyRaiseAnim"),
             (WeaponAnimation::QuickEquip, "quickRaiseAnim"),
@@ -324,8 +341,29 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         weapon.mechanics.quick_equip_seconds = number("quickRaiseTime")?;
         weapon.mechanics.empty_equip_seconds = number("emptyRaiseTime")?;
         weapon.mechanics.empty_unequip_seconds = number("emptyDropTime")?;
+        let player_sound = |key| {
+            let alias = text(key)?;
+            if game.audio.aliases.contains_key(alias) {
+                return Some(alias);
+            }
+            Some(match alias {
+                "wpn_waterstaff1straise_plr" | "wpn_airstaff_1straise_plr"
+                | "wpn_tesla_1straise_plr" => "wpn_waterstaff_1straise_plr",
+                "wpn_airstaff_raise_plr" | "wpn_tesla_raise_plr" => "wpn_waterstaff_raise_plr",
+                "wpn_airstaff_pickup_plr" | "wpn_tesla_pickup_plr" => "wpn_waterstaff_pickup_plr",
+                "dryfire_rifle_plr" if name.starts_with("staff_") => "wpn_waterstaff_dryfire_plr",
+                "dryfire_rifle_plr" => "wpn_generic_dryfire_plr",
+                "gear_player" => "fly_gear_reload_plr",
+                "weap_pickup_plr" => "wpn_weap_pickup_plr",
+                "weap_raise_plr" => "wpn_weap_raise_plr",
+                "tesla_foley" => "wpn_weap_putaway_plr",
+                _ => alias,
+            })
+        };
         for (event, key) in [
             ("shot", "fireSoundPlayer"),
+            ("start_fire", "startFireSoundPlayer"),
+            ("zoom", "adsZoomSound"),
             ("dry_fire", "emptyFireSoundPlayer"),
             ("equip", "raiseSoundPlayer"),
             ("first_equip", "firstRaiseSoundPlayer"),
@@ -339,7 +377,7 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ("ammo", "ammoPickupSoundPlayer"),
             ("reload", "reloadSoundPlayer"),
         ] {
-            if let Some(alias) = text(key) {
+            if let Some(alias) = player_sound(key) {
                 game.audio
                     .bindings
                     .insert(format!("{}.{}", weapon.id.0, event), alias.into());
@@ -350,7 +388,9 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 .bindings
                 .insert(format!("{}.last_shot", weapon.id.0), alias.into());
         }
-        if let Some(alias) = text("reloadEmptySoundPlayer").or_else(|| text("reloadSoundPlayer")) {
+        if let Some(alias) =
+            player_sound("reloadEmptySoundPlayer").or_else(|| player_sound("reloadSoundPlayer"))
+        {
             game.audio
                 .bindings
                 .insert(format!("{}.reload_empty", weapon.id.0), alias.into());

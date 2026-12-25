@@ -4,6 +4,11 @@
 python tools/ee_validator/run.py --build --until finale
 ```
 
+Run `python tools/ee_validator/run.py --until combat --speed 1` for two isolated
+MCP/BRP checks in a fresh assisted match. The first tries to fire the Ballista
+during and after the bolt cycle. The second tracks the same ragdoll through
+at least half a meter of Wind Staff lift.
+
 The runner defaults to 2x gameplay speed. Use `--speed 10` for 10x gameplay,
 or select any whole-number speed from 1 through 10. Use `--speed 1` for normal speed.
 Single stepping still advances one 1/60-second tick, including native client

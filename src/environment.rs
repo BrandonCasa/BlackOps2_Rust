@@ -51,15 +51,9 @@ pub fn player_solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQuery
 }
 #[derive(Component)]
 pub struct MudVolume;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FootstepSurface {
-    Solid,
-    Mud,
-}
 #[derive(Message)]
 pub struct Footstep {
     pub owner: Entity,
-    pub surface: FootstepSurface,
     pub position: Vec3,
 }
 #[derive(Component)]
@@ -205,7 +199,6 @@ fn feedback(
         &Player,
         &Transform,
         &crate::life::Vitality,
-        &TerrainMotion,
         &crate::movement::SprintState,
         &crate::movement::Mobility,
         &crate::weapons::WeaponInventory,
@@ -213,9 +206,7 @@ fn feedback(
     )>,
     mut steps: MessageWriter<Footstep>,
 ) {
-    for (owner, player, pose, health, terrain, sprint, mobility, inventory, mut motion) in
-        &mut players
-    {
+    for (owner, player, pose, health, sprint, mobility, inventory, mut motion) in &mut players {
         let Some(weapon) = inventory.definition(&game.content.weapons) else {
             continue;
         };
@@ -229,11 +220,6 @@ fn feedback(
         {
             steps.write(Footstep {
                 owner,
-                surface: if terrain.muddy {
-                    FootstepSurface::Mud
-                } else {
-                    FootstepSurface::Solid
-                },
                 position: pose.translation - Vec3::Y * player.height * 0.5,
             });
         }
