@@ -287,8 +287,9 @@ struct Reader {
 impl Reader {
     fn new(input: &AudioSource, looping: bool, control: Arc<VoiceControl>) -> Self {
         let source: Box<dyn Source<Item = Sample> + Send> = if looping {
+            let cursor = std::io::Cursor::new(input.clone());
             Box::new(
-                rodio::Decoder::new_looped(std::io::Cursor::new(input.bytes.clone()))
+                <AudioSource as Decodable>::Decoder::new_looped(cursor)
                     .expect("native looping audio must contain a supported encoded source"),
             )
         } else {
