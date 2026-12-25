@@ -61,6 +61,9 @@ struct FieldTarget {
     remaining: f32,
     zapped: bool,
 }
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct VortexLift;
+
 pub struct StaffFieldsPlugin;
 impl Plugin for StaffFieldsPlugin {
     fn build(&self, app: &mut App) {
@@ -73,7 +76,8 @@ impl Plugin for StaffFieldsPlugin {
             )
             .add_systems(
                 PhysicsSchedule,
-                lift.after(PhysicsStepSystems::First)
+                lift.in_set(VortexLift)
+                    .after(PhysicsStepSystems::First)
                     .before(PhysicsStepSystems::BroadPhase)
                     .run_if(in_state(GameState::Playing)),
             );
