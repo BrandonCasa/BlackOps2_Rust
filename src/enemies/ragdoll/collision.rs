@@ -34,12 +34,19 @@ struct Part {
 #[derive(SystemParam)]
 pub(crate) struct RagdollCollisionHooks<'w, 's> {
     parts: Query<'w, 's, &'static Part>,
+    actors: Query<'w, 's, (), Or<(With<super::Zombie>, With<crate::player::Player>)>>,
+    colliders: Query<'w, 's, &'static ColliderOf>,
 }
 
 impl CollisionHooks for RagdollCollisionHooks<'_, '_> {
     fn filter_pairs(&self, a: Entity, b: Entity, _: &mut Commands) -> bool {
         let (Ok(a), Ok(b)) = (self.parts.get(a), self.parts.get(b)) else {
-            return true;
+            // A child collider can have different layers from the kinematic
+            // actor it belongs to. Never let that actor push a falling limb.
+            return ![a, b].into_iter().any(|entity| {
+                let body = self.colliders.get(entity).map_or(entity, |c| c.body);
+                self.actors.contains(body)
+            });
         };
         // The authored shoulder, hip and spine capsules overlap their
         // neighbours. Keep those pairs out of narrow phase, while allowing
@@ -51,7 +58,32 @@ impl CollisionHooks for RagdollCollisionHooks<'_, '_> {
                 (Distal, Core | Distal) | (Core, Distal)
             )
     }
+
+    fn modify_contacts(&self, pair: &mut ContactPair, _: &mut Commands) -> bool {
+        // Avian sets TOUCHING after this hook. Preserve established contacts
+        // and always let the floor, walls and moving platforms support bodies.
+        if pair.is_touching() {
+            return true;
+        }
+        let (Ok(a), Ok(b)) = (self.parts.get(pair.collider1), self.parts.get(pair.collider2)) else {
+            return true;
+        };
+        if a.owner == b.owner
+            || matches!(a.region, Region::Detached)
+            || matches!(b.region, Region::Detached)
+        {
+            return true;
+        }
+        // Two animated poses can already overlap when they become physical.
+        // Defer just that capsule pair until the overlap clears, so a timer
+        // cannot suddenly force deeply embedded limbs apart. Penetration
+        // includes both 3 mm collision margins.
+        pair.find_deepest_contact()
+            .is_none_or(|point| point.penetration <= 2. * LIMB_MARGIN + 0.01)
+    }
 }
+
+const LIMB_MARGIN: f32 = 0.003;
 
 pub(super) fn limb(owner: Entity, bone: &RagdollBone) -> impl Bundle {
     let region = match bone.joint.as_str() {
@@ -61,7 +93,7 @@ pub(super) fn limb(owner: Entity, bone: &RagdollBone) -> impl Bundle {
     };
     (
         Part { owner, region },
-        ActiveCollisionHooks::FILTER_PAIRS,
+        ActiveCollisionHooks::FILTER_PAIRS | ActiveCollisionHooks::MODIFY_CONTACTS,
         CollisionLayers::new(
             CLIENT_PHYSICS_LAYER,
             assets::RAGDOLL_WORLD_LAYER | LayerMask::DEFAULT.0 | CLIENT_PHYSICS_LAYER,
@@ -70,7 +102,7 @@ pub(super) fn limb(owner: Entity, bone: &RagdollBone) -> impl Bundle {
         // capped at one radius to limit candidate pairs in a pile. Keep
         // rotation-aware sweeps for fast limbs against solid geometry only:
         // sweeping other dynamics would also hit the overlapping neighbours.
-        CollisionMargin(0.003),
+        CollisionMargin(LIMB_MARGIN),
         SpeculativeCcd::new(bone.radius),
         SweptCcd::new().with_filter(CcdFilter::DEFAULT | CcdFilter::STANDALONE),
     )
