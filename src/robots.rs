@@ -312,6 +312,7 @@ impl Plugin for RobotPlugin {
                     .in_set(GameStep::Movement)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 (purge, evacuate)
@@ -1719,6 +1720,26 @@ fn transit(
         }
     }
 }
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    robots: Res<Robots>,
+    players: Query<&Transform, With<Player>>,
+    exits: Query<(Entity, &Evacuation, &Transform)>,
+) {
+    let Some(occupancy) = robots.occupancy else {
+        return;
+    };
+    let Ok(body) = players.get(occupancy.player) else {
+        return;
+    };
+    for (entity, exit, pose) in &exits {
+        if exit.0 == occupancy.robot && pose.translation.distance_squared(body.translation) < 9. {
+            let score = search.score(pose.translation);
+            search.offer(entity, score, false);
+        }
+    }
+}
+
 pub(crate) fn evacuate(
     mut commands: Commands,
     input: Res<GameInput>,
@@ -1744,9 +1765,6 @@ pub(crate) fn evacuate(
     let Some(occupancy) = robots.occupancy else {
         return;
     };
-    if focus.target.is_some() {
-        return;
-    }
     let Ok((owner, pose, health, inventory, drinking, reserved)) = players.get(occupancy.player)
     else {
         robots.occupancy = None;
@@ -1759,15 +1777,9 @@ pub(crate) fn evacuate(
     if health.state() != LifeState::Standing {
         return;
     }
-    let Some((entity, _, _)) = exits.iter().find(|(_, exit, t)| {
-        exit.0 == occupancy.robot
-            && t.translation.distance_squared(pose.translation) < 3_f32.powi(2)
-    }) else {
+    if !focus.target.is_some_and(|e| exits.contains(e)) {
         return;
-    };
-    focus.target = Some(entity);
-    focus.progress = 0.;
-    focus.hold_seconds = 0.;
+    }
     focus.prompt = format!(
         "Press {} to evacuate",
         settings.label(crate::input::Action::Interact)

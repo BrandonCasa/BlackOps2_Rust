@@ -104,6 +104,7 @@ impl Plugin for VendorPlugin {
             OnEnter(GameState::StartingSession),
             setup.in_set(crate::session::SessionSetup::World),
         )
+        .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
         .add_systems(
             FixedUpdate,
             (
@@ -719,13 +720,26 @@ fn tick(
         }
     }
 }
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    machines: Query<(Entity, &Machine, &Transform)>,
+    state: Res<Wunderfizz>,
+) {
+    for (entity, machine, pose) in &machines {
+        let point = pose.translation + Vec3::Y * 1.2;
+        if let Some(score) = search.visible(&spatial, point, 2.4, 0.8, 0.1) {
+            search.offer(entity, score, machine.0 != state.active);
+        }
+    }
+}
+
 pub(crate) fn interact(
     mut commands: Commands,
     input: Res<GameInput>,
     settings: Res<crate::input::ControlSettings>,
     game: Res<GameDefinition>,
     generators: Res<crate::generators::Generators>,
-    query: SpatialQuery,
     mut state: ResMut<Wunderfizz>,
     mut focus: ResMut<InteractionFocus>,
     mut session: ResMut<Session>,
@@ -752,8 +766,8 @@ pub(crate) fn interact(
     }
     let Ok((
         owner,
-        player,
-        pose,
+        _,
+        _,
         health,
         perks,
         mut inventory,
@@ -765,37 +779,13 @@ pub(crate) fn interact(
     else {
         return;
     };
-    if health.state() != LifeState::Standing || focus.target.is_some() {
+    if health.state() != LifeState::Standing {
         return;
     }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    let candidate = machines
-        .iter()
-        .filter_map(|(entity, machine, t)| {
-            let delta = t.translation + Vec3::Y * 1.2 - eye;
-            let distance = delta.length();
-            let direction = Dir3::new(delta).ok()?;
-            (distance < 2.4
-                && forward.dot(*direction) > 0.8
-                && query
-                    .cast_ray(
-                        eye,
-                        direction,
-                        (distance - 0.1).max(0.),
-                        true,
-                        &crate::environment::solids([owner]),
-                    )
-                    .is_none())
-            .then_some((entity, machine.0, distance))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-    let Some((entity, index, _)) = candidate else {
+    let Some((_, machine, _)) = focus.target.and_then(|e| machines.get(e).ok()) else {
         return;
     };
-    focus.target = Some(entity);
-    focus.progress = 0.;
-    focus.hold_seconds = 0.;
+    let index = machine.0;
     if index != state.active {
         focus.prompt = "Wunderfizz is at another location".into();
         return;

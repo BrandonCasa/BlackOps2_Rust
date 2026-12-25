@@ -279,7 +279,11 @@ pub fn use_candidate(
     {
         return None;
     }
-    Some(distance / 0.0254 + (1. - (alignment + 1.) * 0.5) * 512. - 512.)
+    Some(use_score(distance, alignment))
+}
+
+pub(crate) fn use_score(distance: f32, alignment: f32) -> f32 {
+    distance / 0.0254 + (1. - alignment) * 256.
 }
 
 #[derive(Clone, Component, Debug)]

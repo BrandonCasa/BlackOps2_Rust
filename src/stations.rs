@@ -418,6 +418,7 @@ impl Plugin for StationPlugin {
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 (tick, interact)
@@ -640,6 +641,31 @@ fn can_take(action: WeaponAction) -> bool {
         WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
     )
 }
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    stations: Res<Stations>,
+    effects: Res<crate::powerups::PowerupEffects>,
+    spatial: SpatialQuery,
+    targets: Query<(Entity, &Station, &Transform)>,
+) {
+    for (entity, station, transform) in &targets {
+        let point = match station {
+            Station::PackAPunch => transform.transform_point(PACK_TRAY),
+            Station::Box(index) => {
+                if *index < 6 && *index != stations.normal_box && effects.fire_sale <= 0.
+                    && matches!(stations.boxes[*index], BoxPhase::Idle)
+                {
+                    continue;
+                }
+                transform.translation + Vec3::Y * 0.8
+            }
+        };
+        if let Some(score) = search.visible(&spatial, point, 2.2, 0.85, 0.12) {
+            search.offer(entity, score, false);
+        }
+    }
+}
+
 pub(crate) fn interact(
     mut commands: Commands,
     input: Res<GameInput>,
@@ -649,7 +675,6 @@ pub(crate) fn interact(
     reserved: Query<(), With<crate::actions::HandReservation>>,
     effects: Res<crate::powerups::PowerupEffects>,
     generators: Res<crate::generators::Generators>,
-    query: SpatialQuery,
     targets: Query<(Entity, &Station, &Transform), Without<Player>>,
     mut players: Query<
         (
@@ -674,8 +699,8 @@ pub(crate) fn interact(
     }
     let Ok((
         player_entity,
-        player,
-        body,
+        _,
+        _,
         vitality,
         mut inventory,
         mut tactical,
@@ -690,55 +715,10 @@ pub(crate) fn interact(
         stations.latched = input.use_held;
         return;
     }
-    if focus.target.is_some() {
-        return;
-    }
-    let origin = body.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_rotation_y(player.yaw + inventory.recoil.x)
-        * Quat::from_rotation_x(player.pitch + inventory.recoil.y)
-        * Vec3::NEG_Z;
-    let sale = effects.fire_sale > 0.;
-    let candidate = targets
-        .iter()
-        .filter_map(|(entity, station, transform)| {
-            if let Station::Box(index) = station {
-                if *index < 6
-                    && *index != stations.normal_box
-                    && !sale
-                    && matches!(stations.boxes[*index], BoxPhase::Idle)
-                {
-                    return None;
-                }
-            }
-            let delta = match station {
-                Station::PackAPunch => transform.transform_point(PACK_TRAY),
-                Station::Box(_) => transform.translation + Vec3::Y * 0.8,
-            } - origin;
-            let distance = delta.length();
-            let direction = Dir3::new(delta).ok()?;
-            if distance > 2.2
-                || forward.dot(*direction) < 0.85
-                || query
-                    .cast_ray(
-                        origin,
-                        direction,
-                        (distance - 0.12).max(0.),
-                        true,
-                        &crate::environment::solids([player_entity]),
-                    )
-                    .is_some()
-            {
-                return None;
-            }
-            Some((entity, *station, distance))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-    let Some((entity, station, _)) = candidate else {
+    let Some((entity, &station, _)) = focus.target.and_then(|e| targets.get(e).ok()) else {
         return;
     };
-    focus.target = Some(entity);
-    focus.progress = 0.;
-    focus.hold_seconds = 0.;
+    let sale = effects.fire_sale > 0.;
     let key = settings.label(crate::input::Action::Interact);
     let offhand_busy = tactical.busy()
         || grenades.busy()

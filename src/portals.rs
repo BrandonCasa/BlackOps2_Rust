@@ -35,6 +35,7 @@ pub struct Portals {
     pub return_unlocked: [bool; 4],
     pub crystals_ready: [bool; 4],
     crystals: [CrystalStage; 4],
+    excavation_covers: Vec<Entity>,
     opening_stairs: f32,
     latched: bool,
     cooldown: f32,
@@ -83,6 +84,7 @@ impl Plugin for PortalPlugin {
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 (tick, interact, travel, crystals, presentation)
@@ -100,8 +102,35 @@ fn setup(
     server: Res<AssetServer>,
     props: Query<(Entity, &Name), With<crate::assets::StaticPropRoot>>,
     children: Query<&Children>,
+    brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
 ) {
     *portals = default();
+    for source in &game.environment.brush_entities {
+        let Some(name) = source.source.get("targetname") else {
+            continue;
+        };
+        if !matches!(
+            name.as_str(),
+            "chamber_entrance" | "junk_nml_chamber_clip" | "junk_nml_chamber"
+        ) {
+            continue;
+        }
+        let Some((entity, _)) = brushes.iter().find(|(_, brush)| brush.id == source.id) else {
+            continue;
+        };
+        portals.excavation_covers.push(entity);
+        let mut cover = commands.entity(entity);
+        cover
+            .remove::<ColliderDisabled>()
+            .insert(Visibility::Inherited);
+        if name == "chamber_entrance" {
+            cover.remove::<Sensor>().insert((
+                RigidBody::Static,
+                crate::assets::WorldContents(1),
+                crate::assets::world_collision_layers(1),
+            ));
+        }
+    }
     for (entity, name) in &props {
         if name.as_str() == "fxanim_zom_tomb_portal_mod"
             || name.as_str().starts_with("p6_zm_tm_elm_plinth_top_")
@@ -219,7 +248,6 @@ fn tick(
     mut portals: ResMut<Portals>,
     mut access: ResMut<ZoneAccess>,
     game: Res<GameDefinition>,
-    brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
 ) {
     let dt = time.delta_secs();
     portals.cooldown = (portals.cooldown - dt).max(0.);
@@ -244,12 +272,19 @@ fn tick(
             portals.return_closing[index] = CLOSE_SECONDS;
         }
     }
-    if portals.opening_stairs > 0. {
+    if portals.excavation_open {
+        return;
+    }
+    let unlocked = access.is_changed()
+        && game.access.flag_links.iter().any(|link| {
+            link.flag == "activate_zone_crypt" && link.connections.iter().any(|id| access.opened(id))
+        });
+    let opening = portals.opening_stairs > 0.;
+    if opening {
         portals.opening_stairs -= dt;
-        if portals.opening_stairs <= 0. {
-            portals.excavation_open = true;
-            open_excavation(&mut commands, &game, &mut access, &brushes);
-        }
+    }
+    if unlocked || (opening && portals.opening_stairs <= 0.) {
+        open_excavation(&mut commands, &game, &mut access, &mut portals);
     }
 }
 
@@ -257,27 +292,15 @@ fn open_excavation(
     commands: &mut Commands,
     game: &GameDefinition,
     access: &mut ZoneAccess,
-    brushes: &Query<(Entity, &crate::environment::brushes::MapBrush)>,
+    portals: &mut Portals,
 ) {
+    portals.opening_stairs = 0.;
+    portals.excavation_open = true;
     access.set_flag(&game.content, &game.access, "activate_zone_crypt");
-    for (entity, brush) in brushes {
-        if game
-            .environment
-            .brush_entities
-            .iter()
-            .find(|b| b.id == brush.id)
-            .and_then(|b| b.source.get("targetname"))
-            .is_some_and(|n| {
-                matches!(
-                    n.as_str(),
-                    "chamber_entrance" | "junk_nml_chamber_clip" | "junk_nml_chamber"
-                )
-            })
-        {
-            commands
-                .entity(entity)
-                .insert((ColliderDisabled, Visibility::Hidden));
-        }
+    for &entity in &portals.excavation_covers {
+        commands
+            .entity(entity)
+            .insert((ColliderDisabled, Visibility::Hidden));
     }
 }
 
@@ -298,13 +321,11 @@ pub(crate) fn start_visited(world: &mut World, in_chamber: bool) {
               game: Res<GameDefinition>,
               mut portals: ResMut<Portals>,
               mut access: ResMut<ZoneAccess>,
-              brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
               mut sites: Query<(&Target, &mut Visibility)>,
               player: Single<(Entity, &mut Player, &mut Transform, &mut Mobility)>| {
-            open_excavation(&mut commands, &game, &mut access, &brushes);
+            open_excavation(&mut commands, &game, &mut access, &mut portals);
             unlock_chamber(&game, &mut access);
             access.refresh(&game.content);
-            portals.excavation_open = true;
             portals.visited = [true; 4];
             portals.return_unlocked = [true; 4];
             portals.crystals_ready = [true; 4];
@@ -357,12 +378,34 @@ pub fn relocate(
     ));
     commands.queue(crate::rendering::reset_history);
 }
+const RECORDS: [&str; 5] = ["master", "fire", "air", "elec", "ice"];
+
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    portals: Res<Portals>,
+    crafting: Res<Crafting>,
+    targets: Query<(Entity, &Target, &Transform)>,
+) {
+    for (entity, target, pose) in &targets {
+        let fallback = match target {
+            Target::Entrance => continue,
+            Target::Return(i) if !portals.return_unlocked[*i] => continue,
+            Target::Return(_) => false,
+            Target::Gramophone(i) => portals.gramophone != Some(*i)
+                && (!crafting.gramophone || !crafting.records.contains(RECORDS[*i])),
+        };
+        if let Some(score) = search.visible(&spatial, pose.translation, 2.54, 0.7, 0.15) {
+            search.offer(entity, score, fallback);
+        }
+    }
+}
+
 pub(crate) fn interact(
     mut commands: Commands,
     input: Res<GameInput>,
     settings: Res<crate::input::ControlSettings>,
     game: Res<GameDefinition>,
-    spatial: SpatialQuery,
     mut portals: ResMut<Portals>,
     mut crafting: ResMut<Crafting>,
     mut access: ResMut<ZoneAccess>,
@@ -384,46 +427,16 @@ pub(crate) fn interact(
     if !input.use_held {
         portals.latched = false;
     }
-    let Ok((owner, player, pose, health, inventory, mobility, drinking)) = players.single_mut()
+    let Ok((owner, _, _, health, inventory, mobility, drinking)) = players.single_mut()
     else {
         return;
     };
-    if health.state() != LifeState::Standing || focus.target.is_some() {
+    if health.state() != LifeState::Standing {
         return;
     }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    let candidate = targets
-        .iter()
-        .filter_map(|(entity, target, t)| {
-            if matches!(target, Target::Entrance)
-                || matches!(target, Target::Return(i) if !portals.return_unlocked[*i])
-            {
-                return None;
-            }
-            let delta = t.translation - eye;
-            let distance = delta.length();
-            let direction = Dir3::new(delta).ok()?;
-            (distance < 2.54
-                && forward.dot(*direction) > 0.7
-                && spatial
-                    .cast_ray(
-                        eye,
-                        direction,
-                        (distance - 0.15).max(0.),
-                        true,
-                        &crate::environment::solids([owner]),
-                    )
-                    .is_none())
-            .then_some((entity, target, distance))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-    let Some((entity, target, _)) = candidate else {
+    let Some((entity, target, _)) = focus.target.and_then(|e| targets.get(e).ok()) else {
         return;
     };
-    focus.target = Some(entity);
-    focus.progress = 0.;
-    focus.hold_seconds = 0.;
     let key = settings.label(crate::input::Action::Interact);
     let pressed = input.use_held && !portals.latched;
     if pressed {
@@ -457,7 +470,7 @@ pub(crate) fn interact(
                 }
                 return;
             }
-            let record = ["master", "fire", "air", "elec", "ice"][*index];
+            let record = RECORDS[*index];
             if !crafting.records.contains(record)
                 || !crafting.gramophone
                 || portals.gramophone.is_some()

@@ -118,6 +118,7 @@ impl Plugin for SecretPlugin {
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 interact
@@ -229,6 +230,50 @@ fn rock_loops(
         }
     }
 }
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    state: Res<Secrets>,
+    music: Res<crate::audio::MusicOverride>,
+    sites: Query<(Entity, &Secret, &Transform), Without<LogSequence>>,
+    players: Query<(&Player, &Transform)>,
+) {
+    let Ok((player, pose)) = players.get(search.owner) else {
+        return;
+    };
+    let feet = pose.translation - Vec3::Y * player.height * 0.5;
+    for (entity, secret, location) in &sites {
+        if !state.available(secret.0, player.prone, music.0.is_some()) {
+            continue;
+        }
+        let point = location.translation;
+        let offset = feet - point;
+        let score = match secret.0 {
+            Target::Rock(_) | Target::Floor(_) => {
+                if offset.length_squared() >= 1.6256_f32.powi(2)
+                    || search.forward.xz().normalize_or_zero().dot((-offset).xz().normalize_or_zero()) <= 0.9
+                {
+                    continue;
+                }
+                search.score(point)
+            }
+            Target::Radio(_) | Target::Log(_) => {
+                let radius: f32 = if matches!(secret.0, Target::Radio(_)) { 50. } else { 36. };
+                if offset.xz().length_squared() >= (radius * 0.0254).powi(2)
+                    || offset.y >= 1.6256 || offset.y + player.height <= 0.
+                {
+                    continue;
+                }
+                let Some(score) = search.visible(&spatial, point, f32::INFINITY, 0.8, 0.1) else {
+                    continue;
+                };
+                score
+            }
+        };
+        search.offer(entity, score, !matches!(secret.0, Target::Log(_)));
+    }
+}
+
 fn interact(
     mut commands: Commands,
     input: Res<crate::input::GameInput>,
@@ -237,7 +282,6 @@ fn interact(
     mut focus: ResMut<crate::interactions::InteractionFocus>,
     mut music: ResMut<crate::audio::MusicOverride>,
     game: Res<GameDefinition>,
-    spatial: SpatialQuery,
     sites: Query<
         (
             Entity,
@@ -253,70 +297,17 @@ fn interact(
     if !input.use_held {
         state.latched = false;
     }
-    if focus.target.is_some() {
-        return;
-    }
-    let Ok((owner, player, pose, health)) = players.single() else {
+    let Ok((owner, _, _, health)) = players.single() else {
         return;
     };
     if health.state() != crate::life::LifeState::Standing {
         return;
     }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let feet = pose.translation - Vec3::Y * player.height * 0.5;
-    let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    let candidate = sites
-        .iter()
-        .filter(|(_, secret, _, log, _)| {
-            log.is_none() && state.available(secret.0, player.prone, music.0.is_some())
-        })
-        .filter_map(|(entity, secret, location, _, looping)| {
-            let delta = location.translation - eye;
-            let usable = match secret.0 {
-                Target::Rock(_) | Target::Floor(_) => {
-                    feet.distance_squared(location.translation) < 1.6256_f32.powi(2)
-                        && forward
-                            .with_y(0.)
-                            .normalize_or_zero()
-                            .dot((location.translation - feet).with_y(0.).normalize_or_zero())
-                            > 0.9
-                }
-                Target::Radio(_) | Target::Log(_) => {
-                    let direction = Dir3::new(delta).ok()?;
-                    let radius: f32 = if matches!(secret.0, Target::Radio(_)) {
-                        50.
-                    } else {
-                        36.
-                    };
-                    let offset = feet - location.translation;
-                    offset.xz().length_squared() < (radius * 0.0254).powi(2)
-                        && offset.y < 1.6256
-                        && offset.y + player.height > 0.
-                        && forward.dot(*direction) > 0.8
-                        && spatial
-                            .cast_ray(
-                                eye,
-                                direction,
-                                (delta.length() - 0.1).max(0.),
-                                true,
-                                &crate::environment::solids([owner]),
-                            )
-                            .is_none()
-                }
-            };
-            usable.then_some((
-                entity,
-                secret.0,
-                location.translation,
-                looping,
-                delta.length_squared(),
-            ))
-        })
-        .min_by(|a, b| a.4.total_cmp(&b.4));
-    let Some((entity, target, position, looping, _)) = candidate else {
+    let Some((entity, secret, location, _, looping)) = focus.target.and_then(|e| sites.get(e).ok()) else {
         return;
     };
-    focus.target = Some(entity);
+    let target = secret.0;
+    let position = location.translation;
     focus.prompt = if matches!(target, Target::Log(_)) {
         format!(
             "Press {} to play Maxis audio log",

@@ -76,6 +76,7 @@ impl Plugin for SideRewardPlugin {
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 collect
@@ -438,6 +439,18 @@ fn medallions(
         }
     }
 }
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    rewards: Query<(Entity, &Transform), With<Reward>>,
+) {
+    for (entity, pose) in &rewards {
+        if let Some(score) = search.visible(&spatial, pose.translation, 2.54, 0.8, 0.1) {
+            search.offer(entity, score, false);
+        }
+    }
+}
+
 pub(crate) fn collect(
     mut commands: Commands,
     input: Res<crate::input::GameInput>,
@@ -445,7 +458,6 @@ pub(crate) fn collect(
     mut state: ResMut<SideRewards>,
     mut focus: ResMut<crate::interactions::InteractionFocus>,
     game: Res<GameDefinition>,
-    spatial: SpatialQuery,
     rewards: Query<(Entity, &Transform), With<Reward>>,
     mut players: Query<
         (
@@ -460,10 +472,7 @@ pub(crate) fn collect(
         Without<Reward>,
     >,
 ) {
-    if focus.target.is_some() {
-        return;
-    }
-    let Ok((owner, player, pose, health, mut inventory, drinking, reservation)) =
+    let Ok((_, _, _, health, mut inventory, drinking, reservation)) =
         players.single_mut()
     else {
         return;
@@ -471,52 +480,31 @@ pub(crate) fn collect(
     if health.state() != crate::life::LifeState::Standing {
         return;
     }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    for (entity, location) in &rewards {
-        let delta = location.translation - eye;
-        let Ok(direction) = Dir3::new(delta) else {
-            continue;
-        };
-        if delta.length() > 2.54
-            || forward.dot(*direction) < 0.8
-            || spatial
-                .cast_ray(
-                    eye,
-                    direction,
-                    (delta.length() - 0.1).max(0.),
-                    true,
-                    &crate::environment::solids([owner]),
-                )
-                .is_some()
+    let Some((entity, _)) = focus.target.and_then(|e| rewards.get(e).ok()) else {
+        return;
+    };
+    focus.prompt = format!(
+        "Press {} to take Magna Collider",
+        settings.label(crate::input::Action::Interact)
+    );
+    if input.use_held
+        && !drinking
+        && reservation.is_none()
+        && inventory.action == crate::weapons::WeaponAction::Ready
+        && inventory.active().is_some()
+        && let Some(weapon) = game
+            .content
+            .weapons
+            .iter()
+            .find(|w| w.id.0 == "weapon.mg08_upgraded_zm")
+    {
+        if inventory.owned().any(|(_, w)| w.definition == weapon.id)
+            || inventory.receive(weapon).is_ok()
         {
-            continue;
+            inventory.fill_received(weapon);
+            commands.entity(entity).despawn();
+            state.magna_collected = true;
+            focus.accepted += 1;
         }
-        focus.target = Some(entity);
-        focus.prompt = format!(
-            "Press {} to take Magna Collider",
-            settings.label(crate::input::Action::Interact)
-        );
-        if input.use_held
-            && !drinking
-            && reservation.is_none()
-            && inventory.action == crate::weapons::WeaponAction::Ready
-            && inventory.active().is_some()
-            && let Some(weapon) = game
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id.0 == "weapon.mg08_upgraded_zm")
-        {
-            if inventory.owned().any(|(_, w)| w.definition == weapon.id)
-                || inventory.receive(weapon).is_ok()
-            {
-                inventory.fill_received(weapon);
-                commands.entity(entity).despawn();
-                state.magna_collected = true;
-                focus.accepted += 1;
-            }
-        }
-        break;
     }
 }

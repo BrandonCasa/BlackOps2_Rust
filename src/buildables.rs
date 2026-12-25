@@ -86,6 +86,7 @@ impl Plugin for BuildablePlugin {
                     .in_set(GameStep::Combat)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 collect_shield
@@ -645,6 +646,29 @@ fn drone_fire(
         }
     }
 }
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    shields: Query<(Entity, &Transform, &Vitality, &DeployedShield)>,
+    players: Query<(&Player, &Transform, &BuildableInventory)>,
+) {
+    let Ok((player, body, equipment)) = players.get(search.owner) else {
+        return;
+    };
+    if equipment.shield_health != 0 {
+        return;
+    }
+    let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
+    for (entity, pose, health, shield) in &shields {
+        let delta = pose.translation - body.translation;
+        if shield.owner == search.owner && health.state() == LifeState::ActorAlive
+            && delta.length_squared() <= 4. && delta.normalize_or_zero().dot(forward) >= 0.85
+        {
+            let score = search.score(pose.translation);
+            search.offer(entity, score, false);
+        }
+    }
+}
+
 pub(crate) fn collect_shield(
     mut commands: Commands,
     input: Res<GameInput>,
@@ -663,42 +687,27 @@ pub(crate) fn collect_shield(
     if !input.use_held {
         state.use_latched = false;
     }
-    if focus.target.is_some() {
-        return;
-    }
-    let Ok((owner, body, pose, health, mut equipment)) = players.single_mut() else {
+    let Ok((_, _, _, health, mut equipment)) = players.single_mut() else {
         return;
     };
     if health.state() != LifeState::Standing {
         return;
     }
-    let forward = Quat::from_rotation_y(body.yaw) * Vec3::NEG_Z;
-    for (entity, position, vitality, shield) in &shields {
-        if shield.owner != owner {
-            continue;
-        }
-        let delta = position.translation - pose.translation;
-        if vitality.state() != LifeState::ActorAlive
-            || delta.length() > 2.
-            || delta.normalize_or_zero().dot(forward) < 0.85
-        {
-            continue;
-        }
-        focus.target = Some(entity);
-        focus.prompt = format!(
-            "Press {} to take Zombie Shield",
-            settings.label(crate::input::Action::Interact)
-        );
-        if input.use_held && !state.use_latched && equipment.shield_health == 0 {
-            equipment.shield_health = vitality.current().unwrap_or(0);
-            equipment.owned.insert("tomb_shield_zm".into());
-            equipment.equipped = Some("tomb_shield_zm".into());
-            equipment.deployed_shield = None;
-            commands.entity(entity).despawn();
-            state.use_latched = true;
-            focus.accepted += 1;
-        }
-        break;
+    let Some((entity, _, vitality, _)) = focus.target.and_then(|e| shields.get(e).ok()) else {
+        return;
+    };
+    focus.prompt = format!(
+        "Press {} to take Zombie Shield",
+        settings.label(crate::input::Action::Interact)
+    );
+    if input.use_held && !state.use_latched && equipment.shield_health == 0 {
+        equipment.shield_health = vitality.current().unwrap_or(0);
+        equipment.owned.insert("tomb_shield_zm".into());
+        equipment.equipped = Some("tomb_shield_zm".into());
+        equipment.deployed_shield = None;
+        commands.entity(entity).despawn();
+        state.use_latched = true;
+        focus.accepted += 1;
     }
 }
 fn cleanup(mut commands: Commands, shields: Query<(Entity, &Vitality), With<DeployedShield>>) {

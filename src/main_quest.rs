@@ -179,6 +179,7 @@ impl Plugin for MainQuestPlugin {
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 (buttons, interact)
@@ -614,45 +615,23 @@ fn buttons(
         }
     }
 }
-pub(crate) fn interact(
-    mut commands: Commands,
-    input: Res<GameInput>,
-    settings: Res<crate::input::ControlSettings>,
-    mut state: ResMut<QuestProgress>,
-    mut quest: ResMut<MainQuest>,
-    robots: Res<crate::robots::Robots>,
-    mut focus: ResMut<InteractionFocus>,
-    game: Res<crate::assets::GameDefinition>,
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
-    targets: Query<(Entity, &Target, &Transform), Without<Player>>,
-    mut buttons: Query<&mut ButtonPhase>,
-    mut players: Query<(
-        Entity,
-        &Player,
-        &Transform,
-        &Vitality,
-        &mut WeaponInventory,
-        Has<crate::perks::PerkDrinking>,
-        Option<&crate::actions::HandReservation>,
-    )>,
+    quest: Res<MainQuest>,
+    robots: Res<crate::robots::Robots>,
+    targets: Query<(Entity, &Target, &Transform)>,
+    buttons: Query<&ButtonPhase>,
+    inventories: Query<&WeaponInventory>,
 ) {
-    if !input.use_held {
-        state.latched = false;
-    }
-    if !quest.enabled || focus.target.is_some() {
+    if !quest.enabled {
         return;
     }
-    let Ok((owner, player, pose, health, mut inventory, drinking, reservation)) =
-        players.single_mut()
-    else {
+    let owner = search.owner;
+    let Ok(inventory) = inventories.get(owner) else {
         return;
     };
-    if health.state() != LifeState::Standing {
-        return;
-    }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    let selected = targets
+    for (entity, target, pose) in targets
         .iter()
         .filter(|(target_entity, target, _)| match target {
             Target::Staff { index, robot } => {
@@ -676,34 +655,62 @@ pub(crate) fn interact(
                         .is_some_and(|o| o.robot == *i && o.player == owner)
             }
         })
-        .filter_map(|(e, t, p)| {
-            let height = match t {
-                Target::Staff { .. } => 0.6,
-                Target::Button(_) => 0.,
-            };
-            let delta = p.translation + Vec3::Y * height - eye;
-            let distance = delta.length();
-            let direction = Dir3::new(delta).ok()?;
-            (distance < 2.54
-                && forward.dot(*direction) > 0.7
-                && spatial
-                    .cast_ray(
-                        eye,
-                        direction,
-                        (distance - 0.1).max(0.),
-                        true,
-                        &crate::environment::solids([owner]),
-                    )
-                    .is_none())
-            .then_some((e, t, distance))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-    let Some((entity, target, _)) = selected else {
+    {
+        let height = match target {
+            Target::Staff { index, .. } => {
+                let id = crate::staff_upgrades::WEAPONS[*index].replace("_zm", "_upgraded_zm");
+                if !inventory.active().is_some_and(|w| w.definition.0 == id) {
+                    continue;
+                }
+                0.6
+            }
+            Target::Button(_) => 0.,
+        };
+        let point = pose.translation + Vec3::Y * height;
+        if let Some(score) = search.visible(&spatial, point, 2.54, 0.7, 0.1) {
+            search.offer(entity, score, false);
+        }
+    }
+}
+
+pub(crate) fn interact(
+    mut commands: Commands,
+    input: Res<GameInput>,
+    settings: Res<crate::input::ControlSettings>,
+    mut state: ResMut<QuestProgress>,
+    mut quest: ResMut<MainQuest>,
+    robots: Res<crate::robots::Robots>,
+    mut focus: ResMut<InteractionFocus>,
+    game: Res<crate::assets::GameDefinition>,
+    targets: Query<(Entity, &Target, &Transform), Without<Player>>,
+    mut buttons: Query<&mut ButtonPhase>,
+    mut players: Query<(
+        Entity,
+        &Player,
+        &Transform,
+        &Vitality,
+        &mut WeaponInventory,
+        Has<crate::perks::PerkDrinking>,
+        Option<&crate::actions::HandReservation>,
+    )>,
+) {
+    if !input.use_held {
+        state.latched = false;
+    }
+    if !quest.enabled {
+        return;
+    }
+    let Ok((_, _, _, health, mut inventory, drinking, reservation)) =
+        players.single_mut()
+    else {
         return;
     };
-    focus.target = Some(entity);
-    focus.hold_seconds = 0.;
-    focus.progress = 0.;
+    if health.state() != LifeState::Standing {
+        return;
+    }
+    let Some((entity, target, _)) = focus.target.and_then(|e| targets.get(e).ok()) else {
+        return;
+    };
     let key = settings.label(crate::input::Action::Interact);
     focus.prompt = match target {
         Target::Staff { .. } => format!("Press {key} to place upgraded staff"),

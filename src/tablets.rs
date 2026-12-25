@@ -104,6 +104,7 @@ impl Plugin for TabletPlugin {
                     .after(crate::damage::reward_deaths)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 interact
@@ -349,15 +350,26 @@ fn track(
         };
     }
 }
-pub(crate) fn interact(
-    mut commands: Commands,
-    input: Res<GameInput>,
-    settings: Res<crate::input::ControlSettings>,
-    mut latch: ResMut<TabletInput>,
-    mut focus: ResMut<InteractionFocus>,
-    game: Res<crate::assets::GameDefinition>,
+fn tablet_target(
+    source: &crate::environment::triggers::TriggerDefinition,
+    tablet: &Tablet,
+) -> Option<Target> {
+    let target = match source.source.get("targetname")?.as_str() {
+        "trigger_oneinchpunch_bunker_table" => Target::Bunker,
+        "trigger_oneinchpunch_church_birdbath" => Target::Church,
+        _ => return None,
+    };
+    match (target, tablet.stage) {
+        (Target::Bunker, 0 | 4 | 5 | 6) | (Target::Church, 1..=3) => Some(target),
+        _ => None,
+    }
+}
+
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
-    mut progress: ResMut<TabletProgress>,
+    game: Res<crate::assets::GameDefinition>,
+    players: Query<&Tablet>,
     source_triggers: Query<(
         Entity,
         &crate::environment::triggers::MapTrigger,
@@ -366,6 +378,49 @@ pub(crate) fn interact(
         &crate::environment::triggers::TriggerState,
     )>,
     client_modes: Query<&crate::access::TriggerClientMode>,
+) {
+    let owner = search.owner;
+    let Ok(mode) = client_modes.get(owner) else {
+        return;
+    };
+    let Ok(tablet) = players.get(owner) else {
+        return;
+    };
+    for source in &game.environment.triggers {
+        if tablet_target(source, tablet).is_none() {
+            continue;
+        }
+        let Some((entity, _, shape, pose, state)) =
+            source_triggers.iter().find(|(_, trigger, _, _, _)| trigger.0 == source.id)
+        else {
+            continue;
+        };
+        if let Some(score) = crate::environment::support::use_candidate(
+            entity, shape, pose, state, &spatial, [owner], mode.0,
+            search.eye, search.forward, false, game.tuning.use_radius,
+        ) {
+            let pending = matches!(tablet.stage, 2 | 5)
+                || tablet.stage == 6 && tablet.beacon.is_none();
+            search.offer(entity, score, pending);
+        }
+    }
+}
+
+pub(crate) fn interact(
+    mut commands: Commands,
+    input: Res<GameInput>,
+    settings: Res<crate::input::ControlSettings>,
+    mut latch: ResMut<TabletInput>,
+    mut focus: ResMut<InteractionFocus>,
+    game: Res<crate::assets::GameDefinition>,
+    mut progress: ResMut<TabletProgress>,
+    source_triggers: Query<(
+        Entity,
+        &crate::environment::triggers::MapTrigger,
+        &Collider,
+        &Transform,
+        &crate::environment::triggers::TriggerState,
+    )>,
     mut trigger_queue: ResMut<crate::environment::triggers::TriggerQueue>,
     mut players: Query<(
         Entity,
@@ -384,8 +439,8 @@ pub(crate) fn interact(
     }
     let Ok((
         owner,
-        player,
-        pose,
+        _,
+        _,
         health,
         inventory,
         mut tablet,
@@ -396,46 +451,18 @@ pub(crate) fn interact(
     else {
         return;
     };
-    if tablet.stage == 7 || focus.target.is_some() || health.state() != LifeState::Standing {
+    if tablet.stage == 7 || health.state() != LifeState::Standing {
         return;
     }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    let selected = source_triggers
-        .iter()
-        .filter_map(|(entity, trigger, shape, pose, state)| {
-            let source = game
-                .environment
-                .triggers
-                .iter()
-                .find(|source| source.id == trigger.0)?;
-            let target = match source.source.get("targetname")?.as_str() {
-                "trigger_oneinchpunch_bunker_table" => Target::Bunker,
-                "trigger_oneinchpunch_church_birdbath" => Target::Church,
-                _ => return None,
-            };
-            let score = crate::environment::support::use_candidate(
-                entity,
-                shape,
-                pose,
-                state,
-                &spatial,
-                [owner],
-                client_modes.get(owner).ok()?.0,
-                eye,
-                forward,
-                false,
-                game.tuning.use_radius,
-            )?;
-            Some((entity, target, score))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-    let Some((entity, target, _)) = selected else {
+    let Some((entity, trigger, _, _, _)) = focus.target.and_then(|e| source_triggers.get(e).ok()) else {
         return;
     };
-    focus.target = Some(entity);
-    focus.hold_seconds = 0.;
-    focus.progress = 0.;
+    let Some(target) = game.environment.triggers.iter()
+        .find(|source| source.id == trigger.0)
+        .and_then(|source| tablet_target(source, &tablet))
+    else {
+        return;
+    };
     let action = match (target, tablet.stage) {
         (Target::Bunker, 0) => "take muddy tablet",
         (Target::Church, 1) => "place tablet in basin",

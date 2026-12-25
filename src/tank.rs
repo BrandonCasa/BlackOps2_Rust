@@ -127,6 +127,7 @@ impl Plugin for TankPlugin {
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 interact
@@ -1067,11 +1068,72 @@ fn drops(
         }
     }
 }
+fn tank_call(
+    source: &crate::environment::triggers::TriggerDefinition,
+    tank: &Tank,
+) -> Option<bool> {
+    let called = match source.source.get("targetname")?.as_str() {
+        "trig_use_tank" => false,
+        "trig_tank_station_call" => {
+            let station = match source.source.get("script_noteworthy")?.as_str() {
+                "call_box_village" => 0,
+                "call_box_bunkers" => 1,
+                _ => return None,
+            };
+            if !tank.activated_once || station == tank.station {
+                return None;
+            }
+            true
+        }
+        _ => return None,
+    };
+    Some(called)
+}
+
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    game: Res<GameDefinition>,
+    tank: Res<Tank>,
+    bodies: Query<Entity, With<TankBody>>,
+    source_triggers: Query<(
+        Entity,
+        &crate::environment::triggers::MapTrigger,
+        &Collider,
+        &Transform,
+        &crate::environment::triggers::TriggerState,
+    )>,
+    client_modes: Query<&crate::access::TriggerClientMode>,
+) {
+    let owner = search.owner;
+    let Ok(mode) = client_modes.get(owner) else {
+        return;
+    };
+    if bodies.single().is_err() {
+        return;
+    }
+    for source in &game.environment.triggers {
+        if tank_call(source, &tank).is_none() {
+            continue;
+        }
+        let Some((entity, _, shape, pose, state)) =
+            source_triggers.iter().find(|(_, trigger, _, _, _)| trigger.0 == source.id)
+        else {
+            continue;
+        };
+        if let Some(score) = crate::environment::support::use_candidate(
+            entity, shape, pose, state, &spatial, [owner], mode.0,
+            search.eye, search.forward, false, game.tuning.use_radius,
+        ) {
+            search.offer(entity, score, tank.phase != TankPhase::Ready);
+        }
+    }
+}
+
 pub(crate) fn interact(
     mut commands: Commands,
     input: Res<GameInput>,
     settings: Res<crate::input::ControlSettings>,
-    spatial: SpatialQuery,
     game: Res<GameDefinition>,
     mut tank: ResMut<Tank>,
     bodies: Query<Entity, With<TankBody>>,
@@ -1082,7 +1144,6 @@ pub(crate) fn interact(
         &Transform,
         &crate::environment::triggers::TriggerState,
     )>,
-    client_modes: Query<&crate::access::TriggerClientMode>,
     mut trigger_queue: ResMut<crate::environment::triggers::TriggerQueue>,
     players: Query<(
         Entity,
@@ -1101,10 +1162,7 @@ pub(crate) fn interact(
     if !input.use_held {
         tank.latched = false;
     }
-    if focus.target.is_some() {
-        return;
-    }
-    let Ok((owner, player, pose, health, inventory, grenades, tactical, mines, drinking)) =
+    let Ok((owner, _, _, health, inventory, grenades, tactical, mines, drinking)) =
         players.single()
     else {
         return;
@@ -1112,95 +1170,58 @@ pub(crate) fn interact(
     if health.state() != LifeState::Standing {
         return;
     }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward =
-        Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch) * Vec3::NEG_Z;
     let Ok(body) = bodies.single() else {
         return;
     };
-    let selected = source_triggers
-        .iter()
-        .filter_map(|(entity, trigger, shape, pose, state)| {
-            let source = game
-                .environment
-                .triggers
-                .iter()
-                .find(|source| source.id == trigger.0)?;
-            let called = match source.source.get("targetname")?.as_str() {
-                "trig_use_tank" => false,
-                "trig_tank_station_call" => {
-                    let station = match source.source.get("script_noteworthy")?.as_str() {
-                        "call_box_village" => 0,
-                        "call_box_bunkers" => 1,
-                        _ => return None,
-                    };
-                    if !tank.activated_once || station == tank.station {
-                        return None;
-                    }
-                    true
-                }
-                _ => return None,
-            };
-            let score = crate::environment::support::use_candidate(
-                entity,
-                shape,
-                pose,
-                state,
-                &spatial,
-                [owner],
-                client_modes.get(owner).ok()?.0,
-                eye,
-                forward,
-                false,
-                game.tuning.use_radius,
-            )?;
-            Some((entity, called, score))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-    if let Some((entity, called, _)) = selected {
-        focus.target = Some(entity);
-        let price = if tank.free_next && !called { 0 } else { 500 };
-        focus.prompt = match tank.phase {
-            TankPhase::Ready => format!(
-                "Press {} to {} tank [Cost: {price}]",
-                settings.label(crate::input::Action::Interact),
-                if called { "call" } else { "activate" }
-            ),
-            TankPhase::Cooling => format!("Tank cooling down [{:.0}s]", tank.timer),
-            _ => "Tank route in progress".into(),
-        };
-        if !input.use_held || tank.latched {
-            return;
-        }
-        tank.latched = true;
-        if tank.phase != TankPhase::Ready
-            || inventory.action != crate::weapons::WeaponAction::Ready
-            || grenades.busy()
-            || tactical.busy()
-            || mines.busy()
-            || drinking
-        {
-            focus.rejection = Some(InteractionRejection::Busy);
-            return;
-        }
-
-        if let Err(error) = session.purchase(price, || Ok::<_, InteractionRejection>(())) {
-            focus.rejection = Some(error);
-            return;
-        }
-        tank.phase = TankPhase::Moving;
-        tank.speed = 3.57632;
-        tank.engine_delay = 0.4;
-        tank.activated_once = true;
-        tank.called = called;
-        tank.free_next = false;
-        trigger_queue.push(entity, owner);
-        focus.accepted += 1;
-        crate::audio::emit(
-            &mut commands,
-            "zmb_tank_start",
-            crate::audio::SoundSource::attached(body),
-        );
+    let Some((entity, trigger, _, _, _)) = focus.target.and_then(|e| source_triggers.get(e).ok()) else {
+        return;
+    };
+    let Some(called) = game.environment.triggers.iter()
+        .find(|source| source.id == trigger.0)
+        .and_then(|source| tank_call(source, &tank))
+    else {
+        return;
+    };
+    let price = if tank.free_next && !called { 0 } else { 500 };
+    focus.prompt = match tank.phase {
+        TankPhase::Ready => format!(
+            "Press {} to {} tank [Cost: {price}]",
+            settings.label(crate::input::Action::Interact),
+            if called { "call" } else { "activate" }
+        ),
+        TankPhase::Cooling => format!("Tank cooling down [{:.0}s]", tank.timer),
+        _ => "Tank route in progress".into(),
+    };
+    if !input.use_held || tank.latched {
         return;
     }
+    tank.latched = true;
+    if tank.phase != TankPhase::Ready
+        || inventory.action != crate::weapons::WeaponAction::Ready
+        || grenades.busy()
+        || tactical.busy()
+        || mines.busy()
+        || drinking
+    {
+        focus.rejection = Some(InteractionRejection::Busy);
+        return;
+    }
+
+    if let Err(error) = session.purchase(price, || Ok::<_, InteractionRejection>(())) {
+        focus.rejection = Some(error);
+        return;
+    }
+    tank.phase = TankPhase::Moving;
+    tank.speed = 3.57632;
+    tank.engine_delay = 0.4;
+    tank.activated_once = true;
+    tank.called = called;
+    tank.free_next = false;
+    trigger_queue.push(entity, owner);
+    focus.accepted += 1;
+    crate::audio::emit(
+        &mut commands,
+        "zmb_tank_start",
+        crate::audio::SoundSource::attached(body),
+    );
 }
