@@ -393,16 +393,14 @@ pub(crate) fn flight(
             direction,
             distance,
         );
-        let filter = crate::environment::solids(
-            std::iter::once(projectile.owner).chain(targets.iter().map(|(entity, _, _, _)| entity)),
-        );
-        let solid = query.cast_shape(
+        let solid = query.cast_shape_predicate(
             &Collider::sphere(projectile.radius),
             pose.translation,
             Quat::IDENTITY,
             direction,
             &ShapeCastConfig::from_max_distance(distance),
-            &filter,
+            &crate::environment::solids([]),
+            &|candidate| candidate != projectile.owner && !targets.contains(candidate),
         );
         let environment = crate::environment::support::cast(
             &environmental,
