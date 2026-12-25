@@ -623,7 +623,10 @@ fn preview(
         parts
             .pieces
             .iter()
-            .filter(|(_, part)| matches!(part, crate::environment::parts::PartState::Owned { .. }))
+            .filter(|(id, part)| {
+                !id.starts_with("part.gramophone_vinyl.")
+                    && matches!(part, crate::environment::parts::PartState::Owned { .. })
+            })
             .map(|(id, _)| id.clone()),
     );
     items.extend(crafting.crafted.iter().cloned());
