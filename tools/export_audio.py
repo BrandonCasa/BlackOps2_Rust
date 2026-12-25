@@ -1,4 +1,5 @@
-"""Invoke unchanged external alias dump APIs; native fields remain source records."""
+"""Extract the recordings used by the tracked sound and cinematic catalogs."""
+import json
 import argparse
 import sys
 from pathlib import Path
@@ -12,9 +13,32 @@ args = parser.parse_args()
 sys.path.insert(0, str(args.tool.resolve()))
 from scripts.cod import backends
 
-for name in args.zone or ("code_post_gfx_zm", "en_code_post_gfx_zm", "common_zm", "en_common_zm", "patch_zm", "dlc3_load_zm", "dlc4_load_zm", "zm_tomb", "zm_tomb_patch", "en_zm_tomb"):
-    language = "english" if name.startswith("en_") else "all"
-    zone = args.game / "zone" / language / (name + ".ff")
-    output = args.out / "audio" / "source" / name
-    backends.for_fastfile(str(zone)).dump(str(zone), str(output), "sound")
-print("Raw external audio alias fields exported; existing AudioDefinition semantic mapping remains required.")
+from scripts.cod.t6 import sab
+
+if args.zone:
+    for name in args.zone:
+        language = "english" if name.startswith("en_") else "all"
+        zone = args.game / "zone" / language / (name + ".ff")
+        output = args.out / "audio" / "source" / name
+        backends.for_fastfile(str(zone)).dump(str(zone), str(output), "sound")
+    sys.exit()
+
+catalog = json.loads((args.out / "audio.json").read_bytes())
+movies = json.loads((args.out / "cinematics.json").read_bytes())
+paths = {sound["path"] for sound in catalog["sounds"]}
+paths.update(stem["path"] for movie in movies.values() for stem in movie["stems"])
+banks = sab.Banks(args.game / "sound")
+for path in sorted(paths):
+    destination = args.out / path
+    # OAT strips the raw or devraw root and appends the playback extension.
+    name = str(Path(path).with_suffix("")).replace("/", "\\")
+    found = banks.find(sab.snd_hash("raw\\" + name)) or banks.find(sab.snd_hash("devraw\\" + name))
+    if not found:
+        raise ValueError(f"Missing recording in {args.game / 'sound'}: {path}")
+    bank, entry = found
+    extension, data = bank.clip(entry)
+    if extension != destination.suffix:
+        raise ValueError(f"Unexpected recording format for {path}: {extension}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(data)
+print(f"Verified and exported {len(paths)} recordings from the installed sound banks")

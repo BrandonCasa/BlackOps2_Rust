@@ -40,24 +40,24 @@ For an existing checkout: `git pull --ff-only`, then `git submodule update --ini
 
 ## Assets
 
-You need your own **BO2 Zombies + Origins/Apocalypse** installation. Original game files
-are not included. Export requires Python 3, Node.js/npm, and 7-Zip at
-`C:\Program Files\7-Zip\7z.exe`.
+Use PowerShell 7 on Windows x64 with your own English Steam installation of
+**BO2 Zombies + Origins/Apocalypse**. Run the exporter from the checkout root.
+Point `-GameDir` at the folder containing `zone`, `sound` and `video`.
 
 ```powershell
-pwsh -File tools/export_assets.ps1
+pwsh -File tools/export_assets.ps1 -GameDir 'D:\SteamLibrary\steamapps\common\Call of Duty Black Ops II'
 ```
 
-The script expects the English Steam install at
-`C:\Program Files (x86)\Steam\steamapps\common\Call of Duty Black Ops II`.
-Edit its `$steam` path for another library. Output goes to `target/assets`,
-tools to `target/tools`, and extraction reports to `target/reports`.
+Omit `-GameDir` for the default Steam library under `C:\Program Files (x86)`.
+The first run needs internet access to set up the export tools locally in
+`target/tools`, including Python, Node.js, 7-Zip and the cinematic player.
 
-**Fresh exports still need manual work:** FX recovery uses separate local research
-inputs through `tools/export_fx.py` and `tools/export_fx_shaders.py --research`.
-Those inputs are not included. A clone and successful build do not supply a complete
-playable asset set. Cargo stages authored gameplay JSON and SVGs. It does not extract game files.
-Preserve local assets and tools before cleaning `target`.
+The exporter reads the installed fastfiles, image packs, sound banks and videos.
+It stages the tracked gameplay data and HUD, resolves the FX catalog against the
+installed zones, and checks the translated shaders against the renderer.
+It verifies the export before copying it into `target/assets`. See
+`target/reports/asset-coverage.json` for counts and `target/reports` for stage logs.
+Run the same command again after cleaning `target`. Game files stay local.
 
 ### HUD artwork
 

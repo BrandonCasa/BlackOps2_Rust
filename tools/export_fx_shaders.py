@@ -1,5 +1,4 @@
 """Compile recovered particle DXBC instructions into static WESL entrypoints."""
-import argparse
 import ctypes as C
 import hashlib
 import json
@@ -170,21 +169,27 @@ fn source_clip_row(index: u32) -> vec4<f32> {
 """
 
 
-def export(research, checkout):
-    roots = research / "evidence/rendering-20261012/source/all"
-    output = checkout / "target/reports/fx-complete-shaders"
+def export(roots, output, families):
+    """Check the translated programs in renderer order without editing tracked files."""
+    checkout = Path(__file__).resolve().parents[1]
     output.mkdir(parents=True, exist_ok=True)
+
     def find(kind, name):
-        return next((roots / zone / kind / name for zone in ("zm_tomb_patch", "zm_tomb", "patch_zm", "common_zm", "code_post_gfx_zm") if (roots / zone / kind / name).is_file()))
-    catalog = json.loads((checkout / "gameplay/origins/fx_catalog.json").read_text())
-    names = {v["material"].lstrip(",") for effect in catalog["effects"].values() for e in effect["elements"] if e["type"] <= 6 for v in e["visuals"] if v and v.get("material")}
-    families = {}
-    for name in names:
-        data = json.loads((checkout / "target/assets/materials" / (name.replace("*", "_") + ".json")).read_text())
-        families.setdefault(data["techniqueSet"], []).append(data)
-    current = (checkout / "src/native_fx/material.rs").read_text().split("let program = match")[1].split("if self.camera_region")[0]
-    supported = set(re.findall(r'"([^"]+)"', current))
-    selected = sorted(name for name in families if name not in supported and not name.startswith("particlecloud_"))
+        for zone in ("zm_tomb_patch", "zm_tomb", "patch_zm", "common_zm", "code_post_gfx_zm"):
+            path = roots / zone / kind / name
+            if path.is_file():
+                return path
+        raise FileNotFoundError(f"Missing {kind}/{name} under {roots}")
+
+    expected = json.loads((checkout / "gameplay/origins/fx_shaders.json").read_bytes())
+    selected = [contract["family"] for contract in expected]
+    unknown = families - set(selected)
+    if unknown:
+        # Hand-written families are selected directly by the material binder.
+        binder = (checkout / "src/native_fx/material.rs").read_text(encoding="utf-8")
+        unsupported = sorted(family for family in unknown if f'"{family}"' not in binder)
+        if unsupported:
+            raise ValueError(f"Unsupported FX shader families: {unsupported}")
     shader = HEADER
     contracts = []
     for index, family in enumerate(selected):
@@ -281,17 +286,19 @@ def export(research, checkout):
         pixel_body += "\n    if material.alpha_test.x == 1.0 && !(o0.a > 0.0) { discard; }\n    if material.alpha_test.x == 2.0 && o0.a < 0.501960813999176 { discard; }\n    return o0;"
         shader += varying + f"@vertex\nfn source_vertex_{index}(input: SourceInput) -> SourceVaryings{index} {{\n{body}\n}}\n"
         shader += f"@fragment\nfn source_fragment_{index}(input: SourceVaryings{index}) -> @location(0) vec4<f32> {{\n{pixel_body}\n}}\n"
-        provenance = {stage: {"source": Path(record["path"]).relative_to(research).as_posix(),
+        provenance = {stage: {"source": Path(record["path"]).relative_to(roots).as_posix(),
                               "sha256": record["sha256"]} for stage, record in records.items()}
         contracts.append({"family": family, "textures": textures, "constants": constants, "shaders": provenance,
                           "distortion": "resolved_scene" in pixel.texture_vars.values(), "superflare": "superflare" in family})
         print(index, family, len(body.splitlines()), textures, constants)
-    (checkout / "src/rendering/native_fx_source.wesl").write_text(shader)
-    (checkout / "gameplay/origins/fx_shaders.json").write_text(json.dumps(contracts, indent=2) + "\n")
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--research", type=Path, required=True)
-    args = parser.parse_args()
-    export(args.research, Path(__file__).resolve().parent.parent)
+    (output / "native_fx_source.wesl").write_text(shader, encoding="utf-8")
+    (output / "fx_shaders.json").write_text(json.dumps(contracts, indent=2) + "\n", encoding="utf-8")
+    for contract, reference in zip(contracts, expected, strict=True):
+        for stage, record in reference["shaders"].items():
+            # Tracked provenance may include the directory of the original dump.
+            record["source"] = "/".join(record["source"].split("/")[-3:])
+        if contract != reference:
+            raise ValueError(f"FX shader contract differs for {contract['family']}, see {output}")
+    if shader != (checkout / "src/rendering/native_fx_source.wesl").read_text(encoding="utf-8"):
+        raise ValueError(f"Generated FX shader differs from the embedded renderer source, see {output}")
+    return len(contracts)

@@ -196,19 +196,20 @@ for weapon, source in sorted(weapon_files.items()):
     raw_info = parse_infostring(source.read_text())
     info = raw_info.copy()
     info = {key:(value.lower() if key.endswith(("Anim", "AnimLeft", "AnimRight")) else value) for key,value in info.items()}
-    gun = model_path(info.get("gunModel", ""))
+    model = info.get("gunModel", "")
+    declaration = canonical_weapons.get(weapon)
+    # Common zones include placeholder meshes even for weapons with no view model.
+    if not model or (model in ("defaultweapon", "viewmodel_default")
+                     and declaration is not None and not declaration.get("presentation")):
+        report.setdefault("weapons_without_geometry", []).append({
+            "weapon": weapon, "source": str(source), "model": model,
+            "reason": "Empty gunModel" if not model else "Placeholder with no first-person presentation",
+            "info": raw_info,
+        })
+        continue
+    gun = model_path(model)
     if gun is None:
-        model = info.get("gunModel", "")
-        declaration = canonical_weapons.get(weapon)
-        if not model or (model in ("defaultweapon", "viewmodel_default")
-                         and declaration is not None and not declaration.get("presentation")):
-            report.setdefault("weapons_without_geometry", []).append({
-                "weapon": weapon, "source": str(source), "model": model,
-                "reason": "Source gunModel is empty" if not model else "Source placeholder model; gameplay declares no first-person presentation",
-                "info": raw_info,
-            })
-        else:
-            report["errors"].append({"weapon":weapon,"error":"Missing exported source gunModel","model":model})
+        report["errors"].append({"weapon": weapon, "error": "Missing exported source gunModel", "model": model})
         continue
     wanted = sorted({v for k,v in info.items() if (k.endswith(("Anim", "AnimLeft", "AnimRight")) or k.startswith("dtp_")) and v in clips})
     missing = sorted({v for k,v in info.items() if k.endswith(("Anim", "AnimLeft", "AnimRight")) and v and v not in clips})

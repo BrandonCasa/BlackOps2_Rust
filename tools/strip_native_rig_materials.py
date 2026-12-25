@@ -60,7 +60,7 @@ def main():
         scenes[path] = path.with_name(stem + ".native_model")
     for path, native_path in sorted(scenes.items()):
         if not native_path.is_file():
-            continue
+            raise FileNotFoundError(f"Missing native material bindings for {path}: {native_path}")
         native = json.loads(native_path.read_text(encoding="utf-8"))
         material_paths = {surface["materialFile"] for lod in native["lods"]
                           for surface in lod["surfaces"]}

@@ -4,7 +4,7 @@ import struct
 import sys
 from pathlib import Path
 
-root, external, zone = map(Path, sys.argv[1:])
+assets, external, zone, reports = map(Path, sys.argv[1:])
 sys.path.insert(0, str(external))
 from scripts.cod import backends
 from scripts.cod.t6.dumpers import gfxworld, material, rawfile
@@ -16,7 +16,7 @@ from native_images import source_walks, stage_source_images
 
 walk = backends.for_fastfile(str(zone)).walk(str(zone))
 walk.check()
-material.write(walk, str(root / "target/assets"))
+material.write(walk, str(assets))
 def stage_ordinary_visions(walks):
     required = {"vision/zm_tomb.vision", "vision/zm_tomb_rain.vision", "vision/zm_tomb_snow.vision"}
     found = set()
@@ -24,7 +24,7 @@ def stage_ordinary_visions(walks):
         for source_asset in source_walk.by_type("rawfile"):
             if source_asset.name not in required:
                 continue
-            path = root / "target/assets" / source_asset.name
+            path = assets / source_asset.name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(rawfile.contents(source_asset))
             found.add(source_asset.name)
@@ -32,21 +32,20 @@ def stage_ordinary_visions(walks):
     assert found == required, f"Missing original ordinary vision files: {sorted(required - found)}"
 
 
-image_report = stage_source_images(stage_ordinary_visions(source_walks(zone, walk)), root / "target/assets")
-image_report_path = root / "target/reports/native-rgba-source-restage.json"
+image_report = stage_source_images(stage_ordinary_visions(source_walks(zone, walk)), assets)
+image_report_path = reports / "native-images.json"
 image_report_path.parent.mkdir(parents=True, exist_ok=True)
 image_report_path.write_text(json.dumps(image_report, indent=2) + "\n", encoding="utf-8")
 print("Restored source images:", image_report["counts"], flush=True)
 asset, = walk.by_type("gfxworld")
 world = asset.record
-surfaces, _, indices = gfxworld.convert(world)
+surfaces, vertices, indices = gfxworld.convert(world)
 data = gfxworld.manifest(asset, surfaces, world["draw.vertexCount"])
 sky_model = world["skyBoxModel"]
 assert sky_model, "Original Origins GfxWorld has no authored sky model"
 data["sky"] = {"model": sky_model}
-export_visibility(world, root / "target/assets")
+export_visibility(world, assets)
 
-assets = root / "target/assets"
 for stream in (0, 1):
     source = world[f"draw.vd{stream}.data"]
     packed = bytes(source.bytes()) if source is not None else b""
@@ -56,6 +55,7 @@ for stream in (0, 1):
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(packed)
     data[f"vertexDataFile{stream}"] = name
+(assets / data["vertexFile"]).write_bytes(vertices)
 (assets / data["indexFile"]).write_bytes(indices)
 
 # Material alone does not identify a draw binding.
@@ -297,18 +297,20 @@ for placement in data["staticModels"]:
                 f"surface {surface['material']}"
             )
 
-fx_catalog = json.loads((root / "gameplay/origins/fx_catalog.json").read_text(encoding="utf-8"))
+fx_catalog = json.loads((assets / "fx_catalog.json").read_text(encoding="utf-8"))
 fx_materials = set(fx_catalog["materials"])
 model_materials = set()
 source_materials = {}
 source_attachments = {}
 material_names = material.ZoneNames()
 dynamic_models = {}
+models = assets / "model_export"
 dynamic_names = {
-    path.stem.rsplit("_lod", 1)[0]
-    for path in (assets / "model_export").glob("*_lod*.glb")
+    path.relative_to(models).as_posix().rsplit("_lod", 1)[0]
+    for path in models.rglob("*_lod*.glb")
 }
-dynamic_names.update(json.loads((root / "tools/origins_model_animation_bindings.json").read_text(encoding="utf-8")))
+bindings = Path(__file__).with_name("origins_model_animation_bindings.json")
+dynamic_names.update(json.loads(bindings.read_bytes()))
 dynamic_names.add(sky_model)
 for source_zone in ("code_post_gfx_zm", "common_zm", "patch_zm", "zm_tomb", "zm_tomb_patch"):
     source_path = zone.with_name(source_zone + ".ff")
@@ -432,7 +434,7 @@ data["shadowMapVolumePlanes"] = [
     list(plane.unpack("<4f", "plane")) for plane in world["shadowMapVolumePlanes"] or ()
 ]
 
-destination = root / "target/assets/world.json"
+destination = assets / "world.json"
 destination.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
 print(f"World shader inputs: {len(surfaces)} surfaces, "
       f"{len(data['reflectionProbes'])} probes, {len(data['worldFogVolumes'])} fog volumes, "
