@@ -5,7 +5,7 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::OnceLock};
 
 #[derive(Component)]
 pub(crate) struct SkeletalReady;
@@ -32,8 +32,24 @@ pub struct HitVolume {
     pub region: HitRegion,
     pub start: Vec3,
     pub end: Vec3,
-    shape: Collider,
+    shape: OnceLock<Collider>,
     native: Option<NativeVolume>,
+}
+impl HitVolume {
+    fn shape(&self) -> &Collider {
+        // Native rays use the bone directly. Only penetration needs the
+        // compound collider, shared by all pellets hitting this pose.
+        self.shape.get_or_init(|| {
+            let native = self.native.as_ref().expect("unbound hit volume");
+            let (scale, rotation, _) = native.bone.to_scale_rotation_translation();
+            let extent = (native.bounds[1] - native.bounds[0]) * scale.abs();
+            Collider::compound(vec![(
+                self.start,
+                rotation,
+                Collider::cuboid(extent.x, extent.y, extent.z),
+            )])
+        })
+    }
 }
 #[derive(Component, Default)]
 pub struct Hitboxes {
@@ -74,7 +90,7 @@ impl Hitboxes {
                 region,
                 start,
                 end,
-                shape: Collider::capsule_endpoints(radius, start, end),
+                shape: Collider::capsule_endpoints(radius, start, end).into(),
                 native: None,
             }
         })
@@ -95,7 +111,7 @@ impl Hitboxes {
                 region,
                 start,
                 end,
-                shape: Collider::capsule_endpoints(0.2, start, end),
+                shape: Collider::capsule_endpoints(0.2, start, end).into(),
                 native: None,
             });
         }
@@ -106,7 +122,7 @@ impl Hitboxes {
             region: HitRegion::Powerplant,
             start,
             end,
-            shape: Collider::capsule_endpoints(0.15, start, end),
+            shape: Collider::capsule_endpoints(0.15, start, end).into(),
             native: None,
         });
         boxes
@@ -144,7 +160,8 @@ impl Hitboxes {
             .iter()
             .filter(|v| !self.disabled_region(v.region))
             .filter_map(|v| {
-                let (start, _) = v.shape.cast_ray(
+                let shape = v.shape();
+                let (start, _) = shape.cast_ray(
                     pose.translation,
                     pose.rotation,
                     origin,
@@ -152,14 +169,14 @@ impl Hitboxes {
                     range,
                     true,
                 )?;
-                let end = if v.shape.contains_point(
+                let end = if shape.contains_point(
                     pose.translation,
                     pose.rotation,
                     origin + *direction * range,
                 ) {
                     range
                 } else {
-                    let (reverse, _) = v.shape.cast_ray(
+                    let (reverse, _) = shape.cast_ray(
                         pose.translation,
                         pose.rotation,
                         origin + *direction * range,
@@ -225,7 +242,7 @@ impl Hitboxes {
                     native.cast(transform, origin, direction.as_vec3(), range)
                 } else {
                     volume
-                        .shape
+                        .shape()
                         .cast_ray(
                             transform.translation,
                             transform.rotation,
@@ -614,13 +631,6 @@ fn capture(
             if !start.is_finite() {
                 continue;
             }
-            let (scale, rotation, _) = bone.to_scale_rotation_translation();
-            let extent = (bounds[1] - bounds[0]) * scale.abs();
-            let shape = Collider::compound(vec![(
-                start,
-                rotation,
-                Collider::cuboid(extent.x, extent.y, extent.z),
-            )]);
             let native = Some(NativeVolume {
                 bone,
                 bounds,
@@ -629,7 +639,7 @@ fn capture(
             if let Some(volume) = hitboxes.volumes.iter_mut().find(|v| v.id == binding.id) {
                 volume.start = start;
                 volume.end = start;
-                volume.shape = shape;
+                volume.shape.take();
                 volume.native = native;
             } else {
                 hitboxes.volumes.push(HitVolume {
@@ -637,13 +647,13 @@ fn capture(
                     region: binding.region,
                     start,
                     end: start,
-                    shape,
+                    shape: OnceLock::new(),
                     native,
                 });
                 evidence.bound_volumes += 1;
+                evidence.regions.insert(format!("{:?}", binding.region));
             }
             evidence.pose_updates += 1;
-            evidence.regions.insert(format!("{:?}", binding.region));
         }
     }
 }
@@ -667,7 +677,8 @@ mod tests {
                         Vec3::Z * z,
                         Quat::IDENTITY,
                         Collider::cuboid(1., 1., 1.),
-                    )]),
+                    )])
+                    .into(),
                     native: Some(NativeVolume {
                         bone: bevy::math::Affine3A::from_translation(Vec3::Z * z),
                         bounds: [Vec3::splat(-0.5), Vec3::splat(0.5)],
@@ -739,7 +750,7 @@ mod tests {
                         region: HitRegion::UpperTorso,
                         start: Vec3::ZERO,
                         end: Vec3::ZERO,
-                        shape: Collider::cuboid(0.2, 0.2, 0.0254),
+                        shape: Collider::cuboid(0.2, 0.2, 0.0254).into(),
                         native: None,
                     }],
                 },
@@ -800,7 +811,7 @@ mod tests {
                         region: HitRegion::Torso,
                         start: Vec3::ZERO,
                         end: Vec3::ZERO,
-                        shape: Collider::sphere(0.02),
+                        shape: Collider::sphere(0.02).into(),
                         native: None,
                     }],
                 },

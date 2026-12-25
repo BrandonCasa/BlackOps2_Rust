@@ -16,9 +16,9 @@ use crate::rendering::native_effect::{
     NativeEffectProgram, NativeEffectTransform, NativeOutdoorMap,
 };
 use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity};
-use bevy::{math::Affine2, prelude::*};
+use bevy::{ecs::entity::EntityHashSet, math::Affine2, prelude::*};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 #[derive(Clone, Copy, Deserialize)]
 struct Range {
     base: f32,
@@ -185,6 +185,7 @@ pub(crate) struct Catalog {
 struct Emitter {
     name: String,
     elapsed: f32,
+    retire_at: Option<f32>,
     next: Vec<f32>,
     counts: Vec<u32>,
     limits: Vec<u32>,
@@ -201,8 +202,12 @@ struct Owned(Entity);
 #[derive(Component)]
 struct AttachedSource(Entity);
 #[derive(Component)]
+#[relationship(relationship_target = EffectChildren)]
 struct EffectParent(Entity);
-#[derive(Component)]
+#[derive(Component, Default)]
+#[relationship_target(relationship = EffectParent)]
+struct EffectChildren(Vec<Entity>);
+#[derive(Component, Clone)]
 struct Stopped;
 #[derive(Component)]
 struct Particle {
@@ -287,21 +292,10 @@ fn load_catalog(
 ///005c6310's kill path, it leaves existing particle lists to finish naturally.
 pub(crate) fn stop(commands: &mut Commands, entity: Entity) {
     commands.queue(move |world: &mut World| {
-        let mut descendants: BTreeMap<Entity, Vec<Entity>> = BTreeMap::new();
-        let mut query = world.query::<(Entity, &EffectParent)>();
-        for (child, parent) in query.iter(world) {
-            descendants.entry(parent.0).or_default().push(child);
-        }
-        let mut pending = vec![entity];
-        while let Some(effect) = pending.pop() {
-            if let Ok(mut entity) = world.get_entity_mut(effect) {
-                if entity.contains::<Emitter>() {
-                    entity.insert(Stopped);
-                }
-            }
-            if let Some(children) = descendants.remove(&effect) {
-                pending.extend(children);
-            }
+        if let Ok(mut effect) = world.get_entity_mut(entity)
+            && effect.contains::<Emitter>()
+        {
+            effect.insert_recursive::<EffectChildren>(Stopped);
         }
     });
 }
@@ -327,6 +321,7 @@ pub(crate) fn emit(
     commands.entity(entity).insert(Emitter {
         name: name.into().trim_start_matches(',').to_owned(),
         elapsed: 0.,
+        retire_at: None,
         next: vec![],
         counts: vec![],
         limits: vec![],
@@ -372,7 +367,7 @@ fn follow_source_attachments(
     owners: Query<&Transform, (With<Particle>, Without<Emitter>)>,
     mut attached: Query<
         (Entity, &AttachedSource, &mut Transform),
-        (With<Emitter>, Without<Particle>),
+        (With<Emitter>, Without<Particle>, Without<Stopped>),
     >,
 ) {
     for (entity, source, mut pose) in &mut attached {
@@ -415,16 +410,26 @@ fn spawn(
     )>,
     transforms: bevy::transform::helper::TransformHelper,
     particles: Query<&Owned>,
-    mut occupied: Local<HashSet<Entity>>,
+    mut occupied: Local<EntityHashSet>,
 ) {
     let Some(catalog) = catalog else {
         return;
     };
     occupied.clear();
     occupied.extend(particles.iter().map(|owner| owner.0));
+    let eye = lighting.3.iter().next().map(GlobalTransform::translation);
     for (entity, mut emitter, local, parented, stopped) in &mut emitters {
         if stopped.is_some() {
             if !occupied.contains(&entity) {
+                commands.entity(entity).despawn();
+            }
+            continue;
+        }
+        // A spent hit can retain a decal for 20 seconds. Only its lifetime
+        // and live particles matter once its last birth has been scheduled.
+        if let Some(retire_at) = emitter.retire_at {
+            emitter.elapsed += time.delta_secs();
+            if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
                 commands.entity(entity).despawn();
             }
             continue;
@@ -476,9 +481,8 @@ fn spawn(
             }
         }
         emitter.elapsed += time.delta_secs();
-        let camera_distance = lighting.3.iter().next().map(|camera| {
-            camera.translation().distance_squared(parent.translation) / (0.0254 * 0.0254)
-        });
+        let camera_distance =
+            eye.map(|eye| eye.distance_squared(parent.translation) / (0.0254 * 0.0254));
         for (i, e) in effect.elements.iter().enumerate() {
             let births = schedule_element(
                 &mut emitter,
@@ -878,17 +882,24 @@ fn spawn(
             }
         }
         emitter.previous = Some(parent);
-        let finished = effect.elements.iter().enumerate().all(|(i, _)| {
+        let finished = effect.elements.iter().enumerate().all(|(i, element)| {
+            // Distance-based blood trails can stop moving before their last
+            // split. Their source window still expires at the authored time.
+            if element.kind == 5 && i < effect.looping_count && effect.looping_life_ms > 0. {
+                return emitter.elapsed >= effect.looping_life_ms * 0.001;
+            }
             emitter.counts[i] >= emitter.limits[i]
                 || (i < effect.looping_count
                     && effect.looping_life_ms > 0.
                     && emitter.next[i] > effect.looping_life_ms * 0.001)
         });
-        if finished
-            && emitter.elapsed >= effect.non_looping_life_ms * 0.001
-            && !occupied.contains(&entity)
-        {
-            commands.entity(entity).despawn();
+        if finished {
+            let retire_at = effect.non_looping_life_ms * 0.001;
+            if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
+                commands.entity(entity).despawn();
+            } else {
+                emitter.retire_at = Some(retire_at);
+            }
         }
     }
 }
@@ -1146,7 +1157,7 @@ fn animate(
     let view = cameras.iter().next();
     let exposure = view.map_or(1., |(_, scene)| scene.hdr_control0.x);
     let camera = view.map(|(pose, _)| pose.compute_transform());
-    for (entity, owner, mut p, mut pose, draw, bounds, light) in &mut particles {
+    for (entity, owner, mut p, mut transform, draw, bounds, light) in &mut particles {
         let Ok(emitter) = emitters.get(owner.0) else {
             commands.entity(entity).try_despawn();
             continue;
@@ -1155,7 +1166,7 @@ fn animate(
         p.age += time.delta_secs();
         if p.age >= p.life {
             if let Some(child) = &e.effect_on_death {
-                emit_child(&mut commands, child, *pose, owner.0);
+                emit_child(&mut commands, child, *transform, owner.0);
             }
             commands.entity(entity).try_despawn();
             continue;
@@ -1180,6 +1191,9 @@ fn animate(
             displacement = (p.initial.rotation * local_delta + world_delta) * step;
             direction = p.initial.rotation * local_velocity + world_velocity;
         }
+        // Compute the final pose before notifying transform propagation.
+        // Long-lived blood models often stay still until their final fade.
+        let mut pose = *transform;
         let previous_position = pose.translation;
         pose.translation = p.initial.translation + displacement;
         let gravity = e.gravity.sample(channel(&catalog, p.seed, 9)) * 20.32;
@@ -1215,7 +1229,7 @@ fn animate(
                             .is_ok_and(|contents| contents.0 & mask != 0)
                     },
                 ) {
-                    let mut impact = *pose;
+                    let mut impact = pose;
                     impact.translation = previous_position + *ray * hit.distance;
                     let velocity_scale =
                         1000. * e.velocity_samples.len().saturating_sub(1).max(1) as f32;
@@ -1257,7 +1271,7 @@ fn animate(
                 let direction = (pose.translation - p.emitted_at).normalize_or_zero();
                 let emit_step = p.emit_step;
                 p.emitted_at += direction * emit_step;
-                let mut emitted = *pose;
+                let mut emitted = pose;
                 emitted.translation = p.emitted_at;
                 emit_child(&mut commands, child, emitted, owner.0);
                 distance = pose.translation.distance(p.emitted_at);
@@ -1274,6 +1288,7 @@ fn animate(
             scale = a.3 + (b.3 - a.3) * t;
         }
         if let Some(mut light) = light {
+            transform.set_if_neq(pose);
             let fade = camera.map_or(1., |camera| {
                 distance_fade(e, camera.translation.distance(pose.translation) / 0.0254)
             });
@@ -1341,12 +1356,14 @@ fn animate(
         }
         if e.kind == 7 {
             pose.scale = p.initial.scale * scale;
+        } else if e.kind == 6 && draw.is_some() {
+            pose.scale = p.initial.scale * (scale * 0.0254);
         }
+        transform.set_if_neq(pose);
         let Some(mut draw) = draw else {
             continue;
         };
         if e.kind == 6 {
-            pose.scale = p.initial.scale * (scale * 0.0254);
             let seed = p.seed;
             let age = p.age;
             let state = p
@@ -1453,10 +1470,10 @@ fn animate(
                 color[..3].copy_from_slice(&[0, emitter.seed as u8, 255]);
                 Transform {
                     scale: Vec3::ZERO,
-                    ..*pose
+                    ..pose
                 }
             } else {
-                *pose
+                pose
             };
             Ok(geometry::quad(
                 geometry_pose,

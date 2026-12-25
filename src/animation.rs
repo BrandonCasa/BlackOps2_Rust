@@ -266,23 +266,16 @@ impl SceneJoints<'_, '_> {
             .filter_map(|entity| self.skins.get(entity).ok())
             .flat_map(|skin| skin.joints.iter().copied())
             .collect();
+        let mut path = Vec::new();
         for &joint in &joints {
-            let mut path = vec![self.names.get(joint).expect("Exported joint name").clone()];
-            for parent in self
-                .parents
-                .iter_ancestors(joint)
-                .take_while(|parent| joints.contains(parent))
-            {
-                path.push(
-                    self.names
-                        .get(parent)
-                        .expect("Exported joint parent name")
-                        .clone(),
-                );
-            }
-            path.reverse();
+            path.extend(
+                std::iter::once(joint)
+                    .chain(self.parents.iter_ancestors(joint))
+                    .take_while(|entity| joints.contains(entity))
+                    .map(|entity| self.names.get(entity).expect("Exported joint name")),
+            );
             commands.entity(joint).insert((
-                AnimationTargetId::from_names(path.iter()),
+                AnimationTargetId::from_names(path.drain(..).rev()),
                 AnimatedBy(owner),
                 RestPose(
                     *self
@@ -351,7 +344,10 @@ fn blend_scene_rest(
     owners: Query<(&SceneClips, &AnimationGraphHandle)>,
     graphs: Res<Assets<AnimationGraph>>,
     clips: Res<Assets<AnimationClip>>,
-    mut targets: Query<(&RestPose, &AnimatedBy, &AnimationTargetId, &mut Transform)>,
+    mut targets: Query<
+        (&RestPose, &AnimatedBy, &AnimationTargetId, &mut Transform),
+        Changed<Transform>,
+    >,
 ) {
     if !owners.iter().any(|(owner, _)| owner.layers.len() > 1) {
         return;
@@ -359,6 +355,12 @@ fn blend_scene_rest(
     let translation = animated_field!(Transform::translation);
     let rotation = animated_field!(Transform::rotation);
     let scale = animated_field!(Transform::scale);
+    let properties = [
+        translation.evaluator_id(),
+        rotation.evaluator_id(),
+        scale.evaluator_id(),
+    ];
+    // Untouched joints already have their rest pose from restore_rest_pose.
     for (rest, animated, target, mut pose) in &mut targets {
         let Ok((owner, graph)) = owners.get(animated.0) else {
             continue;
@@ -379,17 +381,15 @@ fn blend_scene_rest(
             else {
                 continue;
             };
-            for (weight, property) in weights.iter_mut().zip([
-                translation.evaluator_id(),
-                rotation.evaluator_id(),
-                scale.evaluator_id(),
-            ]) {
-                if curves
-                    .iter()
-                    .any(|curve| curve.0.evaluator_id() == property)
-                {
-                    *weight += layer.goal.weight;
+            let mut contribution = [0.; 3];
+            for curve in curves {
+                let id = curve.0.evaluator_id();
+                if let Some(index) = properties.iter().position(|property| *property == id) {
+                    contribution[index] = layer.goal.weight;
                 }
+            }
+            for (weight, value) in weights.iter_mut().zip(contribution) {
+                *weight += value;
             }
         }
         if total > 0. {
