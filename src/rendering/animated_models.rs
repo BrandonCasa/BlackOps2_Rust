@@ -1300,7 +1300,7 @@ fn bind_animated_draws(
         &AnimatedModelInstance,
         Ref<NativeBoneBinding>,
         &GlobalTransform,
-        &InheritedVisibility,
+        Ref<InheritedVisibility>,
         Option<&mut AnimatedDraws>,
         Option<&mut DynamicLightingOrigin>,
     )>,
@@ -1357,7 +1357,8 @@ fn bind_animated_draws(
             .as_ref()
             .filter(|_| !origin_changed && !probes.is_changed())
             .map_or_else(|| probes.select(origin), |draws| draws.probe);
-        if binding.is_changed()
+        // Bounds can change while hidden, when this system skips the draws.
+        if (binding.is_changed() || visibility.is_changed())
             && let Some(draws) = draws.as_ref()
         {
             for &surface in &draws.surfaces {
