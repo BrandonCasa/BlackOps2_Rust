@@ -442,7 +442,6 @@ fn spawn(
             *local
         };
         if emitter.next.is_empty() {
-            // The hybrid cone replaces only the flat ray sprite at a lantern lens.
             let traced_beam = emitter.name == "maps/zombie_tomb/fx_tomb_light_md"
                 && fixtures.iter().any(|(pose, fixture)| {
                     fixture.matches_beam(pose, parent.translation)

@@ -201,7 +201,6 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
     return Hit(hit.t, faceForward(n, direction, n), material.color.w < 0.0, albedo, emission);
 }
 
-// from_light points out of the lens, in the same frame as the cone axis.
 fn falloff(light: Light, from_light: vec3f, d: f32) -> f32 {
     let cone = light.direction_outer;
     let fade = saturate(1.0 - d / light.position_radius.w);
@@ -256,7 +255,6 @@ fn local_light(p: vec3f, n: vec3f, budget: u32) -> vec3f {
             spare = candidate;
         }
     }
-    // Trace in contribution order with one fallback if a stronger light is blocked.
     var rgb = vec3f(0);
     let a = unblocked(p, first);
     if a {
@@ -393,8 +391,6 @@ fn beam_scatter(light: Light, ray: vec3f, depth_limit: f32) -> vec3f {
     let end = min(depth_limit, along + half_span);
     if end <= start { return vec3f(0); }
 
-    // Integrate only inside the clipped segment. One shadow query at its
-    // light-weighted center keeps the cost independent of the sample count.
     let step_size = (end - start) / 6.0;
     var sum = 0.0;
     var moment = 0.0;
@@ -565,8 +561,6 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let variance = max(0.0, bm.y - mean * mean);
     let noisy = age < 3u || variance > 0.16 * mean * mean + 0.00001;
     let rr = view.options.w > 0.0;
-    // Reuse one frame of stable rough indirect light. Never reuse twice in a
-    // row, or when reconstruction needs a fresh specular hit distance.
     let reuse = !rr && view.options.x < 3.0 && !noisy && roughness >= 0.5
         && old.age == age && ((pixel.x ^ pixel.y ^ u32(view.eye_frame.w)) & 1u) == 0u;
     var path: Path;

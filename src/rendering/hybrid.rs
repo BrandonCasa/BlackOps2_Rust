@@ -248,7 +248,6 @@ impl FixedLights {
                 self.lights.push(Light {
                     position_radius: axes(l.origin).extend(l.radius) * SOURCE_UNIT_METERS,
                     rgb_inner: l.diffuse_color.with_w(l.cos_half_fov_inner),
-                    // Native dir points back toward the source. Store outgoing axes.
                     direction_outer: if l.kind == 2 {
                         axes(-l.dir).extend(l.cos_half_fov_outer)
                     } else {
@@ -273,10 +272,7 @@ impl FixedLights {
                 ..default()
             };
             if fixture.spotlight {
-                // The glass faces model -Y, i.e. +Z after source_frame().
                 let axis = (transform.affine().matrix3 * Vec3::Z).normalize();
-                // Map spots can be offset from their lenses. Claim each once and
-                // leave unrelated projectors and omnidirectional lights alone.
                 let nearest = spots
                     .iter()
                     .enumerate()
@@ -411,14 +407,12 @@ struct TraceView {
 }
 
 impl TraceView {
-    // One bit per lantern (27 on this map) in each of 16 x 8 screen tiles.
     fn bin_beams(&mut self, clip: Mat4, lights: &[Light]) {
         let mut count = 0;
         let row_length = Vec4::from_array(std::array::from_fn(|i| clip.row(i).truncate().length()));
         for light in lights {
             let lens = light.position_radius.truncate();
             let axis = light.direction_outer.truncate();
-            // Bound the spherical sector by a sphere through the lens and far rim.
             let radius = light.beam_length / (2. * light.direction_outer.w.max(0.5));
             let center = if light.direction_outer.w > 0.5 {
                 lens + axis * radius

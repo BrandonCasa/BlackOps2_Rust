@@ -209,8 +209,6 @@ fn assemble(
             if let Some(scene) = scene {
                 let model = WorldAssetRoot(server.load(scene.clone()));
                 if weapon.0 == "weapon.870mcs_zm" {
-                    // The 870 pivot sits behind and below the chalk's barrel line.
-                    // Keep the purchase point fixed and offset in wall-local inches.
                     let offset = Vec3::new(3.0, 1.75, 0.0) * crate::assets::SOURCE_UNIT_METERS;
                     entity.with_child((model, Transform::from_translation(offset)));
                 } else {
