@@ -64,7 +64,6 @@ impl Plugin for GameRenderingPlugin {
             skinning::NativeSkinningPlugin,
             animated_models::AnimatedModelPlugin,
             native_water::NativeWaterPlugin,
-            shadow::ShadowPlugin,
         ))
         .add_plugins((
             hybrid::HybridPlugin,
@@ -179,20 +178,17 @@ fn source_camera_constants(
     weather: Res<crate::environment::weather::Weather>,
     clock: Option<Res<crate::session::SessionClock>>,
     water_lights: Option<Res<world::WorldWaterLighting>>,
-    shadow_volumes: Option<Res<shadow::ShadowWorld>>,
     time: Res<Time<Virtual>>,
     omni_lights: Query<(&GlobalTransform, &native_light::FxOmniLight)>,
     mut cameras: Query<
         (
             Entity,
-            Ref<Camera>,
-            Ref<GlobalTransform>,
+            &Camera,
+            &GlobalTransform,
             &bevy::camera::primitives::Frustum,
             &mut fog::CameraFog,
             Option<&frame::NativeSceneImage>,
             Option<&mut native_water::NativeWaterView>,
-            Option<&shadow::ShadowViewSettings>,
-            Option<&shadow::sun::SunShadowViews>,
         ),
         With<GameCamera>,
     >,
@@ -209,18 +205,7 @@ fn source_camera_constants(
     let basis = world::source_frame();
     let mut sun = world.initial_sun_light();
     sun.diffuse_color = weather.sun_diffuse();
-    for (
-        entity,
-        camera,
-        transform,
-        frustum,
-        mut fog,
-        resolved_scene,
-        water,
-        shadow_settings,
-        sun_views,
-    ) in &mut cameras
-    {
+    for (entity, camera, transform, frustum, mut fog, resolved_scene, water) in &mut cameras {
         let (_, rotation, eye) = transform.to_scale_rotation_translation();
         let eye_native = Vec3::new(eye.x, -eye.z, eye.y) / crate::assets::SOURCE_UNIT_METERS;
         let mut submissions = native_light::OmniSubmissions::default();
@@ -240,14 +225,6 @@ fn source_camera_constants(
                         / crate::assets::SOURCE_UNIT_METERS,
                     light,
                 );
-            }
-        }
-        if let Some(volumes) = &shadow_volumes
-            && (shadow_settings.is_none() || transform.is_changed() || volumes.is_changed())
-        {
-            let settings = volumes.settings(eye_native);
-            if shadow_settings != Some(&settings) {
-                commands.entity(entity).insert(settings);
             }
         }
         if let (Some(lights), Some(image)) = (&water_lights, resolved_scene) {
@@ -272,22 +249,6 @@ fn source_camera_constants(
         let projection = camera.clip_from_view() * Mat4::from_quat(rotation.inverse()) * basis;
         // Reverse Z preserves NDC. Feathered particles also need clip W in inches.
         let rows = std::array::from_fn(|i| projection.row(i) / crate::assets::SOURCE_UNIT_METERS);
-        if let Some(shadows) = &shadow_volumes
-            && (sun_views.is_none()
-                || transform.is_changed()
-                || camera.is_changed()
-                || shadows.is_changed()
-                || world.is_changed())
-        {
-            let views = shadows.sun_views(
-                eye_native,
-                sun.dir,
-                Mat4::from_cols(rows[0], rows[1], rows[2], rows[3]).transpose(),
-            );
-            if sun_views != Some(&views) {
-                commands.entity(entity).insert(views);
-            }
-        }
         let mut scene = native::NativeWorldScene {
             view_projection_rows: rows,
             inverse_view_rows: source_inverse_view_rows(rotation),
