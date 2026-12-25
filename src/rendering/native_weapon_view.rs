@@ -218,6 +218,7 @@ mod model_matrix_tests {
             sun_position: Vec4::ZERO,
             sun_diffuse: Vec4::ZERO,
             omni_lights: Default::default(),
+            texture_mip_scale: 1.0,
         };
         let inputs = NativeWeaponInputs {
             parameter0: Vec4::new(7., 0., 0., 0.5),
