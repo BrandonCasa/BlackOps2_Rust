@@ -267,6 +267,7 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ],
             alternate_flash: text("useAltTagFlash") == Some("1"),
             tracer: text("tracerType").map(str::to_owned),
+            melee_swipe: text("meleeSwipeEffect").map(str::to_owned),
             melee: text("meleeImpactEffect").map(str::to_owned),
             melee_no_blood: text("meleeImpactNoBloodEffect").map(str::to_owned),
         };

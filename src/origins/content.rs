@@ -97,6 +97,7 @@ pub struct WeaponEffects {
     pub shell_rotation: [f32; 3],
     pub alternate_flash: bool,
     pub tracer: Option<String>,
+    pub melee_swipe: Option<String>,
     pub melee: Option<String>,
     pub melee_no_blood: Option<String>,
 }

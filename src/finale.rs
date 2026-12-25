@@ -333,7 +333,12 @@ fn fists(
                     remaining: 1.3,
                     fade: 0.,
                 },
-                crate::actions::HandReservation::timed(crate::actions::HandAction::Station, 1.),
+                crate::actions::HandReservation::timed(
+                    crate::actions::HandAction::Flourish(
+                        "weapon.zombie_one_inch_punch_upgrade_flourish",
+                    ),
+                    1.,
+                ),
             ));
             crate::audio::emit(
                 &mut commands,

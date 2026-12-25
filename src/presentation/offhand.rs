@@ -1,4 +1,5 @@
 use super::*;
+use crate::actions::{HandAction, HandReservation};
 use crate::equipment::{GrenadeInventory, TacticalInventory, ThrowState};
 use crate::mines::MineInventory;
 
@@ -7,6 +8,7 @@ pub(super) type Overrides<'a> = (
     Option<&'a crate::perks::PerkDrinking>,
     Option<&'a crate::crafting::BuildableInventory>,
     Option<&'a crate::robots::RobotTransit>,
+    Option<&'a HandReservation>,
 );
 pub(super) type Owners<'w, 's> = Query<
     'w,
@@ -42,7 +44,7 @@ pub(super) fn owned(
     lethal: &GrenadeInventory,
     tactical: &TacticalInventory,
     mines: &MineInventory,
-    (drinking, buildables, transit): Overrides,
+    (drinking, buildables, transit, reservation): Overrides,
 ) -> Vec<WeaponId> {
     let mut ids: Vec<_> = inventory
         .owned()
@@ -64,6 +66,9 @@ pub(super) fn owned(
     if transit.is_some_and(crate::robots::RobotTransit::falling) {
         ids.push(WeaponId(FALLING_HANDS.into()));
     }
+    if let Some(HandAction::Flourish(id)) = reservation.map(|r| r.action) {
+        ids.push(WeaponId(id.into()));
+    }
     ids.sort();
     ids.dedup();
     ids
@@ -72,7 +77,7 @@ pub(super) fn selection(
     lethal: &GrenadeInventory,
     tactical: &TacticalInventory,
     mines: &MineInventory,
-    (drinking, buildables, transit): Overrides,
+    (drinking, buildables, transit, reservation): Overrides,
     definition: &GameDefinition,
 ) -> Option<Selection> {
     if transit.is_some_and(crate::robots::RobotTransit::falling) {
@@ -84,6 +89,17 @@ pub(super) fn selection(
     }
     if let Some(drink) = drinking {
         return Some(drink.selection());
+    }
+    if let Some(HandReservation {
+        action: HandAction::Flourish(id),
+        timing,
+    }) = reservation
+    {
+        return Some(Selection {
+            weapon: WeaponId((*id).into()),
+            action: WeaponAnimation::Equip,
+            timing: *timing,
+        });
     }
     if let Some(shield) = buildable_selection(buildables) {
         return Some(shield);

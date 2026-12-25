@@ -123,8 +123,12 @@ impl Plugin for GameplayPlugin {
                     ApplyDeferred
                         .after(GameStep::Damage)
                         .before(GameStep::PlayerLife),
-                    combat.in_set(GameStep::Combat).run_if(crate::cheats::weapon_equipped),
-                    crate::rounds::advance.in_set(GameStep::Rounds).run_if(crate::cheats::rounds_active),
+                    combat
+                        .in_set(GameStep::Combat)
+                        .run_if(crate::cheats::weapon_equipped),
+                    crate::rounds::advance
+                        .in_set(GameStep::Rounds)
+                        .run_if(crate::cheats::rounds_active),
                     crate::economy::record_downs
                         .after(GameStep::PlayerLife)
                         .before(GameStep::Rewards),
@@ -399,6 +403,7 @@ pub(crate) fn combat(
                     |w| w.id.clone(),
                 );
                 if id.0.contains("one_inch_punch") {
+                    let start = impacts.0.len();
                     crate::rituals::punch(
                         &enemies,
                         &zombies,
@@ -409,6 +414,27 @@ pub(crate) fn combat(
                         player.yaw,
                         &id,
                     );
+                    if let Some(weapon) = staff {
+                        let forward = rotation * Vec3::NEG_Z;
+                        if let Some(swipe) = &weapon.effects.melee_swipe {
+                            let hand = origin + rotation * Vec3::new(0.12, -0.18, -0.48);
+                            crate::native_fx::emit(
+                                &mut commands,
+                                swipe,
+                                effects.explosion_pose(hand, forward),
+                            );
+                        }
+                        for hit in &impacts.0[start..] {
+                            if let (Some(point), Some(effect)) = (hit.point, &weapon.effects.melee)
+                            {
+                                crate::native_fx::emit(
+                                    &mut commands,
+                                    effect,
+                                    effects.explosion_pose(point, -forward),
+                                );
+                            }
+                        }
+                    }
                     continue;
                 }
                 let melee_weapon = definition.content.weapons.iter().find(|w| w.id == id);
