@@ -18,22 +18,21 @@ pub(super) fn exclude_actor<T: Component>(
 }
 
 #[derive(Clone, Copy)]
-enum Region {
-    Core,
-    Distal,
-    Proximal,
-    Detached,
+struct BoneLink {
+    index: usize,
+    parent: Option<usize>,
 }
 
 #[derive(Component)]
 struct Part {
     owner: Entity,
-    region: Region,
+    bone: Option<BoneLink>,
 }
 
 #[derive(SystemParam)]
 pub(crate) struct RagdollCollisionHooks<'w, 's> {
     parts: Query<'w, 's, &'static Part>,
+    limbs: Query<'w, 's, (&'static Limb, &'static Rotation)>,
     actors: Query<'w, 's, (), Or<(With<super::Zombie>, With<crate::player::Player>)>>,
     colliders: Query<'w, 's, &'static ColliderOf>,
 }
@@ -48,30 +47,50 @@ impl CollisionHooks for RagdollCollisionHooks<'_, '_> {
                 self.actors.contains(body)
             });
         };
-        // The authored shoulder, hip and spine capsules overlap their
-        // neighbours. Keep those pairs out of narrow phase, while allowing
-        // forearms and shins to catch the torso, head and one another.
-        use Region::{Core, Distal};
-        a.owner != b.owner
-            || matches!(
-                (a.region, b.region),
-                (Distal, Core | Distal) | (Core, Distal)
-            )
+        if a.owner != b.owner {
+            return true;
+        }
+        let (Some(a), Some(b)) = (a.bone, b.bone) else {
+            return false;
+        };
+        // A joint's limits govern its two overlapping capsules. All other
+        // bones can brace against each other, including upper arms and legs.
+        a.index != b.index && a.parent != Some(b.index) && b.parent != Some(a.index)
     }
 
     fn modify_contacts(&self, pair: &mut ContactPair, _: &mut Commands) -> bool {
-        // Avian sets TOUCHING after this hook. Preserve established contacts
-        // and always let the floor, walls and moving platforms support bodies.
-        if pair.is_touching() {
-            return true;
-        }
         let (Ok(a), Ok(b)) = (self.parts.get(pair.collider1), self.parts.get(pair.collider2)) else {
             return true;
         };
-        if a.owner == b.owner
-            || matches!(a.region, Region::Detached)
-            || matches!(b.region, Region::Detached)
-        {
+        let (Some(first), Some(second)) = (a.bone, b.bone) else {
+            return true;
+        };
+        if a.owner == b.owner {
+            let (Ok(a), Ok(b)) = (self.limbs.get(pair.collider1), self.limbs.get(pair.collider2))
+            else {
+                return true;
+            };
+            let siblings = first.parent.is_some() && first.parent == second.parent;
+            // A folded pose can start deeply interlocked. Bound the depth
+            // sent to the solver without discarding the closing velocity.
+            let max_depth = 0.1 * a.0.radius.min(b.0.radius);
+            pair.manifolds.retain_mut(|manifold| {
+                manifold.points.retain_mut(|point| {
+                    // Ignore only the two crowded ends at a common parent.
+                    // Keep contacts farther down either shaft in this manifold.
+                    if siblings && at_socket(a, point.anchor1) && at_socket(b, point.anchor2) {
+                        return false;
+                    }
+                    point.penetration = point.penetration.min(max_depth);
+                    true
+                });
+                !manifold.points.is_empty()
+            });
+            return !pair.manifolds.is_empty();
+        }
+        // Avian sets TOUCHING after this hook. Preserve established contacts
+        // between separate ragdolls.
+        if pair.is_touching() {
             return true;
         }
         // Two animated poses can already overlap when they become physical.
@@ -85,14 +104,22 @@ impl CollisionHooks for RagdollCollisionHooks<'_, '_> {
 
 const LIMB_MARGIN: f32 = 0.003;
 
-pub(super) fn limb(owner: Entity, bone: &RagdollBone) -> impl Bundle {
-    let region = match bone.joint.as_str() {
-        "j_elbow_le" | "j_elbow_ri" | "j_knee_le" | "j_knee_ri" => Region::Distal,
-        "j_shoulder_le" | "j_shoulder_ri" | "j_hip_le" | "j_hip_ri" => Region::Proximal,
-        _ => Region::Core,
-    };
+fn at_socket((limb, rotation): (&Limb, &Rotation), anchor: Vec3) -> bool {
+    // Avian anchors are world-space offsets from the capsule midpoint.
+    // Local +X already includes the mirror applied at handoff.
+    let along = anchor.dot(rotation.0 * Vec3::X) + 0.5 * limb.length;
+    along <= limb.radius.min(0.25 * limb.length)
+}
+
+pub(super) fn limb(owner: Entity, index: usize, bone: &RagdollBone) -> impl Bundle {
     (
-        Part { owner, region },
+        Part {
+            owner,
+            bone: Some(BoneLink {
+                index,
+                parent: bone.parent,
+            }),
+        },
         ActiveCollisionHooks::FILTER_PAIRS | ActiveCollisionHooks::MODIFY_CONTACTS,
         CollisionLayers::new(
             CLIENT_PHYSICS_LAYER,
@@ -161,10 +188,7 @@ pub(super) fn ground_resistance(
 
 pub(crate) fn dynamic_piece(owner: Entity) -> impl Bundle {
     (
-        Part {
-            owner,
-            region: Region::Detached,
-        },
+        Part { owner, bone: None },
         CollisionLayers::new(
             CLIENT_PHYSICS_LAYER,
             assets::DYNENT_WORLD_LAYER | CLIENT_PHYSICS_LAYER,

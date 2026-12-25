@@ -751,7 +751,7 @@ fn begin(
                         Friction::new(bone.friction).with_combine_rule(CoefficientCombine::Max),
                         Restitution::ZERO,
                     ),
-                    collision::limb(owner, bone),
+                    collision::limb(owner, index, bone),
                 ))
                 .id();
             bodies[index] = Some(entity);
