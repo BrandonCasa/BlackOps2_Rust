@@ -24,7 +24,7 @@ struct Varyings { @builtin(position) position: vec4<f32>, @location(0) view_posi
 fn shade_projected(input: Varyings) -> vec4<f32> {
     let depth_uv = input.position.xy * frame.render_target_size.zw;
     let stored_z = textureSampleLevel(float_z, float_z_sampler, depth_uv, 0.0).r;
-    let depth = frame.z_near.x / max(abs(stored_z), 0.0);
+    let depth = frame.z_near.x / max(abs(stored_z), 1e-8);
     let ray = input.view_position.xy / input.view_position.z;
     let view_position = vec4<f32>(depth * ray, depth, 1.0);
     let local = vec3<f32>(dot(view_position, matrices.inverse_world_view[0]), dot(view_position, matrices.inverse_world_view[1]), dot(view_position, matrices.inverse_world_view[2]));

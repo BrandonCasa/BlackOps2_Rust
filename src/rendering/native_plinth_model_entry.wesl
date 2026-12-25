@@ -61,7 +61,7 @@ fn shade(input: Varyings) -> vec4<f32> {
     let coverage1 = clamp(fma(layer1.a, gates.x * c[4].z, coverage2), 0.0, 1.0);
     let colored = vec4<f32>(composed, coverage1) * input.color;
     let depth = textureSample(float_z, float_z_sampler, input.position.xy / frame.render_target_size.xy).r;
-    let scene_distance = frame.z_near.x / max(abs(depth), 0.0);
+    let scene_distance = frame.z_near.x / max(abs(depth), 1e-8);
     let fade = clamp((scene_distance - input.eye_distance) * (1.0 / max(c[10].x, 0.00009999999747378752)), 0.0, 1.0);
     let faded = ((fade * input.color.a) * colored.a) * colored.rgb;
     let eye = input.eye * inverseSqrt(dot(input.eye, input.eye));
@@ -125,7 +125,7 @@ fn shade_smoke(input: SmokeVaryings) -> vec4<f32> {
     // Both "Minus" samples contribute additively.
     let combined = vec4<f32>(color + color_minus, (alpha + alpha_minus) * (alpha2 * mask)) * input.color;
     let depth = textureSample(float_z, float_z_sampler, input.position.xy / frame.render_target_size.xy).r;
-    let distance = frame.z_near.x / max(abs(depth), 0.0);
+    let distance = frame.z_near.x / max(abs(depth), 1e-8);
     let fade = clamp((1.0 / max(c[2].x, 0.00009999999747378752)) * (distance - input.eye_distance), 0.0, 1.0);
     let faded = vec4<f32>(combined.rgb, combined.a * (fade * input.color.a)) * c[3];
     let gamma = (faded.a * faded.rgb) * c[0].z;

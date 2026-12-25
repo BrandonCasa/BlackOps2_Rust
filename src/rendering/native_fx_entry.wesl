@@ -159,7 +159,7 @@ fn vertex_additive_feather(input: AdditiveInput) -> AdditiveVaryings {
 fn fragment_additive_feather(input: AdditiveVaryings) -> @location(0) vec4<f32> {
     let uv = input.position.xy * frame.render_target_size.zw;
     let sampled_depth = textureSample(float_z, float_z_sampler, uv).x;
-    let depth = frame.z_near.x / max(abs(sampled_depth), 0.0);
+    let depth = frame.z_near.x / max(abs(sampled_depth), 1e-8);
     let fade = clamp((depth - input.uv_depth.z) * material.feather_parms.x, 0.0, 1.0);
     let color = textureSample(color_map, color_sampler, input.uv_depth.xy) * input.color;
     let alpha = fade * color.a;
@@ -216,7 +216,7 @@ fn vertex_outdoor_feather(input: VertexInput) -> OutdoorVaryings {
 fn fragment_outdoor_feather(input: OutdoorVaryings) -> @location(0) vec4<f32> {
     let uv = input.position.xy * frame.render_target_size.zw;
     let sampled_depth = textureSample(float_z, float_z_sampler, uv).x;
-    let depth = frame.z_near.x / max(abs(sampled_depth), 0.0);
+    let depth = frame.z_near.x / max(abs(sampled_depth), 1e-8);
     let fade = clamp((depth - input.uv_depth.z) * material.feather_parms.x, 0.0, 1.0);
     let color = textureSample(color_map, color_sampler, input.uv_depth.xy) * input.color;
     let height = textureSample(outdoor_map, outdoor_sampler, input.outdoor.xy).a;
