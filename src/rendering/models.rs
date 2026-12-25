@@ -484,8 +484,38 @@ impl LoadedModels {
             .map(|(name, geometry)| (name, geometries.add(geometry)))
             .collect();
         let mut models = BTreeMap::<String, BTreeMap<u8, Arc<ModelDraws>>>::new();
+        let mut ray_meshes = BTreeMap::new();
         for &(model, probe_index) in &requested {
             let source = &self.definition.model_geometry[model];
+            if super::hybrid::enabled() {
+                // Probe variants only change the raster reflection bindings.
+                // All placements share the full-detail geometry and base color.
+                let id = geometry[model].id();
+                ray_meshes.entry(id).or_insert_with(|| {
+                    let mut rays = super::hybrid::scene::Mesh::new(id);
+                    let buffers = geometries.get(id).expect("loaded model streams");
+                    for surface in &source.lods[0].surfaces {
+                        let definition = &self.materials[&surface.material_file];
+                        if !definition.has_camera_pass()
+                            || definition.world_pass() == NativeWorldPass::Translucent
+                        {
+                            continue;
+                        }
+                        let (material, state) =
+                            &bound[&(surface.material_file.as_str(), probe_index)];
+                        rays.model_surface(
+                            buffers,
+                            surface.vertex_byte_offset,
+                            surface.vertex_count,
+                            surface.first_index,
+                            surface.tri_count * 3,
+                            material.id(),
+                            state.alpha_cutoff,
+                        );
+                    }
+                    rays.finish()
+                });
+            }
             models.entry(model.to_owned()).or_default().insert(
                 probe_index,
                 Arc::new(ModelDraws {
@@ -542,6 +572,9 @@ impl LoadedModels {
             let model = models[placement.model.as_str()][&placement.reflection_probe_index].clone();
             let bounds = self.definition.model_geometry[&placement.model].bounds;
             let pose = placement.transform();
+            let fixture = super::hybrid::enabled()
+                .then(|| super::hybrid::Fixture::for_model(&placement.model))
+                .flatten();
             let owner = commands
                 .spawn((
                     ChildOf(root),
@@ -551,6 +584,12 @@ impl LoadedModels {
                     Name::new(placement.model),
                 ))
                 .id();
+            if let Some(fixture) = fixture {
+                commands.entity(owner).insert(fixture);
+            }
+            if let Some(Some(mesh)) = ray_meshes.get(&model.geometry.id()) {
+                commands.entity(owner).insert(mesh.clone());
+            }
             let mut instance = StaticModelInstance {
                 source_index: source_index as u32,
                 primary_light_index: placement.primary_light_index,

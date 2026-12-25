@@ -1,6 +1,9 @@
-use super::{Action, Binding, ControlSettings, PressMode, settings::SettingsStore};
+use super::{Action, Binding, ControlSettings, DlssMode, PressMode, settings::SettingsStore};
 mod neural_rendering;
-use crate::GameState;
+use crate::{
+    GameState,
+    rendering::{GraphicsSupport, hybrid::Mode},
+};
 use bevy::{
     input::{
         InputSystems,
@@ -36,15 +39,45 @@ fn menu_text(value: impl Into<String>, size: f32, font: &MenuFont) -> impl Bundl
 #[derive(Resource, Default)]
 pub(crate) struct ControlMenu {
     pub capturing: Option<Action>,
-    pub page: Option<usize>,
+    tab: Option<Tab>,
+    page: usize,
     pub selected: usize,
     pub notice: String,
     pub revision: u64,
     pub handled_input: bool,
-    audio: bool,
+    support: GraphicsSupport,
     pointer_choice: Option<Choice>,
     pending_action: Option<crate::frontend::FrontendAction>,
 }
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Graphics,
+    Audio,
+    Controls,
+}
+
+impl Tab {
+    const ALL: [Self; 3] = [Self::Graphics, Self::Audio, Self::Controls];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Graphics => "GRAPHICS",
+            Self::Audio => "AUDIO",
+            Self::Controls => "CONTROLS",
+        }
+    }
+}
+
+impl ControlMenu {
+    fn show(&mut self, tab: Option<Tab>) {
+        self.tab = tab;
+        self.page = 0;
+        self.selected = usize::from(tab.is_none());
+        self.notice.clear();
+        self.revision += 1;
+    }
+}
+
 #[derive(Component)]
 struct MenuRoot;
 #[derive(Component)]
@@ -61,8 +94,11 @@ struct RowText(Choice);
 #[derive(Clone, Copy)]
 enum Choice {
     Resume,
-    Controls,
-    Audio,
+    Settings,
+    Tab(Tab),
+    Renderer,
+    Dlss,
+    Reconstruction,
     Master,
     Music,
     Effects,
@@ -85,26 +121,14 @@ enum Choice {
 }
 
 fn choices(menu: &ControlMenu) -> Vec<Choice> {
-    if menu.audio {
-        return vec![
-            Choice::Master,
-            Choice::Music,
-            Choice::Effects,
-            Choice::Dialogue,
-            Choice::Subtitles,
-            Choice::Back,
-        ];
+    use Choice::*;
+    match menu.tab {
+        None => return vec![Resume, Settings, Restart, MainMenu, Exit],
+        Some(self::Tab::Graphics) => return vec![Renderer, Dlss, Reconstruction, Back],
+        Some(self::Tab::Audio) => return vec![Master, Music, Effects, Dialogue, Subtitles, Back],
+        Some(self::Tab::Controls) => {}
     }
-    let Some(page) = menu.page else {
-        return vec![
-            Choice::Resume,
-            Choice::Controls,
-            Choice::Audio,
-            Choice::Restart,
-            Choice::MainMenu,
-            Choice::Exit,
-        ];
-    };
+    let page = menu.page;
     let mut rows = vec![
         Choice::Sensitivity,
         Choice::AdsSensitivity,
@@ -136,57 +160,86 @@ fn mode(mode: PressMode) -> &'static str {
         "Toggle"
     }
 }
-fn label(choice: Choice, settings: &ControlSettings) -> String {
+fn label(choice: Choice) -> &'static str {
     match choice {
-        Choice::Resume => "Resume game".into(),
-        Choice::Controls => "Controls".into(),
-        Choice::Audio => "Audio".into(),
-        Choice::Master => format!("Master Volume     {:.0}%", settings.audio.master * 100.),
-        Choice::Music => format!("Music Volume     {:.0}%", settings.audio.music * 100.),
-        Choice::Effects => format!("SFX Volume     {:.0}%", settings.audio.effects * 100.),
-        Choice::Dialogue => format!("Voice Volume     {:.0}%", settings.audio.dialogue * 100.),
-        Choice::Subtitles => format!(
-            "Subtitles     {}",
-            if settings.audio.subtitles {
-                "Enabled"
-            } else {
-                "Disabled"
-            }
-        ),
-        Choice::Restart => "Restart game".into(),
-        Choice::MainMenu => "Quit to menu".into(),
-        Choice::Exit => "Exit application".into(),
-        Choice::Sensitivity => format!(
-            "Mouse sensitivity                 {:.1}x",
-            settings.sensitivity
-        ),
-        Choice::AdsSensitivity => format!(
-            "ADS mouse sensitivity         {:.1}x",
-            settings.ads_sensitivity
-        ),
-        Choice::Invert => format!(
-            "Invert vertical mouse           {}",
-            if settings.invert_mouse_y { "On" } else { "Off" }
-        ),
-        Choice::AimMode => format!(
-            "Aim down sights                  {}",
-            mode(settings.aim_mode)
-        ),
-        Choice::CrouchMode => format!(
-            "Crouch                                 {}",
-            mode(settings.crouch_mode)
-        ),
-        Choice::SprintMode => format!(
-            "Sprint                                    {}",
-            mode(settings.sprint_mode)
-        ),
-        Choice::Bind(action) => format!("{}: {}", action.label(), settings.label(action)),
-        Choice::Previous => "Previous bindings".into(),
-        Choice::Next => "Next bindings".into(),
-        Choice::Defaults => "Restore default controls".into(),
-        Choice::Back => "Back".into(),
+        Choice::Resume => "Resume game",
+        Choice::Settings => "Settings",
+        Choice::Tab(tab) => tab.name(),
+        Choice::Renderer => "Ray tracing quality",
+        Choice::Dlss => "DLSS mode",
+        Choice::Reconstruction => "Ray Reconstruction",
+        Choice::Master => "Master volume",
+        Choice::Music => "Music volume",
+        Choice::Effects => "SFX volume",
+        Choice::Dialogue => "Voice volume",
+        Choice::Subtitles => "Subtitles",
+        Choice::Restart => "Restart game",
+        Choice::MainMenu => "Quit to menu",
+        Choice::Exit => "Exit application",
+        Choice::Sensitivity => "Mouse sensitivity",
+        Choice::AdsSensitivity => "ADS mouse sensitivity",
+        Choice::Invert => "Invert vertical mouse",
+        Choice::AimMode => "Aim down sights",
+        Choice::CrouchMode => "Crouch",
+        Choice::SprintMode => "Sprint",
+        Choice::Bind(action) => action.label(),
+        Choice::Previous => "Previous bindings",
+        Choice::Next => "Next bindings",
+        Choice::Defaults => "Restore default controls",
+        Choice::Back => "Back",
     }
 }
+
+fn value(choice: Choice, settings: &ControlSettings, support: GraphicsSupport) -> Option<String> {
+    let graphics = settings.graphics;
+    let toggle = |enabled| if enabled { "On" } else { "Off" };
+    Some(match choice {
+        Choice::Renderer => match graphics.renderer {
+            Mode::Original => "Off",
+            Mode::Balanced => "Balanced",
+            Mode::Quality => "Quality",
+            Mode::Ultra => "Ultra",
+        }
+        .into(),
+        Choice::Dlss if !support.dlss => "Unavailable".into(),
+        Choice::Dlss => match graphics.dlss {
+            DlssMode::Default => "Renderer default",
+            DlssMode::Off => "Off",
+            DlssMode::Dlaa => "DLAA",
+            DlssMode::Quality => "Quality",
+            DlssMode::Balanced => "Balanced",
+            DlssMode::Performance => "Performance",
+            DlssMode::UltraPerformance => "Ultra Performance",
+        }
+        .into(),
+        Choice::Reconstruction => {
+            if !support.reconstruction {
+                "Unavailable"
+            } else if graphics.renderer == Mode::Original {
+                "Requires RT"
+            } else if graphics.dlss == DlssMode::Off {
+                "Requires DLSS"
+            } else {
+                toggle(graphics.ray_reconstruction)
+            }
+        }
+        .into(),
+        Choice::Master => format!("{:.0}%", settings.audio.master * 100.),
+        Choice::Music => format!("{:.0}%", settings.audio.music * 100.),
+        Choice::Effects => format!("{:.0}%", settings.audio.effects * 100.),
+        Choice::Dialogue => format!("{:.0}%", settings.audio.dialogue * 100.),
+        Choice::Subtitles => toggle(settings.audio.subtitles).into(),
+        Choice::Sensitivity => format!("{:.1}x", settings.sensitivity),
+        Choice::AdsSensitivity => format!("{:.1}x", settings.ads_sensitivity),
+        Choice::Invert => toggle(settings.invert_mouse_y).into(),
+        Choice::AimMode => mode(settings.aim_mode).into(),
+        Choice::CrouchMode => mode(settings.crouch_mode).into(),
+        Choice::SprintMode => mode(settings.sprint_mode).into(),
+        Choice::Bind(action) => settings.label(action),
+        _ => return None,
+    })
+}
+
 pub(super) fn install(app: &mut App) {
     neural_rendering::install(app);
     let font = app
@@ -220,8 +273,9 @@ pub(super) fn install(app: &mut App) {
             .run_if(in_state(GameState::Paused)),
     );
 }
-fn open(mut menu: ResMut<ControlMenu>) {
+fn open(mut menu: ResMut<ControlMenu>, support: Option<Res<GraphicsSupport>>) {
     *menu = ControlMenu {
+        support: support.as_deref().copied().unwrap_or_default(),
         revision: menu.revision.wrapping_add(1),
         ..default()
     };
@@ -229,6 +283,7 @@ fn open(mut menu: ResMut<ControlMenu>) {
 pub(super) fn reset(world: &mut World) {
     let mut menu = world.resource_mut::<ControlMenu>();
     *menu = ControlMenu {
+        support: menu.support,
         revision: menu.revision.wrapping_add(1),
         ..default()
     };
@@ -287,118 +342,96 @@ fn rebuild(
             BackgroundColor(Color::linear_rgba(0., 0., 0., 0.62)),
         ))
         .with_children(|parent| {
-            parent
-                .spawn((
-                    MenuItems,
-                    Visibility::Inherited,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: percent(50.),
-                        top: units(100.),
-                        width: units(550.),
-                        height: units(580.),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: units(2.),
-                        ..default()
-                    },
-                    UiTransform::from_translation(Val2::new(units(-530.), px(0.))),
-                ))
-                .with_children(|parent| {
-                    let title =
-                        menu.page
-                            .map_or(if menu.audio { "AUDIO" } else { "PAUSED" }.into(), |p| {
-                                format!(
-                                    "CONTROLS   {} / {}",
-                                    p + 1,
-                                    Action::ALL.len().div_ceil(PAGE_SIZE)
-                                )
-                            });
-                    parent.spawn((
-                        menu_text(title, 54., &font),
-                        Node {
-                            width: units(550.),
-                            height: units(58.),
-                            flex_shrink: 0.,
-                            ..default()
-                        },
-                    ));
-                    parent.spawn((
-                        menu_text("Origins - Excavation Site 64", 30., &font),
-                        TextColor(Color::linear_rgb(0.7, 0.7, 0.7)),
-                        Node {
-                            width: units(550.),
-                            height: units(38.),
-                            flex_shrink: 0.,
-                            ..default()
-                        },
-                    ));
-                    for (index, choice) in choices(&menu).into_iter().enumerate() {
-                        parent
-                            .spawn((
-                                UiButton,
-                                Hovered::default(),
-                                MenuRow { index, choice },
-                                Node {
-                                    height: units(if menu.page.is_some() { 23. } else { 32. }),
-                                    flex_shrink: 0.,
-                                    align_items: AlignItems::Center,
-                                    padding: UiRect::axes(units(8.), px(0.)),
-                                    ..default()
-                                },
-                                BackgroundColor(Color::NONE),
-                            ))
-                            .with_children(|row| {
-                                row.spawn((
-                                    menu_text(
-                                        label(choice, &settings),
-                                        if menu.page.is_some() { 23. } else { 32. },
-                                        &font,
-                                    ),
-                                    RowText(choice),
-                                    Node {
-                                        width: units(525.),
-                                        height: units(if menu.page.is_some() { 23. } else { 32. }),
-                                        flex_shrink: 0.,
-                                        ..default()
-                                    },
-                                ));
-                            });
-                    }
-                    parent.spawn((
-                        menu_text("", 22., &font),
-                        TextColor(Color::linear_rgb(1., 0.65, 0.25)),
-                        MenuNotice,
-                        Node {
-                            width: units(550.),
-                            min_height: units(60.),
-                            flex_shrink: 0.,
-                            ..default()
-                        },
-                    ));
-                });
+            let controls = menu.tab == Some(Tab::Controls);
+            let title = if menu.tab.is_some() { "SETTINGS" } else { "PAUSED" };
             parent.spawn((
                 MenuItems,
-                Visibility::Inherited,
-                menu_text(
-                    "ENTER  Select       ESC  Back       Arrow Keys  Navigate",
-                    22.,
-                    &font,
-                ),
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: percent(50.),
-                    top: units(680.),
-                    width: units(900.),
-                    height: units(30.),
-                    ..default()
-                },
-                UiTransform::from_translation(Val2::new(units(-530.), px(0.))),
+                menu_text(title, 48., &font),
+                Node {position_type: PositionType::Absolute, left:percent(7.), top:units(28.), ..default()},
             ));
-            if let Ok(nr) = nr.single() {
-                parent.spawn(neural_rendering::panel(&font, nr));
+            if let Some(active) = menu.tab {
+                parent.spawn((
+                    MenuItems,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: percent(7.), top: units(90.), width: percent(86.), height: units(44.),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.04,0.045,0.05,0.9)),
+                )).with_children(|bar| {
+                    for tab in Tab::ALL {
+                        bar.spawn((
+                            tab, UiButton, Hovered::default(),
+                            Node {
+                                width:percent(100./3.),height:percent(100.),
+                                align_items:AlignItems::Center,justify_content:JustifyContent::Center,
+                                border: UiRect::bottom(units(3.)), ..default()
+                            },
+                            BorderColor::all(if active == tab {Color::srgb(1.,0.49,0.08)} else {Color::NONE}),
+                            BackgroundColor(Color::NONE),
+                        )).with_child((menu_text(tab.name(), 26., &font), TextColor(if active == tab {Color::srgb(1.,0.69,0.32)} else {Color::WHITE})));
+                    }
+                });
+            } else {
+                parent.spawn((MenuItems,menu_text("Origins - Excavation Site 64",28.,&font),
+                    Node {position_type:PositionType::Absolute,left:percent(7.),top:units(86.),..default()}));
+            }
+            let height = if controls {23.} else {45.};
+            let size = if controls {21.} else {27.};
+            parent.spawn((
+                MenuItems,
+                Node {
+                    position_type:PositionType::Absolute, left:percent(7.), top:units(155.),
+                    width:percent(if controls { 70. } else { 52. }),
+                    flex_direction: FlexDirection::Column, row_gap:units(2.), ..default()
+                }
+            )).with_children(|list| {
+                for (index, choice) in choices(&menu).into_iter().enumerate() {
+                    list.spawn((
+                        UiButton, Hovered::default(), MenuRow { index, choice },
+                        Node {
+                            height:units(height), align_items:AlignItems::Center,
+                            justify_content:JustifyContent::SpaceBetween,
+                            padding:UiRect::axes(units(12.),px(0.)), ..default()
+                        },
+                        BackgroundColor(Color::NONE)
+                    )).with_children(|row| {
+                        row.spawn(menu_text(label(choice),size,&font));
+                        if let Some(text)=value(choice,&settings,menu.support) {
+                            row.spawn((RowText(choice),menu_text(text,size,&font)));
+                        }
+                    });
+                }
+                if menu.tab==Some(Tab::Graphics) {
+                    let hint = if std::env::var_os("ORIGINS_RENDERER").is_some() {
+                        "ORIGINS_RENDERER overrides the saved ray tracing preset."
+                    } else {
+                        "Restart the application to apply ray tracing and DLSS changes."
+                    };
+                    list.spawn((menu_text(hint,21.,&font),TextColor(Color::srgb(0.8,0.81,0.83)),
+                        Node{margin:UiRect::top(units(16.)),..default()}));
+                }
+                list.spawn((menu_text("",20.,&font),TextColor(Color::srgb(1.,0.69,0.32)),MenuNotice));
+            });
+            let footer = match menu.tab {
+                None => "ENTER   Select        ESC   Resume".to_owned(),
+                Some(Tab::Controls) => format!("TAB   Switch tab        ENTER   Select        ESC   Back          Bindings   {} / {}",menu.page+1,Action::ALL.len().div_ceil(PAGE_SIZE)),
+                _ => "TAB   Switch tab        LEFT / RIGHT   Adjust        ENTER   Select        ESC   Back".to_owned(),
+            };
+            parent.spawn((MenuItems,menu_text(footer,21.,&font),
+                Node{position_type:PositionType::Absolute,left:percent(7.),top:units(675.),..default()}));
+            if menu.tab==Some(Tab::Graphics) && let Ok(nr)=nr.single() {
+                parent.spawn(neural_rendering::panel(&font,nr));
             }
         });
 }
+
+fn cycle<T: Copy + PartialEq>(current: T, options: &[T], direction: f32) -> T {
+    let index = options.iter().position(|v| *v == current).unwrap();
+    let step = if direction < 0. { options.len() - 1 } else { 1 };
+    options[(index + step) % options.len()]
+}
+
 fn activate(
     choice: Choice,
     direction: f32,
@@ -413,15 +446,42 @@ fn activate(
         Choice::Restart => menu.pending_action = Some(crate::frontend::FrontendAction::Restart),
         Choice::MainMenu => menu.pending_action = Some(crate::frontend::FrontendAction::MainMenu),
         Choice::Exit => menu.pending_action = Some(crate::frontend::FrontendAction::Exit),
-        Choice::Controls => {
-            menu.page = Some(0);
-            menu.selected = 0;
-            menu.revision += 1;
+        Choice::Settings => menu.show(Some(Tab::Graphics)),
+        Choice::Tab(tab) => menu.show(Some(tab)),
+        Choice::Renderer => {
+            use Mode::*;
+            settings.graphics.renderer = cycle(
+                settings.graphics.renderer,
+                &[Original, Balanced, Quality, Ultra],
+                direction,
+            );
+            menu.notice.clear();
         }
-        Choice::Audio => {
-            menu.audio = true;
-            menu.selected = 0;
-            menu.revision += 1;
+        Choice::Dlss => {
+            use DlssMode::*;
+            if menu.support.dlss {
+                settings.graphics.dlss = cycle(
+                    settings.graphics.dlss,
+                    &[
+                        Default,
+                        Off,
+                        Dlaa,
+                        Quality,
+                        Balanced,
+                        Performance,
+                        UltraPerformance,
+                    ],
+                    direction,
+                );
+            }
+        }
+        Choice::Reconstruction => {
+            if menu.support.reconstruction
+                && settings.graphics.renderer != Mode::Original
+                && settings.graphics.dlss != DlssMode::Off
+            {
+                settings.graphics.ray_reconstruction = !settings.graphics.ray_reconstruction;
+            }
         }
         Choice::Master | Choice::Music | Choice::Effects | Choice::Dialogue => {
             let value = match choice {
@@ -459,28 +519,25 @@ fn activate(
             menu.notice.clear();
         }
         Choice::Previous => {
-            menu.page = menu.page.map(|p| p.saturating_sub(1));
+            menu.page = menu.page.saturating_sub(1);
             menu.selected = 0;
             menu.revision += 1;
         }
         Choice::Next => {
-            menu.page = menu.page.map(|p| p + 1);
+            menu.page += 1;
             menu.selected = 0;
             menu.revision += 1;
         }
         Choice::Defaults => {
-            let audio = settings.audio.clone();
-            *settings = ControlSettings::default();
-            settings.audio = audio;
+            *settings = ControlSettings {
+                audio: settings.audio.clone(),
+                graphics: settings.graphics,
+                ..default()
+            };
             store.force_save = true;
             menu.notice = "Default controls restored.".into();
         }
-        Choice::Back => {
-            menu.page = None;
-            menu.audio = false;
-            menu.selected = 0;
-            menu.revision += 1;
-        }
+        Choice::Back => menu.show(None),
     }
 }
 pub(crate) fn navigate(
@@ -501,9 +558,6 @@ pub(crate) fn navigate(
         return;
     }
     let pointer_choice = menu.pointer_choice.take();
-    if nr_panel.iter().any(|cursor| cursor.cursor_over()) {
-        return;
-    }
     #[cfg(feature = "dev-tools")]
     if validator.is_some_and(|controller| controller.owns_input()) {
         return;
@@ -511,12 +565,20 @@ pub(crate) fn navigate(
     if menu.capturing.is_some() || menu.handled_input {
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) && (menu.page.is_some() || menu.audio) {
-        menu.page = None;
-        menu.audio = false;
-        menu.selected = 0;
-        menu.revision += 1;
-        menu.handled_input = true;
+    if let Some(tab) = menu.tab {
+        if keys.just_pressed(KeyCode::Escape) {
+            menu.show(None);
+            menu.handled_input = true;
+            return;
+        }
+        if keys.just_pressed(KeyCode::Tab) {
+            let reverse = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+            menu.show(Some(cycle(tab, &Tab::ALL, if reverse { -1. } else { 1. })));
+            menu.handled_input = true;
+            return;
+        }
+    }
+    if nr_panel.iter().any(|cursor| cursor.cursor_over()) {
         return;
     }
     let choices = choices(&menu);
@@ -536,6 +598,9 @@ pub(crate) fn navigate(
             choice,
             Choice::Sensitivity
                 | Choice::AdsSensitivity
+                | Choice::Renderer
+                | Choice::Dlss
+                | Choice::Reconstruction
                 | Choice::Invert
                 | Choice::AimMode
                 | Choice::CrouchMode
@@ -565,7 +630,14 @@ pub(crate) fn navigate(
     }
     if mouse.just_pressed(MouseButton::Right) {
         let choice = choices[selected];
-        if matches!(choice, Choice::Sensitivity | Choice::AdsSensitivity) {
+        if matches!(
+            choice,
+            Choice::Sensitivity
+                | Choice::AdsSensitivity
+                | Choice::Renderer
+                | Choice::Dlss
+                | Choice::Reconstruction
+        ) {
             activate(
                 choice,
                 -1.,
@@ -597,11 +669,18 @@ pub(crate) fn navigate(
         frontend.write(action);
     }
 }
-fn pointer_activate(event: On<PointerPress>, rows: Query<&MenuRow>, mut menu: ResMut<ControlMenu>) {
-    if event.button == PointerButton::Primary
-        && menu.capturing.is_none()
-        && let Ok(row) = rows.get(event.entity)
-    {
+fn pointer_activate(
+    event: On<PointerPress>,
+    rows: Query<&MenuRow>,
+    tabs: Query<&Tab>,
+    mut menu: ResMut<ControlMenu>,
+) {
+    if event.button != PointerButton::Primary || menu.capturing.is_some() {
+        return;
+    }
+    if let Ok(tab) = tabs.get(event.entity) {
+        menu.pointer_choice = Some(Choice::Tab(*tab));
+    } else if let Ok(row) = rows.get(event.entity) {
         menu.selected = row.index;
         menu.pointer_choice = Some(row.choice);
     }
@@ -708,12 +787,15 @@ fn labels(
     settings: Res<ControlSettings>,
     store: Res<SettingsStore>,
     mut rows: Query<(&MenuRow, &mut BackgroundColor)>,
+    mut tabs: Query<(&Tab, &Hovered, &mut BackgroundColor), Without<MenuRow>>,
     mut texts: Query<(&RowText, &mut Text), Without<MenuNotice>>,
     mut notices: Query<&mut Text, With<MenuNotice>>,
 ) {
-    for (row, mut background) in &mut rows {
-        let color = if row.index == menu.selected {
-            Color::linear_rgba(0.85, 0.3, 0.02, 0.8)
+    for (tab, hovered, mut background) in &mut tabs {
+        let color = if Some(*tab) == menu.tab {
+            Color::srgba(0.58, 0.24, 0.025, 0.52)
+        } else if hovered.0 {
+            Color::srgba(1., 1., 1., 0.12)
         } else {
             Color::NONE
         };
@@ -721,9 +803,19 @@ fn labels(
             background.0 = color;
         }
     }
+    for (row, mut background) in &mut rows {
+        let color = if row.index == menu.selected {
+            Color::linear_rgba(0.85, 0.3, 0.02, 0.8)
+        } else {
+            Color::srgba(0.04, 0.045, 0.05, 0.74)
+        };
+        if background.0 != color {
+            background.0 = color;
+        }
+    }
     if settings.is_changed() {
         for (row, mut text) in &mut texts {
-            text.0 = label(row.0, &settings);
+            text.0 = value(row.0, &settings, menu.support).unwrap_or_default();
         }
     }
     for mut text in &mut notices {

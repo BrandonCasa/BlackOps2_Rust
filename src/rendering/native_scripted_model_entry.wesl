@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{NativeOutput, native_output};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_weapon_model_optic::native_optic_fragment;
 import package::rendering::native_weapon_model_staff::native_staff_fragment;
@@ -156,19 +157,19 @@ fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
 }
 
 @fragment
-fn fragment_crystal(input: ParallaxVaryings) -> @location(0) vec4<f32> { return shade_crystal(input); }
+fn fragment_crystal(input: ParallaxVaryings) -> NativeOutput { return native_output(shade_crystal(input)); }
 @fragment
 fn fragment_crystal_srgb(input: ParallaxVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_crystal(input)); }
 @fragment
-fn fragment_camo(input: ParallaxVaryings) -> @location(0) vec4<f32> { return shade_camo(input); }
+fn fragment_camo(input: ParallaxVaryings) -> NativeOutput { return native_output(shade_camo(input)); }
 @fragment
 fn fragment_camo_srgb(input: ParallaxVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_camo(input)); }
 @fragment
-fn fragment_disc(input: Varyings) -> @location(0) vec4<f32> { return shade_disc(input); }
+fn fragment_disc(input: Varyings) -> NativeOutput { return native_output(shade_disc(input)); }
 @fragment
 fn fragment_disc_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_disc(input)); }
 @fragment
-fn fragment_eyes(input: EyeVaryings) -> @location(0) vec4<f32> { return shade_eyes(input); }
+fn fragment_eyes(input: EyeVaryings) -> NativeOutput { return native_output(shade_eyes(input)); }
 @fragment
 fn fragment_eyes_srgb(input: EyeVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_eyes(input)); }
 
@@ -180,7 +181,7 @@ fn shade_emissive(input: Varyings, transparent: bool) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_emissive(input: Varyings) -> @location(0) vec4<f32> { return shade_emissive(input, false); }
+fn fragment_emissive(input: Varyings) -> NativeOutput { return native_output(shade_emissive(input, false)); }
 @fragment
 fn fragment_emissive_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_emissive(input, false)); }
 
@@ -195,7 +196,7 @@ fn vertex_scripted_mlv(input: VertexInput, @location(5) vertex_light: vec4<f32>)
 }
 
 @fragment
-fn fragment_emissive_transparent(input: Varyings) -> @location(0) vec4<f32> { return shade_emissive(input, true); }
+fn fragment_emissive_transparent(input: Varyings) -> NativeOutput { return native_output(shade_emissive(input, true)); }
 @fragment
 fn fragment_emissive_transparent_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_emissive(input, true)); }
 
@@ -290,11 +291,11 @@ fn shade_four(input: FourVaryings, fog: bool) -> vec4<f32> {
     return vec4<f32>(sqrt(lit * scene.world.hdr_control0.x), 1.0);
 }
 @fragment
-fn fragment_four_fog(input: FourVaryings) -> @location(0) vec4<f32> { return shade_four(input, true); }
+fn fragment_four_fog(input: FourVaryings) -> NativeOutput { return native_output(shade_four(input, true)); }
 @fragment
 fn fragment_four_fog_srgb(input: FourVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_four(input, true)); }
 @fragment
-fn fragment_four_nofog(input: FourVaryings) -> @location(0) vec4<f32> { return shade_four(input, false); }
+fn fragment_four_nofog(input: FourVaryings) -> NativeOutput { return native_output(shade_four(input, false)); }
 @fragment
 fn fragment_four_nofog_srgb(input: FourVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_four(input, false)); }
 
@@ -367,11 +368,11 @@ fn shade_falloff(input: FalloffVaryings, mode: u32) -> vec4<f32> {
     return vec4<f32>(sqrt(lit * scene.world.hdr_control0.x), alpha);
 }
 @fragment
-fn fragment_falloff(input: FalloffVaryings) -> @location(0) vec4<f32> { return shade_falloff(input, 0u); }
+fn fragment_falloff(input: FalloffVaryings) -> NativeOutput { return native_output(shade_falloff(input, 0u)); }
 @fragment
 fn fragment_falloff_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 0u)); }
 @fragment
-fn fragment_falloff_coverage(input: FalloffVaryings) -> @location(0) vec4<f32> { return shade_falloff(input, 1u); }
+fn fragment_falloff_coverage(input: FalloffVaryings) -> NativeOutput { return native_output(shade_falloff(input, 1u)); }
 @fragment
 fn fragment_falloff_coverage_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 1u)); }
 
@@ -381,11 +382,11 @@ fn shade_character(input: Varyings, controls: vec3<f32>) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_cloth(input: Varyings) -> @location(0) vec4<f32> { return shade_character(input, vec3<f32>(1.0)); }
+fn fragment_cloth(input: Varyings) -> NativeOutput { return native_output(shade_character(input, vec3<f32>(1.0))); }
 @fragment
 fn fragment_cloth_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_character(input, vec3<f32>(1.0))); }
 @fragment
-fn fragment_skin(input: Varyings) -> @location(0) vec4<f32> { return shade_character(input, phong_controls.xyz); }
+fn fragment_skin(input: Varyings) -> NativeOutput { return native_output(shade_character(input, phong_controls.xyz)); }
 @fragment
 fn fragment_skin_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_character(input, phong_controls.xyz)); }
 
@@ -395,7 +396,7 @@ fn shade_player_icon(input: Varyings) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_player_icon(input: Varyings) -> @location(0) vec4<f32> { return shade_player_icon(input); }
+fn fragment_player_icon(input: Varyings) -> NativeOutput { return native_output(shade_player_icon(input)); }
 @fragment
 fn fragment_player_icon_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_player_icon(input)); }
 
@@ -405,7 +406,7 @@ fn shade_viewmodel_transparent(input: Varyings) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_viewmodel_transparent(input: Varyings) -> @location(0) vec4<f32> { return shade_viewmodel_transparent(input); }
+fn fragment_viewmodel_transparent(input: Varyings) -> NativeOutput { return native_output(shade_viewmodel_transparent(input)); }
 @fragment
 fn fragment_viewmodel_transparent_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_viewmodel_transparent(input)); }
 
@@ -415,7 +416,7 @@ fn shade_flicker(input: Varyings) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_flicker(input: Varyings) -> @location(0) vec4<f32> { return shade_flicker(input); }
+fn fragment_flicker(input: Varyings) -> NativeOutput { return native_output(shade_flicker(input)); }
 @fragment
 fn fragment_flicker_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_flicker(input)); }
 
@@ -425,23 +426,23 @@ fn shade_emissive_multi(input: Varyings, alpha_test: bool) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_emissive_multi(input: Varyings) -> @location(0) vec4<f32> { return shade_emissive_multi(input, true); }
+fn fragment_emissive_multi(input: Varyings) -> NativeOutput { return native_output(shade_emissive_multi(input, true)); }
 @fragment
 fn fragment_emissive_multi_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_emissive_multi(input, true)); }
 @fragment
-fn fragment_emissive_multi_opaque(input: Varyings) -> @location(0) vec4<f32> { return shade_emissive_multi(input, false); }
+fn fragment_emissive_multi_opaque(input: Varyings) -> NativeOutput { return native_output(shade_emissive_multi(input, false)); }
 @fragment
 fn fragment_emissive_multi_opaque_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_emissive_multi(input, false)); }
 
 @fragment
-fn fragment_falloff_alpha(input: FalloffVaryings) -> @location(0) vec4<f32> { return shade_falloff(input, 2u); }
+fn fragment_falloff_alpha(input: FalloffVaryings) -> NativeOutput { return native_output(shade_falloff(input, 2u)); }
 @fragment
 fn fragment_falloff_alpha_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 2u)); }
 
 // PS61f120bd shares the three-layer blend and sqrt coverage with PSc21aa953,
 // but applies hdrAmount directly, without the angular falloff calculation.
 @fragment
-fn fragment_three_alpha(input: FalloffVaryings) -> @location(0) vec4<f32> { return shade_falloff(input, 3u); }
+fn fragment_three_alpha(input: FalloffVaryings) -> NativeOutput { return native_output(shade_falloff(input, 3u)); }
 @fragment
 fn fragment_three_alpha_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 3u)); }
 
@@ -452,7 +453,7 @@ fn shade_clan_tag(input: Varyings) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_clan_tag(input: Varyings) -> @location(0) vec4<f32> { return shade_clan_tag(input); }
+fn fragment_clan_tag(input: Varyings) -> NativeOutput { return native_output(shade_clan_tag(input)); }
 @fragment
 fn fragment_clan_tag_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_clan_tag(input)); }
 
@@ -462,11 +463,11 @@ fn shade_cloth_reveal(input: Varyings, alpha_test: bool) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_cloth_reveal(input: Varyings) -> @location(0) vec4<f32> { return shade_cloth_reveal(input, false); }
+fn fragment_cloth_reveal(input: Varyings) -> NativeOutput { return native_output(shade_cloth_reveal(input, false)); }
 @fragment
 fn fragment_cloth_reveal_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_cloth_reveal(input, false)); }
 @fragment
-fn fragment_cloth_reveal_cutout(input: Varyings) -> @location(0) vec4<f32> { return shade_cloth_reveal(input, true); }
+fn fragment_cloth_reveal_cutout(input: Varyings) -> NativeOutput { return native_output(shade_cloth_reveal(input, true)); }
 @fragment
 fn fragment_cloth_reveal_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_cloth_reveal(input, true)); }
 
@@ -492,27 +493,27 @@ fn shade_source_reveal_emission(input: Varyings, cutout: bool) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_source_hair(input: Varyings) -> @location(0) vec4<f32> { return shade_source_hair(input); }
+fn fragment_source_hair(input: Varyings) -> NativeOutput { return native_output(shade_source_hair(input)); }
 @fragment
 fn fragment_source_hair_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_hair(input)); }
 @fragment
-fn fragment_source_skin_cutout(input: Varyings) -> @location(0) vec4<f32> { return shade_source_skin_cutout(input); }
+fn fragment_source_skin_cutout(input: Varyings) -> NativeOutput { return native_output(shade_source_skin_cutout(input)); }
 @fragment
 fn fragment_source_skin_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_skin_cutout(input)); }
 @fragment
-fn fragment_source_cloth_emission(input: Varyings) -> @location(0) vec4<f32> { return shade_source_character_emission(input); }
+fn fragment_source_cloth_emission(input: Varyings) -> NativeOutput { return native_output(shade_source_character_emission(input)); }
 @fragment
 fn fragment_source_cloth_emission_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_character_emission(input)); }
 @fragment
-fn fragment_source_skin_emission(input: Varyings) -> @location(0) vec4<f32> { return shade_source_character_emission(input); }
+fn fragment_source_skin_emission(input: Varyings) -> NativeOutput { return native_output(shade_source_character_emission(input)); }
 @fragment
 fn fragment_source_skin_emission_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_character_emission(input)); }
 @fragment
-fn fragment_source_reveal_emission(input: Varyings) -> @location(0) vec4<f32> { return shade_source_reveal_emission(input, false); }
+fn fragment_source_reveal_emission(input: Varyings) -> NativeOutput { return native_output(shade_source_reveal_emission(input, false)); }
 @fragment
 fn fragment_source_reveal_emission_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_reveal_emission(input, false)); }
 @fragment
-fn fragment_source_reveal_emission_cutout(input: Varyings) -> @location(0) vec4<f32> { return shade_source_reveal_emission(input, true); }
+fn fragment_source_reveal_emission_cutout(input: Varyings) -> NativeOutput { return native_output(shade_source_reveal_emission(input, true)); }
 @fragment
 fn fragment_source_reveal_emission_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_reveal_emission(input, true)); }
 
@@ -571,11 +572,11 @@ fn shade_source_glass(input: CharacterExtendedVaryings) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_source_ember(input: CharacterExtendedVaryings) -> @location(0) vec4<f32> { return shade_source_ember(input); }
+fn fragment_source_ember(input: CharacterExtendedVaryings) -> NativeOutput { return native_output(shade_source_ember(input)); }
 @fragment
 fn fragment_source_ember_srgb(input: CharacterExtendedVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_ember(input)); }
 @fragment
-fn fragment_source_glass(input: CharacterExtendedVaryings) -> @location(0) vec4<f32> { return shade_source_glass(input); }
+fn fragment_source_glass(input: CharacterExtendedVaryings) -> NativeOutput { return native_output(shade_source_glass(input)); }
 @fragment
 fn fragment_source_glass_srgb(input: CharacterExtendedVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_glass(input)); }
 
@@ -586,11 +587,11 @@ fn shade_source_fritz(input: Varyings, cutout: bool) -> vec4<f32> {
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_source_fritz(input: Varyings) -> @location(0) vec4<f32> { return shade_source_fritz(input, false); }
+fn fragment_source_fritz(input: Varyings) -> NativeOutput { return native_output(shade_source_fritz(input, false)); }
 @fragment
 fn fragment_source_fritz_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_fritz(input, false)); }
 @fragment
-fn fragment_source_fritz_cutout(input: Varyings) -> @location(0) vec4<f32> { return shade_source_fritz(input, true); }
+fn fragment_source_fritz_cutout(input: Varyings) -> NativeOutput { return native_output(shade_source_fritz(input, true)); }
 @fragment
 fn fragment_source_fritz_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_fritz(input, true)); }
 
@@ -619,7 +620,7 @@ fn shade_source_cornea(input: CorneaVaryings) -> vec4<f32> {
         input0, sampler0, input1, sampler1, model_lighting, model_lighting_sampler);
 }
 @fragment
-fn fragment_source_cornea(input: CorneaVaryings) -> @location(0) vec4<f32> { return shade_source_cornea(input); }
+fn fragment_source_cornea(input: CorneaVaryings) -> NativeOutput { return native_output(shade_source_cornea(input)); }
 @fragment
 fn fragment_source_cornea_srgb(input: CorneaVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_cornea(input)); }
 
@@ -628,7 +629,7 @@ fn shade_staff(input: ParallaxVaryings) -> vec4<f32> {
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
         weapon_normal, weapon_normal_sampler, probe, probe_sampler);
 }
-@fragment fn fragment_staff(input: ParallaxVaryings) -> @location(0) vec4<f32> { return shade_staff(input); }
+@fragment fn fragment_staff(input: ParallaxVaryings) -> NativeOutput { return native_output(shade_staff(input)); }
 @fragment fn fragment_staff_srgb(input: ParallaxVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_staff(input)); }
 
 @group(2) @binding(24) var<uniform> optic_controls: vec4<f32>;
@@ -639,7 +640,7 @@ fn shade_optic(input: Varyings) -> vec4<f32> {
         input1, sampler1, input2, sampler2, input3, sampler3, model_lighting,
         model_lighting_sampler, probe, probe_sampler);
 }
-@fragment fn fragment_optic(input: Varyings) -> @location(0) vec4<f32> { return shade_optic(input); }
+@fragment fn fragment_optic(input: Varyings) -> NativeOutput { return native_output(shade_optic(input)); }
 @fragment fn fragment_optic_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_optic(input)); }
 @vertex fn vertex_single(input: FourInput) -> FourVaryings {
     let result = native_scripted_model_vertex(NativeModelVertexInput(input.position,
@@ -670,5 +671,5 @@ fn shade_single(input: FourVaryings) -> vec4<f32> {
     if !(alpha > 0.0) { discard; }
     return vec4<f32>(sqrt(lit * scene.world.hdr_control0.x), alpha);
 }
-@fragment fn fragment_single(input: FourVaryings) -> @location(0) vec4<f32> { return shade_single(input); }
+@fragment fn fragment_single(input: FourVaryings) -> NativeOutput { return native_output(shade_single(input)); }
 @fragment fn fragment_single_srgb(input: FourVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_single(input)); }

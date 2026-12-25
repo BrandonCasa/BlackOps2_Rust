@@ -81,13 +81,14 @@ bevy_world_serialization = { path = "vendor/bevy/crates/bevy_world_serialization
 
 [features]
 default = ["game"]
-game = ["dep:bevy", "dep:avian3d", "dep:bevy_input"]
+game = ["dep:bevy", "dep:avian3d", "dep:bevy_input", "dep:wgpu"]
 dev-tools = ["bevy/bevy_remote", "dep:interprocess"]
 profile-tracy = ["bevy/trace_tracy", "bevy/debug", "dep:tracy-client"]
 profile-tracy-memory = ["profile-tracy", "bevy/trace_tracy_memory"]
 profile-chrome = ["bevy/trace_chrome", "bevy/debug"]
 
 [dependencies]
+wgpu = { optional = true, version = "=30.0.1", default-features = false, features = ["vulkan", "wgsl"] }
 bevy = { optional = true, version = "=0.20.1", default-features = false, features = ["std", "debug", "async_executor", "multi_threaded", "bevy_asset", "bevy_scene", "bevy_gltf", "bevy_animation", "bevy_curve", "gltf_animation", "bevy_audio", "vorbis", "flac", "mp3", "wav", "png", "dds", "tga", "ktx2", "bevy_anti_alias", "dlss", "dlss_neural_rendering", "bevy_winit", "bevy_state", "bevy_ui", "bevy_ui_render", "bevy_ui_widgets", "ui_picking", "bevy_text", "default_font", "keyboard", "mouse", "tonemapping_luts", "bevy_log", "bevy_mikktspace", "reflect_auto_register", "zstd_rust"] }
 avian3d = { optional = true, version = "=0.8.0", default-features = false, features = ["3d", "parry-f32", "collider-from-mesh", "parallel", "enhanced-determinism", "xpbd_joints"] }
 bevy_input = { optional = true, version = "=0.20.1", features = ["serialize"] }

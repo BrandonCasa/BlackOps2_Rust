@@ -3,9 +3,10 @@ use bevy::prelude::*;
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;
-pub(crate) use dlss::reset_history;
+pub(crate) use dlss::{GraphicsSupport, reset_history};
 pub(crate) mod fog;
 pub(crate) mod frame;
+pub(crate) mod hybrid;
 pub(crate) mod light_grid;
 pub(crate) mod lighting;
 pub(crate) mod material;
@@ -50,6 +51,7 @@ impl Plugin for GameRenderingPlugin {
             shadow::ShadowPlugin,
         ))
         .add_plugins((
+            hybrid::HybridPlugin,
             native_film::NativeFilmPlugin,
             native_vision::NativeVisionPlugin,
             display::NativeDisplayPlugin,
@@ -90,7 +92,12 @@ impl Plugin for GameRenderingPlugin {
 }
 pub(crate) fn setup(
     mut commands: Commands,
+    settings: Res<crate::input::ControlSettings>,
+    device: Res<bevy::render::renderer::RenderDevice>,
+    gpu: Res<bevy::render::renderer::RenderAdapter>,
     dlss_supported: Option<Res<bevy::anti_alias::dlss::DlssSuperResolutionSupported>>,
+    reconstruction_supported: Option<Res<bevy::anti_alias::dlss::DlssRayReconstructionSupported>>,
+    adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
     neural_rendering: Option<
         Res<bevy::anti_alias::dlss::neural_rendering::DlssNeuralRenderingStatus>,
     >,
@@ -119,18 +126,19 @@ pub(crate) fn setup(
         bevy::audio::SpatialListener::new(0.2),
         Name::new("Origins camera"),
     ));
-    if dlss_supported.is_some() {
-        camera.insert(bevy::anti_alias::dlss::Dlss::<
-            bevy::anti_alias::dlss::DlssSuperResolutionFeature,
-        > {
-            perf_quality_mode: bevy::anti_alias::dlss::DlssPerfQualityMode::UltraPerformance,
-            reset: true,
-            ..default()
-        });
-        info!("DLSS Super Resolution: Ultra Performance");
-    } else {
-        warn!("DLSS Super Resolution unavailable; rendering at native resolution");
-    }
+    let graphics = settings.graphics;
+    let support = dlss::configure(
+        &mut camera,
+        graphics,
+        dlss_supported.is_some(),
+        reconstruction_supported.is_some()
+            && gpu
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::FRAGMENT_WRITABLE_STORAGE),
+        adapter.as_deref(),
+        &device,
+    );
     use bevy::anti_alias::dlss::neural_rendering::{
         DlssNeuralRendering, DlssNeuralRenderingStatus,
     };
@@ -139,11 +147,14 @@ pub(crate) fn setup(
         Some(DlssNeuralRenderingStatus::Ready)
     ) {
         camera.insert(DlssNeuralRendering {
-            style: 2, // Cinematic (third style).
+            style: graphics.neural_style.min(2),
+            preset: graphics.neural_preset.min(3),
+            intensity: graphics.neural_intensity.clamp(0., 1.),
             ..default()
         });
         info!("DLSS Neural Rendering enabled (F11 toggles)");
     }
+    commands.insert_resource(support);
 }
 
 fn source_camera_constants(

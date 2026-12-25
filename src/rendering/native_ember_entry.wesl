@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{NativeOutput, native_output};
 import package::rendering::native_world::{NativeWorldScene, NativeWorldObject, NativeWorldVertexInput};
 import package::rendering::native_world_ember::{NativeEmberMaterial, NativeEmberLighting,
     NativeEmberVaryings, native_ember_vertex, native_ember_fragment};
@@ -56,7 +57,7 @@ fn shade(input: Varyings) -> vec4<f32> {
         probe, probe_sampler, super_map, super_sampler, ember_map, ember_sampler);
 }
 @fragment
-fn fragment(input: Varyings) -> @location(0) vec4<f32> { return shade(input); }
+fn fragment(input: Varyings) -> NativeOutput { return native_output(shade(input)); }
 @fragment
 fn fragment_srgb(input: Varyings) -> @location(0) vec4<f32> {
     let encoded = shade(input);

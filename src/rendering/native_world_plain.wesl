@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
     NativeWorldScene, NativeWorldObject, NativeWorldVertexInput, NativeWorldVaryings,
@@ -171,6 +172,7 @@ fn native_world_diffuse_fragment(
     let light = fma(ambient_sample.rgb, vec3<f32>(ambient_reciprocal_alpha), directed_light);
     let colored = color_sample.rgb * input.color.rgb;
     let diffuse = colored * colored;
+    capture_diffuse(normal, diffuse);
     if blended {
         let fog_color = opacity * input.fog_color;
         let fog_delta = fma(light * diffuse, vec3<f32>(opacity), -fog_color);
@@ -201,6 +203,7 @@ fn native_world_plain_specular_reflection(
     let reflection_direction = fma(normal, vec3<f32>(-2.0 * dot(incident, normal)), incident);
     let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
     let gloss = specular_sample.a;
+    capture_gloss(gloss);
     let sample = textureSampleLevel(reflection_probe, reflection_sampler, reflection_direction, fma(-4.0, gloss, 4.0));
     let probe = (1.0 / (sample.a + 9.999999974752427e-07)) * sample.rgb;
     let coefficients = fma(vec4<f32>(gloss),
@@ -241,6 +244,7 @@ fn native_world_plain_specular_lighting(
     let reflection = reflected * reflection_light;
     let colored = color_sample.rgb * input.color.rgb;
     let diffuse = colored * colored;
+    capture_diffuse(normal, diffuse);
     let lit = fma(diffuse, diffuse_light, reflection);
     if blended {
         let fog_color = opacity * input.fog_color;
@@ -311,6 +315,7 @@ fn native_world_geometric_gloss_fragment(
     let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
     let color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
     let gloss = color.a;
+    capture_gloss(gloss);
     let probe_sample = textureSampleLevel(reflection_probe, reflection_sampler, direction, fma(-4.0, gloss, 4.0));
     let probe = (1.0 / (probe_sample.a + 9.999999974752427e-07)) * probe_sample.rgb;
     let strength = fma(gloss, min(fresnel, gloss * 0.4749999940395355),

@@ -16,6 +16,7 @@ use std::{
 pub(crate) struct LoadingPlayback {
     pub done: bool,
     pub skippable: bool,
+    pub first_frame: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     video: Option<Video>,
 }
 #[derive(Resource, serde::Deserialize)]
@@ -309,19 +310,14 @@ fn advance(
 fn close(
     mut commands: Commands,
     mut playback: ResMut<LoadingPlayback>,
-    mut cameras: Query<
-        (&mut Camera, Option<&mut bevy::anti_alias::dlss::Dlss>),
-        With<crate::rendering::GameCamera>,
-    >,
+    mut cameras: Query<&mut Camera, With<crate::rendering::GameCamera>>,
     mut windows: Query<&mut Window>,
 ) {
     *playback = LoadingPlayback::default();
-    for (mut camera, dlss) in &mut cameras {
+    for mut camera in &mut cameras {
         camera.is_active = true;
-        if let Some(mut dlss) = dlss {
-            dlss.reset = true;
-        }
     }
+    commands.queue(crate::rendering::reset_history);
     for mut window in &mut windows {
         window.focused = true;
     }

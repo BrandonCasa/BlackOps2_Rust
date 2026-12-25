@@ -51,9 +51,9 @@ pub(super) fn panel(font: &MenuFont, nr: &DlssNeuralRendering) -> impl Bundle {
         RelativeCursorPosition::default(),
         Node {
             position_type: PositionType::Absolute,
-            right: units(32.),
-            top: units(100.),
-            width: units(300.),
+            right: percent(7.),
+            top: units(165.),
+            width: percent(30.),
             padding: UiRect::all(units(16.)),
             flex_direction: FlexDirection::Column,
             row_gap: units(14.),
@@ -135,6 +135,7 @@ fn change(
     mut thumbs: Query<&mut Node, With<SliderThumb>>,
     mut cameras: Query<&mut DlssNeuralRendering, With<GameCamera>>,
     mut commands: Commands,
+    mut settings: ResMut<crate::input::ControlSettings>,
 ) {
     let Ok((field, range, drag)) = controls.get(event.source) else {
         return;
@@ -159,6 +160,9 @@ fn change(
             Field::Style => nr.style = value.round() as u32,
         }
         nr.reset = true;
+        settings.graphics.neural_preset = nr.preset;
+        settings.graphics.neural_style = nr.style;
+        settings.graphics.neural_intensity = nr.intensity;
     }
 }
 

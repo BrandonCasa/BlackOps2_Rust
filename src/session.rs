@@ -172,6 +172,7 @@ fn finish_starting_session(
         Option<&crate::rendering::animated_models::NativeSkinPalette>,
     )>,
     mut cinematic: ResMut<crate::cinematics::LoadingPlayback>,
+    mut cameras: Query<&mut Camera, With<crate::rendering::GameCamera>>,
     mut next: ResMut<NextState<GameState>>,
 ) {
     cinematic.skippable = false;
@@ -192,6 +193,15 @@ fn finish_starting_session(
             .any(|rig| !rig.ready || (!rig.arms && !rig.attached))
     {
         return;
+    }
+    // Warm the actual scene behind the intro. Asset readiness alone does not
+    // mean the native draws, DLSS inputs and film pipelines have run.
+    if let Ok(mut camera) = cameras.single_mut() {
+        camera.is_active = true;
+        let ready = cinematic.first_frame.get_or_insert_with(Default::default);
+        if !ready.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
     }
     cinematic.skippable = true;
     if !cinematic.done {

@@ -45,6 +45,7 @@ pub(crate) struct NativeMainPass;
 #[derive(Component)]
 pub(crate) struct NativeSceneColor {
     pub image: CachedTexture,
+    pub gbuffer: Option<super::hybrid::gbuffer::GBuffer>,
     pub size: UVec2,
 }
 
@@ -65,6 +66,7 @@ impl NativeSceneColor {
 /// Full-resolution encoded E for the source film and later UI camera.
 #[derive(Resource)]
 pub(crate) struct NativeEncodedScene {
+    pub ready: bool,
     pub image: CachedTexture,
     pub size: UVec2,
 }
@@ -170,6 +172,7 @@ impl Plugin for NativeFramePlugin {
                         snapshot_scene,
                         render_water,
                         resolve_water_float_z,
+                        super::hybrid::trace.run_if(super::hybrid::enabled),
                         super::native::render_ordered::<
                             { super::native::NativeWorldPass::Translucent as u8 },
                         >,
@@ -322,15 +325,15 @@ pub(crate) fn maintain_float_z(
 fn extract_native_target_format(
     cameras: Extract<
         Query<
-            (RenderEntity, Has<bevy::anti_alias::dlss::Dlss>),
+            (RenderEntity, super::dlss::HasDlss),
             Or<(With<NativeRenderView>, With<super::display::GameUiCamera>)>,
         >,
     >,
     mut commands: Commands,
     mut formats: ResMut<CameraMainPassTextureFormats>,
 ) {
-    for (entity, dlss) in &cameras {
-        let format = if dlss {
+    for (entity, (sr, rr)) in &cameras {
+        let format = if sr || rr {
             TextureFormat::Rgba16Float
         } else {
             TextureFormat::Rgba8Unorm
@@ -395,11 +398,15 @@ fn prepare_source_color(
     if previous.is_none_or(|previous| previous.size != size) {
         commands.entity(entity).insert(NativeSceneColor {
             image: cache.get(&device, descriptor.clone()),
+            gbuffer: super::hybrid::enabled().then(|| {
+                super::hybrid::gbuffer::GBuffer::new(&device, &mut cache, descriptor.size)
+            }),
             size,
         });
     }
     if encoded.as_ref().is_none_or(|encoded| encoded.size != size) {
         commands.insert_resource(NativeEncodedScene {
+            ready: false,
             image: cache.get(
                 &device,
                 TextureDescriptor {
@@ -433,18 +440,15 @@ pub(crate) fn render_native_opaque(
         ClearColorConfig::None => Color::BLACK,
         ClearColorConfig::Default => clear.0,
     };
-    let attachments = [Some(RenderPassColorAttachment {
-        view: &color.image.default_view,
-        depth_slice: None,
-        resolve_target: None,
-        ops: Operations {
-            load: LoadOp::Clear(clear.to_linear().into()),
-            store: StoreOp::Store,
-        },
-    })];
+    let mut attachments = color.material_attachments(true);
+    attachments[0].as_mut().unwrap().ops.load = LoadOp::Clear(clear.to_linear().into());
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
         label: Some("T6 UNORM8 opaque scene"),
-        color_attachments: &attachments,
+        color_attachments: if color.gbuffer.is_some() {
+            &attachments
+        } else {
+            &attachments[..1]
+        },
         depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
         timestamp_writes: None,
         occlusion_query_set: None,
@@ -747,7 +751,7 @@ fn prepare_frame_groups(
             &ViewTarget,
             &NativeSceneColor,
             Option<&PreparedNativeFrame>,
-            Has<bevy::anti_alias::dlss::Dlss>,
+            super::dlss::HasDlss,
         ),
         With<NativeRenderView>,
     >,
@@ -755,7 +759,8 @@ fn prepare_frame_groups(
     if pipeline.fullscreen.is_none() {
         pipeline.fullscreen = Some(fullscreen.clone());
     }
-    for (entity, float_z, depth, target, color, previous, dlss) in &views {
+    for (entity, float_z, depth, target, color, previous, (sr, rr)) in &views {
+        let dlss = sr || rr;
         let Some(image) = images.get(float_z.float_z) else {
             continue;
         };
@@ -890,14 +895,15 @@ fn snapshot_scene(
         &NativeSceneColor,
         &NativeDepthImage,
         Option<&PreparedWaterView>,
-        Has<bevy::anti_alias::dlss::Dlss>,
+        super::dlss::HasDlss,
     )>,
     images: Res<RenderAssets<GpuImage>>,
     distortion: Res<super::native_effect::DistortionPhases>,
     mut ctx: RenderContext,
 ) {
-    let (view, target, frame, water, dlss) = view.into_inner();
-    if !dlss
+    let (view, target, frame, water, (sr, rr)) = view.into_inner();
+    if !sr
+        && !rr
         && !water.is_some_and(PreparedWaterView::has_draws)
         && distortion
             .0
@@ -934,13 +940,26 @@ fn snapshot_scene(
 }
 
 fn encode_scene(
-    view: ViewQuery<(&ViewTarget, &NativeSceneColor, &PreparedNativeFrame), With<NativeRenderView>>,
-    encoded: Option<Res<NativeEncodedScene>>,
+    view: ViewQuery<
+        (
+            &ViewTarget,
+            &NativeSceneColor,
+            &PreparedNativeFrame,
+            &ExtractedView,
+            Option<&super::dlss::DlssInputs>,
+        ),
+        With<NativeRenderView>,
+    >,
+    opaque: Res<ViewBinnedRenderPhases<Opaque3d>>,
+    encoded: Option<ResMut<NativeEncodedScene>>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, color, prepared) = view.into_inner();
-    let Some(encoded) = encoded else { return };
+    let (target, color, prepared, view, dlss) = view.into_inner();
+    let Some(mut encoded) = encoded else { return };
+    if prepared.linear && !dlss.is_some_and(|inputs| inputs.rendered) {
+        return;
+    }
     let source_id = if prepared.linear {
         target.main_texture_view().id()
     } else {
@@ -956,6 +975,15 @@ fn encode_scene(
     else {
         return;
     };
+    if !encoded.ready {
+        encoded.ready = opaque.get(&view.retained_view_entity).is_some_and(|phase| {
+            !phase.non_mesh_items.is_empty()
+                && phase
+                    .non_mesh_items
+                    .keys()
+                    .all(|(key, _)| cache.get_render_pipeline(key.pipeline).is_some())
+        });
+    }
     let attachments = [Some(RenderPassColorAttachment {
         view: &encoded.image.default_view,
         depth_slice: None,

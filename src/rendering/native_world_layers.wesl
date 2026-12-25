@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
     NativeWorldScene, NativeWorldObject, NativeWorldVertexInput,
@@ -85,6 +86,7 @@ fn native_world_layer_probe(
     reflection_probe: texture_cube<f32>,
     reflection_sampler: sampler,
 ) -> NativeWorldLayerProbe {
+    capture_gloss(gloss);
     let incident = inverseSqrt(dot(input.eye_to_vertex, input.eye_to_vertex)) * input.eye_to_vertex;
     let direction = fma(normal, vec3<f32>(-2.0 * dot(incident, normal)), incident);
     let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
@@ -119,6 +121,7 @@ fn native_world_layer_lighting(
     // Blend authored colors before their original square transfer. There is no
     // primary vertex RGB tint and no transparency in either of these programs.
     let diffuse = color_gamma * color_gamma;
+    capture_diffuse(normal, diffuse);
     let lit = fma(diffuse, diffuse_light, reflected * reflection_light);
     let fogged = fma(vec3<f32>(input.normal_fog.w), lit - input.fog_color, input.fog_color);
     // Same original encoded-target contract as native_world_fragment.

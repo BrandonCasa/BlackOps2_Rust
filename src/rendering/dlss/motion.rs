@@ -1,11 +1,10 @@
 //! Object velocities reuse the native renderer's visible, validated draw lists.
-use super::DlssInputs;
+use super::{DlssInputs, WithDlss};
 use crate::rendering::{
     native::{NativeWorldObject, NativeWorldScene, NativeWorldState},
     skinning::PreparedSkin,
 };
 use bevy::{
-    anti_alias::dlss::Dlss,
     core_pipeline::prepass::ViewPrepassTextures,
     mesh::VertexBufferLayout,
     platform::collections::HashMap,
@@ -275,7 +274,7 @@ pub(super) fn prepare(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
-    views: Query<&ViewPrepassTextures, With<Dlss>>,
+    views: Query<&ViewPrepassTextures, WithDlss>,
 ) {
     if motion.draws.is_empty() {
         return;
@@ -298,7 +297,7 @@ pub(super) fn prepare(
 }
 
 pub(super) fn render(
-    view: ViewQuery<(&ViewPrepassTextures, &DlssInputs), With<Dlss>>,
+    view: ViewQuery<(&ViewPrepassTextures, &DlssInputs), WithDlss>,
     motion: Res<NativeMotion>,
     skins: Query<&PreparedSkin>,
     cache: Res<PipelineCache>,

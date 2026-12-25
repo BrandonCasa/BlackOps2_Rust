@@ -456,6 +456,8 @@ impl LoadedWorld {
             };
             let first = model.start_surf_index as usize;
             let mut decal_receivers = Vec::new();
+            let mut rays =
+                super::hybrid::enabled().then(|| super::hybrid::scene::Mesh::new(geometry.id()));
             for surface in &world.surfaces[first..first + model.surface_count] {
                 if surface.flags & 8 != 0
                     && self.materials[&surface.material_file].world_shadow_only()
@@ -512,6 +514,29 @@ impl LoadedWorld {
                         surface.source_surface_index as usize,
                     ));
                 }
+                let pass = self.materials[&surface.material_file].world_pass();
+                if let Some(rays) = &mut rays
+                    && (pass != NativeWorldPass::Translucent || bound_water.contains_key(&key))
+                {
+                    use super::hybrid::materials::MaterialKey;
+                    let material = if let Some((material, state)) = bound_water.get(&key) {
+                        (MaterialKey::Water(material.id()), state.alpha_cutoff)
+                    } else {
+                        let (material, state) = &bound[&key];
+                        (
+                            MaterialKey::World(material.id(), state.alpha_cutoff),
+                            state.alpha_cutoff,
+                        )
+                    };
+                    rays.world_surface(
+                        &decal_world.primary,
+                        &decal_world.indices,
+                        surface.vertex_data_offset0,
+                        surface.base_index,
+                        surface.tri_count * 3,
+                        Some(material),
+                    );
+                }
                 if let Some((material, state)) = bound_water.get(&key) {
                     entity.insert(NativeWaterSurface {
                         geometry: geometry.clone(),
@@ -542,7 +567,7 @@ impl LoadedWorld {
                         );
                     }
                     entity.insert(NativeWorldSurface {
-                        pass: self.materials[&surface.material_file].world_pass(),
+                        pass,
                         // 00442ec0 retains the material key and replaces primary light.
                         // 004438b0 sorts the packed unsigned key; source index breaks ties.
                         sort_key: (surface.material_draw_surf & 0xfff0_0fff_fe00_ffff)
@@ -577,8 +602,32 @@ impl LoadedWorld {
             if !decal_receivers.is_empty() {
                 decal_world.receivers.push(decal_receivers);
             }
+            if let Some(mesh) = rays.and_then(super::hybrid::scene::Mesh::finish) {
+                commands.entity(owner).insert(mesh);
+            }
         }
         if !shadow_draws.is_empty() {
+            if super::hybrid::enabled() {
+                let mut rays = super::hybrid::scene::Mesh::new(geometry.id());
+                for draw in &shadow_draws {
+                    rays.world_surface(
+                        &decal_world.primary,
+                        &decal_world.indices,
+                        draw.primary_offset,
+                        draw.first_index,
+                        draw.index_count,
+                        None,
+                    );
+                }
+                if let Some(mesh) = rays.finish() {
+                    commands.spawn((
+                        ChildOf(root),
+                        Transform::IDENTITY,
+                        Visibility::Inherited,
+                        mesh,
+                    ));
+                }
+            }
             commands
                 .entity(root)
                 .insert(super::shadow::gpu::ShadowCasters {

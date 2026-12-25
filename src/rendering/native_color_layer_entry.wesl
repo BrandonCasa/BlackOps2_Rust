@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{NativeOutput, native_output};
 import package::rendering::native_world::{
     NativeWorldScene, NativeWorldObject, NativeWorldVertexInput,
 };
@@ -90,8 +91,8 @@ fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
 }
 
 @fragment
-fn fragment_multiply(input: Varyings) -> @location(0) vec4<f32> {
-    return shade_multiply(input);
+fn fragment_multiply(input: Varyings) -> NativeOutput {
+    return native_output(shade_multiply(input));
 }
 
 @fragment
@@ -100,8 +101,8 @@ fn fragment_multiply_srgb(input: Varyings) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fragment_blend(input: Varyings) -> @location(0) vec4<f32> {
-    return shade_blend(input);
+fn fragment_blend(input: Varyings) -> NativeOutput {
+    return native_output(shade_blend(input));
 }
 
 @fragment
@@ -110,8 +111,8 @@ fn fragment_blend_srgb(input: Varyings) -> @location(0) vec4<f32> {
 }
 
 @fragment
-fn fragment_add(input: Varyings) -> @location(0) vec4<f32> {
-    return shade_add(input);
+fn fragment_add(input: Varyings) -> NativeOutput {
+    return native_output(shade_add(input));
 }
 
 @fragment

@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{capture_diffuse};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{NativeWorldScene, NativeWorldObject, NativeWorldVertexInput};
 import package::rendering::native_world_layers::{
@@ -264,6 +265,7 @@ fn native_world_diffuse_layer_lighting(
     let ambient_sample = textureSample(lightmap_secondary, lightmap_sampler, uv * vec2<f32>(1.0, 0.3333333432674408));
     let light = fma(ambient_sample.rgb, vec3<f32>(1.0 / (ambient_sample.a + 9.999999974752427e-07)), directed_light);
     let diffuse = color_gamma * color_gamma;
+    capture_diffuse(normal, diffuse);
     let fog_delta = fma(diffuse, light, -input.fog_color);
     let fogged = fma(vec3<f32>(input.normal_fog.w), fog_delta, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), 1.0);

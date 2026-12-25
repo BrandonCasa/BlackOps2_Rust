@@ -92,6 +92,8 @@ fn init_pipeline(mut commands: Commands, shader: Res<SkinShader>, cache: Res<Pip
 #[derive(Component)]
 pub(crate) struct PreparedSkin {
     pub vertices: Buffer,
+    /// Changes only when the GPU writes a new pose, never for placement alone.
+    pub(super) pose_revision: u32,
     pub previous_vertices: Option<Buffer>,
     pub previous_pose_valid: bool,
     last_frame: Option<u32>,
@@ -133,7 +135,10 @@ impl PreparedSkin {
         let vertices = device.create_buffer(&BufferDescriptor {
             label: Some("native instance skinned PACKED32"),
             size: u64::from(vertex_count) * 32,
-            usage: BufferUsages::STORAGE | BufferUsages::VERTEX | BufferUsages::COPY_SRC,
+            usage: BufferUsages::STORAGE
+                | BufferUsages::VERTEX
+                | BufferUsages::COPY_SRC
+                | blas_input(),
             mapped_at_creation: false,
         });
         let mut uniforms = DynamicUniformBuffer::default();
@@ -174,6 +179,7 @@ impl PreparedSkin {
         Self {
             geometry_key: (source.id(), lod),
             vertices,
+            pose_revision: 0,
             previous_vertices: motion_history.then(|| {
                 device.create_buffer(&BufferDescriptor {
                     label: Some("native previous skinned pose"),
@@ -209,7 +215,15 @@ impl PreparedSkin {
     }
 }
 
-fn skin(
+fn blas_input() -> BufferUsages {
+    if super::hybrid::enabled() {
+        BufferUsages::BLAS_INPUT
+    } else {
+        BufferUsages::empty()
+    }
+}
+
+pub(super) fn skin(
     mut context: RenderContext,
     cache: Res<PipelineCache>,
     pipeline: Res<SkinningPipeline>,
@@ -259,6 +273,7 @@ fn skin(
             pass.dispatch_workgroups(workgroups, 1, 1);
         }
         instance.ready = true;
+        instance.pose_revision = instance.pose_revision.wrapping_add(1);
         instance.last_frame = Some(frame.0);
     }
 }
@@ -274,6 +289,7 @@ pub(crate) struct PreparedAnimatedModel {
     pub indices: Buffer,
     blends: Buffer,
     pub lods: Vec<SkinLod>,
+    pub(super) ray_uvs: Vec<std::sync::Arc<[Vec<u32>]>>,
     bones: usize,
 }
 
@@ -313,6 +329,16 @@ impl RenderAsset for PreparedAnimatedModel {
         _: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<AnimatedModel>> {
         let lods = source.definition.lods.iter().map(skin_lod).collect();
+        let ray_uvs = if super::hybrid::enabled() {
+            source
+                .definition
+                .lods
+                .iter()
+                .map(|lod| super::hybrid::animation::lod_uvs(&source, lod))
+                .collect()
+        } else {
+            Vec::new()
+        };
         // Storage bindings need at least one word; a rigid model has no blends.
         source
             .blends
@@ -336,7 +362,7 @@ impl RenderAsset for PreparedAnimatedModel {
             indices: upload(
                 "native animated source indices",
                 &source.indices,
-                BufferUsages::INDEX,
+                BufferUsages::INDEX | blas_input(),
             ),
             blends: upload(
                 "native animated source blends",
@@ -344,12 +370,13 @@ impl RenderAsset for PreparedAnimatedModel {
                 BufferUsages::STORAGE,
             ),
             lods,
+            ray_uvs,
             bones: source.definition.bone_names.len(),
         })
     }
 }
 
-fn skin_lod(lod: &super::animated_models::ModelLod) -> SkinLod {
+pub(super) fn skin_lod(lod: &super::animated_models::ModelLod) -> SkinLod {
     let mut output = SkinLod {
         ranges: Vec::new(),
         surface_offsets: Vec::new(),
@@ -461,7 +488,7 @@ fn prepare_instances(
     cache: Res<PipelineCache>,
     pipeline: Res<SkinningPipeline>,
     models: Res<RenderAssets<PreparedAnimatedModel>>,
-    dlss: Query<(), With<bevy::anti_alias::dlss::Dlss>>,
+    dlss: Query<(), super::dlss::WithDlss>,
     mut instances: Query<(Entity, Ref<ExtractedSkin>, Option<&mut PreparedSkin>)>,
 ) {
     for (entity, input, prepared) in &mut instances {

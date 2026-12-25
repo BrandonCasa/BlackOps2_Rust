@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{NativeOutput, native_output};
 import package::rendering::native_world::{
     NativeWorldScene, NativeWorldObject, NativeWorldVertexInput,
     NativeWorldVaryings, native_world_vertex, native_world_fragment,
@@ -55,8 +56,8 @@ fn shade(input: Varyings) -> vec4<f32> {
 }
 
 @fragment
-fn fragment(input: Varyings) -> @location(0) vec4<f32> {
-    return shade(input);
+fn fragment(input: Varyings) -> NativeOutput {
+    return native_output(shade(input));
 }
 
 // The source result is already encoded. An sRGB attachment encodes writes, so

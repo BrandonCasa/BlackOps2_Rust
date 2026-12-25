@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_model::{
     NativeModelScene, NativeModelObject, NativeModelVaryings,
@@ -143,6 +144,7 @@ fn native_model_diffuse_lighting(
     let irradiance = native_model_atlas_irradiance(normal, grid_coords, scene,
         model_lighting, model_lighting_sampler) * irradiance_scale;
     let diffuse = colored * colored;
+    capture_diffuse(normal, diffuse);
     let fog_delta = fma(irradiance * diffuse, vec3<f32>(32.0), -fog_color);
     let fogged = fma(vec3<f32>(normal_fog.w), fog_delta, fog_color);
     return sqrt(fogged * scene.world.hdr_control0.x);
@@ -229,6 +231,7 @@ fn native_model_specular_lighting(
         input.grid_coords_and_vis.xyz, scene, model_lighting, model_lighting_sampler)
         * occlusion.occlusion_amount.z * input.grid_correction;
     let diffuse = colored * colored;
+    capture_diffuse(normal, diffuse);
     let lit = fma(irradiance * diffuse, vec3<f32>(32.0), reflection);
     let fogged = fma(vec3<f32>(input.normal_fog.w), lit - input.fog_color, input.fog_color);
     return sqrt(fogged * scene.world.hdr_control0.x);
@@ -284,6 +287,7 @@ fn native_model_blended_specular_fragment(
     let irradiance = native_model_atlas_irradiance(normal, input.grid_coords_and_vis.xyz,
         scene, model_lighting, model_lighting_sampler) * occlusion.occlusion_amount.z;
     let diffuse = colored.rgb * colored.rgb;
+    capture_diffuse(normal, diffuse);
     let lit = fma(irradiance * diffuse, vec3<f32>(32.0), reflection);
     let fog = colored.a * input.fog_color;
     let delta = fma(lit, vec3<f32>(colored.a), -fog);
@@ -341,6 +345,7 @@ fn native_model_vertex_occlusion_fragment(
     let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
     let color_sample = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv);
     let gloss = color_sample.a;
+    capture_gloss(gloss);
     let probe_sample = textureSampleLevel(reflection_probe, reflection_sampler,
         direction, fma(-4.0, gloss, 4.0));
     let probe = (1.0 / (probe_sample.a + 9.999999974752427e-07)) * probe_sample.rgb;
@@ -352,6 +357,7 @@ fn native_model_vertex_occlusion_fragment(
         * input.color.a * input.grid_correction;
     let colored = color_sample.rgb * input.color.rgb;
     let diffuse = colored * colored;
+    capture_diffuse(normal, diffuse);
     let lit = fma(diffuse * irradiance, vec3<f32>(32.0), reflected);
     let fogged = fma(vec3<f32>(input.normal_fog.w), lit - input.fog_color, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), 1.0);
@@ -366,6 +372,7 @@ fn native_model_blended_diffuse(
 ) -> vec4<f32> {
     let irradiance = native_model_atlas_irradiance(normal, grid_coords, scene, atlas, atlas_sampler) * correction;
     let diffuse = colored.rgb * colored.rgb;
+    capture_diffuse(normal, diffuse);
     let lit = (irradiance * diffuse) * colored.a;
     let fog = colored.a * fog_color;
     let delta = fma(lit, vec3<f32>(32.0), -fog);
@@ -393,6 +400,7 @@ fn native_model_geometric_specular_fragment(
         scene, atlas, atlas_sampler) * occlusion.occlusion_amount.z) * input.grid_correction;
     let colored = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv) * input.color;
     let diffuse = colored.rgb * colored.rgb;
+    capture_diffuse(normal, diffuse);
     let lit = fma(irradiance * diffuse, vec3<f32>(32.0), reflection);
     var delta = lit - input.fog_color;
     var fog = input.fog_color;

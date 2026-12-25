@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{capture_water};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{NativeWorldScene, NativeWorldObject};
 
@@ -227,6 +228,7 @@ fn native_water_surface(
     let facing = clamp(dot(normal, -incident), 0.0, 1.0);
     let fresnel = native_water_fresnel(facing, material.control0);
     let water_color = fma(vec4<f32>(facing), material.color_s - material.color_n, material.color_n);
+    capture_water(normal, water_color.rgb);
     // Entry input.clip_position.xy is fragment SV_Position: pixel-centre XY,
     // independent of the centroid interpolated eye vector / clip W.
     let screen_uv = input.clip_position.xy * scene.render_target_size.zw;

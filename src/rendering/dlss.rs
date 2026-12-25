@@ -1,8 +1,14 @@
 //! Adapt the source renderer's encoded color and native depth to Bevy's DLSS inputs.
-use super::{frame::NativeRenderView, native::NativeWorldScene, native_effect::NativeFxFrame};
+use super::{
+    frame::NativeRenderView, hybrid::HybridOutput, native::NativeWorldScene,
+    native_effect::NativeFxFrame,
+};
 mod motion;
 use bevy::{
-    anti_alias::dlss::{Dlss, DlssBiasCurrentColor},
+    anti_alias::dlss::{
+        Dlss, DlssBiasCurrentColor, DlssPerfQualityMode, DlssRayReconstructionFeature,
+        ViewDlssRayReconstructionTextures,
+    },
     asset::{embedded_asset, load_embedded_asset},
     camera::MainPassResolutionOverride,
     core_pipeline::{
@@ -10,18 +16,99 @@ use bevy::{
         prepass::ViewPrepassTextures,
         schedule::{Core3d, Core3dSystems},
     },
+    platform::collections::HashMap,
     prelude::*,
     render::{
         Render, RenderApp, RenderSystems,
         camera::{MipBias, TemporalJitter},
         render_asset::RenderAssets,
-        render_resource::*,
-        renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+        render_resource::{binding_types::*, *},
+        renderer::{RenderAdapterInfo, RenderContext, RenderDevice, RenderQueue, ViewQuery},
         texture::{CachedTexture, GpuImage, TextureCache},
         view::{ExtractedView, ViewDepthStencilTexture, ViewTarget},
     },
+    shader::ShaderDefVal,
 };
 pub(super) use motion::NativeMotion;
+
+pub(super) type RayReconstruction = Dlss<DlssRayReconstructionFeature>;
+pub(super) type HasDlss = (Has<Dlss>, Has<RayReconstruction>);
+pub(super) type WithDlss = Or<(With<Dlss>, With<RayReconstruction>)>;
+
+// The Bevy support marker checks Vulkan extensions. NGX also requires a
+// sufficiently recent driver for the 310.9.1 Windows reconstruction model.
+fn supports_rr_driver(vendor: u32, version: &str) -> bool {
+    vendor == 0x10de
+        && version
+            .split('.')
+            .next()
+            .and_then(|major| major.parse::<u32>().ok())
+            .is_some_and(|major| major >= 580)
+}
+
+#[derive(Resource, Clone, Copy, Default)]
+pub(crate) struct GraphicsSupport {
+    pub dlss: bool,
+    pub reconstruction: bool,
+}
+
+pub(super) fn configure(
+    camera: &mut EntityCommands,
+    graphics: crate::input::GraphicsSettings,
+    sr_supported: bool,
+    rr_supported: bool,
+    adapter: Option<&RenderAdapterInfo>,
+    device: &RenderDevice,
+) -> GraphicsSupport {
+    use crate::input::DlssMode;
+    let support = GraphicsSupport {
+        dlss: sr_supported,
+        reconstruction: sr_supported
+            && rr_supported
+            && device.limits().max_color_attachments >= 6
+            && device.limits().max_color_attachment_bytes_per_sample >= 32
+            && std::env::current_exe()
+                .is_ok_and(|exe| exe.with_file_name("nvngx_dlssd.dll").is_file())
+            && adapter.is_some_and(|info| supports_rr_driver(info.vendor, &info.driver_info))
+            && std::env::var("ORIGINS_DLSS_RR").as_deref() != Ok("0"),
+    };
+    if !sr_supported || graphics.dlss == DlssMode::Off {
+        info!("Rendering at native resolution without DLSS");
+        return support;
+    }
+    let hybrid = super::hybrid::enabled();
+    let perf_quality_mode = match graphics.dlss {
+        // Preserve the original defaults when loading an existing settings file.
+        DlssMode::Default if hybrid => DlssPerfQualityMode::Quality,
+        DlssMode::Default | DlssMode::UltraPerformance => DlssPerfQualityMode::UltraPerformance,
+        DlssMode::Quality => DlssPerfQualityMode::Quality,
+        DlssMode::Dlaa => DlssPerfQualityMode::Dlaa,
+        DlssMode::Balanced => DlssPerfQualityMode::Balanced,
+        DlssMode::Performance => DlssPerfQualityMode::Performance,
+        DlssMode::Off => unreachable!(),
+    };
+    // Reconstruction includes upscaling. Only attach one NGX feature per camera.
+    if hybrid && graphics.ray_reconstruction && support.reconstruction {
+        camera.insert(RayReconstruction {
+            perf_quality_mode,
+            reset: true,
+            ..default()
+        });
+        info!("DLSS Ray Reconstruction: {perf_quality_mode:?}");
+    } else {
+        camera.insert(Dlss::<bevy::anti_alias::dlss::DlssSuperResolutionFeature> {
+            perf_quality_mode,
+            reset: true,
+            ..default()
+        });
+        info!("DLSS Super Resolution: {perf_quality_mode:?}");
+    }
+    support
+}
+
+pub(super) fn history_reset((sr, rr): (Option<&Dlss>, Option<&RayReconstruction>)) -> bool {
+    sr.is_some_and(|sr| sr.reset) || rr.is_some_and(|rr| rr.reset)
+}
 
 pub(super) struct NativeDlssPlugin;
 impl Plugin for NativeDlssPlugin {
@@ -38,8 +125,7 @@ impl Plugin for NativeDlssPlugin {
             .insert_resource(NativeMotion::new(motion_shader))
             .insert_resource(DlssInputPipeline {
                 shader,
-                pipeline: None,
-                layout: None,
+                variants: default(),
             })
             .add_systems(
                 Render,
@@ -72,6 +158,10 @@ pub(crate) fn reset_history(world: &mut World) {
     let mut cameras = world.query_filtered::<&mut Dlss, With<super::GameCamera>>();
     for mut dlss in cameras.iter_mut(world) {
         dlss.reset = true;
+    }
+    let mut cameras = world.query_filtered::<&mut RayReconstruction, With<super::GameCamera>>();
+    for mut rr in cameras.iter_mut(world) {
+        rr.reset = true;
     }
     let mut cameras = world.query_filtered::<&mut bevy::anti_alias::dlss::neural_rendering::DlssNeuralRendering, With<super::GameCamera>>();
     for mut nr in cameras.iter_mut(world) {
@@ -117,13 +207,13 @@ fn jitter_native_scene(
             &TemporalJitter,
             &MainPassResolutionOverride,
             &ExtractedView,
-            &Dlss,
+            (Option<&Dlss>, Option<&RayReconstruction>),
             &MipBias,
             &mut NativeWorldScene,
             Option<&mut NativeFxFrame>,
             Option<&mut super::native_water::WaterScene>,
         ),
-        With<Dlss>,
+        WithDlss,
     >,
 ) {
     for (jitter, size, view, dlss, mip_bias, mut scene, effects, water) in &mut views {
@@ -133,7 +223,7 @@ fn jitter_native_scene(
         let w = scene.view_projection_rows[3];
         scene.view_projection_rows[0] -= w * offset.x;
         scene.view_projection_rows[1] -= w * offset.y;
-        motion.begin(view, &unjittered, &scene, frame.0, dlss.reset);
+        motion.begin(view, &unjittered, &scene, frame.0, history_reset(dlss));
         if let Some(mut effects) = effects {
             effects.scene = *scene;
         }
@@ -146,8 +236,87 @@ fn jitter_native_scene(
 #[derive(Resource)]
 struct DlssInputPipeline {
     shader: Handle<Shader>,
-    pipeline: Option<CachedRenderPipelineId>,
-    layout: Option<BindGroupLayoutDescriptor>,
+    variants: HashMap<(bool, bool), (CachedRenderPipelineId, BindGroupLayoutDescriptor)>,
+}
+
+impl DlssInputPipeline {
+    fn variant(
+        &mut self,
+        cache: &PipelineCache,
+        fullscreen: &FullscreenShader,
+        hybrid: bool,
+        rr: bool,
+    ) -> &(CachedRenderPipelineId, BindGroupLayoutDescriptor) {
+        self.variants.entry((hybrid, rr)).or_insert_with(|| {
+            let sampled = || texture_2d(TextureSampleType::Float { filterable: false });
+            let mut entries = DynamicBindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (
+                    sampled(),
+                    texture_depth_2d(),
+                    uniform_buffer::<Reprojection>(false),
+                    sampled(),
+                    sampled(),
+                ),
+            );
+            let mut formats = vec![
+                TextureFormat::Rgba16Float,
+                TextureFormat::Rg16Float,
+                TextureFormat::R8Unorm,
+                TextureFormat::R8Unorm,
+            ];
+            if hybrid {
+                entries = entries.extend_sequential((sampled(),));
+            }
+            if rr {
+                entries = entries.extend_with_indices(((6, sampled()),));
+                if hybrid {
+                    entries = entries.extend_sequential((
+                        storage_buffer_read_only::<u32>(false),
+                        texture_storage_2d(
+                            TextureFormat::Rgba16Float,
+                            StorageTextureAccess::WriteOnly,
+                        ),
+                    ));
+                }
+                formats.extend([TextureFormat::Rgba16Float, TextureFormat::Rg16Float]);
+            }
+            let layout = BindGroupLayoutDescriptor::new("Origins DLSS inputs", &entries);
+            let id = cache.queue_render_pipeline(RenderPipelineDescriptor {
+                label: Some("Origins DLSS color, depth and motion guides".into()),
+                layout: vec![layout.clone()],
+                vertex: fullscreen.to_vertex_state(),
+                fragment: Some(FragmentState {
+                    shader: self.shader.clone(),
+                    entry_point: Some("fragment".into()),
+                    shader_defs: vec![
+                        ShaderDefVal::Bool("HYBRID".into(), hybrid),
+                        ShaderDefVal::Bool("RR".into(), rr),
+                    ],
+                    targets: formats
+                        .into_iter()
+                        .map(|format| {
+                            Some(ColorTargetState {
+                                format,
+                                blend: None,
+                                write_mask: ColorWrites::ALL,
+                            })
+                        })
+                        .collect(),
+                    ..default()
+                }),
+                depth_stencil: Some(DepthStencilState {
+                    format: TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::Always),
+                    stencil: default(),
+                    bias: default(),
+                }),
+                ..default()
+            });
+            (id, layout)
+        })
+    }
 }
 
 #[derive(Clone, Copy, ShaderType)]
@@ -157,11 +326,13 @@ struct Reprojection {
     previous_clip_from_world: Mat4,
     render_size: Vec4,
     jitter_delta: Vec4,
+    eye: Vec4,
 }
 
 #[derive(Component)]
-struct DlssInputs {
-    source_ids: [TextureViewId; 3],
+pub(super) struct DlssInputs {
+    pipeline: CachedRenderPipelineId,
+    source_ids: [Option<TextureViewId>; 7],
     group: [BindGroup; 2],
     uniforms: UniformBuffer<Reprojection>,
     previous_clip_from_world: Mat4,
@@ -170,7 +341,7 @@ struct DlssInputs {
     reactive: [CachedTexture; 2],
     index: usize,
     frame: u32,
-    rendered: bool,
+    pub(super) rendered: bool,
     jitter: Vec2,
 }
 
@@ -188,129 +359,40 @@ fn prepare_inputs(
         (
             Entity,
             &ExtractedView,
-            &ViewTarget,
+            &ViewPrepassTextures,
             &super::frame::NativeSceneColor,
             &super::frame::NativeDepthImage,
             &ViewDepthStencilTexture,
             &MainPassResolutionOverride,
             &TemporalJitter,
-            &Dlss,
+            (Option<&Dlss>, Option<&RayReconstruction>),
+            Option<&HybridOutput>,
             Option<&mut DlssInputs>,
         ),
-        With<NativeRenderView>,
+        (With<NativeRenderView>, WithDlss),
     >,
 ) {
-    if views.is_empty() {
-        return;
-    }
-    if pipeline.pipeline.is_none() {
-        let layout = BindGroupLayoutDescriptor::new(
-            "Origins DLSS inputs",
-            &[
-                BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: false },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: false },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: false },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Depth,
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: Some(Reprojection::min_size()),
-                    },
-                    count: None,
-                },
-            ],
-        );
-        pipeline.pipeline = Some(cache.queue_render_pipeline(RenderPipelineDescriptor {
-            label: Some("Origins DLSS color, depth and camera motion".into()),
-            layout: vec![layout.clone()],
-            vertex: fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: pipeline.shader.clone(),
-                entry_point: Some("fragment".into()),
-                targets: vec![
-                    Some(ColorTargetState {
-                        format: TextureFormat::Rgba16Float,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    }),
-                    Some(ColorTargetState {
-                        format: TextureFormat::Rg16Float,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    }),
-                    Some(ColorTargetState {
-                        format: TextureFormat::R8Unorm,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    }),
-                    Some(ColorTargetState {
-                        format: TextureFormat::R8Unorm,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    }),
-                ],
-                ..default()
-            }),
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::Always),
-                stencil: default(),
-                bias: default(),
-            }),
-            ..default()
-        }));
-        pipeline.layout = Some(layout);
-    }
-    for (entity, view, _target, color, native_depth, depth, size, jitter, dlss, previous) in
+    for (entity, view, prepass, color, native_depth, depth, size, jitter, dlss, hybrid, previous) in
         &mut views
     {
+        let rr = dlss.1.is_some();
+        let hdr = hybrid.map(|output| &output.hdr.default_view);
+        let traced_guides = hybrid.filter(|_| rr);
+        let guides = if rr {
+            let (Some(gbuffer), Some(guide_depth)) = (&color.gbuffer, &prepass.depth) else {
+                continue;
+            };
+            Some((gbuffer, &guide_depth.texture))
+        } else {
+            None
+        };
         let Some(before) = images.get(native_depth.resolved_scene) else {
             continue;
         };
         let history_valid = previous
             .as_ref()
             .is_some_and(|p| p.rendered && p.frame == frame.0.wrapping_sub(1) && p.size == size.0)
-            && !dlss.reset;
+            && !history_reset(dlss);
         let view_from_world = view.world_from_view.to_matrix().inverse();
         let clip_from_world = view.clip_from_view * view_from_world;
         let mut projection = view.clip_from_view;
@@ -336,6 +418,7 @@ fn prepare_inputs(
                 .map_or(Vec2::ZERO, |p| jitter.offset - p.jitter)
                 .extend(0.)
                 .extend(0.),
+            eye: view.world_from_view.translation().extend(1.),
         };
         let depth = depth
             .attachment
@@ -343,19 +426,30 @@ fn prepare_inputs(
             .depth_only_view()
             .expect("native depth aspect");
         let source = &color.image.default_view;
-        let ids = [source.id(), depth.id(), before.texture_view.id()];
+        let ids = [
+            Some(source.id()),
+            Some(depth.id()),
+            Some(before.texture_view.id()),
+            hdr.map(|view| view.id()),
+            guides.map(|(gbuffer, _)| gbuffer.normal.default_view.id()),
+            guides.map(|(gbuffer, _)| gbuffer.albedo.default_view.id()),
+            guides.map(|(_, depth)| depth.default_view.id()),
+        ];
         if let Some(mut previous) = previous.filter(|previous| previous.source_ids == ids) {
             previous.uniforms.set(data);
             previous.uniforms.write_buffer(&device, &queue);
             previous.previous_clip_from_world = clip_from_world;
             previous.size = size.0;
-            previous.index ^= 1;
+            previous.index = traced_guides.map_or(previous.index ^ 1, |out| out.index);
             previous.frame = frame.0;
             previous.rendered = false;
             previous.jitter = jitter.offset;
             continue;
         }
         // New source attachments allocate new mask history, even at the same resolution.
+        // During loading or an unsupported resize the camera can still have
+        // reconstruction active before a trace target is available.
+        let (pipeline_id, layout) = pipeline.variant(&cache, &fullscreen, hdr.is_some(), rr);
         data.render_size.z = 0.;
         let mut uniforms = UniformBuffer::from(data);
         uniforms.write_buffer(&device, &queue);
@@ -375,22 +469,72 @@ fn prepare_inputs(
         };
         let bias = textures.get(&device, descriptor.clone());
         let reactive = std::array::from_fn(|_| textures.get(&device, descriptor.clone()));
+        // Ray visibility determines wetness, so the pre-lighting raster
+        // roughness alone cannot describe the surface that RR will denoise.
+        let lit_normals = traced_guides.map(|out| {
+            textures.get(
+                &device,
+                TextureDescriptor {
+                    label: Some("RR shaded normal and roughness"),
+                    size: out.hdr.texture.size(),
+                    format: TextureFormat::Rgba16Float,
+                    usage: TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+                    ..descriptor.clone()
+                },
+            )
+        });
+        if let Some((gbuffer, depth)) = guides {
+            // Reuse the primary diffuse material and resolved motion depth.
+            let mut guide = |label, format| {
+                textures.get(
+                    &device,
+                    TextureDescriptor {
+                        label: Some(label),
+                        format,
+                        ..descriptor.clone()
+                    },
+                )
+            };
+            commands
+                .entity(entity)
+                .insert(ViewDlssRayReconstructionTextures {
+                    diffuse_albedo: gbuffer.albedo.clone(),
+                    specular_albedo: guide("RR specular albedo", TextureFormat::Rgba16Float),
+                    normal_roughness: lit_normals.as_ref().unwrap_or(&gbuffer.normal).clone(),
+                    depth: depth.clone(),
+                    specular_motion_vectors: guide("RR specular motion", TextureFormat::Rg16Float),
+                });
+        }
         let group = std::array::from_fn(|index| {
+            let mut entries = DynamicBindGroupEntries::sequential((
+                source,
+                depth,
+                uniforms.binding().unwrap(),
+                &before.texture_view,
+                &reactive[index ^ 1].default_view,
+            ));
+            if let Some(hdr) = hdr {
+                entries = entries.extend_sequential((hdr,));
+            }
+            if let Some((gbuffer, _)) = guides {
+                entries = entries.extend_with_indices(((6, &gbuffer.normal.default_view),));
+            }
+            if let (Some(out), Some(normals)) = (traced_guides, &lit_normals) {
+                entries = entries.extend_sequential((
+                    out.history[index].as_entire_binding(),
+                    &normals.default_view,
+                ));
+            }
             device.create_bind_group(
                 "Origins DLSS source",
-                &cache.get_bind_group_layout(pipeline.layout.as_ref().unwrap()),
-                &BindGroupEntries::sequential((
-                    source,
-                    depth,
-                    uniforms.binding().unwrap(),
-                    &before.texture_view,
-                    &reactive[index ^ 1].default_view,
-                )),
+                &cache.get_bind_group_layout(layout),
+                &entries,
             )
         });
         commands.entity(entity).insert((
             DlssBiasCurrentColor(bias.default_view.clone()),
             DlssInputs {
+                pipeline: *pipeline_id,
                 source_ids: ids,
                 group,
                 uniforms,
@@ -398,7 +542,7 @@ fn prepare_inputs(
                 size: size.0,
                 bias,
                 reactive,
-                index: 0,
+                index: traced_guides.map_or(0, |out| out.index),
                 frame: frame.0,
                 rendered: false,
                 jitter: jitter.offset,
@@ -408,16 +552,20 @@ fn prepare_inputs(
 }
 
 fn write_inputs(
-    view: ViewQuery<(&ViewTarget, &ViewPrepassTextures, &mut DlssInputs), With<Dlss>>,
-    pipeline: Res<DlssInputPipeline>,
+    view: ViewQuery<
+        (
+            &ViewTarget,
+            &ViewPrepassTextures,
+            &mut DlssInputs,
+            Option<&ViewDlssRayReconstructionTextures>,
+        ),
+        WithDlss,
+    >,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepass, mut inputs) = view.into_inner();
-    let Some(pipeline) = pipeline
-        .pipeline
-        .and_then(|id| cache.get_render_pipeline(id))
-    else {
+    let (target, prepass, mut inputs, guides) = view.into_inner();
+    let Some(pipeline) = cache.get_render_pipeline(inputs.pipeline) else {
         return;
     };
     let (Some(depth), Some(motion)) = (&prepass.depth, &prepass.motion_vectors) else {
@@ -425,48 +573,29 @@ fn write_inputs(
     };
     let output = target.post_process_write();
     let attachments = [
-        Some(RenderPassColorAttachment {
-            view: output.destination,
+        Some(output.destination),
+        Some(&motion.texture.default_view),
+        Some(&inputs.bias.default_view),
+        Some(&inputs.reactive[inputs.index].default_view),
+        guides.map(|g| &g.specular_albedo.default_view),
+        guides.map(|g| &g.specular_motion_vectors.default_view),
+    ]
+    .map(|attachment| {
+        attachment.map(|view| RenderPassColorAttachment {
+            view,
             depth_slice: None,
             resolve_target: None,
             ops: Operations {
                 load: LoadOp::Clear(default()),
                 store: StoreOp::Store,
             },
-        }),
-        Some(RenderPassColorAttachment {
-            view: &motion.texture.default_view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations {
-                load: LoadOp::Clear(default()),
-                store: StoreOp::Store,
-            },
-        }),
-        Some(RenderPassColorAttachment {
-            view: &inputs.bias.default_view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations {
-                load: LoadOp::Clear(default()),
-                store: StoreOp::Store,
-            },
-        }),
-        Some(RenderPassColorAttachment {
-            view: &inputs.reactive[inputs.index].default_view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations {
-                load: LoadOp::Clear(default()),
-                store: StoreOp::Store,
-            },
-        }),
-    ];
+        })
+    });
     let mut pass = ctx
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
             label: Some("Origins native DLSS inputs"),
-            color_attachments: &attachments,
+            color_attachments: &attachments[..if guides.is_some() { 6 } else { 4 }],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: depth.depth_stencil_views().depth_only_view().unwrap(),
                 depth_ops: Some(Operations {

@@ -1,3 +1,4 @@
+import package::rendering::native_gbuffer::{NativeOutput, native_output};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{NativeWorldScene, NativeWorldObject};
 import package::rendering::native_world::{NativeWorldVertexInput, native_world_vertex};
@@ -50,7 +51,7 @@ fn shade_lava(input: LavaVaryings) -> vec4<f32> {
         color_map, color_sampler, lava_layer2, lava_sampler2, lava_layer3, lava_sampler3);
 }
 @fragment
-fn fragment_lava(input: LavaVaryings) -> @location(0) vec4<f32> { return shade_lava(input); }
+fn fragment_lava(input: LavaVaryings) -> NativeOutput { return native_output(shade_lava(input)); }
 @fragment
 fn fragment_lava_srgb(input: LavaVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_lava(input)); }
 
@@ -78,7 +79,7 @@ fn shade_wallbuy(input: WallbuyVaryings) -> vec4<f32> {
         input.uv_fog.z, input.fog_color), scene, wallbuy, vec4<f32>(0.0), color_map, color_sampler);
 }
 @fragment
-fn fragment_wallbuy(input: WallbuyVaryings) -> @location(0) vec4<f32> { return shade_wallbuy(input); }
+fn fragment_wallbuy(input: WallbuyVaryings) -> NativeOutput { return native_output(shade_wallbuy(input)); }
 @fragment
 fn fragment_wallbuy_srgb(input: WallbuyVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_wallbuy(input)); }
 
@@ -146,15 +147,15 @@ fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(linear, encoded.a);
 }
 @fragment
-fn fragment_add(input: Varyings) -> @location(0) vec4<f32> { return shade_add(input); }
+fn fragment_add(input: Varyings) -> NativeOutput { return native_output(shade_add(input)); }
 @fragment
 fn fragment_add_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_add(input)); }
 @fragment
-fn fragment_decal_add(input: Varyings) -> @location(0) vec4<f32> { return shade_decal_add(input); }
+fn fragment_decal_add(input: Varyings) -> NativeOutput { return native_output(shade_decal_add(input)); }
 @fragment
 fn fragment_decal_add_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_decal_add(input)); }
 @fragment
-fn fragment_decal_multiply(input: Varyings) -> @location(0) vec4<f32> { return shade_decal_multiply(input); }
+fn fragment_decal_multiply(input: Varyings) -> NativeOutput { return native_output(shade_decal_multiply(input)); }
 @fragment
 fn fragment_decal_multiply_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_decal_multiply(input)); }
 
@@ -166,6 +167,6 @@ fn shade_replace(input: Varyings) -> vec4<f32> {
     return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), color.a);
 }
 @fragment
-fn fragment_replace(input: Varyings) -> @location(0) vec4<f32> { return shade_replace(input); }
+fn fragment_replace(input: Varyings) -> NativeOutput { return native_output(shade_replace(input)); }
 @fragment
 fn fragment_replace_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_replace(input)); }
