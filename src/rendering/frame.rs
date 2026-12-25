@@ -350,11 +350,17 @@ fn prepare_source_color(
     mut cache: ResMut<TextureCache>,
     encoded: Option<Res<NativeEncodedScene>>,
     views: Query<
-        (Entity, &ExtractedCamera, &Msaa, Option<&NativeSceneColor>),
+        (
+            Entity,
+            &ExtractedCamera,
+            &Msaa,
+            Option<&NativeSceneColor>,
+            super::dlss::HasDlss,
+        ),
         With<NativeRenderView>,
     >,
 ) {
-    let Ok((entity, camera, msaa, previous)) = views.single() else {
+    let Ok((entity, camera, msaa, previous, (sr, rr))) = views.single() else {
         assert!(views.is_empty(), "Origins requires one native game view");
         commands.remove_resource::<NativeEncodedScene>();
         return;
@@ -367,6 +373,14 @@ fn prepare_source_color(
     let Some(size) = camera.physical_target_size else {
         return;
     };
+    let dlss = sr || rr;
+    let previous = previous.filter(|p| p.size == size);
+    if let (Some(scene), Some(output)) = (previous, encoded.as_ref()) {
+        let separate = output.image.default_view.id() != scene.image.default_view.id();
+        if output.size == size && separate == dlss {
+            return;
+        }
+    }
     let descriptor = TextureDescriptor {
         label: Some("T6 UNORM8 scene accumulation"),
         size: size.to_extents(),
@@ -379,28 +393,34 @@ fn prepare_source_color(
             | TextureUsages::COPY_SRC,
         view_formats: &[],
     };
-    if previous.is_none_or(|previous| previous.size != size) {
+    let image = if let Some(previous) = previous {
+        previous.image.clone()
+    } else {
+        let image = cache.get(&device, descriptor.clone());
         commands.entity(entity).insert(NativeSceneColor {
-            image: cache.get(&device, descriptor.clone()),
+            image: image.clone(),
             gbuffer: super::hybrid::enabled().then(|| {
                 super::hybrid::gbuffer::GBuffer::new(&device, &mut cache, descriptor.size)
             }),
             size,
         });
-    }
-    if encoded.as_ref().is_none_or(|encoded| encoded.size != size) {
-        commands.insert_resource(NativeEncodedScene {
-            ready: false,
-            image: cache.get(
+        image
+    };
+    commands.insert_resource(NativeEncodedScene {
+        ready: false,
+        image: if dlss {
+            cache.get(
                 &device,
                 TextureDescriptor {
                     label: Some("T6 encoded film input"),
                     ..descriptor
                 },
-            ),
-            size,
-        });
-    }
+            )
+        } else {
+            image
+        },
+        size,
+    });
 }
 
 pub(crate) fn render_native_opaque(
@@ -655,7 +675,7 @@ impl NativeFramePipeline {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum NativeFrameKey {
     Depth { multisampled: bool },
-    Encode { linear: bool },
+    Encode,
 }
 
 impl SpecializedRenderPipeline for NativeFramePipeline {
@@ -670,14 +690,10 @@ impl SpecializedRenderPipeline for NativeFramePipeline {
                 TextureFormat::R32Float,
                 vec![ShaderDefVal::Bool("MULTISAMPLED".into(), multisampled)],
             ),
-            NativeFrameKey::Encode { linear } => (
+            NativeFrameKey::Encode => (
                 &self.output_layout,
                 &self.output_shader,
-                if linear {
-                    "fragment_reencode"
-                } else {
-                    "fragment"
-                },
+                "fragment",
                 NATIVE_COLOR_FORMAT,
                 vec![],
             ),
@@ -712,9 +728,12 @@ pub struct PreparedNativeFrame {
     depth_target: TextureViewId,
     depth_bind_group: BindGroup,
     depth_pipeline: CachedRenderPipelineId,
-    output_pipeline: CachedRenderPipelineId,
-    output_groups: [(TextureViewId, BindGroup); 2],
-    linear: bool,
+    encode: Option<SceneEncode>,
+}
+
+struct SceneEncode {
+    pipeline: CachedRenderPipelineId,
+    groups: [(TextureViewId, BindGroup); 2],
 }
 
 fn prepare_frame_groups(
@@ -731,7 +750,6 @@ fn prepare_frame_groups(
             &NativeDepthImage,
             &ViewDepthStencilTexture,
             &ViewTarget,
-            &NativeSceneColor,
             Option<&PreparedNativeFrame>,
             super::dlss::HasDlss,
         ),
@@ -741,7 +759,7 @@ fn prepare_frame_groups(
     if pipeline.fullscreen.is_none() {
         pipeline.fullscreen = Some(fullscreen.clone());
     }
-    for (entity, float_z, depth, target, color, previous, (sr, rr)) in &views {
+    for (entity, float_z, depth, target, previous, (sr, rr)) in &views {
         let dlss = sr || rr;
         let Some(image) = images.get(float_z.float_z) else {
             continue;
@@ -758,24 +776,19 @@ fn prepare_frame_groups(
         let multisampled = depth.texture().sample_count() > 1;
         let depth_pipeline =
             variants.specialize(&cache, &pipeline, NativeFrameKey::Depth { multisampled });
-        let output_pipeline =
-            variants.specialize(&cache, &pipeline, NativeFrameKey::Encode { linear: dlss });
-        let views = if dlss {
-            [target.main_texture_view(), target.main_texture_other_view()]
-        } else {
-            [&color.image.default_view, &color.image.default_view]
-        };
+        let views = [target.main_texture_view(), target.main_texture_other_view()];
         if previous.is_some_and(|previous| {
             previous.depth_source == depth_view.id()
                 && previous.depth_target == image.texture_view.id()
                 && previous.depth_pipeline == depth_pipeline
-                && previous.output_pipeline == output_pipeline
-                && views.iter().all(|view| {
-                    previous
-                        .output_groups
-                        .iter()
-                        .any(|(id, _)| *id == view.id())
-                })
+                && match &previous.encode {
+                    Some(encode) => {
+                        dlss && views
+                            .iter()
+                            .all(|view| encode.groups.iter().any(|(id, _)| *id == view.id()))
+                    }
+                    None => !dlss,
+                }
         }) {
             continue;
         }
@@ -784,24 +797,25 @@ fn prepare_frame_groups(
             &cache.get_bind_group_layout(&pipeline.depth_layouts[usize::from(multisampled)]),
             &BindGroupEntries::single(depth_view),
         );
-        let output_groups = views.map(|view| {
-            (
-                view.id(),
-                device.create_bind_group(
-                    "native encoded scene",
-                    &cache.get_bind_group_layout(&pipeline.output_layout),
-                    &BindGroupEntries::single(view),
-                ),
-            )
+        let encode = dlss.then(|| SceneEncode {
+            pipeline: variants.specialize(&cache, &pipeline, NativeFrameKey::Encode),
+            groups: views.map(|view| {
+                (
+                    view.id(),
+                    device.create_bind_group(
+                        "native encoded scene",
+                        &cache.get_bind_group_layout(&pipeline.output_layout),
+                        &BindGroupEntries::single(view),
+                    ),
+                )
+            }),
         });
         commands.entity(entity).insert(PreparedNativeFrame {
             depth_source: depth_view.id(),
             depth_target: image.texture_view.id(),
             depth_bind_group,
             depth_pipeline,
-            output_pipeline,
-            output_groups,
-            linear: dlss,
+            encode,
         });
     }
 }
@@ -922,7 +936,6 @@ fn encode_scene(
     view: ViewQuery<
         (
             &ViewTarget,
-            &NativeSceneColor,
             &PreparedNativeFrame,
             &ExtractedView,
             Option<&super::dlss::DlssInputs>,
@@ -934,25 +947,25 @@ fn encode_scene(
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, color, prepared, view, dlss) = view.into_inner();
+    let (target, prepared, view, dlss) = view.into_inner();
     let Some(mut encoded) = encoded else { return };
-    if prepared.linear && !dlss.is_some_and(|inputs| inputs.rendered) {
-        return;
-    }
-    let source_id = if prepared.linear {
-        target.main_texture_view().id()
+    let pass = if let Some(encode) = &prepared.encode {
+        if !dlss.is_some_and(|inputs| inputs.rendered) {
+            return;
+        }
+        let Some(pipeline) = cache.get_render_pipeline(encode.pipeline) else {
+            return;
+        };
+        let Some((_, group)) = encode
+            .groups
+            .iter()
+            .find(|(id, _)| *id == target.main_texture_view().id())
+        else {
+            return;
+        };
+        Some((pipeline, group))
     } else {
-        color.image.default_view.id()
-    };
-    let Some(pipeline) = cache.get_render_pipeline(prepared.output_pipeline) else {
-        return;
-    };
-    let Some((_, bind_group)) = prepared
-        .output_groups
-        .iter()
-        .find(|(id, _)| *id == source_id)
-    else {
-        return;
+        None
     };
     if !encoded.ready {
         encoded.ready = opaque.get(&view.retained_view_entity).is_some_and(|phase| {
@@ -963,6 +976,9 @@ fn encode_scene(
                     .all(|(key, _)| cache.get_render_pipeline(key.pipeline).is_some())
         });
     }
+    let Some((pipeline, bind_group)) = pass else {
+        return;
+    };
     let attachments = [Some(RenderPassColorAttachment {
         view: &encoded.image.default_view,
         depth_slice: None,
