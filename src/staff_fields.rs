@@ -18,7 +18,7 @@ pub struct ElementalField {
     pub remaining: f32,
     pub radius: f32,
     pulse: f32,
-    delay: f32,
+    delay: Option<f32>,
     tier: u32,
     endpoint: Option<Vec3>,
     speed: f32,
@@ -109,7 +109,7 @@ fn create(
         } else {
             0.
         },
-        delay,
+        delay: Some(delay),
         tier,
         endpoint,
         speed: if tier == 3 { 30.48 / 8. } else { 20.32 / 8. },
@@ -179,9 +179,20 @@ fn tick(
         if matches!(field.category, DamageCategory::Wind) {
             field.remaining -= dt;
         }
-        field.delay -= dt;
-        if field.delay > 0. {
-            continue;
+        if let Some(delay) = &mut field.delay {
+            *delay -= dt;
+            if *delay > 0. {
+                continue;
+            }
+            field.delay = None;
+            let effect = match field.category {
+                DamageCategory::Fire => "weapon/zmb_staff/fx_zmb_staff_fire_ug_impact_exp_loop",
+                DamageCategory::Ice => "weapon/zmb_staff/fx_zmb_staff_ice_ug_impact_hit",
+                DamageCategory::Wind => "weapon/zmb_staff/fx_zmb_staff_air_ug_impact_miss",
+                DamageCategory::Lightning => "weapon/zmb_staff/fx_zmb_staff_elec_ug_impact_miss",
+                _ => unreachable!(),
+            };
+            crate::native_fx::attach(&mut commands, effect, entity, Transform::default());
         }
         if !matches!(field.category, DamageCategory::Wind) {
             field.remaining -= dt;
@@ -469,7 +480,7 @@ mod tests {
                 remaining: 8.,
                 radius: 3.81,
                 pulse: 0.,
-                delay: 0.,
+                delay: None,
                 tier,
                 endpoint: None,
                 speed: 0.,
