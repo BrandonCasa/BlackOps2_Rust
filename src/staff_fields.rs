@@ -213,6 +213,9 @@ fn tick(
             } else {
                 0.1
             };
+        } else if matches!(field.category, DamageCategory::Fire) {
+            // Fire has no persistent target state to maintain between pulses.
+            continue;
         }
         let radius = if matches!(field.category, DamageCategory::Fire) && field.remaining <= 0.2 {
             field.radius * 2.
@@ -267,7 +270,7 @@ fn tick(
                 }
             }
             match field.category {
-                DamageCategory::Fire if pulse => {
+                DamageCategory::Fire => {
                     let native = 11;
                     damage.0.push(Impact {
                         point: None,
