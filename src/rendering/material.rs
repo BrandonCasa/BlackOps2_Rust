@@ -1484,10 +1484,51 @@ impl MaterialDefinition {
                     state,
                 ));
             }
+            if family == "mc_sw4_3d_weapon_camo_7q56e02q" {
+                use super::native_model::{
+                    NativeModelParallaxConstants, NativeModelThreeLayerTextures,
+                };
+                let (normal_map, normal_sampler) =
+                    self.texture_key(server, "CamoNormalMap", "normalMap", Some(132570893))?;
+                let (layer1_map, layer1_sampler) = self.texture(server, "colorMap", "colorMap")?;
+                let (layer2_map, layer2_sampler) =
+                    self.texture(server, "SpecularAndGloss", "colorMap")?;
+                let (layer3_map, layer3_sampler) =
+                    self.texture_key(server, "WeaponSpecularMap", "color2Map", Some(199096721))?;
+                let (weapon_normal_map, weapon_normal_sampler) =
+                    self.texture_key(server, "WeaponNormalMap", "color1Map", Some(1002983661))?;
+                let mut source = [Vec4::ZERO; 11];
+                source[0].x = self.constant("ReflectionAmount")?.x;
+                source[0].y = self.constant("SpecularAmount")?.x;
+                source[10] = Vec4::ONE;
+                return Ok((
+                    NativeModelMaterial::Camo3Layer {
+                        textures: NativeModelThreeLayerTextures {
+                            normal_map,
+                            normal_sampler,
+                            layer1_map,
+                            layer1_sampler,
+                            layer2_map,
+                            layer2_sampler,
+                            layer3_map,
+                            layer3_sampler,
+                            reflection_probe: probe,
+                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                        },
+                        constants: NativeModelParallaxConstants { source },
+                        weapon_normal_map,
+                        weapon_normal_sampler,
+                        weapon_param6: Vec4::ZERO,
+                        metal: true,
+                    },
+                    self.lit_state()?,
+                ));
+            }
             if matches!(
                 family,
                 "mc_sw4_3d_unlit_3layer_normal_script_q0zez5ju"
                     | "mc_sw4_3d_wpn_zmb_staff_3layer_94jz2ff5"
+                    | "mc_sw4_3d_weapon_camo_3layer_w1w78372"
                     | "mlv_sw4_3d_unlit_3layer_normal_script_766fz50u"
                     | "mc_sw4_3d_unlit_3layer_nofog_falloff_5z943qe4"
                     | "mc_sw4_3d_unlit_3layer_nofog_falloff_w840w777"
@@ -1501,6 +1542,7 @@ impl MaterialDefinition {
                     NativeModelParallaxConstants, NativeModelThreeLayerTextures,
                 };
                 let staff = family == "mc_sw4_3d_wpn_zmb_staff_3layer_94jz2ff5";
+                let camo = family == "mc_sw4_3d_weapon_camo_3layer_w1w78372";
                 let no_falloff = family == "mc_sw4_3d_unlit_3layer_nofog_qw71w785";
                 let falloff = family.contains("_nofog_falloff_");
                 let feather = family.contains("_zfeather_");
@@ -1550,7 +1592,7 @@ impl MaterialDefinition {
                 } else {
                     self.constant_hash("Gloss_Amount", 3432544439)?
                 };
-                let hdr_amount = if staff {
+                let hdr_amount = if staff || camo {
                     self.constant_hash("Emissive_Amount_Off", 996647064)?
                 } else {
                     self.constant("hdrAmount")?
@@ -1727,26 +1769,42 @@ impl MaterialDefinition {
                     self.texture(server, "normalMap", "normalMap")?;
                 let (layer1_map, layer1_sampler) = self.texture(server, "Layer1Map", "colorMap")?;
                 let (layer2_map, layer2_sampler) = self.texture(server, "Layer2Map", "colorMap")?;
-                let (layer3_map, layer3_sampler) = self.texture(server, "Layer3Map", "colorMap")?;
-                return Ok((
+                let (layer3_map, layer3_sampler) = if camo {
+                    self.texture_key(server, "Layer3Map_Off", "colorMap", Some(1507458012))?
+                } else {
+                    self.texture(server, "Layer3Map", "colorMap")?
+                };
+                let textures = NativeModelThreeLayerTextures {
+                    normal_map,
+                    normal_sampler,
+                    layer1_map,
+                    layer1_sampler,
+                    layer2_map,
+                    layer2_sampler,
+                    layer3_map,
+                    layer3_sampler,
+                    reflection_probe: probe,
+                    reflection_sampler: code_sampler(MipmapFilterMode::Linear),
+                };
+                let material = if camo {
+                    let (weapon_normal_map, weapon_normal_sampler) =
+                        self.texture_key(server, "WeaponNormalMap", "color1Map", Some(1002983661))?;
+                    NativeModelMaterial::Camo3Layer {
+                        textures,
+                        constants,
+                        weapon_normal_map,
+                        weapon_normal_sampler,
+                        weapon_param6: Vec4::ZERO,
+                        metal: false,
+                    }
+                } else {
                     NativeModelMaterial::Crystal3Layer {
                         vertex_lit: family.starts_with("mlv_"),
                         constants,
-                        textures: NativeModelThreeLayerTextures {
-                            normal_map,
-                            normal_sampler,
-                            layer1_map,
-                            layer1_sampler,
-                            layer2_map,
-                            layer2_sampler,
-                            layer3_map,
-                            layer3_sampler,
-                            reflection_probe: probe,
-                            reflection_sampler: code_sampler(MipmapFilterMode::Linear),
-                        },
-                    },
-                    state,
-                ));
+                        textures,
+                    }
+                };
+                return Ok((material, state));
             }
             if matches!(
                 family,
@@ -4069,7 +4127,7 @@ impl MaterialDefinition {
         })
     }
 
-    fn texture(
+    pub(crate) fn texture(
         &self,
         server: &AssetServer,
         name: &str,

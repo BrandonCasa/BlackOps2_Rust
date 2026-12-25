@@ -253,10 +253,19 @@ impl Navigation {
     }
 
     fn nearest(&self, p: Vec3, access: &ZoneAccess, active: bool) -> Option<usize> {
+        self.nearest_within(p, access, active, f32::INFINITY)
+    }
+
+    fn nearest_within(
+        &self,
+        p: Vec3,
+        access: &ZoneAccess,
+        active: bool,
+        mut distance: f32,
+    ) -> Option<usize> {
         let order = self.node_order();
         let split = order.partition_point(|&i| self.nodes[i].point.x < p.x);
         let mut best = None;
-        let mut distance = f32::INFINITY;
         // X distance bounds the full 3D distance. Stop each side as soon as
         // no remaining point can win; equal distances keep the authored index.
         for backwards in [true, false] {
@@ -275,13 +284,9 @@ impl Navigation {
                 if (node.point.x - p.x).powi(2) > distance {
                     break;
                 }
-                if active && !node.accessible(access) {
-                    continue;
-                }
                 let candidate = node.point.distance_squared(p);
-                if best.is_none()
-                    || candidate.total_cmp(&distance).is_lt()
-                    || candidate == distance && Some(index) < best
+                if (candidate < distance || candidate == distance && best.is_none_or(|i| index < i))
+                    && (!active || node.accessible(access))
                 {
                     best = Some(index);
                     distance = candidate;
@@ -438,11 +443,8 @@ impl Navigation {
                 break;
             }
             for edge in &self.edges[node] {
-                if !self.allowed(node, edge, access) {
-                    continue;
-                }
                 let next = cost + edge.cost;
-                if next < costs[edge.to] {
+                if next < costs[edge.to] && self.allowed(node, edge, access) {
                     costs[edge.to] = next;
                     previous[edge.to] = node;
                     open.push(Work {
@@ -474,31 +476,23 @@ impl Navigation {
         destination: Vec3,
         access: &ZoneAccess,
     ) -> Option<TraversalStep> {
-        let from = self.nearest(position, access, true)?;
-        if self.nodes[from].point.distance_squared(position) > 0.64 {
-            return None;
-        }
-        self.edges[from].iter().find_map(|edge| {
-            (!matches!(edge.traversal, Traversal::Walk)
+        let from = self.nearest_within(position, access, true, 0.64)?;
+        let edge = self.edges[from].iter().find(|edge| {
+            !matches!(edge.traversal, Traversal::Walk)
+                && self.nodes[edge.to].point.distance_squared(destination) < 0.25
                 && self.allowed(from, edge, access)
-                && self.nodes[edge.to].point.distance_squared(destination) < 0.25)
-                .then(|| {
-                    edge.animation.clone().map(|alias| {
-                        let start = self.nodes[from].point;
-                        let end = self.nodes[edge.to].point;
-                        let delta = end - start;
-                        TraversalStep {
-                            start,
-                            end,
-                            alias,
-                            yaw: edge
-                                .native
-                                .as_ref()
-                                .map_or_else(|| (-delta.z).atan2(delta.x), |n| n.start.yaw),
-                        }
-                    })
-                })
-                .flatten()
+        })?;
+        let start = self.nodes[from].point;
+        let end = self.nodes[edge.to].point;
+        let delta = end - start;
+        Some(TraversalStep {
+            start,
+            end,
+            alias: edge.animation.clone()?,
+            yaw: edge
+                .native
+                .as_ref()
+                .map_or_else(|| (-delta.z).atan2(delta.x), |n| n.start.yaw),
         })
     }
     pub fn alternate(&self, position: Vec3, target: Vec3, old: Vec3, access: &ZoneAccess) -> Vec3 {

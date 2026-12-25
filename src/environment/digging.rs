@@ -224,20 +224,20 @@ pub fn spawn_part(
         game,
         &definition.presentation,
         position,
-        Quat::IDENTITY,
+        crate::crafting::pickup_rotation(&id.0, position).expect("dug staff part rotation"),
     );
     if !parts.reveal(&id.0, entity) {
         commands.entity(entity).despawn();
         return None;
     }
+    crate::staff_upgrades::part_glow(commands, entity, &id.0);
     commands.entity(entity).insert((
         DigTarget::Part(id.clone()),
-        Visibility::Hidden,
         RisingPickup {
             remaining: 0.55,
             position: position + Vec3::Y * 0.8128,
             depth: 0.8128,
-            duration: 0.05,
+            duration: 0.55,
         },
     ));
     Some(entity)
@@ -445,11 +445,7 @@ fn animate(
         pose.translation = rise.position - Vec3::Y * rise.depth * (1. - t);
         if rise.remaining == 0. {
             commands.entity(e).remove::<RisingPickup>();
-            if hidden
-                .get(e)
-                .is_ok_and(|(_, t)| matches!(t, DigTarget::Part(_)))
-            {
-                commands.entity(e).insert(Visibility::Inherited);
+            if let Ok((_, DigTarget::Part(_))) = hidden.get(e) {
                 sound(&mut commands, &game, "evt_staff_digup", e);
                 if game.audio.aliases.contains_key("evt_staff_digup_lp") {
                     crate::audio::emit_loop(
@@ -654,7 +650,7 @@ fn interact(
                 .find(|w| w.id == *id)
                 .map_or(id.0.as_str(), |w| w.name.as_str())
         ),
-        DigTarget::Part(_) => format!("Press {key} to take staff part"),
+        DigTarget::Part(id) => format!("Press {key} to take {}", crate::crafting::part_name(&id.0)),
     };
     if !input.use_held || latch.1 {
         return;

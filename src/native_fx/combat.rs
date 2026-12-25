@@ -92,16 +92,26 @@ fn update(
     time: Res<Time<Virtual>>,
     mut session: ResMut<crate::gameplay::Session>,
     mut actors: Query<
-        (Entity, &Wounds, &mut ActorEffects, &mut CueParameters),
+        (
+            Entity,
+            Option<&Children>,
+            &Wounds,
+            &mut ActorEffects,
+            &mut CueParameters,
+        ),
         Without<crate::panzer::Panzer>,
     >,
     rigs: Query<&ActorRig>,
 ) {
-    for (owner, wounds, mut effects, mut inputs) in &mut actors {
+    for (owner, children, wounds, mut effects, mut inputs) in &mut actors {
         if let Some((_, age)) = &mut effects.appearance {
             *age += time.delta_secs();
         }
-        let joint = |name| rigs.iter().find_map(|rig| rig.socket(owner, name));
+        let joint = |name| {
+            children?
+                .iter()
+                .find_map(|child| rigs.get(child).ok()?.socket(owner, name))
+        };
         if wounds.burning > 0. && effects.fire.is_none() {
             if let (Some(torso), Some(head)) = (joint("j_spinelower"), joint("j_head")) {
                 let torso = attach(

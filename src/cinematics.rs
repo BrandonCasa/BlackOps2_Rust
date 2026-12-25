@@ -178,7 +178,13 @@ impl Sequence {
             .arg(root.join(&self.video))
             .stdin(Stdio::null());
         if observed {
-            command.arg("--pause=yes");
+            // Synchronous compression of a full-window PNG can block mpv's
+            // IPC replies long enough for the validator to lose telemetry.
+            command.args([
+                "--pause=yes",
+                "--screenshot-png-compression=0",
+                "--screenshot-png-filter=0",
+            ]);
         }
         #[cfg(windows)]
         command.creation_flags(0x08000000);

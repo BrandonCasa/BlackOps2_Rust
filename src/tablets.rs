@@ -15,6 +15,7 @@ pub struct Tablet {
     pub souls: u32,
     pub reclean: bool,
     reward_delay: f32,
+    beacon: Option<Entity>,
 }
 impl Tablet {
     fn accepts_soul(&self, owner: Entity, death: &crate::damage::DamageReceipt) -> bool {
@@ -247,7 +248,22 @@ fn track(
             crate::audio::SoundSource::World(Vec3::ZERO),
         );
     }
-    tablet.reward_delay = (tablet.reward_delay - time.delta_secs()).max(0.);
+    if tablet.reward_delay > 0. {
+        tablet.reward_delay = (tablet.reward_delay - time.delta_secs()).max(0.);
+        if tablet.reward_delay == 0. {
+            let scene = crate::assets::native_scene(&game, "t6_wpn_zmb_homing_beacon_world")
+                .expect("Origins G-Strike pickup");
+            tablet.beacon = Some(
+                commands
+                    .spawn((
+                        SessionEntity,
+                        WorldAssetRoot(server.load(scene.clone())),
+                        Transform::from_xyz(-3.5814, -8.1788, -113.3856),
+                    ))
+                    .id(),
+            );
+        }
+    }
     for death in deaths.read() {
         if !tablet.accepts_soul(owner, &death.0) {
             continue;
@@ -380,7 +396,7 @@ pub(crate) fn interact(
     else {
         return;
     };
-    if focus.target.is_some() || health.state() != LifeState::Standing {
+    if tablet.stage == 7 || focus.target.is_some() || health.state() != LifeState::Standing {
         return;
     }
     let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
@@ -425,8 +441,11 @@ pub(crate) fn interact(
         (Target::Church, 1) => "place tablet in basin",
         (Target::Church, 3) => "take cleansed tablet",
         (Target::Bunker, 4) => "return cleansed tablet",
-        (Target::Bunker, 6) => "claim G-Strike",
-        _ => "tablet ritual in progress",
+        (Target::Bunker, 6) if tablet.beacon.is_some() => "claim G-Strike",
+        _ => {
+            focus.prompt = "Tablet ritual in progress".into();
+            return;
+        }
     };
     focus.prompt = format!(
         "Press {} to {action}",
@@ -450,7 +469,10 @@ pub(crate) fn interact(
         }
         (Target::Church, 3) => tablet.stage = 4,
         (Target::Bunker, 4) => tablet.stage = 5,
-        (Target::Bunker, 6) if tablet.reward_delay <= 0. => {
+        (Target::Bunker, 6) => {
+            let Some(beacon) = tablet.beacon else {
+                return;
+            };
             let Some(weapon) = game
                 .content
                 .weapons
@@ -462,6 +484,8 @@ pub(crate) fn interact(
             if tactical.receive(weapon).is_err() {
                 return;
             }
+            commands.entity(beacon).despawn();
+            tablet.beacon = None;
             tablet.stage = 7;
             progress.beacon_unlocked = true;
         }

@@ -207,11 +207,13 @@ impl Default for Weather {
 pub(crate) fn reset(world: &mut World) {
     let mut weather = Weather::default();
     let mut session = world.resource_mut::<Session>();
+    // RoundEnding carries the round just completed. Schedule weather for the
+    // following round so that the guaranteed snow arrives on round ten.
     weather.overrides.insert(
-        if session.random() % 2 == 0 { 3 } else { 4 },
+        if session.random() % 2 == 0 { 2 } else { 3 },
         WeatherKind::Snow,
     );
-    for round in 5..=9 {
+    for round in 4..=8 {
         weather.overrides.insert(
             round,
             if session.random() % 2 == 0 {
@@ -221,7 +223,7 @@ pub(crate) fn reset(world: &mut World) {
             },
         );
     }
-    weather.overrides.insert(10, WeatherKind::Snow);
+    weather.overrides.insert(9, WeatherKind::Snow);
     world.insert_resource(weather);
 }
 
@@ -316,11 +318,7 @@ pub(crate) fn tick(
     weather.audio_delay = (weather.audio_delay - dt).max(0.);
     if audio_before > 0.5 && weather.audio_delay <= 0.5 {
         if let Some(entity) = weather.audio.take() {
-            commands.entity(entity).try_insert(crate::audio::SoundFade {
-                remaining: 0.5,
-                duration: 0.5,
-                out: true,
-            });
+            crate::audio::fade_out(&mut commands, entity, 0.5);
         }
         weather.ambient_alias.clear();
     }
@@ -380,11 +378,7 @@ pub(crate) fn tick(
     }
     if weather.audio_delay == 0. && suffix != weather.ambient_alias {
         if let Some(entity) = weather.audio.take() {
-            commands.entity(entity).try_insert(crate::audio::SoundFade {
-                remaining: 0.5,
-                duration: 0.5,
-                out: true,
-            });
+            crate::audio::fade_out(&mut commands, entity, 0.5);
         }
         weather.ambient_alias = suffix.clone();
         if game.audio.aliases.contains_key(&suffix) {

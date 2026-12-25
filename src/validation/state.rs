@@ -74,6 +74,72 @@ pub(super) fn observe(
     }
 }
 
+fn ragdolls(world: &mut World) -> Value {
+    use avian3d::prelude::{AngularVelocity, LinearVelocity, Position, Sleeping};
+    let mut limbs = world.query::<(&Position, &LinearVelocity, &AngularVelocity, Has<Sleeping>)>();
+    let mut rows = Vec::new();
+    let mut points = Vec::new();
+    for (owner, body) in world
+        .query::<(Entity, &crate::enemies::ragdoll::PhysicalRagdoll)>()
+        .iter(world)
+    {
+        points.clear();
+        let (mut speed, mut asleep) = (0., 0);
+        let (mut linear, mut angular) = (0_f32, 0_f32);
+        for limb in body.bodies() {
+            if let Ok((position, velocity, spin, sleeping)) = limbs.get(world, limb) {
+                points.push(position.0);
+                speed += velocity.0.xz().length();
+                linear = linear.max(velocity.0.length());
+                angular = angular.max(spin.0.length());
+                asleep += i32::from(sleeping);
+            }
+        }
+        let bones = points.len();
+        if bones == 0 {
+            continue;
+        }
+        let center = points.iter().sum::<Vec3>() / bones as f32;
+        let radius = points.iter().map(|p| p.distance(center)).fold(0., f32::max);
+        // Missing limbs are skipped by bodies(), so joint indices cannot be zipped.
+        let mut mesh_radius = None;
+        let mut mesh_gap = None;
+        if let Some(zombie) = world.get::<crate::enemies::Zombie>(owner)
+            && let Some(profile) =
+                crate::cheats::physics::profile(world.resource(), zombie, world.get(owner))
+            && let Some(children) = world.get::<Children>(owner)
+        {
+            for bone in &profile.bones {
+                let Some(joint) = children.iter().find_map(|e| {
+                    if world.get::<Visibility>(e) == Some(&Visibility::Hidden) {
+                        return None;
+                    }
+                    let rig = world.get::<crate::enemies::ActorRig>(e)?;
+                    world.get::<GlobalTransform>(rig.joint(owner, &bone.joint)?)
+                }) else {
+                    continue;
+                };
+                if joint.affine().matrix3.determinant() == 0. {
+                    continue;
+                }
+                let p = joint.translation();
+                let gap = points
+                    .iter()
+                    .map(|q| p.distance(*q))
+                    .fold(f32::INFINITY, f32::min);
+                mesh_radius = Some(f32::max(mesh_radius.unwrap_or(0.), p.distance(center)));
+                mesh_gap = Some(f32::max(mesh_gap.unwrap_or(0.), gap));
+            }
+        }
+        rows.push(json!({"owner":owner.to_bits(),"age":body.age(),"bones":bones,
+            "moving_at_death":world.get::<crate::enemies::Zombie>(owner).map(|z| z.moving_at_death),
+            "asleep":asleep,"centroid":center.to_array(),"speed":speed / bones as f32,
+            "max_linear":linear,"max_angular":angular,"radius":radius,
+            "mesh_radius":mesh_radius,"mesh_gap":mesh_gap}));
+    }
+    Value::Array(rows)
+}
+
 pub(super) fn snapshot(world: &mut World) -> Value {
     let firing = world.query_filtered::<&crate::weapons::WeaponInventory, With<Player>>().single(world).ok().and_then(|inventory| {
         let active = inventory.active()?;
@@ -113,6 +179,13 @@ pub(super) fn snapshot(world: &mut World) -> Value {
                 json!({"entity":e.to_bits(),"target":target,"position":t.translation.to_array()})
             }),
     );
+    targets.extend(
+        world
+            .query::<(Entity, &crate::stations::Station, &Transform, &crate::animation::SceneClips)>()
+            .iter(world)
+            .filter(|(_, station, _, clips)| matches!(station, crate::stations::Station::PackAPunch) && clips.ready)
+            .map(|(e, _, t, _)| json!({"entity":e.to_bits(),"target":{"kind":"pack_a_punch"},"position":t.transform_point(crate::stations::PACK_TRAY).to_array()})),
+    );
     targets.extend(world.query::<(Entity,&crate::interactions::Usable,&Transform)>().iter(world).filter_map(|(e,u,t)| {
         let target = match &u.source.action {
             crate::origins::content::InteractionAction::Generator { generator } => json!({"kind":"generator","value":generator.0}),
@@ -134,7 +207,29 @@ pub(super) fn snapshot(world: &mut World) -> Value {
                 json!({"entity":e.to_bits(),"target":target,"position":pose.translation.to_array()})
             }),
     );
-    let tank_uses: std::collections::BTreeMap<_, _> = world
+    targets.extend(world.query::<(Entity, &crate::main_quest::Target, &Transform)>().iter(world).map(|(entity, target, pose)| {
+        let (kind, index) = match target {
+            crate::main_quest::Target::Staff { index, .. } => ("quest_pedestal", index),
+            crate::main_quest::Target::Button(robot) => ("strike_button", robot),
+        };
+        json!({"entity":entity.to_bits(),"target":{"kind":kind,"value":index},"position":pose.translation.to_array()})
+    }));
+    targets.extend(world.query_filtered::<(Entity, &Transform), With<crate::rituals::ChallengeBox>>().iter(world)
+        .map(|(e,t)| json!({"entity":e.to_bits(),"target":{"kind":"challenge_box"},"position":t.translation.to_array()})));
+    targets.extend(world.query_filtered::<(Entity, &Transform), With<crate::quest_recovery::DronePickup>>().iter(world)
+        .map(|(e,t)| json!({"entity":e.to_bits(),"target":{"kind":"drone_pickup"},"position":t.translation.to_array()})));
+    targets.extend(world.query::<(Entity, &crate::staff_upgrades::Target, &Transform)>().iter(world)
+        .map(|(e, target, pose)| {
+            use crate::staff_upgrades::Target;
+            let (kind, index) = match target {
+                Target::Lever(i) => ("lever", i),
+                Target::Charger(i) => ("charger", i),
+            };
+            json!({"entity":e.to_bits(),"target":{"kind":kind,"value":index},"position":target.use_point(pose).to_array()})
+        }));
+    targets.extend(world.query::<(Entity, &crate::staff_puzzles::Relay, &Transform)>().iter(world)
+        .map(|(e, relay, pose)| json!({"entity":e.to_bits(),"target":{"kind":"relay","value":relay.0},"position":pose.translation.to_array()})));
+    let trigger_names: std::collections::BTreeMap<_, _> = world
         .get_resource::<crate::assets::GameDefinition>()
         .map(|game| {
             game.environment
@@ -142,14 +237,28 @@ pub(super) fn snapshot(world: &mut World) -> Value {
                 .iter()
                 .filter_map(|t| {
                     let name = t.source.get("targetname")?;
-                    matches!(name.as_str(), "trig_use_tank" | "trig_tank_station_call")
-                        .then(|| (t.id.clone(), name.clone()))
+                    matches!(
+                        name.as_str(),
+                        "trig_use_tank"
+                            | "trig_tank_station_call"
+                            | "fire_sacrifice_volume"
+                            | "trigger_oneinchpunch_church_birdbath"
+                            | "trigger_oneinchpunch_bunker_table"
+                            | "oneinchpunch_church_volume"
+                            | "oneinchpunch_bunker_volume"
+                            | "fire_link_damage"
+                            | "pf2277_auto2"
+                            | "pf2277_auto3"
+                            | "pf2277_auto5"
+                            | "pf2277_auto7"
+                    )
+                    .then(|| (t.id.clone(), name.clone()))
                 })
                 .collect()
         })
         .unwrap_or_default();
     targets.extend(world.query::<(Entity,&crate::environment::triggers::MapTrigger,&Transform,&avian3d::prelude::Collider)>().iter(world).filter_map(|(e,t,pose,shape)| {
-        let name=tank_uses.get(&t.0)?;
+        let name=trigger_names.get(&t.0)?;
         let bounds=shape.aabb(pose.translation,pose.rotation,0.);
         Some(json!({"entity":e.to_bits(),"target":{"kind":name,"value":t.0},"position":((bounds.min+bounds.max)*0.5).to_array()}))
     }));
@@ -158,6 +267,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     let focus = world.resource::<crate::interactions::InteractionFocus>();
     let mut result = json!({"session":world.resource::<crate::session::SessionId>().0,"seed":c.seed,"game_state":format!("{:?}",world.resource::<State<GameState>>().get()),"ready":matches!(world.resource::<State<GameState>>().get(),GameState::Playing|GameState::Paused)&&player.is_some(),"control":{"owned":c.owns_input(),"paused":c.paused,"aborted":c.aborted,"failure":c.failure,"tick":c.tick,"simulation_seconds":c.simulation_seconds,"label":c.label,"queued":c.queue.len(),"active":c.active.as_ref().map(|(r,n)|json!({"id":r.id,"remaining":n})),"god":c.god},"player":player,"round":{"number":session.round,"pending":session.pending,"points":session.points},"interaction":{"target":focus.target.map(Entity::to_bits),"accepted":focus.accepted,"prompt":focus.prompt,"rejection":focus.rejection.map(|r|format!("{r:?}"))},"enemies":enemies,"targets":targets,"evidence":c.evidence});
     result["process_id"] = json!(std::process::id());
+    result["ragdolls"] = ragdolls(world);
     result["firing"] = firing.unwrap_or(Value::Null);
     if let Some(spawning) = world.get_resource::<crate::rounds::RoundEvidence>() {
         result["spawning"] = json!({"attempts":spawning.attempts,"failed":spawning.failed_admissions,
@@ -181,10 +291,61 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         result["crafting"] = json!({"crafted":crafting.crafted,"consumed":crafting.consumed,
             "records":crafting.records,"gramophone":crafting.gramophone});
     }
+    if let (Some(p), Some(u)) = (
+        world.get_resource::<crate::staff_puzzles::StaffPuzzles>(),
+        world.get_resource::<crate::staff_upgrades::StaffUpgrades>(),
+    ) {
+        result["staffs"] = json!({
+            "first":p.first, "second":p.second, "chords":p.chords, "relays":p.relays,
+            "wind":p.wind_rings, "smoke":p.smoke, "ice_value":p.ice_value, "remaining":p.ice_remaining,
+            "frozen":p.frozen_stones, "broken":p.broken_stones, "sacrifices":p.sacrifices,
+            "torches":p.fire_torches, "lit":p.lit_torches, "rings":u.rings,
+            "shot":u.orb_shot, "unlocked":u.unlocked, "inserted":u.inserted,
+            "charged":u.charged, "souls":u.souls,
+            "keys":crate::staff_puzzles::source::KEYS, "church":crate::staff_puzzles::source::TORCHES
+        });
+        result["staffs"]["tiles"] = json!(
+            world
+                .query::<(&crate::staff_puzzles::IceTile, &Transform)>()
+                .iter(world)
+                .map(|(tile, t)| (tile.0, t.translation.to_array()))
+                .collect::<Vec<_>>()
+        );
+        result["staffs"]["stones"] = json!(
+            world
+                .query::<(&crate::staff_puzzles::IceStone, &Transform)>()
+                .iter(world)
+                .map(|(stone, t)| {
+                    let center = t.transform_point(crate::staff_puzzles::IceStone::CENTER);
+                    (stone.index, center.to_array())
+                })
+                .collect::<Vec<_>>()
+        );
+        result["staffs"]["incense"] = json!(
+            world
+                .query::<(&crate::staff_puzzles::Smoke, &Transform)>()
+                .iter(world)
+                .map(|(smoke, t)| (smoke.index, t.translation.to_array()))
+                .collect::<Vec<_>>()
+        );
+        result["staffs"]["orbs"] = json!(world.query_filtered::<(&crate::staff_upgrades::Orb, &Transform), With<crate::environment::support::ShootableEnvironment>>().iter(world)
+            .map(|(orb,t)| (orb.0,t.translation.to_array())).collect::<Vec<_>>());
+    }
     if let Some(portals) = world.get_resource::<crate::portals::Portals>() {
         result["portals"] = json!({"gramophone":portals.gramophone,"entrances":portals.entrances.map(|p|format!("{p:?}")),
             "returns":portals.returns,"excavation_open":portals.excavation_open,"trips":portals.trips,
             "visited":portals.visited,"return_unlocked":portals.return_unlocked,"crystals_ready":portals.crystals_ready});
+        if portals.gramophone.is_some() {
+            result["portals"]["record"] = json!(
+                world
+                    .query::<(&crate::audio::PlayingSound, &crate::audio::SemanticPlayback)>()
+                    .iter(world)
+                    .find(|(sound, playback)| {
+                        playback.accepted && sound.looping && sound.alias.contains("gramophone_")
+                    })
+                    .map(|(sound, _)| sound.alias.as_str())
+            );
+        }
     }
     if let Some(weather) = world.get_resource::<crate::environment::weather::Weather>() {
         result["weather"] = json!({"kind":weather.kind,"presented":weather.presented,"intensity":weather.intensity,
@@ -240,6 +401,53 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     }
     if let Some(quest) = world.get_resource::<crate::quests::MainQuest>() {
         result["quest"] = json!({"stage":quest.stage,"upgraded":quest.upgraded,"placed":quest.placed,"authorized":quest.strike_authorized()});
+    }
+    if let Some(rituals) = world.get_resource::<crate::rituals::Rituals>() {
+        result["chests"] = json!({"souls":rituals.souls,"complete":rituals.complete});
+    }
+    if let Ok((tablet, fists)) = world
+        .query_filtered::<(&crate::tablets::Tablet, &crate::rituals::IronFists), With<Player>>()
+        .single(world)
+    {
+        result["tablet"] = json!({"stage":tablet.stage,"souls":tablet.souls});
+        result["fists"] =
+            json!({"unlocked":fists.unlocked,"souls":fists.souls,"upgraded":fists.upgraded});
+    }
+    result["fist_reward"] = json!(
+        world
+            .query_filtered::<&Transform, With<crate::finale::FistReward>>()
+            .single(world)
+            .ok()
+            .map(|t| t.translation.to_array())
+    );
+    if let Some(progress) = world.get_resource::<crate::main_quest::QuestProgress>() {
+        result["encounter"] = json!({"seal":progress.seal_open,"drone":progress.drone_consumed,"killed":progress.encounter_killed});
+    }
+    result["blood"] = json!(blood);
+    if blood {
+        result["pilot"] = json!(
+            world
+                .query_filtered::<Entity, (
+                    With<crate::quest_recovery::Pilot>,
+                    Without<crate::quest_recovery::PilotLanding>
+                )>()
+                .single(world)
+                .ok()
+                .map(Entity::to_bits)
+        );
+    }
+    let mut pickups = world.query::<(&crate::powerups::Pickup, &Transform)>();
+    if let Some(game) = world.get_resource::<crate::assets::GameDefinition>() {
+        result["blood_pickups"] = json!(
+            pickups
+                .iter(world)
+                .filter(|(p, _)| game.content.powerups[p.definition].id.0 == "powerup.zombie_blood")
+                .map(|(_, t)| t.translation.to_array())
+                .collect::<Vec<_>>()
+        );
+    }
+    if let Some(finale) = world.get_resource::<crate::finale::Finale>() {
+        result["finale"] = json!({"souls":finale.souls,"active":finale.portal_active,"open":finale.portal_open,"drone":finale.drone_entered,"success":finale.successful});
     }
     if let Some(parts) = world.get_resource::<crate::environment::parts::Parts>() {
         result["parts"] = serde_json::to_value(parts).unwrap();

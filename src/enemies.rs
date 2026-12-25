@@ -128,13 +128,26 @@ fn native_bounds(
             .enemies
             .iter()
             .find(|enemy| enemy.id == zombie.definition)
-            && enemy.physics.is_some()
+            && let Some(physics) = enemy.physics
         {
-            *shape = Collider::compound(vec![(
-                Vec3::ZERO,
-                pose.rotation.inverse(),
-                body_shape(enemy, zombie.crawler),
-            )]);
+            // The inverse rotation keeps the native collision box world-aligned.
+            // A translation alone does not change the compound or its child.
+            let rotation = pose.rotation.inverse();
+            let radius = physics.radius;
+            let height = physics.height(zombie.crawler);
+            let hull = if let Some(parts) = shape.shape().as_compound()
+                && let [(local, child)] = parts.shapes()
+                && let Some(bounds) = child.as_cuboid()
+                && bounds.half_extents == Vec3::new(radius, height * 0.5, radius)
+            {
+                if local.rotation == rotation && local.translation == Vec3::ZERO {
+                    continue;
+                }
+                Collider::from(child.clone())
+            } else {
+                body_shape(enemy, zombie.crawler)
+            };
+            *shape = Collider::compound(vec![(Vec3::ZERO, rotation, hull)]);
         }
     }
 }
@@ -154,6 +167,7 @@ pub struct Zombie {
     pub(crate) tank_animation: Option<String>,
     burning: bool,
     velocity: Vec3,
+    pub(crate) moving_at_death: bool,
     navigation: f32,
     destination: Vec3,
     pub action: EnemyAnimation,
@@ -164,6 +178,7 @@ pub struct Zombie {
     locomotion_seed: u32,
     next_hit: usize,
     animation_sequence: u64,
+    motion_clip: Option<usize>,
     combat: Option<(EnemyCombat, usize)>,
     combat_rotation: Quat,
     attack_target: Option<Entity>,
@@ -213,6 +228,7 @@ impl Zombie {
             tank_animation: None,
             burning: false,
             velocity: Vec3::ZERO,
+            moving_at_death: false,
             navigation: 0.,
             destination: position,
             action: EnemyAnimation::Idle,
@@ -226,6 +242,7 @@ impl Zombie {
                 .wrapping_add(position.z.to_bits().rotate_left(13)),
             next_hit: 0,
             animation_sequence: 0,
+            motion_clip: None,
             combat: None,
             combat_rotation: Quat::IDENTITY,
             attack_target: None,
@@ -473,16 +490,36 @@ impl Zombie {
         });
         true
     }
+    fn clip_index(
+        &self,
+        game: &GameDefinition,
+        matches: impl Fn(&crate::origins::content::AnimationDefinition) -> bool,
+    ) -> Option<usize> {
+        let clips = &game.content.animations;
+        // Movement, rendering and audio usually request the same clip for many ticks.
+        self.motion_clip
+            .filter(|&i| clips.get(i).is_some_and(&matches))
+            .or_else(|| clips.iter().position(matches))
+    }
+    fn named_clip_index(
+        &self,
+        enemy: &EnemyDefinition,
+        game: &GameDefinition,
+        name: &str,
+    ) -> Option<usize> {
+        self.clip_index(game, |clip| {
+            enemy.presentation.as_ref() == Some(&clip.skeleton)
+                && clip.id.0.rsplit('.').next() == Some(name)
+        })
+    }
     pub(crate) fn animation_clip<'a>(
         &self,
         enemy: &EnemyDefinition,
         game: &'a GameDefinition,
     ) -> Option<&'a crate::origins::content::AnimationDefinition> {
         let name = self.animation_name(enemy)?;
-        game.content.animations.iter().find(|animation| {
-            enemy.presentation.as_ref() == Some(&animation.skeleton)
-                && animation.id.0.rsplit('.').next() == Some(name)
-        })
+        let index = self.named_clip_index(enemy, game, name)?;
+        game.content.animations.get(index)
     }
     fn animation_name<'a>(&'a self, enemy: &'a EnemyDefinition) -> Option<&'a str> {
         if let Some(name) = self.tank_animation.as_deref() {
@@ -1638,34 +1675,16 @@ pub(crate) fn lifecycle(
                 zombie.elapsed = dt * wounds.movement_scale();
             }
         }
-        let clip = zombie
-            .combat_clip(enemy)
-            .map(|clip| &clip.animation)
-            .or_else(|| {
-                zombie.locomotion_clip(enemy).and_then(|name| {
-                    definition
-                        .content
-                        .animations
-                        .iter()
-                        .find(|clip| {
-                            enemy
-                                .presentation
-                                .as_ref()
-                                .is_some_and(|presentation| clip.skeleton == *presentation)
-                                && clip.id.0.rsplit('.').next() == Some(name)
-                        })
-                        .map(|clip| &clip.id)
-                })
-            });
-        let motion = clip
-            .and_then(|id| {
-                definition
-                    .content
-                    .animations
-                    .iter()
-                    .find(|clip| clip.id == *id)
-            })
-            .and_then(|clip| clip.root_motion.as_ref());
+        zombie.motion_clip = if let Some(combat) = zombie.combat_clip(enemy) {
+            zombie.clip_index(&definition, |clip| clip.id == combat.animation)
+        } else {
+            zombie
+                .locomotion_clip(enemy)
+                .and_then(|name| zombie.named_clip_index(enemy, &definition, name))
+        };
+        let motion = zombie
+            .motion_clip
+            .and_then(|i| definition.content.animations[i].root_motion.as_ref());
         let displacement = if moving || zombie.action == EnemyAnimation::Attack {
             motion
                 .map(|motion| {
@@ -1696,9 +1715,12 @@ pub(crate) fn lifecycle(
                     continue;
                 }
                 let delta = transform.translation - *point;
+                if delta.y.abs() >= 1. || delta.x.abs() >= 0.85 || delta.z.abs() >= 0.85 {
+                    continue;
+                }
                 let flat = Vec3::new(delta.x, 0., delta.z);
                 let distance = flat.length();
-                if distance > 0.001 && distance < 0.85 && delta.y.abs() < 1. {
+                if distance > 0.001 && distance < 0.85 {
                     separate += flat / distance * (1. - distance / 0.85);
                 }
             }
@@ -1738,7 +1760,7 @@ pub(crate) fn lifecycle(
             &filter,
         );
         transform.translation = result.position;
-        zombie.velocity.y = result.projected_velocity.y;
+        zombie.velocity = result.projected_velocity;
         if moving {
             if zombie.needs_reroute(before, transform.translation, dt) {
                 zombie.destination = if let Some(entrance) = &entrance {
@@ -1930,6 +1952,12 @@ fn corpses(
             continue;
         };
         if zombie.action != EnemyAnimation::Death {
+            // An attack can move the upper body even when both feet are planted.
+            // Capture locomotion before the death transition replaces the clip.
+            zombie.moving_at_death = matches!(
+                zombie.action,
+                EnemyAnimation::Walk | EnemyAnimation::Run | EnemyAnimation::Sprint
+            ) && zombie.velocity.xz().length_squared() > 0.2_f32.powi(2);
             zombie.transition(EnemyAnimation::Death);
             zombie.combat_rotation = pose.rotation;
             zombie.start_combat(
@@ -1946,6 +1974,10 @@ fn corpses(
                     EnemyCombat::Death
                 },
             );
+            // Audio still samples the death timeline after physics takes the rig.
+            zombie.motion_clip = zombie.combat_clip(enemy).and_then(|combat| {
+                zombie.clip_index(&definition, |clip| clip.id == combat.animation)
+            });
             commands.entity(entity).insert(ColliderDisabled);
             if wounds.shattered || wounds.disintegrated {
                 *visibility = Visibility::Hidden;
@@ -1976,15 +2008,9 @@ fn corpses(
                 commands.entity(entity).insert(ClientRagdollRequested);
             }
         } else if physical.is_none()
-            && let Some(motion) = zombie.combat_clip(enemy).and_then(|clip| {
-                definition
-                    .content
-                    .animations
-                    .iter()
-                    .find(|a| a.id == clip.animation)?
-                    .root_motion
-                    .as_ref()
-            })
+            && let Some(motion) = zombie
+                .motion_clip
+                .and_then(|i| definition.content.animations[i].root_motion.as_ref())
         {
             let start = motion.translation_at(previous.min(death_seconds));
             let end = motion.translation_at(zombie.elapsed.min(death_seconds));
@@ -2258,28 +2284,29 @@ fn ready(
         }
     }
 }
-fn attach_parts(mut commands: Commands, mut rigs: Query<(Entity, &mut ActorRig)>) {
+fn attach_parts(
+    mut commands: Commands,
+    mut rigs: Query<(Entity, &mut ActorRig)>,
+    children: Query<&Children>,
+) {
     let _span = info_span!("enemy_attachment_lifecycle").entered();
     let attachments: Vec<_> = rigs
         .iter()
         .filter(|(_, rig)| rig.socket.is_some() && rig.ready)
         .filter_map(|(entity, rig)| {
             let socket = rig.socket.as_ref()?;
-            let parent = rigs.iter().find_map(|(_, body)| {
-                (body.owner == rig.owner && body.primary && body.ready)
-                    .then(|| body.sockets.get(socket).copied())
-                    .flatten()
-            })?;
-            Some((entity, parent))
+            let parent = rigs
+                .iter_many(children.get(rig.owner).ok()?)
+                .matched()
+                .filter(|(_, body)| body.ready)
+                .find_map(|(_, body)| body.socket(rig.owner, socket))?;
+            (!rig.attached || rig.socket_entity != Some(parent)).then_some((entity, parent))
         })
         .collect();
     for (entity, parent) in attachments {
         let Ok((_, mut rig)) = rigs.get_mut(entity) else {
             continue;
         };
-        if rig.attached && rig.socket_entity == Some(parent) {
-            continue;
-        }
         commands.entity(entity).insert(ChildOf(rig.owner));
         rig.socket_entity = Some(parent);
         rig.attached = true;
@@ -2287,14 +2314,11 @@ fn attach_parts(mut commands: Commands, mut rigs: Query<(Entity, &mut ActorRig)>
 }
 fn admit_ready(
     mut commands: Commands,
-    enemies: Query<Entity, (With<Zombie>, Without<ActorReady>)>,
+    enemies: Query<(Entity, &Children), (With<Zombie>, Without<ActorReady>)>,
     rigs: Query<(&ActorRig, &crate::animation::SceneClips, &AnimationPlayer)>,
 ) {
-    for owner in &enemies {
-        let mut parts = rigs
-            .iter()
-            .filter(|(rig, _, _)| rig.owner == owner)
-            .peekable();
+    for (owner, children) in &enemies {
+        let mut parts = rigs.iter_many(children).matched().peekable();
         if parts.peek().is_some()
             && parts.all(|(rig, clips, player)| {
                 rig.ready

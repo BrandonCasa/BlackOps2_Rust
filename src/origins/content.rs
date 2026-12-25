@@ -59,6 +59,8 @@ pub struct WeaponDefinition {
     pub ads_presentation: Option<ContentId>,
     #[serde(default)]
     pub model_parts: Vec<WeaponModelPart>,
+    #[serde(skip)]
+    pub world_parts: Vec<(String, String)>,
     #[serde(default)]
     pub dual_weapon: Option<WeaponId>,
     #[serde(default)]
@@ -95,6 +97,7 @@ pub struct WeaponEffects {
     pub shell_rotation: [f32; 3],
     pub alternate_flash: bool,
     pub tracer: Option<String>,
+    pub melee_swipe: Option<String>,
     pub melee: Option<String>,
     pub melee_no_blood: Option<String>,
 }

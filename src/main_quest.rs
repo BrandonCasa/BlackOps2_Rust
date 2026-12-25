@@ -10,6 +10,128 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
+
+const STAFF_RETURN_DELAYS: [f32; 4] = [3.9, 3.3, 3., 3.6];
+
+fn is_seal(
+    game: &crate::assets::GameDefinition,
+    brush: &crate::environment::brushes::MapBrush,
+) -> bool {
+    game.environment.brush_entities.iter().any(|b| {
+        b.id == brush.id
+            && b.source
+                .get("targetname")
+                .is_some_and(|n| n == "easter_mechzombie_spawn")
+    })
+}
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn stage_checkpoint(
+    world: &mut World,
+    player: Entity,
+    stage: QuestStage,
+    rituals_done: bool,
+    souls: Option<u32>,
+) {
+    use QuestStage::*;
+    let recovered = matches!(stage, UpgradeFists | Finale);
+    let seal_open = recovered || stage == RecoverDrone;
+    let mut recovery = world.resource_mut::<crate::quest_recovery::Recovery>();
+    recovery.plane_down = recovered;
+    recovery.pilot_down = recovered;
+    let mut quest = world.resource_mut::<MainQuest>();
+    quest.update_prerequisites(true, true);
+    quest.upgraded.extend(crate::staff_upgrades::ELEMENTS);
+    quest.stage = stage;
+    if stage == BreakSeal {
+        quest.placed.extend(crate::staff_upgrades::ELEMENTS);
+        world.resource_mut::<QuestProgress>().staff_returns = Some(STAFF_RETURN_DELAYS);
+    }
+    if !rituals_done && stage == PlaceStaffs {
+        return;
+    }
+    let mut rituals = world.resource_mut::<crate::rituals::Rituals>();
+    rituals.complete = [true; 4];
+    rituals.souls = [30; 4];
+    rituals.chests = 4;
+    rituals.claimed[3] = true;
+    for mut visible in world
+        .query_filtered::<&mut Visibility, With<crate::rituals::SoulChest>>()
+        .iter_mut(world)
+    {
+        *visible = Visibility::Hidden;
+    }
+    let mut fists = world.get_mut::<crate::rituals::IronFists>(player).unwrap();
+    fists.unlocked = true;
+    if stage == Finale {
+        fists.souls = 20;
+        fists.upgraded = true;
+    }
+    let beacon = world
+        .resource::<crate::assets::GameDefinition>()
+        .content
+        .weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.beacon_zm")
+        .expect("Origins G-Strike");
+    let mut tactical = crate::equipment::TacticalInventory::default();
+    tactical.receive(beacon).expect("Origins G-Strike tactical");
+    world.entity_mut(player).insert(tactical);
+    world
+        .get_mut::<crate::tablets::Tablet>(player)
+        .unwrap()
+        .stage = 7;
+    world
+        .resource_mut::<crate::tablets::TabletProgress>()
+        .beacon_unlocked = true;
+    if !seal_open {
+        return;
+    }
+    let mut progress = world.resource_mut::<QuestProgress>();
+    progress.seal_open = true;
+    progress.drone_consumed = true;
+    progress.encounter_spawned = 8;
+    progress.encounter_killed = 8;
+    let mut brushes = world.query::<(Entity, &crate::environment::brushes::MapBrush)>();
+    let game = world.resource::<crate::assets::GameDefinition>();
+    let seals: Vec<_> = brushes
+        .iter(world)
+        .filter(|(_, b)| is_seal(game, b))
+        .map(|(e, _)| e)
+        .collect();
+    for entity in seals {
+        world
+            .entity_mut(entity)
+            .insert((Visibility::Hidden, ColliderDisabled));
+    }
+    let mut buildables = world.resource_mut::<crate::buildables::BuildableState>();
+    buildables.drone_disabled = !recovered;
+    buildables.drone_upgraded = recovered;
+    buildables.drone_cooldown = if recovered { 0. } else { f32::MAX };
+    let mut equipment = world
+        .get_mut::<crate::crafting::BuildableInventory>(player)
+        .unwrap();
+    let drone = "equip_dieseldrone_zm";
+    if recovered {
+        equipment.owned.insert(drone.into());
+        equipment.equipped = Some(drone.into());
+    } else {
+        equipment.owned.remove(drone);
+        equipment.equipped = equipment.owned.first().cloned();
+    }
+    if let Some(count) = souls {
+        let mut finale = world.resource_mut::<crate::finale::Finale>();
+        finale.souls = count;
+        finale.portal_open = count == 100;
+        finale.portal_active = !finale.portal_open;
+        if finale.portal_open {
+            world
+                .resource_mut::<MainQuest>()
+                .transition(Finale, Complete);
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct QuestProgress {
     pub seal_open: bool,
@@ -83,23 +205,18 @@ fn setup(
 ) {
     *progress = default();
     for (entity, brush) in &brushes {
-        if game
-            .environment
-            .brush_entities
-            .iter()
-            .find(|b| b.id == brush.id)
-            .is_some_and(|b| {
-                b.source
-                    .get("targetname")
-                    .is_some_and(|n| n == "easter_mechzombie_spawn")
-            })
-        {
+        if is_seal(&game, brush) {
             commands
                 .entity(entity)
                 .insert(Visibility::Inherited)
                 .remove::<ColliderDisabled>();
         }
     }
+    let robot_yaw = Quat::from_rotation_y(std::f32::consts::PI);
+    let holder = crate::assets::native_scene(&game, "p6_zm_tm_staff_holder")
+        .expect("Origins quest staff holder");
+    let button =
+        crate::assets::native_scene(&game, "p_rus_alarm_button").expect("Origins G-Strike button");
     let pedestals = [
         (0, None, Vec3::new(-0.015748, -19.0373, -4.283202)),
         (1, Some(2), Vec3::new(-144.878552, 4.0894, 170.043602)),
@@ -107,21 +224,14 @@ fn setup(
         (3, Some(1), Vec3::new(-158.086552, 4.0894, 170.056302)),
     ];
     for (index, robot, point) in pedestals {
-        let mut entity = commands.spawn((
+        commands.spawn((
             SessionEntity,
             Target::Staff { index, robot },
-            Transform::from_translation(point),
+            WorldAssetRoot(server.load(holder.clone())),
+            Transform::from_translation(point)
+                .with_rotation(robot.map_or(Quat::IDENTITY, |_| robot_yaw)),
             Visibility::Hidden,
         ));
-        if let Some(scene) = game
-            .content
-            .presentations
-            .iter()
-            .filter_map(|p| p.scene.as_ref())
-            .find(|s| s.contains("p6_zm_tm_staff_holder_lod0"))
-        {
-            entity.insert(WorldAssetRoot(server.load(scene.clone())));
-        }
     }
     for (robot, point) in [
         Vec3::new(-171.704, 4.8768, 170.7261),
@@ -131,22 +241,14 @@ fn setup(
     .into_iter()
     .enumerate()
     {
-        let mut entity = commands.spawn((
+        commands.spawn((
             SessionEntity,
             Target::Button(robot),
             ButtonPhase::default(),
-            Transform::from_translation(point),
+            WorldAssetRoot(server.load(button.clone())),
+            Transform::from_translation(point).with_rotation(robot_yaw),
             Visibility::Hidden,
         ));
-        if let Some(scene) = game
-            .content
-            .presentations
-            .iter()
-            .filter_map(|p| p.scene.as_ref())
-            .find(|s| s.contains("p_rus_alarm_button_lod0"))
-        {
-            entity.insert(WorldAssetRoot(server.load(scene.clone())));
-        }
     }
 }
 fn progress(
@@ -199,14 +301,9 @@ fn progress(
     }
     if quest.stage == QuestStage::UpgradeStaffs {
         quest.update_prerequisites(
-            [
-                "elemental_staff_fire",
-                "elemental_staff_water",
-                "elemental_staff_air",
-                "elemental_staff_lightning",
-            ]
-            .into_iter()
-            .all(|staff| crafting.crafted.contains(staff)),
+            crate::staff_upgrades::RECIPES
+                .into_iter()
+                .all(|staff| crafting.crafted.contains(staff)),
             generators.active_count() == 6,
         );
     }
@@ -242,7 +339,7 @@ fn progress(
                 quest.transition(QuestStage::PlaceStaffs, QuestStage::BreakSeal);
                 // Authored plinth order is wind, ice, lightning, fire, staggered by
                 // three solo network frames; each staff returns three seconds later.
-                state.staff_returns = Some([3.9, 3.3, 3., 3.6]);
+                state.staff_returns = Some(STAFF_RETURN_DELAYS);
                 state.stage_delay = None;
             }
         }
@@ -288,17 +385,7 @@ fn progress(
             state.seal_open = true;
             quest.transition(QuestStage::BreakSeal, QuestStage::PanzerEncounter);
             for (entity, brush) in &brushes {
-                if game
-                    .environment
-                    .brush_entities
-                    .iter()
-                    .find(|b| b.id == brush.id)
-                    .is_some_and(|b| {
-                        b.source
-                            .get("targetname")
-                            .is_some_and(|n| n == "easter_mechzombie_spawn")
-                    })
-                {
+                if is_seal(&game, brush) {
                     commands
                         .entity(entity)
                         .insert((Visibility::Hidden, ColliderDisabled));
@@ -600,7 +687,11 @@ pub(crate) fn interact(
             }
         })
         .filter_map(|(e, t, p)| {
-            let delta = p.translation + Vec3::Y * 0.6 - eye;
+            let height = match t {
+                Target::Staff { .. } => 0.6,
+                Target::Button(_) => 0.,
+            };
+            let delta = p.translation + Vec3::Y * height - eye;
             let distance = delta.length();
             let direction = Dir3::new(delta).ok()?;
             (distance < 2.54
@@ -639,11 +730,13 @@ pub(crate) fn interact(
     match target {
         Target::Staff { index, .. } => {
             let id = crate::staff_upgrades::WEAPONS[*index].replace("_zm", "_upgraded_zm");
-            if !inventory.active().is_some_and(|w| w.definition.0 == id)
-                || inventory.deposit_active().is_err()
-            {
+            if !inventory.active().is_some_and(|w| w.definition.0 == id) {
                 return;
             }
+            let Ok(staff) = inventory.deposit_active() else {
+                return;
+            };
+            inventory.store_staff(&staff);
             quest.placed.insert(crate::staff_upgrades::ELEMENTS[*index]);
             if inventory.active().is_none()
                 && let Some(fists) = game

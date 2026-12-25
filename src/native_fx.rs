@@ -16,9 +16,9 @@ use crate::rendering::native_effect::{
     NativeEffectProgram, NativeEffectTransform, NativeOutdoorMap,
 };
 use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity};
-use bevy::{math::Affine2, prelude::*};
+use bevy::{ecs::entity::EntityHashSet, math::Affine2, prelude::*};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 #[derive(Clone, Copy, Deserialize)]
 struct Range {
     base: f32,
@@ -137,6 +137,8 @@ struct Element {
     origin: [Range; 3],
     angles: [Range; 3],
     angular_velocity: [Range; 3],
+    #[serde(default)]
+    rotation_axis: u32,
     initial_rotation: Range,
     gravity: Range,
     reflection: Range,
@@ -183,6 +185,7 @@ pub(crate) struct Catalog {
 struct Emitter {
     name: String,
     elapsed: f32,
+    retire_at: Option<f32>,
     next: Vec<f32>,
     counts: Vec<u32>,
     limits: Vec<u32>,
@@ -192,14 +195,19 @@ struct Emitter {
     lighting: Vec3,
     trail_points: Vec<Option<Vec3>>,
     trail_distance: Vec<f32>,
+    loop_models: Vec<(usize, Entity)>,
 }
 #[derive(Component)]
 struct Owned(Entity);
 #[derive(Component)]
 struct AttachedSource(Entity);
 #[derive(Component)]
+#[relationship(relationship_target = EffectChildren)]
 struct EffectParent(Entity);
-#[derive(Component)]
+#[derive(Component, Default)]
+#[relationship_target(relationship = EffectParent)]
+struct EffectChildren(Vec<Entity>);
+#[derive(Component, Clone)]
 struct Stopped;
 #[derive(Component)]
 struct Particle {
@@ -284,21 +292,10 @@ fn load_catalog(
 ///005c6310's kill path, it leaves existing particle lists to finish naturally.
 pub(crate) fn stop(commands: &mut Commands, entity: Entity) {
     commands.queue(move |world: &mut World| {
-        let mut descendants: BTreeMap<Entity, Vec<Entity>> = BTreeMap::new();
-        let mut query = world.query::<(Entity, &EffectParent)>();
-        for (child, parent) in query.iter(world) {
-            descendants.entry(parent.0).or_default().push(child);
-        }
-        let mut pending = vec![entity];
-        while let Some(effect) = pending.pop() {
-            if let Ok(mut entity) = world.get_entity_mut(effect) {
-                if entity.contains::<Emitter>() {
-                    entity.insert(Stopped);
-                }
-            }
-            if let Some(children) = descendants.remove(&effect) {
-                pending.extend(children);
-            }
+        if let Ok(mut effect) = world.get_entity_mut(entity)
+            && effect.contains::<Emitter>()
+        {
+            effect.insert_recursive::<EffectChildren>(Stopped);
         }
     });
 }
@@ -324,6 +321,7 @@ pub(crate) fn emit(
     commands.entity(entity).insert(Emitter {
         name: name.into().trim_start_matches(',').to_owned(),
         elapsed: 0.,
+        retire_at: None,
         next: vec![],
         counts: vec![],
         limits: vec![],
@@ -333,6 +331,7 @@ pub(crate) fn emit(
         lighting: Vec3::ZERO,
         trail_points: vec![],
         trail_distance: vec![],
+        loop_models: vec![],
     });
     entity
 }
@@ -348,6 +347,9 @@ pub(crate) fn attach(
 }
 fn native(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[2], -v[1]) * 0.0254
+}
+fn oriented_rotation([pitch, yaw, roll]: [f32; 3]) -> Quat {
+    Quat::from_rotation_y(yaw) * Quat::from_rotation_z(-pitch) * Quat::from_rotation_x(roll)
 }
 // Recovered native table channels start at 00b3ed08; the catalog
 // includes the six preceding velocity/angular channels (00b3ecf0).
@@ -365,7 +367,7 @@ fn follow_source_attachments(
     owners: Query<&Transform, (With<Particle>, Without<Emitter>)>,
     mut attached: Query<
         (Entity, &AttachedSource, &mut Transform),
-        (With<Emitter>, Without<Particle>),
+        (With<Emitter>, Without<Particle>, Without<Stopped>),
     >,
 ) {
     for (entity, source, mut pose) in &mut attached {
@@ -408,16 +410,26 @@ fn spawn(
     )>,
     transforms: bevy::transform::helper::TransformHelper,
     particles: Query<&Owned>,
-    mut occupied: Local<HashSet<Entity>>,
+    mut occupied: Local<EntityHashSet>,
 ) {
     let Some(catalog) = catalog else {
         return;
     };
     occupied.clear();
     occupied.extend(particles.iter().map(|owner| owner.0));
+    let eye = lighting.3.iter().next().map(GlobalTransform::translation);
     for (entity, mut emitter, local, parented, stopped) in &mut emitters {
         if stopped.is_some() {
             if !occupied.contains(&entity) {
+                commands.entity(entity).despawn();
+            }
+            continue;
+        }
+        // A spent hit can retain a decal for 20 seconds. Only its lifetime
+        // and live particles matter once its last birth has been scheduled.
+        if let Some(retire_at) = emitter.retire_at {
+            emitter.elapsed += time.delta_secs();
+            if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
                 commands.entity(entity).despawn();
             }
             continue;
@@ -469,10 +481,21 @@ fn spawn(
             }
         }
         emitter.elapsed += time.delta_secs();
-        let camera_distance = lighting.3.iter().next().map(|camera| {
-            camera.translation().distance_squared(parent.translation) / (0.0254 * 0.0254)
-        });
+        let camera_distance =
+            eye.map(|eye| eye.distance_squared(parent.translation) / (0.0254 * 0.0254));
         for (i, e) in effect.elements.iter().enumerate() {
+            // A punch can land inside the camera's near plane. A full-size
+            // refraction sprite there samples outside the scene texture.
+            // Keep the swipe, smoke and elemental particles at close range.
+            if emitter.name.starts_with("maps/zombie_tomb/fx_tomb_perk_one_inch_punch")
+                && camera_distance.is_some_and(|d| d < 64. * 64.)
+                && e.visuals.iter().flatten().any(|v| {
+                    v.material.as_deref().is_some_and(|name| name.contains("fx_distortion"))
+                })
+            {
+                emitter.counts[i] = emitter.limits[i];
+                continue;
+            }
             let births = schedule_element(
                 &mut emitter,
                 effect,
@@ -555,7 +578,15 @@ fn spawn(
                 let angles: [f32; 3] = std::array::from_fn(|axis| {
                     e.angles[axis].sample(channel(&catalog, particle_seed, 6 + axis as i32))
                 });
-                pose.rotation *= Quat::from_euler(EulerRot::YXZ, -angles[1], angles[0], -angles[2]);
+                pose.rotation *= if e.kind == 7 && e.rotation_axis == 0xe000_0000 {
+                    // Portal models turn about source Z (engine Y). Applying
+                    // their half-turn around engine Z buries the sky pillar.
+                    Quat::from_rotation_y(angles[2])
+                } else if e.kind == 2 {
+                    oriented_rotation(angles)
+                } else {
+                    Quat::from_euler(EulerRot::YXZ, -angles[1], angles[0], -angles[2])
+                };
                 if let Some(alias) = &e.spawn_sound {
                     // Native FX queues the source name (005b2410); the audio
                     // owner resolves it against this map's loaded sound banks.
@@ -606,9 +637,17 @@ fn spawn(
                     }
                     continue;
                 }
-                let particle_entity = commands
-                    .spawn((SessionEntity, Owned(entity), pose, Visibility::default()))
-                    .id();
+                let existing = emitter
+                    .loop_models
+                    .iter()
+                    .find(|(index, _)| *index == i)
+                    .map(|&(_, model)| model)
+                    .filter(|&model| particles.contains(model));
+                let particle_entity = existing.unwrap_or_else(|| {
+                    commands
+                        .spawn((SessionEntity, Owned(entity), pose, Visibility::default()))
+                        .id()
+                });
                 occupied.insert(entity);
                 let mut particle = Particle {
                     element: i,
@@ -669,8 +708,25 @@ fn spawn(
                     if !visible {
                         commands.entity(particle_entity).insert(Visibility::Hidden);
                     }
-                    visuals::model(&mut commands, &server, particle_entity, model)
-                        .unwrap_or_else(|error| panic!("{error}"));
+                    if existing.is_none() {
+                        visuals::model(&mut commands, &server, particle_entity, model)
+                            .unwrap_or_else(|error| panic!("{error}"));
+                        // The vortex and beam renew every 1 and 10 ms. Keep
+                        // the scene through back-to-back births so asynchronous
+                        // model setup can finish before the next render.
+                        if e.visuals.len() == 1
+                            && e.life_ms.amplitude == 0.
+                            && e.effect_attached.is_none()
+                            && e.effect_emitted.is_none()
+                            && e.effect_on_death.is_none()
+                            && e.effect_on_impact.is_none()
+                            && matches!(e.spawn, Spawn::Loop { interval_ms, count }
+                                if count > 1 && interval_ms as f32 == e.life_ms.base)
+                        {
+                            emitter.loop_models.retain(|(index, _)| *index != i);
+                            emitter.loop_models.push((i, particle_entity));
+                        }
+                    }
                 } else if !e.visuals.is_empty() {
                     let name = visual.and_then(|v| {
                         if e.kind == 11 {
@@ -838,17 +894,24 @@ fn spawn(
             }
         }
         emitter.previous = Some(parent);
-        let finished = effect.elements.iter().enumerate().all(|(i, _)| {
+        let finished = effect.elements.iter().enumerate().all(|(i, element)| {
+            // Distance-based blood trails can stop moving before their last
+            // split. Their source window still expires at the authored time.
+            if element.kind == 5 && i < effect.looping_count && effect.looping_life_ms > 0. {
+                return emitter.elapsed >= effect.looping_life_ms * 0.001;
+            }
             emitter.counts[i] >= emitter.limits[i]
                 || (i < effect.looping_count
                     && effect.looping_life_ms > 0.
                     && emitter.next[i] > effect.looping_life_ms * 0.001)
         });
-        if finished
-            && emitter.elapsed >= effect.non_looping_life_ms * 0.001
-            && !occupied.contains(&entity)
-        {
-            commands.entity(entity).despawn();
+        if finished {
+            let retire_at = effect.non_looping_life_ms * 0.001;
+            if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
+                commands.entity(entity).despawn();
+            } else {
+                emitter.retire_at = Some(retire_at);
+            }
         }
     }
 }
@@ -1106,7 +1169,7 @@ fn animate(
     let view = cameras.iter().next();
     let exposure = view.map_or(1., |(_, scene)| scene.hdr_control0.x);
     let camera = view.map(|(pose, _)| pose.compute_transform());
-    for (entity, owner, mut p, mut pose, draw, bounds, light) in &mut particles {
+    for (entity, owner, mut p, mut transform, draw, bounds, light) in &mut particles {
         let Ok(emitter) = emitters.get(owner.0) else {
             commands.entity(entity).try_despawn();
             continue;
@@ -1115,7 +1178,7 @@ fn animate(
         p.age += time.delta_secs();
         if p.age >= p.life {
             if let Some(child) = &e.effect_on_death {
-                emit_child(&mut commands, child, *pose, owner.0);
+                emit_child(&mut commands, child, *transform, owner.0);
             }
             commands.entity(entity).try_despawn();
             continue;
@@ -1140,6 +1203,9 @@ fn animate(
             displacement = (p.initial.rotation * local_delta + world_delta) * step;
             direction = p.initial.rotation * local_velocity + world_velocity;
         }
+        // Compute the final pose before notifying transform propagation.
+        // Long-lived blood models often stay still until their final fade.
+        let mut pose = *transform;
         let previous_position = pose.translation;
         pose.translation = p.initial.translation + displacement;
         let gravity = e.gravity.sample(channel(&catalog, p.seed, 9)) * 20.32;
@@ -1175,7 +1241,7 @@ fn animate(
                             .is_ok_and(|contents| contents.0 & mask != 0)
                     },
                 ) {
-                    let mut impact = *pose;
+                    let mut impact = pose;
                     impact.translation = previous_position + *ray * hit.distance;
                     let velocity_scale =
                         1000. * e.velocity_samples.len().saturating_sub(1).max(1) as f32;
@@ -1217,7 +1283,7 @@ fn animate(
                 let direction = (pose.translation - p.emitted_at).normalize_or_zero();
                 let emit_step = p.emit_step;
                 p.emitted_at += direction * emit_step;
-                let mut emitted = *pose;
+                let mut emitted = pose;
                 emitted.translation = p.emitted_at;
                 emit_child(&mut commands, child, emitted, owner.0);
                 distance = pose.translation.distance(p.emitted_at);
@@ -1234,6 +1300,7 @@ fn animate(
             scale = a.3 + (b.3 - a.3) * t;
         }
         if let Some(mut light) = light {
+            transform.set_if_neq(pose);
             let fade = camera.map_or(1., |camera| {
                 distance_fade(e, camera.translation.distance(pose.translation) / 0.0254)
             });
@@ -1261,7 +1328,13 @@ fn animate(
         } else if e.kind == 6 {
             pose.rotation = p.initial.rotation
                 * Quat::from_euler(EulerRot::YXZ, -angular[1], angular[0], -angular[2]);
-        } else if matches!(e.kind, 1 | 2 | 7) {
+        } else if e.kind == 2 {
+            // Oriented sprite normals follow source +X. The quad uses +Z.
+            pose.rotation = p.initial.rotation
+                * oriented_rotation(angular)
+                * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+                * Quat::from_rotation_z(rotation);
+        } else if matches!(e.kind, 1 | 7) {
             pose.rotation = p.initial.rotation
                 * Quat::from_euler(
                     EulerRot::YXZ,
@@ -1295,12 +1368,14 @@ fn animate(
         }
         if e.kind == 7 {
             pose.scale = p.initial.scale * scale;
+        } else if e.kind == 6 && draw.is_some() {
+            pose.scale = p.initial.scale * (scale * 0.0254);
         }
+        transform.set_if_neq(pose);
         let Some(mut draw) = draw else {
             continue;
         };
         if e.kind == 6 {
-            pose.scale = p.initial.scale * (scale * 0.0254);
             let seed = p.seed;
             let age = p.age;
             let state = p
@@ -1407,10 +1482,10 @@ fn animate(
                 color[..3].copy_from_slice(&[0, emitter.seed as u8, 255]);
                 Transform {
                     scale: Vec3::ZERO,
-                    ..*pose
+                    ..pose
                 }
             } else {
-                *pose
+                pose
             };
             Ok(geometry::quad(
                 geometry_pose,

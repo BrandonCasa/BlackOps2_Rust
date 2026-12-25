@@ -1059,8 +1059,15 @@ fn source_skin_matrix(mesh_inverse: Mat4, joint: Mat4, inverse_bind: Mat4) -> Ma
     // GLB vertices and inverse binds use C=(x,z,-y), while PACKED32 is source
     // inches. Bevy's mesh-relative skin matrix removes instance scale/placement;
     // conjugate only its axis conversion, never apply the inch scale twice.
-    let axes = Mat4::from_cols(Vec4::X, -Vec4::Z, Vec4::Y, Vec4::W);
-    axes.transpose() * mesh_inverse * joint * inverse_bind * axes
+    let skin = mesh_inverse * joint * inverse_bind;
+    // Cᵀ * skin * C is just a signed permutation of the rows and columns.
+    let source = |v: Vec4| Vec4::new(v.x, -v.z, v.y, v.w);
+    Mat4::from_cols(
+        source(skin.x_axis),
+        -source(skin.z_axis),
+        source(skin.y_axis),
+        source(skin.w_axis),
+    )
 }
 
 fn update_native_palettes(
@@ -1083,33 +1090,24 @@ fn update_native_palettes(
         if mesh.affine().matrix3.determinant() == 0. {
             continue;
         }
-        if !palette.is_added()
-            && !visibility.is_changed()
-            && !instance.is_changed()
-            && !inverse_bindposes.is_changed()
-            && !mesh.is_changed()
-            && !binding.joints.iter().any(|&joint| {
-                transforms
-                    .get(joint)
-                    .expect("bound native bone")
-                    .is_changed()
-            })
-        {
-            continue;
-        }
-        let inverse_mesh = mesh.to_matrix().inverse();
-        let bind = inverse_bindposes
-            .get(&binding.inverse_bindposes)
-            .expect("bound inverse poses");
+        let refresh_all = palette.is_added()
+            || visibility.is_changed()
+            || instance.is_changed()
+            || inverse_bindposes.is_changed()
+            || mesh.is_changed();
+        let mut skin = None;
         for (index, &joint) in binding.joints.iter().enumerate() {
-            let matrix = source_skin_matrix(
-                inverse_mesh,
-                transforms
-                    .get(joint)
-                    .expect("bound native bone")
-                    .to_matrix(),
-                bind[index],
-            );
+            let joint = transforms.get(joint).expect("bound native bone");
+            if !refresh_all && !joint.is_changed() {
+                continue;
+            }
+            let (inverse_mesh, bind) = skin.get_or_insert_with(|| {
+                let bind = inverse_bindposes
+                    .get(&binding.inverse_bindposes)
+                    .expect("bound inverse poses");
+                (mesh.to_matrix().inverse(), bind)
+            });
+            let matrix = source_skin_matrix(*inverse_mesh, joint.to_matrix(), bind[index]);
             assert!(
                 matrix.is_finite(),
                 "native skin transform must be invertible"
@@ -1163,7 +1161,9 @@ impl Plugin for AnimatedModelPlugin {
             .add_systems(
                 PostUpdate,
                 update_native_palettes
-                    .after(bevy::transform::TransformSystems::Propagate)
+                    // A camera cut can bring a previously culled rig back this
+                    // frame. Refresh its whole skin before extracting the draw.
+                    .after(select_lods)
                     .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
             );
     }
@@ -1271,6 +1271,8 @@ pub(super) struct AnimatedDraws {
 
 fn bind_animated_draws(
     mut commands: Commands,
+    packed: Query<(), With<crate::presentation::camo::PackCamo>>,
+    camo: Res<crate::presentation::camo::PackMaterials>,
     models: Res<Assets<AnimatedModel>>,
     changed_models: Query<(), AssetChanged<AnimatedModelInstance>>,
     probes: Option<Res<super::reflection::ReflectionWorld>>,
@@ -1385,15 +1387,18 @@ fn bind_animated_draws(
             let (material, state) = draw_materials
                 .entry(surface.material_file.clone())
                 .or_insert_with(|| {
-                    let (material, state) = source
-                        .model(&server, probe_image.clone())
-                        .unwrap_or_else(|e| {
-                            panic!(
-                                "Animated model {:?} surface {}: {e}",
-                                instance.model.id(),
-                                surface.material
-                            )
-                        });
+                    let (material, state) = if packed.contains(entity) {
+                        camo.bind(&surface.material, source, &server, probe_image.clone())
+                    } else {
+                        source.model(&server, probe_image.clone())
+                    }
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "Animated model {:?} surface {}: {e}",
+                            instance.model.id(),
+                            surface.material
+                        )
+                    });
                     (materials.add(material), state)
                 });
             let mut draw = commands.spawn((

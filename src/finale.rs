@@ -6,6 +6,8 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
+// The ee_sam_portal tag is overhead. player_portal_final is the floor trigger.
+const SAM_PORTAL: Vec3 = Vec3::new(262.68426, 4.36118, 200.8571);
 #[derive(Resource, Default)]
 pub struct Finale {
     pub souls: u32,
@@ -39,13 +41,7 @@ impl Finale {
             .length_squared()
             < 45.72_f32.powi(2)
         {
-            crate::quests::soul_effect(
-                commands,
-                position,
-                Vec3::new(262.636, -8.4074, 200.8124),
-                0.,
-                1.,
-            );
+            crate::quests::soul_effect(commands, position, SAM_PORTAL, 0., 1.);
             self.souls += 1;
             let line = match self.souls {
                 1 => Some(3),
@@ -83,7 +79,7 @@ impl FistSoul {
     }
 }
 #[derive(Component)]
-struct FistReward {
+pub(crate) struct FistReward {
     owner: Entity,
 }
 #[derive(Component)]
@@ -254,13 +250,20 @@ fn fists(
             crate::audio::SoundSource::World(pose.translation),
         );
         if fists.souls == 20 {
+            let enemy = game
+                .content
+                .enemies
+                .iter()
+                .find(|enemy| enemy.id == zombie.definition)
+                .expect("native fist soul actor definition");
+            let feet = pose.translation - crate::enemies::body_center(enemy, zombie.crawler());
             let reward = commands
                 .spawn((
                     SessionEntity,
                     FistReward {
                         owner: hit.impact.attacker,
                     },
-                    Transform::from_translation(pose.translation + Vec3::Y * 1.27),
+                    Transform::from_translation(feet + Vec3::Y * 1.27),
                     Visibility::Inherited,
                 ))
                 .id();
@@ -318,11 +321,7 @@ fn fists(
                 (crate::quests::Element::Ice, "water"),
             ]
             .into_iter()
-            .find(|(_, family)| {
-                inventory
-                    .owned()
-                    .any(|(_, w)| w.definition.0 == format!("weapon.staff_{family}_upgraded_zm"))
-            })
+            .find(|(_, family)| inventory.owns_staff(&format!("weapon.staff_{family}_upgraded_zm")))
             .map(|(e, _)| e);
             commands.entity(entity).despawn();
             commands.entity(owner).insert((
@@ -334,7 +333,12 @@ fn fists(
                     remaining: 1.3,
                     fade: 0.,
                 },
-                crate::actions::HandReservation::timed(crate::actions::HandAction::Station, 1.),
+                crate::actions::HandReservation::timed(
+                    crate::actions::HandAction::Flourish(
+                        "weapon.zombie_one_inch_punch_upgrade_flourish",
+                    ),
+                    1.,
+                ),
             ));
             crate::audio::emit(
                 &mut commands,
@@ -475,7 +479,8 @@ fn portal(
                         "maps/zombie_tomb/fx_tomb_ee_vortex"
                     },
                     entity,
-                    Transform::IDENTITY,
+                    Transform::from_translation(SAM_PORTAL - pose.translation)
+                        .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
                 ));
                 portal.sound = Some(crate::audio::emit_loop(
                     &mut commands,

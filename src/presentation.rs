@@ -170,14 +170,8 @@ fn spawn_viewmodels(
     let (Some(definition), Ok(camera)) = (definition, cameras.single()) else {
         return;
     };
-    for (owner, inventory, lethal, tactical, mines, drinking, buildables) in &owners {
-        let mut wanted = offhand::owned(inventory, lethal, tactical, mines);
-        if buildables.is_some_and(|e| e.shield_health > 0) {
-            wanted.push(WeaponId("weapon.tomb_shield_zm".into()));
-        }
-        if let Some(drink) = drinking {
-            wanted.push(drink.bottle.clone());
-        }
+    for (owner, inventory, lethal, tactical, mines, overrides) in &owners {
+        let wanted = offhand::owned(inventory, lethal, tactical, mines, overrides);
         let parent = groups
             .iter()
             .find(|(_, group)| group.owner == owner)
@@ -365,6 +359,9 @@ fn spawn_viewmodels(
                         },
                     ))
                     .id();
+                if !is_arms && !is_knife && weapon.id.0.ends_with("_upgraded_zm") {
+                    commands.entity(rig).insert(camo::PackCamo);
+                }
                 commands.entity(root).add_child(rig);
             }
         }
@@ -604,6 +601,9 @@ fn attachment_visuals(
                     )),
             ));
         }
+        if rig.weapon.0.ends_with("_upgraded_zm") {
+            holder.insert(camo::PackCamo);
+        }
         let attached = holder.id();
         commands.entity(entity).add_child(attached);
     }
@@ -824,15 +824,10 @@ fn camera_pose(
         if !rig.arms || rig.left || rig.knife || !rig.ready || rig.camera_chain.is_empty() {
             continue;
         }
-        let Ok((inventory, lethal, tactical, mines, drinking, buildables)) =
-            inventories.get(rig.owner)
-        else {
+        let Ok((inventory, lethal, tactical, mines, overrides)) = inventories.get(rig.owner) else {
             continue;
         };
-        let selected = drinking
-            .map(|d| d.selection())
-            .or_else(|| offhand::buildable_selection(buildables))
-            .or_else(|| offhand::selection(lethal, tactical, mines, &definition));
+        let selected = offhand::selection(lethal, tactical, mines, overrides, &definition);
         let visible = selected
             .as_ref()
             .map(|s| &s.weapon)
@@ -1055,15 +1050,10 @@ fn animate(
         return;
     };
     for (mut rig, mut visibility, mut player, mut loaded, mut graph) in &mut rigs {
-        let Ok((inventory, lethal, tactical, mines, drinking, buildables)) =
-            inventories.get(rig.owner)
-        else {
+        let Ok((inventory, lethal, tactical, mines, overrides)) = inventories.get(rig.owner) else {
             continue;
         };
-        let selected = drinking
-            .map(|d| d.selection())
-            .or_else(|| offhand::buildable_selection(buildables))
-            .or_else(|| offhand::selection(lethal, tactical, mines, &definition));
+        let selected = offhand::selection(lethal, tactical, mines, overrides, &definition);
         let visible = selected
             .as_ref()
             .map(|s| &s.weapon)
@@ -1094,8 +1084,16 @@ fn animate(
         };
         let sequence = inventory.hand_sequence(rig.left);
         let signal = inventory.hand_signal(rig.left);
+        let melee = if selected.is_none() && inventory.signal == WeaponSignal::Melee {
+            let weapons = &definition.content.weapons;
+            inventory
+                .melee_definition(weapons)
+                .or_else(|| weapons.iter().find(|w| w.id.0 == "weapon.knife_zm"))
+        } else {
+            None
+        };
         if rig.knife {
-            *visibility = if inventory.signal == WeaponSignal::Melee && rig.attached {
+            *visibility = if rig.attached && melee.is_some_and(|w| w.id.0 == "weapon.knife_zm") {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
@@ -1142,23 +1140,16 @@ fn animate(
             } else {
                 source_ads || ads == rig.ads
             };
-            *visibility = if rig.attached && visible {
+            // The One Inch Punch viewmodel has empty hands, including on dual weapons.
+            let punching = melee.is_some_and(|w| w.id.0.starts_with("weapon.one_inch_punch"));
+            *visibility = if rig.attached && visible && !punching {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
             };
         }
         let animation_weapon = if action == WeaponAnimation::Melee && rig.arms {
-            inventory
-                .melee_definition(&definition.content.weapons)
-                .or_else(|| {
-                    definition
-                        .content
-                        .weapons
-                        .iter()
-                        .find(|w| w.id.0 == "weapon.knife_zm")
-                })
-                .unwrap_or(weapon)
+            melee.unwrap_or(weapon)
         } else {
             weapon
         };
@@ -1207,12 +1198,6 @@ fn animate(
         if !rig.nodes.contains_key(name) {
             rig.nodes.insert(name.to_owned(), node);
         }
-        let melee = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.knife_zm")
-            .unwrap_or(weapon);
         let finishing_shot =
             selected.is_none() && shot_seek.is_some() && signal == WeaponSignal::Idle;
         let changed = (rig.sequence != Some(sequence) && !finishing_shot)
@@ -1222,7 +1207,7 @@ fn animate(
             .then_some((1., 0.))
             .or_else(|| selected.as_ref().and_then(|s| s.timing))
             .or_else(|| inventory.hand_reload_timing(rig.left))
-            .or_else(|| inventory.presentation_timing(weapon, melee));
+            .or_else(|| inventory.presentation_timing(weapon, melee.unwrap_or(weapon)));
         let source_animation =
             clip.and_then(|id| definition.content.animations.iter().find(|a| a.id == *id));
         let source_duration = source_animation.map_or(clip_duration, |a| a.seconds);

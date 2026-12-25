@@ -5,26 +5,27 @@ pub enum HandAction {
     Crafting,
     Station,
     Portal,
+    Flourish(&'static str),
 }
 
 #[derive(Component)]
 pub struct HandReservation {
     pub action: HandAction,
-    remaining: Option<f32>,
+    pub(crate) timing: Option<(f32, f32)>,
 }
 
 impl HandReservation {
     pub fn held(action: HandAction) -> Self {
         Self {
             action,
-            remaining: None,
+            timing: None,
         }
     }
 
     pub fn timed(action: HandAction, seconds: f32) -> Self {
         Self {
             action,
-            remaining: Some(seconds),
+            timing: Some((seconds, seconds)),
         }
     }
 }
@@ -67,7 +68,7 @@ fn tick(
     mut reservations: Query<(Entity, &crate::life::Vitality, &mut HandReservation)>,
 ) {
     for (entity, health, mut reservation) in &mut reservations {
-        let expired = reservation.remaining.as_mut().is_some_and(|remaining| {
+        let expired = reservation.timing.as_mut().is_some_and(|(_, remaining)| {
             *remaining -= time.delta_secs();
             *remaining <= 0.
         });

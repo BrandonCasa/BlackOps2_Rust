@@ -421,6 +421,12 @@ pub(crate) fn claim(
         }
         _ => {
             fists.unlocked = true;
+            commands
+                .entity(owner)
+                .insert(crate::actions::HandReservation::timed(
+                    crate::actions::HandAction::Flourish("weapon.zombie_one_inch_punch_flourish"),
+                    1.6,
+                ));
             true
         }
     };
@@ -508,7 +514,7 @@ pub fn punch(
                 2
             };
         damage.0.push(Impact {
-            point: None,
+            point: Some(pose.translation - delta.normalize_or_zero() * 0.25),
             attacker: owner,
             target,
             source: ImpactSource::Weapon(weapon.clone()),

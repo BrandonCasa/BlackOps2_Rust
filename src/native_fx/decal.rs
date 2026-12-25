@@ -414,10 +414,13 @@ pub(super) fn spawn_world(
 }
 
 pub(super) fn fade(
-    marks: Query<(&super::Particle, &Color, &Draws)>,
+    marks: Query<(&super::Particle, Ref<Color>, &Draws)>,
     mut colors: Query<&mut WorldSurfaceColor>,
 ) {
     for (particle, color, draws) in &marks {
+        if !color.is_added() && particle.age <= particle.life - color.fade_seconds {
+            continue;
+        }
         let value = color.at(particle.age, particle.life);
         for draw in &draws.0 {
             if let Ok(mut target) = colors.get_mut(*draw) {

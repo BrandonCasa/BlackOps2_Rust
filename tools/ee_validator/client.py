@@ -65,7 +65,7 @@ class Client:
                 raise ValidationFailure(last["control"]["failure"] or "Run aborted")
             if predicate(last):
                 return last
-            time.sleep(0.1)
+            time.sleep(0.015)
         control = last["control"]
         feet = (last.get("player") or {}).get("feet")
         raise ValidationFailure(f"Wait timed out after {seconds}s at tick {control['tick']}, feet {feet}; {control.get('label', '')[:160]}")

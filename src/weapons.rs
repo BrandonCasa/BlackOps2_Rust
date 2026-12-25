@@ -1193,7 +1193,8 @@ impl WeaponInventory {
             return false;
         }
         if self.staff_backup.is_some() || self.alternate_backup.is_some() {
-            let alternate = self.active().cloned();
+            // Sekhmet has its own clip even when the exported ammo group matches.
+            let alternate = self.alternate_backup.as_ref().and(self.active()).cloned();
             self.restore_staff_mode();
             if let Some(previous) = alternate {
                 if let Some(original) = self.slots[self.active].as_mut() {
@@ -1447,6 +1448,30 @@ impl WeaponInventory {
             _ => 1.,
         }
     }
+    pub(crate) fn owns_staff(&self, id: &str) -> bool {
+        self.owned().any(|(_, weapon)| weapon.definition.0 == id)
+            || self
+                .staff_backup
+                .as_ref()
+                .is_some_and(|weapon| weapon.definition.0 == id)
+    }
+    pub(crate) fn store_staff(&mut self, weapon: &OwnedWeapon) {
+        if !weapon.definition.0.starts_with("weapon.staff_") {
+            return;
+        }
+        let Some((group, magazine, reserve)) = self.weapon_ammo.get(&weapon.definition) else {
+            return;
+        };
+        self.stored_staff.insert(
+            weapon.definition.clone(),
+            AmmoSnapshot {
+                weapon: weapon.clone(),
+                magazine_capacity: *magazine,
+                reserve_capacity: *reserve,
+                reserve: self.ammunition.get(group).map_or(0, |pool| pool.rounds),
+            },
+        );
+    }
     pub fn exchange_staff(
         &mut self,
         definition: &WeaponDefinition,
@@ -1455,27 +1480,11 @@ impl WeaponInventory {
             return Err(InventoryError::Busy);
         }
         self.restore_staff_mode();
-        for slot in &mut self.slots {
-            if slot
-                .as_ref()
-                .is_some_and(|w| w.definition.0.starts_with("weapon.staff_"))
+        for slot in 0..self.capacity {
+            if let Some(weapon) = self.slots[slot]
+                .take_if(|w| w.definition.0.starts_with("weapon.staff_"))
             {
-                let weapon = slot.take().unwrap();
-                let (group, magazine_capacity, reserve_capacity) = self
-                    .weapon_ammo
-                    .get(&weapon.definition)
-                    .cloned()
-                    .unwrap_or((ContentId(weapon.definition.0.clone()), weapon.magazine, 0));
-                let pool = self.ammunition.get(&group).cloned().unwrap_or_default();
-                self.stored_staff.insert(
-                    weapon.definition.clone(),
-                    AmmoSnapshot {
-                        magazine_capacity,
-                        weapon,
-                        reserve: pool.rounds,
-                        reserve_capacity,
-                    },
-                );
+                self.store_staff(&weapon);
             }
         }
         let slot = self.receive(definition)?;
@@ -1735,13 +1744,15 @@ impl WeaponInventory {
         ) {
             return Err(InventoryError::Busy);
         }
-        self.slots[slot] = Some(OwnedWeapon {
+        if let Some(previous) = self.slots[slot].replace(OwnedWeapon {
             definition: definition.id.clone(),
             magazine: definition.magazine,
             left_magazine: definition.dual_weapon.as_ref().map(|_| definition.magazine),
             attachment: None,
             raised: false,
-        });
+        }) {
+            self.store_staff(&previous);
+        }
         let pool = self.ammunition.entry(Self::group(definition)).or_default();
         pool.capacity = pool.capacity.max(definition.reserve);
         pool.rounds = pool
@@ -1767,6 +1778,9 @@ impl WeaponInventory {
         self.capacity = if enabled { 3 } else { 2 };
         if !enabled {
             let removed = self.slots[2].take();
+            if let Some(weapon) = &removed {
+                self.store_staff(weapon);
+            }
             if let Some(definition) = removed
                 .as_ref()
                 .and_then(|w| definitions.iter().find(|d| d.id == w.definition))

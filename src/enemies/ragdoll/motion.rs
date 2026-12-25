@@ -1,6 +1,6 @@
 //! Internal impulses only. Gravity, contact, friction and the gun remain
 //! external to the muscles, so losing the floor ends any chance of recovery.
-use super::ClientPhysicsClock;
+use super::{ClientPhysicsClock, PhysicalRagdoll, RAGDOLL_ACTIVE_SECONDS, RagdollEntity};
 use crate::origins::content::{EnemyRagdoll, RagdollBone, RagdollJoint};
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -14,7 +14,7 @@ pub(super) fn variation(owner: Entity, index: usize) -> f32 {
 #[derive(Component)]
 pub(super) struct JointDrive {
     bodies: [Entity; 2],
-    basis: Quat,
+    pub(super) basis: Quat,
     axes: [Axis; 3],
     count: usize,
 }
@@ -65,8 +65,8 @@ impl JointDrive {
                 max: limit.maximum,
                 neutral: rest.clamp(limit.minimum, limit.maximum),
                 damping: limit.friction * 0.047,
-                inv_width: ((limit.maximum - limit.minimum) * 0.22)
-                    .clamp(0.001, 0.38)
+                inv_width: ((limit.maximum - limit.minimum) * 0.27)
+                    .clamp(0.001, 0.55)
                     .recip(),
             }
         });
@@ -80,7 +80,7 @@ impl JointDrive {
 }
 
 impl Axis {
-    fn delta_speed(&self, angle: f32, speed: f32, dt: f32) -> f32 {
+    fn delta_speed(&self, angle: f32, speed: f32, dt: f32, spring: f32) -> f32 {
         // Implicit spring/damper. Feather in extra braking only when moving
         // toward the stop. A limb coming back out must be free to unwind.
         let gap = if speed > 0. {
@@ -88,9 +88,10 @@ impl Axis {
         } else {
             angle - self.min
         };
+        // Start braking before a fast limb crosses the soft zone in one step.
+        let gap = gap - speed.abs() * dt.min(0.05) * 0.5;
         let edge = (1. - gap * self.inv_width).clamp(0., 1.);
-        let damping = self.damping + 32. * edge * edge;
-        let spring = 11.;
+        let damping = self.damping + 48. * edge * edge * (3. - 2. * edge);
         let change = (spring * (self.neutral - angle) - (damping + spring * dt) * speed) * dt
             / (1. + dt * (damping + spring * dt));
         // Predict crossing even on a long frame. For animations already
@@ -105,7 +106,8 @@ impl Axis {
 
 pub(super) fn resist(
     clock: Res<ClientPhysicsClock>,
-    joints: Query<&JointDrive>,
+    joints: Query<(&JointDrive, &RagdollEntity)>,
+    actors: Query<&PhysicalRagdoll>,
     mut bodies: Query<
         (&Rotation, &ComputedAngularInertia, &mut AngularVelocity),
         Without<Sleeping>,
@@ -115,11 +117,17 @@ pub(super) fn resist(
     if dt <= 0. {
         return;
     }
-    for joint in &joints {
+    for (joint, owner) in &joints {
         let Ok([(a, ia, mut parent), (b, ib, mut child)]) = bodies.get_many_mut(joint.bodies)
         else {
             continue;
         };
+        let Ok(actor) = actors.get(owner.0) else {
+            continue;
+        };
+        // Keep slight passive tension after the muscles relax. The sleep
+        // filter prevents it from reawakening a settled body.
+        let spring = 2. + 9. * (1. - actor.seconds / RAGDOLL_ACTIVE_SECONDS).max(0.);
         let frame = a.0 * joint.basis;
         let mut relative = frame.inverse() * b.0;
         if relative.w < 0. {
@@ -143,7 +151,7 @@ pub(super) fn resist(
             let direction = frame * gradient;
             let angle = 2. * projected.atan2(w);
             let speed = (child.0 - parent.0).dot(direction);
-            let change = axis.delta_speed(angle, speed, dt);
+            let change = axis.delta_speed(angle, speed, dt, spring);
             let response_a = inv_a * direction;
             let response_b = inv_b * direction;
             let inverse = direction.dot(response_a + response_b);
@@ -171,8 +179,9 @@ pub(crate) struct Stumble {
     legs: [Shin; 2],
     mass: f32,
     remaining: f32,
+    duration: f32,
     airborne: f32,
-    stride: f32,
+    stride: Option<f32>,
     swing: Option<Step>,
 }
 
@@ -189,7 +198,7 @@ impl Stumble {
         profile: &EnemyRagdoll,
         bodies: &[Option<Entity>],
         headshot: bool,
-        velocity: Vec3,
+        locomotion: Option<Vec3>,
         mass: f32,
     ) -> Option<Self> {
         let find = |name: &str| profile.bones.iter().position(|bone| bone.joint == name);
@@ -204,19 +213,23 @@ impl Stumble {
                 mass: bone.mass,
             })
         };
-        let speed = velocity.xz().length().min(4.);
+        let speed = locomotion.map(|v| v.xz().length().min(4.));
+        let duration = if headshot {
+            0.22
+        } else if let Some(speed) = speed {
+            0.65 + 0.065 * speed + 0.18 * variation(owner, 17)
+        } else {
+            0.38 + 0.10 * variation(owner, 17)
+        };
         Some(Self {
             hips: bodies[find("j_mainroot")?]?,
             chest: bodies[find("j_spineupper")?]?,
             legs: [shin("j_knee_le")?, shin("j_knee_ri")?],
             mass,
             airborne: 0.,
-            remaining: if headshot {
-                0.14
-            } else {
-                0.44 + 0.055 * speed + 0.17 * variation(owner, 17)
-            },
-            stride: 0.245 - 0.019 * speed,
+            duration,
+            remaining: duration,
+            stride: speed.map(|v| 0.29 - 0.022 * v),
             swing: None,
         })
     }
@@ -277,7 +290,7 @@ pub(super) fn step(
         // window, but apply no support impulses until a foot finds the floor.
         if !contact[0] && !contact[1] {
             state.airborne += dt;
-            if state.airborne > 0.085 {
+            if state.airborne > 0.15 {
                 commands.entity(owner).remove::<Stumble>();
             }
             continue;
@@ -290,13 +303,25 @@ pub(super) fn step(
         {
             state.swing = None;
         }
-        let strength = (state.remaining / 0.28).min(1.) * ((upright - 0.38) / 0.34).min(1.);
+        // The torso is already free. The legs keep taking weight during the
+        // first step, then progressively buckle as the body leans away.
+        let support_left = if state.stride.is_some() {
+            (state.remaining / (state.duration * 0.75)).min(1.)
+        } else {
+            // Planted feet stay in stance. Let both knees give way immediately.
+            state.remaining / state.duration
+        };
+        let strength = support_left * support_left * (3. - 2. * support_left)
+            * ((upright - 0.38) / 0.34).min(1.);
         // Approximate the upper-body centre and predict where the next
         // support is needed (inverted pendulum time constant sqrt(h/g)).
         let com = pelvis.lerp(chest.position(), 0.45);
         let velocity = hips.linear_velocity().lerp(chest.linear_velocity(), 0.45);
-        let capture = com + velocity.with_y(0.) * 0.20;
-        if state.swing.is_none() && state.remaining > state.stride * 0.75 {
+        let capture = com + velocity.with_y(0.) * (0.83 / super::GRAVITY).sqrt();
+        if let Some(stride) = state.stride
+            && state.swing.is_none()
+            && state.remaining > stride * 0.75
+        {
             let side = match contact {
                 [true, false] => 1,
                 [false, true] => 0,
@@ -327,7 +352,7 @@ pub(super) fn step(
                 });
             }
         }
-        let stride = state.stride;
+        let stride = state.stride.unwrap_or(state.duration);
         if let Some(swing) = &mut state.swing {
             swing.phase = (swing.phase + dt / stride).min(1.);
         }
@@ -354,14 +379,16 @@ pub(super) fn step(
                 // The stance leg pushes down against real terrain. An equal
                 // reaction travels up the leg, with no world-space pelvis pin.
                 let height = pelvis.y - foot.y;
-                let push =
-                    (super::GRAVITY + 85. * (0.83 - height) - 8. * velocity.y).clamp(0., 32.);
+                let target_height = 0.60 + 0.23 * strength;
+                let push = (super::GRAVITY + 85. * (target_height - height) - 8. * velocity.y)
+                    .clamp(0., 2. * super::GRAVITY);
                 let axis = (pelvis - foot).normalize_or_zero();
                 -axis * (push * state.mass * dt / count)
             } else {
                 continue;
             };
-            let impulse = impulse.clamp_length_max(state.legs[i].mass * 5.) * strength;
+            // Allow one planted foot to carry a full step's weight at 20 Hz.
+            let impulse = impulse.clamp_length_max(state.legs[i].mass * 8.) * strength;
             shin.apply_linear_impulse_at_point(impulse, foot);
             // Stance impulses are collinear. For an off-axis swing the
             // torso counter-rotates. Spread that reaction over chest and

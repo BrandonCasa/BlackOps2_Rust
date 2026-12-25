@@ -183,7 +183,7 @@ pub(crate) fn advance(
     mut session: ResMut<Session>,
     enemies: Query<
         (
-            Entity,
+            Has<crate::panzer::Panzer>,
             &Vitality,
             &PopulationKind,
             &Transform,
@@ -221,13 +221,17 @@ pub(crate) fn advance(
         characters.round = session.round;
     }
     *population = default();
-    for (_, vitality, kind, _, _) in &enemies {
+    let mut waiting_panzers = 0;
+    for (panzer, vitality, kind, _, _) in &enemies {
         if vitality.state() != LifeState::ActorAlive {
             continue;
         }
         match kind {
             PopulationKind::Ordinary => population.ordinary += 1,
-            PopulationKind::Special => population.special += 1,
+            PopulationKind::Special => {
+                population.special += 1;
+                waiting_panzers += usize::from(panzer && panzer_waves.awaiting_surface);
+            }
             PopulationKind::GeneratorDefender => population.defenders += 1,
         }
     }
@@ -248,7 +252,10 @@ pub(crate) fn advance(
         }
         return;
     }
-    if session.round_complete(population.ordinary + population.special) && panzer_waves.pending == 0
+    // A surface Panzer still occupies an actor slot, but carries over while
+    // the player is in the chamber. Other special enemies still count.
+    if session.round_complete(population.ordinary + population.special - waiting_panzers)
+        && (panzer_waves.pending == 0 || panzer_waves.awaiting_surface)
     {
         ending.write(RoundEnding {
             session: *session_id,

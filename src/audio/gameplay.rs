@@ -285,11 +285,7 @@ fn trigger_audio(
     if now >= state.maelstrom_until
         && let Some(entity) = state.maelstrom_sound.take()
     {
-        commands.entity(entity).try_insert(SoundFade {
-            remaining: 3.,
-            duration: 3.,
-            out: true,
-        });
+        fade_out(&mut commands, entity, 3.);
     }
     let Ok((player, pose, collider)) = players.single() else {
         return;
@@ -316,11 +312,7 @@ fn trigger_audio(
                 }
             }
             if let Some(entity) = state.capture_sound.take() {
-                commands.entity(entity).try_insert(SoundFade {
-                    remaining: 1.,
-                    duration: 1.,
-                    out: true,
-                });
+                fade_out(&mut commands, entity, 1.);
             }
         }
     }
@@ -422,11 +414,7 @@ fn trigger_audio(
         if state.background_selected != state.background {
             state.background_selected = state.background.clone();
             if let Some(entity) = state.background_sound.take() {
-                commands.entity(entity).try_insert(SoundFade {
-                    remaining: 2.,
-                    duration: 2.,
-                    out: true,
-                });
+                fade_out(&mut commands, entity, 2.);
             }
             state.background_pending = Some((state.background.clone(), now + 2.));
         }
@@ -863,6 +851,8 @@ fn world(
         With<Player>,
     >,
     bombs: Query<(Entity, &crate::equipment::Grenade, &Transform)>,
+    portals: Res<crate::portals::Portals>,
+    targets: Query<(Entity, &crate::portals::Target)>,
     exists: Query<Entity>,
     query: SpatialQuery,
     surfaces: Query<&SurfaceSound>,
@@ -998,11 +988,7 @@ fn world(
     let last_stand_ended = state.downed && !downed;
     if last_stand_ended {
         if let Some(looping) = state.loops.remove("player.laststand") {
-            commands.entity(looping).try_insert(SoundFade {
-                remaining: 0.7,
-                duration: 0.7,
-                out: true,
-            });
+            fade_out(&mut commands, looping, 0.7);
         }
         emit(
             &mut commands,
@@ -1034,11 +1020,7 @@ fn world(
         if !state.raid
             && let Some(looping) = state.loops.remove("raid.music")
         {
-            commands.entity(looping).try_insert(SoundFade {
-                remaining: 2.,
-                duration: 2.,
-                out: true,
-            });
+            fade_out(&mut commands, looping, 2.);
         }
     }
     if state.raid {
@@ -1130,6 +1112,21 @@ fn world(
             (format!("mus_perks_{native}_jingle"), SoundSource::World(p)),
         );
     }
+    // Keep the placed record requested even if the mixer temporarily runs out of streams.
+    if let Some(index) = portals.gramophone
+        && let Some((entity, _)) = targets.iter().find(|(_, target)| {
+            matches!(target, crate::portals::Target::Gramophone(i) if *i == index)
+        })
+    {
+        let alias = [
+            "zmb_gramophone_main",
+            "mus_gramophone_fire",
+            "mus_gramophone_air",
+            "mus_gramophone_electric",
+            "mus_gramophone_ice",
+        ][index];
+        wanted.insert(alias.into(), (alias.into(), SoundSource::attached(entity)));
+    }
     for (i, emitter) in game.audio.emitters.iter().enumerate() {
         let p = Vec3::from_array(emitter.position);
         wanted.insert(
@@ -1150,6 +1147,21 @@ fn world(
             );
         }
     }
+    // Perk jingles and cave wind can otherwise keep seven of ten streams
+    // occupied after leaving their rooms. Their reverb reaches furthest.
+    wanted.retain(|_, (alias, source)| {
+        let Some(definition) = game.audio.aliases.get(alias) else {
+            return false;
+        };
+        let SoundSource::World(origin) = source else {
+            return true;
+        };
+        definition.native.iter().any(|n| {
+            !n.spatial
+                || n.ignore_max_distance
+                || position.distance_squared(*origin) <= n.wet_distance[1].powi(2)
+        })
+    });
     state.loops.retain(|key, e| {
         let keep = wanted.contains_key(key) && exists.contains(*e);
         if !keep && exists.contains(*e) {
@@ -1158,8 +1170,15 @@ fn world(
         keep
     });
     for (key, (alias, source)) in wanted {
-        if !state.loops.contains_key(&key) && game.audio.aliases.contains_key(&alias) {
+        if !state.loops.contains_key(&key) {
             let entity = emit_loop(&mut commands, alias, source);
+            if key.starts_with("mus_gramophone_") {
+                // Boost the four records on the quiet ambience bus by 12 dB.
+                commands.entity(entity).insert(SoundControl {
+                    volume: 4.,
+                    ..default()
+                });
+            }
             if key == "player.laststand" {
                 commands.entity(entity).insert(SoundControl {
                     volume: 0.3,

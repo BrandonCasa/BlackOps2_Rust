@@ -49,11 +49,22 @@ impl RobotPass {
             && self.hatch == HatchState::Closed
     }
 }
+// The purge warning, player reply and countdown take up to 17 seconds
+// including gaps. Leave time for playback startup, but never wait on a sink.
+pub(crate) const PURGE_WARNING_SECONDS: f32 = 20.;
+// eject_warning_fx_robot_0..2 are shared by the purge lights and voice.
+pub(crate) const EJECT_WARNING_POSITIONS: [[f32; 3]; 3] = [
+    [-171.704, 3.90525, 166.03345],
+    [-158.08325, 3.90525, 166.03345],
+    [-144.87525, 3.90525, 166.03345],
+];
+const FALL_SECONDS: f32 = 3.;
 #[derive(Clone, Copy, Debug)]
 pub struct Occupancy {
     pub player: Entity,
     pub robot: usize,
     pub remaining: f32,
+    log_grace: f32,
     pub exit: Vec3,
     tank_bunker: bool,
     yaw: f32,
@@ -65,6 +76,7 @@ pub struct Robots {
     pub(crate) selection: Option<(usize, usize)>,
     pub passes: [Option<RobotPass>; 3],
     pub occupancy: Option<Occupancy>,
+    eject_warning: Option<Entity>,
     pub entries: u32,
     pub evacuations: u32,
     pub stomps: u32,
@@ -82,6 +94,7 @@ impl Default for Robots {
             selection: None,
             passes: [None; 3],
             occupancy: None,
+            eject_warning: None,
             entries: 0,
             evacuations: 0,
             stomps: 0,
@@ -277,10 +290,14 @@ pub(crate) struct RobotTransit {
     from: Vec3,
     occupancy: Occupancy,
     started: bool,
-    steam: Option<(Vec3, f32)>,
-    effects: Vec<Entity>,
+    steam: Option<(Vec3, f32, Entity)>,
     pub fade: f32,
     pub black: bool,
+}
+impl RobotTransit {
+    pub(crate) fn falling(&self) -> bool {
+        matches!(self.phase, TransitPhase::FallingWait | TransitPhase::Fall)
+    }
 }
 pub struct RobotPlugin;
 pub(crate) fn reset_session(world: &mut World) {
@@ -302,7 +319,8 @@ impl Plugin for RobotPlugin {
             )
             .add_systems(
                 OnEnter(GameState::StartingSession),
-                setup.in_set(crate::session::SessionSetup::World),
+                // World setup resets ZoneAccess before we activate the robot heads.
+                setup.in_set(crate::session::SessionSetup::Player),
             )
             .add_systems(
                 FixedUpdate,
@@ -1055,7 +1073,8 @@ fn foot_events(
                 let occupancy = Occupancy {
                     player: owner,
                     robot: foot.robot,
-                    remaining: f32::INFINITY,
+                    remaining: 15. + PURGE_WARNING_SECONDS,
+                    log_grace: 35., // Longest Maxis robot log runs just under 34 seconds.
                     exit: body.translation - Vec3::Y * player.height * 0.5,
                     tank_bunker: foot.robot == 1
                         && zone.0.as_ref().is_some_and(|z| {
@@ -1074,7 +1093,6 @@ fn foot_events(
                         occupancy,
                         started: true,
                         steam: None,
-                        effects: Vec::new(),
                         fade: 1.,
                         black: false,
                     },
@@ -1363,7 +1381,6 @@ fn start_eject(
             occupancy,
             started: false,
             steam: None,
-            effects: Vec::new(),
             fade: 0.,
             black: false,
         },
@@ -1385,27 +1402,50 @@ fn start_eject(
 }
 fn purge(
     mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    secrets: Res<crate::side_secrets::Secrets>,
     mut robots: ResMut<Robots>,
     mut events: MessageReader<crate::audio::RobotPurgeReady>,
     players: Query<&Transform, With<Player>>,
     busy: Query<(), With<RobotTransit>>,
 ) {
-    for event in events.read() {
-        if let Some(occupancy) = robots.occupancy
-            && occupancy.player == event.player
-            && occupancy.robot == event.robot
-            && !busy.contains(event.player)
-            && let Ok(pose) = players.get(event.player)
-        {
-            start_eject(
+    if let Some(occupancy) = robots.occupancy
+        && occupancy.remaining <= PURGE_WARNING_SECONDS
+        && !secrets.logs_playing(occupancy.robot)
+    {
+        robots.eject_warning.get_or_insert_with(|| {
+            crate::native_fx::emit(
                 &mut commands,
-                event.player,
-                pose.translation,
-                occupancy,
-                false,
-            );
-            robots.occupancy = None;
-        }
+                "maps/zombie_tomb/fx_tomb_robot_eject_warning",
+                Transform::from_translation(Vec3::from_array(
+                    EJECT_WARNING_POSITIONS[occupancy.robot],
+                )),
+            )
+        });
+    } else if let Some(warning) = robots.eject_warning.take() {
+        commands.entity(warning).try_despawn();
+    }
+    let Some(occupancy) = robots.occupancy.as_mut() else {
+        return;
+    };
+    if occupancy.remaining <= PURGE_WARNING_SECONDS
+        && occupancy.log_grace > 0.
+        && secrets.logs_playing(occupancy.robot)
+    {
+        occupancy.log_grace -= time.delta_secs();
+    } else {
+        occupancy.remaining = (occupancy.remaining - time.delta_secs()).max(0.);
+    }
+    let ready = events
+        .read()
+        .any(|event| occupancy.player == event.player && occupancy.robot == event.robot);
+    let owner = occupancy.player;
+    if (ready || occupancy.remaining == 0.)
+        && !busy.contains(owner)
+        && let Ok(pose) = players.get(owner)
+    {
+        start_eject(&mut commands, owner, pose.translation, *occupancy, false);
+        robots.occupancy = None;
     }
 }
 fn select_landing(
@@ -1508,8 +1548,8 @@ fn transit(
     }
     for (owner, mut player, mut pose, health, mut mobility, mut travel) in &mut players {
         if health.state() == LifeState::HumanTerminal {
-            for effect in travel.effects.drain(..) {
-                commands.entity(effect).try_despawn();
+            if let Some((_, _, sound)) = travel.steam.take() {
+                commands.entity(sound).try_despawn();
             }
             commands.entity(owner).remove::<(
                 RobotTransit,
@@ -1549,27 +1589,24 @@ fn transit(
             player.yaw = std::f32::consts::PI;
             player.pitch = 0.;
             travel.from = pose.translation;
-            if matches!(travel.phase, TransitPhase::Tube) {
-                travel.steam = Some((tube, 0.));
-                travel.effects.push(crate::audio::emit_loop(
-                    &mut commands,
-                    "zmb_bot_timeout_steam",
-                    crate::audio::SoundSource::World(tube),
-                ));
-            }
+            let sound = crate::audio::emit_loop(
+                &mut commands,
+                "zmb_bot_timeout_steam",
+                crate::audio::SoundSource::World(tube),
+            );
+            travel.steam = Some((tube, 0., sound));
         }
-        if let Some((point, mut poll)) = travel.steam {
-            poll -= dt;
-            if poll <= 0. {
-                poll += 0.1;
-                travel.effects.push(crate::native_fx::emit(
+        if let Some((point, poll, _)) = &mut travel.steam {
+            *poll -= dt;
+            if *poll <= 0. {
+                *poll += 0.1;
+                crate::native_fx::emit(
                     &mut commands,
                     "maps/zombie_tomb/fx_tomb_robot_eject_steam",
-                    Transform::from_translation(point)
+                    Transform::from_translation(*point)
                         .with_rotation(Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2)),
-                ));
+                );
             }
-            travel.steam = Some((point, poll));
         }
         player.velocity = Vec3::ZERO;
         travel.remaining = (travel.remaining - dt).max(0.);
@@ -1577,7 +1614,7 @@ fn transit(
             TransitPhase::Enter => 4.,
             TransitPhase::Tube => 3.,
             TransitPhase::Lift | TransitPhase::FallingWait => 1.,
-            TransitPhase::Fall => 3.,
+            TransitPhase::Fall => FALL_SECONDS,
             TransitPhase::Landing => 0.,
         } - travel.remaining;
         match travel.phase {
@@ -1625,16 +1662,27 @@ fn transit(
                 if travel.remaining == 0. {
                     travel.phase = TransitPhase::FallingWait;
                     travel.remaining = 1.;
-                    pose.translation =
-                        travel.occupancy.exit + Vec3::Y * (76.2 + player.height * 0.5);
-                    player.pitch = std::f32::consts::FRAC_PI_2;
+                    if let Some((_, _, sound)) = travel.steam.take() {
+                        commands.entity(sound).try_despawn();
+                    }
+                    // Three seconds of free fall at source gravity starts at the robot's crown.
+                    let height = 0.5 * game.tuning.gravity * FALL_SECONDS.powi(2);
+                    crate::portals::relocate(
+                        &mut commands,
+                        owner,
+                        &mut player,
+                        &mut pose,
+                        &mut mobility,
+                        travel.occupancy.exit + Vec3::Y * height,
+                    );
+                    player.pitch = -std::f32::consts::FRAC_PI_2;
                 }
             }
             TransitPhase::FallingWait => {
                 travel.fade = travel.remaining;
                 if travel.remaining == 0. {
                     travel.phase = TransitPhase::Fall;
-                    travel.remaining = 3.;
+                    travel.remaining = FALL_SECONDS;
                     travel.from = pose.translation;
                     crate::audio::emit(
                         &mut commands,
@@ -1644,18 +1692,11 @@ fn transit(
                 }
             }
             TransitPhase::Fall => {
-                pose.translation = travel.from.lerp(
-                    travel.occupancy.exit + Vec3::Y * player.height * 0.5,
-                    elapsed / 3.,
-                );
-                travel.fade = ((elapsed - 2.75) / 0.25).clamp(0., 1.);
-                travel.black = elapsed > 2.75;
+                pose.translation =
+                    travel.from - Vec3::Y * (0.5 * game.tuning.gravity * elapsed.powi(2));
+                travel.fade = (1. - travel.remaining / 0.25).clamp(0., 1.);
+                travel.black = travel.remaining < 0.25;
                 if travel.remaining == 0. {
-                    crate::native_fx::emit(
-                        &mut commands,
-                        "maps/zombie_tomb/fx_tomb_beacon_exp",
-                        Transform::from_translation(travel.occupancy.exit),
-                    );
                     travel.phase = TransitPhase::Landing;
                 }
             }
@@ -1699,9 +1740,11 @@ fn transit(
                         seconds: 2.5,
                         strength: 2.,
                     });
-                    for effect in travel.effects.drain(..) {
-                        commands.entity(effect).try_despawn();
-                    }
+                    crate::native_fx::emit(
+                        &mut commands,
+                        "maps/zombie_tomb/fx_tomb_beacon_exp",
+                        Transform::from_translation(point),
+                    );
                     commands.entity(owner).remove::<(
                         RobotTransit,
                         crate::actions::HandReservation,

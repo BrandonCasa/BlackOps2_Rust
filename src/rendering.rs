@@ -31,6 +31,24 @@ pub(crate) const BASE_FOV_DEGREES: f32 = 55.;
 #[derive(Component)]
 pub struct GameCamera;
 pub(crate) mod animated_models;
+// The KTX2 loader infers D1 for uncompressed single-row images. Native
+// materials sample those lookup strips as 2D textures, including frozen stone.
+// Keep the texels intact and correct the descriptor before render extraction.
+fn prepare_single_row_textures(
+    mut events: MessageReader<AssetEvent<Image>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    use bevy::render::render_resource::TextureDimension;
+    for event in events.read() {
+        if let AssetEvent::Added { id } | AssetEvent::Modified { id } = event
+            && let Some(image) = images.get_mut_untracked(*id)
+            && image.texture_descriptor.dimension == TextureDimension::D1
+        {
+            image.texture_descriptor.dimension = TextureDimension::D2;
+        }
+    }
+}
+
 pub struct GameRenderingPlugin;
 impl Plugin for GameRenderingPlugin {
     fn build(&self, app: &mut App) {
@@ -58,6 +76,7 @@ impl Plugin for GameRenderingPlugin {
         ))
         .init_resource::<culling::SourceVisibility>()
         .add_systems(Startup, setup)
+        .add_systems(Last, prepare_single_row_textures)
         .add_systems(
             PostUpdate,
             culling::update_visibility

@@ -18,6 +18,26 @@ pub struct WeaponProjectile {
     initialized: bool,
     detonate: bool,
 }
+impl WeaponProjectile {
+    fn environment_hit(
+        &self,
+        weapon: &WeaponDefinition,
+        target: Entity,
+        point: Vec3,
+        direction: Dir3,
+    ) -> crate::environment::support::EnvironmentalHit {
+        crate::environment::support::EnvironmentalHit {
+            target,
+            attacker: self.owner,
+            weapon: self.weapon.clone(),
+            category: weapon.category,
+            native_mod: crate::environment::support::weapon_damage_mod(Some(weapon), false),
+            amount: weapon.damage,
+            point,
+            direction: *direction,
+        }
+    }
+}
 #[derive(Component)]
 struct AdditionalFireShots {
     owner: Entity,
@@ -247,7 +267,23 @@ pub(crate) fn flight(
             projectile.initialized = true;
             if weapon.id.0 == "weapon.staff_air_zm" || weapon.id.0 == "weapon.staff_air_upgraded_zm"
             {
-                let range = 10.16;
+                // The 400-unit cone limits enemy damage. Puzzle brushes receive
+                // the aimed projectile over its own flight range.
+                if let Some((target, distance)) = crate::environment::support::cast(
+                    &environmental,
+                    &query,
+                    projectile.owner,
+                    pose.translation,
+                    direction,
+                    weapon.mechanics.projectile_speed * weapon.mechanics.projectile_lifetime,
+                ) {
+                    environment_hits.write(projectile.environment_hit(
+                        weapon,
+                        target,
+                        pose.translation + *direction * distance,
+                        direction,
+                    ));
+                }
                 let cosine = if weapon.id.0.contains("upgraded") {
                     60_f32
                 } else {
@@ -272,7 +308,8 @@ pub(crate) fn flight(
                 for candidate in &mut cone {
                     candidate.2 = candidate.1.distance_squared(pose.translation);
                 }
-                cone.retain(|(_, _, distance)| *distance <= range * range);
+                let cone_range = 10.16;
+                cone.retain(|(_, _, distance)| *distance <= cone_range * cone_range);
                 cone.sort_by(|a, b| {
                     a.2.total_cmp(&b.2)
                         .then_with(|| a.0.to_bits().cmp(&b.0.to_bits()))
@@ -466,16 +503,7 @@ pub(crate) fn flight(
         }
         if environment_distance <= solid_distance && environment_distance <= actor_distance {
             if let Some((target, _)) = environment {
-                environment_hits.write(crate::environment::support::EnvironmentalHit {
-                    target,
-                    attacker: projectile.owner,
-                    weapon: projectile.weapon.clone(),
-                    category: weapon.category,
-                    native_mod: crate::environment::support::weapon_damage_mod(Some(weapon), false),
-                    amount: weapon.damage,
-                    point: center,
-                    direction: *direction,
-                });
+                environment_hits.write(projectile.environment_hit(weapon, target, center, direction));
             }
         } else if actor_distance <= solid_distance
             && let Some(hit) = actor

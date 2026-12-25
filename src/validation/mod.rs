@@ -174,12 +174,14 @@ pub(crate) fn install(app: &mut App) {
 }
 
 fn install_controller(app: &mut App, controller: Controller) {
+    let background = std::env::var_os("ORIGINS_VALIDATOR_BACKGROUND").is_some();
     app.insert_resource(controller)
         .add_systems(First, control.before(bevy::time::TimeSystems))
         .add_systems(First, step_time.after(bevy::time::TimeSystems))
         .add_systems(
             PreUpdate,
             focus
+                .run_if(move || !background)
                 .after(bevy::input::InputSystems)
                 .before(crate::input::collect),
         )
@@ -392,6 +394,7 @@ fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, S
         && matches!(
             request.action,
             Command::Input { .. }
+                | Command::StartAt { .. }
                 | Command::Assist { .. }
                 | Command::Teleport { .. }
                 | Command::SpawnChoice { .. }

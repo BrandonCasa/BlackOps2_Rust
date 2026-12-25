@@ -38,7 +38,6 @@ pub struct Portals {
     opening_stairs: f32,
     latched: bool,
     cooldown: f32,
-    audio: Option<Entity>,
 }
 #[derive(Clone, Copy, Default)]
 enum CrystalStage {
@@ -115,11 +114,17 @@ fn setup(
             }
         }
     }
+    let gramophone =
+        crate::assets::native_scene(&game, "p6_zm_tm_gramophone").expect("Gramophone scene");
     for (index, position) in source::GRAMOPHONES.iter().enumerate() {
+        let yaw = [283.8_f32, 173.4, 273.8, 7., 277.4][index];
         commands.spawn((
             SessionEntity,
             Target::Gramophone(index),
-            Transform::from_translation(Vec3::from_array(*position)),
+            WorldAssetRoot(server.load(gramophone.clone())),
+            Visibility::Hidden,
+            Transform::from_translation(Vec3::from_array(*position))
+                .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
         ));
     }
     for i in 0..4 {
@@ -243,36 +248,96 @@ fn tick(
         portals.opening_stairs -= dt;
         if portals.opening_stairs <= 0. {
             portals.excavation_open = true;
-            access.open.extend(
-                game.content
-                    .zone_connections
-                    .iter()
-                    .filter(|c| c.id.0.starts_with("connection.activate_zone_crypt."))
-                    .map(|c| c.id.clone()),
-            );
-            access.refresh(&game.content);
-            for (entity, brush) in &brushes {
-                if game
-                    .environment
-                    .brush_entities
-                    .iter()
-                    .find(|b| b.id == brush.id)
-                    .and_then(|b| b.source.get("targetname"))
-                    .is_some_and(|n| {
-                        matches!(
-                            n.as_str(),
-                            "chamber_entrance" | "junk_nml_chamber_clip" | "junk_nml_chamber"
-                        )
-                    })
-                {
-                    commands
-                        .entity(entity)
-                        .insert((ColliderDisabled, Visibility::Hidden));
-                }
-            }
+            open_excavation(&mut commands, &game, &mut access, &brushes);
         }
     }
 }
+
+fn open_excavation(
+    commands: &mut Commands,
+    game: &GameDefinition,
+    access: &mut ZoneAccess,
+    brushes: &Query<(Entity, &crate::environment::brushes::MapBrush)>,
+) {
+    access.set_flag(&game.content, &game.access, "activate_zone_crypt");
+    for (entity, brush) in brushes {
+        if game
+            .environment
+            .brush_entities
+            .iter()
+            .find(|b| b.id == brush.id)
+            .and_then(|b| b.source.get("targetname"))
+            .is_some_and(|n| {
+                matches!(
+                    n.as_str(),
+                    "chamber_entrance" | "junk_nml_chamber_clip" | "junk_nml_chamber"
+                )
+            })
+        {
+            commands
+                .entity(entity)
+                .insert((ColliderDisabled, Visibility::Hidden));
+        }
+    }
+}
+
+fn unlock_chamber(game: &GameDefinition, access: &mut ZoneAccess) {
+    // The chamber is disconnected from the surface. Give the graph one
+    // entry point and open its authored links for neighboring spawns.
+    access
+        .activated
+        .insert(crate::origins::ZoneId("zone.chamber_0".into()));
+    access.set_flag(&game.content, &game.access, "activate_zone_chamber");
+}
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn start_visited(world: &mut World, in_chamber: bool) {
+    use crate::movement::Mobility;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let setup =
+        move |mut commands: Commands,
+              game: Res<GameDefinition>,
+              mut portals: ResMut<Portals>,
+              mut access: ResMut<ZoneAccess>,
+              brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
+              mut sites: Query<(&Target, &mut Visibility)>,
+              player: Single<(Entity, &mut Player, &mut Transform, &mut Mobility)>| {
+            open_excavation(&mut commands, &game, &mut access, &brushes);
+            unlock_chamber(&game, &mut access);
+            access.refresh(&game.content);
+            portals.excavation_open = true;
+            portals.visited = [true; 4];
+            portals.return_unlocked = [true; 4];
+            portals.crystals_ready = [true; 4];
+            portals.crystals = [CrystalStage::Ready; 4];
+            portals.trips = 8; // Four crystal round trips.
+            if in_chamber {
+                portals.gramophone = Some(3);
+                portals.entrances[2] = PortalPhase::Open;
+                portals.trips += 1;
+                for (site, mut visibility) in &mut sites {
+                    if matches!(site, Target::Gramophone(3)) {
+                        *visibility = Visibility::Inherited;
+                    }
+                }
+                let (entity, mut player, mut pose, mut mobility) = player.into_inner();
+                let arrival = source::ARRIVAL_POSES[2][0];
+                relocate(
+                    &mut commands,
+                    entity,
+                    &mut player,
+                    &mut pose,
+                    &mut mobility,
+                    Vec3::from_array(arrival.feet),
+                );
+                player.yaw = arrival.yaw;
+                player.pitch = arrival.pitch;
+            }
+        };
+    world.run_system_once(setup).expect("Portal checkpoint");
+}
+
 pub fn relocate(
     commands: &mut Commands,
     entity: Entity,
@@ -380,14 +445,10 @@ pub(crate) fn interact(
                 }
                 if pressed && !busy {
                     portals.gramophone = None;
+                    commands.entity(entity).insert(Visibility::Hidden);
                     crafting.gramophone = true;
                     if *index > 0 {
                         portals.entrances[*index - 1] = PortalPhase::Closing(CLOSE_SECONDS);
-                    }
-                    if let Some(sound) = portals.audio.take() {
-                        // Native voice limits and playback rejection can retire a
-                        // requested loop before the gramophone is retrieved.
-                        commands.entity(sound).try_despawn();
                     }
                     crate::audio::emit(
                         &mut commands,
@@ -403,7 +464,14 @@ pub(crate) fn interact(
                 || !crafting.gramophone
                 || portals.gramophone.is_some()
             {
-                focus.prompt = format!("Requires Gramophone and {record} record");
+                focus.prompt = if portals.gramophone.is_some() {
+                    "Gramophone is placed elsewhere"
+                } else if !crafting.gramophone {
+                    "Requires Gramophone"
+                } else {
+                    "Correct Record Unavailable"
+                }
+                .into();
                 focus.rejection = Some(InteractionRejection::Unavailable);
                 return;
             }
@@ -413,18 +481,7 @@ pub(crate) fn interact(
             }
             crafting.gramophone = false;
             portals.gramophone = Some(*index);
-            let song = [
-                "mus_gramophone_electric",
-                "mus_gramophone_fire",
-                "mus_gramophone_air",
-                "mus_gramophone_electric",
-                "mus_gramophone_ice",
-            ][*index];
-            portals.audio = Some(crate::audio::emit_loop(
-                &mut commands,
-                song,
-                crate::audio::SoundSource::attached(entity),
-            ));
+            commands.entity(entity).insert(Visibility::Inherited);
             if *index == 0 {
                 if !portals.excavation_open {
                     portals.opening_stairs = 16.;
@@ -436,14 +493,7 @@ pub(crate) fn interact(
                 }
             } else {
                 portals.entrances[*index - 1] = PortalPhase::Opening(OPEN_SECONDS);
-                access.activated.extend(
-                    game.content
-                        .zones
-                        .iter()
-                        .filter(|z| z.id.0.starts_with("zone.chamber_"))
-                        .map(|z| z.id.clone()),
-                );
-                access.refresh(&game.content);
+                unlock_chamber(&game, &mut access);
             }
             focus.accepted += 1;
         }
@@ -457,11 +507,6 @@ pub(crate) fn interact(
             if pressed && !busy {
                 portals.returns[*index] = OPEN_SECONDS + 20.;
                 focus.accepted += 1;
-                crate::audio::emit(
-                    &mut commands,
-                    "zmb_teleporter_loop_pre",
-                    crate::audio::SoundSource::attached(entity),
-                );
             }
         }
     }
@@ -659,6 +704,7 @@ fn crystals(
             CrystalStage::Plinth(t) => CrystalStage::Plinth(t - dt),
             CrystalStage::Looking(t) if looking && t + dt >= 1. => {
                 pose.translation.y -= 0.381;
+                crate::staff_upgrades::part_glow(&mut commands, entity, id);
                 crate::audio::emit_loop(
                     &mut commands,
                     "zmb_squest_crystal_loop",
@@ -750,17 +796,20 @@ fn presentation(
                 ));
             }
             if stage == 2 {
+                let i = frame.element;
+                let (origin, yaw) = if frame.exit {
+                    (source::EXITS[i], source::EXIT_YAW[i])
+                } else {
+                    (source::ENTRANCES[i], source::ENTRANCE_YAW[i])
+                };
                 frame.effect = Some(crate::native_fx::emit(
                     &mut commands,
                     format!(
                         "maps/zombie_tomb/fx_tomb_portal_{}",
-                        ["fire", "air", "elec", "ice"][frame.element]
+                        ["fire", "air", "elec", "ice"][i]
                     ),
-                    Transform::from_translation(Vec3::from_array(if frame.exit {
-                        source::EXITS[frame.element]
-                    } else {
-                        source::ENTRANCES[frame.element]
-                    })),
+                    Transform::from_translation(Vec3::from_array(origin))
+                        .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
                 ));
             } else if stage == 3 {
                 crate::audio::emit(
@@ -772,7 +821,9 @@ fn presentation(
         }
         let (clip, seconds) = match phase {
             PortalPhase::Opening(t) => ("fxanim_zom_tomb_portal_open_anim", OPEN_SECONDS - t),
-            PortalPhase::Open => ("fxanim_zom_tomb_portal_open_1frame_anim", 0.),
+            // The one-frame export omits rotations, which restores the stones'
+            // collapsed angles. Hold the complete final pose until collapse.
+            PortalPhase::Open => ("fxanim_zom_tomb_portal_open_anim", OPEN_SECONDS),
             PortalPhase::Closing(t) => ("fxanim_zom_tomb_portal_collapse_anim", CLOSE_SECONDS - t),
             PortalPhase::Closed => ("fxanim_zom_tomb_portal_collapse_anim", CLOSE_SECONDS),
         };

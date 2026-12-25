@@ -430,6 +430,7 @@ fn medallions(
                     .spawn((
                         SessionEntity,
                         Reward,
+                        crate::presentation::camo::PackCamo,
                         WorldAssetRoot(server.load(scene.clone())),
                         Transform::from_translation(Vec3::from_array(REWARD))
                             .with_rotation(Quat::from_rotation_y(90_f32.to_radians())),

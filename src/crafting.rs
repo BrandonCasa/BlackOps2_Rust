@@ -62,12 +62,40 @@ pub(crate) enum CraftTarget {
 }
 const SHIELD: &str = "tomb_shield_zm";
 const DRONE: &str = "equip_dieseldrone_zm";
-const STAFFS: &[(&str, &str)] = &[
-    ("elemental_staff_fire", "weapon.staff_fire_zm"),
-    ("elemental_staff_air", "weapon.staff_air_zm"),
-    ("elemental_staff_water", "weapon.staff_water_zm"),
-    ("elemental_staff_lightning", "weapon.staff_lightning_zm"),
-];
+fn recipe_name(recipe: &str) -> &'static str {
+    match recipe {
+        SHIELD => "Zombie Shield",
+        DRONE => "Maxis Drone",
+        "gramophone" => "Gramophone",
+        "elemental_staff_air" => "Wind Staff",
+        "elemental_staff_water" => "Ice Staff",
+        "elemental_staff_fire" => "Fire Staff",
+        "elemental_staff_lightning" => "Lightning Staff",
+        _ => "Buildable",
+    }
+}
+pub(crate) fn part_name(id: &str) -> &'static str {
+    match id.strip_prefix("part.").and_then(|s| s.split_once('.')) {
+        Some(("gramophone_vinyl", "player")) => "Gramophone",
+        Some(("gramophone_vinyl", "master")) => "Black Record",
+        Some(("gramophone_vinyl", "air")) => "Wind Record",
+        Some(("gramophone_vinyl", "ice")) => "Ice Record",
+        Some(("gramophone_vinyl", "fire")) => "Fire Record",
+        Some(("gramophone_vinyl", "elec")) => "Lightning Record",
+        Some(("elemental_staff_air", "gem")) => "Wind Crystal",
+        Some(("elemental_staff_water", "gem")) => "Ice Crystal",
+        Some(("elemental_staff_fire", "gem")) => "Fire Crystal",
+        Some(("elemental_staff_lightning", "gem")) => "Lightning Crystal",
+        Some(("elemental_staff_air", _)) => "Wind Staff part",
+        Some(("elemental_staff_water", _)) => "Ice Staff part",
+        Some(("elemental_staff_fire", _)) => "Fire Staff part",
+        Some(("elemental_staff_lightning", _)) => "Lightning Staff part",
+        Some((DRONE, "brain")) => "Maxis's brain",
+        Some((DRONE, _)) => "Maxis Drone part",
+        Some((SHIELD, _)) => "Zombie Shield part",
+        _ => "part",
+    }
+}
 fn part_id(name: &str) -> String {
     if let Some(family) = name.strip_suffix("_gem") {
         return format!("part.{family}.gem");
@@ -95,6 +123,54 @@ fn available(recipe: &str, parts: &Parts) -> bool {
         .iter()
         .all(|id| matches!(parts.pieces.get(id), Some(PartState::Owned { .. })))
 }
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn start_at(
+    In((player, in_chamber)): In<(Entity, bool)>,
+    mut commands: Commands,
+    mut crafting: ResMut<Crafting>,
+    mut parts: ResMut<Parts>,
+    mut equipment: Query<&mut BuildableInventory>,
+    game: Res<GameDefinition>,
+) {
+    let mut set = |id: String, state| {
+        if let Some(PartState::Available { entity }) = parts.pieces.insert(id, state) {
+            commands.entity(Entity::from_bits(entity)).try_despawn();
+        }
+    };
+    for (name, _) in source::PART_SITES {
+        if let Some(record) = name.strip_prefix("gramophone_vinyl_") {
+            set(
+                part_id(name),
+                PartState::Owned {
+                    player: player.to_bits(),
+                },
+            );
+            if record != "player" {
+                crafting.records.insert(record.into());
+            }
+        }
+    }
+    crafting.gramophone = !in_chamber;
+    for recipe in crate::staff_upgrades::RECIPES.into_iter().chain([DRONE]) {
+        for id in requirements(recipe) {
+            set(id.clone(), PartState::Consumed);
+            crafting.consumed.insert(id);
+        }
+        crafting.crafted.insert(recipe.into());
+    }
+    let table = game
+        .environment
+        .crafting_benches
+        .iter()
+        .position(|bench| bench.equipname == "open_table")
+        .expect("Maxis Drone workbench");
+    crafting.benches.insert(table, DRONE.into());
+    let mut inventory = equipment.get_mut(player).expect("player buildables");
+    inventory.owned.insert(DRONE.into());
+    inventory.equipped = Some(DRONE.into());
+}
+
 pub struct CraftingPlugin;
 impl Plugin for CraftingPlugin {
     fn build(&self, app: &mut App) {
@@ -152,11 +228,30 @@ fn setup(
         ));
     }
 }
+pub(crate) fn part_rotation(position: Vec3) -> Option<Quat> {
+    let (_, [pitch, yaw, roll]) = source::PART_ROTATIONS
+        .iter()
+        .find(|(point, _)| Vec3::from_array(*point).distance_squared(position) < 0.0004)?;
+    Some(crate::staff_puzzles::native_rotation(*pitch, *yaw, *roll))
+}
+
+pub(crate) fn pickup_rotation(id: &str, position: Vec3) -> Option<Quat> {
+    // The map stores the shovel and Panzer pieces offstage. Keep their authored
+    // angles when the pickup moves to the actual dig site or defeated Panzer.
+    part_rotation(match id {
+        "part.elemental_staff_water.upper_staff" => Vec3::new(264.4648, -16.9926, 198.5264),
+        "part.elemental_staff_water.middle_staff" => Vec3::new(265.4808, -16.9926, 198.5264),
+        "part.elemental_staff_water.lower_staff" => Vec3::new(266.15898, -17.04213, 198.528178),
+        "part.elemental_staff_fire.lower_staff" => Vec3::new(260.94182, -17.156684, 203.325222),
+        _ => position,
+    })
+}
+
 fn bind_parts(
     mut commands: Commands,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
-    parts: Query<(Entity, &CraftTarget, &Transform), Without<WorldAssetRoot>>,
+    parts: Query<(Entity, &CraftTarget, &Transform), (Added<CraftTarget>, Without<WorldAssetRoot>)>,
 ) {
     for (entity, target, pose) in &parts {
         let CraftTarget::Part(id) = target else {
@@ -169,12 +264,8 @@ fn bind_parts(
             continue;
         };
         let mut transform = *pose;
-        if let Some((_, angles)) = source::PART_ROTATIONS.iter().find(|(position, _)| {
-            Vec3::from_array(*position).distance_squared(pose.translation) < 0.0004
-        }) {
-            transform.rotation = Quat::from_rotation_y(angles[1].to_radians())
-                * Quat::from_rotation_z(-angles[0].to_radians())
-                * Quat::from_rotation_x(angles[2].to_radians());
+        if let Some(rotation) = pickup_rotation(id, pose.translation) {
+            transform.rotation = rotation;
         }
         commands
             .entity(entity)
@@ -256,6 +347,17 @@ pub(crate) fn interact(
     let candidate = targets
         .iter()
         .filter_map(|(entity, target, pose)| {
+            // Empty staff pedestals must not take focus from the quest holder.
+            if let CraftTarget::Bench(_, name) = target
+                && let Some(i) = crate::staff_upgrades::RECIPES
+                    .iter()
+                    .position(|r| *r == name.as_str())
+                && (upgrades.inserted[i]
+                    || quest.placed.contains(&crate::staff_upgrades::ELEMENTS[i])
+                    || inventory.owns_staff(upgrades.weapon(i)))
+            {
+                return None;
+            }
             if let CraftTarget::Part(id) = target {
                 if id.ends_with(".gem") {
                     let index = if id.contains("_fire.") {
@@ -320,10 +422,7 @@ pub(crate) fn interact(
                     .remove::<crate::actions::HandReservation>();
                 crafting.progress = 0.;
             }
-            focus.prompt = format!(
-                "Press {key} to collect {}",
-                id.strip_prefix("part.").unwrap_or(id).replace('_', " ")
-            );
+            focus.prompt = format!("Press {key} to collect {}", part_name(id));
             if input.use_held && !crafting.latched && !busy && parts.take(id, entity, owner) {
                 crafting.latched = true;
                 if id.starts_with("part.gramophone_vinyl.") {
@@ -391,12 +490,13 @@ pub(crate) fn interact(
                 name.clone()
             };
             let crafted = crafting.crafted.contains(&recipe);
+            let label = recipe_name(&recipe);
             focus.prompt = if crafted {
-                format!("Press {key} to take {}", recipe.replace('_', " "))
+                format!("Press {key} to take the {label}")
             } else if available(&recipe, &parts) {
-                format!("Hold {key} to craft {}", recipe.replace('_', " "))
+                format!("Hold {key} to craft the {label}")
             } else {
-                format!("{}: missing parts", recipe.replace('_', " "))
+                format!("{label}: missing parts")
             };
             focus.hold_seconds = if crafted { 0. } else { bench.use_seconds };
             if !input.use_held || crafting.latched || busy {
@@ -497,38 +597,16 @@ pub(crate) fn interact(
                     owner,
                 );
             } else {
-                let Some((_, weapon)) = STAFFS.iter().find(|(family, _)| *family == recipe) else {
-                    return;
-                };
-                let Some(element) = crate::staff_upgrades::WEAPONS
+                let Some(element) = crate::staff_upgrades::RECIPES
                     .iter()
-                    .position(|w| w == weapon)
+                    .position(|family| *family == recipe)
                 else {
                     return;
                 };
-                if quest
-                    .placed
-                    .contains(&crate::staff_upgrades::ELEMENTS[element])
-                {
-                    focus.prompt = "Staff is placed for the main quest".into();
-                    return;
-                }
-                if upgrades.inserted[element] {
-                    focus.prompt = "Staff is charging in the Crazy Place".into();
-                    return;
-                }
-                let id = if upgrades.charged[element] {
-                    weapon.replace("_zm", "_upgraded_zm")
-                } else {
-                    (*weapon).to_string()
-                };
+                let id = upgrades.weapon(element);
                 let Some(d) = definition.content.weapons.iter().find(|d| d.id.0 == id) else {
                     return;
                 };
-                if inventory.owned().any(|(_, w)| w.definition == d.id) {
-                    focus.rejection = Some(InteractionRejection::Duplicate);
-                    return;
-                }
                 if inventory.exchange_staff(d).is_err() {
                     focus.rejection = Some(InteractionRejection::Busy);
                     return;
@@ -571,6 +649,7 @@ pub fn reveal_part(
         ))
         .id();
     parts.reveal(id, entity);
+    crate::staff_upgrades::part_glow(commands, entity, id);
     Some(entity)
 }
 
