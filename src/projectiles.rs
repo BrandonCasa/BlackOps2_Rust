@@ -337,7 +337,9 @@ pub(crate) fn flight(
                 );
             }
         }
-        let gravity_step = if weapon.mechanics.projectile_bounce {
+        let gravity_step = if weapon.mechanics.projectile_bounce
+            || weapon.mechanics.weapon_class.as_deref() == Some("grenade")
+        {
             game.tuning.gravity * dt
         } else {
             0.
