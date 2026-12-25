@@ -33,9 +33,11 @@ fn native_model_camo_fragment(
     let normal_sample = sample_material(scene.world.texture_mip_scale, normal_map, normal_sampler, normal_uv);
     let camo_slope = fma(normal_sample.rg, vec2<f32>(4.015748023986816),
         vec2<f32>(-2.0157480239868164));
-    let weapon_sample = sample_material(scene.world.texture_mip_scale, weapon_normal_map, weapon_normal_sampler, input.uv);
-    let weapon_slope = fma(weapon_sample.rg, vec2<f32>(4.015748023986816),
-        vec2<f32>(-2.0157480239868164)) * select(0.0, 1.0, p.w >= 10.0);
+    var weapon_slope = vec2<f32>(0.0);
+    if p.w >= 10.0 {
+        let weapon_sample = sample_material(scene.world.texture_mip_scale, weapon_normal_map, weapon_normal_sampler, input.uv);
+        weapon_slope = fma(weapon_sample.rg, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
+    }
     let camo_weight = p.w + select(-0.0, -10.0, p.w >= 4.0);
     let slope = fma(vec2<f32>(camo_weight), camo_slope, weapon_slope) * c[10].z;
     let mapped = fma(vec3<f32>(slope.y), basis.bitangent,

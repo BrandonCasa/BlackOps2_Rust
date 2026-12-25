@@ -558,11 +558,12 @@ fn native_model_emissive_multi_fragment(
         scene, model_lighting, model_lighting_sampler) * 32.0;
     let diffuse_light = fma(vec3<f32>(clamp(dot(view.sun_position.xyz, normal), 0.0, 1.0)), sun, irradiance);
     lit = fma(diffuse, diffuse_light, lit);
-    let glow = sample_material(scene.world.texture_mip_scale, glow_map, glow_sampler, input.uv);
-    let emission_scale = select(0.0, 1.0, scripts.vectors[0].z >= material.controls.w) * material.controls.z;
-    let gamma_emission = emission_scale * (glow.a * glow.rgb);
-    capture_emission(gamma_emission * gamma_emission);
-    lit = fma(gamma_emission, gamma_emission, lit);
+    if scripts.vectors[0].z >= material.controls.w && material.controls.z != 0.0 {
+        let glow = sample_material(scene.world.texture_mip_scale, glow_map, glow_sampler, input.uv);
+        let gamma_emission = material.controls.z * (glow.a * glow.rgb);
+        capture_emission(gamma_emission * gamma_emission);
+        lit = fma(gamma_emission, gamma_emission, lit);
+    }
     let fogged = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), select(1.0, color_sample.a * input.color.a, alpha_test));
 }
