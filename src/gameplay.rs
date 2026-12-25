@@ -207,32 +207,6 @@ pub(crate) fn combat(
     else {
         return;
     };
-    if reserved || buildables.shield_held || stomp || robot_transit || tank_rescue {
-        inventory.suspend();
-        inventory.cancel_charge();
-        for emission in inventory.tick(
-            dt,
-            WeaponIntent {
-                suspended: true,
-                ..default()
-            },
-            &definition.content.weapons,
-        ) {
-            if let WeaponEmission::Ads { weapon, aiming } = emission {
-                crate::audio::binding(
-                    &mut commands,
-                    &definition,
-                    &format!(
-                        "{}.{}",
-                        weapon.0,
-                        if aiming { "ads_enter" } else { "ads_leave" }
-                    ),
-                    crate::audio::SoundSource::attached(entity),
-                );
-            }
-        }
-        return;
-    }
     let reload_scale = definition
         .content
         .perks
@@ -242,16 +216,17 @@ pub(crate) fn combat(
         .fold(1., f32::min);
     inventory.set_reload_duration_scale(reload_scale);
     inventory.firing = crate::perks::firing_modifiers(perks, &definition);
-    if grenades.busy() || mines.busy() || tactical.busy() || drinking.is_some() {
-        inventory.suspend();
-        inventory.cancel_charge();
-    }
-    if input.staff_secondary
-        && !grenades.busy()
-        && !mines.busy()
-        && !tactical.busy()
-        && drinking.is_none()
-    {
+    let suspended = reserved
+        || buildables.shield_held
+        || stomp
+        || robot_transit
+        || tank_rescue
+        || actions.suspended
+        || grenades.busy()
+        || mines.busy()
+        || tactical.busy()
+        || drinking.is_some();
+    if input.staff_secondary && !suspended {
         if let Some(weapon) = inventory.definition(&definition.content.weapons)
             && inventory.ads > 0.5
             && weapon
@@ -272,30 +247,18 @@ pub(crate) fn combat(
     }
     let emissions = inventory.tick(
         dt,
-        if actions.suspended
-            || grenades.busy()
-            || mines.busy()
-            || tactical.busy()
-            || drinking.is_some()
-        {
-            WeaponIntent {
-                suspended: true,
-                ..default()
-            }
-        } else {
-            WeaponIntent {
-                suspended: false,
-                sprint: actions.sprint,
-                pressed: actions.fire,
-                held: actions.fire_held,
-                secondary_pressed: actions.secondary_fire,
-                secondary_held: actions.secondary_fire_held,
-                reload: actions.reload,
-                melee: actions.melee,
-                cycle: actions.cycle_weapon,
-                slot: actions.weapon_slot,
-                ads: actions.ads,
-            }
+        WeaponIntent {
+            suspended,
+            sprint: actions.sprint,
+            pressed: actions.fire,
+            held: actions.fire_held,
+            secondary_pressed: actions.secondary_fire,
+            secondary_held: actions.secondary_fire_held,
+            reload: actions.reload,
+            melee: actions.melee,
+            cycle: actions.cycle_weapon,
+            slot: actions.weapon_slot,
+            ads: actions.ads,
         },
         &definition.content.weapons,
     );
@@ -387,16 +350,15 @@ pub(crate) fn combat(
                 continue;
             }
             WeaponEmission::Shot(id) => {
-                session.shots += 1;
-                let Some((index, weapon)) = definition
+                let (index, weapon) = definition
                     .content
                     .weapons
                     .iter()
                     .enumerate()
                     .find(|(_, w)| w.id == id)
-                else {
-                    continue;
-                };
+                    .expect("emitted shot owns a weapon definition");
+                session.shots += 1;
+                let left = inventory.active().is_some_and(|held| held.fires_left(&id));
                 let source = crate::audio::SoundSource::Entity {
                     entity,
                     offset: Vec3::Y * (player.eye_height - player.height * 0.5),
@@ -420,7 +382,7 @@ pub(crate) fn combat(
                     &format!(
                         "{}.{}",
                         id.0,
-                        if inventory.active().is_some_and(|w| w.last_shot(&id)) {
+                        if inventory.hand_last_shot(left) {
                             "last_shot"
                         } else {
                             "shot"
@@ -525,12 +487,13 @@ pub(crate) fn combat(
         }
         let shot = |end: Option<Vec3>, muzzle| {
             let held = inventory.active().expect("emitted shot has an active weapon");
-            let last = held.last_shot(&weapon_id);
+            let left = held.fires_left(&weapon_id);
+            let last = inventory.hand_last_shot(left);
             crate::native_fx::shooting::Shot {
                 owner: entity,
                 weapon: weapon_id.clone(),
                 view_weapon: held.definition.clone(),
-                left: held.fires_left(&weapon_id),
+                left,
                 origin,
                 end,
                 muzzle,
