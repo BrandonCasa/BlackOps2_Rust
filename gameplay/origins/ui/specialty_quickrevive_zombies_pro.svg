@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="star" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#71a8bc"/> <stop offset="0.5" stop-color="#497a8c"/> <stop offset="1" stop-color="#376b7d"/></linearGradient>
+    <linearGradient id="paint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9e8d3"/> <stop offset="0.5" stop-color="#d0cfb3"/> <stop offset="1" stop-color="#b7b599"/></linearGradient>
+  </defs>
+  <path fill="url(#star)" stroke="#d6d4b4" stroke-width="1.15" stroke-linejoin="miter" d="M32 2.6 39.2 24.9H62.1L43.8 38.6 50.8 60.5 32 46.9 13.2 60.5 20.2 38.6 1.9 24.9H24.8Z"/>
+  <path fill="#fffce6" opacity=".19" d="M32 6l2.1 23 23.7-2.8-24.1 9.5L32 45l-3-10L7 26.3l20 1.1Z"/>
+  <g transform="translate(-1.1 2.3) rotate(-33 35 35) translate(2.45 0) scale(.93 1)" stroke="#48727a" stroke-width="1.1" stroke-linejoin="round">
+    <path fill="url(#paint)" d="M33.8 4.3H36V18.5L38.5 19V23.1L40.5 25.3V28.8L42.8 31.4V55.2H27.2V31.4L29.5 28.8V25.3L31.6 23.1V19L33.8 18.5Z"/>
+    <path fill="#718077" opacity=".58" stroke="none" d="M31.9 22h6.2v1.3h-6.2ZM30.3 28.5h9.8l-1.2.9h-8.6ZM39.2 31l2.7.9v22.6H28.1l2.1-1.6 9.5-.2Z"/>
+    <path fill="#fffeea" opacity=".78" stroke="none" d="M34.1 5h.7v12.7h-.7ZM32.1 19.7h5.8l-1 .7h-4.8ZM30.3 27l1.2-2h5.9l-5.1 1.3ZM28.5 32l3.4-1.6 6.3.6-8.8 1.9-.5 16Z"/>
+    <path fill="#f4efd2" opacity=".39" stroke="none" d="M29 32h3l-.5 21H29Z"/>
+  </g>
+  <path fill="#101511" opacity=".23" d="M9.1 28.6l5.2 2.6-2.4-.1ZM21.6 38l-.2 2.1-.8 1 .9-3.9ZM45 37l1-.5-.4.9-1.2 1ZM32.6 7l.9 1.3-.2 2-.9-2.8ZM46 55l1.8 1.1-.7.2Z"/>
+  <path fill="#b7e7ea" opacity=".34" d="M5.9 26l11.4-.2-4 .9-1.3-.4ZM32 7.5l1.2 10-1.6-1.9-1 1.4ZM53 28l4.6-1.4-3.2 2-.7-.2ZM16 55l3.9-10.2-.6 5.6.7-.1ZM43.6 45l1.8 3.1-1-.2Z"/>
+  <g transform="translate(36 36) rotate(60)">
+    <path fill="#523b20" opacity=".22" d="M-7 1l2.4-.9 1 .3L0-.2l-3.1 1-1.1-.3ZM-8.3 1.7l.6-.6.3.5ZM3-2l4.5-.6-1 .7L5-2ZM5 .7l.5-.2.2.5Z"/>
+    <path fill="#fffae1" opacity=".48" d="M-4.5.9l4.3-.8-3.4.9ZM2-1l.7-.4.1.4Z"/>
+  </g>
+</svg>

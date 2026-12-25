@@ -4,7 +4,6 @@ use bevy::{
         ImageSamplerDescriptor,
     },
     prelude::*,
-    render::render_resource::TextureFormat,
 };
 use std::collections::BTreeMap;
 
@@ -73,12 +72,14 @@ struct FontAtlas {
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.init_resource::<FadeCache>().add_systems(
-        PostUpdate,
-        (resize, render, fade)
-            .chain()
-            .before(bevy::ui::UiSystems::Layout),
-    );
+    app.init_asset_loader::<super::svg::SvgLoader>()
+        .init_resource::<FadeCache>()
+        .add_systems(
+            PostUpdate,
+            (resize, render, fade)
+                .chain()
+                .before(bevy::ui::UiSystems::Layout),
+        );
 }
 
 fn fade(
@@ -199,6 +200,9 @@ pub(crate) fn load_image(
     server: &AssetServer,
     asset: &crate::origins::content::UiAsset,
 ) -> Handle<Image> {
+    if asset.path.ends_with(".svg") {
+        return server.load(asset.path.clone());
+    }
     let Some(source) = &asset.sampler else {
         return server.load(asset.path.clone());
     };
@@ -295,7 +299,7 @@ fn render(
     mut commands: Commands,
     game: Option<Res<crate::assets::GameDefinition>>,
     server: Res<AssetServer>,
-    mut images: ResMut<Assets<Image>>,
+    images: Res<Assets<Image>>,
     mut labels: Query<
         (
             Entity,
@@ -359,7 +363,7 @@ fn render(
         let texture = if let Some(atlas) = atlas.filter(|atlas| atlas.style == label.style) {
             atlas.image.clone()
         } else {
-            let image = load_image(&server, asset);
+            let image = server.load(asset.path.clone());
             commands.entity(entity).insert(FontAtlas {
                 style: label.style,
                 image: image.clone(),
@@ -369,21 +373,7 @@ fn render(
         let Some(atlas) = images.get(&texture) else {
             continue;
         };
-        if atlas.texture_descriptor.format == TextureFormat::R8Unorm {
-            let mut atlas = images.get_mut(&texture).unwrap();
-            // Bevy exposes DDS A8 coverage through the red channel.
-            let coverage = atlas
-                .data
-                .take()
-                .expect("required font atlas has no CPU image data");
-            atlas.data = Some(
-                coverage
-                    .into_iter()
-                    .flat_map(|alpha| [255, 255, 255, alpha])
-                    .collect(),
-            );
-            atlas.texture_descriptor.format = TextureFormat::Rgba8Unorm;
-        }
+        let atlas_scale = atlas.size_f32() / Vec2::from_array(font.atlas);
         let auto_width = node.width == Val::Auto
             || rendered
                 .as_deref()
@@ -464,10 +454,10 @@ fn render(
                             image: texture.clone(),
                             color: label.color,
                             rect: Some(Rect::new(
-                                glyph.rect[0],
-                                glyph.rect[1],
-                                glyph.rect[2],
-                                glyph.rect[3],
+                                glyph.rect[0] * atlas_scale.x,
+                                glyph.rect[1] * atlas_scale.y,
+                                glyph.rect[2] * atlas_scale.x,
+                                glyph.rect[3] * atlas_scale.y,
                             )),
                             ..default()
                         };

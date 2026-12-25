@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="edge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#364327"/> <stop offset="0.333333" stop-color="#935e45"/> <stop offset="0.666667" stop-color="#663c27"/> <stop offset="1" stop-color="#080606"/></linearGradient>
+    <linearGradient id="rim" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#935e45"/> <stop offset="0.25" stop-color="#364327"/> <stop offset="0.5" stop-color="#fffae9"/> <stop offset="0.75" stop-color="#935e45"/> <stop offset="1" stop-color="#663c27"/></linearGradient>
+    <radialGradient id="enamel" cx=".52" cy=".2" r=".76"><stop offset="0" stop-color="#24391b"/> <stop offset="0.333333" stop-color="#121e0f"/> <stop offset="0.666667" stop-color="#080d06"/> <stop offset="1" stop-color="#080604"/></radialGradient>
+    <linearGradient id="paint" x1=".34" x2=".64" y1=".1" y2=".96"><stop offset="0" stop-color="#fffef7"/> <stop offset="0.333333" stop-color="#efe8d9"/> <stop offset="0.666667" stop-color="#d9d5bc"/> <stop offset="1" stop-color="#978967"/></linearGradient>
+    <radialGradient id="glint" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#437112"/> <stop offset="0.5" stop-color="#437112" stop-opacity=".34"/> <stop offset="1" stop-color="#437112" stop-opacity="0"/></radialGradient>
+    <clipPath id="field"><path d="M3.7 3.6H60.3V44.8L32 59.2 3.7 44.8Z"/></clipPath>
+    <radialGradient id="patina"><stop stop-color="#ba935e"/><stop offset=".55" stop-color="#ba935e" stop-opacity=".41"/><stop offset="1" stop-color="#ba935e" stop-opacity="0"/></radialGradient>
+    <radialGradient id="flare"><stop stop-color="#8e382d"/><stop offset="1" stop-color="#8e382d" stop-opacity="0"/></radialGradient>
+    <linearGradient id="bevel" x1=".29" x2=".41" y1="0" y2="1"><stop stop-color="#ba935e" stop-opacity=".8"/><stop offset=".12" stop-color="#fff9d4" stop-opacity=".06"/><stop offset=".49" stop-color="#fcfef3" stop-opacity=".7"/><stop offset=".68" stop-color="#8e382d" stop-opacity=".2"/><stop offset="1" stop-color="#100905"/></linearGradient>
+  </defs>
+  <g>
+    <path fill="url(#edge)" d="M.2.35H63.8V47.7L32 63.65.2 47.7Z"/>
+    <path fill="#060706" opacity=".76" d="M1.1 1.35H62.9V47L32 62.35 1.1 47Z"/>
+    <path fill="url(#enamel)" d="M3 3H61V45L32 59.35 3 45Z"/>
+    <g clip-path="url(#field)">
+      <path fill="#78483b" opacity=".39" d="M4 19l4 3 3 1 5 8 3-2 6 2.4L36 39l5-2.7 7.2-1.6 4-7.4 3 1.4 3-4.2L61 23v23H4Z"/>
+      <path fill="#1d0d09" d="M3 21l4 2 3.5 5.6 4.7 3.4 4.2-1 2-1.8L27 36l7 3.1 7.1-.9 5.3-3.5 5 1.2L55 29l3-2.4 3 .5V60H3Z"/>
+      <path fill="#080606" d="M3 24l5 2.5 6 8.1 6 2.5 11.1 6.5 7.2-2.9 3.1 3.1L48 38l4.3.5 3.7-6.4 4-1.7v15.4L32 60 4 45Z"/>
+      <path stroke="#9b5443" stroke-width=".6" fill="none" opacity=".6" d="M4 21l4 2 2 4.3 5.1 4.6 4.5-1 3-1.9M53 34l2.9-6.7 4-2.1"/><ellipse fill="url(#glint)" opacity="0.24" cx="17" cy="8" rx="19" ry="8"/><ellipse fill="url(#glint)" opacity="0.21" cx="53" cy="29" rx="12" ry="17"/>
+      <ellipse fill="url(#patina)" opacity=".41" cx="12" cy="31" rx="12" ry="5"/>
+      <ellipse fill="url(#flare)" opacity=".42" cx="51" cy="39" rx="13" ry="8"/>
+      <g transform="translate(8 27) rotate(21)" fill="#ba935e" opacity=".22">
+        <path d="M-8 1.4C-6 .6-5 1-3.8-.6L-2.4-.3Q-.5-3 1.4-1.6L3-2.2 2-1Q5-1.6 10-.9L6.2-.4 6 .3 1.9.1 1 .9-.8.5-1.6 2-3.3 1.3-4 2.4-5.6 1.3Z"/>
+        <path d="M-6-1l1.1-.7.7.5-1.1.6ZM-3.1-2l1.1-.2-.8.8ZM-.8-3l.5-.3.5.6-1 .4ZM4.4 1.5l1.4-.8-.6 1.3ZM-2.3 3l1.6-.8-.7 1.2ZM-7.5 3.4l1.3-.8.6.8Z"/>
+        <path fill="none" stroke="#fff9df" stroke-width=".35" d="M-9 1.6l3-1.3.9.1 1.6-1.3 1.2.4L.2-2.2 1.4-2 3-3.4 6-3M-3 2.8l2.6-1.3L2 2l2.6-1.6"/>
+      </g>
+      <g transform="translate(47 40) rotate(-38)" fill="#8e382d" opacity=".23">
+        <path d="M-8 1.4C-6 .6-5 1-3.8-.6L-2.4-.3Q-.5-3 1.4-1.6L3-2.2 2-1Q5-1.6 10-.9L6.2-.4 6 .3 1.9.1 1 .9-.8.5-1.6 2-3.3 1.3-4 2.4-5.6 1.3Z"/>
+        <path d="M-6-1l1.1-.7.7.5-1.1.6ZM-3.1-2l1.1-.2-.8.8ZM-.8-3l.5-.3.5.6-1 .4ZM4.4 1.5l1.4-.8-.6 1.3ZM-2.3 3l1.6-.8-.7 1.2ZM-7.5 3.4l1.3-.8.6.8Z"/>
+        <path fill="none" stroke="#fff9df" stroke-width=".35" d="M-9 1.6l3-1.3.9.1 1.6-1.3 1.2.4L.2-2.2 1.4-2 3-3.4 6-3M-3 2.8l2.6-1.3L2 2l2.6-1.6"/>
+      </g>
+      <path fill="#110c06" opacity=".36" d="M3 4h57v7l-3 1.5-.6-4.6-3 1.2-1.7-2.2-6.7-.6L39 7l-2-1-13 1.2-3.6-.6-3.4 2-2.4-.4-2 1.2-3.5-.8L8 11l-2 .6L4 18ZM4 39l3 4.4 3 .9 6.3 3.5 2-.5 5.2 3.8 3 .3 4.1 2.8 2.5-.6 2.6.7 3-2.7L44 51l4-3.2 4.4-1.4 2.8-3.2 1.9.1 3.7-6.8.1 10-29 14L2 46Z"/>
+      <path fill="#000" opacity=".32" d="M3 3H61V45L57 42 58 7 52 6 8 5 6 44 3 45Z"/>
+      <path fill="#ffffdf" opacity=".14" d="M11 6.8l5-1-3.1 1.9ZM7.2 13l.8-3.3.5 2.1Zm36-5 3.2-1-.9 1.3Zm12 5.2.7-2.3.4 1.5ZM9 36l3 1.3-3.8.4ZM39 49l6-1-1.8 1.5ZM24 51l2.8.8-1.5.6Z"/>
+      <path stroke="#140e09" stroke-width=".45" opacity=".51" fill="none" d="M58 7l-4.6 4.9 1.1.8-3 4.5m-47 7 3.6-2.9 2 .6 2.3-1.1M31 58l-5-3-4-.7-2.7-4.6-3.5-1.2"/>
+    </g>
+    <path stroke="url(#rim)" stroke-width="1.05" fill="none" d="M3.1 3H60.9V45L32 59.5 3.1 45Z"/>
+    <path fill="none" stroke="url(#bevel)" stroke-width=".56" d="M1.4 44V1.7H62.5L62.3 46.7 32 61.8 1.4 46.4Z"/>
+    <path transform="translate(64 0) scale(-1 1)" fill="#fff5d3" opacity=".48" d="M1.2 1l3.6.3-1.5.5-.9 1.4L2 2 1.4 5ZM9 1.1l3.4.3-2.1.6ZM15.1 2.9h2.4l-.4.6-2.1.2ZM38.5.4h6.2l-1.4.7-2.7-.3ZM51 2.1l.8-.5.3.6ZM58.9 3.1l2.2-.6.3 2.2-.9-1ZM60.6 19l.9-.9-.1 2.6-.6.5ZM62.2 25.6l.8-.9-.2 1.6ZM2.5 23.3l.7-.5-.4 3.4-.5-.6ZM1 35l.8-1.4v2.2ZM11 49l4 1-.1.6ZM45.4 53.1l2.2-1.5 1.4.1ZM56.3 47.1l3-1.9-1.8 1.6Z"/>
+    <path transform="translate(64 0) scale(-1 1)" fill="#190e05" opacity=".7" d="M6 .2h4.5l-1.9.7-.7-.4L7 1.8ZM26 2.2l3 .3.6 1.1-2.1-.6-.3.8ZM46 1l2.5-.8 1.7.6-1.6-.1-.8.8ZM2.3 9l1.8 1.4-.8-.1-.1 4.2ZM60 15l1.8-2.6-.8 2.1.6 1-1.2 1.7ZM60.4 40l.6-2 1.1.4-.8 1.8ZM16 51.2l2 .2 1.9 1.9-1.3-.5ZM36.5 58l2-1.8 2-.1-2.6.9ZM3 43l.8.7.1 1.4-1-.6Z"/>
+    <path fill="#ffffed" opacity=".42" d="M.7.65H38L6.7 1.3ZM2.6 22l.8-3.7.3 8.5-1 .8ZM60.3 20l1-.6v7.5l-.8.5ZM6 2.6h15l-8.3.8Z"/>
+    <path transform="translate(64 0) scale(-1 1)" fill="#0f0805" opacity=".69" d="M4.6 45l6.6 2-3.5-.2ZM52.7 49l4.5-3.4-2.6 3.2ZM40 3.9l4.8-1.5.8 1ZM2.3 33l1.3.6-.4 2.7Z"/>
+    <path fill="url(#paint)" stroke="#0d0a03" stroke-width="1.1" d="M28.7 9.7H35V13Q40.5 13.4 43.5 16L41 22.6C37.1 20.6 32.1 18.2 31.7 21.4C31.2 23.9 41.8 24.4 42.4 31.5C42.9 36.2 39.9 40.1 34.5 40.7V44.6H28.3V41Q24.9 41 21.5 39.5L20.8 32.2C25.8 34.8 30.3 34.4 30.8 32.3C31.2 29.4 19.8 28.8 20.3 21.1Q20.8 14.9 28.7 13.4Z"/>
+    <path fill="#fff" opacity=".56" d="M22.4 21q2.4-6.1 9.4-6.4l-2.8 2-4.6 1.8ZM23 34.5l7-.7-1.6 1.4-5.3.7Z"/>
+    <path fill="#736b5d" opacity=".34" d="M29 39l5-2 3.7-.2 2.4-3-1 3.9L34 40v2l-2.2-.6-.8-1.9Z"/>
+    <path fill="#fffbf0" opacity=".87" d="M29.4 10.4h4.8l-.9.9h-2.9l-.8 2.9ZM22 33.7q7 3.3 9.2-.9l-.5 1.8q-2 2.4-8.1.6ZM32 23.3q10.5 3.4 9.3 9.1-1.1-5.2-9.3-9.1Z"/>
+    <path fill="#634935" opacity=".37" d="M22.3 24q2.1 2.2 5.4 3.1 6.3 2.4 3.8 5.6-.2-2.6-3.3-3.7-4-1.9-5.9-5ZM32 20q3.2-1.7 8.2.9l2.1-4.3-1.8 5.1q-5.7-2.7-8.5-1.7ZM22 38l6.9 1.2.4 2.2-.9-1-5.8-.9Z"/>
+    <g clip-path="url(#field)">
+      <g transform="translate(34 38) rotate(-12) scale(.89)">
+        <path fill="#391c0b" opacity=".24" d="M-8 1l3.7-1.4 1.5.3L-.2-1l1.7.5L6-2 3.4-.7l.4.4-2.9.6L-.6 0-3 .9-4 .6ZM-7-1.2l.8-.7.5.4-.6.6ZM-5.6 1.6l1.6-.3-.6.8ZM-1.9-2l1.7-.4-.8 1ZM2 1.6l.4-.9.9.4ZM4.6.3l2.6-1-.3.6Z"/>
+        <path fill="#f9eac8" opacity=".48" d="M-7.2 1.3l2.8-.7.7.3ZM-3.2.9l2.9-1-.8.9ZM1 .4l3-.9L2 .6Z"/>
+      </g>
+      <path fill="#f5eac3" opacity=".16" d="M10 10l3-.4-2.2.9ZM17 8l1-.5.8.8ZM4 31l6-2-3.2 1.6-1 1.4ZM50 17l5-5-2.6 3.7-1.7 1.6ZM54.7 27l3.7-1.9-1.6 1.7ZM18 43l1.2-4 .3 2ZM28 53l5.6-2-2.2 1.4ZM43 48l5-3.4-.7 1.6-3.4.7ZM21 22l5.6-4.2-2.3 2.4ZM37 7l2-.9-1 .8Z"/>
+      <path fill="#281603" opacity=".14" d="M16 12l2-1 .5.6ZM32 16l4-2-1.6 1.3ZM45 10l2 .2-.8 1.1ZM15 32l3-4-1 2.5ZM39 21l4-.4-3 1ZM23 42l2-1-1 .8ZM36 48l4-2.2-1.6 1.6ZM36 34l-2.4.7 1.2-1.2ZM44.4 33.1l3.7-2.3-1.7 2ZM54 39l-2 2.1 1.4-.8Z"/>
+    </g>
+  </g>
+</svg>

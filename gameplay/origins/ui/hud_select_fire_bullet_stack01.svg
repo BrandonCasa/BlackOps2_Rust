@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<defs>
+  <radialGradient id="panel" cx=".44" cy=".76" r=".8">
+    <stop stop-color="#3d3c40"/><stop offset=".43" stop-color="#565556"/><stop offset=".82" stop-color="#393739"/><stop offset="1" stop-color="#131216"/>
+  </radialGradient>
+  <radialGradient id="knob" cx=".39" cy=".16" r=".74">
+    <stop stop-color="#6c6a73"/><stop offset=".26" stop-color="#38383d"/><stop offset=".63" stop-color="#242424"/><stop offset="1" stop-color="#121214"/>
+  </radialGradient>
+  <linearGradient id="handle" x1="0" y1="1" x2="1" y2="0">
+    <stop stop-color="#121216"/><stop offset=".46" stop-color="#2e2e30"/><stop offset=".61" stop-color="#242425"/><stop offset="1" stop-color="#0a0a0a"/>
+  </linearGradient>
+  <linearGradient id="red" x2="0" y2="1">
+    <stop stop-color="#922f35"/><stop offset=".51" stop-color="#b7585a"/><stop offset="1" stop-color="#e2a29e"/>
+  </linearGradient>
+  <radialGradient id="wear">
+    <stop stop-color="#a9a6ae" stop-opacity=".28"/><stop offset="1" stop-color="#7e848e" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="shadow">
+    <stop stop-color="#131311" stop-opacity=".7"/><stop offset="1" stop-color="#080808" stop-opacity="0"/>
+  </radialGradient>
+  <rect id="lamp" width="9" height="4.8" rx=".8" fill="url(#red)" stroke="#6f3439" stroke-width=".6"/>
+</defs>
+<path fill="url(#panel)" stroke="#171719" stroke-width="1.15" d="M16 73l.5-36Q20 25 30 21h69q11.4 5.7 14 16v32q-1.5 16-17.5 28.2L76 107H46Q22 96 16 73z"/>
+<path fill="none" stroke="#979091" opacity=".35" d="M17 78l11 14 8 6m19-23 1 30m25-2 13-7 14-14m2-33v23M28 29h38M21 56h9"/>
+<ellipse cx="36" cy="38" rx="17" ry="14" fill="url(#wear)"/>
+<ellipse cx="29" cy="80" rx="12" ry="10" fill="url(#wear)"/>
+<ellipse cx="94" cy="57" rx="17" ry="21" fill="url(#wear)"/>
+<ellipse cx="74" cy="74" rx="42" ry="22" transform="rotate(38 74 74)" fill="url(#shadow)"/>
+<ellipse cx="88" cy="36" rx="11" ry="10" fill="url(#shadow)"/>
+<use href="#lamp" x="33" y="32"/><use href="#lamp" x="44" y="32"/>
+<use href="#lamp" x="56" y="32"/><use href="#lamp" x="67" y="32"/>
+<use href="#lamp" x="21" y="54"/>
+<rect x="33" y="79" width="9" height="5" fill="#dedcdb" rx=".7"/>
+<path fill="#fff" d="M34 79h5v1.5h-5z"/>
+<circle cx="88" cy="35" r="7" fill="#191819"/>
+<circle cx="88" cy="34" r="6.3" fill="#353535"/>
+<circle cx="64" cy="62" r="17" fill="#0c0c0d" opacity=".41"/>
+<circle cx="62.7" cy="60" r="16.2" fill="url(#knob)" stroke="#19181b"/>
+<path fill="url(#handle)" stroke="#121214" stroke-width=".9" d="M60 64l5-6 30 26q5 7-5 12l-5-1z"/>
+<path fill="#8a8b8c" opacity=".18" d="M68 66l2-1 20 21-2-1zM43 40l9 1-9 1-7 2zm-21 30 7 2 2-3 6 2-3 3-9-1z"/>
+<path d="M52 49l11 11" stroke="#eee" stroke-width="2.3" stroke-linecap="square"/>
+<defs>
+  <radialGradient id="rivet" cx=".38" cy=".27" r=".73">
+    <stop stop-color="#ddd5ca"/><stop offset=".54" stop-color="#82786c"/><stop offset=".7" stop-color="#352f2a"/><stop offset="1" stop-color="#111114"/>
+  </radialGradient>
+  <g id="screw">
+    <circle r="1.25" fill="url(#rivet)" stroke="#24221f" stroke-width=".13"/>
+    <path stroke="#282722" stroke-width=".23" d="M-.65.3.5-.58"/>
+    <path fill="#f5e9dc" d="M-.9.7q.7.7 1.7.2l-.5.4h-.8z"/>
+  </g>
+  <g id="chips">
+    <path fill="#160f0c" opacity=".45" d="M0 0l1.3.3-.4 1-.6-.5zm3 1.6.8.2-.1.7-.5-.1zm1.2-2 1.3.1.2.6-1.4-.4zM2-1.2l.2-.5.5.7zm-4.1-.4 1.7.2.2.5-1.2-.1zm.1 2.9.2-.8.6 1.3zm6.3 2.1.8.3-1.6-.1z"/>
+    <path fill="#fcf4dc" opacity=".64" d="M.2 1l1 .6-.7.1zm2.6 1.3 1 .2-.7.1zM4.2.1 6 .4 5 .6zm-6.1-1.3 1 .8-.7-.1zm2.5 4.1 1.3.2 1.3.6-1.7-.4z"/>
+    <path stroke="#efe5d7" stroke-width=".13" opacity=".63" d="M-.7.4l2.9.8m.6.1 1.4.3m-1.4-.8 2 .5"/>
+  </g>
+</defs>
+<path fill="none" stroke="#8e8990" stroke-width=".51" opacity=".58" d="M19 75l3-29-.7-10.5 7-8.2m-2.7 60.3 11.7 11.5 8.2 4.7m48.4-6.4-9.1 3.4m16.4-12.1 8.1-13.2M41 75l9.1-3m-13.3-41 35.6.3m14.5-2.4 4.4.3"/>
+<path fill="#d6978e" d="M33.6 33l5-.7 2.3.6-6.7 1zm12.4 0h5l-3.2.7-3.1.1zm10.4 2.3h6.9l-1 .6h-5zm14-1.8h4.4l-.8 1.5-3.2-.2zM22 57h6l1 1-7 .4z"/>
+<path fill="#2e2d34" d="M85 29q6 1.4 6.9 5.7l-2.2-1.3-1.7 3.5-4.4-1.6-1.7-1.8zm-5.4 1.1-4.5-2.9-4.4 1.7-4.9-1.2 7.3-1.9zm7.1 41.4-4.3.2 8.7 5.5 6.9 9-1-5.1z"/>
+<path fill="none" stroke="#86828a" stroke-width=".64" opacity=".47" d="M48.6 58q2-14.2 17-13.1m-2.5 17L76 75.6m-2.5-8L91 85.4m-11-16.6 13.7 13.5M85 31.4l2.7-1.5"/>
+<path fill="#aaa6b0" opacity=".31" d="M57 47l3 1 5.4-1 1.5 2.7-9 .9zm-8 10 4-.6 1.6 2-4.1 1zM26 87l3 1 6 7.8-3.1-2.3zm26 16 2.7-9.1-.1 11.1zm42-13 2-2 6.1-4-4 5.4z"/>
+<use href="#chips" transform="translate(31 29) rotate(-56) scale(0.64)" opacity="0.39"/>
+<use href="#chips" transform="translate(43 33) rotate(15) scale(0.53)" opacity="0.39"/>
+<use href="#chips" transform="translate(26 48) rotate(35) scale(1.13)" opacity="0.39"/>
+<use href="#chips" transform="translate(30 61) rotate(5) scale(0.61)" opacity="0.39"/>
+<use href="#chips" transform="translate(29 78) rotate(-42) scale(1.3)" opacity="0.39"/>
+<use href="#chips" transform="translate(34 92) rotate(34) scale(0.95)" opacity="0.39"/>
+<use href="#chips" transform="translate(49 88) rotate(-26) scale(0.91)" opacity="0.39"/>
+<use href="#chips" transform="translate(61 99) rotate(-38) scale(1.3)" opacity="0.39"/>
+<use href="#chips" transform="translate(71 89) rotate(7) scale(1.15)" opacity="0.39"/>
+<use href="#chips" transform="translate(79 98) rotate(-31) scale(0.87)" opacity="0.39"/>
+<use href="#chips" transform="translate(94 93) rotate(-22) scale(1.03)" opacity="0.39"/>
+<use href="#chips" transform="translate(104 80) rotate(-31) scale(0.7)" opacity="0.39"/>
+<use href="#chips" transform="translate(99 67) rotate(7) scale(1.3)" opacity="0.39"/>
+<use href="#chips" transform="translate(97 44) rotate(-58) scale(0.93)" opacity="0.39"/>
+<use href="#chips" transform="translate(88 32) rotate(9) scale(0.52)" opacity="0.39"/>
+<use href="#chips" transform="translate(80 48) rotate(-24) scale(0.66)" opacity="0.39"/>
+<use href="#chips" transform="translate(72 37) rotate(17) scale(0.88)" opacity="0.39"/>
+<use href="#chips" transform="translate(68 48) rotate(18) scale(0.58)" opacity="0.39"/>
+<use href="#chips" transform="translate(60 65) rotate(-32) scale(0.42)" opacity="0.39"/>
+<use href="#chips" transform="translate(85 81) rotate(39) scale(0.46)" opacity="0.39"/>
+</svg>

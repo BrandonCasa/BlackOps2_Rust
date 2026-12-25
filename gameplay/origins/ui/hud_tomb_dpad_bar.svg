@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="16" viewBox="0 0 256 16">
+<defs>
+    <linearGradient id="sleeve" x2="0" y2="1">
+      <stop stop-color="#211e1e"/><stop offset=".14" stop-color="#161618"/>
+      <stop offset=".32" stop-color="#37332f"/><stop offset=".41" stop-color="#483f40"/>
+      <stop offset=".57" stop-color="#1d1c21"/><stop offset=".74" stop-color="#080808"/>
+      <stop offset=".91" stop-color="#000"/><stop offset="1" stop-color="#0b0807"/>
+    </linearGradient>
+    <linearGradient id="nickel" x2="0" y2="1">
+      <stop stop-color="#322f2c"/><stop offset=".12" stop-color="#171518"/>
+      <stop offset=".21" stop-color="#514a44"/><stop offset=".28" stop-color="#5f574a"/>
+      <stop offset=".35" stop-color="#8e847b"/><stop offset=".42" stop-color="#928880"/>
+      <stop offset=".48" stop-color="#685f5d"/><stop offset=".54" stop-color="#484445"/>
+      <stop offset=".66" stop-color="#19191d"/><stop offset=".75" stop-color="#151518"/>
+      <stop offset=".92" stop-color="#000"/><stop offset="1" stop-color="#080708"/>
+    </linearGradient>
+    <pattern id="knurl" width="3" height="12" patternUnits="userSpaceOnUse">
+      <path fill="url(#nickel)" d="M2 0Q3 .1 3 1V10.7Q3 12 2 12T1 10.7V1Q1 0 2 0Z" transform="translate(-.5)"/>
+      <path fill="#d3c4ae" opacity=".29" d="M.53 4.24L2.41 4.03L2.23 4.42L.56 4.67Z"/>
+      <path fill="#3b2922" opacity=".55" d="M2.26 1.9L2.67 2.4L2.43 6.91Z"/>
+    </pattern>
+    <linearGradient id="copper" x2="1" y2=".2">
+      <stop stop-color="#270505"/><stop offset=".43" stop-color="#501314"/><stop offset=".64" stop-color="#943638"/>
+      <stop offset=".83" stop-color="#59211e"/><stop offset="1" stop-color="#ba4545"/>
+    </linearGradient>
+    <linearGradient id="stain">
+      <stop stop-color="#3b0305" stop-opacity="0"/><stop offset=".23" stop-color="#5d0002" stop-opacity=".43"/>
+      <stop offset=".31" stop-color="#380000" stop-opacity=".22"/><stop offset=".49" stop-color="#480301" stop-opacity=".58"/>
+      <stop offset=".67" stop-color="#470403" stop-opacity=".52"/><stop offset=".89" stop-color="#5f0001" stop-opacity=".14"/>
+      <stop offset="1" stop-color="#460400" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="red">
+      <stop stop-color="#b20201" stop-opacity=".76"/>
+      <stop offset=".6" stop-color="#7a0200" stop-opacity=".49"/>
+      <stop offset="1" stop-color="#5a0000" stop-opacity="0"/>
+    </radialGradient>
+    <path id="leads" d="M235 4C242 3.9 247.3 14.3 257 1M235 6.4C242.8 7.7 246 17.2 257 5M235 9.1C243.4 10.2 245.4 22.6 257 9.7"/>
+    <path id="pins" d="M84 2.6H89M84 5.5H89M84 8.4H89"/>
+  </defs>
+  <g fill="none">
+    <use href="#leads" stroke="#210305" stroke-width="2.1"/>
+    <use href="#leads" stroke="url(#copper)" stroke-width="1.7" transform="translate(0 -.18)"/>
+    <use href="#leads" stroke="#f66460" opacity=".64" stroke-width=".68" transform="translate(0 -.58)"/>
+    <path stroke="#ea736b" stroke-width=".42" d="M242 6Q244.7 7.5 246.8 7.3M253 4.5L256 1.7M253.1 7.9L256 5.4M247 14.9Q250 15.4 253 12.7"/>
+    <use href="#pins" stroke="#2a0202" stroke-width="1.55"/>
+    <use href="#pins" stroke="#8d0000" stroke-width="1" transform="translate(0 -.2)"/>
+    <path stroke="#e63128" stroke-width=".45" d="M84 2.3H86M84 5.2H86M84 8.1H86"/>
+  </g>
+  <rect x="87" y=".64" width="149" height="10.85" rx="2.7" fill="url(#sleeve)"/>
+  <rect x="88" width="147" height="12" rx="1.9" fill="url(#knurl)"/>
+  <path fill="#55251e" opacity=".5" d="M87 2Q91 1.5 91 3L89 3.7L88 8L87 7ZM124 7L128 6.6L128 4.8L131 4.5L128.3 6.9ZM194 5.1L196 4.6L198 3.2L198.8 5L196 5.6ZM206 5Q206 3.3 208 3.8L210 6.3L207 6.3Z"/>
+  <path fill="url(#stain)" d="M126 .47H198V8.7L188 8.2L184 10.6L176 10L170 11.5L162 10L157 11L150 8.8L137 8.8L126 6Z"/>
+  <path fill="#330000" opacity=".32" d="M137 6.2L136.5 3.8Q140.9 3.1 144 .1L146 1.5L147.7 .14L147 4.6L150 4.9L146 6.1L142 5L140.6 6.8ZM154 5.5L154.7 1.6L157 3L161 .4L164 3L166.1 2L165 5Q172 5 172 3.1L176 4L176 1.2L179 2.8L180 6Q176 5.5 171 7L167 6.2L163 7L157 6.6Z"/>
+  <g fill="url(#red)">
+    <ellipse cx="162" cy="4.8" rx="10.3" ry="3.1"/>
+    <ellipse cx="175" cy="4.4" rx="5.4" ry="2.6"/>
+    <ellipse cx="141" cy="4.7" rx="6.6" ry="1.7" opacity=".4"/>
+  </g>
+  <path fill="#9b0101" opacity=".64" d="M153.1 5.5Q154.6 4.9 155 3.9L156 4.2L156.3 5Q155 4.8 153.1 5.5ZM158 5V3.6Q159 3 159.8 4.1L159.4 5.7ZM161.4 4.4L161.6 3.8L162.7 4.1L163 5.7L161.4 5.3ZM164.5 5.4L164.6 3.9Q165.5 3.5 166.6 4.6L165.6 5.4ZM172.1 4.3L173.2 3.6L173.5 5.4L172.6 5.5ZM175 4.3L175.2 3.5L176.9 3.9L176 5.6Z"/>
+  <path fill="url(#knurl)" opacity=".14" d="M132 0H192V12H132Z"/>
+</svg>

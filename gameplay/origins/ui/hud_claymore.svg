@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<g transform="translate(2.4 -1.5) scale(.985 1.024)">
+<defs>
+  <linearGradient id="plate" x2=".1" y2="1">
+    <stop stop-color="#282520"/><stop offset=".28" stop-color="#6e6557"/><stop offset=".6" stop-color="#837e75"/><stop offset=".75" stop-color="#5f5a56"/><stop offset="1" stop-color="#262628"/>
+  </linearGradient>
+  <linearGradient id="rim">
+    <stop stop-color="#655f55"/><stop offset=".3" stop-color="#d7b885"/><stop offset=".55" stop-color="#bdafa1"/><stop offset=".9" stop-color="#838179"/><stop offset="1" stop-color="#ada59c"/>
+  </linearGradient>
+  <linearGradient id="metal">
+    <stop stop-color="#1d1c20"/><stop offset=".5" stop-color="#9d9fa9"/><stop offset=".76" stop-color="#5a5b69"/><stop offset="1" stop-color="#171619"/>
+  </linearGradient>
+</defs>
+<defs>
+  <g id="foot" stroke="#14131c" stroke-width=".8" stroke-linejoin="round">
+    <path fill="url(#metal)" d="M23 70h6v12l-3 1-1 9-3 30-1-1 1-29 2-10z"/>
+    <path fill="#58595f" d="M20 87l5-1 1 4-5 1z"/>
+    <circle cx="23" cy="88.5" r="1.5" fill="#b3b1a3"/>
+  </g>
+</defs>
+<use href="#foot"/><use href="#foot" transform="translate(124 0) scale(-1 1)"/>
+<path fill="url(#metal)" stroke="#181719" d="M24 20v-8l14-1 6 1 3-6 7 1 5-2h10l6 3 6-1 4 5 16 1v7z"/>
+<path fill="#c3c7d2" d="M55 6h15l4 4-4 8H53l-1-9zm-7 0 3 2-1 6-4-2zm30 0h4l1 5h-5z"/>
+<path fill="#47474f" d="M57 8h11v10H57zM39 9h8v7h-8zm40 1h8v7h-8z"/>
+<path fill="#aaa8a5" d="M60 10h6v8h-6z"/>
+<path fill="url(#plate)" stroke="#151316" stroke-width="4" d="M12 20q46-6 102 0v12q-5 8-1 18l2 4v14q-1 4-5 4H15q-5 0-5-6V54q9-6 3-21l-1-2z"/>
+<path fill="none" stroke="url(#rim)" stroke-width="2.2" d="M12 19q46-7 103 0v13l-3 3v15l4 4v13q-1 4-5 4H14q-5 0-5-5V54l4-4V34l-2-2z"/>
+<path fill="#252321" d="M13 42q43-3 99 0v1q-59-1-99 .6zM16 63h94l-2 3H16z"/>
+<path fill="#fff1cd" opacity=".42" d="M14 43q54-2.4 97 0v1H14zm6 14 9-2 20 4H24zm62-8 21-3-3 6-17 1zM38 22l23-2 9 2-21 1z"/>
+<path fill="url(#metal)" stroke="#15131b" stroke-width="1.3" d="M37 64q1-2 5-2h40q4 0 4 2v10H37z"/>
+<path fill="#d1974d" opacity=".7" d="M26 17l12-1 1.5 57-12 1z"/>
+<path fill="#ffd782" opacity=".64" d="M29 17h3l1 56h-3zm6 6h1v38h-1z"/>
+<path fill="#acafa2" opacity=".27" d="M16 39l4-8 1 4 6-2-3 5-5 1zm24-15 12 1 5-3-1 4-11 2zm27 7 3-4 14-3-2 3-6 1-2 4zm11 9 7-5 5 1-2 4zm3 19 4-4 20 2-2 3-13-1zM17 54l7-2-2 5-2-1-6 4z"/>
+<path fill="#30251e" opacity=".34" d="M14 53l9-9 3 3-4 2-1 3zm25-13 3-8 4 2 6-2-3 4-6 1zm12 20 4-4 6 1-3 2zm41-24 8-6 5 2-5 1-2 4zM34 20l3 1-2 23h-1zm-3 43 8-1v3h-7z"/>
+<g stroke="#282420" fill="none" stroke-width="1.4" stroke-linejoin="round" opacity=".72">
+  <g transform="translate(53 33) scale(1 1)">
+    <path transform="translate(0 0)" d="M0 0v6h2.4Q4 6 4 4.5T2.4 3H0m2.4 0Q4 3 4 1.5T2.4 0H0"/>
+    <path transform="translate(5.75 0)" d="M0 6L1.8 0h.4L4 6M.8 4h2.4"/>
+    <path transform="translate(11.5 0)" d="M4 .4Q0-1 0 3t4 2.6"/>
+    <path transform="translate(17.25 0)" d="M0 0v6m4-6L0 3.7M1.8 2L4 6"/>
+  </g>
+  <g transform="translate(26.5 44.5) scale(0.79 1)">
+    <path transform="translate(0 0)" d="M0 6V0l2 3.4L4 0v6"/>
+    <path transform="translate(5.75 0)" d="M.6 1.4L2 0v6M.3 6h3.4"/>
+    <path transform="translate(11.5 0)" d="M2 0C-.6 0-.8 3 2 3S4.6 0 2 0M2 3C-.6 3-.8 6 2 6s2.6-3 0-3Z"/>
+    <path transform="translate(23 0)" d="M0 6L1.8 0h.4L4 6M.8 4h2.4"/>
+    <path transform="translate(28.75 0)" d="M0 1.3C0-.5 4-.5 4 1.4Q4 2.4 0 6h4"/>
+    <path transform="translate(40.25 0)" d="M0 6L1.8 0h.4L4 6M.8 4h2.4"/>
+    <path transform="translate(46 0)" d="M0 6V0h2Q4 0 4 1.6T2 3.2H0"/>
+    <path transform="translate(51.75 0)" d="M4 0H0v6h4M0 3h3"/>
+    <path transform="translate(57.5 0)" d="M0 6V0h2Q4 0 4 1.6T2 3.2H0m2 0L4 6"/>
+    <path transform="translate(63.25 0)" d="M4 .6C.8-1.4-1.8 1.9 2 3s.8 4.4-2 2.4"/>
+    <path transform="translate(74.75 0)" d="M0 6V0l2 3.4L4 0v6"/>
+    <path transform="translate(80.5 0)" d="M.5 0h3M2 0v6M.5 6h3"/>
+    <path transform="translate(86.25 0)" d="M0 6V0l4 6V0"/>
+    <path transform="translate(92 0)" d="M4 0H0v6h4M0 3h3"/>
+  </g>
+</g>
+<defs>
+  <radialGradient id="rivet" cx=".38" cy=".27" r=".73">
+    <stop stop-color="#ddd5ca"/><stop offset=".54" stop-color="#82786c"/><stop offset=".7" stop-color="#352f2a"/><stop offset="1" stop-color="#111114"/>
+  </radialGradient>
+  <g id="screw">
+    <circle r="1.25" fill="url(#rivet)" stroke="#24221f" stroke-width=".13"/>
+    <path stroke="#282722" stroke-width=".23" d="M-.65.3.5-.58"/>
+    <path fill="#f5e9dc" d="M-.9.7q.7.7 1.7.2l-.5.4h-.8z"/>
+  </g>
+  <g id="chips">
+    <path fill="#160f0c" opacity=".45" d="M0 0l1.3.3-.4 1-.6-.5zm3 1.6.8.2-.1.7-.5-.1zm1.2-2 1.3.1.2.6-1.4-.4zM2-1.2l.2-.5.5.7zm-4.1-.4 1.7.2.2.5-1.2-.1zm.1 2.9.2-.8.6 1.3zm6.3 2.1.8.3-1.6-.1z"/>
+    <path fill="#fcf4dc" opacity=".64" d="M.2 1l1 .6-.7.1zm2.6 1.3 1 .2-.7.1zM4.2.1 6 .4 5 .6zm-6.1-1.3 1 .8-.7-.1zm2.5 4.1 1.3.2 1.3.6-1.7-.4z"/>
+    <path stroke="#efe5d7" stroke-width=".13" opacity=".63" d="M-.7.4l2.9.8m.6.1 1.4.3m-1.4-.8 2 .5"/>
+  </g>
+</defs>
+<path fill="#0b0c10" d="M13 21q40-6 100 .1l-3 .9Q54 18 16 23zM17 68h19v1.3H16zm20.5-1h48.1v2.1H38zm49 .3h24l-2 1.7H87zM29 16.1l27-.8-2.6 1.7-20.1.6z"/>
+<path fill="#373746" d="M40 63h17v3.4H40zm24 0h16l3 3H64zm-5.6-52.9 9.4-.3-.2 6.8-2.2.1-.4-4.2-4 .3.2 4.1-2.6-.1z"/>
+<path fill="#d7d7db" opacity=".8" d="M12 22l1-.9v9.5l-1 .1zm103 8-.9 2.5-1-10.5h1.1zM39 68h44l-7 1-37 .1zM47 9l7 .8-1 3-5-1zm11-3h10v2H57zM24 78l1 .1-.7 4.1H24zm77-2h1v5h-1z"/>
+<path fill="#dfa849" opacity=".47" d="M26.6 25l2 1.7 1-2.7 1.2-1.1-1 20.6-2.7 5.6zm9.8 13.3 1-8.1 1 16.6-1.3 10.4-.1 11.5-1.1-.1zM30 57l3 3.7-2.4-.9.8 12.6-2-.5z"/>
+<path stroke="#181815" fill="none" stroke-width=".6" opacity=".62" d="M15 25l1 13-.7 12-3 7m97-33-1 7 1 16.7 4.2 8.6m-97 10.1 18.7-.7M104 56l4 2m-71-38-1 18m53-7-1 6.6"/>
+<path stroke="#f6f6df" fill="none" stroke-width=".42" opacity=".47" d="M12 34l2.6 5.6-.6 9.6M36 24l.7 12m66-4 3.8-4m-7 28 9 1.4M13 65l2.9 2.2h18m55 1.7h20M28 53l1.1 10M58.3 64h4.3m-1.5 7h4.7"/>
+<use href="#screw" transform="translate(43.5 9.6) rotate(0) scale(2.2)" opacity="1"/>
+<use href="#screw" transform="translate(82 9.4) rotate(-13) scale(2.25)" opacity="1"/>
+<use href="#screw" transform="translate(24 81.1) rotate(0) scale(0.97)" opacity="1"/>
+<use href="#screw" transform="translate(100.4 81.3) rotate(0) scale(0.97)" opacity="1"/>
+<use href="#screw" transform="translate(40 64.8) rotate(0) scale(0.87)" opacity="1"/>
+<use href="#screw" transform="translate(83.6 65) rotate(0) scale(0.87)" opacity="1"/>
+<use href="#chips" transform="translate(16 23) rotate(-11) scale(0.79)" opacity="0.63"/>
+<use href="#chips" transform="translate(23 28) rotate(26) scale(1.2)" opacity="0.63"/>
+<use href="#chips" transform="translate(29 35) rotate(-32) scale(1.2)" opacity="0.63"/>
+<use href="#chips" transform="translate(35 21) rotate(49) scale(0.86)" opacity="0.63"/>
+<use href="#chips" transform="translate(47 32) rotate(-24) scale(1.4)" opacity="0.63"/>
+<use href="#chips" transform="translate(56 25) rotate(-16) scale(0.66)" opacity="0.63"/>
+<use href="#chips" transform="translate(68 29) rotate(-6) scale(1.41)" opacity="0.63"/>
+<use href="#chips" transform="translate(81 34) rotate(20) scale(1.07)" opacity="0.63"/>
+<use href="#chips" transform="translate(89 29) rotate(23) scale(1.16)" opacity="0.63"/>
+<use href="#chips" transform="translate(104 35) rotate(-43) scale(1.35)" opacity="0.63"/>
+<use href="#chips" transform="translate(17 47) rotate(38) scale(0.64)" opacity="0.63"/>
+<use href="#chips" transform="translate(20 60) rotate(-31) scale(1.45)" opacity="0.63"/>
+<use href="#chips" transform="translate(29 61) rotate(8) scale(1)" opacity="0.63"/>
+<use href="#chips" transform="translate(35 52) rotate(23) scale(0.79)" opacity="0.63"/>
+<use href="#chips" transform="translate(47 57) rotate(-35) scale(1.01)" opacity="0.63"/>
+<use href="#chips" transform="translate(54 42) rotate(-10) scale(0.85)" opacity="0.63"/>
+<use href="#chips" transform="translate(68 54) rotate(31) scale(1.1)" opacity="0.63"/>
+<use href="#chips" transform="translate(76 61) rotate(11) scale(0.9)" opacity="0.63"/>
+<use href="#chips" transform="translate(90 43) rotate(-8) scale(0.95)" opacity="0.63"/>
+<use href="#chips" transform="translate(105 53) rotate(12) scale(1.4)" opacity="0.63"/>
+<use href="#chips" transform="translate(97 60) rotate(-33) scale(1.13)" opacity="0.63"/>
+<use href="#chips" transform="translate(108 66) rotate(0) scale(0.8)" opacity="0.63"/>
+<use href="#chips" transform="translate(103 76) rotate(51) scale(0.52)" opacity="0.63"/>
+<use href="#chips" transform="translate(23 91) rotate(70) scale(0.33)" opacity="0.63"/>
+<use href="#chips" transform="translate(70 68) rotate(0) scale(0.57)" opacity="0.63"/>
+</g>
+</svg>

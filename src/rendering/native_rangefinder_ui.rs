@@ -4,7 +4,6 @@ use bevy::{
     asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
     camera::primitives::Frustum,
     core_pipeline::schedule::Core3d,
-    image::ImageLoaderSettings,
     platform::collections::HashMap,
     prelude::*,
     render::{
@@ -267,14 +266,7 @@ fn update_ui(
         target.texture_descriptor.usage =
             TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
         ui.target = Some(images.add(target));
-        ui.atlas = Some(
-            server
-                .load_builder()
-                .with_settings(|settings: &mut ImageLoaderSettings| {
-                    settings.is_srgb = false;
-                })
-                .load("images/mtl_t6_attach_rfo_reticle.ktx2"),
-        );
+        ui.atlas = Some(server.load("ui/mtl_t6_attach_rfo_reticle.svg"));
     }
     let mut quads = std::mem::take(&mut ui.next_quads);
     quads.clear();

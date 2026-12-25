@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="star" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#318d34"/> <stop offset="0.5" stop-color="#196d2d"/> <stop offset="1" stop-color="#15592a"/></linearGradient>
+    <linearGradient id="paint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e9e8d3"/> <stop offset="0.5" stop-color="#d0cfb3"/> <stop offset="1" stop-color="#b7b599"/></linearGradient>
+  </defs>
+  <path fill="url(#star)" stroke="#d6d4b4" stroke-width="1.15" stroke-linejoin="miter" d="M32 2.6 39.2 24.9H62.1L43.8 38.6 50.8 60.5 32 46.9 13.2 60.5 20.2 38.6 1.9 24.9H24.8Z"/>
+  <path fill="#fffce6" opacity=".19" d="M32 6l2.1 23 23.7-2.8-24.1 9.5L32 45l-3-10L7 26.3l20 1.1Z"/>
+  <g transform="translate(5.8 11.7) scale(.77 .8)" opacity=".94">
+    <g fill="url(#paint)" stroke="#29642b" stroke-width="1.05" stroke-linejoin="round">
+      <path d="M29.8 17.4 27.6 10C26.1 5.3 31.7 4.1 33 8.1L35.2 14.3ZM24.9 22.5 17.3 13C13.6 8.5 18 5.9 21.1 9L29.1 18.5ZM18.9 28.9 10 22.3C5.3 19.1 9.3 15 13.1 17.6L23.8 24.5ZM14.4 35.1 8.6 32.9C4.3 31.1 6.1 26.4 10.2 27.7L18.7 30.8Z"/>
+      <path d="M24.7 43.5 40.9 26.8 43.7 29.1C47.5 26.2 47.1 17.8 55.1 17.9L56.1 18.4Q53.7 23.4 52.4 28.4C50.8 35.5 52.4 41.2 51.4 44.7L38.1 52.1Q31 49.5 24.7 43.5Z"/>
+      <path d="M11.8 38.2 38.8 11.5 47.4 19.2 21 46.1Z"/>
+    </g>
+    <path fill="#594b34" opacity=".44" d="M12.8 38.1l3-2.5-.7 1.9 5.1 4.9 25.2-24.1.9.8-25.4 26.2ZM28.1 43l1.8 1.5q7.8 5.3 19-6.3-3.6 5.3-11.1 7.4l-5.5 1.2ZM48 36.4q.8-9 6.4-15L51 32l-.5 11-2.3 1.6Z"/>
+    <path stroke="#527a42" stroke-width="1.46" stroke-linecap="round" d="M16.6 37.8 38.2 16.5M20.2 41.4 41.7 19.9"/>
+    <path stroke="#fffcef" stroke-width=".7" fill="none" d="M17.6 38.6 39.1 17.2M21.2 42 42.6 20.6M29 11q-2-5 1.7-4.3M17 11q-.1-3.1 2.8-2.3M9.1 20.1q.7-3 4-.9M7.3 30.8q0-2.7 3.7-1.6M28 42l13-13M46.6 29q2.1-7.8 6.6-9.3"/>
+    <path fill="#9d876c" opacity=".57" d="M30 14q1.4-2.2 3.9-1.7l-1.9.6ZM21 16q.8-1.9 3.3-2.2l-2.3 1.4ZM15.5 24.7q-.5-1.8 2.6-3.5ZM11 32.9l.7-2.4.7-.4ZM42.9 31.8q3.6-.2 6.2-4.3-1.2 3.7-4 4.8ZM37 38.9l6.1-3.9.2.8Z"/>
+  </g>
+  <path fill="#101511" opacity=".23" d="M9.1 28.6l5.2 2.6-2.4-.1ZM21.6 38l-.2 2.1-.8 1 .9-3.9ZM45 37l1-.5-.4.9-1.2 1ZM32.6 7l.9 1.3-.2 2-.9-2.8ZM46 55l1.8 1.1-.7.2Z"/>
+  <path fill="#80d556" opacity=".34" d="M5.9 26l11.4-.2-4 .9-1.3-.4ZM32 7.5l1.2 10-1.6-1.9-1 1.4ZM53 28l4.6-1.4-3.2 2-.7-.2ZM16 55l3.9-10.2-.6 5.6.7-.1ZM43.6 45l1.8 3.1-1-.2Z"/>
+  <g transform="translate(31 36) rotate(-40)">
+    <path fill="#523b20" opacity=".22" d="M-7 1l2.4-.9 1 .3L0-.2l-3.1 1-1.1-.3ZM-8.3 1.7l.6-.6.3.5ZM3-2l4.5-.6-1 .7L5-2ZM5 .7l.5-.2.2.5Z"/>
+    <path fill="#fffae1" opacity=".48" d="M-4.5.9l4.3-.8-3.4.9ZM2-1l.7-.4.1.4Z"/>
+  </g>
+</svg>

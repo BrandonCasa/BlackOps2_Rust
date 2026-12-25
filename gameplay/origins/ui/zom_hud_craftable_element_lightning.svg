@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+<linearGradient id="pigment" gradientUnits="userSpaceOnUse" x1="12" y1="14" x2="48" y2="62">
+<stop offset="0" stop-color="#73419c" stop-opacity=".93"/>
+<stop offset=".38" stop-color="#73419c" stop-opacity="1"/>
+<stop offset=".69" stop-color="#73419c" stop-opacity="0.86"/>
+<stop offset="1" stop-color="#73419c" stop-opacity=".33"/>
+</linearGradient>
+<path id="mark" d="M8 10.1L29.2 30.9L16.6 31.4L33.7 48.4L27.5 49.2L39 60.2M21.6 4.1L31.6 12.1L25.9 12.5L33.9 18.9L31.5 19.4L35 23.1M38.6 9.9L49.4 19.4L42.3 19.6L52.9 28.1L48.6 28L54.6 33.1M34 30.1L45.4 39.3L37.9 39.5L47.4 48.1L43.3 48.1L49 54.2" fill="none" stroke="url(#pigment)"/>
+</defs>
+<g transform="translate(-.19 .16)">
+<use href="#mark" stroke-width="3.55" opacity=".065"/>
+<use href="#mark" stroke-width="2.35" opacity=".25"/>
+<use href="#mark" stroke-width="1.55" opacity=".96"/>
+</g>
+</svg>

@@ -16,6 +16,7 @@ if (!(Test-Path -LiteralPath (Join-Path $zone 'zm_tomb.ff'))) { throw 'Authorize
 $authoredGame = Join-Path $checkout 'gameplay/origins/game.json'
 if (!(Test-Path -LiteralPath $authoredGame)) { throw 'Tracked game-owned gameplay/origins/game.json is missing.' }
 Copy-Item -LiteralPath $authoredGame -Destination (Join-Path $assets 'game.json') -Force
+Copy-Item -LiteralPath (Join-Path $checkout 'gameplay/origins/ui') -Destination $assets -Recurse -Force
 if ($GameplayOnly) { return }
 
 

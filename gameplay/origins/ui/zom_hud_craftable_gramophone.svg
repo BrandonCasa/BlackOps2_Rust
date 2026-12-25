@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+<linearGradient id="stem" x2="1" y2="1"><stop offset="0" stop-color="#0d1519"/><stop offset="0.25" stop-color="#596a69"/><stop offset="0.5" stop-color="#e9e2c3"/><stop offset="0.75" stop-color="#81918b"/><stop offset="1" stop-color="#1a2425"/></linearGradient>
+<linearGradient id="wood"><stop offset="0" stop-color="#131e20"/><stop offset="0.25" stop-color="#4c5045"/><stop offset="0.5" stop-color="#2b3938"/><stop offset="0.75" stop-color="#132325"/><stop offset="1" stop-color="#1a2524"/></linearGradient>
+<linearGradient id="plate" x2="1" y2="1"><stop offset="0" stop-color="#889189"/><stop offset="0.333" stop-color="#526764"/><stop offset="0.667" stop-color="#283b3e"/><stop offset="1" stop-color="#152125"/></linearGradient>
+<pattern id="patina" patternUnits="userSpaceOnUse" width="11" height="9" patternTransform="rotate(-23) scale(.63)">
+<path fill="#1b140e" opacity=".42" d="M.2 1q.1-.8 1-.6l1.4.3-1.1.2-.2.6zM5.2 1.7l.7-.6.5.4-.3.5zM8 .3l1.2.6-1.8.6zM3.4 3.8q.7-.6 1.6-.3l-1 1zM6.3 3l1.1.2-.1.7-.7.1zM9.4 4.7l-.6-.5.3-.4.5.1zM.1 6l1.6-.8-.7 1.4zM4 6.6l.7-.6 1.4-.3-.6 1.1zM6 8.3l1.7-1.1.6.5-.8.8zM9.7 6l.6-1.2.5 1.8zM2.3 8l.7-.4.6.8z"/>
+<path fill="#fff4d3" opacity=".44" d="M1.2 1.7l.6-.9 1 .3zM3.1.2l.3.6-.3.5-.4-.6zM6.7 2.3l.3-.7.7.2zM10.5 2.7l-.5-.8.6-.5zM.2 3.2l1-.3.9.1-.8.4zM2 4.9l.8-1.2.8.6zM6 4.3l.6-.7.8.7-1 .6zM8.2 4q.1-.7 1-.7l-.3.4zM9.3 6.3l.3-.7.7.3zM1.3 7.6l.9-1.5.4.9zM3.2 6.2l.6-.7.6.5zM5.6 8.3l-.3-.8 1.1.2zM8.8 8.6l1-.8.7.1z"/>
+</pattern>
+<radialGradient id="bell" cx=".18" cy=".12" r=".94"><stop stop-color="#3c514c"/><stop offset=".38" stop-color="#6d817b"/><stop offset=".62" stop-color="#f9f9df"/><stop offset=".82" stop-color="#ddd8b7"/><stop offset="1" stop-color="#748984"/></radialGradient>
+</defs>
+<path d="M18 46L17 44L20 41Q13 36 18 30C21 22 31 20 28 2L32 1C41 4 51 19 48 26L40 24Q32 23 21 31Q18 37 24 37L29 38L31 36L33 37L34 39L46 42L45 45L45 50L48 53L38 63L15 56L18 53Z" fill="#0f1514" stroke="#090b09" stroke-width="1.7"/>
+<path d="M18 46L38 49L45 44L45 51L38 59L18 54Z" fill="url(#wood)" stroke="#111819" stroke-width="0.9"/>
+<path d="M15 55L18 52L38 57L45 50L48 53L38 62L15 56Z" fill="url(#wood)" stroke="#101918" stroke-width="0.7"/>
+<path d="M17 54L38 59L45 52M19 48L36 52M22 51L25 52M32 53L35 54M19 55L22 56" fill="none" stroke="#879180" stroke-width="0.7" opacity="0.69"/>
+<path d="M16.5 44L25 38L46.5 42L38 49Z" fill="url(#plate)" stroke="#101a19" stroke-width="1"/>
+<path d="M17 44L37.8 48L45 42M38 49V57M20 46V52" fill="none" stroke="#989986" stroke-width="0.6"/>
+<ellipse cx="30" cy="43" rx="7.8" ry="2.2" fill="#101b1d" stroke="#53635b" stroke-width="1"/>
+<path d="M30 44V37L32 36L33 38L32 44Z" fill="url(#stem)" stroke="#111713" stroke-width="0.7"/>
+<path d="M30 38Q17 40 19 33L20 29" fill="none" stroke="#0e1512" stroke-width="3.8"/>
+<path d="M30 38Q17 40 19 33L20 29" fill="none" stroke="#d4cbb4" stroke-width=".94"/>
+<path d="M18 31C20 25 31 23 29 3L47 26Q35 20 20 32Z" fill="url(#stem)" stroke="#151d1c" stroke-width="0.9"/>
+<path d="M19 30Q30 21 30 15" fill="none" stroke="#f1edcf" stroke-width="1.1"/>
+<path d="M28 2C31-1 36 2 42 10Q52 23 47 26Q38 24.5 31 12Q28 8 28 2Z" fill="url(#bell)" stroke="#1d2522" stroke-width="0.9"/>
+<path d="M29 2Q31 18 47 25M38 6L44 13M42 19L47 22" fill="none" stroke="#f0f1dc" stroke-width="0.85"/>
+<path d="M31 4Q33 11 37 14M39 20L41 20M46 16L47 19" fill="none" stroke="#313e3a" stroke-width=".64" opacity=".49"/>
+<path d="M18 35L19 33M20 41L21 39M36 43L39 43M22 52L27 53M32 55L35 56M40 50L43 47M34 6L37 10M41 15L44 19" fill="none" stroke="#9ea898" stroke-width="0.6" opacity="0.72"/>
+<path fill="#314b48" opacity=".64" d="M29.3 3q3.7 3 4.7 8l3 5q-4-2-6-8zM36 17l4 1 2-1 3 3 1-1 1.5 4-4-1-3-2zM29 14l2 4 4 3-6 2-3 2 2-4z"/>
+<path fill="#fffee6" opacity=".86" d="M37 7q6 4 8 11l-4-2-1 1-3-.6 2-3-2-2zM34 15l3 2 3 4-4-3zM28 19l-3 6-5 4zM44 24l3-.8.2 1.6z"/>
+<path fill="#aab2a3" opacity=".58" d="M30 3l4 2-2 2zM34 9l4 2-1 3zM38 14l2-2-1 3zM31 18l4 3-2 1zM22 25l7-7-2 4zM18 34l1-4 1 .7-1 3z"/>
+<path fill="url(#patina)" opacity=".58" d="M29 2Q32-1 41 10Q51 23 47 26Q34 20 20 31C24 23 31 22 29 2Z"/>
+<path fill="#232e2c" stroke="#67756c" stroke-width=".43" d="M20 48l15 3v5l-15-3zM39 50l5-4v4l-5 5z"/>
+<path fill="#485653" d="M21.4 49l6 1.5-4.5.3 3 1-2.7.6-2-.8zM30 52l3.5 1 .2 1.5-3.9-.6zM40 50l3-2-2 3z"/>
+<path fill="none" stroke="#919f94" stroke-width=".4" opacity=".64" d="M19 46l15 3M22 49l4 .9M31 53l2 .3M20 56l4 1M37 59l4-3M22 43q6 3 14 1M40 43l3 .6"/>
+<path fill="url(#patina)" opacity=".58" d="M16 44l10-6 20 4-1.5 8L48 53l-10 9-22-6 2-4v-6z"/>
+<ellipse cx="31.3" cy="38" rx="1.55" ry="1.83" fill="#6a847f" stroke="#1b2724" stroke-width=".62"/>
+<path d="M30.5 37.7l.9-.6M17.8 34l1 2 1 1M21 38l3 .6" stroke="#e3e4d0" stroke-width=".57" fill="none"/>
+</svg>

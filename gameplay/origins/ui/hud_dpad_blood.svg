@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="128" viewBox="0 0 256 128" fill="#fff">
+  <defs>
+    <radialGradient id="pool" gradientUnits="userSpaceOnUse" cx="201" cy="67" r="60" gradientTransform="translate(201 67) rotate(12) scale(1 .61) translate(-201 -67)">
+      <stop stop-color="white"/>
+      <stop offset=".36" stop-color="white"/>
+      <stop offset=".54" stop-color="white" stop-opacity=".84"/>
+      <stop offset=".8" stop-color="white" stop-opacity=".43"/>
+      <stop offset="1" stop-color="white" stop-opacity=".13"/>
+    </radialGradient>
+    <radialGradient id="film">
+      <stop stop-color="white"/><stop offset=".55" stop-color="white" stop-opacity=".8"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bead" cx=".55" cy=".42" r=".58">
+      <stop stop-color="white"/><stop offset=".33" stop-color="white" stop-opacity=".94"/>
+      <stop offset=".76" stop-color="white" stop-opacity=".46"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="trail">
+      <stop stop-color="white" stop-opacity=".06"/><stop offset=".15" stop-color="white" stop-opacity=".51"/>
+      <stop offset=".42" stop-color="white" stop-opacity=".12"/><stop offset=".83" stop-color="white" stop-opacity=".24"/>
+      <stop offset="1" stop-color="white" stop-opacity=".08"/>
+    </linearGradient>
+    <path id="spill" d="M146.7 64.8C146.2 60 150.1 55.1 154.6 52.1 159.1 49.1 167.4 51.3 172.7 46.4 176 43.4 178.5 47.3 181.8 46 184.2 45 182.9 39.2 187.7 35.7 191.5 33 195.1 34.1 196.4 30.6 197.3 28.4 195 25.5 198.2 25 203.4 23.5 202 28 204.6 28.8 207.6 29.5 209.9 26.5 211 28.6 212.7 31.9 207.2 32.5 210 36.1 212.1 38.9 211 39.7 212.4 41.1 214.3 43.2 211.4 46.8 216.5 47 222.6 47.2 225.2 51.8 229.2 54.7 231.1 56 228.8 57.4 232.1 61.8 234.2 64.6 238.3 66.8 238.1 72.8 236.8 76 238.4 80.3 239.6 82 241.1 85.7 237.3 90.5 234.9 91.5 230.5 91.9 229.5 94.5 224.8 97.1 218.2 101.1 214.8 99.7 209.1 97.6 203 96.1 201.6 95 197.2 92.3 193.4 90 190.6 91.7 189 91.6 191.6 87.4 182.1 81.9 176.8 80.2 171.3 78.3 167.4 77.4 164.6 80 161.4 75.7 155.9 75.6 152.1 72.9 149.9 71.1 146.8 67.2 146.7 64.8Z"/>
+    <clipPath id="rim"><use xlink:href="#spill"/></clipPath>
+    <mask id="lip">
+      <path d="M145 23H245V103H145Z"/>
+      <path fill="none" stroke="#838383" stroke-width="1.85" stroke-linecap="round" d="M218 96.9C225 95.1 230 86 239 87.2"/>
+      <path fill="none" stroke="#c9c9c9" stroke-linecap="round" stroke-width="1.3" d="M216.8 96C224.2 94.7 231 84.1 240 85.5"/>
+    </mask>
+    <path id="drop" fill="url(#bead)" d="M-1 .1Q-.45-1.23.42-.88C1.05-.6 1.21.46.52.73Q-.92 1.47-1 .1Z"/>
+    <path id="pearl" fill="url(#film)" d="M-1 0Q-.4-1.3.62-.83Q1.26-.29.73.42Q-.05 1.46-1 0Z"/>
+  </defs>
+  <use xlink:href="#spill" fill="none" stroke="#fff" stroke-width="1.5" opacity=".05"/>
+  <g mask="url(#lip)">
+  <use xlink:href="#spill" fill="url(#pool)"/>
+  <g clip-path="url(#rim)" fill="url(#film)">
+    <ellipse cx="202" cy="34" rx="12" ry="12" opacity=".26"/>
+    <ellipse cx="223" cy="57" rx="18" ry="8" transform="rotate(35 223 57)" opacity=".47"/>
+    <ellipse cx="177" cy="56" rx="21" ry="7" transform="rotate(-17 177 56)" opacity=".94"/>
+    <ellipse cx="172" cy="51" rx="7.2" ry="3.2" transform="rotate(-32 172 51)" opacity=".82"/>
+    <ellipse cx="191" cy="37" rx="7" ry="2.7" transform="rotate(-34 191 37)"/>
+    <ellipse cx="160" cy="54" rx="14" ry="3.6" transform="rotate(-24 160 54)" opacity=".64"/>
+    <ellipse cx="214" cy="84" rx="15" ry="5.7" transform="rotate(31 214 84)" opacity=".88"/>
+    <ellipse cx="231" cy="69" rx="6" ry="20" transform="rotate(-32 231 69)" opacity=".78"/>
+    <ellipse cx="225" cy="88" rx="18" ry="4.2" transform="rotate(-26 225 88)" opacity=".51"/>
+    <path fill="#fff" opacity=".43" d="M147.8 64.1Q150.2 51.5 161.5 51.8C155.3 53.5 150.1 58 147.8 64.1ZM185.9 40.7Q189 34.7 194.6 35 191.1 36 185.9 40.7ZM212 84.7C224.4 91.5 229.7 81.9 232.1 75.6Q232.3 80.7 225.1 84.7L223.8 87.5 234.6 82.4Q224.6 89.7 216 92.5L213.7 88Z"/>
+    <path fill="none" stroke="#fff" opacity=".51" stroke-width="1.05" d="M165 79Q170 74 183 81M187 88Q194 87 204 94L213 97M219 99C230 96 228 91 236 91L240 87"/>
+  </g>
+  </g>
+  <path fill="url(#trail)" d="M119 106Q122 103 129 103.5L140 102.8Q155 99.6 163 99L189 99.3Q192 97.6 194 99.4L199 100.6 193 101.2 180 100.1 156 100.2 143 102.5 142.5 105.6 138 104.6 136 103.6 132 104.5Q125 109.6 119 106Z"/>
+  <g fill="url(#bead)">
+    <ellipse cx="126" cy="105.5" rx="6.7" ry="1.9" transform="rotate(-10 126 105.5)"/>
+    <ellipse cx="141" cy="103.8" rx="2.4" ry="2.6"/>
+    <path d="M112.2 11.6C112.9 6.1 116.1 5.8 118.8 7.9 121.8 11 117.5 14.3 115.2 12.2Z"/>
+    <path d="M153 19.2Q157.5 13.5 161 16.5C165.8 21.6 156.1 28.7 153 19.2Z"/>
+    <path d="M159 42.7C159.8 40 163.2 40.5 164.8 35.1L166.3 42.3Q162.2 48 159 42.7Z"/>
+    <path d="M171.1 107.1Q175.7 101.6 178.5 102.2C183.8 104.9 180.9 109 178.5 109.5Q174.7 111.7 171.1 107.1Z"/>
+  </g>
+  <path opacity=".42" d="M166.1 33.7 168.8 31.1 170.1 34.3Q175.9 37.5 172 40.8L169.6 40.4 167.8 37.9 168.1 35.3ZM172.4 23.3C173.1 27 177.2 26.5 176.7 31Q173 31.4 173.9 28.3ZM187.1 27.2Q189.8 21.4 192.7 26.2C191.8 30 189.8 30.9 187.1 27.2ZM189.1 27.1Q191 28.2 190 26ZM197 25.1 201.9 25.4 201 26.3 198.5 26Z"/>
+  <use xlink:href="#drop" transform="translate(49.3 16.4) scale(1.9)"/>
+  <use xlink:href="#drop" transform="translate(107.6 35.4) scale(2.65)"/>
+  <use xlink:href="#drop" transform="translate(102.6 46.3) scale(2.6)" opacity=".87"/>
+  <use xlink:href="#drop" transform="translate(128.5 32) scale(2.9)"/>
+  <use xlink:href="#drop" transform="translate(137.8 30.9) scale(2.6)" opacity=".72"/>
+  <use xlink:href="#drop" transform="translate(164.5 87) rotate(11) scale(3.5 2.65)"/>
+  <use xlink:href="#drop" transform="translate(171.3 86.3) scale(1.85)" opacity=".73"/>
+  <use xlink:href="#drop" transform="translate(127 96.8) scale(2.25)"/>
+  <use xlink:href="#drop" transform="translate(191.5 12.8) scale(2)"/>
+  <use xlink:href="#drop" transform="translate(229 15.1) rotate(31) scale(2.3 2.05)"/>
+  <use xlink:href="#drop" transform="translate(244 6.4) scale(2.1)"/>
+  <use xlink:href="#drop" transform="translate(243 46.3) scale(2.25 1.75)" opacity=".88"/>
+  <use xlink:href="#drop" transform="translate(238.6 118.4) rotate(10) scale(3.3 2.9)"/>
+  <use xlink:href="#drop" transform="translate(227.8 123.6) scale(2.35)"/>
+  <use xlink:href="#drop" transform="translate(217.6 122.7) scale(2.5)" opacity=".8"/>
+  <use xlink:href="#drop" transform="translate(201.9 117.1) rotate(-22) scale(2.5 1.9)" opacity=".78"/>
+  <g opacity=".53">
+    <use xlink:href="#pearl" transform="translate(82 90.5) scale(1.6)"/>
+    <use xlink:href="#pearl" transform="translate(109.7 64) scale(2.15)"/>
+    <use xlink:href="#pearl" transform="translate(145.8 55.4) scale(3 2)"/>
+    <use xlink:href="#pearl" transform="translate(170.6 38.1) scale(3.6)"/>
+    <use xlink:href="#pearl" transform="translate(180.8 35.6) scale(2.9)"/>
+    <use xlink:href="#pearl" transform="translate(183.8 20) scale(4.1 3.1)"/>
+    <use xlink:href="#pearl" transform="translate(193 20.2) rotate(-34) scale(2.7 1.75)"/>
+    <use xlink:href="#pearl" transform="translate(203.8 13.2) scale(2.1)"/>
+    <use xlink:href="#pearl" transform="translate(195.5 9.7) scale(2.1)"/>
+    <use xlink:href="#pearl" transform="translate(214.8 34.6) rotate(-40) scale(2.8 1.9)"/>
+    <use xlink:href="#pearl" transform="translate(233.1 96.6) scale(2.4 1.9)"/>
+    <use xlink:href="#pearl" transform="translate(232.2 102.3) rotate(-37) scale(2.8 1.7)"/>
+    <use xlink:href="#pearl" transform="translate(242 83.4) scale(2.1)"/>
+    <use xlink:href="#pearl" transform="translate(244.3 87.3) scale(1.86)"/>
+    <use xlink:href="#pearl" transform="translate(241 90.3) scale(2.15 1.7)"/>
+  </g>
+  <path fill="none" stroke="#fff" stroke-linecap="round" stroke-width="1.65" opacity=".17" d="M144 2h.2M119.7 24h.2M132.5 26h.2M91 56h.2M113 74h.1M139 57.6h.2M140 63h.2M141 45.3h.6M146.6 40.4h.3M154 92h.3M159 95h.4M157 97.7h.1M176.1 96h.4M185 106h.1M190.4 104h.1M195.8 110.5h.2M209 116h.2M213 114h.2M224 114h.2M229 119h.1M231 45h.4M223 45.5h.5M235 47h.2M236 63h.2M232 34h.3M238 13h.4M224 6h.2M229 24h.1M233 15h.1M199 17h.3M177 20h.2M176.4 38h.5M177 40.6h.2M183.5 31.2h.3M241 87h.1M248 89h.1M255 90h.2M250 128h.4"/>
+</svg>

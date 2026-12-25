@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+<linearGradient id="strut"><stop offset="0" stop-color="#182227"/><stop offset="0.25" stop-color="#738a88"/><stop offset="0.5" stop-color="#eeebde"/><stop offset="0.75" stop-color="#465a60"/><stop offset="1" stop-color="#192428"/></linearGradient>
+<linearGradient id="plate" x2="0" y2="1"><stop offset="0" stop-color="#141d1e"/><stop offset="0.25" stop-color="#516669"/><stop offset="0.5" stop-color="#344748"/><stop offset="0.75" stop-color="#172325"/><stop offset="1" stop-color="#101617"/></linearGradient>
+<linearGradient id="guard" x2="0" y2="1"><stop offset="0" stop-color="#fffdf8"/><stop offset="0.125" stop-color="#fffae9"/><stop offset="0.25" stop-color="#b2aa99"/><stop offset="0.375" stop-color="#575047"/><stop offset="0.5" stop-color="#132027"/><stop offset="0.625" stop-color="#171d1e"/><stop offset="0.75" stop-color="#938981"/><stop offset="0.875" stop-color="#607277"/><stop offset="1" stop-color="#172026"/></linearGradient>
+<pattern id="patina" patternUnits="userSpaceOnUse" width="11" height="9" patternTransform="rotate(-23) scale(.63)">
+<path fill="#1b140e" opacity=".42" d="M.2 1q.1-.8 1-.6l1.4.3-1.1.2-.2.6zM5.2 1.7l.7-.6.5.4-.3.5zM8 .3l1.2.6-1.8.6zM3.4 3.8q.7-.6 1.6-.3l-1 1zM6.3 3l1.1.2-.1.7-.7.1zM9.4 4.7l-.6-.5.3-.4.5.1zM.1 6l1.6-.8-.7 1.4zM4 6.6l.7-.6 1.4-.3-.6 1.1zM6 8.3l1.7-1.1.6.5-.8.8zM9.7 6l.6-1.2.5 1.8zM2.3 8l.7-.4.6.8z"/>
+<path fill="#dee6dd" opacity=".44" d="M1.2 1.7l.6-.9 1 .3zM3.1.2l.3.6-.3.5-.4-.6zM6.7 2.3l.3-.7.7.2zM10.5 2.7l-.5-.8.6-.5zM.2 3.2l1-.3.9.1-.8.4zM2 4.9l.8-1.2.8.6zM6 4.3l.6-.7.8.7-1 .6zM8.2 4q.1-.7 1-.7l-.3.4zM9.3 6.3l.3-.7.7.3zM1.3 7.6l.9-1.5.4.9zM3.2 6.2l.6-.7.6.5zM5.6 8.3l-.3-.8 1.1.2zM8.8 8.6l1-.8.7.1z"/>
+</pattern>
+</defs>
+<path d="M4 27Q6 24 15 22L21 18H41L49 22Q59 24 60 27V37L57 40L49 42L40 49H24L14 43Q7 41 4 38ZM16 29H47V35.5H16ZM7 28V37L10 37V27ZM54 27V37L57 36V28Z" fill="url(#guard)" stroke="#07090b" stroke-width="1.65" fill-rule="evenodd"/>
+<path d="M14 42L23 41L33 43L50 41L40 48H24Z" fill="url(#plate)" stroke="#121718" stroke-width="0.9"/>
+<path d="M11 26L16 27V36L11 38ZM47 27L53 26V38L47 36Z" fill="url(#strut)" stroke="#0e1318" stroke-width="0.7"/>
+<path d="M11 25L18 24L26 20H39L47 24L53 25M5.5 28V36M8 39L12 40M50 40L56 38" fill="none" stroke="#f5f2e7" stroke-width="0.9"/>
+<path d="M13 27V35M49 28V35M51 30V32M17 38H45M22 43L27 46M31 46H38M40 45L45 43" fill="none" stroke="#748a97" stroke-width="0.95"/>
+<circle cx="15" cy="26" r="0.95" fill="#201f1d"/>
+<circle cx="14.76" cy="25.7" r="0.56" fill="#d4cebc"/>
+<circle cx="19" cy="26" r="0.95" fill="#201f1d"/>
+<circle cx="18.76" cy="25.7" r="0.56" fill="#d4cebc"/>
+<circle cx="24" cy="26" r="0.95" fill="#201f1d"/>
+<circle cx="23.76" cy="25.7" r="0.56" fill="#d4cebc"/>
+<circle cx="28" cy="26" r="0.95" fill="#201f1d"/>
+<circle cx="27.76" cy="25.7" r="0.56" fill="#d4cebc"/>
+<circle cx="35" cy="26" r="0.95" fill="#201f1d"/>
+<circle cx="34.76" cy="25.7" r="0.56" fill="#d4cebc"/>
+<circle cx="39" cy="26" r="0.95" fill="#201f1d"/>
+<circle cx="38.76" cy="25.7" r="0.56" fill="#d4cebc"/>
+<circle cx="44" cy="26" r="0.95" fill="#201f1d"/>
+<circle cx="43.76" cy="25.7" r="0.56" fill="#d4cebc"/>
+<circle cx="49" cy="26" r="0.95" fill="#201f1d"/>
+<circle cx="48.76" cy="25.7" r="0.56" fill="#d4cebc"/>
+<circle cx="15" cy="38.7" r="0.95" fill="#201f1d"/>
+<circle cx="14.76" cy="38.4" r="0.56" fill="#d4cebc"/>
+<circle cx="19" cy="38.7" r="0.95" fill="#201f1d"/>
+<circle cx="18.76" cy="38.4" r="0.56" fill="#d4cebc"/>
+<circle cx="24" cy="38.7" r="0.95" fill="#201f1d"/>
+<circle cx="23.76" cy="38.4" r="0.56" fill="#d4cebc"/>
+<circle cx="28" cy="38.7" r="0.95" fill="#201f1d"/>
+<circle cx="27.76" cy="38.4" r="0.56" fill="#d4cebc"/>
+<circle cx="35" cy="38.7" r="0.95" fill="#201f1d"/>
+<circle cx="34.76" cy="38.4" r="0.56" fill="#d4cebc"/>
+<circle cx="39" cy="38.7" r="0.95" fill="#201f1d"/>
+<circle cx="38.76" cy="38.4" r="0.56" fill="#d4cebc"/>
+<circle cx="44" cy="38.7" r="0.95" fill="#201f1d"/>
+<circle cx="43.76" cy="38.4" r="0.56" fill="#d4cebc"/>
+<circle cx="49" cy="38.7" r="0.95" fill="#201f1d"/>
+<circle cx="48.76" cy="38.4" r="0.56" fill="#d4cebc"/>
+<path d="M13 39L18 40M22 40H29M39 40L45 39M49 39L51 38M19 23L24 21M28 20H36M29 44L32 45L35 44" fill="none" stroke="#e2e2da" stroke-width="0.7" opacity="0.76"/>
+<path d="M10 26l4-1 2 2-4 1zM17 24l5-2-1 2.5zM24 23l3-1 4 1-4 1zM35 23l3-1 3 2-4 .4zM44 23l6 1-1.5 2-2-2zM11 32l3-2v5l-3 2zM48 32l3-1 1 4-3-2zM18 42l8-.5 5 2-4 .5zM36 43l7-.6-3 2.5z" fill="#453d30" opacity=".49"/>
+<path d="M21 18l3 1 .3 1.6-6 1zM32 20l5-1-2 2zM38 21l3-2 4 4zM8 26l3-1-1 2zM54 25l3 1-.5 1.5-2-1zM12 29l1-.4v4l-1-1zM51 29l1 2 .3 4-1.6-.8zM17 39l5-.6-2 2zM30 39l7-.7-3 1.3zM43 38l2 1-4 1zM28 45l4 .6-2 1z" fill="#fffce6" opacity=".78"/>
+<path fill="none" stroke="#182126" stroke-width=".71" d="M12 27l3 1m-3 6 3 1m33-6 4-1m-3 6 3 1M16 41h10m6 .5 6-.5m3 0 7-1M22 44l6 1m5 2 6-1"/>
+<path d="M4 27Q6 24 15 22L21 18H41L49 22Q59 24 60 27V37L57 40L49 42L40 49H24L14 43Q7 41 4 38ZM16 29H47V35.5H16ZM7 28V37L10 37V27ZM54 27V37L57 36V28Z" fill="url(#patina)" fill-rule="evenodd" opacity="0.51"/>
+</svg>

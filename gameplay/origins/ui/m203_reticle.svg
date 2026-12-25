@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+<defs>
+  <path id="ticks" d="M64.5 39v15M38 65h15m23 0h15M53 76.5h23m-19.5 6h16m-13.5 7h11m-9.5 6h8m-6.5 6h5m-5 7h5m-2.5-32v37"/>
+</defs>
+<g fill="none" stroke-linecap="round">
+  <use href="#ticks" stroke="#000" stroke-width="3.5" opacity=".12"/>
+  <use href="#ticks" stroke="#000" stroke-width="2.3" opacity=".3"/>
+  <use href="#ticks" stroke="#bebfbe" opacity=".81"/>
+</g>
+</svg>

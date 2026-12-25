@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" stroke-linejoin="round" stroke-linecap="round">
+<defs>
+<linearGradient id="steel" x2="1" y2="1"><stop offset="0" stop-color="#101c1f"/><stop offset="0.2" stop-color="#576e72"/><stop offset="0.4" stop-color="#91a29c"/><stop offset="0.6" stop-color="#486368"/><stop offset="0.8" stop-color="#162b30"/><stop offset="1" stop-color="#132524"/></linearGradient>
+<linearGradient id="strut"><stop offset="0" stop-color="#182227"/><stop offset="0.25" stop-color="#738a88"/><stop offset="0.5" stop-color="#eeebde"/><stop offset="0.75" stop-color="#465a60"/><stop offset="1" stop-color="#192428"/></linearGradient>
+<linearGradient id="plate" x2="0" y2="1"><stop offset="0" stop-color="#141d1e"/><stop offset="0.25" stop-color="#516669"/><stop offset="0.5" stop-color="#344748"/><stop offset="0.75" stop-color="#172325"/><stop offset="1" stop-color="#101617"/></linearGradient>
+<linearGradient id="rib"><stop offset="0" stop-color="#202c30"/><stop offset="0.25" stop-color="#5a6a6f"/><stop offset="0.5" stop-color="#858f90"/><stop offset="0.75" stop-color="#6e8084"/><stop offset="1" stop-color="#233a3f"/></linearGradient>
+<pattern id="patina" patternUnits="userSpaceOnUse" width="11" height="9" patternTransform="rotate(-23) scale(.63)">
+<path fill="#1b140e" opacity=".42" d="M.2 1q.1-.8 1-.6l1.4.3-1.1.2-.2.6zM5.2 1.7l.7-.6.5.4-.3.5zM8 .3l1.2.6-1.8.6zM3.4 3.8q.7-.6 1.6-.3l-1 1zM6.3 3l1.1.2-.1.7-.7.1zM9.4 4.7l-.6-.5.3-.4.5.1zM.1 6l1.6-.8-.7 1.4zM4 6.6l.7-.6 1.4-.3-.6 1.1zM6 8.3l1.7-1.1.6.5-.8.8zM9.7 6l.6-1.2.5 1.8zM2.3 8l.7-.4.6.8z"/>
+<path fill="#dee6dd" opacity=".44" d="M1.2 1.7l.6-.9 1 .3zM3.1.2l.3.6-.3.5-.4-.6zM6.7 2.3l.3-.7.7.2zM10.5 2.7l-.5-.8.6-.5zM.2 3.2l1-.3.9.1-.8.4zM2 4.9l.8-1.2.8.6zM6 4.3l.6-.7.8.7-1 .6zM8.2 4q.1-.7 1-.7l-.3.4zM9.3 6.3l.3-.7.7.3zM1.3 7.6l.9-1.5.4.9zM3.2 6.2l.6-.7.6.5zM5.6 8.3l-.3-.8 1.1.2zM8.8 8.6l1-.8.7.1z"/>
+</pattern>
+</defs>
+<g transform="translate(.22 2.1) scale(1 .97)">
+<path d="M17 38V12L18 9H20L21 11V15L44 16V12L46 11L48 13V34L45 36L44 19L21 18V35Z" fill="url(#strut)" stroke="#080d0e" stroke-width="1.35"/>
+<path d="M19 12L19 19M22 16L30 16.7M33 16.5L37 16.9M41 17L44 17.3M46 14V22" fill="none" stroke="#d8ddce" stroke-width="0.89"/>
+<path d="M20 23L19 27M45 24V27M32 15V18M40 16V18" fill="none" stroke="#4f4b3d" stroke-width="1"/>
+<path d="M19 12l1 1v3l-1-.4zM22 16l5 .4-2 1zM31 16.4l2 .3.7 1-2-.2zM42 17l3 .1-.7.8zM45 14h1v3h-1z" fill="#f7f5e8" opacity=".75"/>
+<path d="M17 38V12L18 9H20L21 11V15L44 16V12L46 11L48 13V34L45 36L44 19L21 18V35Z" fill="url(#patina)" fill-rule="evenodd" opacity="0.7"/>
+<g id="foot">
+<path d="M2 53L2 46L5 43L14 39L25 28L28 28L34 33L39 36L40 47L37 48L35 46L13 50L12 52L9 53L8 51L5 52L5 54Z" fill="url(#plate)" stroke="#090d0e" stroke-width="1.38"/>
+<path d="M7 43L15 38L25 28L29 29L35 36L27 43L15 46Z" fill="url(#rib)" stroke="#162326" stroke-width="0.68"/>
+<path d="M3 47L7 42L15 39L23 39L29 36L37 38L40 41V47L37 47L34 45L12 50L11 53L8 51L6 50L5 54H3Z" fill="url(#steel)" stroke="#11191b" stroke-width="0.72"/>
+<path d="M27 30V46M13 40L21 39M4 48V52M37 40L38 44" fill="none" stroke="#202b2d" stroke-width="1.4"/>
+<path d="M3.5 47L6 44L9 43M16 39L24 30.5M26 30L26 43M30 32L33 36M34 38L37 40M11 49L14 48" fill="none" stroke="#bbc7c8" stroke-width="0.85"/>
+<path d="M4 47l3-3 3-1.5-1 2zM15 41q4-4 7-3l-2 3zM23 34l3-4-1 4-4 3zM29 31l4 5-3-1zM32 39l3-1 3 2-4-.4z" fill="#d7e0de" opacity=".68"/>
+<path d="M9 45l3-4-1 5zM14 48l3-4 1 3zM22 38l2-4 1 5-3 3zM28 33l1 5-1 6-.5-3zM31 37l-2-4 4 4zM34 45l2-1 2 2-3-.3z" fill="#1d292b" opacity=".64"/>
+<path d="M14 41l4-1 3-3M24 39l1-4m4 1 1 3m1 6 2-.3M6 51l1-1M10 50l3-.5" fill="none" stroke="#111b1d" stroke-width=".61"/>
+<path d="M2 53L2 46L5 43L14 39L25 28L28 28L34 33L39 36L40 47L37 48L35 46L13 50L12 52L9 53L8 51L5 52L5 54Z" fill="url(#patina)" fill-rule="evenodd" opacity="0.6"/>
+<ellipse cx="5.7" cy="48" rx="1.95" ry="2.7" fill="#070d0f" stroke="#617176" stroke-width="0.58"/>
+<ellipse cx="13" cy="46.2" rx="1.95" ry="2.7" fill="#070d0f" stroke="#617176" stroke-width="0.58"/>
+<ellipse cx="20" cy="43.6" rx="1.95" ry="2.7" fill="#070d0f" stroke="#617176" stroke-width="0.58"/>
+<ellipse cx="30" cy="42.2" rx="1.95" ry="2.7" fill="#070d0f" stroke="#617176" stroke-width="0.58"/>
+<ellipse cx="36" cy="42.5" rx="1.95" ry="2.7" fill="#070d0f" stroke="#617176" stroke-width="0.58"/>
+</g>
+<use href="#foot" transform="translate(18.4 0)"/>
+</g>
+</svg>

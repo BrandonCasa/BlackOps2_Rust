@@ -13,5 +13,10 @@ struct Varyings { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<
     return Varyings(vec4<f32>(pixel.x / 256.0 - 1.0, 1.0 - pixel.y / 256.0, 0.0, 1.0), uv);
 }
 @fragment fn fragment(input: Varyings) -> @location(0) vec4<f32> {
-    return textureSample(atlas, atlas_sampler, input.uv);
+    // Each half stores the stroke and its glow in RG. The target state uses BA
+    // in the additive UI3D buffer, independent of the idle state's coverage.
+    let uv = input.uv * vec2<f32>(1.0, 0.5);
+    let idle = textureSample(atlas, atlas_sampler, uv).rg;
+    let target = textureSample(atlas, atlas_sampler, uv + vec2<f32>(0.0, 0.5)).rg;
+    return vec4<f32>(idle, target);
 }

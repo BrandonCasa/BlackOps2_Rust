@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64" viewBox="0 0 64 64">
+<defs>
+    <path id="digit" fill-rule="evenodd" d="M20.1 13 C20.1 7.3 24.3 4.1 32 4.1 H42.6 V7.1 H34.7 Q28.3 7.1 28.3 13.2 V20.8 Q31.2 20 34.4 20.5 C40.5 21.5 44.6 24.3 44.6 28.4 V50.5 C44.6 54.4 38.8 56.8 32.2 56.8 C26.3 56.8 20.1 54.4 20.1 50.5Z M28.3 26.2 V50.7 C28.3 55.2 36.4 55.2 36.4 50.7 V27.2 C36.4 23.3 30.4 21 28.3 26.2Z"/>
+  </defs>
+  <g fill="#addbff" stroke="#addbff" stroke-linejoin="round">
+    <use xlink:href="#digit" stroke-width="10" opacity="0.025"/>
+    <use xlink:href="#digit" stroke-width="9" opacity="0.037"/>
+    <use xlink:href="#digit" stroke-width="8" opacity="0.05"/>
+    <use xlink:href="#digit" stroke-width="7" opacity="0.074"/>
+    <use xlink:href="#digit" stroke-width="6" opacity="0.1"/>
+    <use xlink:href="#digit" stroke-width="5" opacity="0.15"/>
+    <use xlink:href="#digit" stroke-width="4" opacity="0.2"/>
+    <use xlink:href="#digit" stroke-width="3" opacity="0.25"/>
+    <use xlink:href="#digit" stroke-width="2" opacity="0.33"/>
+    <use xlink:href="#digit" stroke-width="1" opacity="0.48"/>
+    <use xlink:href="#digit" stroke="none"/>
+  </g>
+</svg>
