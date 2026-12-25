@@ -125,7 +125,11 @@ def shoot_at(client, entity, *, shots=4, head=False, label="Fire equipped weapon
     if head:
         aiming["aim_offset"] = observed["head_offset"]
     steps = []
-    steps.append({**aiming, "ticks": max(1, math.ceil(turn / (math.pi / 2) * 60),
+    track = 1
+    if "robot" in observed:
+        clock = state["robots"]["passes"][observed["robot"]]["clock"]
+        track = math.ceil((36.95 - clock) * 60)
+    steps.append({**aiming, "ticks": max(track, math.ceil(turn / (math.pi / 2) * 60),
                                         math.ceil(firing["aim_seconds"] * 60) + 1), "held": ["aim"]})
     count = min(shots, firing["magazine"])
     interval = max(2, math.ceil(firing["interval"] * 60))

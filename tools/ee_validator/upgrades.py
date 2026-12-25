@@ -59,8 +59,8 @@ def wind(client):
         if client.state()["staffs"]["wind"][i] == goal:
             continue
         p = [285.877 + 2.286 + i * 1.524, -1.7748, 220.0402]
-        stage_near(client, {"position": p}, "wind ceiling ring", heights=(-7, -6, -5),
-                   elevation=(5, 10), view=p, bullet_view=True)
+        stage_near(client, {"position": p}, "wind ceiling ring", heights=(-8, -7, -6),
+                   radii=(1.4, 2.7, 4.2), elevation=(5, 10), view=p, bullet_view=True)
         for _ in range(5):
             if client.state()["staffs"]["wind"][i] == goal:
                 break
@@ -75,11 +75,11 @@ def incense(client):
         r = distance(point, [0, 0, 0])
         # The western bank is higher than the smoke source. Shoot through the
         # upper plume from farther back to keep the wind aimed toward the mound.
-        back = (8, 4, 6)[i]
+        back = (13, 6, 6)[i]
         approach = [x + back*x/r, y - 1, z + back*z/r]
         point = [x, y + 1, z]
         stage_near(client, {"position": approach}, "incense facing excavation",
-                   radii=(0.4, 1), heights=(-2, 0, 2), elevation=(-2, 4), view=point, bullet_view=True)
+                   radii=(0.15, 0.4), heights=(-2, 0, 2), elevation=(-2, 4), view=point, bullet_view=True)
         fire_at(client, point, f"Blow incense {i} toward excavation", 78)
         client.wait(lambda s: s["staffs"]["smoke"][i], seconds=3)
 

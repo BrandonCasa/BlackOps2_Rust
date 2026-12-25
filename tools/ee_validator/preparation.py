@@ -339,11 +339,11 @@ def enter_robot(client, index):
     stage_near(client, {"position": footprint}, f"robot {index} footprint",
                radii=(0.3, 1.0), elevation=(-2, 3))
     state = client.state()
-    if state["firing"]["magazine"] < 8:
+    if state["firing"]["magazine"] < 14:
         client.send({"op": "assist", "god": True, "points": state["round"]["points"], "ammo": True, "doors": False})
         client.input(1, ("reload",), label="Reload before the robot approaches")
         client.input(210)
-    deadline = state["control"]["simulation_seconds"] + 420
+    deadline = state["control"]["simulation_seconds"] + 480
     while state["control"]["simulation_seconds"] < deadline:
         robots = state["robots"]
         if robots["occupancy"]:
@@ -354,13 +354,14 @@ def enter_robot(client, index):
             client.send({"op": "robot_choice", "robot": index, "foot": 1}, allow_rejection=True)
         foot = next((f for f in state["robot_feet"] if f["robot"] == index
                      and f["side"] == 1 and f["openable"]), None)
-        if foot and distance(foot["position"], footprint) < 60:
-            # Track the sole before its short downswing. Turning after it is overhead
-            # leaves too little time to open the hatch before the stomp.
-            if foot["position"][1] > footprint[1] + 7:
-                shoot_at(client, foot["entity"], shots=8, label="Shoot the lit hatch before impact")
-            else:
-                client.input(12, ("aim",), aim_entity=foot["entity"], label="Track the lit foot")
+        walking = robots["passes"][index]
+        if walking and walking["hatch"] == "Entered":
+            return client.wait(lambda s: (s["robots"]["occupancy"] or {}).get("robot") == index,
+                               seconds=6)
+        # The three chosen footprints share the same right-foot swing. Queue
+        # the turn and burst together before the 39.17 s impact notification.
+        if foot and walking["step"] == 1 and 29 <= walking["clock"] < 38.9:
+            shoot_at(client, foot["entity"], shots=14, label="Shoot the lit hatch before impact")
         else:
             client.input(45, label="Wait for the selected foot to reach its footprint")
         state = client.state()

@@ -267,16 +267,15 @@ pub(crate) fn flight(
             projectile.initialized = true;
             if weapon.id.0 == "weapon.staff_air_zm" || weapon.id.0 == "weapon.staff_air_upgraded_zm"
             {
-                let range = 10.16;
-                // Wind resolves its cone immediately and never reaches the projectile
-                // collision pass. Still trace the aimed shot for rings, smoke and orbs.
+                // The 400-unit cone limits enemy damage. Puzzle brushes receive
+                // the aimed projectile over its own flight range.
                 if let Some((target, distance)) = crate::environment::support::cast(
                     &environmental,
                     &query,
                     projectile.owner,
                     pose.translation,
                     direction,
-                    range,
+                    weapon.mechanics.projectile_speed * weapon.mechanics.projectile_lifetime,
                 ) {
                     environment_hits.write(projectile.environment_hit(
                         weapon,
@@ -309,7 +308,8 @@ pub(crate) fn flight(
                 for candidate in &mut cone {
                     candidate.2 = candidate.1.distance_squared(pose.translation);
                 }
-                cone.retain(|(_, _, distance)| *distance <= range * range);
+                let cone_range = 10.16;
+                cone.retain(|(_, _, distance)| *distance <= cone_range * cone_range);
                 cone.sort_by(|a, b| {
                     a.2.total_cmp(&b.2)
                         .then_with(|| a.0.to_bits().cmp(&b.0.to_bits()))
