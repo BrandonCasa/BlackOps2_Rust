@@ -718,7 +718,6 @@ impl SpecializedRenderPipeline for WaterPipeline {
 
 pub(crate) struct PreparedWaterMaterial {
     group: BindGroup,
-    pub(crate) hit_color: Vec4,
 }
 impl RenderAsset for PreparedWaterMaterial {
     type SourceAsset = NativeWaterMaterial;
@@ -774,11 +773,7 @@ impl RenderAsset for PreparedWaterMaterial {
                 &samplers[3],
             )),
         );
-        Ok(Self {
-            group,
-            // Negative emission marks secondary water hits.
-            hit_color: source.constants.color_s.truncate().extend(-1.0),
-        })
+        Ok(Self { group })
     }
 }
 

@@ -47,11 +47,8 @@ struct History {
 @group(0) @binding(7) var<storage, read> previous: array<History>;
 @group(0) @binding(8) var<storage, read_write> current: array<History>;
 @group(0) @binding(9) var<storage, read_write> cache: array<atomic<u32>>;
-struct HitMaterial {
-    color: vec4f, // fallback albedo, emissive strength (negative for water)
-    tile: vec4u,  // color origin, residency/emission slot, cutout threshold byte
-}
-@group(0) @binding(10) var<storage, read> materials: array<HitMaterial>;
+// Color origin, residency/emission slot, cutout threshold (water flag when untextured).
+@group(0) @binding(10) var<storage, read> materials: array<vec4u>;
 @group(0) @binding(11) var atlas: texture_2d<f32>;
 @group(0) @binding(12) var<storage, read> triangles: array<u32>;
 
@@ -126,7 +123,7 @@ fn hit_uv(hit: RayIntersection, id: u32) -> vec2f {
 
 fn covered(hit: RayIntersection) -> bool {
     let id = hit.instance_custom_data + hit.geometry_index;
-    let tile = materials[id].tile;
+    let tile = materials[id];
     if tile.z == 0u { return false; }
     let alpha = unpack4x8unorm(triangles[triangles[id] + 4u * hit.primitive_index + 3u]);
     let vertex = alpha.x + dot(alpha.yz - alpha.xx, hit.barycentrics);
@@ -180,25 +177,22 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
     let e1 = hit.object_to_world * vec4f(tri[2] - tri[0], 0);
     let n = normalize(cross(e0, e1));
     let id = hit.instance_custom_data + hit.geometry_index;
-    let material = materials[id];
-    var albedo = material.color.rgb;
-    var emission = albedo * max(0.0, material.color.w);
-    if material.tile.z > 0u {
-        let pixel = min(vec2u(hit_uv(hit, id) * 64.0), vec2u(63));
-        let color = textureLoad(atlas, material.tile.xy + pixel, 0).rgb;
-        albedo = color * color;
-        if material.tile.z >= 2u {
-            let index = material.tile.z - 2u;
-            let origin = vec2u(index % 64u, index / 64u) * 64u;
-            // Emission alpha divides HDR radiance.
-            let glow = textureLoad(atlas, origin + pixel, 0);
-            let encoded = glow.rgb / max(glow.a, 1.0 / 255.0);
-            emission = encoded * encoded;
-        } else {
-            emission = albedo * max(0.0, material.color.w);
-        }
+    let tile = materials[id];
+    if tile.z == 0u {
+        return Hit(hit.t, faceForward(n, direction, n), tile.w != 0u, vec3f(0), vec3f(0));
     }
-    return Hit(hit.t, faceForward(n, direction, n), material.color.w < 0.0, albedo, emission);
+    let pixel = min(vec2u(hit_uv(hit, id) * 64.0), vec2u(63));
+    let color = textureLoad(atlas, tile.xy + pixel, 0).rgb;
+    var emission = vec3f(0);
+    if tile.z >= 2u {
+        let index = tile.z - 2u;
+        let origin = vec2u(index % 64u, index / 64u) * 64u;
+        // Emission alpha divides HDR radiance.
+        let glow = textureLoad(atlas, origin + pixel, 0);
+        let encoded = glow.rgb / max(glow.a, 1.0 / 255.0);
+        emission = encoded * encoded;
+    }
+    return Hit(hit.t, faceForward(n, direction, n), false, color * color, emission);
 }
 
 fn falloff(light: Light, from_light: vec3f, d: f32) -> f32 {

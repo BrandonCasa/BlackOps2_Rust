@@ -127,14 +127,12 @@ enum TileKey {
 
 #[derive(ShaderType)]
 struct Upload {
-    record: u32,
-    emission_tile: u32,
     color_origin: UVec2,
+    emission_tile: u32,
     write_color: u32,
     write_emission: u32,
     mask_alpha: u32,
     scale: f32,
-    cutoff: u32,
 }
 
 #[derive(Default)]
@@ -179,13 +177,14 @@ pub(in crate::rendering) struct HitMaterials {
     pub buffer: Option<Buffer>,
     pub atlas: Option<TextureView>,
     tiles: Tiles,
+    records: Vec<[[u8; 4]; 4]>,
     slots: Vec<Option<(MaterialKey, Option<HitTexture>)>>,
     ready_rigid: Option<(u32, usize)>,
 }
 
 const TILE_SIZE: u32 = 64;
 const TILES_PER_ROW: u32 = 64;
-const RECORD_SIZE: u64 = size_of::<[Vec4; 2]>() as u64;
+pub(super) const RECORD_SIZE: u64 = size_of::<[u32; 4]>() as u64;
 
 fn tile_origin(index: u32) -> UVec2 {
     UVec2::new(index % TILES_PER_ROW, index / TILES_PER_ROW) * TILE_SIZE
@@ -259,7 +258,6 @@ fn init(device: Res<RenderDevice>, mut commands: Commands) {
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 uniform_buffer::<Upload>(true),
-                storage_buffer::<Vec<[Vec4; 2]>>(false),
                 texture_storage_2d(TextureFormat::Rgba8Unorm, StorageTextureAccess::WriteOnly),
             ),
         ),
@@ -293,7 +291,7 @@ fn update(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     mut uniforms: Local<DynamicUniformBuffer<Upload>>,
-    mut dispatches: Local<Vec<(HitTexture, u32, bool)>>,
+    mut dispatches: Local<Vec<(HitTexture, u32)>>,
     mut ctx: RenderContext,
 ) {
     let table = &mut *table;
@@ -303,31 +301,28 @@ fn update(
         table.atlas = None;
         table.tiles = default();
         table.slots.clear();
+        table.records.clear();
         table.ready_rigid = None;
         return;
     }
     let bytes = count as u64 * RECORD_SIZE;
-    if table
+    let recreate = table
         .buffer
         .as_ref()
-        .is_none_or(|buffer| buffer.size() < bytes)
-    {
+        .is_none_or(|buffer| buffer.size() < bytes);
+    if recreate {
         table.buffer = Some(
             device.create_buffer(&BufferDescriptor {
-                label: Some("Origins ray-hit material colors"),
+                label: Some("Origins ray-hit material tiles"),
                 size: bytes
                     .next_power_of_two()
-                    .min(super::storage_limit(&device.limits()) & !31),
+                    .min(super::storage_limit(&device.limits()) & !(RECORD_SIZE - 1)),
                 usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
         );
-        table.slots.clear();
-        table.tiles = default();
-        table.ready_rigid = None;
     }
-    let buffer = table.buffer.as_ref().unwrap();
-
+    let mut changed = recreate || count > table.slots.len();
     uniforms.clear();
     dispatches.clear();
     let revision = (scene.rigid_revision, scene.rigid_material_count);
@@ -347,13 +342,11 @@ fn update(
                 }
             }
             *slot = None;
-            queue.write_buffer(
-                buffer,
-                index as u64 * RECORD_SIZE,
-                &[0; RECORD_SIZE as usize],
-            );
+            table.records[index] = [[0; 4]; 4];
+            changed = true;
         }
     }
+    table.records.resize(count, [[0; 4]; 4]);
     table.slots.resize(count, None);
     table.ready_rigid = Some(revision);
     for (index, (&key, slot)) in scene
@@ -370,11 +363,9 @@ fn update(
             MaterialKey::World(id, cutoff) => (world.get(id).and_then(|m| m.hit_texture), cutoff),
             MaterialKey::Model(id, cutoff) => (models.get(id).and_then(|m| m.hit_texture), cutoff),
             MaterialKey::Water(id) => {
-                if let Some(water) = water.get(id) {
-                    let mut record = [0.0f32; 8];
-                    record[..4].copy_from_slice(&water.hit_color.to_array());
-                    let bytes = record.map(f32::to_le_bytes);
-                    queue.write_buffer(buffer, index as u64 * RECORD_SIZE, bytes.as_flattened());
+                if water.get(id).is_some() {
+                    table.records[index] = [0u32, 0, 0, 1].map(u32::to_le_bytes);
+                    changed = true;
                     *slot = Some((key, None));
                     continue;
                 }
@@ -400,19 +391,28 @@ fn update(
             .and_then(|e| table.tiles.reserve(TileKey::Emission(e)));
         let (emission_tile, glow) =
             emission.map_or((1, false), |(index, upload)| (index + 2, upload));
-        let offset = uniforms.push(&Upload {
-            record: index as u32,
-            cutoff: u32::from(cutoff),
+        let color_origin = tile_origin(tile);
+        table.records[index] = [
+            color_origin.x,
+            color_origin.y,
             emission_tile,
-            color_origin: tile_origin(tile),
-            write_color: color as u32,
-            write_emission: glow as u32,
-            mask_alpha: texture.emission.is_some_and(|e| e.mask_alpha) as u32,
-            scale: texture
-                .emission
-                .map_or(0.0, |e| f32::from_bits(e.scale_bits)),
-        });
-        dispatches.push((texture, offset, color || glow));
+            u32::from(cutoff),
+        ]
+        .map(u32::to_le_bytes);
+        changed = true;
+        if color || glow {
+            let offset = uniforms.push(&Upload {
+                emission_tile,
+                color_origin,
+                write_color: color as u32,
+                write_emission: glow as u32,
+                mask_alpha: texture.emission.is_some_and(|e| e.mask_alpha) as u32,
+                scale: texture
+                    .emission
+                    .map_or(0.0, |e| f32::from_bits(e.scale_bits)),
+            });
+            dispatches.push((texture, offset));
+        }
         *slot = Some((
             key,
             Some(HitTexture {
@@ -420,6 +420,14 @@ fn update(
                 emission: texture.emission.filter(|_| emission.is_some()),
             }),
         ));
+    }
+    let start = if recreate { 0 } else { first };
+    if changed && start < count {
+        queue.write_buffer(
+            table.buffer.as_ref().unwrap(),
+            start as u64 * RECORD_SIZE,
+            table.records[start..].as_flattened().as_flattened(),
+        );
     }
     ensure_atlas(
         &mut table.atlas,
@@ -431,7 +439,6 @@ fn update(
         return;
     }
     uniforms.write_buffer(&device, &queue);
-    let mut groups = HashMap::<HitTexture, BindGroup>::default();
     let mut pass = ctx
         .command_encoder()
         .begin_compute_pass(&ComputePassDescriptor {
@@ -439,26 +446,23 @@ fn update(
             ..default()
         });
     pass.set_pipeline(&integrator.pipeline);
-    for &(texture, offset, upload) in dispatches.iter() {
-        let group = groups.entry(texture).or_insert_with(|| {
-            let color = &images.get(texture.color).unwrap().texture_view;
-            let emission = texture
-                .emission
-                .map_or(color, |e| &images.get(e.map).unwrap().texture_view);
-            device.create_bind_group(
-                "Origins ray-hit material inputs",
-                &integrator.layout,
-                &BindGroupEntries::sequential((
-                    color,
-                    emission,
-                    uniforms.binding().unwrap(),
-                    buffer.as_entire_binding(),
-                    table.atlas.as_ref().unwrap(),
-                )),
-            )
-        });
-        pass.set_bind_group(0, &*group, &[offset]);
-        let groups = if upload { TILE_SIZE / 8 } else { 1 };
+    for &(texture, offset) in dispatches.iter() {
+        let color = &images.get(texture.color).unwrap().texture_view;
+        let emission = texture
+            .emission
+            .map_or(color, |e| &images.get(e.map).unwrap().texture_view);
+        let group = device.create_bind_group(
+            "Origins ray-hit material inputs",
+            &integrator.layout,
+            &BindGroupEntries::sequential((
+                color,
+                emission,
+                uniforms.binding().unwrap(),
+                table.atlas.as_ref().unwrap(),
+            )),
+        );
+        pass.set_bind_group(0, &group, &[offset]);
+        let groups = TILE_SIZE / 8;
         pass.dispatch_workgroups(groups, groups, 1);
     }
 }
