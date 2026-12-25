@@ -325,7 +325,7 @@ fn observe(
             && let Some(pull) = wounds.wind_pull
         {
             commands.entity(hit.target).insert((
-                crate::staff_fields::VortexVictim(pull.field),
+                crate::staff_fields::VortexVictim::new(pull.field),
                 crate::enemies::ClientRagdollRequested,
             ));
         }

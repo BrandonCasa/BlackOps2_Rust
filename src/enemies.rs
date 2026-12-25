@@ -1887,6 +1887,7 @@ fn corpses(
             Option<&ClientRagdollRequested>,
             Option<&ActorCorpse>,
             Option<&ragdoll::PhysicalRagdoll>,
+            Has<crate::staff_fields::VortexVictim>,
         ),
         (Without<crate::panzer::Panzer>, Without<Player>),
     >,
@@ -1905,7 +1906,7 @@ fn corpses(
             .and_then(|pelvis| positions.get(pelvis).ok())
             .map_or(fallback, |p| p.0)
     };
-    for (entity, zombie, _, wounds, pose, _, _, corpse, physical) in enemies.iter() {
+    for (entity, zombie, _, wounds, pose, _, _, corpse, physical, _) in enemies.iter() {
         if let Some(corpse) = corpse
             && let Some(enemy) = definition
                 .content
@@ -1943,6 +1944,7 @@ fn corpses(
         ragdoll,
         corpse,
         physical,
+        in_vortex,
     ) in &mut enemies
     {
         if corpse.is_some() {
@@ -2031,7 +2033,7 @@ fn corpses(
         }
         let retirement = (death_seconds / definition.rounds.actor_think_seconds).ceil()
             * definition.rounds.actor_think_seconds;
-        if zombie.elapsed >= retirement {
+        if !in_vortex && zombie.elapsed >= retirement {
             if occupied.is_empty() {
                 commands.entity(entity).despawn();
                 continue;
@@ -2346,7 +2348,7 @@ fn animate(
         &Zombie,
         &crate::combat_effects::Wounds,
         Has<ragdoll::PhysicalRagdoll>,
-        Has<ClientRagdollRequested>,
+        Option<Ref<ClientRagdollRequested>>,
     )>,
     panzers: Query<&crate::panzer::Panzer>,
     mut assets: crate::animation::ClipAssets,
@@ -2365,7 +2367,10 @@ fn animate(
         let Ok((zombie, wounds, physical, requested)) = enemies.get(rig.owner) else {
             continue;
         };
-        if physical || (requested && clips.handoff(&mut player, ragdoll::handoff_delta(&time))) {
+        if physical
+            || (requested.is_some_and(|request| request.is_added())
+                && clips.handoff(&mut player, ragdoll::handoff_delta(&time)))
+        {
             continue;
         }
         let Some(enemy) = definition

@@ -592,7 +592,18 @@ pub(crate) fn flight(
         } else {
             projectile_sound(&mut commands, &game, weapon, center, "impact");
         }
-        crate::staff_fields::spawn(&mut commands, projectile.owner, weapon, center);
+        if matches!(weapon.staff_tier(), Some(2 | 3))
+            && !matches!(projectile.flight, Flight::LightningBall { .. })
+        {
+            let field_origin = if projectile.detonate || !impact_distance.is_finite() {
+                center
+            } else if solid_distance == impact_distance {
+                center + normal * PROJECTILE_RADIUS
+            } else {
+                center - *direction * PROJECTILE_RADIUS.min(impact_distance)
+            };
+            crate::staff_fields::spawn(&mut commands, projectile.owner, weapon, field_origin);
+        }
         commands.entity(entity).despawn();
     }
 }

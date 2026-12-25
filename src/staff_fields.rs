@@ -40,8 +40,26 @@ impl WindPull {
     }
 }
 
+const CAPTURE_RADIUS: f32 = 30. * crate::assets::SOURCE_UNIT_METERS;
+
 #[derive(Component)]
-pub(crate) struct VortexVictim(pub Entity);
+pub(crate) struct VortexVictim {
+    pub(crate) field: Entity,
+    radial: Vec3,
+    start_y: f32,
+    elapsed: f32,
+}
+
+impl VortexVictim {
+    pub(crate) fn new(field: Entity) -> Self {
+        Self {
+            field,
+            radial: Vec3::ZERO,
+            start_y: 0.,
+            elapsed: 0.,
+        }
+    }
+}
 
 #[derive(Component)]
 pub struct ElementalField {
@@ -172,11 +190,10 @@ fn lift(
     mut commands: Commands,
     time: Res<Time<Physics>>,
     fields: Query<(&Transform, &ElementalField)>,
-    victims: Query<(
+    mut victims: Query<(
         Entity,
-        &VortexVictim,
-        &Zombie,
-        &crate::enemies::ragdoll::PhysicalRagdoll,
+        &mut VortexVictim,
+        Option<&crate::enemies::ragdoll::PhysicalRagdoll>,
     )>,
     mut limbs: Query<Forces>,
 ) {
@@ -184,34 +201,49 @@ fn lift(
     if dt <= 0. {
         return;
     }
-    for (owner, victim, zombie, body) in &victims {
-        let Ok((center, field)) = fields.get(victim.0) else {
+    for (owner, mut victim, body) in &mut victims {
+        let Ok((center, field)) = fields.get(victim.field) else {
             commands.entity(owner).remove::<VortexVictim>();
             continue;
         };
+        let Some(body) = body else { continue };
         let Some(hips) = body.bodies().next().and_then(|id| limbs.get(id).ok()) else {
             continue;
         };
         let hips_position = hips.position();
-        let offset = hips_position - center.translation;
+        let axis = center.translation.with_y(hips_position.y);
+        if victim.elapsed == 0. {
+            victim.start_y = hips_position.y;
+            victim.radial = (hips_position - axis).try_normalize().unwrap_or(Vec3::X);
+        }
         let duration = (if field.tier == 3 { 110. } else { 160. }) / 30.;
-        if offset.y >= field.radius || zombie.elapsed >= duration {
+        if victim.elapsed >= duration {
             commands.entity(owner).remove::<VortexVictim>();
             continue;
         }
-        // The midair clips travel 1338 source units over 110 or 160 frames.
+        // Use the midair clips' 1338-unit travel along the widening spiral.
         let speed = 1338. * crate::assets::SOURCE_UNIT_METERS / duration;
-        let radial = offset.with_y(0.).try_normalize().unwrap_or(Vec3::X);
-        let radius = 0.762 + offset.y.max(0.) * 0.16;
-        let orbit =
-            Vec3::Y.cross(radial) * (speed * 0.7) + radial * ((radius - offset.xz().length()) * 4.);
-        let flow = orbit + Vec3::Y * (speed * 0.7);
+        let rise = field.radius / duration;
+        let spread = rise * 0.2;
+        let radius = CAPTURE_RADIUS + spread * victim.elapsed;
+        let tangent_speed = (speed * speed - rise * rise - spread * spread).sqrt();
+        let omega = tangent_speed / radius;
+        let radial = victim.radial;
+        let tangent = Vec3::Y.cross(radial);
+        let target_y = victim.start_y + rise * victim.elapsed;
+        let target = axis.with_y(target_y) + radial * radius;
+        let correction = (target - hips_position).clamp_length_max(0.75) * 8.;
+        let flow = tangent * tangent_speed + radial * spread + Vec3::Y * rise + correction;
+        let centripetal = -radial * (tangent_speed * omega);
+        let spin = Vec3::Y * (omega * 0.6) + tangent * 1.5;
+        victim.radial = Quat::from_rotation_y(omega * dt) * radial;
+        victim.elapsed += dt;
         for limb in body.bodies() {
             if let Ok(mut bone) = limbs.get_mut(limb) {
-                let spin = Vec3::Y.cross(bone.position() - hips_position) * 2.;
-                let acceleration = (flow + spin - bone.linear_velocity()) * (12. / (1. + 12. * dt));
+                let velocity = flow + spin.cross(bone.position() - hips_position);
+                let acceleration = (velocity - bone.linear_velocity()) / (0.05 + dt);
                 bone.apply_linear_acceleration(
-                    acceleration + Vec3::Y * crate::enemies::ragdoll::GRAVITY,
+                    acceleration + centripetal + Vec3::Y * crate::enemies::ragdoll::GRAVITY,
                 );
             }
         }
@@ -317,11 +349,7 @@ fn tick(
             a.1.total_cmp(&b.1)
                 .then_with(|| a.0.to_bits().cmp(&b.0.to_bits()))
         });
-        let origin = if matches!(category, DamageCategory::Lightning) {
-            center.translation
-        } else {
-            center.translation + Vec3::Y * 0.3
-        };
+        let origin = center.translation;
         let mut wind_filter = None;
         for &(target, _) in candidates.iter() {
             let Ok((_, mut pose, shape, health, kind, mut wounds, mut zombie)) =
@@ -335,19 +363,20 @@ fn tick(
             {
                 continue;
             }
-            let ray = pose.translation - origin;
-            if let Ok(direction) = Dir3::new(ray)
-                && query
-                    .cast_ray_predicate(
-                        origin,
-                        direction,
-                        ray.length(),
-                        true,
-                        &crate::environment::solids([]),
-                        &|other| !actors.contains(other),
-                    )
-                    .is_some()
-            {
+            let blocked = |point: Vec3| {
+                let Ok((direction, distance)) = Dir3::new_and_length(point - origin) else {
+                    return false;
+                };
+                query.cast_ray_predicate(
+                    origin,
+                    direction,
+                    distance,
+                    true,
+                    &crate::environment::solids([]),
+                    &|other| other != field.owner && !actors.contains(other),
+                ).is_some()
+            };
+            if blocked(pose.translation) && blocked(pose.translation + Vec3::Y * 0.3) {
                 if matches!(category, DamageCategory::Wind) {
                     wounds.wind_pull = None;
                 } else {
@@ -399,7 +428,11 @@ fn tick(
                         });
                     }
                     let delta = pose.translation - center.translation;
-                    if delta.xz().length_squared() <= 0.762_f32.powi(2) {
+                    let radial = delta.with_y(0.).try_normalize().unwrap_or(Vec3::X);
+                    let tangent = Vec3::Y.cross(radial);
+                    let speed = 1.27 / if field.tier == 3 { 0.8 } else { 1. };
+                    if delta.xz().length_squared() <= CAPTURE_RADIUS.powi(2) {
+                        zombie.velocity = tangent * (speed * 2.) + Vec3::Y * speed;
                         damage
                             .0
                             .push(field.impact(target, health.current().unwrap_or(0)));
@@ -413,8 +446,8 @@ fn tick(
                     else {
                         continue;
                     };
-                    let speed = 1.27 / if field.tier == 3 { 0.8 } else { 1. };
-                    let pull = -delta.with_y(0.).normalize_or_zero() * speed;
+                    let swirl = (CAPTURE_RADIUS / delta.xz().length()).sqrt();
+                    let pull = (tangent * (2. * swirl) - radial) * speed;
                     pose.rotation = Quat::from_rotation_y((-delta.z).atan2(delta.x));
                     let feet =
                         pose.translation - crate::enemies::body_center(enemy, zombie.crawler());
