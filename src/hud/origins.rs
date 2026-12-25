@@ -1040,16 +1040,10 @@ fn powerup_notices(
     roots: Query<Entity, With<HudRoot>>,
     mut notices: Query<(Entity, &mut PowerupNotice, &mut NativeText)>,
 ) {
-    for (entity, mut notice, mut text) in &mut notices {
-        notice.0 -= time.delta_secs();
-        if notice.0 <= 0. || **state != GameState::Playing {
-            commands.entity(entity).despawn();
-        } else {
-            text.color.set_alpha((notice.0 / 0.35).clamp(0., 1.));
-        }
-    }
+    // Multiple fixed ticks can deliver pickups before deferred HUD spawns are visible.
+    let mut latest = None;
     for pickup in pickups.read() {
-        let message = match pickup.0.0.as_str() {
+        latest = Some(match pickup.0.0.as_str() {
             "powerup.full_ammo" => "Max Ammo!",
             "powerup.nuke" => "Kaboom!",
             "powerup.double_points" => "Double Points!",
@@ -1059,20 +1053,45 @@ fn powerup_notices(
             "powerup.random_perk" => "Random Perk Bottle!",
             "powerup.bonus_points_player" | "powerup.bonus_points_team" => "Blood Money!",
             _ => continue,
-        };
-        for (entity, _, _) in &notices {
+        });
+    }
+    for (entity, mut notice, mut text) in &mut notices {
+        notice.0 -= time.delta_secs();
+        if latest.is_some() || notice.0 <= 0. || **state != GameState::Playing {
             commands.entity(entity).despawn();
-        }
-        if let Ok(root) = roots.single() {
-            commands.entity(root).with_children(|parent| {
-                parent.spawn((
-                    PowerupNotice(3.),
-                    NativeText::new(message, 32.).centered(),
-                    rect(400., 655., 480., 44.),
-                ));
-            });
+        } else {
+            text.color.set_alpha((notice.0 / 0.35).clamp(0., 1.));
         }
     }
+    if let (Some(message), Ok(root)) = (latest, roots.single()) {
+        commands.entity(root).with_children(|parent| {
+            parent.spawn((
+                PowerupNotice(3.),
+                NativeText::new(message, 32.).centered(),
+                rect(400., 655., 480., 44.),
+            ));
+        });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn simultaneous_pickups_show_only_the_last_recognized_notice() {
+    use crate::{origins::ContentId, powerups::PowerupCollected};
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .insert_resource(State::new(GameState::Playing))
+        .add_message::<PowerupCollected>()
+        .add_systems(Update, powerup_notices);
+    app.world_mut().spawn(HudRoot);
+    for id in ["powerup.nuke", "powerup.full_ammo", "powerup.unknown"] {
+        app.world_mut()
+            .write_message(PowerupCollected(ContentId(id.into())));
+    }
+    app.update();
+    let world = app.world_mut();
+    let mut notices = world.query_filtered::<&NativeText, With<PowerupNotice>>();
+    assert_eq!(notices.single(world).unwrap().value, "Max Ammo!");
 }
 
 fn visibility(
