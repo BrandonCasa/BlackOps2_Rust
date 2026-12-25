@@ -202,14 +202,17 @@ fn launch(
     cameras: Query<&GlobalTransform, With<crate::rendering::GameCamera>>,
     retired: Query<(), With<super::ActorCorpse>>,
 ) {
+    if pending.is_empty() {
+        return;
+    }
+    let Ok(camera) = cameras.single() else {
+        return;
+    };
     let mut occupied = bodies
         .iter()
         .map(|(entity, pose, body)| (entity, pose.translation(), body.slot))
         .collect::<Vec<_>>();
     occupied.sort_by_key(|body| body.2);
-    let Ok(camera) = cameras.single() else {
-        return;
-    };
     let player = camera.translation();
     for (entity, pending) in &pending {
         if !pending.hat && time.elapsed_secs_f64() - pending.seconds < 0.016 {
@@ -277,9 +280,12 @@ fn launch(
                 continue;
             }
         }
-        let slot = (0..256)
-            .find(|slot| !occupied.iter().any(|body| body.2 == *slot))
-            .expect("native spawned dynamic entity slot is available");
+        // Slots are unique and sorted, so the first gap is also the insertion index.
+        let slot = occupied
+            .iter()
+            .enumerate()
+            .position(|(index, body)| index != body.2)
+            .unwrap_or(occupied.len());
         let mut force = if pending.hat {
             Vec3::Y * (1.4 + counter.random() * 0.3)
         } else {
@@ -345,8 +351,7 @@ fn launch(
             Transform::IDENTITY,
             Visibility::Inherited,
         ));
-        occupied.push((body, pose.translation, slot));
-        occupied.sort_by_key(|body| body.2);
+        occupied.insert(slot, (body, pose.translation, slot));
         if !pending.hat {
             crate::native_fx::attach(
                 &mut commands,
