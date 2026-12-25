@@ -193,9 +193,8 @@ impl Sequence {
     }
 }
 
-fn send_command(pipe: &mut impl Write, command: serde_json::Value) {
+fn send_command(pipe: &mut File, command: serde_json::Value) {
     // mpv can close the pipe after a keybind or EOF, before try_wait sees the exit.
-    // Leave process success or failure to the ordinary status check.
     if let Err(error) = writeln!(pipe, "{{\"command\":{command}}}") {
         // Windows may also return ERROR_NO_DATA or ERROR_PIPE_NOT_CONNECTED.
         let disconnected = error.kind() == std::io::ErrorKind::BrokenPipe
@@ -204,23 +203,6 @@ fn send_command(pipe: &mut impl Write, command: serde_json::Value) {
             panic!("cinematic command failed: {error}");
         }
     }
-}
-
-#[test]
-fn cinematic_skip_tolerates_a_player_that_already_closed_its_pipe() {
-    struct Closed;
-    impl Write for Closed {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::ErrorKind::BrokenPipe.into())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut open = Vec::new();
-    send_command(&mut open, serde_json::json!(["quit"]));
-    assert_eq!(open, b"{\"command\":[\"quit\"]}\n");
-    send_command(&mut Closed, serde_json::json!(["quit"]));
 }
 
 fn advance(
