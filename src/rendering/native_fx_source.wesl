@@ -244,6 +244,11 @@ fn source_fragment_0(input: SourceVaryings0) -> @location(0) vec4<f32> {
     // mad r0.xy, r0.yyyy, v4.xyxx, r1.xyxx
     let instruction_6 = fma((r0).yyyy, (input.v4).xyxx, (r1).xyxx);
     r0 = vec4<f32>(instruction_6.x, instruction_6.y, r0.z, r0.w);
+    // Fade refraction at the viewport boundary before sampling both depth and color.
+    let offset = r0.xy - r0.zw;
+    let edge = min(r0.zw, vec2<f32>(1.0) - r0.zw);
+    let fade = smoothstep(vec2<f32>(0.0), max(2.0 * abs(offset), frame.render_target_size.zw), edge);
+    r0 = vec4<f32>(r0.zw + offset * fade, r0.zw);
     // sample r1.xyzw, r0.zwzz, t0.xyzw, s0
     let instruction_7 = textureSample(resolved_scene, resolved_sampler, ((r0).zwzz).xy);
     r1 = instruction_7;

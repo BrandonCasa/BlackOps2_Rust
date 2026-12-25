@@ -886,16 +886,24 @@ fn resolve_depth(
 
 fn snapshot_scene(
     view: ViewQuery<(
+        &ExtractedView,
         &NativeSceneColor,
         &NativeDepthImage,
         Option<&PreparedWaterView>,
         Has<bevy::anti_alias::dlss::Dlss>,
     )>,
     images: Res<RenderAssets<GpuImage>>,
+    distortion: Res<super::native_effect::DistortionPhases>,
     mut ctx: RenderContext,
 ) {
-    let (target, frame, water, dlss) = view.into_inner();
-    if !dlss && !water.is_some_and(PreparedWaterView::has_draws) {
+    let (view, target, frame, water, dlss) = view.into_inner();
+    if !dlss
+        && !water.is_some_and(PreparedWaterView::has_draws)
+        && distortion
+            .0
+            .get(&view.retained_view_entity)
+            .is_none_or(|phase| phase.items.is_empty())
+    {
         return;
     }
     let Some(resolved) = images.get(frame.resolved_scene) else {
