@@ -2097,13 +2097,13 @@ fn burning(
                 player_damage: None,
                 source: Some(ImpactSource::Enemy(zombie.definition.clone())),
             });
-            commands.entity(burn.sound).despawn();
+            commands.entity(burn.sound).try_despawn();
             commands.entity(entity).remove::<FlameIgnited>();
             commands.entity(entity).insert(Visibility::Hidden);
             continue;
         }
         if burn.remaining <= 0. {
-            commands.entity(burn.sound).despawn();
+            commands.entity(burn.sound).try_despawn();
             commands.entity(entity).remove::<FlameIgnited>();
             continue;
         }
@@ -2208,7 +2208,7 @@ fn feedback(
                 );
             }
             if let Some(e) = state.sound.take() {
-                commands.entity(e).despawn();
+                commands.entity(e).try_despawn();
             }
         }
         let boosting = panzer.boosting && !dead;
@@ -2233,11 +2233,7 @@ fn feedback(
             if dead {
                 commands.entity(sound).try_despawn();
             } else {
-                commands.entity(sound).insert(crate::audio::SoundFade {
-                    remaining: 1.,
-                    duration: 1.,
-                    out: true,
-                });
+                crate::audio::fade_out(&mut commands, sound, 1.);
                 crate::audio::emit(
                     &mut commands,
                     "zmb_ai_mechz_rocket_stop",

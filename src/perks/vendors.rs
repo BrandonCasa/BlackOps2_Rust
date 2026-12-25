@@ -542,13 +542,8 @@ fn machine_presentation(
                 crate::audio::SoundSource::attached(entity),
             );
         }
-        if visual.motor.is_some() && (!cycling || leaving) {
-            let sound = visual.motor.take().unwrap();
-            commands.entity(sound).insert(crate::audio::SoundFade {
-                remaining: 1.,
-                duration: 1.,
-                out: true,
-            });
+        if (!cycling || leaving) && let Some(sound) = visual.motor.take() {
+            crate::audio::fade_out(&mut commands, sound, 1.);
             crate::audio::emit(
                 &mut commands,
                 if leaving || !active {
@@ -602,7 +597,7 @@ fn machine_presentation(
             *remaining -= dt;
             if *remaining <= 0. {
                 if let Some(sound) = visual.vortex.take() {
-                    commands.entity(sound).despawn();
+                    commands.entity(sound).try_despawn();
                 }
                 visual.vortex_stop = None;
             }

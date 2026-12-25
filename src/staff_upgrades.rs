@@ -29,6 +29,34 @@ pub(crate) const RECIPES: [&str; 4] = [
     "elemental_staff_air",
     "elemental_staff_lightning",
 ];
+fn reveal_glow(index: usize) -> String {
+    let family = ["fire", "ice", "air", "elec"][index];
+    format!("maps/zombie_tomb/fx_tomb_elem_reveal_{family}_glow")
+}
+
+pub(crate) fn part_glow(commands: &mut Commands, entity: Entity, id: &str) {
+    let Some((recipe, piece)) = id.strip_prefix("part.").and_then(|s| s.split_once('.')) else {
+        return;
+    };
+    let Some(index) = RECIPES.iter().position(|r| *r == recipe) else {
+        return;
+    };
+    // Centers of the exported model bounds in meters relative to the pickup root.
+    let center = match piece {
+        "upper_staff" => Vec3::Y * [0.168, 0.186, 0.073, 0.171][index],
+        "middle_staff" => Vec3::X * 0.119,
+        "lower_staff" => Vec3::X * 0.059,
+        "gem" => Vec3::X * 0.162,
+        _ => return,
+    };
+    crate::native_fx::attach(
+        commands,
+        reveal_glow(index),
+        entity,
+        Transform::from_translation(center),
+    );
+}
+
 // The craftable_staff_model poses are separate from the lower use triggers.
 const PEDESTALS: [(Vec3, [f32; 3]); 4] = [
     (
@@ -85,6 +113,15 @@ impl StaffUpgrades {
 pub(crate) enum Target {
     Lever(usize),
     Charger(usize),
+}
+impl Target {
+    pub(crate) fn use_point(&self, pose: &Transform) -> Vec3 {
+        match self {
+            // The lever model pivots at the foot of the stand.
+            Self::Lever(_) => pose.transform_point(Vec3::Y * 0.95),
+            Self::Charger(_) => pose.translation,
+        }
+    }
 }
 #[derive(Component)]
 pub(crate) struct Orb(pub(crate) usize);
@@ -174,11 +211,16 @@ fn setup(
 ) {
     *state = default();
     randomize(&mut state, &mut session);
+    let lever = crate::assets::native_scene(&game, "p6_zm_tm_puzzle_lever_switch")
+        .expect("excavation ring lever");
     for (index, point) in crate::staff_puzzles::source::LEVERS {
+        let yaw = [20., 336., 240.2, 114.][*index];
         commands.spawn((
             SessionEntity,
             Target::Lever(*index),
-            Transform::from_translation(Vec3::from_array(*point)),
+            WorldAssetRoot(server.load(lever.clone())),
+            Transform::from_translation(Vec3::from_array(*point))
+                .with_rotation(crate::staff_puzzles::native_rotation(0., yaw, 0.)),
         ));
     }
     for index in 0..4 {
@@ -394,10 +436,9 @@ fn charger_presentation(
             visual.phase = phase;
         }
         if phase == 2 && state.pickup_delay[*index] <= 0. && visual.glow.is_none() {
-            let family = ["fire", "ice", "air", "elec"][*index];
             visual.glow = Some(crate::native_fx::attach(
                 &mut commands,
-                format!("maps/zombie_tomb/fx_tomb_elem_reveal_{family}_glow"),
+                reveal_glow(*index),
                 entity,
                 Transform::from_xyz(0., 0.2032, 0.),
             ));
@@ -597,10 +638,9 @@ fn orbs(
             Visibility::Hidden
         };
         if (presentation.shot || state.unlocked[orb.0]) && presentation.glow.is_none() {
-            let name = ["fire", "ice", "air", "elec"][orb.0];
             presentation.glow = Some(crate::native_fx::attach(
                 &mut commands,
-                format!("maps/zombie_tomb/fx_tomb_elem_reveal_{name}_glow"),
+                reveal_glow(orb.0),
                 entity,
                 Transform::IDENTITY,
             ));
@@ -782,8 +822,8 @@ pub(crate) fn interact(
     let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
     let selected = targets
         .iter()
-        .filter_map(|(entity, _, pose, _)| {
-            let delta = pose.translation - eye;
+        .filter_map(|(entity, target, pose, _)| {
+            let delta = target.use_point(pose) - eye;
             let distance = delta.length();
             let direction = Dir3::new(delta).ok()?;
             (distance < 3.048

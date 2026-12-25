@@ -113,7 +113,7 @@ pub fn tick(
         generators.raid_active = false;
         raids.under_attack = false;
         if let Some(sound) = raids.warning.take() {
-            commands.entity(sound).despawn();
+            commands.entity(sound).try_despawn();
         }
         return;
     }
@@ -137,7 +137,7 @@ pub fn tick(
         raids.attacked = false;
         raids.under_attack = false;
         if let Some(sound) = raids.warning.take() {
-            commands.entity(sound).despawn();
+            commands.entity(sound).try_despawn();
         }
         if raids.target.is_none() {
             for (entity, _, _, _) in &attackers {
@@ -360,7 +360,7 @@ pub(crate) fn drain(
     if !raids.under_attack
         && let Some(sound) = raids.warning.take()
     {
-        commands.entity(sound).despawn();
+        commands.entity(sound).try_despawn();
     }
     if let Some(site) = generators.sites.get_mut(&target)
         && site.state == GeneratorState::Active

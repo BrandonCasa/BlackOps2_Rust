@@ -445,11 +445,9 @@ fn animate(
         pose.translation = rise.position - Vec3::Y * rise.depth * (1. - t);
         if rise.remaining == 0. {
             commands.entity(e).remove::<RisingPickup>();
-            if hidden
-                .get(e)
-                .is_ok_and(|(_, t)| matches!(t, DigTarget::Part(_)))
-            {
+            if let Ok((_, DigTarget::Part(id))) = hidden.get(e) {
                 commands.entity(e).insert(Visibility::Inherited);
+                crate::staff_upgrades::part_glow(&mut commands, e, &id.0);
                 sound(&mut commands, &game, "evt_staff_digup", e);
                 if game.audio.aliases.contains_key("evt_staff_digup_lp") {
                     crate::audio::emit_loop(

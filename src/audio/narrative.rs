@@ -47,7 +47,6 @@ struct Narrative {
     opening_done: bool,
     intro_done: bool,
     robot: Option<usize>,
-    occupancy_seconds: f32,
     purge_started: bool,
     pools: BTreeMap<String, Vec<String>>,
     encourage_after: f32,
@@ -370,11 +369,7 @@ fn events(
         }
         state.queue.retain(|line| line.robot.is_none());
         state.robot = interior;
-        state.occupancy_seconds = 0.;
         state.purge_started = false;
-    }
-    if interior.is_some() {
-        state.occupancy_seconds += dt;
     }
     if !state.opening_done && session.round >= 1 {
         reservation.0 = state.owner;
@@ -578,13 +573,14 @@ fn events(
         state.evacuations = robots.evacuations;
         category(&mut state, &game, &mut session, "exit_robot", source, None);
     }
-    if let Some(robot) = interior
-        && state.occupancy_seconds >= 15.
+    if let Some(occupancy) = robots.occupancy
+        && occupancy.remaining <= crate::robots::PURGE_WARNING_SECONDS
         && !state.purge_started
-        && !secrets.logs_playing(robot)
+        && !secrets.logs_playing(occupancy.robot)
         && state.queue.is_empty()
         && state.active.is_none()
     {
+        let robot = occupancy.robot;
         let origin = SoundSource::World(Vec3::from_array(
             [
                 [-171.704, 3.90525, 166.03345],

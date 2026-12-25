@@ -823,6 +823,10 @@ pub(crate) struct IceStone {
     base: Vec3,
     rise: f32,
 }
+impl IceStone {
+    // The authored rock extends 1.41 m up from its local ground pivot.
+    pub(crate) const CENTER: Vec3 = Vec3::new(0., 0.705, 0.);
+}
 #[derive(Component)]
 pub(crate) struct FrozenStone {
     pub amount: f32,
@@ -1014,7 +1018,11 @@ fn setup_ice(
             )),
             Visibility::Hidden,
             ColliderDisabled,
-            Collider::cuboid(0.75, 1.5, 0.4),
+            Collider::compound(vec![(
+                IceStone::CENTER,
+                Quat::IDENTITY,
+                Collider::cuboid(1.118, 1.41, 0.61),
+            )]),
             Sensor,
             CollisionLayers::new(crate::environment::brushes::BRUSH_LAYER, LayerMask::NONE),
             EnvironmentOwner::Quest,

@@ -38,7 +38,6 @@ pub struct Portals {
     opening_stairs: f32,
     latched: bool,
     cooldown: f32,
-    audio: Option<Entity>,
 }
 #[derive(Clone, Copy, Default)]
 enum CrystalStage {
@@ -384,11 +383,6 @@ pub(crate) fn interact(
                     if *index > 0 {
                         portals.entrances[*index - 1] = PortalPhase::Closing(CLOSE_SECONDS);
                     }
-                    if let Some(sound) = portals.audio.take() {
-                        // Native voice limits and playback rejection can retire a
-                        // requested loop before the gramophone is retrieved.
-                        commands.entity(sound).try_despawn();
-                    }
                     crate::audio::emit(
                         &mut commands,
                         "zmb_craftable_pickup",
@@ -403,7 +397,14 @@ pub(crate) fn interact(
                 || !crafting.gramophone
                 || portals.gramophone.is_some()
             {
-                focus.prompt = format!("Requires Gramophone and {record} record");
+                focus.prompt = if portals.gramophone.is_some() {
+                    "Gramophone is placed elsewhere"
+                } else if !crafting.gramophone {
+                    "Requires Gramophone"
+                } else {
+                    "Correct Record Unavailable"
+                }
+                .into();
                 focus.rejection = Some(InteractionRejection::Unavailable);
                 return;
             }
@@ -414,18 +415,6 @@ pub(crate) fn interact(
             crafting.gramophone = false;
             portals.gramophone = Some(*index);
             commands.entity(entity).insert(Visibility::Inherited);
-            let song = [
-                "mus_gramophone_electric",
-                "mus_gramophone_fire",
-                "mus_gramophone_air",
-                "mus_gramophone_electric",
-                "mus_gramophone_ice",
-            ][*index];
-            portals.audio = Some(crate::audio::emit_loop(
-                &mut commands,
-                song,
-                crate::audio::SoundSource::attached(entity),
-            ));
             if *index == 0 {
                 if !portals.excavation_open {
                     portals.opening_stairs = 16.;
@@ -658,6 +647,7 @@ fn crystals(
             CrystalStage::Plinth(t) => CrystalStage::Plinth(t - dt),
             CrystalStage::Looking(t) if looking && t + dt >= 1. => {
                 pose.translation.y -= 0.381;
+                crate::staff_upgrades::part_glow(&mut commands, entity, id);
                 crate::audio::emit_loop(
                     &mut commands,
                     "zmb_squest_crystal_loop",
@@ -749,17 +739,20 @@ fn presentation(
                 ));
             }
             if stage == 2 {
+                let i = frame.element;
+                let (origin, yaw) = if frame.exit {
+                    (source::EXITS[i], source::EXIT_YAW[i])
+                } else {
+                    (source::ENTRANCES[i], source::ENTRANCE_YAW[i])
+                };
                 frame.effect = Some(crate::native_fx::emit(
                     &mut commands,
                     format!(
                         "maps/zombie_tomb/fx_tomb_portal_{}",
-                        ["fire", "air", "elec", "ice"][frame.element]
+                        ["fire", "air", "elec", "ice"][i]
                     ),
-                    Transform::from_translation(Vec3::from_array(if frame.exit {
-                        source::EXITS[frame.element]
-                    } else {
-                        source::ENTRANCES[frame.element]
-                    })),
+                    Transform::from_translation(Vec3::from_array(origin))
+                        .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
                 ));
             } else if stage == 3 {
                 crate::audio::emit(

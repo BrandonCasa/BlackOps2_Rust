@@ -49,11 +49,15 @@ impl RobotPass {
             && self.hatch == HatchState::Closed
     }
 }
+// The purge warning, player reply and countdown take up to 17 seconds
+// including gaps. Leave time for playback startup, but never wait on a sink.
+pub(crate) const PURGE_WARNING_SECONDS: f32 = 20.;
 #[derive(Clone, Copy, Debug)]
 pub struct Occupancy {
     pub player: Entity,
     pub robot: usize,
     pub remaining: f32,
+    log_grace: f32,
     pub exit: Vec3,
     tank_bunker: bool,
     yaw: f32,
@@ -302,7 +306,8 @@ impl Plugin for RobotPlugin {
             )
             .add_systems(
                 OnEnter(GameState::StartingSession),
-                setup.in_set(crate::session::SessionSetup::World),
+                // World setup resets ZoneAccess before we activate the robot heads.
+                setup.in_set(crate::session::SessionSetup::Player),
             )
             .add_systems(
                 FixedUpdate,
@@ -1055,7 +1060,8 @@ fn foot_events(
                 let occupancy = Occupancy {
                     player: owner,
                     robot: foot.robot,
-                    remaining: f32::INFINITY,
+                    remaining: 15. + PURGE_WARNING_SECONDS,
+                    log_grace: 35., // Longest Maxis robot log runs just under 34 seconds.
                     exit: body.translation - Vec3::Y * player.height * 0.5,
                     tank_bunker: foot.robot == 1
                         && zone.0.as_ref().is_some_and(|z| {
@@ -1385,27 +1391,34 @@ fn start_eject(
 }
 fn purge(
     mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    secrets: Res<crate::side_secrets::Secrets>,
     mut robots: ResMut<Robots>,
     mut events: MessageReader<crate::audio::RobotPurgeReady>,
     players: Query<&Transform, With<Player>>,
     busy: Query<(), With<RobotTransit>>,
 ) {
-    for event in events.read() {
-        if let Some(occupancy) = robots.occupancy
-            && occupancy.player == event.player
-            && occupancy.robot == event.robot
-            && !busy.contains(event.player)
-            && let Ok(pose) = players.get(event.player)
-        {
-            start_eject(
-                &mut commands,
-                event.player,
-                pose.translation,
-                occupancy,
-                false,
-            );
-            robots.occupancy = None;
-        }
+    let Some(occupancy) = robots.occupancy.as_mut() else {
+        return;
+    };
+    if occupancy.remaining <= PURGE_WARNING_SECONDS
+        && occupancy.log_grace > 0.
+        && secrets.logs_playing(occupancy.robot)
+    {
+        occupancy.log_grace -= time.delta_secs();
+    } else {
+        occupancy.remaining = (occupancy.remaining - time.delta_secs()).max(0.);
+    }
+    let ready = events
+        .read()
+        .any(|event| occupancy.player == event.player && occupancy.robot == event.robot);
+    let owner = occupancy.player;
+    if (ready || occupancy.remaining == 0.)
+        && !busy.contains(owner)
+        && let Ok(pose) = players.get(owner)
+    {
+        start_eject(&mut commands, owner, pose.translation, *occupancy, false);
+        robots.occupancy = None;
     }
 }
 fn select_landing(

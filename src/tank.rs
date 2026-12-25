@@ -485,12 +485,10 @@ fn setup(
         ("middle_staff", [-3.69824, 5.207254, -10.920476]),
         ("lower_staff", [1.49987, 10.255504, 70.197218]),
     ] {
-        crate::environment::digging::spawn_part(
+        crate::crafting::reveal_part(
             &mut commands,
-            &server,
-            &game,
             &mut parts,
-            &crate::origins::ContentId(format!("part.elemental_staff_lightning.{piece}")),
+            &format!("part.elemental_staff_lightning.{piece}"),
             Vec3::from_array(position),
         );
     }

@@ -23,14 +23,15 @@ const BOX_POSITIONS: [[f32; 3]; 6] = [
 ];
 const BOX_GENERATORS: [u32; 6] = [3, 1, 2, 4, 5, 6];
 const BOX_YAWS: [f32; 6] = [0., 0., 90., 0., 90., 285.];
-// The scene pivot is inside the excavation's player clip. Aim at the front rollers.
-pub(crate) const PACK_TRAY: Vec3 = Vec3::new(0., 0.8, 0.61);
+// The assembled lower rollers reach 33.5 inches. The weapon runs across local X.
+pub(crate) const PACK_TRAY: Vec3 = Vec3::new(0., 34. * 0.0254, 24. * 0.0254);
 
 #[derive(Component, Default)]
 #[require(crate::animation::SceneClips)]
 struct PackVisual {
     assembled: usize,
     parts: [Option<AnimationNodeIndex>; 6],
+    glow: Option<Entity>,
     pickup: Option<Entity>,
 }
 
@@ -40,6 +41,7 @@ fn present_pack(
     stations: Res<Stations>,
     generators: Res<crate::generators::Generators>,
     mut assets: crate::animation::ClipAssets,
+    mut visibility: Query<&mut Visibility>,
     mut machine: Query<(
         Entity,
         &mut PackVisual,
@@ -56,8 +58,9 @@ fn present_pack(
     if !clips.ready {
         return;
     }
-    match &stations.upgrade {
-        UpgradePhase::Ready { weapon, .. } if visual.pickup.is_none() => {
+    match (&stations.upgrade, visual.pickup) {
+        (UpgradePhase::Processing { weapon, .. } | UpgradePhase::Ready { weapon, .. }, None) => {
+            // Load the world model while the machine works, before the collection timer.
             let pickup = game
                 .content
                 .weapons
@@ -78,30 +81,59 @@ fn present_pack(
                         ChildOf(entity),
                         WorldAssetRoot(assets.server.load(scene.clone())),
                         Transform::from_translation(PACK_TRAY),
-                        Visibility::Inherited,
+                        Visibility::Hidden,
                     ))
                     .id(),
             );
-            crate::audio::emit(
-                &mut commands,
-                "zmb_perks_packa_ready",
-                crate::audio::SoundSource::attached(entity),
-            );
         }
-        UpgradePhase::Ready { .. } => {}
-        _ => {
-            if let Some(pickup) = visual.pickup.take() {
-                commands.entity(pickup).despawn();
+        (UpgradePhase::Ready { .. }, Some(pickup)) => {
+            let mut shown = visibility.get_mut(pickup).expect("Pack-a-Punch pickup");
+            if shown.set_if_neq(Visibility::Inherited) {
+                crate::audio::emit(
+                    &mut commands,
+                    "zmb_perks_packa_ready",
+                    crate::audio::SoundSource::attached(entity),
+                );
             }
         }
+        (UpgradePhase::Idle, Some(pickup)) => {
+            commands.entity(pickup).despawn();
+            visual.pickup = None;
+        }
+        _ => {}
     }
     let count = generators.active_count();
+    if count < 6 {
+        if let Some(glow) = visual.glow.take() {
+            commands.entity(glow).despawn();
+        }
+    } else if visual.glow.is_none()
+        && visual.assembled == 6
+        && visual.parts.iter().all(|part| {
+            part.and_then(|node| player.animation(node))
+                .is_some_and(|clip| clip.is_finished())
+        })
+    {
+        let scene = crate::assets::native_scene(&game, "p6_zm_tm_packapunch_glow")
+            .expect("Origins Pack-a-Punch glow");
+        visual.glow = Some(
+            commands
+                .spawn((
+                    ChildOf(entity),
+                    WorldAssetRoot(assets.server.load(scene.clone())),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                ))
+                .id(),
+        );
+    }
     if visual.assembled == count {
         return;
     }
     let scene = source.0.path().expect("Pack-a-Punch scene");
     let paths = &game.scene_animations[scene.path().to_str().expect("Pack-a-Punch scene path")];
-    // Each clip drives a different joint. Keep earlier pieces in their final poses.
+    // Bind pose is the unpowered frame. Clips 1–5 each drive one piece and clip 6
+    // also drives the six rollers. Keep those disjoint tracks at full weight.
     while visual.assembled != count {
         let (part, action, next) = if count > visual.assembled {
             (visual.assembled, "packapunch", visual.assembled + 1)

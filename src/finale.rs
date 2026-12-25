@@ -6,6 +6,8 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
+// The ee_sam_portal tag is overhead. player_portal_final is the floor trigger.
+const SAM_PORTAL: Vec3 = Vec3::new(262.68426, 4.36118, 200.8571);
 #[derive(Resource, Default)]
 pub struct Finale {
     pub souls: u32,
@@ -39,13 +41,7 @@ impl Finale {
             .length_squared()
             < 45.72_f32.powi(2)
         {
-            crate::quests::soul_effect(
-                commands,
-                position,
-                Vec3::new(262.636, -8.4074, 200.8124),
-                0.,
-                1.,
-            );
+            crate::quests::soul_effect(commands, position, SAM_PORTAL, 0., 1.);
             self.souls += 1;
             let line = match self.souls {
                 1 => Some(3),
@@ -482,7 +478,8 @@ fn portal(
                         "maps/zombie_tomb/fx_tomb_ee_vortex"
                     },
                     entity,
-                    Transform::IDENTITY,
+                    Transform::from_translation(SAM_PORTAL - pose.translation)
+                        .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
                 ));
                 portal.sound = Some(crate::audio::emit_loop(
                     &mut commands,

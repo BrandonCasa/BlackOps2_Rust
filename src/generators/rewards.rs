@@ -340,6 +340,7 @@ fn tick(
                 rewards.reward = Some(entity);
                 if kind == RewardKind::Church {
                     parts.reveal(FIRE_PART, entity);
+                    crate::staff_upgrades::part_glow(&mut commands, entity, FIRE_PART);
                 }
                 crate::audio::emit(
                     &mut commands,
@@ -373,11 +374,7 @@ fn tick(
                     commands.entity(reward).try_despawn();
                 }
                 if let Some(sound) = rewards.sound.take() {
-                    commands.entity(sound).insert(crate::audio::SoundFade {
-                        remaining: 0.1,
-                        duration: 0.1,
-                        out: true,
-                    });
+                    crate::audio::fade_out(&mut commands, sound, 0.1);
                 }
                 crate::audio::emit(
                     &mut commands,

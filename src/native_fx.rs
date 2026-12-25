@@ -137,6 +137,8 @@ struct Element {
     origin: [Range; 3],
     angles: [Range; 3],
     angular_velocity: [Range; 3],
+    #[serde(default)]
+    rotation_axis: u32,
     initial_rotation: Range,
     gravity: Range,
     reflection: Range,
@@ -192,6 +194,7 @@ struct Emitter {
     lighting: Vec3,
     trail_points: Vec<Option<Vec3>>,
     trail_distance: Vec<f32>,
+    loop_models: Vec<(usize, Entity)>,
 }
 #[derive(Component)]
 struct Owned(Entity);
@@ -333,6 +336,7 @@ pub(crate) fn emit(
         lighting: Vec3::ZERO,
         trail_points: vec![],
         trail_distance: vec![],
+        loop_models: vec![],
     });
     entity
 }
@@ -348,6 +352,9 @@ pub(crate) fn attach(
 }
 fn native(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[2], -v[1]) * 0.0254
+}
+fn oriented_rotation([pitch, yaw, roll]: [f32; 3]) -> Quat {
+    Quat::from_rotation_y(yaw) * Quat::from_rotation_z(-pitch) * Quat::from_rotation_x(roll)
 }
 // Recovered native table channels start at 00b3ed08; the catalog
 // includes the six preceding velocity/angular channels (00b3ecf0).
@@ -555,7 +562,15 @@ fn spawn(
                 let angles: [f32; 3] = std::array::from_fn(|axis| {
                     e.angles[axis].sample(channel(&catalog, particle_seed, 6 + axis as i32))
                 });
-                pose.rotation *= Quat::from_euler(EulerRot::YXZ, -angles[1], angles[0], -angles[2]);
+                pose.rotation *= if e.kind == 7 && e.rotation_axis == 0xe000_0000 {
+                    // Portal models turn about source Z (engine Y). Applying
+                    // their half-turn around engine Z buries the sky pillar.
+                    Quat::from_rotation_y(angles[2])
+                } else if e.kind == 2 {
+                    oriented_rotation(angles)
+                } else {
+                    Quat::from_euler(EulerRot::YXZ, -angles[1], angles[0], -angles[2])
+                };
                 if let Some(alias) = &e.spawn_sound {
                     // Native FX queues the source name (005b2410); the audio
                     // owner resolves it against this map's loaded sound banks.
@@ -606,9 +621,17 @@ fn spawn(
                     }
                     continue;
                 }
-                let particle_entity = commands
-                    .spawn((SessionEntity, Owned(entity), pose, Visibility::default()))
-                    .id();
+                let existing = emitter
+                    .loop_models
+                    .iter()
+                    .find(|(index, _)| *index == i)
+                    .map(|&(_, model)| model)
+                    .filter(|&model| particles.contains(model));
+                let particle_entity = existing.unwrap_or_else(|| {
+                    commands
+                        .spawn((SessionEntity, Owned(entity), pose, Visibility::default()))
+                        .id()
+                });
                 occupied.insert(entity);
                 let mut particle = Particle {
                     element: i,
@@ -669,8 +692,25 @@ fn spawn(
                     if !visible {
                         commands.entity(particle_entity).insert(Visibility::Hidden);
                     }
-                    visuals::model(&mut commands, &server, particle_entity, model)
-                        .unwrap_or_else(|error| panic!("{error}"));
+                    if existing.is_none() {
+                        visuals::model(&mut commands, &server, particle_entity, model)
+                            .unwrap_or_else(|error| panic!("{error}"));
+                        // The vortex and beam renew every 1 and 10 ms. Keep
+                        // the scene through back-to-back births so asynchronous
+                        // model setup can finish before the next render.
+                        if e.visuals.len() == 1
+                            && e.life_ms.amplitude == 0.
+                            && e.effect_attached.is_none()
+                            && e.effect_emitted.is_none()
+                            && e.effect_on_death.is_none()
+                            && e.effect_on_impact.is_none()
+                            && matches!(e.spawn, Spawn::Loop { interval_ms, count }
+                                if count > 1 && interval_ms as f32 == e.life_ms.base)
+                        {
+                            emitter.loop_models.retain(|(index, _)| *index != i);
+                            emitter.loop_models.push((i, particle_entity));
+                        }
+                    }
                 } else if !e.visuals.is_empty() {
                     let name = visual.and_then(|v| {
                         if e.kind == 11 {
@@ -1261,7 +1301,13 @@ fn animate(
         } else if e.kind == 6 {
             pose.rotation = p.initial.rotation
                 * Quat::from_euler(EulerRot::YXZ, -angular[1], angular[0], -angular[2]);
-        } else if matches!(e.kind, 1 | 2 | 7) {
+        } else if e.kind == 2 {
+            // Oriented sprite normals follow source +X. The quad uses +Z.
+            pose.rotation = p.initial.rotation
+                * oriented_rotation(angular)
+                * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+                * Quat::from_rotation_z(rotation);
+        } else if matches!(e.kind, 1 | 7) {
             pose.rotation = p.initial.rotation
                 * Quat::from_euler(
                     EulerRot::YXZ,

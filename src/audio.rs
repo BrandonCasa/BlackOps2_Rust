@@ -723,7 +723,7 @@ impl NativeDucks {
 }
 #[derive(Component, Default)]
 pub(crate) struct SemanticPlayback {
-    accepted: bool,
+    pub(crate) accepted: bool,
     completed: bool,
     dry_done: Option<Arc<AtomicBool>>,
     wet: Option<Arc<AtomicU32>>,
@@ -773,6 +773,14 @@ pub struct SoundFade {
     pub remaining: f32,
     pub duration: f32,
     pub out: bool,
+}
+pub(crate) fn fade_out(commands: &mut Commands, sound: Entity, duration: f32) {
+    // The mixer may reject or retire a voice before its owner stops the loop.
+    commands.entity(sound).try_insert(SoundFade {
+        remaining: duration,
+        duration,
+        out: true,
+    });
 }
 pub fn binding(commands: &mut Commands, game: &GameDefinition, key: &str, source: SoundSource) {
     if let Some(alias) = game.audio.bindings.get(key) {

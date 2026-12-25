@@ -62,6 +62,40 @@ pub(crate) enum CraftTarget {
 }
 const SHIELD: &str = "tomb_shield_zm";
 const DRONE: &str = "equip_dieseldrone_zm";
+fn recipe_name(recipe: &str) -> &'static str {
+    match recipe {
+        SHIELD => "Zombie Shield",
+        DRONE => "Maxis Drone",
+        "gramophone" => "Gramophone",
+        "elemental_staff_air" => "Wind Staff",
+        "elemental_staff_water" => "Ice Staff",
+        "elemental_staff_fire" => "Fire Staff",
+        "elemental_staff_lightning" => "Lightning Staff",
+        _ => "Buildable",
+    }
+}
+fn part_name(id: &str) -> &'static str {
+    match id.strip_prefix("part.").and_then(|s| s.split_once('.')) {
+        Some(("gramophone_vinyl", "player")) => "Gramophone",
+        Some(("gramophone_vinyl", "master")) => "Black Record",
+        Some(("gramophone_vinyl", "air")) => "Wind Record",
+        Some(("gramophone_vinyl", "ice")) => "Ice Record",
+        Some(("gramophone_vinyl", "fire")) => "Fire Record",
+        Some(("gramophone_vinyl", "elec")) => "Lightning Record",
+        Some(("elemental_staff_air", "gem")) => "Wind Crystal",
+        Some(("elemental_staff_water", "gem")) => "Ice Crystal",
+        Some(("elemental_staff_fire", "gem")) => "Fire Crystal",
+        Some(("elemental_staff_lightning", "gem")) => "Lightning Crystal",
+        Some(("elemental_staff_air", _)) => "Wind Staff part",
+        Some(("elemental_staff_water", _)) => "Ice Staff part",
+        Some(("elemental_staff_fire", _)) => "Fire Staff part",
+        Some(("elemental_staff_lightning", _)) => "Lightning Staff part",
+        Some((DRONE, "brain")) => "Maxis's brain",
+        Some((DRONE, _)) => "Maxis Drone part",
+        Some((SHIELD, _)) => "Zombie Shield part",
+        _ => "part",
+    }
+}
 fn part_id(name: &str) -> String {
     if let Some(family) = name.strip_suffix("_gem") {
         return format!("part.{family}.gem");
@@ -325,10 +359,7 @@ pub(crate) fn interact(
                     .remove::<crate::actions::HandReservation>();
                 crafting.progress = 0.;
             }
-            focus.prompt = format!(
-                "Press {key} to collect {}",
-                id.strip_prefix("part.").unwrap_or(id).replace('_', " ")
-            );
+            focus.prompt = format!("Press {key} to collect {}", part_name(id));
             if input.use_held && !crafting.latched && !busy && parts.take(id, entity, owner) {
                 crafting.latched = true;
                 if id.starts_with("part.gramophone_vinyl.") {
@@ -396,12 +427,13 @@ pub(crate) fn interact(
                 name.clone()
             };
             let crafted = crafting.crafted.contains(&recipe);
+            let label = recipe_name(&recipe);
             focus.prompt = if crafted {
-                format!("Press {key} to take {}", recipe.replace('_', " "))
+                format!("Press {key} to take the {label}")
             } else if available(&recipe, &parts) {
-                format!("Hold {key} to craft {}", recipe.replace('_', " "))
+                format!("Hold {key} to craft the {label}")
             } else {
-                format!("{}: missing parts", recipe.replace('_', " "))
+                format!("{label}: missing parts")
             };
             focus.hold_seconds = if crafted { 0. } else { bench.use_seconds };
             if !input.use_held || crafting.latched || busy {
@@ -554,6 +586,7 @@ pub fn reveal_part(
         ))
         .id();
     parts.reveal(id, entity);
+    crate::staff_upgrades::part_glow(commands, entity, id);
     Some(entity)
 }
 

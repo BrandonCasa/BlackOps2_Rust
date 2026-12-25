@@ -316,11 +316,7 @@ pub(crate) fn tick(
     weather.audio_delay = (weather.audio_delay - dt).max(0.);
     if audio_before > 0.5 && weather.audio_delay <= 0.5 {
         if let Some(entity) = weather.audio.take() {
-            commands.entity(entity).try_insert(crate::audio::SoundFade {
-                remaining: 0.5,
-                duration: 0.5,
-                out: true,
-            });
+            crate::audio::fade_out(&mut commands, entity, 0.5);
         }
         weather.ambient_alias.clear();
     }
@@ -380,11 +376,7 @@ pub(crate) fn tick(
     }
     if weather.audio_delay == 0. && suffix != weather.ambient_alias {
         if let Some(entity) = weather.audio.take() {
-            commands.entity(entity).try_insert(crate::audio::SoundFade {
-                remaining: 0.5,
-                duration: 0.5,
-                out: true,
-            });
+            crate::audio::fade_out(&mut commands, entity, 0.5);
         }
         weather.ambient_alias = suffix.clone();
         if game.audio.aliases.contains_key(&suffix) {

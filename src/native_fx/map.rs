@@ -12,8 +12,7 @@ pub(super) struct MapEffect {
 
 /// Convert native pitch/yaw/roll around Y/Z/X into the engine's Y-up frame.
 pub(super) fn rotation(angles: [f32; 3]) -> Quat {
-    let [pitch, yaw, roll] = angles.map(f32::to_radians);
-    Quat::from_rotation_y(yaw) * Quat::from_rotation_z(-pitch) * Quat::from_rotation_x(roll)
+    oriented_rotation(angles.map(f32::to_radians))
 }
 
 #[derive(Component)]

@@ -159,7 +159,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
                 Target::Lever(i) => ("lever", i),
                 Target::Charger(i) => ("charger", i),
             };
-            json!({"entity":e.to_bits(),"target":{"kind":kind,"value":index},"position":pose.translation.to_array()})
+            json!({"entity":e.to_bits(),"target":{"kind":kind,"value":index},"position":target.use_point(pose).to_array()})
         }));
     targets.extend(world.query::<(Entity, &crate::staff_puzzles::Relay, &Transform)>().iter(world)
         .map(|(e, relay, pose)| json!({"entity":e.to_bits(),"target":{"kind":"relay","value":relay.0},"position":pose.translation.to_array()})));
@@ -248,7 +248,10 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             world
                 .query::<(&crate::staff_puzzles::IceStone, &Transform)>()
                 .iter(world)
-                .map(|(stone, t)| (stone.index, t.translation.to_array()))
+                .map(|(stone, t)| {
+                    let center = t.transform_point(crate::staff_puzzles::IceStone::CENTER);
+                    (stone.index, center.to_array())
+                })
                 .collect::<Vec<_>>()
         );
         result["staffs"]["incense"] = json!(
@@ -265,6 +268,17 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         result["portals"] = json!({"gramophone":portals.gramophone,"entrances":portals.entrances.map(|p|format!("{p:?}")),
             "returns":portals.returns,"excavation_open":portals.excavation_open,"trips":portals.trips,
             "visited":portals.visited,"return_unlocked":portals.return_unlocked,"crystals_ready":portals.crystals_ready});
+        if portals.gramophone.is_some() {
+            result["portals"]["record"] = json!(
+                world
+                    .query::<(&crate::audio::PlayingSound, &crate::audio::SemanticPlayback)>()
+                    .iter(world)
+                    .find(|(sound, playback)| {
+                        playback.accepted && sound.looping && sound.alias.contains("gramophone_")
+                    })
+                    .map(|(sound, _)| sound.alias.as_str())
+            );
+        }
     }
     if let Some(weather) = world.get_resource::<crate::environment::weather::Weather>() {
         result["weather"] = json!({"kind":weather.kind,"presented":weather.presented,"intensity":weather.intensity,

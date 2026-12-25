@@ -17,6 +17,9 @@ pub const EXITS: [[f32; 3]; 4] = [
     [242.633500, -7.137400, 175.399700],
     [288.721800, -7.213600, 175.272700],
 ];
+// fxuse_portal pads face into the room, opposite their animated stone frames.
+pub const ENTRANCE_YAW: [f32; 4] = [180., 270., 0., 270.3];
+pub const EXIT_YAW: [f32; 4] = [45.7, 136.2, 317., 224.];
 
 #[derive(Clone, Copy)]
 pub struct SourcePose {
