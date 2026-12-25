@@ -708,6 +708,34 @@ mod native_location_tests {
     }
 
     #[test]
+    fn last_stand_spending_reaches_the_left_magazine_after_stock_and_right_run_out() {
+        let mut definitions = dual_pistols();
+        definitions[0].mechanics.starting_reserve = 1;
+        let weapon = &definitions[0];
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(weapon).unwrap();
+        inventory.slots[0].as_mut().unwrap().magazine = 1;
+        let (mut downed, given) = inventory.last_stand(weapon, 1, false);
+        for _ in 0..3 {
+            downed.tick(
+                0.25,
+                WeaponIntent {
+                    secondary_pressed: true,
+                    ..default()
+                },
+                &definitions,
+            );
+        }
+        let remaining = downed.total_ammunition(weapon);
+        assert_eq!(given - remaining, 3);
+        inventory.debit_ammunition(weapon, given - remaining);
+        assert_eq!(inventory.total_ammunition(weapon), remaining);
+        assert_eq!(inventory.reserve(weapon), 0);
+        assert_eq!(inventory.active().unwrap().magazine, 0);
+        assert_eq!(inventory.active().unwrap().left_magazine, Some(7));
+    }
+
+    #[test]
     fn dual_triggers_have_independent_cooldowns_and_no_held_semi_repeat() {
         let definitions = dual_pistols();
         let mut inventory = WeaponInventory::default();
@@ -1670,6 +1698,9 @@ impl WeaponInventory {
             .flatten()
             .find(|weapon| weapon.definition == definition.id)
         {
+            if let Some(left) = &mut weapon.left_magazine {
+                *left = left.saturating_sub(magazine_used.saturating_sub(weapon.magazine));
+            }
             weapon.magazine = weapon.magazine.saturating_sub(magazine_used);
         }
     }
