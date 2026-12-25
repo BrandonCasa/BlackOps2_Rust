@@ -187,6 +187,7 @@ impl Plugin for StaffPuzzlePlugin {
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 relay
@@ -558,13 +559,35 @@ fn piano(
         }
     }
 }
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    puzzles: Res<StaffPuzzles>,
+    targets: Query<(Entity, &Transform, &RelayState), With<Relay>>,
+    players: Query<&Transform, With<Player>>,
+) {
+    let Ok(body) = players.get(search.owner) else {
+        return;
+    };
+    if puzzles.second[3] {
+        return;
+    }
+    for (entity, pose, state) in &targets {
+        if state.remaining <= 0.
+            && (pose.translation - body.translation).xz().length_squared() < 1.27_f32.powi(2)
+            && let Some(score) = search.visible(&spatial, pose.translation, f32::INFINITY, 0.7, 0.1)
+        {
+            search.offer(entity, score, false);
+        }
+    }
+}
+
 pub(crate) fn relay(
     mut commands: Commands,
     input: Res<GameInput>,
     settings: Res<crate::input::ControlSettings>,
     mut puzzles: ResMut<StaffPuzzles>,
     mut focus: ResMut<InteractionFocus>,
-    spatial: SpatialQuery,
     mut targets: Query<(Entity, &Relay, &Transform, &mut RelayState), Without<Player>>,
     players: Query<(
         Entity,
@@ -579,43 +602,17 @@ pub(crate) fn relay(
     if !input.use_held {
         puzzles.latched = false;
     }
-    let Ok((owner, player, pose, health, inventory, drinking, reservation)) = players.single()
+    let Ok((owner, _, _, health, inventory, drinking, reservation)) = players.single()
     else {
         return;
     };
-    if focus.target.is_some() || health.state() != LifeState::Standing || puzzles.second[3] {
+    if health.state() != LifeState::Standing || puzzles.second[3] {
         return;
     }
-    let player_origin = pose.translation - Vec3::Y * (player.height * 0.5);
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    let target = targets
-        .iter()
-        .filter_map(|(entity, relay, pose, state)| {
-            let delta = pose.translation - eye;
-            let distance = delta.length();
-            let direction = Dir3::new(delta).ok()?;
-            ((pose.translation - (player_origin)).xz().length_squared() < 1.27_f32.powi(2)
-                && state.remaining <= 0.
-                && forward.dot(*direction) > 0.7
-                && spatial
-                    .cast_ray(
-                        eye,
-                        direction,
-                        (distance - 0.1).max(0.),
-                        true,
-                        &crate::environment::solids([owner]),
-                    )
-                    .is_none())
-            .then_some((entity, relay.0.clone(), distance))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-    let Some((entity, relay, _)) = target else {
+    let Some((entity, relay, _, _)) = focus.target.and_then(|e| targets.get(e).ok()) else {
         return;
     };
-    focus.target = Some(entity);
-    focus.hold_seconds = 0.;
-    focus.progress = 0.;
+    let relay = relay.0.clone();
     focus.prompt = format!(
         "Press {} to rotate electrical panel ({})",
         settings.label(crate::input::Action::Interact),

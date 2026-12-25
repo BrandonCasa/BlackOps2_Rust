@@ -186,6 +186,7 @@ impl Plugin for CraftingPlugin {
                     .chain()
                     .in_set(crate::session::SessionSetup::World),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 (interact, bind_parts, craft_audio)
@@ -220,7 +221,9 @@ fn setup(
     for (index, bench) in game.environment.crafting_benches.iter().enumerate() {
         let position = Vec3::from_array(bench.position);
         crafting.bench_positions.push(position);
-        if bench.equipname == "gramophone" {
+        if !matches!(bench.equipname.as_str(), "open_table" | SHIELD | DRONE)
+            && !crate::staff_upgrades::RECIPES.contains(&bench.equipname.as_str())
+        {
             continue;
         }
         commands.spawn((
@@ -273,13 +276,96 @@ fn bind_parts(
             .insert((WorldAssetRoot(server.load(scene.clone())), transform));
     }
 }
+impl Crafting {
+    fn recipe<'a>(&'a self, index: usize, name: &'a str) -> Option<&'a str> {
+        if name != "open_table" {
+            return Some(name);
+        }
+        if let Some(recipe) = self.benches.get(&index) {
+            return Some(recipe);
+        }
+        let choices = [SHIELD, DRONE];
+        let start = self.selected.get(&index).copied().unwrap_or_default();
+        (0..choices.len())
+            .map(|offset| choices[(start + offset) % choices.len()])
+            .find(|recipe| !self.crafted.contains(*recipe))
+    }
+}
+
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    targets: Query<(Entity, &CraftTarget, &Transform)>,
+    players: Query<(&WeaponInventory, &BuildableInventory)>,
+    portals: Res<crate::portals::Portals>,
+    upgrades: Res<crate::staff_upgrades::StaffUpgrades>,
+    quest: Res<crate::quests::MainQuest>,
+    deployment: Res<crate::buildables::BuildableState>,
+    crafting: Res<Crafting>,
+    parts: Res<Parts>,
+) {
+    let Ok((inventory, equipment)) = players.get(search.owner) else {
+        return;
+    };
+    for (entity, target, pose) in &targets {
+        let point = pose.translation + Vec3::Y * 0.35;
+        let Some(score) = search.visible(&spatial, point, 2.54, 0.85, 0.12) else {
+            continue;
+        };
+        let fallback = match target {
+            CraftTarget::Part(id) => {
+                if !matches!(
+                    parts.pieces.get(id),
+                    Some(PartState::Available { entity: e }) if *e == entity.to_bits()
+                ) {
+                    continue;
+                }
+                if id.ends_with(".gem") {
+                    let index = if id.contains("_fire.") {
+                        0
+                    } else if id.contains("_air.") {
+                        1
+                    } else if id.contains("_lightning.") {
+                        2
+                    } else {
+                        3
+                    };
+                    if !portals.crystals_ready[index] {
+                        continue;
+                    }
+                }
+                false
+            }
+            CraftTarget::Bench(index, name) => {
+                let Some(recipe) = crafting.recipe(*index, name) else {
+                    continue;
+                };
+                if let Some(i) = crate::staff_upgrades::RECIPES.iter().position(|r| *r == recipe)
+                    && (upgrades.inserted[i]
+                        || quest.placed.contains(&crate::staff_upgrades::ELEMENTS[i])
+                        || inventory.owns_staff(upgrades.weapon(i)))
+                {
+                    continue;
+                }
+                if equipment.owned.contains(recipe)
+                    || recipe == DRONE && crafting.crafted.contains(recipe)
+                        && (deployment.drone_disabled || deployment.drone.is_some() || deployment.drone_cooldown > 0.)
+                {
+                    continue;
+                }
+                !crafting.crafted.contains(recipe) && !available(recipe, &parts)
+            }
+        };
+        search.offer(entity, score, fallback);
+    }
+}
+
 pub(crate) fn interact(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    input: Res<GameInput>,
+    mut input: ResMut<GameInput>,
     settings: Res<crate::input::ControlSettings>,
     definition: Res<GameDefinition>,
-    spatial: SpatialQuery,
     targets: Query<(Entity, &CraftTarget, &Transform), Without<Player>>,
     mut players: Query<
         (
@@ -298,9 +384,7 @@ pub(crate) fn interact(
     >,
     deployment: Res<crate::buildables::BuildableState>,
     reserved: Query<&crate::actions::HandReservation>,
-    portals: Res<crate::portals::Portals>,
     upgrades: Res<crate::staff_upgrades::StaffUpgrades>,
-    quest: Res<crate::quests::MainQuest>,
     mut crafting: ResMut<Crafting>,
     mut parts: ResMut<Parts>,
     mut focus: ResMut<InteractionFocus>,
@@ -311,9 +395,9 @@ pub(crate) fn interact(
     }
     let Ok((
         owner,
-        player,
-        body,
-        vitality,
+        _,
+        _,
+        _,
         mut inventory,
         mut equipment,
         mut grenades,
@@ -327,77 +411,7 @@ pub(crate) fn interact(
     let building = reserved
         .get(owner)
         .is_ok_and(|reservation| reservation.action == crate::actions::HandAction::Crafting);
-    if building && !input.use_held {
-        commands
-            .entity(owner)
-            .remove::<crate::actions::HandReservation>();
-    }
-    if vitality.state() != LifeState::Standing || focus.target.is_some() {
-        crafting.active = None;
-        crafting.progress = 0.;
-        if building {
-            commands
-                .entity(owner)
-                .remove::<crate::actions::HandReservation>();
-        }
-        return;
-    }
-    let eye = body.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward =
-        Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch) * Vec3::NEG_Z;
-    let candidate = targets
-        .iter()
-        .filter_map(|(entity, target, pose)| {
-            if let CraftTarget::Bench(_, name) = target
-                && let Some(i) = crate::staff_upgrades::RECIPES
-                    .iter()
-                    .position(|r| *r == name.as_str())
-                && (upgrades.inserted[i]
-                    || quest.placed.contains(&crate::staff_upgrades::ELEMENTS[i])
-                    || inventory.owns_staff(upgrades.weapon(i)))
-            {
-                return None;
-            }
-            if let CraftTarget::Part(id) = target {
-                if id.ends_with(".gem") {
-                    let index = if id.contains("_fire.") {
-                        0
-                    } else if id.contains("_air.") {
-                        1
-                    } else if id.contains("_lightning.") {
-                        2
-                    } else {
-                        3
-                    };
-                    if !portals.crystals_ready[index] {
-                        return None;
-                    }
-                }
-                if !matches!(parts.pieces.get(id), Some(PartState::Available { .. })) {
-                    return None;
-                }
-            }
-            let delta = pose.translation + Vec3::Y * 0.35 - eye;
-            let distance = delta.length();
-            let direction = Dir3::new(delta).ok()?;
-            if distance > 2.54
-                || forward.dot(*direction) < 0.85
-                || spatial
-                    .cast_ray(
-                        eye,
-                        direction,
-                        (distance - 0.12).max(0.),
-                        true,
-                        &crate::environment::solids([owner]),
-                    )
-                    .is_some()
-            {
-                return None;
-            }
-            Some((entity, target, distance))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-    let Some((entity, target, _)) = candidate else {
+    let Some((entity, target, _)) = focus.target.and_then(|e| targets.get(e).ok()) else {
         crafting.progress = 0.;
         crafting.active = None;
         if building {
@@ -411,7 +425,7 @@ pub(crate) fn interact(
         crafting.progress = 0.;
         crafting.active = Some(entity);
     }
-    focus.target = Some(entity);
+    focus.progress = 0.;
     let key = settings.label(crate::input::Action::Interact);
     let busy = (!building && reserved.contains(owner)) || drinking;
     match target {
@@ -462,32 +476,14 @@ pub(crate) fn interact(
             let Some(bench) = definition.environment.crafting_benches.get(*index) else {
                 return;
             };
-            let recipe = if name == "open_table" {
-                if let Some(recipe) = crafting.benches.get(index) {
-                    recipe.clone()
-                } else {
-                    let choices: Vec<_> = [SHIELD, DRONE]
-                        .into_iter()
-                        .filter(|r| !crafting.crafted.contains(*r))
-                        .collect();
-                    if choices.is_empty() {
-                        if building {
-                            commands
-                                .entity(owner)
-                                .remove::<crate::actions::HandReservation>();
-                        }
-                        focus.prompt = "Workbench unavailable".into();
-                        return;
-                    }
-                    let selection = crafting.selected.entry(*index).or_default();
-                    if input.buildable {
-                        *selection = (*selection + 1) % choices.len();
-                        crafting.progress = 0.;
-                    }
-                    choices[*crafting.selected.get(index).unwrap_or(&0) % choices.len()].to_string()
-                }
-            } else {
-                name.clone()
+            if input.buildable && name == "open_table" && !crafting.benches.contains_key(index) {
+                input.buildable = false;
+                let selection = crafting.selected.entry(*index).or_default();
+                *selection = (*selection + 1) % 2;
+                crafting.progress = 0.;
+            }
+            let Some(recipe) = crafting.recipe(*index, name).map(str::to_owned) else {
+                return;
             };
             let crafted = crafting.crafted.contains(&recipe);
             let label = recipe_name(&recipe);

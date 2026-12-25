@@ -46,10 +46,144 @@ pub enum InteractionRejection {
     Unavailable,
     Duplicate,
 }
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct SelectInteraction;
+
+#[derive(Resource)]
+pub(crate) struct InteractionSearch {
+    pub owner: Entity,
+    pub eye: Vec3,
+    pub forward: Vec3,
+    locked: Option<Entity>,
+    best: Option<(bool, f32, Entity)>,
+    native_trigger: Option<Entity>,
+}
+
+impl InteractionSearch {
+    pub fn offer(&mut self, entity: Entity, score: f32, fallback: bool) -> bool {
+        if self.locked.is_some_and(|locked| locked != entity) {
+            return false;
+        }
+        let candidate = (fallback, score, entity);
+        if self.best.is_none_or(|best| candidate < best) {
+            self.best = Some(candidate);
+            self.native_trigger = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn score(&self, point: Vec3) -> f32 {
+        let delta = point - self.eye;
+        crate::environment::support::use_score(
+            delta.length(),
+            self.forward.dot(delta.normalize_or_zero()),
+        )
+    }
+
+    pub fn visible(
+        &self,
+        spatial: &SpatialQuery,
+        point: Vec3,
+        reach: f32,
+        min_dot: f32,
+        margin: f32,
+    ) -> Option<f32> {
+        let delta = point - self.eye;
+        let distance = delta.length();
+        if distance > reach {
+            return None;
+        }
+        let direction = Dir3::new(delta).ok()?;
+        let alignment = self.forward.dot(*direction);
+        if alignment < min_dot
+            || spatial
+                .cast_ray(
+                    self.eye,
+                    direction,
+                    (distance - margin).max(0.),
+                    true,
+                    &crate::environment::solids([self.owner]),
+                )
+                .is_some()
+        {
+            return None;
+        }
+        Some(crate::environment::support::use_score(distance, alignment))
+    }
+}
+
+fn begin_search(
+    mut search: ResMut<InteractionSearch>,
+    input: Res<GameInput>,
+    players: Query<(Entity, &Player, &Transform, &Vitality, &WeaponInventory)>,
+) {
+    search.best = None;
+    search.native_trigger = None;
+    search.owner = Entity::PLACEHOLDER;
+    if !input.use_held {
+        search.locked = None;
+    }
+    let Ok((owner, player, body, health, inventory)) = players.single() else {
+        return;
+    };
+    if health.state() != LifeState::Standing {
+        return;
+    }
+    search.owner = owner;
+    search.eye = body.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
+    search.forward = Quat::from_rotation_y(player.yaw + inventory.recoil.x)
+        * Quat::from_rotation_x((player.pitch + inventory.recoil.y).clamp(-1.5, 1.5))
+        * Vec3::NEG_Z;
+}
+
+fn resolve_focus(
+    mut search: ResMut<InteractionSearch>,
+    mut focus: ResMut<InteractionFocus>,
+    input: Res<GameInput>,
+) {
+    let target = search.best.map(|(_, _, entity)| entity);
+    let reset = target != focus.target || !input.use_held;
+    if reset {
+        focus.progress = 0.;
+    }
+    if reset || focus.rejection == Some(InteractionRejection::NoPower) {
+        focus.rejection = None;
+    }
+    focus.target = target;
+    focus.prompt.clear();
+    focus.hold_seconds = 0.;
+    if input.use_held && search.locked.is_none() {
+        search.locked = target;
+    }
+}
+
 pub struct InteractionPlugin;
 impl Plugin for InteractionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InteractionFocus>()
+            .insert_resource(InteractionSearch {
+                owner: Entity::PLACEHOLDER,
+                eye: Vec3::ZERO,
+                forward: Vec3::ZERO,
+                locked: None,
+                best: None,
+                native_trigger: None,
+            })
+            .configure_sets(
+                FixedUpdate,
+                SelectInteraction
+                    .run_if(in_state(GameState::Playing))
+                    .run_if(|search: Res<InteractionSearch>| search.owner != Entity::PLACEHOLDER),
+            )
+            .add_systems(
+                FixedUpdate,
+                (
+                    begin_search.after(GameStep::Movement).before(SelectInteraction),
+                    resolve_focus.after(SelectInteraction).before(GameStep::Interactions),
+                )
+                    .run_if(in_state(GameState::Playing)),
+            )
             .add_systems(
                 OnEnter(GameState::StartingSession),
                 assemble.in_set(crate::session::SessionSetup::World),
@@ -62,6 +196,7 @@ impl Plugin for InteractionPlugin {
                     .before(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 interact
@@ -70,7 +205,8 @@ impl Plugin for InteractionPlugin {
             );
     }
 }
-fn clear_focus(mut focus: ResMut<InteractionFocus>) {
+fn clear_focus(mut focus: ResMut<InteractionFocus>, mut search: ResMut<InteractionSearch>) {
+    search.locked = None;
     focus.cancel();
     focus.latched = false;
 }
@@ -93,6 +229,7 @@ fn suppress_focus(
         .is_some_and(|u| u.source.hidden_prompt)
     {
         focus.prompt.clear();
+        focus.rejection = None;
     }
 }
 fn assemble(
@@ -218,13 +355,124 @@ fn assemble(
         }
     }
 }
+fn select_interaction(
+    mut search: ResMut<InteractionSearch>,
+    definition: Res<GameDefinition>,
+    query: SpatialQuery,
+    targets: Query<(Entity, &Usable, &Transform), Without<Player>>,
+    players: Query<(
+        &Transform,
+        &Collider,
+        &crate::solo_revive::PerkInventory,
+        &crate::access::TriggerClientMode,
+    )>,
+    access: Res<crate::access::ZoneAccess>,
+    barriers: Res<crate::barriers::Barriers>,
+    repair_triggers: Query<&crate::barriers::BarrierRepairTrigger>,
+    door_blockers: Query<(Entity, &crate::access::DoorBlocker)>,
+    generators: Res<crate::generators::Generators>,
+    native_triggers: Query<(
+        Entity,
+        &crate::environment::triggers::MapTrigger,
+        &Collider,
+        &Transform,
+        &crate::environment::triggers::TriggerState,
+    )>,
+) {
+    let player_entity = search.owner;
+    let Ok((body, shape, perks, mode)) = players.get(player_entity) else {
+        return;
+    };
+    let origin = search.eye;
+    let forward = search.forward;
+    let barrier_contacts = query.shape_intersections(
+        shape,
+        body.translation,
+        body.rotation,
+        &SpatialQueryFilter::from_mask(crate::barriers::REPAIR_TRIGGER_LAYER),
+    );
+    for (entity, usable, transform) in &targets {
+        let source = &usable.source;
+        match &source.action {
+            InteractionAction::Quest { .. } | InteractionAction::Pickup { .. } => continue,
+            InteractionAction::Barrier { barrier } => {
+                if barriers.repairable(barrier)
+                    && barrier_contacts.iter().any(|e| repair_triggers.get(*e).is_ok_and(|t| t.0 == *barrier))
+                {
+                    let score = search.score(transform.translation);
+                    search.offer(entity, score, source.hidden_prompt);
+                }
+                continue;
+            }
+            InteractionAction::Generator { generator } if !generators.available(generator) => continue,
+            InteractionAction::Door { connection, .. } if access.opened(connection) => continue,
+            InteractionAction::Perk { perk } => {
+                let Some(profile) = definition.content.perks.iter().find(|p| p.id == *perk) else {
+                    continue;
+                };
+                if *perk == definition.solo_revive.perk {
+                    if perks.solo_charges > 0 || perks.solo_purchases >= definition.solo_revive.maximum_purchases {
+                        continue;
+                    }
+                } else if !profile.has_supported_effect() || perks.owned.contains(perk) {
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        if source.source_trigger.is_some() || matches!(source.action, InteractionAction::Door { .. }) {
+            for (trigger, native, shape, pose, state) in &native_triggers {
+                if !source.source_trigger.as_ref().map_or_else(
+                    || usable.door_triggers.contains(&native.0),
+                    |id| *id == native.0,
+                ) {
+                    continue;
+                }
+                let excluded = std::iter::once(player_entity).chain(
+                    door_blockers.iter().filter_map(|(e, blocker)| {
+                        matches!(&source.action, InteractionAction::Door { connection, .. } if blocker.0 == *connection)
+                            .then_some(e)
+                    }),
+                );
+                if let Some(score) = crate::environment::support::use_candidate(
+                    trigger, shape, pose, state, &query, excluded, mode.0, origin, forward,
+                    matches!(source.action, InteractionAction::Generator { .. }),
+                    definition.tuning.use_radius,
+                ) && search.offer(entity, score, source.hidden_prompt)
+                {
+                    search.native_trigger = Some(trigger);
+                }
+                if source.source_trigger.is_some() {
+                    break;
+                }
+            }
+            continue;
+        }
+        let endpoint = match source.action {
+            InteractionAction::Generator { .. } => {
+                if origin.distance(transform.translation + Vec3::Y * source.reach * 0.5) > source.reach {
+                    continue;
+                }
+                crate::generators::use_point(transform.translation, origin, source.reach)
+            }
+            InteractionAction::Perk { .. } => {
+                transform.translation + Vec3::Y + transform.rotation * Vec3::new(0., 0., 0.8)
+            }
+            _ => transform.translation,
+        };
+        if let Some(score) = search.visible(&query, endpoint, source.reach, 0.85, 0.12) {
+            search.offer(entity, score, source.hidden_prompt);
+        }
+    }
+}
+
 pub(crate) fn interact(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     input: Res<GameInput>,
     settings: Res<crate::input::ControlSettings>,
     definition: Res<GameDefinition>,
-    query: SpatialQuery,
+    search: Res<InteractionSearch>,
     targets: Query<(Entity, &Usable, &Transform), Without<Player>>,
     mut players: Query<(
         Entity,
@@ -242,13 +490,8 @@ pub(crate) fn interact(
     mut session: ResMut<Session>,
     mut access: ResMut<crate::access::ZoneAccess>,
     mut barriers: ResMut<crate::barriers::Barriers>,
-    (repair_triggers, player_shapes, door_blockers): (
-        Query<&crate::barriers::BarrierRepairTrigger>,
-        Query<&Collider, With<Player>>,
-        Query<(Entity, &crate::access::DoorBlocker)>,
-    ),
     mut generators: ResMut<crate::generators::Generators>,
-    (native_triggers, client_modes, mut trigger_queue, mut native_flags): (
+    (native_triggers, mut trigger_queue, mut native_flags): (
         Query<(
             Entity,
             &crate::environment::triggers::MapTrigger,
@@ -256,17 +499,20 @@ pub(crate) fn interact(
             &Transform,
             &crate::environment::triggers::TriggerState,
         )>,
-        Query<&crate::access::TriggerClientMode>,
         ResMut<crate::environment::triggers::TriggerQueue>,
         MessageWriter<crate::access::ZoneFlagSet>,
     ),
 ) {
     let use_key = settings.label(crate::input::Action::Interact);
-    let barrier_use_held = barriers.update_use(input.use_held, time.delta_secs());
+    let selected = focus.target.and_then(|e| targets.get(e).ok());
+    let repairing = input.use_held && selected.is_some_and(|(_, usable, _)| {
+        matches!(usable.source.action, InteractionAction::Barrier { .. })
+    });
+    let barrier_use_held = barriers.update_use(repairing, time.delta_secs());
     let Ok((
         player_entity,
-        player,
-        body,
+        _,
+        _,
         vitality,
         mut inventory,
         mut grenades,
@@ -289,92 +535,11 @@ pub(crate) fn interact(
         focus.rejection = Some(InteractionRejection::Downed);
         return;
     }
-    let eye = player.eye_height;
-    let origin = body.translation + Vec3::Y * (eye - player.height * 0.5);
-    let forward = Quat::from_rotation_y(player.yaw + inventory.recoil.x)
-        * Quat::from_rotation_x((player.pitch + inventory.recoil.y).clamp(-1.5, 1.5))
-        * Vec3::NEG_Z;
-    let filter = crate::environment::solids([player_entity]);
-    let barrier_contacts = player_shapes
-        .get(player_entity)
-        .map(|shape| {
-            query
-                .shape_intersections(
-                    shape,
-                    body.translation,
-                    body.rotation,
-                    &SpatialQueryFilter::from_mask(crate::barriers::REPAIR_TRIGGER_LAYER),
-                )
-                .into_iter()
-                .filter_map(|entity| {
-                    repair_triggers
-                        .get(entity)
-                        .ok()
-                        .map(|trigger| trigger.0.clone())
-                })
-                .collect::<std::collections::BTreeSet<_>>()
-        })
-        .unwrap_or_default();
-    let candidate = targets
-        .iter()
-        .filter_map(|(entity, usable, transform)| {
-            if matches!(&usable.source.action, InteractionAction::Generator { generator } if !generators.available(generator)) { return None; }
-            if matches!(&usable.source.action, InteractionAction::Barrier { barrier } if !barriers.repairable(barrier)) {return None;}
-            if let InteractionAction::Barrier { barrier } = &usable.source.action {
-                if !barrier_contacts.contains(barrier) {return None;}
-                let distance = origin.distance_squared(transform.translation);
-                return Some((-distance,distance,entity,usable,None));
-            }
-            if matches!(&usable.source.action, InteractionAction::Door { connection, .. } if access.opened(connection)) { return None; }
-            if matches!(&usable.source.action, InteractionAction::Perk { perk } if *perk == definition.solo_revive.perk)
-                && (perks.solo_charges > 0 || perks.solo_purchases >= definition.solo_revive.maximum_purchases) { return None; }
-            if let Some(id) = &usable.source.source_trigger {
-                let (trigger,_,shape,pose,state) = native_triggers.iter().find(|(_,native,_,_,_)|native.0==*id)?;
-                let score = crate::environment::support::use_candidate(trigger,shape,pose,state,&query,
-                    [player_entity],client_modes.get(player_entity).ok()?.0,origin,forward,matches!(usable.source.action,InteractionAction::Generator {..}),definition.tuning.use_radius)?;
-                return Some((-score,score,entity,usable,Some(trigger)));
-            }
-            if let InteractionAction::Door { connection, .. } = &usable.source.action {
-                let (trigger, score) = native_triggers.iter().filter_map(|(trigger, native, shape, pose, state)| {
-                    if !usable.door_triggers.contains(&native.0) { return None; }
-                    // The closed door contains its own trigger center.
-                    let excluded = std::iter::once(player_entity).chain(
-                        door_blockers.iter().filter_map(|(entity, blocker)|
-                            (blocker.0 == *connection).then_some(entity)));
-                    let score = crate::environment::support::use_candidate(trigger,shape,pose,state,&query,
-                        excluded,client_modes.get(player_entity).ok()?.0,origin,forward,false,definition.tuning.use_radius)?;
-                    Some((trigger,score))
-                }).min_by(|a,b|a.1.total_cmp(&b.1))?;
-                return Some((-score,score,entity,usable,Some(trigger)));
-            }
-            if matches!(usable.source.action, InteractionAction::Generator { .. }) && origin.distance(transform.translation+Vec3::Y*usable.source.reach*0.5)>usable.source.reach {return None;}
-            let endpoint = if matches!(usable.source.action, InteractionAction::Generator { .. }) {crate::generators::use_point(transform.translation,origin,usable.source.reach)} else if matches!(usable.source.action, InteractionAction::Perk { .. }) { transform.translation + Vec3::Y + transform.rotation * Vec3::new(0., 0., 0.8) } else { transform.translation };
-            let delta = endpoint - origin;
-            let distance = delta.length();
-            if distance > usable.source.reach || distance < 0.01 {
-                return None;
-            }
-            let direction = Dir3::new(delta).ok()?;
-            let dot = forward.dot(direction.as_vec3());
-            if dot < 0.85
-                || query
-                    .cast_ray(origin, direction, (distance - 0.12).max(0.), true, &filter)
-                    .is_some()
-            {
-                return None;
-            }
-            Some((dot, distance, entity, usable, None))
-        })
-        .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
-    let Some((_, _, entity, usable, native_trigger)) = candidate else {
-        focus.cancel();
+    let Some((entity, usable, _)) = selected else {
         return;
     };
-    if focus.target != Some(entity) {
-        focus.progress = 0.;
-        focus.rejection = None;
-    }
-    focus.target = Some(entity);
+    let origin = search.eye;
+    let native_trigger = search.native_trigger;
     focus.hold_seconds = usable.source.hold_seconds;
     let busy = inventory.action != WeaponAction::Ready
         || grenades.busy()
@@ -396,9 +561,6 @@ pub(crate) fn interact(
         focus.progress = 0.;
         focus.rejection = Some(InteractionRejection::NoPower);
         return;
-    }
-    if focus.rejection == Some(InteractionRejection::NoPower) {
-        focus.rejection = None;
     }
     if let InteractionAction::Generator { generator } = &usable.source.action {
         let Some(d) = definition
@@ -575,10 +737,6 @@ pub(crate) fn interact(
         return;
     }
     if let Some(perk) = perk {
-        if perk.id != definition.solo_revive.perk && !perk.has_supported_effect() {
-            focus.prompt.clear();
-            return;
-        }
         focus.prompt = format!("Press {use_key} to buy {} [{}]", perk.name, perk.price);
         if !input.use_held || focus.latched {
             return;

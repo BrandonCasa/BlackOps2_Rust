@@ -70,6 +70,7 @@ impl Plugin for RecoveryPlugin {
                     .after(crate::damage::reward_deaths)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 restricted_visibility
@@ -528,6 +529,24 @@ fn observe(
         }
     }
 }
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    quest: Res<MainQuest>,
+    spatial: SpatialQuery,
+    pickups: Query<(Entity, &Transform), With<DronePickup>>,
+) {
+    if !quest.enabled || quest.stage != QuestStage::RecoverDrone {
+        return;
+    }
+    for (entity, pickup) in &pickups {
+        if (pickup.translation - search.eye).xz().length_squared() <= 0.9144_f32.powi(2)
+            && let Some(score) = search.visible(&spatial, pickup.translation, 2.54, 0.7, 0.1)
+        {
+            search.offer(entity, score, false);
+        }
+    }
+}
+
 pub(crate) fn recover(
     mut commands: Commands,
     input: Res<crate::input::GameInput>,
@@ -535,7 +554,6 @@ pub(crate) fn recover(
     mut quest: ResMut<MainQuest>,
     mut buildables: ResMut<crate::buildables::BuildableState>,
     mut focus: ResMut<crate::interactions::InteractionFocus>,
-    spatial: SpatialQuery,
     pickups: Query<(Entity, &Transform), With<DronePickup>>,
     mut players: Query<
         (
@@ -551,10 +569,10 @@ pub(crate) fn recover(
         Without<DronePickup>,
     >,
 ) {
-    if !quest.enabled || quest.stage != QuestStage::RecoverDrone || focus.target.is_some() {
+    if !quest.enabled || quest.stage != QuestStage::RecoverDrone {
         return;
     }
-    let Ok((owner, player, pose, health, inventory, mut equipment, drinking, reservation)) =
+    let Ok((owner, _, _, health, inventory, mut equipment, drinking, reservation)) =
         players.single_mut()
     else {
         return;
@@ -562,55 +580,31 @@ pub(crate) fn recover(
     if health.state() != LifeState::Standing {
         return;
     }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    for (entity, pickup) in &pickups {
-        let delta = pickup.translation - eye;
-        let Ok(direction) = Dir3::new(delta) else {
-            continue;
-        };
-        if delta.xz().length_squared() > 0.9144_f32.powi(2)
-            || delta.length_squared() > 2.54_f32.powi(2)
-            || forward.dot(*direction) < 0.7
-            || spatial
-                .cast_ray(
-                    eye,
-                    direction,
-                    (delta.length() - 0.1).max(0.),
-                    true,
-                    &crate::environment::solids([owner]),
-                )
-                .is_some()
-        {
-            continue;
-        }
-        focus.target = Some(entity);
-        focus.hold_seconds = 0.;
-        focus.progress = 0.;
-        focus.prompt = format!(
-            "Press {} to recover Maxis Drone",
-            settings.label(crate::input::Action::Interact)
+    let Some((entity, _)) = focus.target.and_then(|e| pickups.get(e).ok()) else {
+        return;
+    };
+    focus.prompt = format!(
+        "Press {} to recover Maxis Drone",
+        settings.label(crate::input::Action::Interact)
+    );
+    if input.use_held
+        && !drinking
+        && reservation.is_none()
+        && inventory.action == crate::weapons::WeaponAction::Ready
+    {
+        let drone = "equip_dieseldrone_zm";
+        equipment.owned.insert(drone.into());
+        equipment.equipped.get_or_insert_with(|| drone.into());
+        buildables.drone_upgraded = true;
+        buildables.drone_disabled = false;
+        buildables.drone_cooldown = 0.;
+        crate::audio::emit(
+            &mut commands,
+            "vox_maxi_drone_upgraded_0",
+            crate::audio::SoundSource::attached(owner),
         );
-        if input.use_held
-            && !drinking
-            && reservation.is_none()
-            && inventory.action == crate::weapons::WeaponAction::Ready
-        {
-            let drone = "equip_dieseldrone_zm";
-            equipment.owned.insert(drone.into());
-            equipment.equipped.get_or_insert_with(|| drone.into());
-            buildables.drone_upgraded = true;
-            buildables.drone_disabled = false;
-            buildables.drone_cooldown = 0.;
-            crate::audio::emit(
-                &mut commands,
-                "vox_maxi_drone_upgraded_0",
-                crate::audio::SoundSource::attached(owner),
-            );
-            commands.entity(entity).despawn();
-            quest.transition(QuestStage::RecoverDrone, QuestStage::UpgradeFists);
-            focus.accepted += 1;
-        }
-        break;
+        commands.entity(entity).despawn();
+        quest.transition(QuestStage::RecoverDrone, QuestStage::UpgradeFists);
+        focus.accepted += 1;
     }
 }

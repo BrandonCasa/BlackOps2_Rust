@@ -236,6 +236,7 @@ impl Plugin for StaffUpgradePlugin {
                     .after(progress)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 interact
@@ -836,6 +837,31 @@ fn progress(
         quest.transition(QuestStage::UpgradeStaffs, QuestStage::PlaceStaffs);
     }
 }
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    state: Res<StaffUpgrades>,
+    targets: Query<(Entity, &Target, &Transform)>,
+    inventories: Query<&WeaponInventory>,
+) {
+    let Ok(inventory) = inventories.get(search.owner) else {
+        return;
+    };
+    for (entity, target, pose) in &targets {
+        if let Some(score) = search.visible(&spatial, target.use_point(pose), 3.048, 0.7, 0.1) {
+            let fallback = match target {
+                Target::Lever(_) => false,
+                Target::Charger(i) => {
+                    !state.unlocked[*i]
+                        || !state.inserted[*i]
+                            && !inventory.active().is_some_and(|w| w.definition.0 == state.weapon(*i))
+                }
+            };
+            search.offer(entity, score, fallback);
+        }
+    }
+}
+
 pub(crate) fn interact(
     mut commands: Commands,
     input: Res<GameInput>,
@@ -843,7 +869,6 @@ pub(crate) fn interact(
     mut state: ResMut<StaffUpgrades>,
     mut focus: ResMut<InteractionFocus>,
     game: Res<crate::assets::GameDefinition>,
-    spatial: SpatialQuery,
     mut targets: Query<(Entity, &Target, &Transform, Option<&mut SoulCollector>), Without<Player>>,
     mut players: Query<(
         Entity,
@@ -858,46 +883,20 @@ pub(crate) fn interact(
     if !input.use_held {
         state.latched = false;
     }
-    let Ok((owner, player, pose, health, mut inventory, drinking, reservation)) =
+    let Ok((_, _, _, health, mut inventory, drinking, reservation)) =
         players.single_mut()
     else {
         return;
     };
-    if health.state() != LifeState::Standing || focus.target.is_some() {
+    if health.state() != LifeState::Standing {
         return;
     }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    let selected = targets
-        .iter()
-        .filter_map(|(entity, target, pose, _)| {
-            let delta = target.use_point(pose) - eye;
-            let distance = delta.length();
-            let direction = Dir3::new(delta).ok()?;
-            (distance < 3.048
-                && forward.dot(*direction) > 0.7
-                && spatial
-                    .cast_ray(
-                        eye,
-                        direction,
-                        (distance - 0.1).max(0.),
-                        true,
-                        &crate::environment::solids([owner]),
-                    )
-                    .is_none())
-            .then_some((entity, distance))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(e, _)| e);
-    let Some(entity) = selected else {
+    let Some(entity) = focus.target else {
         return;
     };
     let Ok((_, target, _, collector)) = targets.get_mut(entity) else {
         return;
     };
-    focus.target = Some(entity);
-    focus.progress = 0.;
-    focus.hold_seconds = 0.;
     let key = settings.label(crate::input::Action::Interact);
     let pressed = input.use_held
         && !state.latched

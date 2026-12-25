@@ -84,6 +84,7 @@ impl Plugin for PortalPlugin {
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 (tick, interact, travel, crystals, presentation)
@@ -377,12 +378,34 @@ pub fn relocate(
     ));
     commands.queue(crate::rendering::reset_history);
 }
+const RECORDS: [&str; 5] = ["master", "fire", "air", "elec", "ice"];
+
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    portals: Res<Portals>,
+    crafting: Res<Crafting>,
+    targets: Query<(Entity, &Target, &Transform)>,
+) {
+    for (entity, target, pose) in &targets {
+        let fallback = match target {
+            Target::Entrance => continue,
+            Target::Return(i) if !portals.return_unlocked[*i] => continue,
+            Target::Return(_) => false,
+            Target::Gramophone(i) => portals.gramophone != Some(*i)
+                && (!crafting.gramophone || !crafting.records.contains(RECORDS[*i])),
+        };
+        if let Some(score) = search.visible(&spatial, pose.translation, 2.54, 0.7, 0.15) {
+            search.offer(entity, score, fallback);
+        }
+    }
+}
+
 pub(crate) fn interact(
     mut commands: Commands,
     input: Res<GameInput>,
     settings: Res<crate::input::ControlSettings>,
     game: Res<GameDefinition>,
-    spatial: SpatialQuery,
     mut portals: ResMut<Portals>,
     mut crafting: ResMut<Crafting>,
     mut access: ResMut<ZoneAccess>,
@@ -404,46 +427,16 @@ pub(crate) fn interact(
     if !input.use_held {
         portals.latched = false;
     }
-    let Ok((owner, player, pose, health, inventory, mobility, drinking)) = players.single_mut()
+    let Ok((owner, _, _, health, inventory, mobility, drinking)) = players.single_mut()
     else {
         return;
     };
-    if health.state() != LifeState::Standing || focus.target.is_some() {
+    if health.state() != LifeState::Standing {
         return;
     }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    let candidate = targets
-        .iter()
-        .filter_map(|(entity, target, t)| {
-            if matches!(target, Target::Entrance)
-                || matches!(target, Target::Return(i) if !portals.return_unlocked[*i])
-            {
-                return None;
-            }
-            let delta = t.translation - eye;
-            let distance = delta.length();
-            let direction = Dir3::new(delta).ok()?;
-            (distance < 2.54
-                && forward.dot(*direction) > 0.7
-                && spatial
-                    .cast_ray(
-                        eye,
-                        direction,
-                        (distance - 0.15).max(0.),
-                        true,
-                        &crate::environment::solids([owner]),
-                    )
-                    .is_none())
-            .then_some((entity, target, distance))
-        })
-        .min_by(|a, b| a.2.total_cmp(&b.2));
-    let Some((entity, target, _)) = candidate else {
+    let Some((entity, target, _)) = focus.target.and_then(|e| targets.get(e).ok()) else {
         return;
     };
-    focus.target = Some(entity);
-    focus.progress = 0.;
-    focus.hold_seconds = 0.;
     let key = settings.label(crate::input::Action::Interact);
     let pressed = input.use_held && !portals.latched;
     if pressed {
@@ -477,7 +470,7 @@ pub(crate) fn interact(
                 }
                 return;
             }
-            let record = ["master", "fire", "air", "elec", "ice"][*index];
+            let record = RECORDS[*index];
             if !crafting.records.contains(record)
                 || !crafting.gramophone
                 || portals.gramophone.is_some()

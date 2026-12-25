@@ -175,6 +175,7 @@ impl Plugin for CaptureRewardsPlugin {
                     .after(super::tick)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 collect
@@ -451,14 +452,11 @@ fn tick(
         }
     }
 }
-fn collect(
-    mut commands: Commands,
-    input: Res<crate::input::GameInput>,
-    settings: Res<crate::input::ControlSettings>,
-    mut rewards: ResMut<CaptureRewards>,
-    mut focus: ResMut<crate::interactions::InteractionFocus>,
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
     game: Res<GameDefinition>,
     spatial: SpatialQuery,
+    rewards: Res<CaptureRewards>,
     players: Query<(
         Entity,
         &Player,
@@ -478,15 +476,8 @@ fn collect(
         &Transform,
         &crate::environment::triggers::TriggerState,
     )>,
-    mut effects: ResMut<crate::powerups::PowerupEffects>,
-    mut drops: ResMut<crate::powerups::Drops>,
-    mut collected: MessageWriter<crate::powerups::PowerupCollected>,
-    mut parts: ResMut<crate::environment::parts::Parts>,
 ) {
-    if focus.target.is_some() {
-        return;
-    }
-    let Ok((owner, player, pose, health, mode, reservation, drinking, weapons, grenades, tactical)) =
+    let Ok((owner, _, pose, health, mode, reservation, drinking, weapons, grenades, tactical)) =
         players.single()
     else {
         return;
@@ -508,10 +499,10 @@ fn collect(
         let Some(profile) = profile(&game, kind) else {
             continue;
         };
-        let rewards = rewards.get_mut(kind);
-        if !input.use_held {
-            rewards.latched = false;
-        }
+        let rewards = match kind {
+            RewardKind::Initial => &rewards.initial,
+            RewardKind::Church => &rewards.church,
+        };
         if rewards.claimed.is_some() || rewards.elapsed.is_none_or(|elapsed| elapsed < 2.5) {
             continue;
         }
@@ -525,33 +516,22 @@ fn collect(
         {
             continue;
         }
-        let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-        let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-        let usable = if let Some(id) = profile.source_trigger {
+        let eye = search.eye;
+        let score = if let Some(id) = profile.source_trigger {
             let Some((e, _, shape, pose, state)) =
                 triggers.iter().find(|(_, t, _, _, _)| t.0 == id)
             else {
                 continue;
             };
             crate::environment::support::use_candidate(
-                e,
-                shape,
-                pose,
-                state,
-                &spatial,
-                [owner],
-                mode.0,
-                eye,
-                forward,
-                false,
-                game.tuning.use_radius,
+                e, shape, pose, state, &spatial, [owner], mode.0,
+                eye, search.forward, false, game.tuning.use_radius,
             )
-            .is_some()
         } else {
-            // The trigger center can lie below the floor.
-            let delta = church_use_point(eye) - eye;
+            let point = church_use_point(eye);
+            let delta = point - eye;
             let distance = delta.length();
-            mode.0 == 0
+            (mode.0 == 0
                 && distance <= game.tuning.use_radius
                 && Dir3::new(delta).is_ok_and(|direction| {
                     spatial
@@ -563,12 +543,42 @@ fn collect(
                             &crate::environment::solids([owner, reward]),
                         )
                         .is_none()
-                })
+                }))
+                .then(|| search.score(point))
         };
-        if !usable {
-            continue;
+        if let Some(score) = score {
+            search.offer(reward, score, false);
         }
-        focus.target = Some(reward);
+    }
+}
+
+fn collect(
+    mut commands: Commands,
+    input: Res<crate::input::GameInput>,
+    settings: Res<crate::input::ControlSettings>,
+    mut rewards: ResMut<CaptureRewards>,
+    mut focus: ResMut<crate::interactions::InteractionFocus>,
+    game: Res<GameDefinition>,
+    players: Query<Entity, With<Player>>,
+    mut effects: ResMut<crate::powerups::PowerupEffects>,
+    mut drops: ResMut<crate::powerups::Drops>,
+    mut collected: MessageWriter<crate::powerups::PowerupCollected>,
+    mut parts: ResMut<crate::environment::parts::Parts>,
+) {
+    let Ok(owner) = players.single() else {
+        return;
+    };
+    for kind in KINDS {
+        let rewards = rewards.get_mut(kind);
+        if !input.use_held {
+            rewards.latched = false;
+        }
+        let Some(reward) = rewards.reward.filter(|e| Some(*e) == focus.target) else {
+            continue;
+        };
+        let Some(profile) = profile(&game, kind) else {
+            continue;
+        };
         focus.prompt = format!(
             "Press {} to take {}",
             settings.label(crate::input::Action::Interact),

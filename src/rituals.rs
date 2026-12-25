@@ -142,6 +142,7 @@ impl Plugin for RitualPlugin {
                     in_state(GameState::StartingSession).or_else(in_state(GameState::Playing)),
                 ),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 claim
@@ -312,9 +313,30 @@ pub(crate) fn collect_soul(
     }
     false
 }
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    rituals: Res<Rituals>,
+    session: Res<Session>,
+    players: Query<&Transform, With<Player>>,
+    boxes: Query<(Entity, &Transform), With<ChallengeBox>>,
+) {
+    let Ok(body) = players.get(search.owner) else {
+        return;
+    };
+    if !(0..4).any(|i| rituals.eligible(i, &session)) {
+        return;
+    }
+    for (entity, pose) in &boxes {
+        if pose.translation.distance_squared(body.translation) < 9. {
+            let score = search.score(pose.translation);
+            search.offer(entity, score, false);
+        }
+    }
+}
+
 pub(crate) fn claim(
     mut commands: Commands,
-    input: Res<GameInput>,
+    mut input: ResMut<GameInput>,
     settings: Res<crate::input::ControlSettings>,
     mut rituals: ResMut<Rituals>,
     mut focus: ResMut<InteractionFocus>,
@@ -339,9 +361,6 @@ pub(crate) fn claim(
     if !input.use_held {
         rituals.latched = false;
     }
-    if focus.target.is_some() {
-        return;
-    }
     let Ok((owner, player, pose, health, mut inventory, perks, mut fists, drinking)) =
         players.single_mut()
     else {
@@ -350,23 +369,18 @@ pub(crate) fn claim(
     if health.state() != LifeState::Standing {
         return;
     }
-    let Some((entity, _)) = boxes
-        .iter()
-        .find(|(_, t)| t.translation.distance_squared(pose.translation) < 3.0_f32.powi(2))
-    else {
+    if !focus.target.is_some_and(|e| boxes.contains(e)) {
         return;
-    };
+    }
     let available: Vec<_> = (0..4).filter(|i| rituals.eligible(*i, &session)).collect();
     if available.is_empty() {
         return;
     }
     if input.buildable {
+        input.buildable = false;
         rituals.selected = (rituals.selected + 1) % available.len();
     }
     let selected = available[rituals.selected % available.len()];
-    focus.target = Some(entity);
-    focus.progress = 0.;
-    focus.hold_seconds = 0.;
     let reward = [
         "upgraded weapon",
         "Max Ammo",

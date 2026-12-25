@@ -139,6 +139,7 @@ impl Plugin for FinalePlugin {
                     .after(crate::quests::souls)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 enter
@@ -593,6 +594,27 @@ fn portal(
     }
 }
 
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    finale: Res<Finale>,
+    targets: Query<(Entity, &Transform), With<FinalPortal>>,
+    players: Query<&Transform, With<crate::player::Player>>,
+) {
+    if !finale.drone_entered || finale.entry_delay > 0. {
+        return;
+    }
+    let Ok(body) = players.get(search.owner) else {
+        return;
+    };
+    for (entity, target) in &targets {
+        let delta = target.translation - body.translation;
+        if delta.length() < 2.54 && search.forward.dot(delta.normalize_or_zero()) > 0.5 {
+            let score = search.score(target.translation);
+            search.offer(entity, score, false);
+        }
+    }
+}
+
 fn enter(
     input: Res<crate::input::GameInput>,
     settings: Res<crate::input::ControlSettings>,
@@ -602,30 +624,25 @@ fn enter(
     targets: Query<(Entity, &Transform), With<FinalPortal>>,
     players: Query<(&crate::player::Player, &Transform, &Vitality), Without<FinalPortal>>,
 ) {
-    if !finale.drone_entered || finale.entry_delay > 0. || focus.target.is_some() {
+    if !finale.drone_entered || finale.entry_delay > 0. {
         return;
     }
-    let Ok((player, pose, health)) = players.single() else {
+    let Ok((_, _, health)) = players.single() else {
         return;
     };
     if health.state() != LifeState::Standing {
         return;
     }
-    for (entity, target) in &targets {
-        let delta = target.translation - pose.translation;
-        let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-        if delta.length() < 2.54 && forward.dot(delta.normalize_or_zero()) > 0.5 {
-            focus.target = Some(entity);
-            focus.hold_seconds = 0.;
-            focus.prompt = format!(
-                "Press {} to enter the final portal",
-                settings.label(crate::input::Action::Interact)
-            );
-            if input.use_held {
-                finale.successful = true;
-                next.set(GameState::Ending);
-                focus.accepted += 1;
-            }
-        }
+    if !focus.target.is_some_and(|e| targets.contains(e)) {
+        return;
+    }
+    focus.prompt = format!(
+        "Press {} to enter the final portal",
+        settings.label(crate::input::Action::Interact)
+    );
+    if input.use_held {
+        finale.successful = true;
+        next.set(GameState::Ending);
+        focus.accepted += 1;
     }
 }

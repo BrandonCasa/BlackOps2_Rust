@@ -135,6 +135,7 @@ impl Plugin for DiggingPlugin {
                     .after(super::weather::tick)
                     .run_if(in_state(GameState::Playing)),
             )
+            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
                 interact
@@ -511,16 +512,58 @@ fn animate(
     }
 }
 
+fn select_interaction(
+    mut search: ResMut<crate::interactions::InteractionSearch>,
+    game: Res<GameDefinition>,
+    spatial: SpatialQuery,
+    state: Res<Digging>,
+    effects: Res<crate::powerups::PowerupEffects>,
+    players: Query<&Digger>,
+    targets: Query<(Entity, &DigTarget, &Transform, Option<&WeaponTimeout>), Without<RisingPickup>>,
+) {
+    let Ok(digger) = players.get(search.owner) else {
+        return;
+    };
+    if game.environment.digging.is_none() {
+        return;
+    }
+    for (entity, target, pose, timer) in &targets {
+        if timer.is_some_and(|t| t.0 <= 0.) {
+            continue;
+        }
+        let point = match target {
+            DigTarget::Shovel(_) if digger.shovel => continue,
+            DigTarget::Shovel(_) => pose.translation + Vec3::Y * 0.8128,
+            DigTarget::Mound(i) if !state.active.contains(i) => continue,
+            DigTarget::Mound(_) => pose.translation + Vec3::Y * 0.508,
+            DigTarget::Hidden(_)
+                if !digger.golden
+                    || effects.zombie_blood <= 0.
+                    || digger.hidden_wait_round
+                    || digger.hidden_found >= 4 =>
+            {
+                continue;
+            }
+            DigTarget::Hidden(_) => pose.translation + Vec3::Y * 0.508,
+            _ => pose.translation,
+        };
+
+        let reach = if matches!(target, DigTarget::Shovel(_)) { 1.6256 } else { 2.54 };
+        let min_dot = if matches!(target, DigTarget::Hidden(_)) { -1. } else { 0.85 };
+        if let Some(score) = search.visible(&spatial, point, reach, min_dot, 0.12) {
+            search.offer(entity, score, matches!(target, DigTarget::Mound(_)) && !digger.shovel);
+        }
+    }
+}
+
 fn interact(
     mut commands: Commands,
     game: Res<GameDefinition>,
     input: Res<crate::input::GameInput>,
     settings: Res<crate::input::ControlSettings>,
     server: Res<AssetServer>,
-    spatial: SpatialQuery,
     (mut state, mut shared): (ResMut<Digging>, MessageWriter<DigWeaponShared>),
     weather: Res<Weather>,
-    effects: Res<crate::powerups::PowerupEffects>,
     drops: Res<crate::powerups::Drops>,
     mut parts: ResMut<Parts>,
     mut session: ResMut<Session>,
@@ -557,7 +600,7 @@ fn interact(
     let Ok((
         owner,
         player,
-        body,
+        _,
         health,
         mut digger,
         mut inventory,
@@ -576,67 +619,13 @@ fn interact(
     if !input.use_held {
         latch.1 = false;
     }
-    if health.state() != LifeState::Standing || focus.target.is_some() {
+    if health.state() != LifeState::Standing {
         return;
     }
-    let eye = body.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-    let forward = Quat::from_rotation_y(player.yaw + inventory.recoil.x)
-        * Quat::from_rotation_x(player.pitch + inventory.recoil.y)
-        * Vec3::NEG_Z;
-    let candidate = targets
-        .iter()
-        .filter_map(|(e, target, pose, rising, timer, provenance)| {
-            if rising.is_some() || timer.is_some_and(|t| t.0 <= 0.) {
-                return None;
-            }
-            let point = match target {
-                DigTarget::Shovel(_) if digger.shovel => return None,
-                DigTarget::Shovel(_) => pose.translation + Vec3::Y * 0.8128,
-                DigTarget::Mound(i) if !state.active.contains(i) => return None,
-                DigTarget::Mound(_) => pose.translation + Vec3::Y * 0.508,
-                DigTarget::Hidden(_)
-                    if !digger.golden
-                        || effects.zombie_blood <= 0.
-                        || digger.hidden_wait_round
-                        || digger.hidden_found >= 4 =>
-                {
-                    return None;
-                }
-                DigTarget::Hidden(_) => pose.translation + Vec3::Y * 0.508,
-                _ => pose.translation,
-            };
-            let delta = point - eye;
-            let distance = delta.length();
-            let reach = if matches!(target, DigTarget::Shovel(_)) {
-                1.6256
-            } else {
-                2.54
-            };
-            if distance > reach || distance < 0.01 {
-                return None;
-            }
-            let direction = Dir3::new(delta).ok()?;
-            let dot = direction.dot(forward);
-            if (!matches!(target, DigTarget::Hidden(_)) && dot < 0.85)
-                || spatial
-                    .cast_ray(
-                        eye,
-                        direction,
-                        (distance - 0.12).max(0.),
-                        true,
-                        &super::solids([owner]),
-                    )
-                    .is_some()
-            {
-                return None;
-            }
-            Some((dot, distance, e, target, pose.translation, provenance))
-        })
-        .max_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.total_cmp(&a.1)));
-    let Some((_, _, entity, target, position, provenance)) = candidate else {
+    let Some((entity, target, pose, _, _, provenance)) = focus.target.and_then(|e| targets.get(e).ok()) else {
         return;
     };
-    focus.target = Some(entity);
+    let position = pose.translation;
     let key = settings.label(crate::input::Action::Interact);
     focus.prompt = match target {
         DigTarget::Shovel(_) => format!("Press {key} to take shovel"),
