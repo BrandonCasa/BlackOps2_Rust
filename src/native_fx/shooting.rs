@@ -23,6 +23,16 @@ struct Sockets {
     brass: Option<Entity>,
 }
 
+#[derive(Component)]
+pub(super) struct ViewmodelFx;
+
+#[derive(Component)]
+struct StaffGlow {
+    socket: Entity,
+    effect: &'static str,
+    active: Option<(Entity, u32)>,
+}
+
 #[derive(Deserialize)]
 pub(super) struct TracerDefinition {
     kind: String,
@@ -64,7 +74,7 @@ pub(super) fn install(app: &mut App) {
         .add_observer(bind_sockets)
         .add_systems(
             Update,
-            (shots, animate_tracers)
+            (staff_glows, shots, animate_tracers)
                 .chain()
                 .after(crate::presentation::PresentationAnimation)
                 .before(super::spawn)
@@ -86,8 +96,10 @@ fn bind_sockets(
         return;
     }
     let mut sockets = Sockets::default();
+    let mut crystal = None;
     for child in children.iter_descendants(event.entity) {
         match names.get(child).map(Name::as_str) {
+            Ok("tag_crystal") => crystal = Some(child),
             Ok("tag_flash") => sockets.flash = Some(child),
             Ok("tag_flash1") if rig.left => sockets.flash = Some(child),
             Ok("tag_flash_alt") => sockets.alternate = Some(child),
@@ -96,7 +108,68 @@ fn bind_sockets(
             _ => {}
         }
     }
+    let flash = sockets.flash;
     commands.entity(event.entity).insert(sockets);
+    let (socket, effect) = match rig.weapon.0.as_str() {
+        "weapon.staff_air_zm" | "weapon.staff_air_upgraded_zm" =>
+            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_air_glow"),
+        "weapon.staff_lightning_zm" | "weapon.staff_lightning_upgraded_zm" =>
+            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_elec_glow"),
+        "weapon.staff_fire_zm" | "weapon.staff_fire_upgraded_zm" =>
+            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_fire_glow"),
+        "weapon.staff_water_zm" | "weapon.staff_water_upgraded_zm" =>
+            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_ice_glow"),
+        "weapon.staff_revive_zm" => (flash, "maps/zombie_tomb/fx_tomb_elem_reveal_glow"),
+        _ => return,
+    };
+    if let Some(socket) = socket {
+        commands.entity(event.entity).insert(StaffGlow {
+            socket,
+            effect,
+            active: None,
+        });
+    }
+}
+
+fn viewmodel_fx(
+    commands: &mut Commands,
+    effect: &str,
+    tag: Entity,
+    offset: [f32; 3],
+    scale: f32,
+) -> Entity {
+    let local = crate::rendering::world::source_frame().inverse()
+        * Mat4::from_translation(native(offset))
+        * Mat4::from_scale(Vec3::splat(scale));
+    let emitter = super::attach(commands, effect, tag, Transform::from_matrix(local));
+    commands.entity(emitter).insert(ViewmodelFx);
+    emitter
+}
+
+fn staff_glows(
+    mut commands: Commands,
+    mut rigs: Query<(&Rig, &ChildOf, &Visibility, &mut StaffGlow)>,
+    views: Query<&Visibility>,
+    inventories: Query<&crate::weapons::WeaponInventory>,
+) {
+    for (rig, parent, visible, mut glow) in &mut rigs {
+        let charge = inventories.get(rig.owner).ok().filter(|inventory| {
+            rig.ready && rig.attached && *visible != Visibility::Hidden
+                && views.get(parent.parent()).is_ok_and(|v| *v != Visibility::Hidden)
+                && inventory.active().is_some_and(|w| w.definition == rig.weapon && w.magazine > 0)
+        }).map(|inventory| inventory.charge_level);
+        if glow.active.map(|(_, level)| level) == charge {
+            continue;
+        }
+        if let Some((emitter, _)) = glow.active.take() {
+            commands.entity(emitter).try_despawn();
+        }
+        if let Some(level) = charge {
+            let scale = (1. + level as f32 * 0.25) / 16.;
+            let emitter = viewmodel_fx(&mut commands, glow.effect, glow.socket, [0.; 3], scale);
+            glow.active = Some((emitter, level));
+        }
+    }
 }
 
 fn socket_pose(
@@ -162,18 +235,15 @@ fn shots(
                         || sockets.brass.is_some())
             })
             .map(|(_, sockets, _)| sockets);
-        let flash = sockets
-            .filter(|_| muzzle.is_some() || tracer.is_some())
-            .and_then(|sockets| {
-                let tag = if effects.alternate_flash {
-                    sockets.alternate.or(sockets.flash)
-                } else {
-                    sockets.flash
-                };
-                socket_pose(tag, &poses, effects.flash_offset)
-            });
-        if let (Some(effect), Some(pose)) = (muzzle, flash) {
-            super::emit(&mut commands, effect, pose);
+        let flash = sockets.and_then(|sockets| {
+            if effects.alternate_flash {
+                sockets.alternate.or(sockets.flash)
+            } else {
+                sockets.flash
+            }
+        });
+        if let (Some(effect), Some(tag)) = (muzzle, flash) {
+            viewmodel_fx(&mut commands, effect, tag, effects.flash_offset, 1.);
         }
         if let (Some(effect), Some(sockets)) = (shell, sockets)
             && let Some(mut pose) = socket_pose(sockets.brass, &poses, effects.shell_offset)
@@ -197,7 +267,8 @@ fn shots(
         if *count != 0 {
             continue;
         }
-        let start = flash.map_or(shot.origin, |pose| pose.translation);
+        let start = socket_pose(flash, &poses, effects.flash_offset)
+            .map_or(shot.origin, |pose| pose.translation);
         if start.distance(end) <= 5. * 0.0254 {
             continue;
         }
@@ -213,6 +284,7 @@ fn shots(
             Visibility::Inherited,
             Aabb::default(),
             NativeEffectDraw {
+                viewmodel: false,
                 geometry: geometries.add(NativeEffectGeometry {
                     layout: crate::rendering::native_effect::NativeEffectVertexLayout::Packed32,
                     vertices: Vec::new(),
