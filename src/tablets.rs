@@ -442,7 +442,10 @@ pub(crate) fn interact(
         (Target::Church, 3) => "take cleansed tablet",
         (Target::Bunker, 4) => "return cleansed tablet",
         (Target::Bunker, 6) if tablet.beacon.is_some() => "claim G-Strike",
-        _ => "tablet ritual in progress",
+        _ => {
+            focus.prompt = "Tablet ritual in progress".into();
+            return;
+        }
     };
     focus.prompt = format!(
         "Press {} to {action}",
