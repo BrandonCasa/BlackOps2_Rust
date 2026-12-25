@@ -1,4 +1,4 @@
-"""Restore native RGBA channels and complete mip chains from the pinned source SDK."""
+"""Read original fastfile and iPak textures and complete mip chains from the pinned source SDK."""
 import argparse
 import hashlib
 import io
@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 
-SOURCE_ZONES = ("code_post_gfx_zm", "common_zm", "patch_zm", "zm_tomb", "zm_tomb_patch")
+SOURCE_ZONES = ("code_post_gfx_zm", "dlc4_load_zm", "common_zm", "patch_zm", "zm_tomb", "zm_tomb_patch")
 
 
 def source_walks(zone, current=None):
@@ -69,7 +69,7 @@ def _write(path, data, write):
     return changed
 
 
-def _sources(walks, assets):
+def _sources(walks):
     from scripts.cod.t6 import ipak
     from scripts.cod.t6.dumpers.image import LOADDEF, NOMIPMAPS, CUBEMAP, VOLMAP
 
@@ -85,13 +85,8 @@ def _sources(walks, assets):
             head = LOADDEF.unpack_from(raw) if raw is not None and len(raw) >= LOADDEF.size else None
             fmt = head[2] if head else None
             streamed = bool(record["streamedPartCount"])
-            destination = assets / "images" / (asset.name.replace("*", "_") + ".dds")
             selected[asset.name] = None
             unavailable.pop(asset.name, None)
-            # Legacy DDS cubes can have flipped faces or missing mips.
-            cubemap = head is not None and bool(head[1] & CUBEMAP)
-            if fmt != 28 and not cubemap and (not streamed or destination.is_file()):
-                continue
             item = {"name": asset.name, "source_zone": str(walk.path), "format": fmt,
                     "width": record["width"], "height": record["height"]}
             if head and head[3]:
@@ -162,7 +157,7 @@ def stage_source_images(walks, assets, *, write=True):
     from PIL import Image
 
     assets = Path(assets)
-    sources, zones, unavailable = _sources(walks, assets)
+    sources, zones, unavailable = _sources(walks)
     images = []
     for source in sources:
         path = assets / "images" / (source["name"].replace("*", "_") + ".dds")

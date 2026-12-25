@@ -1,113 +1,97 @@
-"""Restore the Origins FX dependency closure and original CreateFX placements."""
+"""Resolve the tracked Origins FX catalog against the installed zones and renderer."""
 import argparse
+import csv
 import json
-import re
-import shutil
 from pathlib import Path
 
+import export_fx_shaders
 
-def export(research: Path, checkout: Path):
-    path = checkout / "gameplay/origins/fx_catalog.json"
-    catalog = json.loads(path.read_text())
-    sources = {}
-    for source in sorted((research / "rust-pack-20261012/native/assets/fx").glob("*.json")):
-        record = json.loads(source.read_text())
-        if not record["reference"]:
-            sources[record["name"].lstrip(",")] = (source, record["data"])
-    scripts = research / "source/client-tomb/clientscripts/mp"
-    names = dict(re.findall(
-        r'level\._effect\["([^"]+)"\] = loadfx\( "([^"]+)" \)',
-        (scripts / "zm_tomb_fx.csc").read_text(),
-    ))
-    createfx = (scripts / "createfx/zm_tomb_fx.csc").read_text()
-    blocks = re.split(r'ent = clientscripts\\mp\\_fx::create(oneshoteffect|exploder)\( "([^"]+)" \);', createfx)
-    placements = []
-    for kind, key, body in zip(blocks[1::3], blocks[2::3], blocks[3::3]):
-        def field(name):
-            return re.search(r'ent.v\["' + name + r'"\] = ([^;]+);', body)[1]
 
-        def vector(value):
-            match = re.fullmatch(r'\( ([^()]+) \)', value)
-            if match:
-                return [float(v) for v in match[1].split(",")]
-            match = re.fullmatch(r'vectorscale\( \( ([^()]+) \), ([^()]+) \)', value)
-            assert match, value
-            return [float(v) * float(match[2]) for v in match[1].split(",")]
-
-        placements.append({
-            "name": names[key], "origin": vector(field("origin")),
-            "angles": vector(field("angles")), "start_time": float(field("delay")),
-            "exploder": int(field("exploder")) if kind == "exploder" else None,
-        })
-    assert len(placements) == 585, "Original Origins CreateFX placement count changed"
-    required = set(catalog["effects"]) | {p["name"] for p in placements}
-    weapons = json.loads((checkout / "target/assets/source-weapons.json").read_text())
+def dependencies(catalog, weapons, tracers):
+    placements = catalog["map_effects"]
+    if len(placements) != 585:
+        raise ValueError(f"Expected 585 Origins CreateFX placements, found {len(placements)}")
+    required = {p["name"] for p in placements}
+    for row in catalog["impact_rows"]:
+        for kind in ("flesh", "nonflesh"):
+            required.update(name for name in row[kind] if name)
     for weapon in weapons.values():
-        required.update(
-            weapon["info"][key].lstrip(",")
-            for key in ("viewFlashEffect", "viewShellEjectEffect", "viewLastShotEjectEffect",
-                        "meleeImpactEffect", "meleeImpactNoBloodEffect")
-            if weapon["info"].get(key)
-        )
-    for script in scripts.rglob("*.csc"):
-        required.update(n for n in re.findall(r'loadfx\(\s*"([^"]+)"', script.read_text()) if n in sources)
-    missing = []
-    for source in (checkout / "src").rglob("*.rs"):
-        text = source.read_text()
-        for name in re.findall(r'"((?:maps|weapon|misc|impacts|vehicle|explosions|env|system)/[^"\n]+)"', text):
-            if name in sources:
-                required.add(name)
-            elif "{" not in name and not name.endswith("_") and "/fx_" in name:
-                missing.append((str(source.relative_to(checkout)), name))
-    assert not missing, f"Runtime FX definitions missing: {missing}"
+        info = weapon["info"]
+        required.update(info[key] for key in (
+            "viewFlashEffect", "viewShellEjectEffect", "viewLastShotEjectEffect",
+            "meleeImpactEffect", "meleeImpactNoBloodEffect",
+        ) if info.get(key))
 
-    def ensure_material(material):
-        material = material.lstrip(",")
-        destination = checkout / "target/assets/materials" / (material.replace("*", "_") + ".json")
-        if not destination.is_file():
-            definitions = [research / "evidence/rendering-20261012/source/all" / zone / "materials" / (material + ".json")
-                           for zone in ("code_post_gfx_zm", "common_zm", "patch_zm", "zm_tomb", "zm_tomb_patch")]
-            source_material = next((p for p in reversed(definitions) if p.is_file()), None)
-            assert source_material, material
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source_material, destination)
-        catalog["materials"].setdefault(material, {})
-
-    added = []
-    pending = list(required)
-    visited = set()
-    while pending:
-        name = pending.pop().lstrip(",")
-        if name in visited:
-            continue
-        visited.add(name)
-        source, effect = sources[name]
-        if name not in catalog["effects"]:
-            catalog["effects"][name] = effect
-            catalog["source_files"][name] = source.name
-            added.append(name)
-        for element in catalog["effects"][name]["elements"]:
-            pending.extend(element[k] for k in ("effect_attached", "effect_emitted", "effect_on_death", "effect_on_impact") if element[k])
-            for visual in element["visuals"]:
-                if not visual:
-                    continue
+    materials = {t["material"] for t in tracers.values()}
+    particles, models = set(), set()
+    for effect in catalog["effects"].values():
+        for element in effect["elements"]:
+            required.update(element[key] for key in (
+                "effect_attached", "effect_emitted", "effect_on_death", "effect_on_impact",
+            ) if element[key])
+            for visual in filter(None, element["visuals"]):
                 if visual.get("effect"):
-                    pending.append(visual["effect"])
-                for material in ([visual["material"]] if visual.get("material") else visual.get("decal_materials") or []):
-                    ensure_material(material)
-    for tracer in json.loads((checkout / "gameplay/origins/tracers.json").read_text()).values():
-        ensure_material(tracer["material"])
-    catalog["map_effects"] = placements
-    catalog["effects"] = dict(sorted(catalog["effects"].items()))
-    catalog["materials"] = dict(sorted(catalog["materials"].items()))
-    path.write_text(json.dumps(catalog, separators=(",", ":"), allow_nan=False) + "\n")
-    print(json.dumps({"effects": len(catalog["effects"]), "materials": len(catalog["materials"]),
-                      "ambient_placements": sum(p["exploder"] is None for p in placements),
-                      "exploders": sum(p["exploder"] is not None for p in placements), "added": sorted(added)}))
+                    required.add(visual["effect"])
+                if visual.get("model"):
+                    models.add(visual["model"].lstrip(","))
+                if visual.get("material"):
+                    materials.add(visual["material"])
+                    if element["type"] <= 6:
+                        particles.add(visual["material"].lstrip(","))
+                materials.update(visual.get("decal_materials") or [])
+    missing = {name.lstrip(",") for name in required} - catalog["effects"].keys()
+    if missing:
+        raise ValueError(f"Missing FX definitions in fx_catalog.json: {sorted(missing)}")
+    missing = {name.lstrip(",") for name in materials} - catalog["materials"].keys()
+    if missing:
+        raise ValueError(f"Missing FX materials in fx_catalog.json: {sorted(missing)}")
+    return particles, models
+
+
+def export(assets, oat, reports):
+    # The catalog includes authored edits and the recovered CreateFX placements.
+    # Cargo stages this same file. Neither the catalog nor embedded shaders are build outputs.
+    catalog = json.loads((assets / "fx_catalog.json").read_bytes())
+    weapons = json.loads((assets / "source-weapons.json").read_bytes())
+    tracers = Path(__file__).resolve().parents[1] / "gameplay/origins/tracers.json"
+    particles, models = dependencies(catalog, weapons, json.loads(tracers.read_bytes()))
+
+    installed = set()
+    for zone in ("code_post_gfx_zm", "common_zm", "patch_zm", "zm_tomb", "zm_tomb_patch"):
+        manifest = oat / zone / "zone_source" / (zone + ".zone")
+        with manifest.open(encoding="utf-8", newline="") as stream:
+            # fx,,name references another zone and does not define the effect.
+            installed.update(row[1] for row in csv.reader(stream) if len(row) == 2 and row[0] == "fx")
+    missing = catalog["effects"].keys() - installed
+    if missing:
+        raise ValueError(f"Required FX missing from installed zones: {sorted(missing)}")
+    for model in sorted(models):
+        for suffix in ("_lod0.glb", ".native_model"):
+            path = assets / "model_export" / (model + suffix)
+            if not path.is_file():
+                raise FileNotFoundError(f"Missing FX model: {path}")
+    families = set()
+    for name in catalog["materials"]:
+        path = assets / "materials" / (name.replace("*", "_") + ".json")
+        material = json.loads(path.read_bytes())
+        if name in particles:
+            families.add(material["techniqueSet"])
+        for texture in material["textures"]:
+            image = assets / "images" / (texture["image"].replace("*", "_") + ".ktx2")
+            if not image.is_file():
+                raise FileNotFoundError(f"FX material {name} requires {image}")
+
+    programs = export_fx_shaders.export(oat, reports / "fx-complete-shaders", families)
+    summary = {"effects": len(catalog["effects"]), "placements": len(catalog["map_effects"]),
+               "materials": len(catalog["materials"]), "models": len(models), "shader_programs": programs}
+    (reports / "fx-coverage.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(json.dumps(summary))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--research", type=Path, required=True)
+    parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--oat", type=Path, required=True)
+    parser.add_argument("--reports", type=Path, required=True)
     args = parser.parse_args()
-    export(args.research, Path(__file__).resolve().parent.parent)
+    export(args.assets, args.oat, args.reports)
