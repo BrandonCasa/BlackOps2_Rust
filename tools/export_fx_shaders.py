@@ -268,6 +268,15 @@ def export(research, checkout):
             body += "\n    result.flare_uv = input.uv;"
         body += "\n    return result;"
         pixel_body = pixel.translate()
+        if "resolved_scene" in pixel.texture_vars.values():
+            sample = "    // sample r1.xyzw, r0.zwzz, t0.xyzw, s0"
+            assert pixel_body.count(sample) == 1, family
+            pixel_body = pixel_body.replace(sample, """    // Fade refraction at the viewport boundary before sampling both depth and color.
+    let offset = r0.xy - r0.zw;
+    let edge = min(r0.zw, vec2<f32>(1.0) - r0.zw);
+    let fade = smoothstep(vec2<f32>(0.0), max(2.0 * abs(offset), frame.render_target_size.zw), edge);
+    r0 = vec4<f32>(r0.zw + offset * fade, r0.zw);
+""" + sample)
         if "superflare" in family:
             original_sample = "textureSample(secondary_map, secondary_sampler, ((input.v3).xyxx).xy)"
             assert pixel_body.count(original_sample) == 1, family
