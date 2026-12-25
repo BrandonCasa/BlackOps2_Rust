@@ -314,16 +314,17 @@ impl Barriers {
         }
     }
     pub fn release(&mut self, owner: Entity) {
-        for slots in self.owners.values_mut() {
-            for slot in slots {
-                if *slot == Some(owner) {
-                    *slot = None;
-                }
-            }
-        }
-        for boards in self.windows.values_mut() {
+        for (id, slots) in &mut self.owners {
+            // A board claim always holds an attack slot at the same window.
+            let Some(slot) = slots.iter_mut().find(|slot| **slot == Some(owner)) else {
+                continue;
+            };
+            *slot = None;
+            let Some(boards) = self.windows.get_mut(id) else {
+                continue;
+            };
             for b in boards {
-                if matches!(*b,BoardState::Reserved(e)|BoardState::Pulling(e,_) if e==owner) {
+                if matches!(*b, BoardState::Reserved(e) | BoardState::Pulling(e, _) if e == owner) {
                     *b = BoardState::Closed;
                 }
             }
