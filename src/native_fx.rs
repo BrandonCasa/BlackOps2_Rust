@@ -859,26 +859,30 @@ fn spawn(
                                 emitter.trail_points[i] = Some(pose.translation);
                                 particle.trail_start = Some(start);
                             }
-                            let (geometry, bounds, index_count) = geometry::quad(
-                                pose,
-                                pose.rotation * Vec3::Z,
-                                [127, 127, 127, 255],
-                                Affine2::IDENTITY,
-                                e.billboard_trim
-                                    .expect("billboard source trim is required")
-                                    .widths(),
-                            );
-                            commands.entity(particle_entity).insert((
-                                bounds,
-                                NativeEffectDraw {
-                                    geometry: geometries.add(geometry),
-                                    material: handle,
-                                    vertex_byte_offset: 0,
-                                    first_index: 0,
-                                    index_count,
-                                    sort_center: pose.translation,
-                                },
-                            ));
+                            // Spawn range is fixed at birth. Out-of-range sprites
+                            // still drive child effects but never need a draw.
+                            if visible {
+                                let (geometry, bounds, index_count) = geometry::quad(
+                                    pose,
+                                    pose.rotation * Vec3::Z,
+                                    [127, 127, 127, 255],
+                                    Affine2::IDENTITY,
+                                    e.billboard_trim
+                                        .expect("billboard source trim is required")
+                                        .widths(),
+                                );
+                                commands.entity(particle_entity).insert((
+                                    bounds,
+                                    NativeEffectDraw {
+                                        geometry: geometries.add(geometry),
+                                        material: handle,
+                                        vertex_byte_offset: 0,
+                                        first_index: 0,
+                                        index_count,
+                                        sort_center: pose.translation,
+                                    },
+                                ));
+                            }
                         }
                     }
                 }
@@ -1512,7 +1516,7 @@ fn animate(
         *geometries
             .get_mut(&draw.geometry)
             .expect("particle owns its native geometry") = updated;
-        draw.index_count = if p.visible { index_count } else { 0 };
+        draw.index_count = index_count;
         draw.sort_center = pose.translation;
         if let Some(mut bounds) = bounds {
             *bounds = updated_bounds;
