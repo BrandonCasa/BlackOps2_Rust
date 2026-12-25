@@ -47,6 +47,7 @@ fn setup(
         DamageEdge,
         ImageNode {
             image: native::load_image(&server, image),
+            image_mode: NodeImageMode::Stretch,
             color: Color::NONE,
             ..default()
         },
