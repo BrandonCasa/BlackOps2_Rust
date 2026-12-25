@@ -1447,6 +1447,13 @@ impl WeaponInventory {
             _ => 1.,
         }
     }
+    pub(crate) fn owns_staff(&self, id: &str) -> bool {
+        self.owned().any(|(_, weapon)| weapon.definition.0 == id)
+            || self
+                .staff_backup
+                .as_ref()
+                .is_some_and(|weapon| weapon.definition.0 == id)
+    }
     pub fn exchange_staff(
         &mut self,
         definition: &WeaponDefinition,

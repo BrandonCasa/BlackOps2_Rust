@@ -115,11 +115,17 @@ fn setup(
             }
         }
     }
+    let gramophone =
+        crate::assets::native_scene(&game, "p6_zm_tm_gramophone").expect("Gramophone scene");
     for (index, position) in source::GRAMOPHONES.iter().enumerate() {
+        let yaw = [283.8_f32, 173.4, 273.8, 7., 277.4][index];
         commands.spawn((
             SessionEntity,
             Target::Gramophone(index),
-            Transform::from_translation(Vec3::from_array(*position)),
+            WorldAssetRoot(server.load(gramophone.clone())),
+            Visibility::Hidden,
+            Transform::from_translation(Vec3::from_array(*position))
+                .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
         ));
     }
     for i in 0..4 {
@@ -243,14 +249,7 @@ fn tick(
         portals.opening_stairs -= dt;
         if portals.opening_stairs <= 0. {
             portals.excavation_open = true;
-            access.open.extend(
-                game.content
-                    .zone_connections
-                    .iter()
-                    .filter(|c| c.id.0.starts_with("connection.activate_zone_crypt."))
-                    .map(|c| c.id.clone()),
-            );
-            access.refresh(&game.content);
+            access.set_flag(&game.content, &game.access, "activate_zone_crypt");
             for (entity, brush) in &brushes {
                 if game
                     .environment
@@ -380,6 +379,7 @@ pub(crate) fn interact(
                 }
                 if pressed && !busy {
                     portals.gramophone = None;
+                    commands.entity(entity).insert(Visibility::Hidden);
                     crafting.gramophone = true;
                     if *index > 0 {
                         portals.entrances[*index - 1] = PortalPhase::Closing(CLOSE_SECONDS);
@@ -413,6 +413,7 @@ pub(crate) fn interact(
             }
             crafting.gramophone = false;
             portals.gramophone = Some(*index);
+            commands.entity(entity).insert(Visibility::Inherited);
             let song = [
                 "mus_gramophone_electric",
                 "mus_gramophone_fire",
@@ -436,14 +437,12 @@ pub(crate) fn interact(
                 }
             } else {
                 portals.entrances[*index - 1] = PortalPhase::Opening(OPEN_SECONDS);
-                access.activated.extend(
-                    game.content
-                        .zones
-                        .iter()
-                        .filter(|z| z.id.0.starts_with("zone.chamber_"))
-                        .map(|z| z.id.clone()),
-                );
-                access.refresh(&game.content);
+                // The chamber is disconnected from the surface. Give the graph one
+                // entry point and open its authored links for neighboring spawns.
+                access
+                    .activated
+                    .insert(crate::origins::ZoneId("zone.chamber_0".into()));
+                access.set_flag(&game.content, &game.access, "activate_zone_chamber");
             }
             focus.accepted += 1;
         }

@@ -5,7 +5,7 @@ use crate::{
     input::GameInput,
     interactions::{InteractionFocus, InteractionRejection},
     life::{LifeState, Vitality},
-    origins::content::WeaponId,
+    origins::content::{DamageCategory, WeaponId},
     player::Player,
     weapons::{AmmoSnapshot, WeaponAction, WeaponInventory},
 };
@@ -23,6 +23,103 @@ const BOX_POSITIONS: [[f32; 3]; 6] = [
 ];
 const BOX_GENERATORS: [u32; 6] = [3, 1, 2, 4, 5, 6];
 const BOX_YAWS: [f32; 6] = [0., 0., 90., 0., 90., 285.];
+// The scene pivot is inside the excavation's player clip. Aim at the front rollers.
+pub(crate) const PACK_TRAY: Vec3 = Vec3::new(0., 0.8, 0.61);
+
+#[derive(Component, Default)]
+#[require(crate::animation::SceneClips)]
+struct PackVisual {
+    assembled: usize,
+    parts: [Option<AnimationNodeIndex>; 6],
+    pickup: Option<Entity>,
+}
+
+fn present_pack(
+    mut commands: Commands,
+    game: Res<GameDefinition>,
+    stations: Res<Stations>,
+    generators: Res<crate::generators::Generators>,
+    mut assets: crate::animation::ClipAssets,
+    mut machine: Query<(
+        Entity,
+        &mut PackVisual,
+        &WorldAssetRoot,
+        &mut crate::animation::SceneClips,
+        &mut AnimationPlayer,
+        &mut AnimationGraphHandle,
+    )>,
+) {
+    let Ok((entity, mut visual, source, mut clips, mut player, mut graph)) = machine.single_mut()
+    else {
+        return;
+    };
+    if !clips.ready {
+        return;
+    }
+    match &stations.upgrade {
+        UpgradePhase::Ready { weapon, .. } if visual.pickup.is_none() => {
+            let pickup = game
+                .content
+                .weapons
+                .iter()
+                .find(|d| d.id == *weapon)
+                .and_then(|d| d.pickup.as_ref())
+                .expect("Pack-a-Punch weapon pickup");
+            let scene = game
+                .content
+                .presentations
+                .iter()
+                .find(|p| p.id == *pickup)
+                .and_then(|p| p.scene.as_ref())
+                .expect("Pack-a-Punch weapon model");
+            visual.pickup = Some(
+                commands
+                    .spawn((
+                        ChildOf(entity),
+                        WorldAssetRoot(assets.server.load(scene.clone())),
+                        Transform::from_translation(PACK_TRAY),
+                        Visibility::Inherited,
+                    ))
+                    .id(),
+            );
+            crate::audio::emit(
+                &mut commands,
+                "zmb_perks_packa_ready",
+                crate::audio::SoundSource::attached(entity),
+            );
+        }
+        UpgradePhase::Ready { .. } => {}
+        _ => {
+            if let Some(pickup) = visual.pickup.take() {
+                commands.entity(pickup).despawn();
+            }
+        }
+    }
+    let count = generators.active_count();
+    if visual.assembled == count {
+        return;
+    }
+    let scene = source.0.path().expect("Pack-a-Punch scene");
+    let paths = &game.scene_animations[scene.path().to_str().expect("Pack-a-Punch scene path")];
+    // Each clip drives a different joint. Keep earlier pieces in their final poses.
+    while visual.assembled != count {
+        let (part, action, next) = if count > visual.assembled {
+            (visual.assembled, "packapunch", visual.assembled + 1)
+        } else {
+            (visual.assembled - 1, "pack_return", visual.assembled - 1)
+        };
+        let name = format!("fxanim_zom_tomb_{action}_pc{}_anim", part + 1);
+        let path = paths[&name].as_deref().expect("Pack-a-Punch piece clip");
+        let Some((node, _)) = clips.node(path, &mut graph, &mut assets) else {
+            return;
+        };
+        if let Some(old) = visual.parts[part].replace(node) {
+            player.stop(old);
+        }
+        player.start(node);
+        visual.assembled = next;
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum BoxPose {
@@ -284,7 +381,10 @@ pub struct StationPlugin;
 impl Plugin for StationPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Stations>()
-            .add_systems(Update, present_boxes.run_if(in_state(GameState::Playing)))
+            .add_systems(
+                Update,
+                (present_boxes, present_pack).run_if(in_state(GameState::Playing)),
+            )
             .add_systems(
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
@@ -328,10 +428,16 @@ fn setup(
                 ));
             });
     }
+    let scene = crate::assets::native_scene(&game, "p6_zm_tm_packapunch")
+        .expect("Origins Pack-a-Punch model");
     commands.spawn((
         Station::PackAPunch,
         SessionEntity,
-        Transform::from_xyz(-0.1397, 8.5217, 0.2159),
+        PackVisual::default(),
+        WorldAssetRoot(server.load(scene.clone())),
+        Transform::from_xyz(-0.1397, 8.5217, 0.2159)
+            .with_rotation(Quat::from_rotation_y(270_f32.to_radians())),
+        Visibility::Inherited,
     ));
 }
 fn tick(
@@ -575,7 +681,10 @@ pub(crate) fn interact(
                     return None;
                 }
             }
-            let delta = transform.translation + Vec3::Y * 0.8 - origin;
+            let delta = match station {
+                Station::PackAPunch => transform.transform_point(PACK_TRAY),
+                Station::Box(_) => transform.translation + Vec3::Y * 0.8,
+            } - origin;
             let distance = delta.length();
             let direction = Dir3::new(delta).ok()?;
             if distance > 2.2
@@ -733,9 +842,28 @@ pub(crate) fn interact(
                     focus.rejection = Some(InteractionRejection::NoPower);
                     return;
                 }
-                let current = inventory.definition(&definition.content.weapons);
+                // The upgrade links on elemental staffs and fists belong to the quest.
+                let current = inventory
+                    .definition(&definition.content.weapons)
+                    .filter(|d| {
+                        matches!(
+                            d.category,
+                            DamageCategory::Bullet | DamageCategory::Explosive
+                        ) && d.pickup.is_some()
+                    });
                 let repeat =
                     current.is_some_and(|d| attachments(&d.id).1.len() > 1 && d.upgraded.is_none());
+                let Some(weapon) = current.and_then(|d| {
+                    if repeat {
+                        Some(&d.id)
+                    } else {
+                        d.upgraded.as_ref()
+                    }
+                }) else {
+                    focus.prompt = "This weapon cannot be Pack-a-Punched".into();
+                    focus.rejection = Some(InteractionRejection::Unavailable);
+                    return;
+                };
                 let price = if repeat { 2000 } else { 5000 };
                 focus.prompt = format!("Press {key} to Pack-a-Punch [Cost: {price}]");
                 if !pressed {
@@ -745,17 +873,6 @@ pub(crate) fn interact(
                     focus.rejection = Some(InteractionRejection::Busy);
                     return;
                 }
-                let upgraded = current.and_then(|d| {
-                    if repeat {
-                        Some(d.id.clone())
-                    } else {
-                        d.upgraded.clone()
-                    }
-                });
-                let Some(weapon) = upgraded else {
-                    focus.rejection = Some(InteractionRejection::Unavailable);
-                    return;
-                };
                 let old_ammo = current.and_then(|d| inventory.ammo_snapshot(d));
                 let previous = inventory.attachment().to_string();
                 let result = session
@@ -765,7 +882,7 @@ pub(crate) fn interact(
                             .map_err(|_| InteractionRejection::Busy)
                     })
                     .map(|_| {
-                        let (default, addons) = attachments(&weapon);
+                        let (default, addons) = attachments(weapon);
                         let selected = if repeat {
                             loop {
                                 let selected = addons[session.random() as usize % addons.len()];
@@ -805,9 +922,14 @@ pub(crate) fn interact(
                                 let _ = inventory.grant(fists);
                             }
                         }
+                        crate::audio::emit(
+                            &mut commands,
+                            "zmb_perks_packa_upgrade",
+                            crate::audio::SoundSource::attached(entity),
+                        );
                         stations.upgrade = UpgradePhase::Processing {
                             owner: player_entity,
-                            weapon,
+                            weapon: weapon.clone(),
                             remaining: 3.35,
                         };
                         stations.purchases += 1;

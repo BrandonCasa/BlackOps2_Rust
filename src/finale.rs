@@ -83,7 +83,7 @@ impl FistSoul {
     }
 }
 #[derive(Component)]
-struct FistReward {
+pub(crate) struct FistReward {
     owner: Entity,
 }
 #[derive(Component)]
@@ -254,13 +254,20 @@ fn fists(
             crate::audio::SoundSource::World(pose.translation),
         );
         if fists.souls == 20 {
+            let enemy = game
+                .content
+                .enemies
+                .iter()
+                .find(|enemy| enemy.id == zombie.definition)
+                .expect("native fist soul actor definition");
+            let feet = pose.translation - crate::enemies::body_center(enemy, zombie.crawler());
             let reward = commands
                 .spawn((
                     SessionEntity,
                     FistReward {
                         owner: hit.impact.attacker,
                     },
-                    Transform::from_translation(pose.translation + Vec3::Y * 1.27),
+                    Transform::from_translation(feet + Vec3::Y * 1.27),
                     Visibility::Inherited,
                 ))
                 .id();

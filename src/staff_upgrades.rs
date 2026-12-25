@@ -23,6 +23,28 @@ pub const WEAPONS: [&str; 4] = [
     "weapon.staff_air_zm",
     "weapon.staff_lightning_zm",
 ];
+pub(crate) const RECIPES: [&str; 4] = [
+    "elemental_staff_fire",
+    "elemental_staff_water",
+    "elemental_staff_air",
+    "elemental_staff_lightning",
+];
+// The craftable_staff_model poses are separate from the lower use triggers.
+const PEDESTALS: [(Vec3, [f32; 3]); 4] = [
+    (
+        Vec3::new(4.266184, -17.765776, -5.59689),
+        [345.447, 55.307, 0.713097],
+    ),
+    (
+        Vec3::new(-1.671066, -17.84223, -6.888226),
+        [345., 105.7, 0.],
+    ),
+    (
+        Vec3::new(-4.290314, -17.77492, -5.576062),
+        [346., 133.2, 0.],
+    ),
+    (Vec3::new(1.61798, -17.80413, -6.872478), [345.1, 77.6, 0.]),
+];
 const CHARGERS: [Vec3; 4] = [
     Vec3::new(256.6416, -9.179052, 207.057752),
     Vec3::new(268.6304, -9.230106, 195.06946),
@@ -45,13 +67,27 @@ pub struct StaffUpgrades {
     reload_ready: [bool; 4],
     arrivals: Vec<(usize, f32)>,
 }
+impl StaffUpgrades {
+    pub(crate) fn weapon(&self, index: usize) -> &'static str {
+        if self.charged[index] {
+            [
+                "weapon.staff_fire_upgraded_zm",
+                "weapon.staff_water_upgraded_zm",
+                "weapon.staff_air_upgraded_zm",
+                "weapon.staff_lightning_upgraded_zm",
+            ][index]
+        } else {
+            WEAPONS[index]
+        }
+    }
+}
 #[derive(Component)]
 pub(crate) enum Target {
     Lever(usize),
     Charger(usize),
 }
 #[derive(Component)]
-struct Orb(usize);
+pub(crate) struct Orb(pub(crate) usize);
 #[derive(Component, Default)]
 struct OrbPresentation {
     glow: Option<Entity>,
@@ -77,10 +113,13 @@ struct OrbTransit {
 }
 #[derive(Component)]
 struct Disc(usize);
-#[derive(Component, Default)]
+#[derive(Component)]
+struct StaffModel(usize);
+#[derive(Component)]
 struct ChargerPresentation {
     phase: u8,
-    model: Option<Entity>,
+    model: Entity,
+    pedestal: Transform,
     glow: Option<Entity>,
     sound: Option<Entity>,
 }
@@ -88,6 +127,7 @@ pub struct StaffUpgradePlugin;
 impl Plugin for StaffUpgradePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<StaffUpgrades>()
+            .add_observer(attach_staff_parts)
             .add_systems(
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
@@ -142,11 +182,35 @@ fn setup(
         ));
     }
     for index in 0..4 {
+        let family = ["fire", "water", "air", "bolt"][index];
+        let asset = format!("t6_wpn_zmb_staff_{family}_world");
+        let scene = crate::assets::native_scene(&game, &asset).expect("staff world model");
+        let (point, [pitch, yaw, roll]) = PEDESTALS[index];
+        let pedestal = Transform::from_translation(point)
+            .with_rotation(crate::staff_puzzles::native_rotation(pitch, yaw, roll));
+        let model = commands
+            .spawn((
+                SessionEntity,
+                StaffModel(index),
+                WorldAssetRoot(server.load(scene.clone())),
+                pedestal,
+                Visibility::Hidden,
+            ))
+            .id();
+        let pitch = [344.8, 345.1, 344.9, 345.9][index];
+        let yaw = if index == 2 { 0. } else { 270. };
         commands.spawn((
             SessionEntity,
             Target::Charger(index),
-            ChargerPresentation::default(),
-            Transform::from_translation(CHARGERS[index]),
+            ChargerPresentation {
+                phase: 0,
+                model,
+                pedestal,
+                glow: None,
+                sound: None,
+            },
+            Transform::from_translation(CHARGERS[index])
+                .with_rotation(crate::staff_puzzles::native_rotation(pitch, yaw, 0.)),
             SoulCollector {
                 radius: 76.2,
                 collected: 0,
@@ -223,11 +287,55 @@ fn setup(
         }
     }
 }
-fn charger_presentation(
+fn attach_staff_parts(
+    event: On<bevy::world_serialization::WorldInstanceReady>,
     mut commands: Commands,
+    staffs: Query<&StaffModel>,
     state: Res<StaffUpgrades>,
     game: Res<crate::assets::GameDefinition>,
     server: Res<AssetServer>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+) {
+    let Ok(staff) = staffs.get(event.entity) else {
+        return;
+    };
+    let id = state.weapon(staff.0);
+    let definition = game
+        .content
+        .weapons
+        .iter()
+        .find(|w| w.id.0 == id)
+        .expect("staff definition");
+    // The exported world model is only the shaft. Its sockets are in source axes
+    // and already inherit the scene's inch-to-metre scale.
+    for (tag, model) in &definition.world_parts {
+        let socket = children
+            .iter_descendants(event.entity)
+            .find(|&e| names.get(e).is_ok_and(|name| name.as_str() == tag))
+            .expect("staff world socket");
+        let scene = crate::assets::native_scene(&game, model).expect("staff attachment");
+        commands.spawn((
+            ChildOf(socket),
+            WorldAssetRoot(server.load(scene.clone())),
+            Transform::from_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+        ));
+    }
+}
+
+fn charger_presentation(
+    mut commands: Commands,
+    state: Res<StaffUpgrades>,
+    crafting: Res<crate::crafting::Crafting>,
+    quest: Res<MainQuest>,
+    game: Res<crate::assets::GameDefinition>,
+    server: Res<AssetServer>,
+    players: Query<&WeaponInventory, With<Player>>,
+    holders: Query<(&crate::main_quest::Target, &Transform)>,
+    mut models: Query<
+        (&mut Transform, &mut Visibility),
+        (Without<Target>, Without<crate::main_quest::Target>),
+    >,
     mut chargers: Query<(Entity, &Target, &Transform, &mut ChargerPresentation)>,
 ) {
     for (entity, target, pose, mut visual) in &mut chargers {
@@ -241,47 +349,47 @@ fn charger_presentation(
         } else {
             1
         };
-        if phase != visual.phase {
-            if let Some(model) = visual.model.take() {
-                commands.entity(model).try_despawn();
+        if let Ok((mut transform, mut visibility)) = models.get_mut(visual.model) {
+            let available = crafting.crafted.contains(RECIPES[*index])
+                && !players.iter().any(|w| w.owns_staff(state.weapon(*index)));
+            let mut display = if phase > 0 { *pose } else { visual.pedestal };
+            if quest.placed.contains(&ELEMENTS[*index])
+                && let Some((_, holder)) = holders.iter().find(|(t, _)| {
+                    matches!(t,
+                    crate::main_quest::Target::Staff { index: slot, .. } if slot == index)
+                })
+            {
+                display = *holder
+                    * Transform::from_xyz(0.254, 1.2192, 0.)
+                        .with_rotation(Quat::from_rotation_z(15_f32.to_radians()));
             }
+            transform.set_if_neq(display);
+            visibility.set_if_neq(if available {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
+        if phase != visual.phase {
             if let Some(glow) = visual.glow.take() {
                 commands.entity(glow).try_despawn();
             }
             if let Some(sound) = visual.sound.take() {
                 commands.entity(sound).try_despawn();
             }
-            if phase > 0 {
-                let id = if phase == 2 {
-                    WEAPONS[*index].replace("_zm", "_upgraded_zm")
-                } else {
-                    WEAPONS[*index].into()
-                };
-                if let Some(weapon) = game.content.weapons.iter().find(|w| w.id.0 == id)
-                    && let Some(scene) = game
-                        .content
-                        .presentations
-                        .iter()
-                        .find(|p| Some(&p.id) == weapon.pickup.as_ref())
-                        .and_then(|p| p.scene.as_ref())
-                {
-                    visual.model = Some(
-                        commands
-                            .spawn((
-                                SessionEntity,
-                                WorldAssetRoot(server.load(scene.clone())),
-                                *pose,
-                            ))
-                            .id(),
-                    );
+            if phase == 2 {
+                if visual.phase == 1 {
+                    let scene = crate::assets::native_scene(&game, "t6_wpn_zmb_staff_upg_world")
+                        .expect("upgraded staff model");
+                    commands
+                        .entity(visual.model)
+                        .insert(WorldAssetRoot(server.load(scene.clone())));
                 }
-                if phase == 2 {
-                    visual.sound = Some(crate::audio::emit_loop(
-                        &mut commands,
-                        "zmb_squest_charge_soul_full_loop",
-                        crate::audio::SoundSource::attached(entity),
-                    ));
-                }
+                visual.sound = Some(crate::audio::emit_loop(
+                    &mut commands,
+                    "zmb_squest_charge_soul_full_loop",
+                    crate::audio::SoundSource::attached(entity),
+                ));
             }
             visual.phase = phase;
         }
@@ -747,7 +855,7 @@ pub(crate) fn interact(
                 return;
             }
             if state.inserted[*index] {
-                let id = WEAPONS[*index].replace("_zm", "_upgraded_zm");
+                let id = state.weapon(*index);
                 let Some(definition) = game.content.weapons.iter().find(|w| w.id.0 == id) else {
                     return;
                 };
@@ -765,11 +873,7 @@ pub(crate) fn interact(
                 }
                 state.arrivals.retain(|(i, _)| *i != *index);
             } else {
-                let expected = if state.charged[*index] {
-                    WEAPONS[*index].replace("_zm", "_upgraded_zm")
-                } else {
-                    WEAPONS[*index].to_string()
-                };
+                let expected = state.weapon(*index);
                 if !inventory
                     .active()
                     .is_some_and(|w| w.definition.0 == expected)

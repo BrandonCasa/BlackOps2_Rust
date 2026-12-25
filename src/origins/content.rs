@@ -59,6 +59,8 @@ pub struct WeaponDefinition {
     pub ads_presentation: Option<ContentId>,
     #[serde(default)]
     pub model_parts: Vec<WeaponModelPart>,
+    #[serde(skip)]
+    pub world_parts: Vec<(String, String)>,
     #[serde(default)]
     pub dual_weapon: Option<WeaponId>,
     #[serde(default)]

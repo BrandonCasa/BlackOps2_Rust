@@ -62,12 +62,6 @@ pub(crate) enum CraftTarget {
 }
 const SHIELD: &str = "tomb_shield_zm";
 const DRONE: &str = "equip_dieseldrone_zm";
-const STAFFS: &[(&str, &str)] = &[
-    ("elemental_staff_fire", "weapon.staff_fire_zm"),
-    ("elemental_staff_air", "weapon.staff_air_zm"),
-    ("elemental_staff_water", "weapon.staff_water_zm"),
-    ("elemental_staff_lightning", "weapon.staff_lightning_zm"),
-];
 fn part_id(name: &str) -> String {
     if let Some(family) = name.strip_suffix("_gem") {
         return format!("part.{family}.gem");
@@ -156,7 +150,7 @@ fn bind_parts(
     mut commands: Commands,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
-    parts: Query<(Entity, &CraftTarget, &Transform), Without<WorldAssetRoot>>,
+    parts: Query<(Entity, &CraftTarget, &Transform), (Added<CraftTarget>, Without<WorldAssetRoot>)>,
 ) {
     for (entity, target, pose) in &parts {
         let CraftTarget::Part(id) = target else {
@@ -256,6 +250,17 @@ pub(crate) fn interact(
     let candidate = targets
         .iter()
         .filter_map(|(entity, target, pose)| {
+            // Empty staff pedestals must not take focus from the quest holder.
+            if let CraftTarget::Bench(_, name) = target
+                && let Some(i) = crate::staff_upgrades::RECIPES
+                    .iter()
+                    .position(|r| *r == name.as_str())
+                && (upgrades.inserted[i]
+                    || quest.placed.contains(&crate::staff_upgrades::ELEMENTS[i])
+                    || inventory.owns_staff(upgrades.weapon(i)))
+            {
+                return None;
+            }
             if let CraftTarget::Part(id) = target {
                 if id.ends_with(".gem") {
                     let index = if id.contains("_fire.") {
@@ -497,38 +502,16 @@ pub(crate) fn interact(
                     owner,
                 );
             } else {
-                let Some((_, weapon)) = STAFFS.iter().find(|(family, _)| *family == recipe) else {
-                    return;
-                };
-                let Some(element) = crate::staff_upgrades::WEAPONS
+                let Some(element) = crate::staff_upgrades::RECIPES
                     .iter()
-                    .position(|w| w == weapon)
+                    .position(|family| *family == recipe)
                 else {
                     return;
                 };
-                if quest
-                    .placed
-                    .contains(&crate::staff_upgrades::ELEMENTS[element])
-                {
-                    focus.prompt = "Staff is placed for the main quest".into();
-                    return;
-                }
-                if upgrades.inserted[element] {
-                    focus.prompt = "Staff is charging in the Crazy Place".into();
-                    return;
-                }
-                let id = if upgrades.charged[element] {
-                    weapon.replace("_zm", "_upgraded_zm")
-                } else {
-                    (*weapon).to_string()
-                };
+                let id = upgrades.weapon(element);
                 let Some(d) = definition.content.weapons.iter().find(|d| d.id.0 == id) else {
                     return;
                 };
-                if inventory.owned().any(|(_, w)| w.definition == d.id) {
-                    focus.rejection = Some(InteractionRejection::Duplicate);
-                    return;
-                }
                 if inventory.exchange_staff(d).is_err() {
                     focus.rejection = Some(InteractionRejection::Busy);
                     return;

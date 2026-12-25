@@ -484,6 +484,7 @@ pub(crate) fn recover(
             &Transform,
             &Vitality,
             &crate::weapons::WeaponInventory,
+            &mut crate::crafting::BuildableInventory,
             Has<crate::perks::PerkDrinking>,
             Option<&crate::actions::HandReservation>,
         ),
@@ -493,7 +494,8 @@ pub(crate) fn recover(
     if !quest.enabled || quest.stage != QuestStage::RecoverDrone || focus.target.is_some() {
         return;
     }
-    let Ok((owner, player, pose, health, inventory, drinking, reservation)) = players.single_mut()
+    let Ok((owner, player, pose, health, inventory, mut equipment, drinking, reservation)) =
+        players.single_mut()
     else {
         return;
     };
@@ -507,12 +509,8 @@ pub(crate) fn recover(
         let Ok(direction) = Dir3::new(delta) else {
             continue;
         };
-        let feet = pose.translation - Vec3::Y * (player.height * 0.5);
-        let base = pickup.translation - Vec3::Y * 0.762;
-        let offset = feet - base;
-        if offset.xz().length_squared() > 0.9144_f32.powi(2)
-            || offset.y < 0.
-            || offset.y > 6.5024
+        if delta.xz().length_squared() > 0.9144_f32.powi(2)
+            || delta.length_squared() > 2.54_f32.powi(2)
             || forward.dot(*direction) < 0.7
             || spatial
                 .cast_ray(
@@ -538,6 +536,9 @@ pub(crate) fn recover(
             && reservation.is_none()
             && inventory.action == crate::weapons::WeaponAction::Ready
         {
+            let drone = "equip_dieseldrone_zm";
+            equipment.owned.insert(drone.into());
+            equipment.equipped.get_or_insert_with(|| drone.into());
             buildables.drone_upgraded = true;
             buildables.drone_disabled = false;
             buildables.drone_cooldown = 0.;

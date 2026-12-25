@@ -695794,6 +695794,86 @@
         "rising": true
       },
       {
+        "id": "spawn.0c965de6",
+        "zone": "zone.ug_bottom_zone",
+        "position": [
+          8.128,
+          -4.7752,
+          -12.192
+        ],
+        "rising": false
+      },
+      {
+        "id": "spawn.3dd16f24",
+        "zone": "zone.ug_bottom_zone",
+        "position": [
+          -8.128,
+          -4.7752,
+          -12.8016
+        ],
+        "rising": false
+      },
+      {
+        "id": "spawn.0109b273",
+        "zone": "zone.ug_bottom_zone",
+        "position": [
+          14.8336,
+          -4.7752,
+          -0.0
+        ],
+        "rising": false
+      },
+      {
+        "id": "spawn.bed74e82",
+        "zone": "zone.ug_bottom_zone",
+        "position": [
+          0.8128,
+          -4.7752,
+          14.8336
+        ],
+        "rising": false
+      },
+      {
+        "id": "spawn.15844157",
+        "zone": "zone.ug_bottom_zone",
+        "position": [
+          -15.0368,
+          -4.7752,
+          1.016
+        ],
+        "rising": false
+      },
+      {
+        "id": "spawn.fa691a22",
+        "zone": "zone.ug_bottom_zone",
+        "position": [
+          0.0,
+          -14.1224,
+          15.24
+        ],
+        "rising": false
+      },
+      {
+        "id": "spawn.797d42e8",
+        "zone": "zone.ug_bottom_zone",
+        "position": [
+          -13.6144,
+          -9.4488,
+          6.5024
+        ],
+        "rising": false
+      },
+      {
+        "id": "spawn.f44c54be",
+        "zone": "zone.ug_bottom_zone",
+        "position": [
+          13.6144,
+          -9.4488,
+          6.2992
+        ],
+        "rising": false
+      },
+      {
         "id": "spawn.da838aa2",
         "zone": "zone.start_a",
         "position": [

@@ -152,6 +152,15 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 .filter(|v| !v.is_empty())
                 .map(String::as_str)
         };
+        if name.starts_with("staff_") {
+            for slot in 1..=8 {
+                if let Some(model) = text(&format!("attachWorldModel{slot}"))
+                    && let Some(tag) = text(&format!("attachWorldModelTag{slot}"))
+                {
+                    weapon.world_parts.push((tag.into(), model.into()));
+                }
+            }
+        }
         if let Some(tags) = text("hideTags") {
             weapon
                 .attachments

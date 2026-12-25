@@ -100,6 +100,11 @@ fn setup(
                 .remove::<ColliderDisabled>();
         }
     }
+    let robot_yaw = Quat::from_rotation_y(std::f32::consts::PI);
+    let holder = crate::assets::native_scene(&game, "p6_zm_tm_staff_holder")
+        .expect("Origins quest staff holder");
+    let button =
+        crate::assets::native_scene(&game, "p_rus_alarm_button").expect("Origins G-Strike button");
     let pedestals = [
         (0, None, Vec3::new(-0.015748, -19.0373, -4.283202)),
         (1, Some(2), Vec3::new(-144.878552, 4.0894, 170.043602)),
@@ -107,21 +112,14 @@ fn setup(
         (3, Some(1), Vec3::new(-158.086552, 4.0894, 170.056302)),
     ];
     for (index, robot, point) in pedestals {
-        let mut entity = commands.spawn((
+        commands.spawn((
             SessionEntity,
             Target::Staff { index, robot },
-            Transform::from_translation(point),
+            WorldAssetRoot(server.load(holder.clone())),
+            Transform::from_translation(point)
+                .with_rotation(robot.map_or(Quat::IDENTITY, |_| robot_yaw)),
             Visibility::Hidden,
         ));
-        if let Some(scene) = game
-            .content
-            .presentations
-            .iter()
-            .filter_map(|p| p.scene.as_ref())
-            .find(|s| s.contains("p6_zm_tm_staff_holder_lod0"))
-        {
-            entity.insert(WorldAssetRoot(server.load(scene.clone())));
-        }
     }
     for (robot, point) in [
         Vec3::new(-171.704, 4.8768, 170.7261),
@@ -131,22 +129,14 @@ fn setup(
     .into_iter()
     .enumerate()
     {
-        let mut entity = commands.spawn((
+        commands.spawn((
             SessionEntity,
             Target::Button(robot),
             ButtonPhase::default(),
-            Transform::from_translation(point),
+            WorldAssetRoot(server.load(button.clone())),
+            Transform::from_translation(point).with_rotation(robot_yaw),
             Visibility::Hidden,
         ));
-        if let Some(scene) = game
-            .content
-            .presentations
-            .iter()
-            .filter_map(|p| p.scene.as_ref())
-            .find(|s| s.contains("p_rus_alarm_button_lod0"))
-        {
-            entity.insert(WorldAssetRoot(server.load(scene.clone())));
-        }
     }
 }
 fn progress(
@@ -199,14 +189,9 @@ fn progress(
     }
     if quest.stage == QuestStage::UpgradeStaffs {
         quest.update_prerequisites(
-            [
-                "elemental_staff_fire",
-                "elemental_staff_water",
-                "elemental_staff_air",
-                "elemental_staff_lightning",
-            ]
-            .into_iter()
-            .all(|staff| crafting.crafted.contains(staff)),
+            crate::staff_upgrades::RECIPES
+                .into_iter()
+                .all(|staff| crafting.crafted.contains(staff)),
             generators.active_count() == 6,
         );
     }
@@ -600,7 +585,11 @@ pub(crate) fn interact(
             }
         })
         .filter_map(|(e, t, p)| {
-            let delta = p.translation + Vec3::Y * 0.6 - eye;
+            let height = match t {
+                Target::Staff { .. } => 0.6,
+                Target::Button(_) => 0.,
+            };
+            let delta = p.translation + Vec3::Y * height - eye;
             let distance = delta.length();
             let direction = Dir3::new(delta).ok()?;
             (distance < 2.54

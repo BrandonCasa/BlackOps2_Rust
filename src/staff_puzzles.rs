@@ -56,7 +56,7 @@ pub struct StaffPuzzles {
 #[derive(Component)]
 struct PianoKey(String);
 #[derive(Component)]
-pub(crate) struct Relay(String);
+pub(crate) struct Relay(pub(crate) String);
 #[derive(Component)]
 pub(crate) struct RelayState {
     base: Quat,
@@ -143,7 +143,7 @@ fn delayed_cues(
         }
     }
 }
-fn native_rotation(pitch: f32, yaw: f32, roll: f32) -> Quat {
+pub(super) fn native_rotation(pitch: f32, yaw: f32, roll: f32) -> Quat {
     Quat::from_rotation_y(yaw.to_radians())
         * Quat::from_rotation_z(-pitch.to_radians())
         * Quat::from_rotation_x(roll.to_radians())
@@ -618,8 +618,8 @@ struct WindRing {
     to: f32,
 }
 #[derive(Component)]
-struct Smoke {
-    index: usize,
+pub(crate) struct Smoke {
+    pub(crate) index: usize,
     remaining: f32,
     direction: Vec3,
     attacker: Option<Entity>,
@@ -819,7 +819,7 @@ struct IceDigit {
 struct IceGem;
 #[derive(Component)]
 pub(crate) struct IceStone {
-    index: usize,
+    pub(crate) index: usize,
     base: Vec3,
     rise: f32,
 }

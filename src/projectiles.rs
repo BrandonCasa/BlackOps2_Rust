@@ -18,6 +18,26 @@ pub struct WeaponProjectile {
     initialized: bool,
     detonate: bool,
 }
+impl WeaponProjectile {
+    fn environment_hit(
+        &self,
+        weapon: &WeaponDefinition,
+        target: Entity,
+        point: Vec3,
+        direction: Dir3,
+    ) -> crate::environment::support::EnvironmentalHit {
+        crate::environment::support::EnvironmentalHit {
+            target,
+            attacker: self.owner,
+            weapon: self.weapon.clone(),
+            category: weapon.category,
+            native_mod: crate::environment::support::weapon_damage_mod(Some(weapon), false),
+            amount: weapon.damage,
+            point,
+            direction: *direction,
+        }
+    }
+}
 #[derive(Component)]
 struct AdditionalFireShots {
     owner: Entity,
@@ -248,6 +268,23 @@ pub(crate) fn flight(
             if weapon.id.0 == "weapon.staff_air_zm" || weapon.id.0 == "weapon.staff_air_upgraded_zm"
             {
                 let range = 10.16;
+                // Wind resolves its cone immediately and never reaches the projectile
+                // collision pass. Still trace the aimed shot for rings, smoke and orbs.
+                if let Some((target, distance)) = crate::environment::support::cast(
+                    &environmental,
+                    &query,
+                    projectile.owner,
+                    pose.translation,
+                    direction,
+                    range,
+                ) {
+                    environment_hits.write(projectile.environment_hit(
+                        weapon,
+                        target,
+                        pose.translation + *direction * distance,
+                        direction,
+                    ));
+                }
                 let cosine = if weapon.id.0.contains("upgraded") {
                     60_f32
                 } else {
@@ -466,16 +503,7 @@ pub(crate) fn flight(
         }
         if environment_distance <= solid_distance && environment_distance <= actor_distance {
             if let Some((target, _)) = environment {
-                environment_hits.write(crate::environment::support::EnvironmentalHit {
-                    target,
-                    attacker: projectile.owner,
-                    weapon: projectile.weapon.clone(),
-                    category: weapon.category,
-                    native_mod: crate::environment::support::weapon_damage_mod(Some(weapon), false),
-                    amount: weapon.damage,
-                    point: center,
-                    direction: *direction,
-                });
+                environment_hits.write(projectile.environment_hit(weapon, target, center, direction));
             }
         } else if actor_distance <= solid_distance
             && let Some(hit) = actor
