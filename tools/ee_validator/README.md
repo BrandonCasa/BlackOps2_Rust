@@ -75,7 +75,9 @@ The preparation route uses these observations to choose clear, playable floors
 before ordinary pickup interactions or weapon fire. BRP state includes the
 ordinary admission owner's failure counters and last rejection reason.
 
-By default each milestone runs from a fresh match and includes the preceding milestones.
+For a full run with no checkpoint skips, use `--until finale` and omit
+`--start-at`. The runner plays every scripted step from the opening through
+the ending. The gameplay assists below still apply.
 
 - `--until preparation` checks the unpowered Pack-a-Punch rejection, all six
   generators, the 5,000-point M14 upgrade and collection, the gramophone,
@@ -99,11 +101,10 @@ python tools/ee_validator/run.py --start-at upgrades --until upgrades
 python tools/ee_validator/run.py --start-at seal --setup-only
 ```
 
-Each checkpoint starts a new solo match. The development bridge sets up the
-prerequisites once before the first scripted input. The runner checks them and
-saves `start-state.json`. It lists skipped steps in `summary.json` and gives
-them no gameplay credit. Round, ammunition, points and position are representative.
-This is not a save file or a replay of the previous match's random events.
+Each later checkpoint starts a new solo match with the earlier steps already
+set up. The runner checks the prerequisites, saves `start-state.json` and
+lists skipped steps in `summary.json` without counting them as passed.
+Round, ammunition, points and position are representative.
 
 | `--start-at` | First step played |
 | --- | --- |

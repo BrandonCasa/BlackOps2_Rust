@@ -1,13 +1,13 @@
 """Launch a visible Origins validator run. Failures retain the paused game."""
 import argparse
+import csv
 import datetime
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import time
-import socket
-import csv
 
 from client import Client, ValidationFailure
 from routes import foundation, generators_tank
@@ -17,7 +17,8 @@ from finale import FINALE_STAGES, finale
 
 ROUTE = {"foundation": foundation, "generators-tank": generators_tank, "preparation": preparation,
          "upgrades": upgrades, "finale": finale}
-STARTS = (*tuple(ROUTE)[:-1], *FINALE_STAGES)
+MILESTONES = tuple(ROUTE)
+STARTS = MILESTONES[:-1] + FINALE_STAGES
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -58,7 +59,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--start-at", choices=STARTS, default="foundation")
     parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
-    parser.add_argument("--until", choices=tuple(ROUTE))
+    parser.add_argument("--until", choices=MILESTONES)
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xB02)
     parser.add_argument("--speed", type=int, choices=range(1, 11), default=2, help="Gameplay speed from 1x through 10x; ending playback remains at 1x")
     parser.add_argument("--port", type=int, default=15702)
@@ -71,9 +72,10 @@ def main():
     args = parser.parse_args()
     if args.setup_only and (args.start_at == "foundation" or args.until):
         parser.error("--setup-only requires a checkpoint and cannot be combined with --until")
-    first = args.start_at if args.start_at not in FINALE_STAGES else "finale"
-    args.until = args.until or ("foundation" if first == "foundation" else "finale")
-    if tuple(ROUTE).index(args.until) < tuple(ROUTE).index(first):
+    first = "finale" if args.start_at in FINALE_STAGES else args.start_at
+    until = args.until or ("foundation" if first == "foundation" else "finale")
+    steps = MILESTONES[MILESTONES.index(first):MILESTONES.index(until) + 1]
+    if not steps:
         parser.error("--until precedes --start-at")
     if args.watchdog_probe:
         client = Client(args.port)
@@ -86,7 +88,7 @@ def main():
     report.mkdir(parents=True, exist_ok=False)
     exe, assets = args.exe.resolve(), args.assets.resolve()
     client = Client(args.port, report)
-    milestone = "checkpoint" if args.setup_only else args.until
+    milestone = "checkpoint" if args.setup_only else until
     result = {"status": "running", "requested_milestone": milestone, "start_at": args.start_at,
               "skipped": STARTS[:STARTS.index(args.start_at)], "seed": args.seed, "speed": args.speed,
               "proves": "Only the assisted gameplay steps completed in this run",
@@ -135,12 +137,13 @@ def main():
         result["increments"] = {}
         if args.start_at != "foundation":
             checkpoint(client, args.start_at)
-        for name in () if args.setup_only else tuple(ROUTE)[tuple(ROUTE).index(first):]:
-            print(f"Running {name}; report: {report}", flush=True)
-            result["increments"][name] = (finale(client, args.start_at) if first == "finale"
-                                          else ROUTE[name](client))
-            if name == args.until:
-                break
+        if not args.setup_only:
+            for name in steps:
+                print(f"Running {name}; report: {report}", flush=True)
+                if first == "finale":
+                    result["increments"][name] = finale(client, args.start_at)
+                else:
+                    result["increments"][name] = ROUTE[name](client)
         client.send({"op": "finish"}, label=f"Milestone {milestone} complete: inspect scene")
         result["status"] = "passed"
     except BaseException as error:
