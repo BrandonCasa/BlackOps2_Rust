@@ -1769,13 +1769,12 @@ fn route(
             ));
             room.enqueue(input, sound.looping, voice.clone());
             if !room.started {
-                let bus = buses.add(room.bus());
+                let bus = buses.add(room.start_bus(game.audio.master.as_ref()));
                 commands.spawn((
                     SessionEntity,
                     AudioPlayer::<reverb::RoomBus>(bus),
                     PlaybackSettings::ONCE,
                 ));
-                room.started = true;
             }
             let clip = assets.add(reverb::RoomClip::new(
                 semantic.dry_done.as_ref().unwrap().clone(),
