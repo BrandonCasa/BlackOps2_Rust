@@ -1161,7 +1161,9 @@ impl Plugin for AnimatedModelPlugin {
             .add_systems(
                 PostUpdate,
                 update_native_palettes
-                    .after(bevy::transform::TransformSystems::Propagate)
+                    // A camera cut can bring a previously culled rig back this
+                    // frame. Refresh its whole skin before extracting the draw.
+                    .after(select_lods)
                     .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
             );
     }

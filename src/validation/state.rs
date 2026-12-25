@@ -74,6 +74,71 @@ pub(super) fn observe(
     }
 }
 
+fn ragdolls(world: &mut World) -> Value {
+    use avian3d::prelude::{AngularVelocity, LinearVelocity, Position, Sleeping};
+    let mut limbs = world.query::<(&Position, &LinearVelocity, &AngularVelocity, Has<Sleeping>)>();
+    let mut rows = Vec::new();
+    let mut points = Vec::new();
+    for (owner, body) in world
+        .query::<(Entity, &crate::enemies::ragdoll::PhysicalRagdoll)>()
+        .iter(world)
+    {
+        points.clear();
+        let (mut speed, mut asleep) = (0., 0);
+        let (mut linear, mut angular) = (0_f32, 0_f32);
+        for limb in body.bodies() {
+            if let Ok((position, velocity, spin, sleeping)) = limbs.get(world, limb) {
+                points.push(position.0);
+                speed += velocity.0.xz().length();
+                linear = linear.max(velocity.0.length());
+                angular = angular.max(spin.0.length());
+                asleep += i32::from(sleeping);
+            }
+        }
+        let bones = points.len();
+        if bones == 0 {
+            continue;
+        }
+        let center = points.iter().sum::<Vec3>() / bones as f32;
+        let radius = points.iter().map(|p| p.distance(center)).fold(0., f32::max);
+        // Missing limbs are skipped by bodies(), so joint indices cannot be zipped.
+        let mut mesh_radius = None;
+        let mut mesh_gap = None;
+        if let Some(zombie) = world.get::<crate::enemies::Zombie>(owner)
+            && let Some(profile) =
+                crate::cheats::physics::profile(world.resource(), zombie, world.get(owner))
+            && let Some(children) = world.get::<Children>(owner)
+        {
+            for bone in &profile.bones {
+                let Some(joint) = children.iter().find_map(|e| {
+                    if world.get::<Visibility>(e) == Some(&Visibility::Hidden) {
+                        return None;
+                    }
+                    let rig = world.get::<crate::enemies::ActorRig>(e)?;
+                    world.get::<GlobalTransform>(rig.joint(owner, &bone.joint)?)
+                }) else {
+                    continue;
+                };
+                if joint.affine().matrix3.determinant() == 0. {
+                    continue;
+                }
+                let p = joint.translation();
+                let gap = points
+                    .iter()
+                    .map(|q| p.distance(*q))
+                    .fold(f32::INFINITY, f32::min);
+                mesh_radius = Some(f32::max(mesh_radius.unwrap_or(0.), p.distance(center)));
+                mesh_gap = Some(f32::max(mesh_gap.unwrap_or(0.), gap));
+            }
+        }
+        rows.push(json!({"owner":owner.to_bits(),"age":body.age(),"bones":bones,
+            "asleep":asleep,"centroid":center.to_array(),"speed":speed / bones as f32,
+            "max_linear":linear,"max_angular":angular,"radius":radius,
+            "mesh_radius":mesh_radius,"mesh_gap":mesh_gap}));
+    }
+    Value::Array(rows)
+}
+
 pub(super) fn snapshot(world: &mut World) -> Value {
     let firing = world.query_filtered::<&crate::weapons::WeaponInventory, With<Player>>().single(world).ok().and_then(|inventory| {
         let active = inventory.active()?;
@@ -201,6 +266,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     let focus = world.resource::<crate::interactions::InteractionFocus>();
     let mut result = json!({"session":world.resource::<crate::session::SessionId>().0,"seed":c.seed,"game_state":format!("{:?}",world.resource::<State<GameState>>().get()),"ready":matches!(world.resource::<State<GameState>>().get(),GameState::Playing|GameState::Paused)&&player.is_some(),"control":{"owned":c.owns_input(),"paused":c.paused,"aborted":c.aborted,"failure":c.failure,"tick":c.tick,"simulation_seconds":c.simulation_seconds,"label":c.label,"queued":c.queue.len(),"active":c.active.as_ref().map(|(r,n)|json!({"id":r.id,"remaining":n})),"god":c.god},"player":player,"round":{"number":session.round,"pending":session.pending,"points":session.points},"interaction":{"target":focus.target.map(Entity::to_bits),"accepted":focus.accepted,"prompt":focus.prompt,"rejection":focus.rejection.map(|r|format!("{r:?}"))},"enemies":enemies,"targets":targets,"evidence":c.evidence});
     result["process_id"] = json!(std::process::id());
+    result["ragdolls"] = ragdolls(world);
     result["firing"] = firing.unwrap_or(Value::Null);
     if let Some(spawning) = world.get_resource::<crate::rounds::RoundEvidence>() {
         result["spawning"] = json!({"attempts":spawning.attempts,"failed":spawning.failed_admissions,

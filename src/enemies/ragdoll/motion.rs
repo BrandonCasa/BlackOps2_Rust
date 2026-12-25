@@ -1,6 +1,6 @@
 //! Internal impulses only. Gravity, contact, friction and the gun remain
 //! external to the muscles, so losing the floor ends any chance of recovery.
-use super::ClientPhysicsClock;
+use super::{ClientPhysicsClock, PhysicalRagdoll, RAGDOLL_ACTIVE_SECONDS, RagdollEntity};
 use crate::origins::content::{EnemyRagdoll, RagdollBone, RagdollJoint};
 use avian3d::prelude::*;
 use bevy::prelude::*;
@@ -80,7 +80,7 @@ impl JointDrive {
 }
 
 impl Axis {
-    fn delta_speed(&self, angle: f32, speed: f32, dt: f32) -> f32 {
+    fn delta_speed(&self, angle: f32, speed: f32, dt: f32, spring: f32) -> f32 {
         // Implicit spring/damper. Feather in extra braking only when moving
         // toward the stop. A limb coming back out must be free to unwind.
         let gap = if speed > 0. {
@@ -90,7 +90,6 @@ impl Axis {
         };
         let edge = (1. - gap * self.inv_width).clamp(0., 1.);
         let damping = self.damping + 32. * edge * edge;
-        let spring = 11.;
         let change = (spring * (self.neutral - angle) - (damping + spring * dt) * speed) * dt
             / (1. + dt * (damping + spring * dt));
         // Predict crossing even on a long frame. For animations already
@@ -105,7 +104,8 @@ impl Axis {
 
 pub(super) fn resist(
     clock: Res<ClientPhysicsClock>,
-    joints: Query<&JointDrive>,
+    joints: Query<(&JointDrive, &RagdollEntity)>,
+    actors: Query<&PhysicalRagdoll>,
     mut bodies: Query<
         (&Rotation, &ComputedAngularInertia, &mut AngularVelocity),
         Without<Sleeping>,
@@ -115,11 +115,17 @@ pub(super) fn resist(
     if dt <= 0. {
         return;
     }
-    for joint in &joints {
+    for (joint, owner) in &joints {
         let Ok([(a, ia, mut parent), (b, ib, mut child)]) = bodies.get_many_mut(joint.bodies)
         else {
             continue;
         };
+        let Ok(actor) = actors.get(owner.0) else {
+            continue;
+        };
+        // Let the neutral pose relax during the fall. Passive damping and
+        // joint limits remain active without driving a resting limb uphill.
+        let spring = 11. * (1. - actor.seconds / RAGDOLL_ACTIVE_SECONDS).max(0.);
         let frame = a.0 * joint.basis;
         let mut relative = frame.inverse() * b.0;
         if relative.w < 0. {
@@ -143,7 +149,7 @@ pub(super) fn resist(
             let direction = frame * gradient;
             let angle = 2. * projected.atan2(w);
             let speed = (child.0 - parent.0).dot(direction);
-            let change = axis.delta_speed(angle, speed, dt);
+            let change = axis.delta_speed(angle, speed, dt, spring);
             let response_a = inv_a * direction;
             let response_b = inv_b * direction;
             let inverse = direction.dot(response_a + response_b);

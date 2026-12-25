@@ -1,5 +1,6 @@
-use super::CLIENT_PHYSICS_LAYER;
+use super::{CLIENT_PHYSICS_LAYER, Limb};
 use crate::{assets, origins::content::RagdollBone};
+use avian3d::dynamics::solver::{constraint_graph::ConstraintGraph, solver_body::SolverBodies};
 use avian3d::prelude::*;
 use bevy::{ecs::system::SystemParam, prelude::*};
 
@@ -73,6 +74,57 @@ pub(super) fn limb(owner: Entity, bone: &RagdollBone) -> impl Bundle {
         SpeculativeCcd::new(bone.radius),
         SweptCcd::new().with_filter(CcdFilter::DEFAULT | CcdFilter::STANDALONE),
     )
+}
+
+// XPBD projects joint corrections into velocity after point friction.
+// Resist residual drift and rolling before writeback and island sleep.
+pub(super) fn ground_resistance(
+    graph: Res<ConstraintGraph>,
+    mut bodies: ResMut<SolverBodies>,
+    limbs: Query<(&Limb, &ComputedMass), Without<Sleeping>>,
+) {
+    if limbs.is_empty() {
+        return;
+    }
+    for contact in graph.colors.iter().flat_map(|c| &c.contact_constraints) {
+        // Static terrain has no solver body. Keep moving platforms and
+        // other ragdolls under the ordinary two-body contact solver.
+        let (index, normal) = if !contact.body_index1.is_valid() {
+            (contact.body_index2, contact.normal)
+        } else if !contact.body_index2.is_valid() {
+            (contact.body_index1, -contact.normal)
+        } else {
+            continue;
+        };
+        if normal.y <= 0.5 {
+            continue;
+        }
+        let Some(entity) = bodies.get_entity(index) else {
+            continue;
+        };
+        let Ok((limb, mass)) = limbs.get(entity) else {
+            continue;
+        };
+        // Avian accumulates both the bias and relaxation passes each
+        // substep. Average them, retaining the load of every contact.
+        let impulse: f32 = contact
+            .points
+            .iter()
+            .map(|p| p.normal_part.total_impulse)
+            .sum();
+        let brake = 0.5 * contact.friction * impulse * mass.inverse();
+        if brake <= 0. {
+            continue;
+        }
+        let Some(body) = bodies.get_mut(index) else {
+            continue;
+        };
+        let tangent = body.linear_velocity.reject_from_normalized(normal);
+        body.linear_velocity -= tangent.clamp_length_max(brake);
+        body.angular_velocity = body
+            .angular_velocity
+            .move_towards(Vec3::ZERO, brake / limb.radius);
+    }
 }
 
 pub(crate) fn dynamic_piece(owner: Entity) -> impl Bundle {

@@ -210,6 +210,11 @@ pub(crate) struct PhysicalRagdoll {
     active_seconds: f32,
 }
 impl PhysicalRagdoll {
+    #[cfg(feature = "dev-tools")]
+    pub(crate) fn age(&self) -> f32 {
+        self.seconds
+    }
+
     pub(crate) fn bodies(&self) -> impl Iterator<Item = Entity> + '_ {
         self.bodies.iter().flatten().copied()
     }
@@ -292,6 +297,13 @@ pub(super) fn plugin(app: &mut App) {
                 .chain()
                 .after(PhysicsStepSystems::NarrowPhase)
                 .before(PhysicsStepSystems::Solver)
+                .run_if(client_scene),
+        )
+        .add_systems(
+            PhysicsSchedule,
+            collision::ground_resistance
+                .after(SolverSystems::PostSubstep)
+                .before(SolverSystems::Restitution)
                 .run_if(client_scene),
         )
         .add_systems(
@@ -488,19 +500,23 @@ fn capsule(radius: f32, half_length: f32) -> (Collider, Vec3) {
 }
 
 fn bone_pose(pose: &GlobalTransform) -> Option<Transform> {
-    // Severed limbs and their descendants are hidden with zero scale. They
-    // have no physical pose: decomposing that matrix produces a NaN rotation.
-    if pose.affine().matrix3.determinant() == 0. {
+    let matrix = pose.to_matrix()
+        * Mat4::from_scale_rotation_translation(
+            Vec3::splat(1. / crate::assets::SOURCE_UNIT_METERS),
+            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            Vec3::ZERO,
+        );
+    // Hidden or severed chains can collapse. Check after removing the
+    // source scale and decompose only once, before creating rigid bodies.
+    if !matrix.is_finite() || matrix.determinant().abs() < f32::EPSILON {
         return None;
     }
-    Some(Transform::from_matrix(
-        pose.to_matrix()
-            * Mat4::from_scale_rotation_translation(
-                Vec3::splat(1. / crate::assets::SOURCE_UNIT_METERS),
-                Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-                Vec3::ZERO,
-            ),
-    ))
+    let mut pose = Transform::from_matrix(matrix);
+    if !pose.is_finite() || pose.rotation.length_squared() < f32::EPSILON {
+        return None;
+    }
+    pose.rotation = pose.rotation.normalize();
+    Some(pose)
 }
 
 fn animated_world(
@@ -544,6 +560,7 @@ fn begin(
             &Zombie,
             &Transform,
             &GlobalTransform,
+            &Children,
             Option<&FatalHit>,
             Option<&crate::combat_effects::Wounds>,
             Option<&DeathBlasts>,
@@ -557,7 +574,7 @@ fn begin(
     previous: Query<&GlobalTransform>,
     mut visible: Local<Vec<Entity>>,
 ) {
-    for (owner, zombie, root, last_root, hit, wounds, blasts, living) in &actors {
+    for (owner, zombie, root, last_root, children, hit, wounds, blasts, living) in &actors {
         if (zombie.action != super::EnemyAnimation::Death && living.is_none())
             || wounds.is_some_and(|w| w.shattered || w.disintegrated)
         {
@@ -567,8 +584,8 @@ fn begin(
             continue;
         };
         visible.clear();
-        for (entity, rig, visibility) in &rigs {
-            if rig.owner == owner && rig.ready && *visibility != Visibility::Hidden {
+        for (entity, rig, visibility) in rigs.iter_many(children).matched() {
+            if rig.ready && *visibility != Visibility::Hidden {
                 if rig.primary {
                     visible.insert(0, entity);
                 } else {
@@ -584,7 +601,9 @@ fn begin(
         }
         // GlobalTransform still holds the last rendered frame. Remove actor
         // motion before differentiating so a fixed tick cannot double the speed.
-        let rebase = root.to_matrix() * last_root.to_matrix().inverse();
+        let last_root = last_root.to_matrix();
+        let rebase = (last_root.determinant().abs() >= f32::EPSILON)
+            .then(|| root.to_matrix() * last_root.inverse());
         let elapsed = handoff_delta(&time);
         let placed = profile
             .bones
@@ -594,15 +613,11 @@ fn begin(
                     .iter()
                     .find_map(|&e| rigs.get(e).ok()?.1.sockets.get(&bone.joint).copied())?;
                 let world = animated_world(joint, &poses)?;
-                if world.determinant() == 0. {
-                    return None;
-                }
-                let pose = bone_pose(&GlobalTransform::from(Transform::from_matrix(world)))?;
+                let pose = bone_pose(&GlobalTransform::from(world))?;
                 let old = previous
                     .get(joint)
                     .ok()
-                    .and_then(bone_pose)
-                    .map(|old| Transform::from_matrix(rebase * old.to_matrix()))
+                    .and_then(|old| bone_pose(&GlobalTransform::from(rebase? * old.to_matrix())))
                     .unwrap_or(pose);
                 Some((pose, old))
             })
@@ -732,7 +747,7 @@ fn begin(
                     ),
                     (
                         GravityScale(GRAVITY / gravity.0.length().max(0.001)),
-                        Friction::new(bone.friction),
+                        Friction::new(bone.friction).with_combine_rule(CoefficientCombine::Max),
                         Restitution::ZERO,
                     ),
                     collision::limb(owner, bone),
@@ -829,8 +844,8 @@ fn begin(
             commands.entity(owner).insert(stumble);
         }
         let mut bindings = Vec::new();
-        for (entity, rig, visibility) in &rigs {
-            if rig.owner != owner || !rig.ready {
+        for (entity, rig, visibility) in rigs.iter_many(children).matched() {
+            if !rig.ready {
                 continue;
             }
             if rig.socket.is_none() && *visibility != Visibility::Hidden {
@@ -1021,7 +1036,9 @@ pub(crate) fn apply_pose(
                     let Some(frame) = animated_world(*parent, &poses) else {
                         continue;
                     };
-                    if frame.determinant() == 0. {
+                    // The parent includes the inch-to-metre scale. Never
+                    // invert a collapsed branch to place the pelvis.
+                    if !frame.is_finite() || frame.determinant().abs() <= f32::EPSILON {
                         continue;
                     }
                     if binding.pelvis {
@@ -1030,7 +1047,13 @@ pub(crate) fn apply_pose(
                     local.rotation = Transform::from_matrix(frame).rotation.inverse() * world;
                 }
             }
-            writes.push((binding.joint, local));
+            // Solver rotations are approximately unit length. Any scale in
+            // a local rotation propagates through every child skin joint.
+            let length = local.rotation.length_squared();
+            if length.is_finite() && length > f32::EPSILON && local.translation.is_finite() {
+                local.rotation = local.rotation.normalize();
+                writes.push((binding.joint, local));
+            }
         }
     }
     let mut targets = joints.p1();

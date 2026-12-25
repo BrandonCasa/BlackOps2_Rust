@@ -1758,7 +1758,7 @@ pub(crate) fn lifecycle(
             &filter,
         );
         transform.translation = result.position;
-        zombie.velocity.y = result.projected_velocity.y;
+        zombie.velocity = result.projected_velocity;
         if moving {
             if zombie.needs_reroute(before, transform.translation, dt) {
                 zombie.destination = if let Some(entrance) = &entrance {
