@@ -41,13 +41,9 @@ fn native_omni_diffuse(
     let y = lights.position_y - vec4<f32>(position.y);
     let z = lights.position_z - vec4<f32>(position.z);
     let distance = sqrt(fma(z, z, fma(x, x, y * y)));
-    let reciprocal_distance = vec4<f32>(1.0) / distance;
-    let dx = x * reciprocal_distance;
-    let dy = y * reciprocal_distance;
-    let dz = z * reciprocal_distance;
+    let projected = fma(z, vec4<f32>(normal.z), fma(x, vec4<f32>(normal.x), y * normal.y));
+    let cosine = clamp(projected / max(distance, vec4<f32>(1e-8)), vec4<f32>(0.0), vec4<f32>(1.0));
     let falloff = clamp(fma(distance, lights.falloffs, vec4<f32>(1.0)), vec4<f32>(0.0), vec4<f32>(1.0));
-    let cosine = clamp(fma(dz, vec4<f32>(normal.z),
-        fma(dx, vec4<f32>(normal.x), dy * normal.y)), vec4<f32>(0.0), vec4<f32>(1.0));
     let weights = cosine * (falloff * falloff);
     return vec3<f32>(dot(lights.reds, weights), dot(lights.greens, weights), dot(lights.blues, weights));
 }
