@@ -559,7 +559,6 @@ fn orbs(
 fn progress(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    game: Res<crate::assets::GameDefinition>,
     mut state: ResMut<StaffUpgrades>,
     mut events: MessageReader<SoulCollected>,
     targets: Query<(Entity, &Target, &Transform)>,
@@ -602,16 +601,10 @@ fn progress(
         .collect();
     state.arrivals.retain(|(_, t)| *t > 0.);
     for index in arrived {
-        if let Some(snapshot) = state.deposited[index].as_mut()
-            && let Some(weapon) = game
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id == snapshot.weapon.definition)
-        {
-            let reserve = snapshot.reserve.saturating_add(weapon.reserve / 20);
-            snapshot.reserve = reserve.min(weapon.reserve);
-            if reserve > weapon.reserve
+        if let Some(snapshot) = state.deposited[index].as_mut() {
+            let capacity = snapshot.reserve_capacity;
+            snapshot.reserve = snapshot.reserve.saturating_add(capacity / 20).min(capacity);
+            if snapshot.reserve == capacity
                 && let Some((entity, _, _)) = targets
                     .iter()
                     .find(|(_, target, _)| matches!(target, Target::Charger(i) if *i == index))
@@ -647,6 +640,59 @@ fn progress(
         quest.transition(QuestStage::UpgradeStaffs, QuestStage::PlaceStaffs);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn staff_charger_stops_collecting_when_a_soul_exactly_fills_the_reserve() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let catalog: Catalog =
+        serde_json::from_str(include_str!("../gameplay/origins/weapons.json")).unwrap();
+    let weapon = catalog
+        .weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.staff_fire_upgraded_zm")
+        .unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(weapon).unwrap();
+    let mut snapshot = inventory.ammo_snapshot(weapon).unwrap();
+    let amount = weapon.reserve / 20;
+    assert!(amount > 0);
+    snapshot.reserve = weapon.reserve - 2 * amount;
+    let mut state = StaffUpgrades::default();
+    state.deposited[0] = Some(snapshot);
+    let mut world = World::new();
+    world.insert_resource(state);
+    world.init_resource::<Time<Fixed>>();
+    world.init_resource::<Messages<SoulCollected>>();
+    world.init_resource::<MainQuest>();
+    let charger = world
+        .spawn((
+            Target::Charger(0),
+            Transform::default(),
+            SoulCollector {
+                radius: 1.,
+                collected: 0,
+                required: u32::MAX,
+                active: true,
+                ordinary_only: true,
+            },
+        ))
+        .id();
+    for active in [true, false] {
+        world.resource_mut::<StaffUpgrades>().arrivals.push((0, 0.));
+        world.run_system_once(progress).unwrap();
+        assert_eq!(world.get::<SoulCollector>(charger).unwrap().active, active);
+    }
+    let state = world.resource::<StaffUpgrades>();
+    assert_eq!(state.deposited[0].as_ref().unwrap().reserve, weapon.reserve);
+    assert!(state.reload_ready[0]);
+}
+
 pub(crate) fn interact(
     mut commands: Commands,
     input: Res<GameInput>,
