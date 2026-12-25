@@ -38,7 +38,11 @@ struct PerkRow;
 #[derive(Component)]
 struct Powerup(usize);
 #[derive(Component)]
-struct Equipment(&'static str, u32);
+struct Equipment {
+    key: &'static str,
+    index: u32,
+    image_name: &'static str,
+}
 #[derive(Component)]
 struct Charge(u32);
 #[derive(Component)]
@@ -259,7 +263,11 @@ fn setup(
                 };
                 for index in 0..count {
                     parent.spawn((
-                        Equipment(key, index),
+                        Equipment {
+                            key,
+                            index,
+                            image_name: name,
+                        },
                         SafeAnchor {
                             x: x - index as f32 * width,
                             side: if key == "tablet" { -1. } else { 1. },
@@ -371,7 +379,7 @@ fn update(
         With<Player>,
     >,
     mut labels: Query<(&Field, &mut NativeText)>,
-    mut equipment: Query<(&Equipment, &mut ImageNode, &mut Visibility)>,
+    mut equipment: Query<(&mut Equipment, &mut ImageNode, &mut Visibility)>,
     server: Res<AssetServer>,
     mut charges: Query<(&Charge, &mut BackgroundColor)>,
     mut progress: Query<&mut Node, With<PromptProgress>>,
@@ -460,8 +468,8 @@ fn update(
             label.color = Color::WHITE;
         }
     }
-    for (slot, mut icon, mut visible) in &mut equipment {
-        let (show, name) = match slot.0 {
+    for (mut slot, mut icon, mut visible) in &mut equipment {
+        let (show, name) = match slot.key {
             "lethal" => (
                 true,
                 if lethal.definition.0.contains("sticky") {
@@ -510,24 +518,11 @@ fn update(
             ),
             _ => (false, ""),
         };
-        *visible = if show
-            && (!matches!(slot.0, "lethal" | "tactical" | "mine")
-                || slot.1
-                    < match slot.0 {
-                        "lethal" => lethal.count,
-                        "tactical" => tactical.0.as_ref().map_or(0, |t| t.count),
-                        _ => mines.count,
-                    })
-        {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        let image = native::image(&game, &server, name).image;
-        if icon.image != image {
-            icon.image = image;
+        if slot.image_name != name {
+            icon.image = native::image(&game, &server, name).image;
+            slot.image_name = name;
         }
-        let count = match slot.0 {
+        let count = match slot.key {
             "lethal" => lethal.count,
             "tactical" => tactical.0.as_ref().map_or(0, |t| t.count),
             "mine" => mines.count,
@@ -538,14 +533,23 @@ fn update(
             ),
             _ => 1,
         };
-        let alpha = if matches!(slot.0, "lethal" | "tactical") {
-            0.75_f32.powi(count.saturating_sub(slot.1 + 1) as i32)
-        } else if slot.1 < count {
+        let stacked = matches!(slot.key, "lethal" | "tactical" | "mine");
+        visible.set_if_neq(if show && (!stacked || slot.index < count) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        let alpha = if matches!(slot.key, "lethal" | "tactical") {
+            0.75_f32.powi(count.saturating_sub(slot.index + 1) as i32)
+        } else if slot.index < count {
             1.
         } else {
             0.6
         };
-        icon.color = Color::linear_rgba(1., 1., 1., alpha);
+        let color = Color::linear_rgba(1., 1., 1., alpha);
+        if icon.color != color {
+            icon.color = color;
+        }
     }
     for (level, mut color) in &mut charges {
         color.0 = if inventory.charge_level >= level.0 {
