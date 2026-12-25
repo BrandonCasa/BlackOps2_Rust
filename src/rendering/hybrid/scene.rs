@@ -112,13 +112,21 @@ impl Mesh {
         let first_vertex = self.world_positions.len() as u32 / 12;
         let first = first_index as usize * 2;
         let end = first + index_count as usize * 2;
-        let mut uvs = Vec::with_capacity(index_count as usize / 3 * 4);
+        let textured = material.is_some_and(|(key, _)| !matches!(key, MaterialKey::Water(_)));
+        let mut uvs = if textured {
+            Vec::with_capacity(index_count as usize / 3 * 4)
+        } else {
+            Vec::new()
+        };
         let mut alpha = [0u8; 4];
         for index in indices[first..end].chunks_exact(2) {
             let vertex = u16::from_le_bytes([index[0], index[1]]) as usize;
             let offset = vertex_offset as usize + vertex * 36;
             self.world_positions
                 .extend_from_slice(&primary[offset..offset + 12]);
+            if !textured {
+                continue;
+            }
             let corner = uvs.len() % 4;
             alpha[corner] = primary[offset + 19];
             uvs.push(packed_uv(primary, offset));
@@ -414,17 +422,18 @@ impl RayScene {
             }));
         }
         let buffer = self.triangles.as_ref().expect("allocated triangle UVs");
-        let offsets: Vec<_> = uvs
-            .offsets
-            .iter()
-            .map(|&word| (header as u32 + word).to_le_bytes())
-            .collect();
-        queue.write_buffer(buffer, 0, offsets.as_flattened());
-        let start = if recreate || header != uvs.header_words {
-            0
+        let (first, start) = if recreate || header != uvs.header_words {
+            (0, 0)
         } else {
-            uvs.rigid_words
+            (self.rigid_material_count, uvs.rigid_words)
         };
+        if first < uvs.offsets.len() {
+            let offsets: Vec<_> = uvs.offsets[first..]
+                .iter()
+                .map(|&word| (header as u32 + word).to_le_bytes())
+                .collect();
+            queue.write_buffer(buffer, first as u64 * 4, offsets.as_flattened());
+        }
         uvs.header_words = header;
         if start < uvs.words.len() {
             queue.write_buffer(
