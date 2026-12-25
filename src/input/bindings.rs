@@ -105,7 +105,8 @@ impl Action {
         )
     }
     pub fn gameplay(self) -> bool {
-        !matches!(self, Self::Pause | Self::Restart)
+        // Pause is active during gameplay. Only restart has a separate input context.
+        self != Self::Restart
     }
 }
 
@@ -307,4 +308,15 @@ impl ControlSettings {
             _ => PressMode::Hold,
         }
     }
+}
+
+#[test]
+fn pause_cannot_share_a_gameplay_button_but_restart_can() {
+    let mut settings = ControlSettings::default();
+    let fire = Some(Binding::Mouse(MouseButton::Left));
+    assert!(settings.rebind(Action::Pause, fire).is_err());
+    let pause = Some(Binding::Key(KeyCode::KeyP));
+    settings.rebind(Action::Pause, pause).unwrap();
+    assert!(settings.rebind(Action::Fire, pause).is_err());
+    settings.rebind(Action::Restart, fire).unwrap();
 }
