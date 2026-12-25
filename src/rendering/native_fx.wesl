@@ -94,7 +94,7 @@ fn native_fx_fragment(
     let screen_uv = fragment_position.xy * frame.render_target_size.zw;
     let sampled_depth = textureSample(float_z, float_z_sampler, screen_uv).x;
     // floatZ stores zNear / viewDepth.
-    let scene_depth = frame.z_near.x / max(abs(sampled_depth), 0.0);
+    let scene_depth = frame.z_near.x / max(abs(sampled_depth), 1e-8);
     let depth_feather = clamp((scene_depth - input.uv_depth_fog.z)
         * object.feather_parms.x, 0.0, 1.0);
     let sample = textureSample(color_map, color_sampler, input.uv_depth_fog.xy);
