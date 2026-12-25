@@ -179,7 +179,7 @@ fn native_water_surface(
     capture_water(normal, water_color.rgb);
     let screen_uv = input.clip_position.xy * scene.render_target_size.zw;
     let z_sample = textureSample(float_z, float_z_sampler, screen_uv).r;
-    let thickness = scene.z_near.x / max(abs(z_sample), 0.0) - input.eye_and_clip_w.w;
+    let thickness = scene.z_near.x / max(z_sample, 1e-12) - input.eye_and_clip_w.w;
     let depth_amount = clamp(thickness * material.control1.w, 0.0, 1.0);
     let offset_pixels = normal.xy * 8.0;
     let refract_xy = fma(offset_pixels, vec2<f32>(sqrt(depth_amount)), input.clip_position.xy);
@@ -282,14 +282,19 @@ fn native_water_direct_specular(
     surface: NativeWaterSurface, material: NativeWaterMaterial,
     direction: vec3<f32>, radiance: vec3<f32>, n_dot_l: f32,
 ) -> vec3<f32> {
+    if n_dot_l <= 0.0 { return vec3<f32>(0.0); }
     let half_vector = direction - surface.incident;
-    let half_direction = inverseSqrt(dot(half_vector, half_vector)) * half_vector;
+    let half_squared = dot(half_vector, half_vector);
+    if half_squared <= 1e-12 { return vec3<f32>(0.0); }
+    let half_direction = inverseSqrt(half_squared) * half_vector;
     let n_dot_h = clamp(dot(surface.normal, half_direction), 0.0, 1.0);
+    if n_dot_h <= 0.0 { return vec3<f32>(0.0); }
     let powers = exp2(vec2<f32>(log2(n_dot_h)) * material.control0.xy);
     let lobe = dot(powers, material.control1.xy);
     let h_dot_l = clamp(dot(half_direction, direction), 0.0, 1.0);
     let fresnel = native_water_fresnel(h_dot_l, material.control0);
     let denominator = 4.0 * clamp(dot(half_direction, -surface.incident), 0.0, 1.0);
+    if denominator <= 0.0 { return vec3<f32>(0.0); }
     let factor = (((n_dot_l * fresnel) * (1.0 / denominator)) * lobe) * material.control1.z;
     return radiance * factor;
 }
@@ -347,14 +352,14 @@ fn native_water_projected_position(input: NativeWaterVaryings, light: NativeWate
 
 fn native_water_distance_attenuation(input: NativeWaterVaryings, light: NativeWaterPointLight) -> f32 {
     let delta = light.position.xyz - input.eye_and_clip_w.xyz;
-    return clamp((1.0 / dot(delta, delta)) * light.attenuation.w, 0.0, 1.0);
+    return clamp((1.0 / max(dot(delta, delta), 1e-12)) * light.attenuation.w, 0.0, 1.0);
 }
 
 fn native_water_light_sample(
     input: NativeWaterVaryings, light: NativeWaterPointLight, radiance: vec3<f32>,
 ) -> NativeWaterDirectLight {
     let delta = light.position.xyz - input.eye_and_clip_w.xyz;
-    let direction = inverseSqrt(dot(delta, delta)) * delta;
+    let direction = inverseSqrt(max(dot(delta, delta), 1e-12)) * delta;
     return NativeWaterDirectLight(direction, radiance);
 }
 
