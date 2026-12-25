@@ -72,17 +72,6 @@ pub(super) fn update(
     let Some(game) = game else {
         return;
     };
-    {
-        let mut mixer = room.mixer.lock().unwrap_or_else(|error| error.into_inner());
-        if mixer.master.is_none() {
-            mixer.master = game.audio.master.as_ref().map(super::master::Master::new);
-        }
-        mixer.gain = game
-            .audio
-            .master
-            .as_ref()
-            .map_or(1., |master| master.buses[0]);
-    }
     if room.room != weather.ambient_room || room.room.is_empty() {
         let Some(profile) = game
             .audio
@@ -421,7 +410,11 @@ impl ListenerRoom {
             .voices
             .push(reader);
     }
-    pub(super) fn bus(&self) -> RoomBus {
+    pub(super) fn start_bus(&mut self, master: Option<&super::MasterDefinition>) -> RoomBus {
+        let mut mixer = self.mixer.lock().unwrap_or_else(|error| error.into_inner());
+        mixer.master = master.map(super::master::Master::new);
+        mixer.gain = master.map_or(1., |master| master.buses[0]);
+        self.started = true;
         RoomBus(self.mixer.clone())
     }
 }
