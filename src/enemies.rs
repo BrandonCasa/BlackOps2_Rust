@@ -1966,6 +1966,10 @@ fn corpses(
                     EnemyCombat::Death
                 },
             );
+            // Audio still samples the death timeline after physics takes the rig.
+            zombie.motion_clip = zombie.combat_clip(enemy).and_then(|combat| {
+                zombie.clip_index(&definition, |clip| clip.id == combat.animation)
+            });
             commands.entity(entity).insert(ColliderDisabled);
             if wounds.shattered || wounds.disintegrated {
                 *visibility = Visibility::Hidden;
@@ -1996,15 +2000,9 @@ fn corpses(
                 commands.entity(entity).insert(ClientRagdollRequested);
             }
         } else if physical.is_none()
-            && let Some(motion) = zombie.combat_clip(enemy).and_then(|clip| {
-                definition
-                    .content
-                    .animations
-                    .iter()
-                    .find(|a| a.id == clip.animation)?
-                    .root_motion
-                    .as_ref()
-            })
+            && let Some(motion) = zombie
+                .motion_clip
+                .and_then(|i| definition.content.animations[i].root_motion.as_ref())
         {
             let start = motion.translation_at(previous.min(death_seconds));
             let end = motion.translation_at(zombie.elapsed.min(death_seconds));
@@ -2278,28 +2276,29 @@ fn ready(
         }
     }
 }
-fn attach_parts(mut commands: Commands, mut rigs: Query<(Entity, &mut ActorRig)>) {
+fn attach_parts(
+    mut commands: Commands,
+    mut rigs: Query<(Entity, &mut ActorRig)>,
+    children: Query<&Children>,
+) {
     let _span = info_span!("enemy_attachment_lifecycle").entered();
     let attachments: Vec<_> = rigs
         .iter()
         .filter(|(_, rig)| rig.socket.is_some() && rig.ready)
         .filter_map(|(entity, rig)| {
             let socket = rig.socket.as_ref()?;
-            let parent = rigs.iter().find_map(|(_, body)| {
-                (body.owner == rig.owner && body.primary && body.ready)
-                    .then(|| body.sockets.get(socket).copied())
-                    .flatten()
-            })?;
-            Some((entity, parent))
+            let parent = rigs
+                .iter_many(children.get(rig.owner).ok()?)
+                .matched()
+                .filter(|(_, body)| body.ready)
+                .find_map(|(_, body)| body.socket(rig.owner, socket))?;
+            (!rig.attached || rig.socket_entity != Some(parent)).then_some((entity, parent))
         })
         .collect();
     for (entity, parent) in attachments {
         let Ok((_, mut rig)) = rigs.get_mut(entity) else {
             continue;
         };
-        if rig.attached && rig.socket_entity == Some(parent) {
-            continue;
-        }
         commands.entity(entity).insert(ChildOf(rig.owner));
         rig.socket_entity = Some(parent);
         rig.attached = true;
@@ -2307,14 +2306,11 @@ fn attach_parts(mut commands: Commands, mut rigs: Query<(Entity, &mut ActorRig)>
 }
 fn admit_ready(
     mut commands: Commands,
-    enemies: Query<Entity, (With<Zombie>, Without<ActorReady>)>,
+    enemies: Query<(Entity, &Children), (With<Zombie>, Without<ActorReady>)>,
     rigs: Query<(&ActorRig, &crate::animation::SceneClips, &AnimationPlayer)>,
 ) {
-    for owner in &enemies {
-        let mut parts = rigs
-            .iter()
-            .filter(|(rig, _, _)| rig.owner == owner)
-            .peekable();
+    for (owner, children) in &enemies {
+        let mut parts = rigs.iter_many(children).matched().peekable();
         if parts.peek().is_some()
             && parts.all(|(rig, clips, player)| {
                 rig.ready

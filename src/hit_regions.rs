@@ -600,7 +600,7 @@ fn capture(
     rigs: Query<&HitRig>,
     joints: Query<&GlobalTransform>,
     mut actors: Query<
-        (&GlobalTransform, &mut Hitboxes),
+        (&GlobalTransform, &mut Hitboxes, Has<crate::panzer::Panzer>),
         (
             With<SkeletalReady>,
             Or<(
@@ -612,7 +612,7 @@ fn capture(
     mut evidence: ResMut<HitEvidence>,
 ) {
     for rig in &rigs {
-        let Ok((owner, mut hitboxes)) = actors.get_mut(rig.owner) else {
+        let Ok((owner, mut hitboxes, panzer)) = actors.get_mut(rig.owner) else {
             continue;
         };
         if !rig.active {
@@ -651,6 +651,13 @@ fn capture(
                 volume.shape.take();
                 volume.native = native;
             } else {
+                // Keep the fallback until the animated body binds. Its torso
+                // otherwise intercepts shots at the head and faceplate.
+                if panzer && binding.region == HitRegion::Head {
+                    hitboxes
+                        .volumes
+                        .retain(|v| v.native.is_some() || v.region == HitRegion::Powerplant);
+                }
                 hitboxes.volumes.push(HitVolume {
                     id: binding.id.clone(),
                     region: binding.region,
