@@ -593,6 +593,54 @@ fn update(
     }
 }
 
+fn preview_items(
+    crafting: &crate::crafting::Crafting,
+    parts: &crate::environment::parts::Parts,
+) -> std::collections::BTreeSet<String> {
+    let mut items = crafting.records.clone();
+    if crafting.gramophone {
+        items.insert("gramophone".into());
+    }
+    // Crafting already tracks the records and whether the player is carrying the gramophone.
+    for (id, part) in &parts.pieces {
+        if !id.starts_with("part.gramophone_vinyl.")
+            && matches!(part, crate::environment::parts::PartState::Owned { .. })
+        {
+            items.insert(id.clone());
+        }
+    }
+    items.extend(crafting.crafted.iter().cloned());
+    items
+}
+
+#[test]
+fn musical_pickups_do_not_also_trigger_the_staff_preview() {
+    use crate::environment::parts::{PartState, Parts};
+    use std::collections::BTreeSet;
+
+    let mut crafting = crate::crafting::Crafting::default();
+    crafting.gramophone = true;
+    crafting.records.insert("master".into());
+    let mut parts = Parts::default();
+    for key in ["player", "master"] {
+        parts.pieces.insert(
+            format!("part.gramophone_vinyl.{key}"),
+            PartState::Owned { player: 1 },
+        );
+    }
+    assert_eq!(
+        preview_items(&crafting, &parts),
+        BTreeSet::from(["gramophone".to_string(), "master".to_string()])
+    );
+
+    // Placing the gramophone changes Crafting while the original part stays owned.
+    crafting.gramophone = false;
+    assert_eq!(
+        preview_items(&crafting, &parts),
+        BTreeSet::from(["master".to_string()])
+    );
+}
+
 fn preview(
     mut commands: Commands,
     time: Res<Time>,
@@ -615,18 +663,7 @@ fn preview(
     let (Some(game), Ok(owner), Ok(camera)) = (game, players.single(), cameras.single()) else {
         return;
     };
-    let mut items = crafting.records.clone();
-    if crafting.gramophone {
-        items.insert("gramophone".into());
-    }
-    items.extend(
-        parts
-            .pieces
-            .iter()
-            .filter(|(_, part)| matches!(part, crate::environment::parts::PartState::Owned { .. }))
-            .map(|(id, _)| id.clone()),
-    );
-    items.extend(crafting.crafted.iter().cloned());
+    let items = preview_items(&crafting, &parts);
     if cache.owner != Some(owner) {
         *cache = PreviewState {
             owner: Some(owner),
