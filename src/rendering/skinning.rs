@@ -382,13 +382,24 @@ pub(super) fn skin_lod(lod: &super::animated_models::ModelLod) -> SkinLod {
         let mut blend =
             u32::try_from(surface.blend_byte_offset / 2).expect("native blend offset fits u32");
         for rigid in &surface.rigid_lists {
-            if rigid.vert_count > 0 {
+            if rigid.vert_count == 0 {
+                continue;
+            }
+            let first_vertex = start + vertex;
+            let rigid_bone = rigid.bone_offset / 64;
+            if let Some(previous) = output.ranges.last_mut()
+                && previous.influence_count == 0
+                && previous.rigid_bone == rigid_bone
+                && previous.first_vertex + previous.vertex_count == first_vertex
+            {
+                previous.vertex_count += rigid.vert_count;
+            } else {
                 output.ranges.push(SkinRange {
-                    first_vertex: start + vertex,
+                    first_vertex,
                     vertex_count: rigid.vert_count,
                     first_blend_u16: 0,
                     influence_count: 0,
-                    rigid_bone: rigid.bone_offset / 64,
+                    rigid_bone,
                     matrix_offset: 0,
                     output_vertex: output.vertex_count + vertex,
                     padding: 0,
