@@ -559,7 +559,6 @@ fn orbs(
 fn progress(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    game: Res<crate::assets::GameDefinition>,
     mut state: ResMut<StaffUpgrades>,
     mut events: MessageReader<SoulCollected>,
     targets: Query<(Entity, &Target, &Transform)>,
@@ -602,16 +601,10 @@ fn progress(
         .collect();
     state.arrivals.retain(|(_, t)| *t > 0.);
     for index in arrived {
-        if let Some(snapshot) = state.deposited[index].as_mut()
-            && let Some(weapon) = game
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id == snapshot.weapon.definition)
-        {
-            let reserve = snapshot.reserve.saturating_add(weapon.reserve / 20);
-            snapshot.reserve = reserve.min(weapon.reserve);
-            if reserve > weapon.reserve
+        if let Some(snapshot) = state.deposited[index].as_mut() {
+            let capacity = snapshot.reserve_capacity;
+            snapshot.reserve = snapshot.reserve.saturating_add(capacity / 20).min(capacity);
+            if snapshot.reserve == capacity
                 && let Some((entity, _, _)) = targets
                     .iter()
                     .find(|(_, target, _)| matches!(target, Target::Charger(i) if *i == index))
