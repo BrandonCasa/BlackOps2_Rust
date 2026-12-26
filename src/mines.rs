@@ -152,12 +152,39 @@ fn replenish(
         }
     }
 }
+fn plant_position(
+    query: &SpatialQuery,
+    filter: &SpatialQueryFilter,
+    center: Vec3,
+    forward: Vec3,
+    height: f32,
+) -> Option<Vec3> {
+    let origin = center + forward * 0.7;
+    let hit = query.cast_ray(origin, Dir3::NEG_Y, height + 1., true, filter)?;
+    if hit.normal.y < 0.7 {
+        return None;
+    }
+    let position = origin - Vec3::Y * hit.distance + Vec3::Y * 0.08;
+    let (direction, distance) = Dir3::new_and_length(position - center).ok()?;
+    query
+        .cast_shape(
+            &Collider::sphere(0.06),
+            center,
+            Quat::IDENTITY,
+            direction,
+            &ShapeCastConfig::from_max_distance(distance),
+            filter,
+        )
+        .is_none()
+        .then_some(position)
+}
 fn place(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     input: Res<GameInput>,
     definition: Res<GameDefinition>,
     query: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     server: Res<AssetServer>,
     reserved: Query<(), With<crate::actions::HandReservation>>,
     mines: Query<&PlantedMine>,
@@ -202,25 +229,13 @@ fn place(
             }
             inventory.placing = false;
             let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
-            let origin = pose.translation + forward * 0.7;
-            let filter = crate::environment::player_solids([owner]);
-            let Some(hit) = query.cast_ray(origin, Dir3::NEG_Y, player.height + 1., true, &filter)
+            let filter = crate::environment::player_solids(std::iter::once(owner).chain(&sensors));
+            let Some(position) =
+                plant_position(&query, &filter, pose.translation, forward, player.height)
             else {
                 evidence.blocked += 1;
                 continue;
             };
-            if hit.normal.y < 0.7 {
-                evidence.blocked += 1;
-                continue;
-            }
-            let position = origin - Vec3::Y * hit.distance + Vec3::Y * 0.08;
-            if !query
-                .shape_intersections(&Collider::sphere(0.06), position, Quat::IDENTITY, &filter)
-                .is_empty()
-            {
-                evidence.blocked += 1;
-                continue;
-            }
             let owned = mines
                 .iter()
                 .filter(|m| m.owner == owner && !m.unsafe_plant)
@@ -408,6 +423,40 @@ mod tests {
                 unsafe_plant.then_some(0.5)
             );
         }
+    }
+
+    #[test]
+    fn a_clear_landing_point_behind_a_wall_is_not_reachable() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            AssetPlugin::default(),
+            bevy::mesh::MeshPlugin,
+            PhysicsPlugins::new(PostUpdate),
+        ));
+        app.finish();
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(4., 0.2, 4.),
+            Transform::from_xyz(0., -0.1, 0.),
+        ));
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(1., 2., 0.05),
+            Transform::from_xyz(0., 1., -0.45),
+        ));
+        app.update();
+        app.update();
+        app.world_mut()
+            .run_system_once(|query: SpatialQuery| {
+                let filter = crate::environment::player_solids([]);
+                assert!(plant_position(&query, &filter, Vec3::Y, Vec3::Z, 2.).is_some());
+                assert!(plant_position(&query, &filter, Vec3::Y, Vec3::NEG_Z, 2.).is_none());
+            })
+            .unwrap();
     }
 
     #[test]
