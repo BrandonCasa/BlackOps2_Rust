@@ -112,12 +112,14 @@ fn interrupts_movement(
             slot != inventory.active_slot()
                 && actions.weapon_slot.is_none_or(|selected| selected == slot)
         });
+    // A full pistol stays free to fire while its partner reloads, so it
+    // still needs to finish raising out of sprint or crawl.
     let reloading = actions.reload
         && !sprinting
         && inventory.reserve(weapon) > 0
         && inventory.active().is_some_and(|gun| {
             gun.magazine < weapon.magazine
-                || gun.left_magazine.is_some_and(|left| left < weapon.magazine)
+                && gun.left_magazine.is_none_or(|left| left < weapon.magazine)
         });
     actions.melee || switching || reloading
 }
@@ -163,12 +165,21 @@ fn ignored_weapon_inputs_keep_the_sprint_and_crawl_exit_delay() {
     input.cycle_weapon = false;
     input.reload = true;
     assert!(!interrupts(&input, &inventory));
-    let shot = crate::weapons::WeaponIntent {
-        secondary_pressed: true,
-        ..default()
-    };
-    inventory.tick(0., shot, &weapons);
-    assert!(interrupts(&input, &inventory));
+    for left in [false, true] {
+        let mut guns = inventory.clone();
+        let shot = |left: bool| crate::weapons::WeaponIntent {
+            pressed: !left,
+            secondary_pressed: left,
+            ..default()
+        };
+        guns.tick(0., shot(left), &weapons);
+        guns.tick(dual.fire_interval, default(), &weapons);
+        input.fire = left;
+        input.secondary_fire = !left;
+        assert!(!interrupts(&input, &guns));
+        guns.tick(0., shot(!left), &weapons);
+        assert!(interrupts(&input, &guns));
+    }
 }
 
 fn update(
