@@ -2,7 +2,7 @@
 
 Open a Zombies Map scene in the 3D editor and wait for the level to load. Use **Edit zombie paths** in the viewport toolbar, or select the map in the hierarchy and open **Zombie Paths** in the Inspector. Stop Play or Simulate before editing.
 
-The editor shows nearby nodes through the scenery. Fly closer to browse another room. The status bar shows the selected ID, gameplay zone, outgoing link count and next action.
+The editor shows nodes within 18 metres of the camera, even through scenery. Fly closer to browse another room. The status bar shows the selected ID, gameplay zone, outgoing link count and next action.
 
 | Marker | Meaning |
 | --- | --- |
@@ -45,11 +45,13 @@ If a wall or terrain edit breaks a saved walk, Play uses the original graph and 
 
 If another fault remains, the editor names it and leaves all saved paths untouched. Repair one of the obstructions in the map or undo a geometry change before trying again. Missing IDs, corrupt connections and out-of-bounds positions can prevent repair mode from opening. The crosshair can still show a known location on the map. **Zombie Paths → Restore original paths** removes all edits for this map in one undoable step.
 
+If the error refers to a static collider, check its mesh, transform and parents. A missing mesh, zero scale or invalid world rotation prevents the editor and Play from checking paths against that collider. Correct the geometry before changing the route.
+
 ## What the checks cover
 
 - A failed operation leaves the scene and undo history unchanged. Read the notification or **Zombie paths** in the console.
 - Use walkable floors in the source node's gameplay zone. Keep waypoints at least 25 cm apart on the same floor. Divide walks longer than 10 metres into shorter segments.
 - Each direction is checked separately. The default motor can climb 18 inches and snap down 9 inches. A ledge that works uphill may need intermediate steps for the return trip.
 - The checks use the zombie's standing dimensions, slope limit, exported solid and monster collision, closed doors and resolved static map colliders. Moving platforms, dynamic bodies and sensors do not count as permanent support. Give custom geometry a solid 3D collider before routing over it.
-- Native traversal animations, spawn entrances, barricades, gated endpoints and unassigned nodes keep their original anchors. Reroute ordinary walking links around them. Custom nodes must retain a way into and back out of the original graph.
+- Native traversal animations, spawn entrances, barricades, gated endpoints and unassigned nodes keep their original anchors. Reroute ordinary walking links around them. Each custom waypoint needs a walk to and from the native node where its branch started. Those walks can follow different routes.
 - The game keeps its live progression, obstruction and crowd behavior. Test both directions and door states in Play, especially near stairs and narrow passages.

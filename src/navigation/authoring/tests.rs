@@ -100,6 +100,37 @@ fn transactions_prevent_dead_ends_and_preserve_direction() {
 }
 
 #[test]
+fn a_one_way_detour_can_replace_a_native_link_without_unlocking_the_reverse() {
+    let ground = Ground::fixture("zone.start");
+    let mut base = graph();
+    // Native walks run 0 → 1 → 2, plus the direct 0 → 2.
+    base.outgoing[1].retain(|link| link.to == 2);
+    base.outgoing[2].clear();
+    base.outgoing[0].push(Link {
+        to: 2,
+        kind: LinkKind::Walk,
+    });
+    let (cut, shown, _) = base
+        .propose(&base, &default(), &ground, 0, Edit::Disconnect(2))
+        .unwrap();
+    assert!(base.edited(&cut, &ground).is_ok());
+    assert!(
+        base.propose(&shown, &cut, &ground, 2, Edit::Connect(0))
+            .is_err()
+    );
+    let (restored, _, _) = base
+        .propose(&shown, &cut, &ground, 0, Edit::Connect(2))
+        .unwrap();
+    assert!(restored.is_empty());
+
+    let mut contradictory = cut;
+    contradictory
+        .linked
+        .insert((base.points[0].id.clone(), base.points[2].id.clone()));
+    assert!(base.edited(&contradictory, &ground).is_err());
+}
+
+#[test]
 fn editor_and_loaded_scenes_reject_impossible_positions_and_links() {
     let ground = Ground::fixture("zone.start");
     let mut base = graph();
