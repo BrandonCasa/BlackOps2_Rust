@@ -31,7 +31,6 @@ pub struct StaffPuzzles {
     pub fire_torches: BTreeSet<u8>,
     pub lit_torches: BTreeMap<u8, f32>,
     fire_corpses: Vec<FireCorpse>,
-    ignition: f32,
     ice_lock: f32,
     ringing: f32,
     latched: bool,
@@ -39,7 +38,7 @@ pub struct StaffPuzzles {
     corpse_poll: f32,
     torch_cooldown: BTreeMap<u8, f32>,
     torch_sounds: BTreeMap<u8, (Entity, Entity, Entity)>,
-    floor_fx: Option<(Entity, Entity)>,
+    floor_fx: Option<GrateFire>,
     plinths: BTreeMap<usize, (Entity, Entity, Entity)>,
     plinth_cleanup: f32,
     celebration: f32,
@@ -990,6 +989,77 @@ fn setup_fire(
         }
     }
 }
+
+struct GrateFire {
+    owner: Entity,
+    remaining: f32,
+}
+
+impl GrateFire {
+    fn ignite(commands: &mut Commands) -> Self {
+        let owner = commands
+            .spawn((
+                SessionEntity,
+                Visibility::Inherited,
+                Transform::from_translation(Vec3::new(9881.73, -466., 8557.79) * 0.0254),
+            ))
+            .id();
+        let fire = Self {
+            owner,
+            remaining: 6.,
+        };
+        fire.burst(commands);
+        fire
+    }
+
+    fn burst(&self, commands: &mut Commands) {
+        crate::native_fx::attach(
+            commands,
+            "maps/zombie_tomb/fx_tomb_puzzle_fire_sacrifice",
+            self.owner,
+            Transform::IDENTITY.with_rotation(native_rotation(-90., 0., 0.)),
+        );
+    }
+
+    fn advance(&mut self, commands: &mut Commands, dt: f32) -> bool {
+        // Each effect finishes spawning in 462 ms. The grate repeats it every
+        // half second, starting immediately and stopping at the six-second cut.
+        let intervals = |remaining: f32| (remaining / 0.5).ceil() as u32;
+        let previous = intervals(self.remaining);
+        self.remaining = (self.remaining - dt).max(0.);
+        if self.remaining == 0. {
+            commands.entity(self.owner).try_despawn();
+            return true;
+        }
+        for _ in intervals(self.remaining)..previous {
+            self.burst(commands);
+        }
+        false
+    }
+}
+
+#[test]
+fn fire_grate_emits_twelve_bursts_in_six_seconds_and_cleans_up() {
+    let mut world = World::new();
+    let mut fire = GrateFire::ignite(&mut world.commands());
+    world.flush();
+    for quarter in 0..24 {
+        // No renderer in this test. All attached emitters remain until owner cleanup.
+        assert_eq!(
+            world.get::<Children>(fire.owner).unwrap().len(),
+            1 + quarter / 2
+        );
+        assert_eq!(fire.advance(&mut world.commands(), 0.25), quarter == 23);
+        world.flush();
+    }
+    assert!(world.get_entity(fire.owner).is_err());
+    assert_eq!(world.query::<&ChildOf>().iter(&world).count(), 0);
+    let mut next = GrateFire::ignite(&mut world.commands());
+    assert!(!next.advance(&mut world.commands(), 1.25));
+    world.flush();
+    assert_eq!(world.get::<Children>(next.owner).unwrap().len(), 3);
+}
+
 fn fire(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -1031,13 +1101,12 @@ fn fire(
             }
         }
     }
-    let ignition = puzzles.ignition;
-    puzzles.ignition = (ignition - dt).max(0.);
-    if ignition > 0. && puzzles.ignition == 0. {
-        if let Some((owner, fx)) = puzzles.floor_fx.take() {
-            commands.entity(fx).try_despawn();
-            commands.entity(owner).try_despawn();
-        }
+    if puzzles
+        .floor_fx
+        .as_mut()
+        .is_some_and(|fire| fire.advance(&mut commands, dt))
+    {
+        puzzles.floor_fx = None;
         if puzzles.sacrifices >= 32 && !puzzles.first[0] {
             puzzles.first[0] = true;
             for corpse in puzzles.fire_corpses.drain(..) {
@@ -1102,21 +1171,8 @@ fn fire(
         if !impact.weapon.0.contains("staff_fire") {
             continue;
         }
-        if !puzzles.first[0] && occupied && puzzles.ignition == 0. && inside(impact.point) {
-            puzzles.ignition = 6.;
-            let owner = commands
-                .spawn((
-                    SessionEntity,
-                    Transform::from_translation(Vec3::new(9881.73, -466., 8557.79) * 0.0254),
-                ))
-                .id();
-            let fx = crate::native_fx::attach(
-                &mut commands,
-                "maps/zombie_tomb/fx_tomb_puzzle_fire_sacrifice",
-                owner,
-                Transform::IDENTITY.with_rotation(native_rotation(-90., 0., 0.)),
-            );
-            puzzles.floor_fx = Some((owner, fx));
+        if !puzzles.first[0] && occupied && puzzles.floor_fx.is_none() && inside(impact.point) {
+            puzzles.floor_fx = Some(GrateFire::ignite(&mut commands));
         }
         if puzzles.first[0] && !puzzles.second[0] {
             for (number, point) in source::TORCHES {
@@ -1215,7 +1271,7 @@ fn fire(
             });
         }
     }
-    if puzzles.ignition > 0. {
+    if puzzles.floor_fx.is_some() {
         let ready: Vec<_> = puzzles
             .fire_corpses
             .iter()
