@@ -419,6 +419,61 @@ fn assemble(
         }
     }
 }
+
+fn regular_wall_ammo_price(
+    price: Option<u32>,
+    owned: Option<&crate::origins::WeaponDefinition>,
+) -> Option<u32> {
+    // Only the wall B23R gets the solo discount. The box version shares
+    // its ammo pool but keeps its own refill price.
+    match owned.map(|weapon| weapon.id.0.as_str()) {
+        Some("weapon.beretta93r_extclip_zm") => Some(500),
+        _ => price,
+    }
+}
+
+#[test]
+fn solo_wall_discounts_keep_the_box_b23r_refill_price() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let extended = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.beretta93r_extclip_zm")
+        .unwrap();
+    let mut sites = [0, 0];
+    for site in &game.content.interactions {
+        let InteractionAction::Weapon {
+            weapon,
+            price,
+            ammo_price,
+        } = &site.action
+        else {
+            continue;
+        };
+        let index = match weapon.0.as_str() {
+            "weapon.870mcs_zm" => 0,
+            "weapon.beretta93r_zm" => 1,
+            _ => continue,
+        };
+        let base = weapons.iter().find(|w| w.id == *weapon).unwrap();
+        assert_eq!(*price, 750);
+        assert_eq!(regular_wall_ammo_price(*ammo_price, Some(base)), Some(380));
+        if index == 1 {
+            assert!(base.ammo_group.is_some());
+            assert_eq!(base.ammo_group, extended.ammo_group);
+            assert_eq!(regular_wall_ammo_price(*ammo_price, Some(extended)), Some(500));
+        }
+        sites[index] += 1;
+    }
+    assert_eq!(sites, [3, 2]);
+}
+
 fn select_interaction(
     search: Res<InteractionSearch>,
     definition: Res<GameDefinition>,
@@ -867,6 +922,7 @@ pub(crate) fn interact(
                 .is_some_and(|group| candidate.ammo_group.as_ref() == Some(group)))
         .then_some(candidate)
     });
+    let ammo_price = &regular_wall_ammo_price(*ammo_price, owned_variant);
     let owned = owned_variant.is_some();
     let cost = wall_cost(*price, *ammo_price, weapon.throwable.is_some(), owned_variant);
     focus.prompt = if usable.source.hidden_prompt {
