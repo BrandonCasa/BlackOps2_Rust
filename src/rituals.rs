@@ -314,7 +314,7 @@ pub(crate) fn collect_soul(
     false
 }
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     rituals: Res<Rituals>,
     session: Res<Session>,
     players: Query<&Transform, With<Player>>,

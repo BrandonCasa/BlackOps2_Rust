@@ -23,6 +23,24 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             start_at(world, stage)?;
             Ok(true)
         }
+        Command::Loadout {
+            active,
+            secondary,
+            attachment,
+        } => {
+            require_playing(state)?;
+            let inventory = loadout(
+                world.resource(),
+                active,
+                secondary.as_deref(),
+                attachment.as_deref(),
+            )?;
+            *world
+                .query_filtered::<&mut WeaponInventory, With<Player>>()
+                .single_mut(world)
+                .map_err(|e| e.to_string())? = inventory;
+            Ok(true)
+        }
         Command::Start => {
             {
                 let mut c = world.resource_mut::<Controller>();
@@ -322,22 +340,102 @@ fn loadout(
     game: &crate::assets::GameDefinition,
     active: &str,
     secondary: Option<&str>,
+    attachment: Option<&str>,
 ) -> Result<WeaponInventory, String> {
     let weapon = |id: &str| {
         game.content
             .weapons
             .iter()
-            .find(|weapon| weapon.id.0 == id)
+            .find(|weapon| weapon.id.0 == id && weapon.presentation.is_some())
             .ok_or_else(|| format!("Missing {id}"))
     };
     let mut inventory = WeaponInventory::default();
     if let Some(id) = secondary {
         inventory.grant(weapon(id)?).map_err(|e| format!("{e:?}"))?;
     }
-    inventory
-        .receive(weapon(active)?)
-        .map_err(|e| format!("{e:?}"))?;
+    let active = weapon(active)?;
+    inventory.receive(active).map_err(|e| format!("{e:?}"))?;
+    if let Some(name) = attachment {
+        if !active.attachments.contains_key(name) {
+            return Err(format!("Unknown attachment {name} for {}", active.id.0));
+        }
+        inventory.set_attachment(&active.id, Some(name.into()));
+    }
     Ok(inventory)
+}
+
+#[test]
+fn loadout_is_atomic_and_uses_the_playable_weapon_and_attachment() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let mut game: crate::assets::GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let catalog: Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    game.content.weapons = catalog.weapons;
+
+    let mut world = World::new();
+    world.insert_resource(State::new(GameState::Playing));
+    world.insert_resource(game);
+    let owner = world
+        .spawn((
+            Player {
+                yaw: 0.,
+                pitch: 0.,
+                velocity: Vec3::ZERO,
+                height: 1.8,
+                grounded: true,
+                crouched: false,
+                prone: false,
+                eye_height: 1.6,
+            },
+            WeaponInventory::default(),
+        ))
+        .id();
+    let setup = |world: &mut World, action: serde_json::Value| {
+        let request: Request = serde_json::from_value(serde_json::json!({
+            "session": 1, "id": 2, "action": action
+        }))
+        .unwrap();
+        execute(world, &request)
+    };
+    assert!(
+        setup(
+            &mut world,
+            serde_json::json!({
+                "op":"loadout","active":"weapon.dsr50_upgraded_zm",
+                "secondary":"weapon.fivesevendw_zm","attachment":"vzoom"
+            })
+        )
+        .unwrap()
+    );
+    for invalid in [
+        serde_json::json!({"op":"loadout","active":"weapon.m14_zm","attachment":"vzoom"}),
+        serde_json::json!({"op":"loadout","active":"weapon.m14_zm","secondary":"missing"}),
+        serde_json::json!({"op":"loadout","active":"weapon.staff_water_dart_zm"}),
+        serde_json::json!({"op":"loadout","active":"weapon.c96_zm","secondary":"weapon.c96_zm"}),
+    ] {
+        assert!(setup(&mut world, invalid).is_err());
+        let inventory = world.get::<WeaponInventory>(owner).unwrap();
+        assert_eq!(
+            inventory.active().unwrap().definition.0,
+            "weapon.dsr50_upgraded_zm"
+        );
+        assert_eq!(inventory.attachment(), "vzoom");
+        assert!(inventory.owned().any(|(_, w)| w.left_magazine.is_some()));
+    }
+    assert!(
+        setup(
+            &mut world,
+            serde_json::json!({"op":"loadout","active":"weapon.c96_upgraded_zm"})
+        )
+        .unwrap()
+    );
+    let inventory = world.get::<WeaponInventory>(owner).unwrap();
+    assert_eq!(inventory.owned().count(), 1);
+    assert_eq!(inventory.attachment(), "defaultattachment");
 }
 
 fn start_at(world: &mut World, name: &str) -> Result<(), String> {
@@ -366,6 +464,7 @@ fn start_at(world: &mut World, name: &str) -> Result<(), String> {
             game,
             "weapon.ballista_zm",
             Some("weapon.staff_air_upgraded_zm"),
+            None,
         )?;
         world.entity_mut(player).insert(inventory);
         return Ok(());
@@ -394,9 +493,9 @@ fn start_at(world: &mut World, name: &str) -> Result<(), String> {
     let early = name == "preparation";
     let game = world.resource::<crate::assets::GameDefinition>();
     let mut inventory = if early {
-        loadout(game, "weapon.m14_zm", Some("weapon.c96_zm"))?
+        loadout(game, "weapon.m14_zm", Some("weapon.c96_zm"), None)?
     } else {
-        loadout(game, "weapon.m14_upgraded_zm", None)?
+        loadout(game, "weapon.m14_upgraded_zm", None, None)?
     };
     inventory.refill(&game.content.weapons);
     let pending = game.rounds.population(round);
