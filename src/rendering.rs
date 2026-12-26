@@ -189,6 +189,15 @@ fn runtime_camera(cameras: SceneCameras, mut commands: Commands) -> Entity {
         DefaultCamera,
         Camera::default(),
         bevy::camera::RenderTarget::default(),
+        // Alpha8 routes this camera's AA before any scene-wide default. Its
+        // seeded TAA and Origins DLSS both jitter the view and swap the same
+        // HDR targets in EarlyPostProcess. Let the native renderer own AA:
+        // it uses SR or RR, or a single-sample color buffer without DLSS.
+        // Only this Play instance changes. Keep the authored camera intact.
+        renzora_antialiasing::AntiAliasing {
+            enabled: false,
+            ..default()
+        },
     ));
     camera
 }
@@ -439,6 +448,70 @@ fn source_inverse_view_rows(rotation: Quat) -> [Vec4; 3] {
 mod camera_tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn play_keeps_one_aa_owner_after_scene_routing() {
+        use bevy::{anti_alias::taa::TemporalAntiAliasing, render::camera::TemporalJitter};
+        use renzora_antialiasing::{AntiAliasing, AntiAliasingMethod, AntiAliasingPlugin};
+        use renzora_scene_api::EffectRouting;
+
+        // Exercise alpha8's real PostUpdate router, including its fallback
+        // to the first scene-wide source when the camera has no AA settings.
+        for mode in ["sr", "rr", "native"] {
+            let mut app = App::new();
+            app.add_plugins(AntiAliasingPlugin);
+            let world = app.world_mut();
+            let camera = world
+                .spawn((SceneCamera, DefaultCamera, Camera3d::default()))
+                .id();
+            if mode != "native" {
+                world.entity_mut(camera).insert(AntiAliasing::default());
+            }
+            let game = world.run_system_once(runtime_camera).unwrap();
+            assert_eq!(game, camera);
+            world.entity_mut(game).insert((GameCamera, Msaa::Off));
+            if mode == "sr" {
+                world.entity_mut(game).insert(crate::upscale::Dlss::<
+                    crate::upscale::DlssSuperResolutionFeature,
+                >::default());
+            } else if mode == "rr" {
+                world
+                    .entity_mut(game)
+                    .insert(dlss::RayReconstruction::default());
+            }
+            let global = world
+                .spawn(AntiAliasing {
+                    method: AntiAliasingMethod::Msaa,
+                    ..default()
+                })
+                .id();
+            let other = world
+                .spawn((Camera3d::default(), AntiAliasing::default()))
+                .id();
+            world.insert_resource(EffectRouting {
+                routes: vec![(game, vec![game, global]), (other, vec![other])],
+            });
+            for _ in 0..2 {
+                app.update();
+                let world = app.world();
+                assert!(world.get::<TemporalAntiAliasing>(other).is_some());
+                assert!(world.get::<TemporalAntiAliasing>(game).is_none());
+                assert_eq!(world.get::<Msaa>(game), Some(&Msaa::Off));
+                assert_eq!(
+                    world.get::<TemporalJitter>(game).is_some(),
+                    mode != "native"
+                );
+                assert_eq!(
+                    world.get::<crate::upscale::Dlss>(game).is_some(),
+                    mode == "sr"
+                );
+                assert_eq!(
+                    world.get::<dlss::RayReconstruction>(game).is_some(),
+                    mode == "rr"
+                );
+            }
+        }
+    }
 
     #[test]
     fn conflicting_defaults_resolve_to_one_3d_game_view() {

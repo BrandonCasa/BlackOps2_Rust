@@ -1305,7 +1305,7 @@ index 0eaa5ba..4821ff5 100644
   "renzora_particles_editor",
   "renzora_physics",
   "renzora_physics_editor",
-@@ -7902,6 +8630,48 @@ dependencies = [
+@@ -7902,6 +8630,49 @@ dependencies = [
   "renzora_oit",
  ]
  
@@ -1320,6 +1320,7 @@ index 0eaa5ba..4821ff5 100644
 + "log",
 + "origins_dlss",
 + "raw-window-handle",
++ "renzora_antialiasing",
 + "renzora_audio_api",
 + "renzora_bsn",
 + "renzora_physics_api",

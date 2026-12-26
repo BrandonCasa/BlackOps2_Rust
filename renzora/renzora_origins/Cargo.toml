@@ -23,6 +23,7 @@ profile-chrome = []
 bevy = { workspace = true, features = ["bevy_audio", "vorbis", "flac", "mp3", "wav", "dds", "tga", "ktx2", "gltf_animation", "bevy_ui_widgets", "bevy_mikktspace"] }
 bevy_input = { path = "../../bevy/crates/bevy_input", features = ["serialize"] }
 renzora_scene_api = { path = "../api/renzora_scene_api" }
+renzora_antialiasing = { path = "../renzora_antialiasing" }
 renzora_audio_api = { path = "../api/renzora_audio_api" }
 renzora_physics_api = { path = "../api/renzora_physics_api" }
 renzora_platform_api = { path = "../api/renzora_platform_api" }
