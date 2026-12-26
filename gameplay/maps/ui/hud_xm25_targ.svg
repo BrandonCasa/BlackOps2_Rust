@@ -1,16 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="32" viewBox="0 0 64 32">
-<g transform="matrix(1.01 0 0 0.957 0.21 1.158)" stroke-linecap="round" stroke-linejoin="round">
-<g transform="translate(5 4) scale(0.51 0.985)">
-<path d="M0 0H17M8.5 0V26" fill="none" stroke="#ac3e17" stroke-width="2.64" stroke-linecap="square"/>
-</g>
-<g transform="translate(20.7 4) scale(0.51 0.985)">
-<path d="M1 26L8 0H10L16 26M4 17H13" fill="none" stroke="#ac3e17" stroke-width="2.64" stroke-linecap="square"/>
-</g>
-<g transform="translate(36.4 4) scale(0.51 0.985)">
-<path d="M1 26V0H12L16 6V10L12 15H1M9 15L17 26" fill="none" stroke="#ac3e17" stroke-width="2.64" stroke-linecap="square"/>
-</g>
-<g transform="translate(52.1 4) scale(0.51 0.985)">
-<path d="M16 5L12 0H5L1 6V20L5 26H12L16 22V14H10" fill="none" stroke="#ac3e17" stroke-width="2.64" stroke-linecap="square"/>
-</g>
+<g transform="translate(.12 .24)" stroke-linejoin="round" stroke-linecap="round">
+<path d="M5 3H13V6.3H9.7V30H8V6.3H5Z" fill="#b23b15"/>
+<path d="M20 30L24 3H25.5L30 30H28L27.5 23.6H22.4L21.7 30ZM22.7 20.9H27.1L24.78 7Z" fill="#b23b15" fill-rule="evenodd"/>
+<path d="M35.6 30V3H42.5L45 7V15.5L42 20H40.9L45.2 30H43.1L38.9 20H37.3V30ZM37.3 6.4V17H41.6L43.3 14.9V8L41.9 6.4Z" fill="#b23b15" fill-rule="evenodd"/>
+<path d="M61.2 8.1H59.7L59 6.4H55.6L53.1 11.5V21.5L55.7 27H59.4V18H56.7V15H61.1V30H55L51.5 22V11L55 3H60L61.2 5.9Z" fill="#b23b15"/>
 </g>
 </svg>

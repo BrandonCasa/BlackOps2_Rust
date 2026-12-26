@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-<g transform="matrix(1.003 0 0 1.003 -0.168 0.262)" stroke-linecap="round" stroke-linejoin="round">
-<path d="M4 5H18L24 8 29 14V20L25 24 18 29 12 31 9 30 17 25 20 22 11 25 7 24 6 22 14 19 20 16 16 13 11 11H3L2 9 11 9 9 7H5Z" fill="#cecece" stroke="#0a0a0c" stroke-width="1.1" fill-rule="evenodd"/>
-<path d="M2 13H8Q13 16 9 19H2Z" fill="#cecece" stroke="#0a0a0c" stroke-width="1.1" fill-rule="evenodd"/>
-<path d="M5 6L14 6M3 10H10M15 7Q24 10 26 15M3 14H8" fill="none" stroke="#ededed" stroke-width="0.69"/>
+<g transform="matrix(1.008 0 0 1.019 -0.309 0.09)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 5H18L24 8 29 14V20L25 24 18 29 12 31 9 30 17 25 20 22 11 25 7 24 6 22 14 19 20 16 16 13 11 11H3L2 9 11 9 9 7H5Z" fill="#c1c1c1" stroke="#0a0a0c" stroke-width="1.1" fill-rule="evenodd"/>
+<path d="M2 13H8Q13 16 8.5 19H2Z" fill="#c1c1c1" stroke="#0a0a0c" stroke-width="1.1" fill-rule="evenodd"/>
+<path d="M5 6L14 6M3 10H10M15 7Q24 10 26 15M3 14H8" fill="none" stroke="#ececeb" stroke-width="0.69"/>
 </g>
 </svg>

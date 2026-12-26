@@ -1,7 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-<g transform="matrix(1.024 0 0 0.986 -0.744 0.184)" stroke-linecap="round" stroke-linejoin="round">
-<path d="M5 13L8 7 14 2 20 1 26 6 28 12 28 15 30 19 27 20 28 23 27 27 23 29 14 28 9 25 6 20Z M13 8Q19 2 21 7L19 12 15 13 12 11Z M24 8L27 9 27 13 24 14 22 11Z M20 14L21 19 18 18Z M8 16Q14 12 15 17L12 19 11 23 8 20Z" fill="#cecece" stroke="#0a0a0c" stroke-width="1.1" fill-rule="evenodd"/>
-<path d="M17 21L24 22 27 21M19 20V24M22 21V24M25 21V24M13 24L18 26 24 26" fill="none" stroke="#545455" stroke-width="0.75"/>
-<path d="M8 10L13 5M16 4L20 3M15 15L18 16M18 25L23 26" fill="none" stroke="#f1f1f1" stroke-width="0.79"/>
+<g transform="matrix(1.044 0 0 0.986 -1.219 0.194)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 13L8 7 14 2 20 1 26 6 28 12 28 15 30 19 27 20 28 23 27 27 23 29 14 28 9 25 6 20Z M13 8Q19 2 21 7L19 12 15 13 12 11Z M24 8L27 9 27 13 24 14 22 11Z M20 14L21 19 18 18Z M8 16Q14 12 15 17L12 19 11 23 8 20Z" fill="#cacac9" stroke="#0a0a0c" stroke-width="1.1" fill-rule="evenodd"/>
+<path d="M17 21L24 22 27 21M19 20V24M22 21V24M25 21V24M13 24L18 26 24 26" fill="none" stroke="#505050" stroke-width="0.75"/>
+<path d="M8 10L13 5M16 4L20 3M15 15L18 16M18 25L23 26" fill="none" stroke="#f0f0f0" stroke-width="0.79"/>
+<path d="M20 12L18 14 14 14M13 24L17 25 20 26M24 17L27 17" fill="none" stroke="#818183" stroke-width="0.57" opacity="0.74"/>
 </g>
 </svg>
