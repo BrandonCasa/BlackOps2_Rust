@@ -327,6 +327,73 @@ fn engine(commands: &mut Commands, tank: &mut Tank, alias: &str, entity: Entity)
         crate::audio::SoundSource::attached(entity),
     ));
 }
+fn rescue_destination(
+    spatial: &SpatialQuery,
+    filter: &SpatialQueryFilter,
+    collider: &Collider,
+    tank: &Transform,
+    node: [f32; 3],
+    height: f32,
+) -> Option<Vec3> {
+    let point = Vec3::from_array(node) + Vec3::Y * (0.2032 + height * 0.5);
+    let local = tank.rotation.inverse() * (point - tank.translation);
+    ((local.x.abs() > 3.2 || local.z < -7.2 || local.z > 4.5)
+        && spatial
+            .shape_intersections(collider, point, Quat::IDENTITY, filter)
+            .is_empty())
+    .then_some(point)
+}
+
+#[test]
+fn tank_rescue_checks_clearance_at_the_players_current_height() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ));
+    app.finish();
+    // A low overhead beam with a non-solid scene sensor underneath it.
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(2., 0.1, 2.),
+        Transform::from_xyz(4., 1.2, 0.),
+    ));
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(2., 1., 2.),
+        Transform::from_xyz(4., 0.5, 0.),
+        crate::environment::SceneSensor,
+        Sensor,
+    ));
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(
+            |query: SpatialQuery, sensors: crate::environment::SceneSensors| {
+                let filter = crate::environment::player_solids(&sensors);
+                let destination = |height| {
+                    rescue_destination(
+                        &query,
+                        &filter,
+                        &Collider::cuboid(0.6, height, 0.6),
+                        &Transform::IDENTITY,
+                        [4., 0., 0.],
+                        height,
+                    )
+                };
+                assert!(destination(1.8).is_none());
+                let prone = destination(0.75).unwrap();
+                assert!((prone.y - 0.375 - 0.2032).abs() < 0.00001);
+            },
+        )
+        .unwrap();
+}
+
 fn movement(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -344,11 +411,13 @@ fn movement(
             &Transform,
             &Vitality,
             &Collider,
+            &Player,
             Has<ColliderDisabled>,
         ),
-        (With<Player>, Without<TankRescue>),
+        Without<TankRescue>,
     >,
     rescues: Query<&TankRescue>,
+    sensors: crate::environment::SceneSensors,
     mut damage: ResMut<crate::damage::DamageQueue>,
     triggers: Query<(&TankTriggerLink, &Collider)>,
     panzers: Query<(Entity, &Vitality), With<crate::panzer::Panzer>>,
@@ -397,7 +466,7 @@ fn movement(
     tank.rider_seconds += dt
         * actors
             .iter()
-            .filter(|(owner, _, health, _, _)| {
+            .filter(|(owner, _, health, ..)| {
                 matches!(health.state(), LifeState::Standing | LifeState::Downed)
                     && roof_targets.contains(owner)
             })
@@ -438,7 +507,7 @@ fn movement(
                 ));
         }
     }
-    for (target, position, health, collider, disabled) in &actors {
+    for (target, position, health, collider, player, disabled) in &actors {
         if health.state() != LifeState::Standing || roof_targets.contains(&target) {
             continue;
         }
@@ -468,18 +537,17 @@ fn movement(
                     .distance_squared(position.translation)
                     .total_cmp(&Vec3::from_array(b.position).distance_squared(position.translation))
             });
-            if let Some(node) = nodes.into_iter().find(|n| {
-                let point = Vec3::from_array(n.position) + Vec3::Y * (0.2032 + 0.9);
-                let local = pose.rotation.inverse() * (point - pose.translation);
-                (local.x.abs() > 3.2 || local.z < -7.2 || local.z > 4.5)
-                    && spatial
-                        .shape_intersections(
-                            collider,
-                            point,
-                            Quat::IDENTITY,
-                            &crate::environment::player_solids([target]),
-                        )
-                        .is_empty()
+            let filter = crate::environment::player_solids(std::iter::once(target).chain(&sensors));
+            if let Some((node, to)) = nodes.into_iter().find_map(|node| {
+                rescue_destination(
+                    &spatial,
+                    &filter,
+                    collider,
+                    &pose,
+                    node.position,
+                    player.height,
+                )
+                .map(|to| (node, to))
             }) {
                 reserved.insert(node.id.clone());
                 commands.entity(target).insert((
@@ -487,7 +555,7 @@ fn movement(
                         fade: 0.,
                         elapsed: 0.,
                         from: position.translation,
-                        to: Vec3::from_array(node.position) + Vec3::Y * (0.2032 + 0.9),
+                        to,
                         node: node.id.clone(),
                         disabled,
                     },
