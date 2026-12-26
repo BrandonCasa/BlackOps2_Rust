@@ -45,6 +45,7 @@ struct NativeTraversal {
 #[derive(Clone)]
 struct Edge {
     to: usize,
+    same_zone: bool,
     traversal: Traversal,
     animation: Option<String>,
     blockers: Vec<ContentId>,
@@ -387,7 +388,7 @@ impl Navigation {
                         || node.accessible(access)
                             && self.edges[index]
                                 .iter()
-                                .any(|edge| self.allowed(index, edge, access)))
+                                .any(|edge| self.allowed_from_accessible(index, edge, access)))
                 {
                     best = Some(index);
                     distance = candidate;
@@ -397,6 +398,13 @@ impl Navigation {
         best
     }
     fn allowed(&self, from: usize, e: &Edge, access: &ZoneAccess) -> bool {
+        self.nodes[from].accessible(access) && self.allowed_from_accessible(from, e, access)
+    }
+
+    // A search starts on an accessible node and only enqueues accessible
+    // neighbors. Exterior approaches can be open even when their zone is shut.
+    fn allowed_from_accessible(&self, from: usize, e: &Edge, access: &ZoneAccess) -> bool {
+        debug_assert!(self.nodes[from].accessible(access));
         !self.chamber_blocked.contains(&(from, e.to))
             && !self
                 .perk_blocked
@@ -404,8 +412,7 @@ impl Navigation {
                 .any(|paths| paths.contains(&(from, e.to)))
             && e.native.is_none_or(|n| !n.disconnected)
             && (matches!(e.traversal, Traversal::Walk) || e.animation.is_some())
-            && self.nodes[from].accessible(access)
-            && self.nodes[e.to].accessible(access)
+            && (e.same_zone && !self.nodes[from].exterior || self.nodes[e.to].accessible(access))
             && e.blockers.iter().all(|id| access.opened(id))
     }
     pub fn direct_allowed(&self, a: Vec3, b: Vec3, access: &ZoneAccess) -> bool {
@@ -413,12 +420,11 @@ impl Navigation {
             .zip(self.nearest(b, access, false))
             .is_some_and(|(a, b)| {
                 self.nodes[a].accessible(access)
-                    && self.nodes[b].accessible(access)
                     && (a == b
                         || self.edges[a].iter().any(|edge| {
                             edge.to == b
                                 && matches!(edge.traversal, Traversal::Walk)
-                                && self.allowed(a, edge, access)
+                                && self.allowed_from_accessible(a, edge, access)
                         }))
             })
     }
@@ -573,7 +579,7 @@ impl Navigation {
             }
             for edge in &self.edges[node] {
                 let next = cost + edge.cost;
-                if next < costs[edge.to] && self.allowed(node, edge, access) {
+                if next < costs[edge.to] && self.allowed_from_accessible(node, edge, access) {
                     costs[edge.to] = next;
                     previous[edge.to] = node;
                     open.push(Work {
@@ -769,7 +775,7 @@ impl Navigation {
             for edge in &self.edges[from] {
                 if (!entrance || matches!(edge.traversal, Traversal::Walk))
                     && !reachable[edge.to]
-                    && self.allowed(from, edge, access)
+                    && self.allowed_from_accessible(from, edge, access)
                 {
                     reachable[edge.to] = true;
                     pending.push(edge.to);
@@ -935,8 +941,10 @@ fn reset(
                 |native| native.cost,
             )
         });
+        let same_zone = nav.nodes[from].zone == nav.nodes[to].zone;
         nav.edges[from].push(Edge {
             to,
+            same_zone,
             traversal: source.traversal,
             animation: source.source_animation.clone(),
             blockers,
@@ -1097,6 +1105,34 @@ fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
         })
         .map(|(index, _)| index)
         .collect();
+}
+
+#[test]
+fn an_exterior_entrance_does_not_unlock_its_indoor_neighbor() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    game.access = crate::origins::read(std::path::Path::new("gameplay/origins/access_spawns.json"));
+    let mut world = World::new();
+    world.insert_resource(game);
+    world.init_resource::<Navigation>();
+    world.run_system_once(reset).unwrap();
+    let nav = world.resource::<Navigation>();
+    let entrance = nav
+        .entrances
+        .iter()
+        .find(|e| e.node.0 == "node.native.666")
+        .unwrap();
+    let start = nav.nodes[666].point;
+    let landing = &nav.nodes[665];
+    let mut access = ZoneAccess::default();
+    assert_eq!(nav.nodes[666].zone, landing.zone);
+    assert!(nav.nodes[666].accessible(&access));
+    assert!(nav.entrance_traversal(start, entrance, &access).is_none());
+    access.reachable.insert(landing.zone.clone());
+    let step = nav.entrance_traversal(start, entrance, &access).unwrap();
+    assert_eq!(step.end, landing.point);
 }
 
 #[test]
