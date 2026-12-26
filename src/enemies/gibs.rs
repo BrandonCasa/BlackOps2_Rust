@@ -92,32 +92,40 @@ fn socket_pose(
 
 fn socket_transform(pose: &GlobalTransform, initial: Option<Transform>) -> Option<Transform> {
     if pose.affine().matrix3.determinant().abs() < f32::EPSILON {
-        // The fallback cut can collapse this joint between the event and
-        // the delayed launch. Preserve the last usable orientation.
-        return Some(initial?.with_translation(pose.translation()));
+        // A zero-scale hip moves its knee to the hip as well as collapsing
+        // its basis. Neither change represents motion for the launch.
+        return initial;
     }
     // Match the basis used by actor attachments. The rigid model and its
     // hull are already Y-up and converted to metres, unlike a raw socket.
     let joint = pose.compute_transform();
-    Some(Transform::from_translation(joint.translation).with_rotation(
-        joint.rotation * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-    ))
+    Some(
+        Transform::from_translation(joint.translation)
+            .with_rotation(joint.rotation * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+    )
 }
 
 #[test]
-fn delayed_leg_launch_keeps_the_cut_orientation_on_a_collapsed_knee() {
-    let rest = Transform::from_rotation(Quat::from_rotation_y(1.));
+fn delayed_leg_launch_keeps_the_cut_pose_when_the_hip_collapses() {
+    let hip = Transform::from_xyz(1., 2., 3.);
+    let rest = Transform::from_translation(hip.translation - Vec3::Y * 0.45)
+        .with_rotation(Quat::from_rotation_y(1.));
     let socket = rest
         .with_rotation(rest.rotation * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
         .with_scale(Vec3::splat(crate::assets::SOURCE_UNIT_METERS));
     let initial = socket_transform(&GlobalTransform::from(socket), None).unwrap();
     assert!(initial.rotation.abs_diff_eq(rest.rotation, 1e-5));
     assert_eq!(initial.scale, Vec3::ONE);
-    let joint = GlobalTransform::from(Transform::from_xyz(1., 2., 3.).with_scale(Vec3::ZERO));
-    let pose = socket_transform(&joint, Some(initial)).unwrap();
-    assert_eq!(pose.translation, Vec3::new(1., 2., 3.));
-    assert_eq!(pose.rotation, initial.rotation);
-    assert!(pose.is_finite());
+    let knee = socket.with_translation(rest.translation - hip.translation);
+    let joint = GlobalTransform::from(hip.with_scale(Vec3::ZERO)).mul_transform(knee);
+    assert_eq!(joint.translation(), hip.translation);
+    assert_eq!(socket_transform(&joint, Some(initial)), Some(initial));
+    let moved =
+        GlobalTransform::from(hip.with_translation(hip.translation + Vec3::X)).mul_transform(knee);
+    assert_eq!(
+        socket_transform(&moved, Some(initial)).unwrap().translation,
+        rest.translation + Vec3::X
+    );
     assert!(socket_transform(&joint, None).is_none());
 }
 
