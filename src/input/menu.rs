@@ -18,7 +18,7 @@ use bevy::{
 
 const PAGE_SIZE: usize = 8;
 #[derive(Resource)]
-struct MenuFont(Handle<Font>);
+pub(crate) struct MenuFont(pub(crate) Handle<Font>);
 
 fn units(value: f32) -> Val {
     vh(value / 7.2)
