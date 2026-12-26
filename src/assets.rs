@@ -331,7 +331,12 @@ fn poll_definition(
             settings.load_materials = bevy::asset::RenderAssetUsages::empty();
         })
         .load(definition.collision_scene.clone());
-    commands.spawn((WorldAssetRoot(handle), MapRoot, Visibility::Hidden));
+    commands.spawn((
+        Name::new("Origins map collision"),
+        WorldAssetRoot(handle),
+        MapRoot,
+        Visibility::Hidden,
+    ));
     models.spawn(
         &mut commands,
         &server,

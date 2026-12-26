@@ -58,14 +58,6 @@ index 0682ad9..6ead091 100644
  renzora_physics = { path = "../renzora_physics", optional = true }
  renzora_terrain = { path = "../renzora_terrain", optional = true }
  renzora_lighting = { path = "../renzora_lighting" }
-@@ -486,6 +487,7 @@ renzora_terrain_graph = { path = "../renzora_terrain_graph", optional = true }
- # entry here pointing at a directory that no longer exists stops cargo
- # loading the workspace, including to run the generator that would fix
- # it. If you hit that, delete the offending line below.
-+renzora_origins = { path = "../renzora_origins" }
- renzora_rust_script = { path = "../renzora_rust_script" }
- # ── end generated ──
- 
 diff --git a/crates/renzora_runtime/src/lib.rs b/crates/renzora_runtime/src/lib.rs
 index 8c72584..61d881a 100644
 --- a/crates/renzora_runtime/src/lib.rs
@@ -108,18 +100,29 @@ index 8c72584..61d881a 100644
          #[cfg(not(target_arch = "wasm32"))]
          app.add_systems(Last, fast_exit_on_app_exit);
      }
-diff --git a/crates/renzora_runtime/src/plugins.rs b/crates/renzora_runtime/src/plugins.rs
-index ff888e5..e0be3a8 100644
---- a/crates/renzora_runtime/src/plugins.rs
-+++ b/crates/renzora_runtime/src/plugins.rs
-@@ -62,6 +62,7 @@ pub(crate) fn add_runtime_plugins(app: &mut App) {
-     app.add_plugins(renzora_network::NetworkPlugin::default());
-     #[cfg(feature = "oit")]
-     app.add_plugins(renzora_oit::OitPlugin::default());
-+    app.add_plugins(renzora_origins::OriginsPlugin::default());
-     #[cfg(feature = "particles")]
-     app.add_plugins(renzora_particles::ParticlesPlugin::default());
-     #[cfg(feature = "planar_reflection")]
+diff --git a/crates/renzora_scene/src/lib.rs b/crates/renzora_scene/src/lib.rs
+index fa0a654..b519977 100644
+--- a/crates/renzora_scene/src/lib.rs
++++ b/crates/renzora_scene/src/lib.rs
+@@ -449,6 +449,18 @@ pub(crate) fn extract_orbit_from_scene_camera(world: &mut World) {
+         .query_filtered::<(Entity, &renzora_scene_api::SceneCameraOrbit), With<SceneCamera>>();
+     let result = query.iter(world).next().map(|(e, o)| (e, OrbitCameraState::from_saved(o)));
+     if let Some((entity, orbit)) = result {
++        // Before the first camera update there is no previous orbit to
++        // compare against. Seed the focused slot too, or mirror-in replaces
++        // the scene's saved view with the 4.5 m default on project open.
++        if let Some(mut views) = world.get_resource_mut::<renzora_viewport_api::Viewports>() {
++            let focused = views.focused;
++            if let Some(slot) = views.slots.get_mut(focused) {
++                slot.focus = orbit.focus;
++                slot.distance = orbit.distance;
++                slot.pitch = orbit.pitch;
++                slot.yaw = orbit.yaw;
++            }
++        }
+         world.insert_resource(orbit);
+         world.entity_mut(entity).remove::<renzora_scene_api::SceneCameraOrbit>();
+     }
 diff --git a/crates/shared/renzora_dylib/Cargo.toml b/crates/shared/renzora_dylib/Cargo.toml
 index 828d28e..09af55e 100644
 --- a/crates/shared/renzora_dylib/Cargo.toml

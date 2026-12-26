@@ -179,6 +179,7 @@ fn prepare(root: &Path, engine: &Path) -> Result<()> {
     for patch in ["engine.patch", "lock.patch"] {
         apply(engine, &inputs.join(patch))?;
     }
+    run(cargo(engine).args(["renzora", "sync"]))?;
     run(cargo(engine).args(["renzora", "sync", "--check"]))?;
     run(cargo(engine).args(["renzora", "check-bevy"]))
 }
@@ -233,6 +234,44 @@ fn project(root: &Path) -> Result<()> {
     stage_settings(root)
 }
 
+// Renzora's bench exits successfully even if a game stalls in its own
+// loading state. Check the Runtime plugin's transition as well as its capture.
+fn verify_session(dir: &Path) -> Result<()> {
+    ensure!(
+        fs::read_to_string(dir.join("runtime.log"))?.contains("Origins entered gameplay"),
+        "Origins did not reach gameplay. See {}",
+        dir.join("runtime.log").display()
+    );
+    for name in ["run.json", "end.png"] {
+        ensure!(
+            dir.join(name).metadata().is_ok_and(|f| f.len() > 0),
+            "missing Renzora capture {}",
+            dir.join(name).display()
+        );
+    }
+    Ok(())
+}
+
+fn smoke(root: &Path, launch: &mut Command) -> Result<()> {
+    let dir = root.join("target").join(format!(
+        "origins-smoke-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis()
+    ));
+    fs::create_dir(&dir)?;
+    println!("Recording the opening session in {}", dir.display());
+    // In alpha8, the initial wait and the first step each use this settle
+    // interval. Allow the full intro to finish before recording gameplay.
+    run(launch
+        .arg("--bench")
+        .arg(&dir)
+        .args(["--bench-settle", "108", "--bench-seconds", "4"])
+        .env("RUST_LOG", "warn,renzora_origins=info,renzora_physics=info")
+        .stderr(fs::File::create(dir.join("runtime.log"))?))?;
+    verify_session(&dir)
+}
+
 fn main() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -244,8 +283,10 @@ fn main() -> Result<()> {
     let action = env::args().nth(1).unwrap_or_else(|| "play".into());
     match action.as_str() {
         "stage" => return project(root),
-        "prepare" | "check" | "test" | "dist" | "editor" | "play" => prepare(root, &engine)?,
-        _ => bail!("usage: cargo origins [prepare|stage|check|test|dist|editor|play]"),
+        "prepare" | "check" | "test" | "dist" | "editor" | "play" | "smoke" => {
+            prepare(root, &engine)?
+        }
+        _ => bail!("usage: cargo origins [prepare|stage|check|test|dist|editor|play|smoke]"),
     }
     match action.as_str() {
         "prepare" => return Ok(()),
@@ -280,13 +321,14 @@ fn main() -> Result<()> {
     }
     if action != "dist" {
         let mut launch = Command::new(dist.join("renzora.exe"));
-        if action == "play" {
+        if action != "editor" {
             launch.arg("--no-editor");
         }
-        run(launch
-            .arg("--project")
-            .arg(root.join("target/assets"))
-            .args(env::args_os().skip(2)))?;
+        launch.arg("--project").arg(root.join("target/assets"));
+        if action == "smoke" {
+            return smoke(root, &mut launch);
+        }
+        run(launch.args(env::args_os().skip(2)))?;
     }
     Ok(())
 }
@@ -294,6 +336,26 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capture_of_a_stalled_loading_screen_fails_the_smoke_test() -> Result<()> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("smoke-test-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join("runtime.log"), "Origins runtime loading")?;
+        fs::write(dir.join("run.json"), "{}")?;
+        fs::write(dir.join("end.png"), [1])?;
+        assert!(verify_session(&dir).is_err());
+        fs::write(dir.join("runtime.log"), "Origins entered gameplay")?;
+        verify_session(&dir)?;
+        fs::remove_file(dir.join("end.png"))?;
+        assert!(verify_session(&dir).is_err());
+        fs::remove_file(dir.join("run.json"))?;
+        fs::remove_file(dir.join("runtime.log"))?;
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn settings_follow_the_template_until_edited_locally() -> Result<()> {

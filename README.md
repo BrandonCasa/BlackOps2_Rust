@@ -63,10 +63,11 @@ Edit the SVGs in `gameplay/origins/ui/`. The UI entries in `game.json` and
 overlays and texture masks on their original paths when drawing them as shapes
 would lose detail. The rangefinder uses a separate two-state SVG atlas.
 
-Bevy loads SVGs through resvg on demand and caches the resulting textures with
-filtered mip levels. Author outlines with a viewBox and explicit dimensions.
+Renzora loads SVGs through its built-in loader. `cargo origins stage` writes
+the adjacent `.svg.toml` settings for raster size, alpha and mip levels.
+Author outlines with a viewBox and explicit dimensions.
 Use paths for lettering and keep the font atlas aligned to its 512 × 1024 design
-grid. Run `cargo test --locked --features dev-tools --lib hud::svg` to render and
+grid. Run `cargo origins test hud::svg` to render and
 check the set. For a custom asset root, copy `ui/`, `game.json` and `weapons.json`
 together from `target/assets/` after building.
 
@@ -86,6 +87,7 @@ The scene directory links back to `renzora/scenes`. Editor changes to
 | `cargo origins prepare` | Fetch the pinned alpha8 source in `target/renzora`, register the plugin and check workspace wiring. |
 | `cargo origins check` | Type-check the Rust game and its tests against Renzora. |
 | `cargo origins test` | Run the plugin's Rust tests. Append a test name to filter. |
+| `cargo origins smoke` | Run the exported level through the opening cinematic and capture gameplay with Renzora's profiler. |
 | `cargo origins stage` | Refresh authored data and link the scene directory into `target/assets`. |
 | `cargo origins dist` | Build the editor and game host with `cargo renzora dist` and stage the DLSS libraries. |
 | `cargo origins play` or `cargo origins editor` | Prepare, stage, build and launch. Additional arguments go to Renzora. |
@@ -98,23 +100,32 @@ Use the loose project for now. Some of the game loaders and the cinematic
 player still need real files on disk, so packing everything in an rpak is
 unsupported.
 
+The smoke test takes about four minutes after compilation. It requires a
+working graphics device and the same local assets as play. Leave the game
+running until it exits. Check `target/origins-smoke-*/end.png` for the level,
+weapon and HUD. The command fails if the game never enters play or the
+profiler misses the capture. The runtime log and capture stay local.
+
 ### Developing the runtime
 
 - Follow Renzora's [workspace plugin guide](https://renzora.com/docs/r1-alpha8/extending/plugins).
   The manifest is `renzora/renzora_origins/Cargo.toml`. Its `src` and `gameplay`
   directories are junctions back to this checkout. Edit the originals. The
-  build tool checks the generated plugin list and the single Bevy dependency
+  build tool runs `cargo renzora sync` and checks the generated plugin list and the Bevy dependency
   with `cargo renzora sync --check` and `cargo renzora check-bevy`.
 - `src/renzora.rs` selects the Origins project, prepares Vulkan and glTF
   support before renderer creation and installs the same 60 Hz game systems
   as the standalone host. The editor can load a scene without running a match.
   The renderer attaches to the default scene camera in `renzora/scenes/origins.bsn`.
+- Give new gameplay entities a Bevy `Name`. Alpha8 removes unnamed transforms
+  after two frames. The runtime labels late-loaded model roots and uses
+  `HideInHierarchy` for internal helpers, leaving named bones intact.
 - Renzora owns the audio device. The room mixer submits stereo samples through
   its feed API. Keep `physics.backend_3d = "avian3d"` in the Origins project.
   Renzora's [backend interface](https://renzora.com/docs/r1-alpha8/extending/physics-backends)
   connects editor bodies, queries and commands to the game's simulation.
   The ragdoll solver needs to adjust impulses between substeps and restitution.
-- `renzora/engine.patch` contains host setup and the generated registration.
+- `renzora/engine.patch` contains host setup and editor viewport fixes.
   `vendor.patch` adapts the locked Avian dependencies and the project's Vulkan
   DLSS code to alpha8. `lock.patch` pins the resulting engine dependency graph.
   The build tool checks the engine revision and crate checksums. Changes made

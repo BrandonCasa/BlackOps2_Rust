@@ -2,7 +2,7 @@
 //! share this binary, so only an Origins game session installs the game.
 use bevy::{app::PluginGroupBuilder, prelude::*, render::settings::WgpuSettings};
 use renzora_project_api::{CurrentProject, EditorSession, ProjectConfig};
-use renzora_scene_api::{EditorLocked, MeshInstanceData};
+use renzora_scene_api::{EditorLocked, HideInHierarchy, MeshInstanceData, Persistent};
 
 mod physics;
 
@@ -59,6 +59,48 @@ fn configure_level_preview(
     }
 }
 
+// Alpha8's Last schedule removes unnamed scene entities after two frames.
+// A glTF can spawn well after the session starts. Keep its authored names
+// (including bones used by animation), label gameplay roots, and keep
+// transient mesh parts and helper transforms out of the scene hierarchy.
+fn track_game_entities(
+    mut commands: Commands,
+    spawned: Query<
+        (
+            Entity,
+            Option<&WorldAssetRoot>,
+            Has<ChildOf>,
+            Has<crate::player::Player>,
+            Has<crate::enemies::Zombie>,
+            Has<crate::gameplay::SessionEntity>,
+        ),
+        (
+            With<Transform>,
+            Without<Name>,
+            Without<HideInHierarchy>,
+            Without<Persistent>,
+            Without<Node>,
+            Without<Gamepad>,
+        ),
+    >,
+) {
+    for (entity, scene, child, player, zombie, session) in &spawned {
+        let name = if player {
+            Name::new("Player")
+        } else if zombie {
+            Name::new(format!("Zombie {entity}"))
+        } else if let Some(path) = scene.and_then(|s| s.0.path()) {
+            Name::new(path.to_string())
+        } else if session && !child {
+            Name::new(format!("Origins session object {entity}"))
+        } else {
+            commands.entity(entity).try_insert(HideInHierarchy);
+            continue;
+        };
+        commands.entity(entity).try_insert_if_new(name);
+    }
+}
+
 impl Plugin for OriginsPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<LevelPreview>();
@@ -93,6 +135,7 @@ impl Plugin for OriginsPlugin {
             .insert_resource(crate::assets::LaunchOptions { asset_root })
             .add_plugins(origins_dlss::DlssPlugin);
         crate::install_game(app);
+        app.add_systems(PostUpdate, track_game_entities);
         // The Renzora diagnostics log distinguishes a loaded scene from a
         // playable session (assets, player rig and first frame all ready).
         app.add_systems(OnEnter(crate::GameState::Playing), || {
@@ -130,6 +173,7 @@ mod tests {
             .register_type::<DirectionalLight>()
             .register_type::<MeshInstanceData>()
             .register_type::<SceneCamera>()
+            .register_type::<renzora_scene_api::SceneCameraOrbit>()
             .register_type::<DefaultCamera>();
         let world = app.world_mut();
         let registry = world.resource::<AppTypeRegistry>().clone();
@@ -143,6 +187,11 @@ mod tests {
         let mut cameras =
             world.query_filtered::<&Transform, (With<SceneCamera>, With<DefaultCamera>)>();
         assert!(cameras.single(world).is_ok());
+        let orbit = world
+            .query_filtered::<&renzora_scene_api::SceneCameraOrbit, With<DefaultCamera>>()
+            .single(world)
+            .unwrap();
+        assert!(orbit.distance > 50.0 && orbit.pitch > 0.);
         let preview = world
             .query_filtered::<&MeshInstanceData, With<InheritedVisibility>>()
             .single(world)
@@ -165,6 +214,30 @@ mod tests {
         let prop = world.query::<&MeshInstanceData>().single(world).unwrap();
         assert_eq!(prop.model_path.as_deref(), Some("prop.glb"));
         assert_eq!(world.query::<&DirectionalLight>().iter(world).count(), 0);
+    }
+
+    #[test]
+    fn late_scene_nodes_survive_the_alpha8_naming_rules() {
+        let mut app = App::new();
+        app.add_systems(PostUpdate, track_game_entities);
+        app.update();
+        let world = app.world_mut();
+        let root = world
+            .spawn((crate::gameplay::SessionEntity, Transform::default()))
+            .id();
+        let bone = world
+            .spawn((ChildOf(root), Transform::default(), Name::new("wrist")))
+            .id();
+        let part = world.spawn((ChildOf(bone), Transform::default())).id();
+        let ui = world.spawn((Node::default(), Transform::default())).id();
+        app.update();
+        app.update();
+        let world = app.world();
+        assert!(world.get::<Name>(root).is_some());
+        assert_eq!(world.get::<Name>(bone).unwrap().as_str(), "wrist");
+        assert!(world.get::<HideInHierarchy>(part).is_some());
+        assert!(world.get::<HideInHierarchy>(ui).is_none());
+        assert!(world.get::<Name>(ui).is_none());
     }
 
     #[test]
