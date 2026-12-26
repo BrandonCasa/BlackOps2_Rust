@@ -59,6 +59,8 @@ def checkpoint(client, stage):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--map", choices=("origins", "tranzit", "dierise", "buried"), default="origins")
+    parser.add_argument("--side", choices=("maxis", "richtofen"), help="Story branch for the three Victis maps")
     parser.add_argument("--start-at", choices=STARTS, default="foundation")
     parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
     parser.add_argument("--until", choices=ROUTE)
@@ -72,11 +74,18 @@ def main():
     parser.add_argument("--background", action="store_true", help="Render and capture without showing or focusing the game window")
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.map != "origins" and (args.setup_only or args.start_at != "foundation" or args.until in ("combat", "generators-tank")):
+        parser.error("Victis routes start in one fresh session, without Origins checkpoints")
+    if args.map == "origins" and args.side:
+        parser.error("--side selects a Victis quest branch")
     if args.setup_only and (args.start_at == "foundation" or args.until):
         parser.error("--setup-only requires a checkpoint and cannot be combined with --until")
     first = "finale" if args.start_at in FINALE_STAGES else args.start_at
     until = args.until or ("foundation" if first == "foundation" else "finale")
-    if until == "combat":
+    if args.map != "origins":
+        route = ("foundation", "preparation", "upgrades", "finale")
+        steps = route[:route.index(until) + 1]
+    elif until == "combat":
         if first != "foundation":
             parser.error("Combat requires a fresh match")
         steps = ("combat",)
@@ -120,7 +129,7 @@ def main():
                    DISABLE_VULKAN_OW_OBS_CAPTURE="1", DISABLE_VK_LAYER_reshade_1="1")
         output = (report / "game.log").open("wb")
         flags = subprocess.CREATE_NO_WINDOW if args.background and os.name == "nt" else 0
-        process = subprocess.Popen([str(exe), "--asset-root", str(assets)], cwd=REPO, env=env,
+        process = subprocess.Popen([str(exe), "--asset-root", str(assets), "--map", args.map], cwd=REPO, env=env,
                                    stdout=output, stderr=subprocess.STDOUT, creationflags=flags)
         (report / "process.json").write_text(json.dumps({"pid": process.pid, "exe": str(exe), "port": args.port}), encoding="utf-8")
         client.beat_start()
@@ -143,13 +152,21 @@ def main():
         client.session = state["session"]
         if state["speed"] != args.speed:
             raise ValidationFailure(f"Gameplay speed is {state['speed']}, expected {args.speed}")
+        result["map"] = args.map
         result["increments"] = {}
+        run = None
+        if args.map != "origins":
+            from map_run import MapRun
+            run = MapRun(client, args.map, args.side or "maxis")
+            result.update(session=run.session, side=run.side, skipped=[], assists=run.assists)
         if args.start_at != "foundation":
             checkpoint(client, args.start_at)
         if not args.setup_only:
             for name in steps:
                 print(f"Running {name}; report: {report}", flush=True)
-                if first == "finale":
+                if run:
+                    result["increments"][name] = run.milestone(name)
+                elif first == "finale":
                     result["increments"][name] = finale(client, args.start_at)
                 else:
                     result["increments"][name] = ROUTE[name](client)
