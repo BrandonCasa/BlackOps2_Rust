@@ -117,6 +117,7 @@ class Port:
             args=splitargs(args)
             saturated=opcode.endswith('_sat'); opcode=opcode.removesuffix('_sat')
             dest=args[0]
+            self.instruction=opcode,args[1:]
             if opcode in ('if_nz', 'if_z'):
                 value=self.operand(dest)
                 compare='!=' if opcode=='if_nz' else '=='

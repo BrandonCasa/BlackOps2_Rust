@@ -99,6 +99,7 @@ class Scenario:
         self.models = load(root / "clipmap.json")["cmodels"]
         self.hulls = load(root / "brush_hulls.json")
         self.game = load(ORIGINS / "game.json")
+        self.game["solo_revive"]["downed_weapon"] = "weapon.m1911_upgraded_zm"
         self.shared = self.game["content"]
         self.content = self.game["content"] = {k: [] for k in self.shared}
         self.content["localized_strings"] = self.shared["localized_strings"]
@@ -377,10 +378,9 @@ class Scenario:
         perks = {p["id"]: p for p in self.shared["perks"]}
         names = dict(quickrevive="quick_revive", armorvest="juggernog", fastreload="speed_cola",
                      longersprint="stamin_up", additionalprimaryweapon="mule_kick", rof="double_tap",
-                     scavenger="whos_who" if self.key == "dierise" else "tombstone",
+                     scavenger="whos_who",
                      nomotionsensor="vulture_aid")
         unique = dict(whos_who=("Who's Who", 2000, "whoswho"),
-                      tombstone=("Tombstone Soda", 2000, "tombstone"),
                       vulture_aid=("Vulture Aid Elixir", 3000, "vulture"))
         for row in self.by_name["zm_perk_machine"]:
             if "zclassic" not in row.get("script_string", ""):
@@ -388,6 +388,9 @@ class Scenario:
             kind = row["script_noteworthy"].removeprefix("specialty_")
             if kind == "weapupgrade":
                 self.stations["pack"] = dict(position=at(row), yaw=yaw(row))
+                continue
+            if kind == "scavenger" and self.key == "tranzit":
+                # solo_tombstone_removal removes the machine and trigger in Classic.
                 continue
             name = names[kind]
             model = row["model"]
@@ -419,6 +422,9 @@ class Scenario:
     def ui(self):
         directory = self.root / "ui"
         directory.mkdir(exist_ok=True)
+        # The rangefinder pass loads its atlas directly, outside the HUD catalog.
+        scope = "mtl_t6_attach_rfo_reticle.svg"
+        shutil.copyfile(ORIGINS / "ui" / scope, directory / scope)
         catalog = self.content["ui_assets"]
         for row in self.shared["ui_assets"]:
             if row["path"].endswith(".svg"):

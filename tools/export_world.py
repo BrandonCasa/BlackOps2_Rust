@@ -1,5 +1,4 @@
 """Thin invocation of unmodified upstream APIs; no decoding/conversion implementation."""
-import os
 import json
 import shutil
 import sys
@@ -11,25 +10,20 @@ assets = Path(sys.argv[1])
 work_root = assets.parent
 sys.path.insert(0, sys.argv[2])
 from scripts.cod import backends
-from scripts.cod.files import read_json
-from scripts.cod import shell, brushmodels, gameobjects, metadata
+from scripts.cod import shell, metadata
+from map_collision import export_collision
 from scripts.cod.volumes import hull_faces, hull_points
 from scripts.cod.materials import classify_materials, material_file_stem, surface_images
 
 zone = Path(sys.argv[3])
 work = work_root / "collision-work"
-level = Path("maps/mp") / (zone.stem + ".d3dbsp")
-manifest_path = work / "gw" / level.with_suffix(".d3dbsp.gfxworld.json")
-manifest = read_json(str(manifest_path))
-clip = read_json(str(assets / "clipmap.json"))
+backend = backends.for_fastfile(str(zone))
+manifest_path, manifest, clip, ents, placements = export_collision(zone, work, assets, backend)
 if zone.stem != "zm_tomb":
     from map_navigation import write_partitions
     write_partitions(clip, work / "clip", assets)
-ents = str(work / "ents" / level.with_suffix(".d3dbsp.ents"))
-facts = gameobjects.facts_from_ents(zone.stem, ents, "t6")
-placements = brushmodels.preflight(manifest, clip, os.path.exists(ents), ents, facts)
 matroot = work_root / "world-base-work/mat/materials"
-backends.for_fastfile(str(zone)).dump(str(zone), str(matroot.parent), "material")
+backend.dump(str(zone), str(matroot.parent), "material")
 used = {surface["material"] for surface in manifest["surfaces"] if "material" in surface}
 names = {str(path.relative_to(matroot))[:-5] for path in matroot.rglob("*.json")}
 colormap, decal, drop, states = classify_materials(str(matroot), names, "t6")
@@ -65,7 +59,6 @@ for index in sorted({index for model in clip["cmodels"][1:] for index in model.g
 (assets / "brush_hulls.json").write_text(json.dumps(hulls), encoding="utf-8")
 print("External movable brush hulls", len(hulls), flush=True)
 
-backend = backends.for_fastfile(str(zone))
 backend.dump(str(zone), str(work / "raw"), "rawfile")
 backend.dump(str(zone), str(work / "path"), "pathdata")
 metadata_out = work_root / "metadata"

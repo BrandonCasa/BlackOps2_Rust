@@ -1,11 +1,35 @@
 """Check the runtime files in a fresh Zombies export before publishing it."""
 import argparse
 import json
+import struct
 from pathlib import Path
 
 
 def read(path):
     return json.loads(path.read_bytes())
+
+
+def verify_moving_collision(path, brushes):
+    with path.open("rb") as handle:
+        magic, version, total, size, kind = struct.unpack("<4sIII4s", handle.read(20))
+        if magic != b"glTF" or version != 2 or total != path.stat().st_size or kind != b"JSON":
+            raise ValueError(f"Invalid collision GLB: {path}")
+        gltf = json.loads(handle.read(size))
+    entries = gltf["scenes"][0].get("extras", {}).get("parts", [])
+    expected = {e["source"]["model"] for e in brushes if e["source"]["classname"] == "script_brushmodel"}
+    missing = expected - {part["part"] for part in entries}
+    if missing:
+        raise ValueError(f"Script-controlled collision missing separate parts: {sorted(missing)}")
+    counts = {}
+    for node in gltf["nodes"]:
+        part = node.get("extras", {}).get("part")
+        if part:
+            mesh = gltf["meshes"][node["mesh"]]
+            counts[part] = counts.get(part, 0) + sum(
+                gltf["accessors"][p["indices"]]["count"] // 3 for p in mesh["primitives"])
+    for entry in entries:
+        if counts.get(entry["part"], 0) != entry["triangles"]:
+            raise ValueError(f"Triangle mismatch in {path} for {entry['part']}")
 
 
 def verify(assets, reports, mpv):
@@ -26,6 +50,7 @@ def verify(assets, reports, mpv):
     key = read(assets / "map.json") if (assets / "map.json").is_file() else "origins"
     from zombie_maps import MAPS
     zone = MAPS[key][0]
+    require("ui/mtl_t6_attach_rfo_reticle.svg")
     for path in ("world_visibility.json", "source-attachments.json", "source-viewmodel-clips.json"):
         require(path)
     if key == "origins":
@@ -33,6 +58,7 @@ def verify(assets, reports, mpv):
                      "vision/zm_tomb.vision", "vision/zm_tomb_rain.vision", "vision/zm_tomb_snow.vision"):
             require(path)
     else:
+        verify_moving_collision(assets / "collision-bevy.glb", game["environment"]["brush_entities"])
         for path in ("stations.json", "pack_camos.json", "path_endpoints.json", "fx_catalog.json",
                      "fx_shaders.json", "native_fx_source.wesl"):
             require(path)
@@ -101,7 +127,9 @@ def verify(assets, reports, mpv):
         raise ValueError(f"Unexpected world {world['baseName']}, expected {zone}")
     if key != "origins":
         available = {w["id"] for w in weapons["weapons"]}
-        required = set(read(assets / "stations.json")["weapons"]) | {"weapon.m1911_zm"}
+        required = set(read(assets / "stations.json")["weapons"]) | {
+            "weapon.m1911_zm", game["solo_revive"]["downed_weapon"],
+        }
         required.update(i["action"]["weapon"] for i in game["content"]["interactions"]
                         if i["action"]["kind"] == "weapon")
         if required - available:

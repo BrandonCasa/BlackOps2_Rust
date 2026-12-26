@@ -88,7 +88,7 @@ class MapPort(dxbc.Port):
             self.dynamic[1, 23 + i] = f"scripts.vectors[{i}]" if model else "object.color"
         self.dynamic[1, 31] = "draw.parameter0"
         self.dynamic[1, 33] = "vec4<f32>(0.0)"
-        self.dynamic[1, 34] = "vec4<f32>(0.0)"
+        self.dynamic[1, 34] = "scripts.weapon3"
         self.dynamic.update({
             (3, 4): "object.grid_lighting_coords_and_vis",
             **{(3, 5 + i): f"object.grid_lighting_sh{i}" for i in range(3)},
@@ -108,6 +108,69 @@ class MapPort(dxbc.Port):
                 self.dynamic[key] = f"material.values[{list(constants).index((stage, *key))}]"
         self.material_images = set()
         self.albedo_texture = None
+        self.color_channels = {}
+        self.previous_rsq = None
+        self.previous_square = None
+        self.captured = set()
+
+    def trace_inputs(self, dest):
+        """Track the source pixel shader's linear diffuse, mapped normal and emitted light."""
+        opcode, args = self.instruction
+        register, _, mask = dest.partition(".")
+        mask = mask or "xyzw"
+        previous_rsq = self.previous_rsq
+        self.previous_rsq = None
+        if opcode == "rsq" and len(mask) == 1:
+            self.previous_rsq = register + "." + mask * 4
+
+        def channels(arg):
+            name, _, swizzle = arg.lstrip("-").partition(".")
+            if not name.startswith("r"):
+                return (0, 0, 0, 0)
+            swizzle = swizzle or "xyzw"
+            return [self.color_channels.get((name, ch), 0) for ch in swizzle.ljust(4, swizzle[-1])]
+
+        # The sample's RGB may later be tinted, multiplied or blended with several
+        # layers. Preserve per-channel provenance across partial register writes.
+        sample = opcode.startswith("sample")
+        values = [0] * 4
+        if sample:
+            if self.texture_vars[args[1].split(".")[0]] == self.albedo_texture:
+                values = [1, 2, 4, 0]
+        else:
+            for arg in args:
+                for i, color in enumerate(channels(arg)):
+                    values[i] |= color
+        active = ["xyzw".index(ch) for ch in mask]
+        for i in active:
+            self.color_channels[register, "xyzw"[i]] = values[i]
+        if len(mask) != 3:
+            return None
+
+        # A reflection is N * (-2 * dot(I,N)) + I. Read N before the destination
+        # overwrites it. Nonreflective directional lighting instead normalizes N
+        # immediately before computing its response to the lightmap.
+        if self.has_probe and opcode == "mad" and mask == "xyz" and (
+            re.fullmatch(r"r\d+\.[xyzw]{4}", args[0])
+            and re.fullmatch(r"-r\d+\.([xyzw])\1\1\1", args[1])
+            and re.fullmatch(r"r\d+\.[xyzw]{4}", args[2])
+        ):
+            self.lines.append(f"    surface_normal = ({self.operand(args[0])}).xyz;")
+            self.captured.add("normal")
+        if not self.has_probe and self.has_normal and opcode == "mul" and previous_rsq in args:
+            self.captured.add("normal")
+            return "surface_normal", mask
+        if opcode == "mul" and args[0] == args[1] and [values[i] for i in active] == [1, 2, 4]:
+            self.captured.add("diffuse")
+            return "surface_diffuse", mask
+        if opcode == "mad" and mask == "xyz" and args[2] == register + ".xyzx" and (
+            (args[0] == args[1] and args[0].startswith("r")) or
+            (self.has_heat and args[1].startswith("r") and self.previous_square == args[0])
+        ):
+            a, b = (self.operand(arg) for arg in args[:2])
+            self.lines.append(f"    capture_emission(({a}).xyz * ({b}).xyz);")
+            self.captured.add("emission")
+        return None
 
     def operand(self, arg, integer=False):
         spring = re.fullmatch(r"cb0\[r(\d+)\.(\w) \+ 2\]\.([xyzw]+)", arg)
@@ -139,16 +202,23 @@ class MapPort(dxbc.Port):
 
     def write(self, dest, expression):
         # Only authored 2D material reads use the renderer's mip-scale override.
-        sample = re.match(r"textureSample\((\w+), ", expression)
+        sample = re.match(r"textureSample(?:Level|Grad)?\((\w+), ", expression)
         if sample and sample[1] in self.material_images:
             expression = expression.replace("textureSample(", f"sample_material({self.scene}.texture_mip_scale, ", 1)
         if "textureSampleLevel(reflection_probe," in expression:
             level = expression.rsplit(", ", 1)[1][:-1]
             self.lines.append(f"    capture_gloss(1.0 - ({level}) * 0.25);")
         before = self.temp
+        guide = None
+        if self.stage == "ps":
+            guide = self.trace_inputs(dest)
+            opcode, args = self.instruction
+            self.previous_square = args[0] if opcode == "mul" and args[0] == args[1] else None
         super().write(dest, expression)
-        if sample and sample[1] == self.albedo_texture:
-            self.lines.append(f"    guide_color = instruction_{before}.rgb;")
+        if guide:
+            self.lines.append(f"    {guide[0]} = instruction_{before}.{guide[1]};")
+        elif sample and sample[1] == self.albedo_texture and "diffuse" not in self.captured:
+            self.lines.append(f"    surface_diffuse = instruction_{before}.rgb * instruction_{before}.rgb;")
 
 
 def vertex_fields(vs, family):
@@ -243,6 +313,9 @@ def module(family, records, technique, model, header):
     fields, layout = vertex_fields(vs, family)
     layout.update(probe=False, lighting=False, depth=False)
     textures_header, textures = texture_bindings(ps, technique, layout)
+    ps.has_probe = layout["probe"]
+    ps.has_normal = any("normal" in name.lower() for name in textures)
+    ps.has_heat = "EmberGlow_Reveal_Map" in textures
     geometry = "NativeModel" if model else "NativeWorld"
     header += fields + textures_header
     header += f"@group(0) @binding(0) var<uniform> scene: {geometry}Scene;\n"
@@ -251,6 +324,8 @@ def module(family, records, technique, model, header):
 @group(2) @binding(24) var<uniform> material: SourceMaterial;
 """
     vert, pixel = vs.translate(), ps.translate()
+    if (ps.has_probe or ps.has_normal) and "normal" not in ps.captured:
+        raise ValueError(f"Missing ray tracing normal in {family}")
     layout["grid"] = "object.grid_lighting" in vert
     layout["script"] = "scripts." in vert + pixel
     layout["matrices"] = "draw." in vert + pixel
@@ -281,14 +356,15 @@ def module(family, records, technique, model, header):
     return result;
 }
 @fragment fn fragment(input: SourceVaryings) -> NativeOutput {
-    var guide_color = vec3<f32>(0.0);
+    var surface_diffuse = vec3<f32>(0.0);
+    var surface_normal = normalize(input.geometric_normal);
 """
     pixel += """
     if material.alpha_test.x == 1.0 && !(o0.a > 0.0) { discard; }
     if material.alpha_test.x == 128.0 && o0.a < 0.501960813999176 { discard; }
-    capture_diffuse(normalize(input.geometric_normal), guide_color * guide_color);
+    capture_diffuse(surface_normal, surface_diffuse);
 """
-    if "Emissive_Map" in textures or "Glow_Map" in textures or "Layer1Map" in textures:
+    if "Layer1Map" in textures or any(name in family for name in ("char_avogadro_main", "zombie_eyes", "digits_ammo")):
         pixel += "    capture_emission(o0.rgb);\n"
     pixel += "    return native_output(o0);\n}\n"
     return header + vert + pixel, dict(layout=layout, textures=textures, constants=list(constants.values()))
@@ -308,6 +384,13 @@ def validate(material, program):
 def materials(assets):
     world = json.loads((assets / "world.json").read_bytes())
     names = {surface["materialFile"] for surface in world["surfaces"]}
+    catalog = json.loads((assets / "fx_catalog.json").read_bytes())
+    names.update(
+        "materials/" + visual["decal_materials"][1].lstrip(",") + ".json"
+        for effect in catalog["effects"].values()
+        for element in effect["elements"] if element["type"] == 11
+        for visual in element["visuals"] if visual and visual.get("decal_materials")
+    )
     models = set()
     for path in sorted((assets / "model_export").rglob("*.native_model")):
         model = json.loads(path.read_bytes())
@@ -362,7 +445,11 @@ def export(assets, oat, reports, zones):
                 wesl, program = module(family, records, technique, model, header)
             except Exception as error:
                 raise ValueError(f"Cannot translate {family} in {name}") from error
-            (output / (family + ".wesl")).write_text(wesl, encoding="utf-8")
+            module_path = output / (family + ".wesl")
+            if not module_path.is_file() or module_path.read_text(encoding="utf-8") != wesl:
+                temporary = module_path.with_suffix(".wesl.tmp")
+                temporary.write_text(wesl, encoding="utf-8")
+                temporary.replace(module_path)
             programs[family] = program
             coverage[family] = dict(model=model, technique=match[1], materials=[])
         try:

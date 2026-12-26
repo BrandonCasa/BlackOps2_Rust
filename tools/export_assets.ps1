@@ -200,32 +200,10 @@ foreach ($key in $selected) {
         }
         Invoke-Exporter export_world_inputs @($assets, $external, $zoneFile, $reports)
 
-        Write-Host 'Exporting collision'
-        $work = Join-Path $stage 'collision-work'
-        $output = Join-Path $stage 'collision'
-        $collisionLog = Join-Path $reports 'external-collision.log'
-        $collisionArgs = @('-E', '-s', '-m', 'scripts.cod', 'export', $name, '--game', 'bo2', '--game-dir', "bo2=$steam",
-            '--zone', $zone, '--search', $zone, '--out', $output, '--work', $work, '--keep-work', '--collision-only')
-        Push-Location $external
-        try {
-            & $python @collisionArgs *> $collisionLog
-            # The pinned Windows exporter writes entities under ents but looks under gw.
-            $entities = "maps/mp/$name.d3dbsp.ents"
-            if ($LASTEXITCODE -ne 0 -and (Test-Path -LiteralPath "$work/ents/$entities") -and
-                (Select-String -LiteralPath $collisionLog -SimpleMatch "no entity lump")) {
-                Copy-Item -LiteralPath "$work/ents/$entities" -Destination "$work/gw/$entities"
-                & $python @collisionArgs *>> $collisionLog
-            }
-            if ($LASTEXITCODE -ne 0) { throw "Collision export failed. See $collisionLog" }
-        } finally { Pop-Location }
-
-        $collision = Join-Path $output 'assets/collision.glb'
-        Copy-Item -LiteralPath $collision -Destination $assets
-        Copy-Item -LiteralPath "$work/clip/maps/mp/$name.d3dbsp.clipmap.json" -Destination "$assets/clipmap.json"
-        & $gltfCli dequantize $collision "$assets/collision-bevy.glb" --pattern '_SURFACE' *> "$reports/collision-bevy.log"
+        Invoke-Exporter export_world @($assets, $external, $zoneFile)
+        & $gltfCli dequantize "$assets/collision.glb" "$assets/collision-bevy.glb" --pattern '_SURFACE' *> "$reports/collision-bevy.log"
         if ($LASTEXITCODE -ne 0) { throw "Collision conversion failed. See $reports/collision-bevy.log" }
 
-        Invoke-Exporter export_world @($assets, $external, $zoneFile)
         $animationArgs = @('--zone', $zoneFile, '--base', "$oat/common_zm", '--oat', "$oat/$name",
             '--overlay', "$oat/patch_zm", '--tool', $external, '--out', $assets, '--report', "$reports/full-animation-coverage.json")
         if ($key -in 'tranzit','buried') { $animationArgs += '--overlay', "$oat/so_zclassic_$name" }

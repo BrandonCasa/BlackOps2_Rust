@@ -76,5 +76,8 @@ def prop_bindings(models, clips):
     if poses:
         for model in models:
             if model.startswith("c_zom_player_") and model.endswith("_fb"):
-                result[model] = poses
+                result[model] = poses.copy()
+    for model in models:
+        if model.startswith("c_zom_player_") and model.endswith("_dlc1_fb"):
+            result.setdefault(model, []).append("pb_laststand_idle")
     return result
