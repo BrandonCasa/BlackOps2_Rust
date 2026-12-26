@@ -85,6 +85,12 @@ Other views, including orthographic views, keep Renzora's regular renderer.
 Renzora's grid can be visible through the broken roof at spawn. Use
 **Ctrl+G** in the viewport to toggle the grid when comparing lighting.
 
+On Windows, embedded Play uses native resolution to avoid intermittent
+full-scene flashes with DLSS upscaling in alpha8. DLSS and Ray Reconstruction
+are unavailable in that window. Ray tracing still follows the selected preset.
+Native resolution can cost more GPU time. Run `cargo origins play` in its own
+window to use your saved DLSS settings.
+
 Ray tracing defaults to **Off**. Select the level in the hierarchy and open
 **Origins Preview**. **Active RT** shows what the viewport is using.
 **Preview RT** defaults to **Follow game**, which includes any quality you
