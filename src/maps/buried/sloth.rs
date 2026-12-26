@@ -167,6 +167,7 @@ pub(super) struct Sloth {
     heading: Vec3,
     reward: Option<Entity>,
     hand: Option<Entity>,
+    back: Option<Entity>,
     eye: Option<Entity>,
     neck: Option<Entity>,
     breath: Breath,
@@ -368,6 +369,7 @@ fn setup(
             heading: Vec3::Z,
             reward: None,
             hand: None,
+            back: None,
             eye: None,
             neck: None,
             breath: Breath::default(),
@@ -440,6 +442,7 @@ fn sockets(
         let Ok(name) = names.get(child) else { continue };
         match name.as_str() {
             "tag_weapon_right" => actor.hand = Some(child),
+            "tag_stowed_back" => actor.back = Some(child),
             "tag_eye" => actor.eye = Some(child),
             "j_neck" => actor.neck = Some(child),
             _ => {}

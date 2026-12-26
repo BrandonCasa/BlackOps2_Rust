@@ -7,12 +7,15 @@ use crate::{
 };
 use bevy::ecs::system::SystemParam;
 
+mod fetch;
+
 #[derive(Clone, Copy)]
 enum Task {
     Cycle(Entity),
     Inspect(Entity),
     Gather(Entity),
     Assemble(Entity),
+    Fetch(fetch::Delivery),
     Lock(usize),
     Collect(usize, usize, Vec3),
     Relocate(usize, usize),
@@ -46,6 +49,7 @@ impl Job {
     fn action(&self) -> (&'static str, Option<f32>) {
         match self.task {
             Task::Cycle(_) => ("cycle_powerup", Some(159. / 30.)),
+            Task::Fetch(delivery) => delivery.action(),
             Task::Inspect(_) => ("make_buildable_intro", None),
             Task::Gather(_) => ("pickup_part", None),
             Task::Assemble(_) => ("make_buildable", Some(2.5)),
@@ -65,6 +69,9 @@ impl Job {
 
 #[derive(SystemParam)]
 pub(super) struct Nearby<'w, 's> {
+    devices:
+        Query<'w, 's, (Entity, &'static mut devices::Device, &'static Transform), Without<Sloth>>,
+    joints: Query<'w, 's, &'static GlobalTransform>,
     pickups: Query<'w, 's, (Entity, &'static Transform, &'static Pickup), Without<Sloth>>,
     parts: Query<'w, 's, (Entity, &'static Part)>,
     benches: Query<'w, 's, (Entity, &'static Transform, &'static assembly::Bench), Without<Sloth>>,
@@ -104,6 +111,9 @@ fn choose(
         {
             return Some(Job::new(Task::Inspect(entity), pose.translation));
         }
+    }
+    if let Some(delivery) = fetch::choose(here, assembly, near) {
+        return Some(delivery);
     }
     let active = stations.normal_box;
     let chest = near.boxes.iter().find_map(|(t, s)| match *s {
@@ -182,7 +192,8 @@ pub(super) fn work(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
-    near: Nearby,
+    mut near: Nearby,
+    spatial: SpatialQuery,
     mut town: ResMut<Town>,
     mut assembly: ResMut<Assembly>,
     mut stock: ResMut<Supplies>,
@@ -270,15 +281,20 @@ pub(super) fn work(
         }
         if actor.stuck > 3. || actor.elapsed > 90. {
             deliver(&mut commands, &server, &game, &mut actor, here);
+            actor.stop_holding(&mut commands);
             actor.phase(Mood::Roam);
             actor.idle("idle");
             return;
         }
         let delta = job.goal - here;
-        if delta.xz().length() > 56. * INCH || delta.y.abs() > 80. * INCH {
+        let reach = match job.task {
+            Task::Fetch(delivery) => delivery.reach(),
+            _ => 56. * INCH,
+        };
+        if delta.xz().length() > reach || delta.y.abs() > 80. * INCH {
             if matches!(job.task, Task::Relocate(..)) {
                 actor.walk(job.goal, "run_holding_magicbox", 108.6653);
-            } else if actor.carry.is_empty() {
+            } else if actor.carry.is_empty() && actor.held.is_none() {
                 actor.walk(job.goal, "run", 221.27335);
             } else {
                 actor.walk(job.goal, "run_holding_equipment", 109.99);
@@ -290,7 +306,10 @@ pub(super) fn work(
         actor.goal = None;
         job.working = true;
         let clip = job.action().0;
-        actor.play(clip, matches!(job.task, Task::Assemble(_)));
+        actor.play(
+            clip,
+            matches!(job.task, Task::Assemble(_)) || clip == "idle_holding_equipment",
+        );
         actor.frame = 0.;
         if matches!(job.task, Task::Assemble(_)) {
             native_fx::emit(
@@ -307,6 +326,25 @@ pub(super) fn work(
     if !job.fired && job.elapsed >= fire.unwrap_or(duration) {
         job.fired = true;
         match job.task {
+            Task::Fetch(delivery) => {
+                if !delivery.act(
+                    &mut commands,
+                    &game,
+                    &server,
+                    &mut near,
+                    &spatial,
+                    &assembly,
+                    &mut actor,
+                    *pose,
+                    owner,
+                    &mut town,
+                ) {
+                    actor.stop_holding(&mut commands);
+                    actor.phase(Mood::Roam);
+                    actor.idle("idle");
+                    return;
+                }
+            }
             Task::Cycle(e) => {
                 if let Ok((_, pose, old)) = near.pickups.get(e) {
                     let options: Vec<_> = game
@@ -488,6 +526,11 @@ pub(super) fn work(
             }
             Task::Carry(_) => {}
         }
+    }
+    if job.elapsed >= duration
+        && let Task::Fetch(delivery) = job.task
+    {
+        next = delivery.next(here);
     }
     if let Some(next) = next {
         actor.job = Some(next);

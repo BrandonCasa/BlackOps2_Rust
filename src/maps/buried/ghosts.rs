@@ -264,7 +264,7 @@ fn raid(
     spatial: SpatialQuery,
     players: Query<(Entity, &Player, &Transform, &Collider, &Vitality)>,
     actors: Query<(Entity, &Zombie, &Transform, &Vitality, Option<&Ghost>)>,
-    sensors: crate::environment::SceneSensors,
+    sight: Sight,
 ) {
     if locks.rewind || time_bomb.future > 0. {
         return;
@@ -362,21 +362,13 @@ fn raid(
     {
         let spots = &mansion.rooms[i].spawns;
         let eye = player.eye(body);
-        let filter = crate::environment::solids(sensors.iter().chain([owner]));
         let first = (session.random() as usize) % spots.len().max(1);
         if let Some(pose) = spots
             .iter()
             .cycle()
             .skip(first)
             .take(spots.len())
-            .find(|p| {
-                let delta = p.translation - eye;
-                Dir3::new(delta).is_ok_and(|dir| {
-                    spatial
-                        .cast_ray(eye, dir, delta.length(), false, &filter)
-                        .is_some()
-                })
-            })
+            .find(|p| sight.blocked(&spatial, eye, p.translation, [owner], false))
         {
             spawn(&mut commands, &game, &state, *pose, true);
         }
@@ -396,7 +388,7 @@ fn raid(
     locks.ghosts = false;
     if let Some(last) = state.last_death.take() {
         let start = last + Vec3::Y * 10. * INCH;
-        let filter = crate::environment::solids(sensors.iter().chain([owner]));
+        let filter = crate::environment::solids(sight.sensors.iter().chain([owner]));
         let point = spatial
             .cast_ray(start, Dir3::NEG_Y, 160. * INCH, false, &filter)
             .map_or(last, |hit| start - Vec3::Y * hit.distance);

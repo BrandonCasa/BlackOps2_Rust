@@ -346,7 +346,7 @@ type Candidates<'w, 's> = Query<
 fn choose(
     commands: &mut Commands,
     spatial: &SpatialQuery,
-    sensors: &crate::environment::SceneSensors,
+    sight: &Sight,
     actors: &mut Candidates,
     session: &mut Session,
     point: Vec3,
@@ -358,24 +358,12 @@ fn choose(
     let radius = if maxis { 256. } else { 512. } * INCH;
     for (e, pose, mut zombie, mut life) in actors.iter_mut() {
         if life.state() != LifeState::ActorAlive
-            || !zombie.completed_emerging()
             || (pose.translation - Vec3::Y * 36. * INCH).distance_squared(point) >= radius * radius
         {
             continue;
         }
-        let delta = pose.translation - point;
-        if let Ok(direction) = Dir3::new(delta)
-            && spatial
-                .cast_ray_predicate(
-                    point,
-                    direction,
-                    delta.length(),
-                    false,
-                    &crate::environment::solids([e, owner]),
-                    &|hit| !sensors.contains(hit),
-                )
-                .is_some()
-        {
+        let spine = sight.spine(e, pose.translation);
+        if sight.blocked(spatial, point, spine, [e, owner], true) {
             continue;
         }
         if maxis {
@@ -413,7 +401,7 @@ pub(super) fn follow(
     targets: Query<(&Transform, &Vitality), (With<Zombie>, With<Powered>)>,
     transforms: Query<&Transform>,
     spatial: SpatialQuery,
-    sensors: crate::environment::SceneSensors,
+    sight: Sight,
     mut machine: ResMut<TimeMachine>,
     children: Query<&Children>,
     joints: Query<(&Name, &GlobalTransform)>,
@@ -479,7 +467,7 @@ pub(super) fn follow(
                 if choose(
                     &mut commands,
                     &spatial,
-                    &sensors,
+                    &sight,
                     &mut actors,
                     &mut session,
                     state.origin,
@@ -534,7 +522,7 @@ pub(super) fn follow(
                 if let Some(e) = choose(
                     &mut commands,
                     &spatial,
-                    &sensors,
+                    &sight,
                     &mut actors,
                     &mut session,
                     state.origin,
@@ -553,10 +541,9 @@ pub(super) fn follow(
             if let Ok((_, target, mut actor, mut health)) = actors.get_mut(e)
                 && health.state() == LifeState::ActorAlive
             {
-                state.origin = state
-                    .origin
-                    .move_towards(target.translation, 32. * INCH * dt / 0.05);
-                if state.origin.distance_squared(target.translation) <= (32. * INCH).powi(2) {
+                let spine = sight.spine(e, target.translation);
+                state.origin = state.origin.move_towards(spine, 32. * INCH * dt / 0.05);
+                if state.origin.distance_squared(spine) <= (32. * INCH).powi(2) {
                     charge(&mut commands, e, &mut actor, &mut health, false);
                     if state.empowered == 0 {
                         voices.say(Side::Richtofen, "ctw_3");

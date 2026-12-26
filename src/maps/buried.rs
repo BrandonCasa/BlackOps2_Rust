@@ -46,6 +46,58 @@ pub(crate) struct BuriedVision {
     pub ghost_lights: bool,
 }
 
+// Scr_SightTracePassed (0x645b80) switches the trace mask
+// with its third parameter. Trigger volumes never count as opaque scenery.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct Sight<'w, 's> {
+    sensors: crate::environment::SceneSensors<'w, 's>,
+    world: Query<'w, 's, &'static crate::assets::WorldContents>,
+    actors: Query<'w, 's, Entity, With<crate::gameplay::Zombie>>,
+    rigs: Query<'w, 's, &'static crate::enemies::ActorRig>,
+    bones: Query<'w, 's, &'static GlobalTransform>,
+}
+
+impl Sight<'_, '_> {
+    fn spine(&self, actor: Entity, fallback: Vec3) -> Vec3 {
+        self.rigs
+            .iter()
+            .find_map(|rig| rig.joint(actor, "j_spinelower"))
+            .and_then(|e| self.bones.get(e).ok())
+            .map(|t| t.translation())
+            .filter(|p| p.distance_squared(fallback) < 4.)
+            .unwrap_or(fallback)
+    }
+
+    fn blocked(
+        &self,
+        spatial: &avian3d::prelude::SpatialQuery,
+        start: Vec3,
+        end: Vec3,
+        ignore: impl IntoIterator<Item = Entity>,
+        bodies: bool,
+    ) -> bool {
+        let delta = end - start;
+        let Ok(dir) = Dir3::new(delta) else {
+            return false;
+        };
+        let mask = if bodies { 0x02809803 } else { 0x00801803 };
+        spatial
+            .cast_ray_predicate(
+                start,
+                dir,
+                delta.length(),
+                false,
+                &crate::environment::solids(ignore),
+                &|e| {
+                    !self.sensors.contains(e)
+                        && (bodies || !self.actors.contains(e))
+                        && !self.world.get(e).is_ok_and(|value| value.0 & mask == 0)
+                },
+            )
+            .is_some()
+    }
+}
+
 #[derive(Resource, Default)]
 struct Locks {
     rewind: bool,

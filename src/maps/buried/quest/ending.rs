@@ -316,7 +316,7 @@ pub(super) fn possession(
     mut state: ResMut<Ending>,
     mut deaths: MessageReader<EnemyDeath>,
     spatial: SpatialQuery,
-    sensors: crate::environment::SceneSensors,
+    sight: Sight,
     mut special: Query<(&mut Possessed, &Zombie, &Transform)>,
     spawned: Query<Entity, (Added<Zombie>, Without<ghosts::Ghost>)>,
     players: Query<(Entity, &Player, &Transform)>,
@@ -381,18 +381,7 @@ pub(super) fn possession(
     if delta.xz().length_squared() >= (512. * INCH).powi(2) {
         return;
     }
-    if let Ok(dir) = Dir3::new(delta)
-        && spatial
-            .cast_ray_predicate(
-                eye,
-                dir,
-                delta.length(),
-                false,
-                &crate::environment::solids([owner, e]),
-                &|hit| !sensors.contains(hit),
-            )
-            .is_some()
-    {
+    if sight.blocked(&spatial, eye, feet(player, body), [owner, e], false) {
         return;
     }
     let choice = [1, 3, 4, 6, 8, 9, 10, 11, 12, 13][session.random() as usize % 10];

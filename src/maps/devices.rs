@@ -104,7 +104,7 @@ pub(super) struct Launched {
 }
 
 impl Recipe {
-    fn model(self) -> &'static str {
+    pub(super) fn model(self) -> &'static str {
         match self {
             Self::Trample => "p6_anim_zm_buildable_tramplesteam",
             Self::Turbine => "p6_anim_zm_buildable_turbine",
@@ -117,7 +117,7 @@ impl Recipe {
         }
     }
 
-    fn lifetime(self) -> f32 {
+    pub(super) fn lifetime(self) -> f32 {
         match self {
             Self::Trample => 28.,
             Self::Turbine => 1200.,
@@ -133,7 +133,7 @@ impl Recipe {
         matches!(self, Self::Trap | Self::Turret | Self::Resonator)
     }
 
-    fn limit(self) -> usize {
+    pub(super) fn limit(self) -> usize {
         // Solo players can operate the same four stations as a crew.
         if matches!(self, Self::Turbine | Self::Trample) {
             4
@@ -371,11 +371,51 @@ fn deploy(
     {
         return;
     }
-    let entity = prop(&mut commands, &game, &assets, recipe.model(), pose);
     let remaining = match recipe {
         Recipe::Shield => inventory.shield_health as f32,
         _ => (recipe.lifetime() * assembly.durability).round(),
     };
+    let entity = place(
+        &mut commands,
+        &game,
+        &assets,
+        owner,
+        recipe,
+        pose,
+        remaining,
+        mount,
+    );
+    if recipe == Recipe::Shield {
+        let collider = game
+            .mover_shapes
+            .collider(recipe.model(), |_| true)
+            .unwrap_or_else(|| Collider::cuboid(0.2, 1.4, 0.8));
+        commands.entity(entity).insert((
+            crate::buildables::DeployedShield { owner },
+            RigidBody::Kinematic,
+            collider,
+            Vitality::ordinary_actor(inventory.shield_health, SHIELD_HP)
+                .expect("shield durability"),
+        ));
+        inventory.shield_held = false;
+        inventory.shield_health = 0;
+        inventory.deployed_shield = Some(entity);
+    }
+    assembly.equipment = None;
+    assembly.durability = 0.;
+}
+
+pub(super) fn place(
+    commands: &mut Commands,
+    game: &GameDefinition,
+    assets: &AssetServer,
+    owner: Entity,
+    recipe: Recipe,
+    pose: Transform,
+    remaining: f32,
+    mount: Option<(Entity, Transform)>,
+) -> Entity {
+    let entity = prop(commands, game, assets, recipe.model(), pose);
     let mut site = UseSite::new(format!("recover {}", recipe.title()));
     site.offset.y = match recipe {
         Recipe::Shield | Recipe::Chopper => 0.,
@@ -411,27 +451,10 @@ fn deploy(
         target: None,
     };
     if recipe == Recipe::Trample {
-        device.play(&mut commands, "zmb_highrise_launcher_reset_loop", entity);
+        device.play(commands, "zmb_highrise_launcher_reset_loop", entity);
     }
     commands.entity(entity).insert((device, site, animation));
-    if recipe == Recipe::Shield {
-        let collider = game
-            .mover_shapes
-            .collider(recipe.model(), |_| true)
-            .unwrap_or_else(|| Collider::cuboid(0.2, 1.4, 0.8));
-        commands.entity(entity).insert((
-            crate::buildables::DeployedShield { owner },
-            RigidBody::Kinematic,
-            collider,
-            Vitality::ordinary_actor(inventory.shield_health, SHIELD_HP)
-                .expect("shield durability"),
-        ));
-        inventory.shield_held = false;
-        inventory.shield_health = 0;
-        inventory.deployed_shield = Some(entity);
-    }
-    assembly.equipment = None;
-    assembly.durability = 0.;
+    entity
 }
 
 fn follow_platforms(
