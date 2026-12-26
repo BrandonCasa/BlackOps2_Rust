@@ -36,7 +36,7 @@ pub(super) struct GunInput {
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(
-        Update,
+        FixedLast,
         operate
             .run_if(in_state(GameState::Playing))
             .run_if(equipped),
@@ -50,13 +50,18 @@ pub(super) fn input(
     mut cheats: ResMut<Cheats>,
     state: Res<State<GameState>>,
     keys: Res<ButtonInput<KeyCode>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut game: ResMut<crate::input::GameInput>,
-    controls: Res<crate::input::Actions>,
+    mut controls: ResMut<crate::input::Actions>,
     mut trigger: ResMut<GunInput>,
     mut wheel: MessageReader<MouseWheel>,
 ) {
     let scroll = wheel.read().map(|event| event.y).sum::<f32>();
-    if **state != GameState::Playing || cheats.menu_open {
+    // Focus loss requests pause in Update, after the next fixed tick may already run.
+    if **state != GameState::Playing
+        || cheats.menu_open
+        || !windows.single().is_ok_and(|window| window.focused)
+    {
         *trigger = default();
         return;
     }
@@ -76,6 +81,7 @@ pub(super) fn input(
     trigger.fire |= game.fire;
     trigger.held = game.fire_held;
     trigger.secondary |= controls.state(crate::input::Action::Aim).pressed;
+    controls.clear_toggle(crate::input::Action::Aim);
     trigger.wheel += scroll;
     game.fire = false;
     game.fire_held = false;
@@ -90,6 +96,96 @@ pub(super) fn input(
     game.buildable = false;
     game.drone = false;
     game.staff_secondary = false;
+}
+
+#[cfg(test)]
+fn gun_input_app() -> (App, Entity) {
+    use crate::input::{Actions, ControlSettings, GameInput, PressMode, collect};
+    use bevy::input::InputPlugin;
+    use bevy::window::PrimaryWindow;
+
+    let mut app = App::new();
+    app.add_plugins(InputPlugin)
+        .insert_resource(State::new(GameState::Playing))
+        .insert_resource(Cheats {
+            gun: Gun::Tool,
+            ..default()
+        })
+        .insert_resource(ControlSettings {
+            aim_mode: PressMode::Toggle,
+            ..default()
+        })
+        .init_resource::<Actions>()
+        .init_resource::<GameInput>()
+        .init_resource::<GunInput>()
+        .init_resource::<physics::PhysicsGun>()
+        .add_systems(
+            PreUpdate,
+            (collect, input).chain().after(bevy::input::InputSystems),
+        );
+    install(&mut app);
+    let world = app.world_mut();
+    let window = world
+        .spawn((
+            PrimaryWindow,
+            Window {
+                focused: true,
+                ..default()
+            },
+        ))
+        .id();
+    world.run_schedule(PreUpdate);
+    (app, window)
+}
+
+#[test]
+fn losing_focus_before_the_fixed_tick_cancels_a_physics_gun_press() {
+    use bevy::input::{ButtonState, mouse::MouseButtonInput};
+
+    let (mut app, window) = gun_input_app();
+    let world = app.world_mut();
+    world.resource_mut::<Cheats>().gun = Gun::Physics;
+    world.write_message(MouseButtonInput {
+        button: MouseButton::Left,
+        state: ButtonState::Pressed,
+        window,
+    });
+    world.run_schedule(PreUpdate);
+    assert!(world.resource::<GunInput>().fire);
+    world.get_mut::<Window>(window).unwrap().focused = false;
+    world.run_schedule(PreUpdate);
+    let input = world.resource::<GunInput>();
+    assert!(!input.fire && !input.held);
+}
+
+#[test]
+fn one_tool_press_across_two_frames_undoes_once_and_does_not_aim_the_weapon() {
+    use crate::input::GameInput;
+    use bevy::input::{ButtonState, mouse::MouseButtonInput};
+
+    let (mut app, window) = gun_input_app();
+    let world = app.world_mut();
+    let first = world.spawn_empty().id();
+    let last = world.spawn_empty().id();
+    world.insert_resource(SpawnHistory(vec![first, last]));
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        world.write_message(MouseButtonInput {
+            button: MouseButton::Right,
+            state,
+            window,
+        });
+    }
+    // One input edge is visible on both render frames until the next fixed tick.
+    world.run_schedule(PreUpdate);
+    let _ = world.try_run_schedule(Update);
+    world.run_schedule(PreUpdate);
+    let _ = world.try_run_schedule(FixedLast);
+    let _ = world.try_run_schedule(Update);
+    assert!(world.get_entity(last).is_err());
+    assert!(world.get_entity(first).is_ok());
+    world.resource_mut::<Cheats>().gun = Gun::Weapon;
+    world.run_schedule(PreUpdate);
+    assert!(!world.resource::<GameInput>().ads);
 }
 
 pub(super) fn aim(world: &mut World) -> Option<(Entity, Vec3, Dir3, f32)> {

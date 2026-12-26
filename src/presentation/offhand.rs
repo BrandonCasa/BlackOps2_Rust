@@ -221,8 +221,7 @@ pub(super) fn select_visible(
                 weapon.filter(|weapon| overlay.is_none() && weapon.id == view.weapon)
             {
                 pose.translation = Vec3::from_array(weapon.view_offset) + feedback.translation;
-                pose.rotation =
-                    feedback.rotation * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+                pose.rotation = feedback.rotation * viewmodel_basis();
                 *visibility = Visibility::Inherited;
             } else {
                 *visibility = Visibility::Hidden;
