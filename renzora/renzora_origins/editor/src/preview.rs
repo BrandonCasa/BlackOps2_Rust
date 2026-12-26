@@ -101,7 +101,7 @@ fn drawer(world: &mut World, level: Entity) -> Entity {
             } else if overridden {
                 preview::active_preset().into()
             } else {
-                preview::scene_preset(world).into()
+                preview::scene_preset(world.untracked()).into()
             }
         });
         let warnings: Vec<_> = (0..preview::PRESETS.len())
@@ -136,7 +136,7 @@ fn drawer(world: &mut World, level: Entity) -> Entity {
             );
             commands.entity(note).insert(TextColor(rgb(warn_amber())));
             bind_display(commands, note, |w| {
-                preview::scene_preset(w) != preview::active_preset()
+                preview::scene_preset(w.untracked()) != preview::active_preset()
             });
             rows.push(note);
         }
@@ -145,7 +145,8 @@ fn drawer(world: &mut World, level: Entity) -> Entity {
             commands.entity(note).insert(TextColor(rgb(warn_amber())));
             bind_display(commands, note, move |w| {
                 w.get_resource::<RendererPreview>().is_some_and(|p| {
-                    first == 0 || (preset_index(p) != 1 && preview::scene_preset(w) != "Off")
+                    first == 0
+                        || (preset_index(p) != 1 && preview::scene_preset(w.untracked()) != "Off")
                 })
             });
             rows.push(note);
