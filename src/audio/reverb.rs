@@ -528,9 +528,22 @@ fn low_pass(filter: f32, rate: f32) -> [f32; 2] {
     let shape = 0.25;
     let power = 10_f64.powf(((1. - shape) * gain * 0.1) as f64) as f32;
     let cosine = (31415.928 / rate).cos();
-    let pole = ((1. - cosine * power)
-        - ((1. - cosine) * power * 2. - (1. - cosine * cosine) * power * power).sqrt())
-        / (1. - power);
+    // Rationalize the numerator. Near bypass the two terms would cancel,
+    // amplifying rounding error as power approaches one.
+    let root = ((1. - cosine) * power * 2. - (1. - cosine * cosine) * power * power).sqrt();
+    let pole = (1. - power) / (1. - cosine * power + root);
     let feed = 10_f64.powf((shape * gain * 0.05) as f64) as f32 * (1. - pole);
     [feed, -pole]
+}
+
+#[test]
+fn low_pass_approaches_bypass_without_a_tone_jump() {
+    let mut previous = 0.;
+    for step in 1..=128 {
+        let filter = f32::from_bits(1_f32.to_bits() - step);
+        let [feed, feedback] = low_pass(filter, 48000.);
+        assert!((feed - 1.).abs() < 0.001);
+        assert!(-feedback >= previous && -feedback < 0.001);
+        previous = -feedback;
+    }
 }
