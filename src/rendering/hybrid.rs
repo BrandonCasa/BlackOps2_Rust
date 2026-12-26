@@ -159,10 +159,11 @@ pub(crate) struct Fixture {
     offset: Vec3,
     radius: f32,
     spotlight: bool,
+    portable_primary: Option<u8>,
 }
 
 impl Fixture {
-    pub(super) fn for_model(name: &str) -> Option<Self> {
+    pub(super) fn for_model(name: &str, primary_light_index: u8) -> Option<Self> {
         let (offset, radius) = match name {
             "p6_zm_tm_portable_lantern_on" => (Vec3::Z * 7.2, 2.6),
             "p6_zm_tm_lantern_01_on" => (Vec3::NEG_Y * 7.2, 4.0),
@@ -175,6 +176,8 @@ impl Fixture {
             offset: super::world::source_frame().transform_point3(offset),
             radius,
             spotlight: name == "p6_zm_tm_lantern_01_on",
+            portable_primary: (name == "p6_zm_tm_portable_lantern_on")
+                .then_some(primary_light_index),
         })
     }
 
@@ -237,13 +240,16 @@ impl FixedLights {
         self.has_source = source.is_some();
         let axes = |v: Vec3| Vec3::new(v.x, v.z, -v.y);
         let mut spots = Vec::new();
+        let mut cubes = Vec::new();
         if let Some(source) = source {
-            for l in &source.primary {
+            for (index, l) in source.primary.iter().enumerate() {
                 if !matches!(l.kind, 2 | 5) || l.radius <= 0. {
                     continue;
                 }
                 if l.kind == 2 && l.def_name.as_deref() == Some("white_light") {
                     spots.push(self.lights.len());
+                } else if l.kind == 5 && l.def_name.as_deref() == Some("white_light_cube") {
+                    cubes.push((index, self.lights.len()));
                 }
                 self.lights.push(Light {
                     position_radius: axes(l.origin).extend(l.radius) * SOURCE_UNIT_METERS,
@@ -271,6 +277,23 @@ impl FixedLights {
                 shell: 0.18,
                 ..default()
             };
+            // A mesh may share an area's primary light. Only pair a portable
+            // lantern with a nearby cube from its own binding. Each cube is used once.
+            if let Some(primary) = fixture.portable_primary
+                && let Some(slot) = cubes.iter().position(|&(index, i)| {
+                    index == usize::from(primary)
+                        && self.lights[i]
+                            .position_radius
+                            .truncate()
+                            .distance_squared(lens)
+                            < 1.5 * 1.5
+                })
+            {
+                let cube = &mut self.lights[cubes.swap_remove(slot).1];
+                cube.position_radius = lens.extend(cube.position_radius.w);
+                cube.shell = light.shell;
+                continue;
+            }
             if fixture.spotlight {
                 let axis = (transform.affine().matrix3 * Vec3::Z).normalize();
                 let nearest = spots
@@ -799,7 +822,7 @@ mod tests {
 
     #[test]
     fn offset_spot_is_used_once_and_tracks_the_lantern_glass() {
-        let fixture = Fixture::for_model("p6_zm_tm_lantern_01_on").unwrap();
+        let fixture = Fixture::for_model("p6_zm_tm_lantern_01_on", 0).unwrap();
         let pose = GlobalTransform::from(
             Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
                 .with_scale(Vec3::splat(0.75)),
@@ -857,5 +880,102 @@ mod tests {
         );
         assert_eq!(beam.rgb_inner, Vec4::new(8., 5., 2., 0.78));
         assert_eq!(beam.beam_length, fixture.radius);
+    }
+
+    fn portable_cube(origin: Vec3) -> PrimaryLightDefinition {
+        PrimaryLightDefinition {
+            kind: 5,
+            def_name: Some("white_light_cube".into()),
+            origin,
+            dir: Vec3::Z,
+            radius: 145.,
+            diffuse_color: Vec4::new(14., 9.8, 3.7, 0.),
+            cos_half_fov_outer: 0.577,
+            cos_half_fov_inner: 0.7,
+            d_attenuation: 21025.,
+            use_cookie: 0,
+            roundness: 1.,
+            falloff: Vec4::ZERO,
+            angle: Vec4::ZERO,
+            a_ab_b: Vec4::ZERO,
+            cookie_control0: Vec4::ZERO,
+            cookie_control1: Vec4::ZERO,
+            cookie_control2: Vec4::ZERO,
+        }
+    }
+
+    #[test]
+    fn portable_lantern_lights_the_glass_once_using_its_own_cube() {
+        let fixture = Fixture::for_model("p6_zm_tm_portable_lantern_on", 2).unwrap();
+        let pose = GlobalTransform::from(Transform::from_scale(Vec3::splat(1.5)));
+        let visible = InheritedVisibility::VISIBLE;
+        let lens = Vec3::Y * (7.2 * 1.5 * SOURCE_UNIT_METERS);
+        let source = Source {
+            primary: vec![
+                PrimaryLightDefinition {
+                    kind: 1,
+                    ..portable_cube(Vec3::ZERO)
+                },
+                // A closer, unrelated point light must stay in place.
+                portable_cube(Vec3::ZERO),
+                portable_cube(Vec3::new(54.8, 0., 10.8)),
+            ],
+        };
+        let mut fixed = FixedLights::default();
+        fixed.rebuild(Some(&source), std::iter::empty());
+        let unrelated = fixed.lights[0];
+        let original = fixed.lights[1];
+        fixed.rebuild(Some(&source), std::iter::once((&pose, &fixture, &visible)));
+        assert_eq!(fixed.lights.len(), 2);
+        assert!(fixed.lights[0] == unrelated);
+        let lamp = fixed.lights[1];
+        assert!(
+            lamp.position_radius
+                .abs_diff_eq(lens.extend(original.position_radius.w), 0.00001)
+        );
+        assert_eq!(lamp.rgb_inner, original.rgb_inner);
+        assert_eq!(lamp.inv_falloff_sq, original.inv_falloff_sq);
+        assert_eq!(lamp.shell, 0.18);
+        assert_eq!(lamp.direction_outer, Vec4::ZERO);
+        assert_eq!(lamp.beam_length, 0.);
+    }
+
+    #[test]
+    fn portable_lantern_keeps_fallback_for_distant_or_unrelated_lighting() {
+        let pose = GlobalTransform::IDENTITY;
+        let visible = InheritedVisibility::VISIBLE;
+        for (binding, light) in [
+            (0, portable_cube(Vec3::X * 64.)),
+            (1, portable_cube(Vec3::ZERO)),
+            (
+                0,
+                PrimaryLightDefinition {
+                    kind: 2,
+                    ..portable_cube(Vec3::ZERO)
+                },
+            ),
+            (
+                0,
+                PrimaryLightDefinition {
+                    def_name: None,
+                    ..portable_cube(Vec3::ZERO)
+                },
+            ),
+        ] {
+            let fixture = Fixture::for_model("p6_zm_tm_portable_lantern_on", binding).unwrap();
+            let source = Source {
+                primary: vec![light],
+            };
+            let mut fixed = FixedLights::default();
+            fixed.rebuild(Some(&source), std::iter::empty());
+            let original = fixed.lights[0];
+            fixed.rebuild(Some(&source), std::iter::once((&pose, &fixture, &visible)));
+            assert_eq!(fixed.lights.len(), 2);
+            assert!(fixed.lights[0] == original);
+            assert_eq!(
+                fixed.lights[1].position_radius,
+                fixture.offset.extend(fixture.radius)
+            );
+        }
     }
 }
