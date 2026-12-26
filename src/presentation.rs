@@ -1026,6 +1026,35 @@ fn hand_action(
     };
     (action, None)
 }
+fn melee_hides_gun(left: bool, melee: Option<&WeaponDefinition>) -> bool {
+    // The knife replaces the left pistol. Its clip only animates the right
+    // gun socket and the knife socket, leaving tag_weapon1 at its bind pose.
+    melee.is_some_and(|attack| {
+        attack.id.0.starts_with("weapon.one_inch_punch") || left && attack.id.0 == "weapon.knife_zm"
+    })
+}
+
+#[test]
+fn knife_frees_the_left_hand_and_punch_frees_both_hands() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let find = |id: &str| weapons.iter().find(|weapon| weapon.id.0 == id).unwrap();
+    let knife = Some(find("weapon.knife_zm"));
+    assert!(!melee_hides_gun(false, knife));
+    assert!(melee_hides_gun(true, knife));
+    for left in [false, true] {
+        assert!(melee_hides_gun(
+            left,
+            Some(find("weapon.one_inch_punch_zm"))
+        ));
+        assert!(!melee_hides_gun(left, None));
+    }
+}
+
 fn animate(
     mut commands: Commands,
     time: Res<Time>,
@@ -1130,8 +1159,7 @@ fn animate(
             } else {
                 source_ads || ads == rig.ads
             };
-            let punching = melee.is_some_and(|w| w.id.0.starts_with("weapon.one_inch_punch"));
-            *visibility = if rig.attached && visible && !punching {
+            *visibility = if rig.attached && visible && !melee_hides_gun(rig.left, melee) {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
