@@ -22,6 +22,7 @@ enum State {
     #[default]
     Empty,
     Unpowered,
+    UnpoweredOpen,
     Available,
     PoweredBase,
 }
@@ -33,7 +34,8 @@ impl State {
             (true, true) => Self::Available,
             (false, true) => Self::PoweredBase,
             (true, false) if visual.pose == BoxPose::Closed => Self::Unpowered,
-            _ => Self::Empty,
+            (true, false) => Self::UnpoweredOpen,
+            (false, false) => Self::Empty,
         }
     }
 
@@ -43,7 +45,7 @@ impl State {
         const SLAB: &str = "maps/zombie_tomb/fx_tomb_magicbox_amb_slab";
         const BASE: &str = "maps/zombie_tomb/fx_tomb_magicbox_amb_base";
         match self {
-            Self::Empty => None,
+            Self::Empty | Self::UnpoweredOpen => None,
             Self::Unpowered => Some([OFF, SLAB]),
             Self::Available => Some([ON, SLAB]),
             Self::PoweredBase => Some([OFF, BASE]),
@@ -82,8 +84,9 @@ impl Ambience {
         self.effects = state.effects().map(|pair| {
             pair.map(|name| native_fx::attach(commands, name, site, Transform::IDENTITY))
         });
-        if self.state != state {
-            let cue = if matches!(state, State::Unpowered | State::Available) {
+        let occupied = |s| !matches!(s, State::Empty | State::PoweredBase);
+        if occupied(self.state) != occupied(state) {
+            let cue = if occupied(state) {
                 "zmb_hellbox_arrive"
             } else {
                 "zmb_hellbox_leave"
@@ -139,7 +142,7 @@ mod tests {
         // Fire Sale stops lighting a temporary site even while its prize remains.
         assert_eq!(State::at(&visual, 0, false, true), State::PoweredBase);
         assert_eq!(State::at(&visual, 0, true, true), State::Available);
-        assert_eq!(State::at(&visual, 2, false, false), State::Empty);
+        assert_eq!(State::at(&visual, 2, false, false), State::UnpoweredOpen);
         let base = State::PoweredBase.effects().unwrap();
         let slab = State::Unpowered.effects().unwrap();
         assert!(base[0].ends_with("_off") && base[1].ends_with("_amb_base"));
@@ -178,5 +181,11 @@ mod tests {
         assert_ne!(base.0, on.0);
         assert_eq!(base.1, on.1);
         assert_eq!(tick(State::Empty, 4000).0, None);
+        // One current loop, one arrival and one departure. Power alone
+        // must not announce a relocation at occupied or empty sites.
+        assert_eq!(
+            world.query::<&audio::SoundRequest>().iter(&world).count(),
+            3
+        );
     }
 }
