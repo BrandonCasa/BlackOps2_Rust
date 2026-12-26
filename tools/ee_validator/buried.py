@@ -1068,12 +1068,21 @@ def _future(run):
         if not state["player"]["crouched"]:
             run.client.input(24, ("crouch",), label="Crouch to search low bodies")
         for body in bodies:
-            after = run.use(run.find(lambda t: t["entity"] == body["entity"]))
+            try:
+                after = run.use(run.find(lambda t: t["entity"] == body["entity"]))
+            except ValidationFailure as exc:
+                # Spend the actual Time Bomb trip if debris blocks the search.
+                # The next trip rerolls all four locations in the same session.
+                if not str(exc).startswith("No reachable staging floor") or _quest(run.state())["search"]["found"]:
+                    raise
+                run.capture(f"buried_blocked_search_{body['site']}_{_quest(state)['search']['trips']}")
+                break
             run.check(not next(b for b in _quest(after)["search"]["bodies"]
                                if b["entity"] == body["entity"])["available"], "Body still searchable")
-        searched = _quest(after)["search"]
-        run.check(searched["searched"] == 4, "Expected four completed body searches")
+        searched = _quest(run.state())["search"]
         found = searched["found"]
+        if found:
+            run.check(searched["searched"] == 4, "Expected four completed body searches")
         if speed > 2:
             run.client.send(dict(op="speed", value=speed), label="Restore speed after the search")
         restores = _rewind(run, saved)
