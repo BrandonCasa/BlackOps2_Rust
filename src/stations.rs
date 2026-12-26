@@ -23,6 +23,12 @@ const BOX_POSITIONS: [[f32; 3]; 6] = [
 ];
 const BOX_GENERATORS: [u32; 6] = [3, 1, 2, 4, 5, 6];
 const BOX_YAWS: [f32; 6] = [0., 0., 90., 0., 90., 285.];
+// Origins cycles the preview for 3.9 seconds, waits half a second, then
+// places the reward on the next 100 ms step.
+const BOX_ROLL: f32 = 4.5;
+const BOX_HOLD: f32 = 12.;
+// One second for the native close clip, then one more before reuse.
+const BOX_RESET: f32 = 2.;
 pub(crate) const PACK_TRAY: Vec3 = Vec3::new(0., 34. * 0.0254, 24. * 0.0254);
 
 #[derive(Component, Default)]
@@ -198,7 +204,7 @@ pub(crate) fn present_boxes(
         let desired = match phase {
             BoxPhase::Rolling { .. } | BoxPhase::Reward { .. } => BoxPose::Open,
             BoxPhase::Relocating { .. } => BoxPose::Leaving,
-            BoxPhase::Idle => BoxPose::Closed,
+            BoxPhase::Idle | BoxPhase::Closing { .. } => BoxPose::Closed,
         };
         if visual.pose != desired {
             visual.pose = desired;
@@ -207,7 +213,7 @@ pub(crate) fn present_boxes(
         let visible = visual.index >= BOX_POSITIONS.len()
             || stations.normal_box == visual.index
             || effects.fire_sale > 0.
-            || desired != BoxPose::Closed;
+            || !matches!(phase, BoxPhase::Idle);
         if !visible || !clips.ready {
             *visibility = Visibility::Hidden;
             continue;
@@ -305,6 +311,9 @@ enum BoxPhase {
         weapon: WeaponId,
         remaining: f32,
         normal: bool,
+    },
+    Closing {
+        remaining: f32,
     },
     Relocating {
         remaining: f32,
@@ -515,7 +524,7 @@ fn tick(
                     BoxPhase::Reward {
                         owner,
                         weapon,
-                        remaining: 12.,
+                        remaining: BOX_HOLD + remaining,
                         normal,
                     }
                 }
@@ -533,8 +542,13 @@ fn tick(
             },
             BoxPhase::Reward { normal, .. } => {
                 stations.uses += u32::from(normal);
-                BoxPhase::Idle
+                BoxPhase::Closing {
+                    remaining: BOX_RESET,
+                }
             }
+            BoxPhase::Closing { remaining } if remaining > dt => BoxPhase::Closing {
+                remaining: remaining - dt,
+            },
             BoxPhase::Relocating { remaining } if remaining > dt => BoxPhase::Relocating {
                 remaining: remaining - dt,
             },
@@ -642,6 +656,51 @@ fn roll(candidates: &[(WeaponId, u32)], session: &mut Session) -> Option<WeaponI
         }
     }
 }
+#[test]
+fn box_holds_the_prize_and_closes_before_another_purchase() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    world.init_resource::<Time<Fixed>>();
+    world.init_resource::<Session>();
+    world.init_resource::<Stations>();
+    world.init_resource::<crate::environment::digging::Digging>();
+    world.resource_mut::<Stations>().boxes[0] = BoxPhase::Rolling {
+        owner: Entity::PLACEHOLDER,
+        weapon: WeaponId("weapon.scar_zm".into()),
+        remaining: BOX_ROLL,
+        teddy: false,
+        normal: true,
+        refund: 950,
+    };
+    let advance = |world: &mut World, seconds: f32| {
+        world
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(std::time::Duration::from_secs_f32(seconds));
+        world.run_system_once(tick).unwrap();
+        world.resource::<Stations>().boxes[0].clone()
+    };
+    assert!(matches!(
+        advance(&mut world, 4.25),
+        BoxPhase::Rolling { .. }
+    ));
+    assert!(matches!(advance(&mut world, 0.25), BoxPhase::Reward { .. }));
+    assert!(matches!(
+        advance(&mut world, 11.75),
+        BoxPhase::Reward { .. }
+    ));
+    assert!(matches!(
+        advance(&mut world, 0.25),
+        BoxPhase::Closing { .. }
+    ));
+    assert!(matches!(
+        advance(&mut world, 1.75),
+        BoxPhase::Closing { .. }
+    ));
+    assert!(matches!(advance(&mut world, 0.25), BoxPhase::Idle));
+    assert_eq!(world.resource::<Stations>().uses, 1);
+}
+
 fn can_take(action: WeaponAction) -> bool {
     matches!(
         action,
@@ -659,8 +718,11 @@ fn select_interaction(
         let point = match station {
             Station::PackAPunch => transform.transform_point(PACK_TRAY),
             Station::Box(index) => {
-                if *index < 6 && *index != stations.normal_box && effects.fire_sale <= 0.
-                    && matches!(stations.boxes[*index], BoxPhase::Idle)
+                if matches!(stations.boxes[*index], BoxPhase::Closing { .. })
+                    || (*index < 6
+                        && *index != stations.normal_box
+                        && effects.fire_sale <= 0.
+                        && matches!(stations.boxes[*index], BoxPhase::Idle))
                 {
                     continue;
                 }
@@ -811,7 +873,7 @@ pub(crate) fn interact(
                     stations.boxes[index] = BoxPhase::Rolling {
                         owner: player_entity,
                         weapon,
-                        remaining: 4.,
+                        remaining: BOX_ROLL,
                         teddy,
                         normal: index < 6 && !sale,
                         refund: price,
@@ -838,7 +900,9 @@ pub(crate) fn interact(
                         };
                         if accepted {
                             stations.uses += u32::from(normal);
-                            stations.boxes[index] = BoxPhase::Idle;
+                            stations.boxes[index] = BoxPhase::Closing {
+                                remaining: BOX_RESET,
+                            };
                             stations.collections += 1;
                             crate::audio::voice(&mut commands, "take_box_weapon", player_entity);
                             focus.accepted += 1;
@@ -847,6 +911,7 @@ pub(crate) fn interact(
                         }
                     }
                 }
+                BoxPhase::Closing { .. } => {}
                 BoxPhase::Rolling { .. } => focus.prompt = "Mystery Box rolling".into(),
                 BoxPhase::Relocating { .. } => focus.prompt = "Mystery Box moving".into(),
             }
