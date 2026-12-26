@@ -1,6 +1,5 @@
 //! The alpha8 MCP plugin replies to each POST with a length-delimited JSON
 //! response. Keep one connection so a restarted editor cannot inherit a test.
-mod frame;
 pub mod lab;
 mod play;
 

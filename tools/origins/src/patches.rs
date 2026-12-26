@@ -1,21 +1,9 @@
 //! Keep an existing SDK checkout usable when the project's patches change.
 //! Build the old-to-new delta in a disposable index. Only the final, checked
 //! git apply touches the working tree. Never reset the SDK or its real index.
+use super::{files, git, run};
 use anyhow::{Context, Result, bail, ensure};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
-
-fn git(engine: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(engine)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE");
-    cmd
-}
+use std::{fs, path::Path};
 
 fn applied(engine: &Path, patch: &Path) -> Result<bool> {
     Ok(git(engine)
@@ -43,51 +31,53 @@ pub(super) fn sync(root: &Path, engine: &Path, name: &str) -> Result<()> {
     let cache = engine.join("target/origins-patches");
     fs::create_dir_all(&cache)?;
     let stamp = cache.join(name);
-    if !applied(engine, &patch)? && !try_apply(engine, &patch)? {
-        upgrade(root, engine, &patch, &stamp, name).with_context(|| {
+    // Check the previous patch first. A smaller replacement can pass a
+    // reverse check while obsolete hunks are still in the working tree.
+    let changed = !files::matches_file(&patch, &stamp)?;
+    let upgrading = changed && stamp.is_file() && applied(engine, &stamp)?;
+    if upgrading || (!applied(engine, &patch)? && !try_apply(engine, &patch)?) {
+        let temp = tempfile::tempdir_in(&cache)?;
+        let previous = if upgrading {
+            stamp.clone()
+        } else {
+            let old = temp.path().join("previous.patch");
+            previous_patch(root, engine, name, &old)?;
+            old
+        };
+        migrate(engine, &previous, &patch, temp.path()).with_context(|| {
             format!(
                 "Could not update {name} in {}. Check the SDK for overlapping local edits.",
                 engine.display()
             )
         })?;
     }
-    super::copy(&patch, &stamp)
+    if changed {
+        files::replace(&stamp, fs::File::open(&patch)?)?;
+    }
+    Ok(())
 }
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        for file in ["index", "index.lock", "previous.patch", "delta.patch"] {
-            let _ = fs::remove_file(self.0.join(file));
-        }
-        let _ = fs::remove_dir(&self.0);
-    }
-}
-
-fn upgrade(root: &Path, engine: &Path, patch: &Path, stamp: &Path, name: &str) -> Result<()> {
-    let dir = stamp.with_extension(format!("{}.tmp", std::process::id()));
-    fs::create_dir(&dir)?;
-    let temp = Scratch(dir);
-    let previous = temp.0.join("previous.patch");
-    if stamp.is_file() && applied(engine, stamp)? {
-        return migrate(engine, stamp, patch, &temp.0);
-    }
+fn previous_patch(root: &Path, engine: &Path, name: &str, previous: &Path) -> Result<()> {
     let rel = format!("renzora/{name}");
     let revisions = git(root)
         .args(["log", "-n", "12", "--format=%H", "--", &rel])
         .output()?;
+    ensure!(revisions.status.success(), "Cannot read history of {rel}");
     for hash in String::from_utf8(revisions.stdout)?.lines() {
         let candidate = git(root)
             .args(["show", &format!("{hash}:{rel}")])
             .output()?;
         if candidate.status.success() {
-            fs::write(&previous, candidate.stdout)?;
-            if applied(engine, &previous)? {
-                return migrate(engine, &previous, patch, &temp.0);
+            fs::write(previous, candidate.stdout)?;
+            if applied(engine, previous)? {
+                return Ok(());
             }
         }
     }
-    bail!("No matching previous patch found")
+    bail!(
+        "No matching previous {name} in {}. Check for overlapping local edits.",
+        engine.display()
+    )
 }
 
 fn migrate(engine: &Path, old: &Path, new: &Path, dir: &Path) -> Result<()> {
@@ -97,8 +87,8 @@ fn migrate(engine: &Path, old: &Path, new: &Path, dir: &Path) -> Result<()> {
         cmd
     };
     let stage = |patch: &Path| -> Result<()> {
-        super::run(git_index().args(["read-tree", "HEAD"]))?;
-        super::run(git_index().args(["apply", "--cached"]).arg(patch))
+        run(git_index().args(["read-tree", "HEAD"]))?;
+        run(git_index().args(["apply", "--cached"]).arg(patch))
     };
     stage(old)?;
     let tree = git_index().arg("write-tree").output()?;
@@ -123,7 +113,7 @@ fn migrate(engine: &Path, old: &Path, new: &Path, dir: &Path) -> Result<()> {
     if !delta.stdout.is_empty() {
         let path = dir.join("delta.patch");
         fs::write(&path, delta.stdout)?;
-        super::run(git(engine).arg("apply").arg(path))?;
+        run(git(engine).arg("apply").arg(path))?;
     }
     Ok(())
 }
@@ -131,13 +121,10 @@ fn migrate(engine: &Path, old: &Path, new: &Path, dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::run;
 
     #[test]
     fn upgrade_preserves_unrelated_work_and_rejects_conflicts() -> Result<()> {
-        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
-        fs::create_dir_all(&here)?;
-        let temp = tempfile::tempdir_in(&here)?;
+        let temp = tempfile::tempdir()?;
         let root = temp.path();
         let engine = root.join("sdk");
         let patch = root.join("renzora/engine.patch");
@@ -174,7 +161,9 @@ mod tests {
             )
         };
         fs::write(&scene, "first\nbase\nlast\n")?;
-        run(git(&engine).args(["add", "scene.txt"]))?;
+        let extra = engine.join("extra.txt");
+        fs::write(&extra, "original\n")?;
+        run(git(&engine).args(["add", "scene.txt", "extra.txt"]))?;
         commit(&engine)?;
         update("one")?;
         run(git(root).args(["add", "renzora/engine.patch"]))?;
@@ -192,6 +181,21 @@ mod tests {
         update("three")?;
         sync(root, &engine, "engine.patch")?;
         assert_eq!(fs::read_to_string(&scene)?, "first\nthree\nlast\n");
+        // A subset still passes a reverse check. Disjoint changes pass a
+        // forward check. Neither should leave removed edits in the SDK.
+        let change = "--- a/extra.txt\n+++ b/extra.txt\n@@ -1 +1 @@\n-original\n+patched\n";
+        let both = fs::read_to_string(&patch)? + change;
+        fs::write(&patch, both)?;
+        sync(root, &engine, "engine.patch")?;
+        assert_eq!(fs::read_to_string(&extra)?, "patched\n");
+        update("three")?;
+        sync(root, &engine, "engine.patch")?;
+        assert_eq!(fs::read_to_string(&extra)?, "original\n");
+        fs::write(&patch, change)?;
+        sync(root, &engine, "engine.patch")?;
+        assert_eq!(fs::read_to_string(&scene)?, "first\nbase\nlast\n");
+        update("three")?;
+        sync(root, &engine, "engine.patch")?;
         fs::write(&scene, "first\nhand edited\nlast\n")?;
         update("four")?;
         assert!(sync(root, &engine, "engine.patch").is_err());

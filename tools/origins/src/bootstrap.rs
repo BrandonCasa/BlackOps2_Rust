@@ -1,6 +1,10 @@
 //! Publish downloads only after checking the exact revision or checksum.
 //! Temporary paths sit beside their destinations so publication is a rename.
-use super::{ENGINE, ENGINE_TAG, run};
+use super::{
+    ENGINE, ENGINE_TAG,
+    files::{copy, replace},
+    git, run,
+};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,7 +18,7 @@ pub(super) fn checkout(engine: &Path) -> Result<()> {
         None
     } else {
         let dir = tempfile::tempdir_in(engine.parent().context("missing SDK parent")?)?;
-        run(Command::new("git")
+        run(git(dir.path())
             .args([
                 "clone",
                 "--depth",
@@ -23,16 +27,11 @@ pub(super) fn checkout(engine: &Path) -> Result<()> {
                 ENGINE_TAG,
                 "https://github.com/renzora/engine.git",
             ])
-            .arg(dir.path()))?;
+            .arg("."))?;
         Some(dir)
     };
     let path = staging.as_ref().map_or(engine, |dir| dir.path());
-    let rev = Command::new("git")
-        .current_dir(path)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .args(["rev-parse", "--verify", "HEAD"])
-        .output()?;
+    let rev = git(path).args(["rev-parse", "--verify", "HEAD"]).output()?;
     ensure!(
         rev.status.success()
             && String::from_utf8_lossy(&rev.stdout).trim() == ENGINE
@@ -78,7 +77,7 @@ fn locked_archive<'a>(lock: &'a toml::Table, name: &str) -> Result<(String, &'a 
     Ok((format!("{name}-{version}.crate"), checksum))
 }
 
-pub(super) fn archive(cache: &Path, lock: &toml::Table, name: &str) -> Result<PathBuf> {
+fn archive(cache: &Path, lock: &toml::Table, name: &str) -> Result<PathBuf> {
     let (filename, checksum) = locked_archive(lock, name)?;
     let archive = cache.join(&filename);
     verified_download(&archive, checksum, |partial| {
@@ -89,6 +88,70 @@ pub(super) fn archive(cache: &Path, lock: &toml::Table, name: &str) -> Result<Pa
     })
     .with_context(|| format!("preparing {filename}"))?;
     Ok(archive)
+}
+
+// These packages and the DLSS fork must use the SDK's Bevy and math crates.
+const VENDOR: &[&str] = &[
+    "avian3d",
+    "bevy_heavy",
+    "bevy_transform_interpolation",
+    "glam_matrix_extras",
+    "glamx",
+    "parry3d",
+];
+
+pub(super) fn vendor(root: &Path, engine: &Path) -> Result<()> {
+    let fork = root.join("vendor/bevy");
+    let vendor = engine.join("vendor");
+    copy(
+        &root.join("renzora/origins_dlss"),
+        &vendor.join("origins_dlss"),
+    )?;
+    let patch = root.join("renzora/vendor.patch");
+    let lock = fs::read(root.join("Cargo.lock"))?;
+    let bevy = git(&fork)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()?;
+    ensure!(bevy.status.success(), "Cannot read vendor/bevy revision");
+    let hash = Sha256::new()
+        .chain_update(fs::read(&patch)?)
+        .chain_update(&lock)
+        .chain_update(bevy.stdout)
+        .finalize();
+    let expected = format!("{hash:x}");
+    let stamp = engine.join("target/origins-vendor");
+    if stamp.try_exists()? {
+        if fs::read_to_string(&stamp)? == expected
+            && VENDOR
+                .iter()
+                .all(|name| vendor.join(name).join("Cargo.toml").is_file())
+            && vendor.join("dlss_wgpu/Cargo.toml").is_file()
+            && vendor.join("origins_dlss/src/mod.rs").is_file()
+        {
+            return Ok(());
+        }
+        // A failed update must not leave an old stamp on a mixed set of sources.
+        fs::remove_file(&stamp)?;
+    }
+    let lock = toml::from_slice(&lock)?;
+    for name in VENDOR {
+        let archive = archive(&root.join("target"), &lock, name)?;
+        let dest = vendor.join(name);
+        fs::create_dir_all(&dest)?;
+        run(Command::new("tar.exe")
+            .arg("-xf")
+            .arg(archive)
+            .arg("--strip-components=1")
+            .arg("-C")
+            .arg(dest))?;
+    }
+    copy(&fork.join("crates/dlss_wgpu"), &vendor.join("dlss_wgpu"))?;
+    copy(
+        &fork.join("crates/bevy_anti_alias/src/dlss"),
+        &vendor.join("origins_dlss/src"),
+    )?;
+    run(git(engine).arg("apply").arg(&patch))?;
+    replace(&stamp, expected.as_bytes())
 }
 
 fn verified_download(

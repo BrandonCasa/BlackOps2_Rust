@@ -2,9 +2,8 @@
 mod mcp;
 
 use anyhow::{Context, Result, ensure};
-use mcp::lab::{Lab, SCENE, wait_for};
+use mcp::lab::{Lab, wait_for};
 use serde_json::json;
-use std::fs;
 
 const TOOL: &str = "vp-tool:origins.zombie_paths";
 const MOVE: &str = "vp-tool:origins.path_move";
@@ -37,16 +36,9 @@ impl Lab {
     }
 
     fn save_paths(&mut self, stage: &str, extended: bool) -> Result<()> {
-        self.edit("save_scene", json!({}))?;
-        let path = self.project.join(SCENE);
-        wait_for(&format!("path save after {stage}"), 10, || {
-            let bsn = fs::read_to_string(&path)?;
-            Ok(bsn.contains("origins::LevelPreview:")
-                && bsn.trim_end().ends_with('}')
-                && bsn.contains(PATHS) == extended)
+        let bsn = self.save_scene(&format!("paths-{stage}.bsn"), |bsn| {
+            bsn.contains(PATHS) == extended
         })?;
-        let bsn = fs::read_to_string(path)?;
-        self.record(&format!("paths-{stage}.bsn"), &bsn)?;
         ensure!(
             !bsn.contains("origins::SourceMesh:"),
             "unexpected map mesh edits"
@@ -64,8 +56,6 @@ impl Lab {
                     && value.contains(r#"("node.editor.000001","node.native.2206")"#),
                 "expected one waypoint and both directions from node 2206, got {row}"
             );
-        } else {
-            ensure!(!bsn.contains(PATHS), "Undo left path overrides");
         }
         println!("Saved {stage}, extension present={extended}");
         Ok(())

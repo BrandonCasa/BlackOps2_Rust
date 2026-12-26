@@ -1,13 +1,10 @@
 //! Validate the managed project before copying files or preparing the SDK.
-use super::{copy, link, svg};
-use anyhow::{Context, Result, bail, ensure};
-use std::{
-    ffi::OsString,
-    fs,
-    io::{Read, Write},
-    path::Path,
-    process::Command,
+use super::{
+    files::{copy, link, replace},
+    svg,
 };
+use anyhow::{Context, Result, bail, ensure};
+use std::{ffi::OsString, fs, io::Read, path::Path, process::Command};
 
 pub(super) enum Mode<'a> {
     Stage,
@@ -97,20 +94,16 @@ pub(super) fn stage(root: &Path, mode: Mode) -> Result<()> {
     link(&root.join("renzora/scenes"), &assets.join("scenes"))?;
     if local.is_none() {
         if current.as_ref() != Some(&tracked) {
-            let mut temp = tempfile::NamedTempFile::new_in(&assets)?;
-            temp.write_all(&tracked)?;
-            temp.persist(&config)?;
+            replace(&config, tracked.as_slice())?;
         }
         copy(&template, &stamp)?;
     }
+    let authored = root.join("gameplay/origins");
     for name in AUTHORED {
-        copy(
-            &root.join("gameplay/origins").join(name),
-            &assets.join(name),
-        )
-        .with_context(|| format!("staging gameplay/origins/{name}"))?;
+        copy(&authored.join(name), &assets.join(name))
+            .with_context(|| format!("staging gameplay/origins/{name}"))?;
     }
-    svg::stage(&assets.join("ui"))
+    svg::stage(&authored.join("ui"), &assets.join("ui"))
 }
 
 fn check_start(root: &Path, project: &toml::Table, mode: Mode) -> Result<()> {
@@ -272,6 +265,27 @@ mod tests {
         fs::write(&config, "[unfinished")?;
         assert!(stage(root, Mode::Stage).is_err());
         assert_eq!(fs::read_to_string(config)?, "[unfinished");
+        Ok(())
+    }
+
+    #[test]
+    fn staging_only_generates_settings_for_authored_images() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let assets = root.join("target/assets");
+        fs::create_dir_all(assets.join("ui"))?;
+        fs::write(assets.join("ui/custom.svg"), "<svg/>")?;
+        fs::write(assets.join("ui/custom.svg.toml"), "scale = 5.0")?;
+        fs::write(
+            root.join("gameplay/origins/ui/hud.svg"),
+            r#"<svg width="32" height="32"/>"#,
+        )?;
+        stage(root, Mode::Stage)?;
+        assert!(assets.join("ui/hud.svg.toml").is_file());
+        assert_eq!(
+            fs::read_to_string(assets.join("ui/custom.svg.toml"))?,
+            "scale = 5.0"
+        );
         Ok(())
     }
 

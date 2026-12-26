@@ -93,7 +93,7 @@ pub(crate) fn wait_for(
 }
 
 pub(crate) struct Lab {
-    pub(crate) project: PathBuf,
+    project: PathBuf,
     evidence: Option<PathBuf>,
     pub(crate) mcp: Mcp,
 }
@@ -150,6 +150,26 @@ impl Lab {
             "show the origins scene in the top bar before editing"
         );
         self.mcp.text(tool, args)
+    }
+
+    // MCP acknowledges a queued save. Validate and record the same snapshot
+    // after the editor has written the expected changes.
+    pub(crate) fn save_scene(
+        &mut self,
+        snapshot: &str,
+        matches: impl Fn(&str) -> bool,
+    ) -> Result<String> {
+        self.edit("save_scene", json!({}))?;
+        let path = self.project.join(SCENE);
+        let mut scene = String::new();
+        wait_for(snapshot, 10, || {
+            scene = fs::read_to_string(&path)?;
+            Ok(scene.trim_end().ends_with('}')
+                && scene.contains("origins::LevelPreview:")
+                && matches(&scene))
+        })?;
+        self.record(snapshot, &scene)?;
+        Ok(scene)
     }
 
     // editor_state only names the project's boot scene. The switcher shows

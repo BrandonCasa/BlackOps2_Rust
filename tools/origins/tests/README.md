@@ -99,6 +99,9 @@ test samples 2,400 points away from the HUD. On a 0–255 luma scale it
 requires a median of at least 8, a 90th percentile of at least 32, and a
 spread of at least 16 between the 10th and 90th percentiles. At least four
 of sixteen tiles must have 10% of samples at 32 or higher.
+The `cargo origins smoke` check uses the same thresholds for
+the profiler's final `end.png`. It also checks the gameplay transition in
+`runtime.log` and requires at least one recorded game frame in `run.json`.
 
 The log prints these numbers for every frame. With evidence enabled,
 `target/origins-editor-<timestamp>` also contains the BSN snapshots,

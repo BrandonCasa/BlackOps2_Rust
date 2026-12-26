@@ -2,9 +2,8 @@
 mod mcp;
 
 use anyhow::{Context, Result, ensure};
-use mcp::lab::{Lab, SCENE, wait_for};
+use mcp::lab::Lab;
 use serde_json::json;
-use std::fs;
 
 impl Lab {
     fn position(&mut self, id: &str) -> Result<[f32; 3]> {
@@ -19,21 +18,11 @@ impl Lab {
         Ok(serde_json::from_str(value)?)
     }
 
-    fn save(&mut self, expected: usize) -> Result<()> {
-        self.edit("save_scene", json!({}))?;
-        // The MCP acknowledgement only schedules the save. Inspect its output.
-        let path = self.project.join(SCENE);
-        wait_for(
-            &format!("{expected} saved mesh overrides in {}", path.display()),
-            10,
-            || {
-                let scene = fs::read_to_string(&path)?;
-                Ok(scene.contains("origins::PlayerStart:")
-                    && scene.matches("origins::SourceMesh:").count() == expected)
-            },
-        )?;
-        let scene = fs::read_to_string(path)?;
-        self.record(&format!("saved-{expected}.bsn"), &scene)?;
+    fn save_meshes(&mut self, expected: usize) -> Result<()> {
+        let scene = self.save_scene(&format!("saved-{expected}.bsn"), |scene| {
+            scene.contains("origins::PlayerStart:")
+                && scene.matches("origins::SourceMesh:").count() == expected
+        })?;
         if expected == 2 {
             ensure!(
                 scene.contains("origins::SourceMesh: Model(0)")
@@ -97,7 +86,7 @@ fn renzora_editor() -> Result<()> {
             moved.push((id, original));
             ensure!(lab.position(id)? == position, "move failed for {id}");
         }
-        lab.save(2)?;
+        lab.save_meshes(2)?;
         lab.play("edited", &["Applied 2 authored mesh edits"])
     })();
     // Undo only successful requests, even after a failed assertion or capture.
@@ -107,7 +96,7 @@ fn renzora_editor() -> Result<()> {
             ensure!(undo == "undid: move", "unexpected undo history: {undo}");
             ensure!(lab.position(id)? == original, "undo failed for {id}");
         }
-        lab.save(0)?;
+        lab.save_meshes(0)?;
     }
     result?;
     // Play again after Undo with no overrides. This also exercises reconnecting

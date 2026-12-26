@@ -1,8 +1,5 @@
 //! Exercise the live Game panel and require evidence from this child.
-use super::{
-    frame,
-    lab::{Lab, SCENE, wait_for},
-};
+use super::lab::{Lab, SCENE, wait_for};
 use anyhow::{Context, Result, ensure};
 use base64::prelude::*;
 use serde_json::json;
@@ -26,7 +23,8 @@ impl Lab {
             );
             let png =
                 BASE64_STANDARD.decode(shot["data"].as_str().context("missing game image")?)?;
-            let frame = frame::inspect(&png).with_context(|| format!("{run} frame {sample}"))?;
+            let frame =
+                origins_build::inspect(&png).with_context(|| format!("{run} frame {sample}"))?;
             let line = format!(
                 "{run} frame {sample}: {}x{}, luma p10/p50/p90={}/{}/{}, lit tiles={}/16, visible={}",
                 frame.width,

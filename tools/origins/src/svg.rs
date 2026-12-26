@@ -19,17 +19,19 @@ fn settings(svg: &str) -> Result<String> {
     Ok(profile::sidecar(dimension("width")?, dimension("height")?))
 }
 
-pub(super) fn stage(ui: &Path) -> Result<()> {
-    for entry in fs::read_dir(ui)? {
-        let svg = entry?.path();
-        if !svg.extension().is_some_and(|ext| ext == "svg") {
+pub(super) fn stage(authored: &Path, dest: &Path) -> Result<()> {
+    // The local project can have its own artwork and import settings.
+    for entry in fs::read_dir(authored)? {
+        let entry = entry?;
+        let svg = entry.path();
+        if svg.extension().is_none_or(|ext| ext != "svg") {
             continue;
         }
-        let sidecar = svg.with_extension("svg.toml");
+        let sidecar = dest.join(entry.file_name()).with_extension("svg.toml");
         let settings = settings(&fs::read_to_string(&svg)?)
             .with_context(|| format!("reading HUD dimensions from {}", svg.display()))?;
         if fs::read_to_string(&sidecar).ok().as_ref() != Some(&settings) {
-            fs::write(sidecar, settings)?;
+            super::files::replace(&sidecar, settings.as_bytes())?;
         }
     }
     Ok(())
