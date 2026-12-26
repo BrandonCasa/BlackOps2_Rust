@@ -143,6 +143,28 @@ def catalog(args, banks):
                 if item["name"]:
                     raw[item["name"].lower()] = alias_list(asset.name, item, banks, checks)["entries"]
         del walk
+    if args.zone.stem == "zm_highrise":
+        # Highrise's patch enables the shared bank and locker without shipping
+        # a so_zclassic pool. Keep local aliases authoritative when present.
+        shared = {"evt_fridge_locker_close", "evt_fridge_locker_open",
+                  "zmb_vault_bank_withdraw", "zmb_vault_bank_deposit"} - raw.keys()
+        if shared:
+            path = str(args.zone.with_name("so_zclassic_zm_transit.ff"))
+            walk = backends.for_fastfile(path).walk(path)
+            walk.check()
+            for asset in walk.by_type("soundbank"):
+                if asset.name.startswith(","):
+                    continue
+                for item in asset.record["alias"] or ():
+                    name = (item["name"] or "").lower()
+                    if name in shared:
+                        raw[name] = alias_list(asset.name, item, banks, checks)["entries"]
+                        if asset.name not in sources:
+                            sources.append(asset.name)
+            del walk
+            missing = shared - raw.keys()
+            if missing:
+                raise ValueError(f"Missing shared locker and bank aliases: {sorted(missing)}")
     if checks:
         raise ValueError(f"Local bank index validation failed: {dict(checks)}")
     sounds = []

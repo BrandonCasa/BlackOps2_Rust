@@ -1,8 +1,8 @@
-use super::native_film::{NativeFilmControls, NativeFilmSettings};
+use super::native_film::{NativeFilmControls, NativeFilmEffects, NativeFilmSettings};
 use crate::{
     assets::LaunchOptions,
     environment::weather::{Weather, WeatherKind},
-    maps::{MapId, Power},
+    maps::{Blackout, BuriedVision, Electrified, MapId, Power},
     session::{SessionClock, SessionId},
 };
 use bevy::{image::ImageLoaderSettings, prelude::*};
@@ -38,7 +38,9 @@ impl VisionSources {
         Self(match map {
             MapId::Origins => ["zm_tomb", "zm_tomb_rain", "zm_tomb_snow"].map(read).into(),
             MapId::DieRise => ["zm_highrise_off", "zm_highrise_on"].map(read).into(),
-            MapId::Buried => vec![read("zm_buried")],
+            MapId::Buried => ["zm_buried", "zm_buried_maxis", "cheat_bw"]
+                .map(read)
+                .into(),
             MapId::TranZit => TRANSIT
                 .into_iter()
                 .flat_map(|district| {
@@ -96,6 +98,8 @@ pub(crate) struct NativeVision {
     sources: VisionSources,
     pub settings: NativeFilmSettings,
     pub lut: Handle<Image>,
+    pub shock: Option<[Handle<Image>; 2]>,
+    pub effects: NativeFilmEffects,
     selected: usize,
     session: SessionId,
     transition: Option<Transition>,
@@ -106,11 +110,14 @@ impl NativeVision {
         selected: usize,
         session: SessionId,
         lut: Handle<Image>,
+        shock: Option<[Handle<Image>; 2]>,
     ) -> Self {
         Self {
             settings: NativeFilmSettings::ordinary(sources.controls(selected)),
             sources,
             lut,
+            shock,
+            effects: default(),
             selected,
             session,
             transition: None,
@@ -191,19 +198,37 @@ fn load_vision(
         MapId::DieRise => "images/zm_highrise_lut_win.ktx2",
         MapId::Buried => "images/zm_buried_lut_win.ktx2",
     };
-    let lut = server
-        .load_builder()
-        .with_settings(|settings: &mut ImageLoaderSettings| {
-            settings.is_srgb = false;
-        })
-        .load(lut_file);
-    commands.insert_resource(NativeVision::new(sources, selected, *session, lut));
+    let load = |name: &'static str| {
+        server
+            .load_builder()
+            .with_settings(|settings: &mut ImageLoaderSettings| {
+                settings.is_srgb = false;
+            })
+            .load(name)
+    };
+    let shock = (*map == MapId::TranZit).then(|| {
+        [
+            "images/fullscreen_electric_shock.ktx2",
+            "images/electrocution_fx_distortion_heat.ktx2",
+        ]
+        .map(load)
+    });
+    commands.insert_resource(NativeVision::new(
+        sources,
+        selected,
+        *session,
+        load(lut_file),
+        shock,
+    ));
 }
 fn update_vision(
     mut vision: ResMut<NativeVision>,
     map: Res<MapId>,
     weather: Option<Res<Weather>>,
     power: Option<Res<Power>>,
+    buried: Option<Res<BuriedVision>>,
+    electrified: Query<&Electrified>,
+    blackout: Query<&Blackout>,
     cameras: Query<(&Camera, &super::fog::CameraFog), With<super::GameCamera>>,
     clock: Res<SessionClock>,
     session: Res<SessionId>,
@@ -214,7 +239,50 @@ fn update_vision(
         .iter()
         .find(|(camera, _)| camera.is_active)
         .map_or(0, |(_, fog)| fog.script_id());
-    let (selected, duration) = selection(*map, weather.as_deref(), power.as_deref(), script_id);
+    let (mut selected, mut duration) =
+        selection(*map, weather.as_deref(), power.as_deref(), script_id);
+    let mut effects = NativeFilmEffects::default();
+    if let Some(status) = buried.as_deref().filter(|_| *map == MapId::Buried) {
+        selected = if status.noir {
+            2
+        } else {
+            usize::from(status.maxis)
+        };
+        if status.noir || vision.selected == 2 {
+            duration = 1000;
+        }
+        effects.screen.w = status.flash.clamp(0., 1.);
+        let amount = status.time_bomb;
+        if amount > 0. {
+            use std::f32::consts::{PI, TAU};
+            // Time Bomb selects the second pulse of the native poison pass.
+            let t = now as f32 * 0.001;
+            let offset = if (t * 0.5) as i32 & 1 == 0 {
+                3.75 * (t * PI * 0.5).sin()
+            } else {
+                0.
+            };
+            effects.warp = Vec4::new(
+                0.2 * (t * TAU * 0.2).sin(),
+                -0.15 * (t * TAU * 0.2366864).cos(),
+                1.5 * (1. + (t * PI * (2.5 / 3.)).sin()),
+                offset + 1.25 * (t * TAU / 12.).cos(),
+            ) * amount;
+        }
+    } else if *map == MapId::TranZit {
+        if let Ok(status) = electrified.single()
+            && status.0 > 0.
+        {
+            effects.screen.y = now as f32 * 0.001;
+            effects.screen.z = (status.0 / 0.5).min(1.);
+        }
+        if let Ok(fade) = blackout.single() {
+            effects.screen.w = -fade.0.clamp(0., 1.);
+        }
+    }
+    if effects != vision.effects {
+        vision.effects = effects;
+    }
     if vision.needs_update(selected, *session, now) {
         vision.advance(selected, duration, *session, now);
     }

@@ -28,6 +28,8 @@ struct Ammo;
 #[derive(Component)]
 struct RoundMarks;
 #[derive(Component)]
+struct InfiniteRound;
+#[derive(Component)]
 struct RoundDigit;
 #[derive(Component)]
 struct RoundTitle;
@@ -68,6 +70,8 @@ struct HudCache {
     round: u32,
     previous_round: u32,
     drawn_round: u32,
+    round_fade: f32,
+    infinity_alpha: f32,
     ammo: String,
     perks: Vec<String>,
     points: Option<u32>,
@@ -139,6 +143,15 @@ fn setup(
         ))
         .with_children(|parent| {
             parent.spawn((RoundMarks, SafeAnchor::left(0.), rect(0., 624., 192., 96.)));
+            if game.map == MapId::Buried {
+                parent.spawn((
+                    InfiniteRound,
+                    SafeAnchor::left(0.),
+                    native::image(&game, &server, "chalk_infinity"),
+                    rect(0., 624., 85., 42.5),
+                    Visibility::Hidden,
+                ));
+            }
             parent.spawn((
                 Field::Round,
                 RoundDigit,
@@ -601,7 +614,7 @@ fn update(
     }
 }
 
-fn localized<'a>(game: &'a GameDefinition, key: &str, fallback: &'a str) -> &'a str {
+pub(super) fn localized<'a>(game: &'a GameDefinition, key: &str, fallback: &'a str) -> &'a str {
     game.content
         .localized_strings
         .iter()
@@ -612,6 +625,7 @@ fn localized<'a>(game: &'a GameDefinition, key: &str, fallback: &'a str) -> &'a 
 fn icons(
     mut commands: Commands,
     game: Option<Res<GameDefinition>>,
+    buried: Option<Res<crate::maps::BuriedVision>>,
     server: Res<AssetServer>,
     session: Res<Session>,
     state: Res<State<GameState>>,
@@ -662,6 +676,15 @@ fn icons(
         );
         format!("{magazine}/{}", weapon.map_or(0, |w| inventory.reserve(w)))
     });
+    let infinite_round = game.map == MapId::Buried && buried.is_some_and(|b| b.noir);
+    let dt = time.delta_secs();
+    if infinite_round {
+        cache.round_fade = (cache.round_fade + 2. * dt).min(1.);
+        cache.infinity_alpha = (cache.infinity_alpha + dt).min(1.);
+    } else {
+        cache.round_fade = (cache.round_fade - dt).max(0.);
+        cache.infinity_alpha = (cache.infinity_alpha - 2. * dt).max(0.);
+    }
     let new_round = session.round != cache.round;
     if new_round {
         cache.previous_round = cache.round;
@@ -850,7 +873,8 @@ fn round_animation(
     >,
     mut title: Query<&mut NativeText, (With<RoundTitle>, Without<RoundDigit>)>,
     children: Query<&Children, With<RoundMarks>>,
-    mut chalks: Query<&mut ImageNode, Without<AmmoDigit>>,
+    mut infinity: Query<(&mut Visibility, &mut ImageNode), With<InfiniteRound>>,
+    mut chalks: Query<&mut ImageNode, (Without<AmmoDigit>, Without<InfiniteRound>)>,
 ) {
     let age = cache.round_age;
     let fall = if cache.round_first {
@@ -872,6 +896,15 @@ fn round_animation(
     } else {
         1.
     };
+    let alpha = alpha * (1. - cache.round_fade);
+    for (mut visible, mut image) in &mut infinity {
+        if cache.infinity_alpha > 0. {
+            image.color.set_alpha(cache.infinity_alpha);
+            visible.set_if_neq(Visibility::Inherited);
+        } else {
+            visible.set_if_neq(Visibility::Hidden);
+        }
+    }
     let rgb = if switching && age < pulses {
         [1.; 3]
     } else {

@@ -1,7 +1,8 @@
 use super::native::{self, NativeText, SafeAnchor, rect};
 use crate::{
     assets::GameDefinition,
-    maps::{Assembly, DenizenAttack, MapId, Part, Profile, Recipe},
+    input::{Action, ControlSettings},
+    maps::{Assembly, BuriedVision, DenizenAttack, DenizenHint, MapId, Part, Profile, Recipe},
     player::Player,
 };
 use bevy::prelude::*;
@@ -20,10 +21,18 @@ struct DisplayedIcon(String);
 #[derive(Component)]
 struct Scratch(u8);
 
+#[derive(Component)]
+struct MeleeHint {
+    key: bool,
+}
+
+#[derive(Component)]
+struct TimeBombRound;
+
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         Update,
-        (inventory, scratches).run_if(not(crate::maps::origins_only)),
+        (inventory, scratches, time_bomb).run_if(not(crate::maps::origins_only)),
     );
 }
 
@@ -32,16 +41,43 @@ pub(super) fn equipment(
     game: &GameDefinition,
     server: &AssetServer,
 ) {
-    for index in 0..3 {
-        let x = index as f32 * 50.;
-        parent.spawn((
+    let buried = game.map == MapId::Buried;
+    for index in 0..if buried { 3 } else { 1 } {
+        let x = if buried {
+            1280. - 230. - 48. - index as f32 * 50.
+        } else {
+            640. + 48. * 2.8
+        };
+        let mut slot = parent.spawn((
             Inventory::Held(index),
             DisplayedIcon::default(),
-            SafeAnchor::left(x),
-            rect(x, 574., 50., 50.),
+            rect(x, 672., 48., 48.),
             ImageNode::default(),
             Visibility::Hidden,
         ));
+        if buried {
+            slot.insert(SafeAnchor::right(x));
+        }
+    }
+    if buried {
+        parent
+            .spawn((
+                TimeBombRound,
+                SafeAnchor::left(0.),
+                native::image(game, server, "zm_hud_icon_time_bomb_64"),
+                rect(0., 574., 50., 50.),
+                Visibility::Hidden,
+            ))
+            .with_children(|parent| {
+                parent.spawn((
+                    TimeBombRound,
+                    NativeText {
+                        style: "normal",
+                        ..NativeText::new("", 25.).centered()
+                    },
+                    rect(0., 12.5, 50., 25.),
+                ));
+            });
     }
     parent.spawn((
         Inventory::Equipment,
@@ -68,6 +104,33 @@ pub(super) fn equipment(
                 Pickable::IGNORE,
             ));
         }
+        let hint = super::origins::localized(game, "ZOMBIE_SCREECHER_ATTACH_FIRST", "");
+        let (before, after) = hint
+            .split_once("^3[{+melee}]^7")
+            .expect("localized first Denizen encounter must include the melee binding");
+        parent
+            .spawn(Node {
+                justify_content: JustifyContent::Center,
+                ..rect(0., 300., 1280., 30.)
+            })
+            .with_children(|parent| {
+                for (key, value) in [(false, before), (true, ""), (false, after)] {
+                    let color = if key {
+                        Color::linear_rgba(1., 1., 0., 0.)
+                    } else {
+                        Color::linear_rgba(1., 1., 1., 0.)
+                    };
+                    parent.spawn((
+                        MeleeHint { key },
+                        Node::default(),
+                        NativeText {
+                            style: "normal",
+                            ..NativeText::new(value, 30.).color(color)
+                        },
+                        Visibility::Hidden,
+                    ));
+                }
+            });
     }
 }
 
@@ -235,12 +298,47 @@ fn inventory(
 
 fn scratches(
     players: Query<&DenizenAttack, With<Player>>,
+    settings: Res<ControlSettings>,
+    timer: Query<&DenizenHint, With<Player>>,
+    mut hint: Query<(&MeleeHint, &mut NativeText, &mut Visibility), Without<Scratch>>,
     mut swipes: Query<(&Scratch, &mut ImageNode, &mut Visibility)>,
 ) {
+    let time = timer.single().ok().map_or(0., |hint| hint.0);
+    for (part, mut text, mut visible) in &mut hint {
+        if time > 0. {
+            if part.key && (*visible == Visibility::Hidden || settings.is_changed()) {
+                text.value = settings.label(Action::Melee);
+            }
+            text.color.set_alpha(time);
+            visible.set_if_neq(Visibility::Inherited);
+        } else {
+            visible.set_if_neq(Visibility::Hidden);
+        }
+    }
     let attack = players.single().ok();
     for (scratch, mut image, mut visible) in &mut swipes {
         if let Some(hit) = attack.filter(|a| a.scratch == scratch.0 && a.flash > 0.) {
             image.color.set_alpha((hit.flash / 0.25).min(1.));
+            visible.set_if_neq(Visibility::Inherited);
+        } else {
+            visible.set_if_neq(Visibility::Hidden);
+        }
+    }
+}
+
+fn time_bomb(
+    vision: Option<Res<BuriedVision>>,
+    mut icon: Query<&mut Visibility, (With<TimeBombRound>, Without<NativeText>)>,
+    mut label: Query<&mut NativeText, With<TimeBombRound>>,
+) {
+    let saved = vision.as_ref().and_then(|v| v.saved_round);
+    for mut visible in &mut icon {
+        if let Some(round) = saved {
+            if *visible == Visibility::Hidden || vision.as_ref().is_some_and(|v| v.is_changed()) {
+                for mut text in &mut label {
+                    text.value = round.to_string();
+                }
+            }
             visible.set_if_neq(Visibility::Inherited);
         } else {
             visible.set_if_neq(Visibility::Hidden);
