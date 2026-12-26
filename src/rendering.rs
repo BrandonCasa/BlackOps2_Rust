@@ -28,9 +28,9 @@ pub(crate) mod native_sonar;
 mod native_vision;
 pub(crate) mod native_water;
 pub(crate) mod native_weapon_view;
-mod projectors;
 #[cfg(feature = "renzora")]
 pub(crate) mod picking;
+mod projectors;
 pub(crate) mod reflection;
 pub(crate) mod shadow;
 pub(crate) mod skinning;
@@ -311,6 +311,28 @@ pub(crate) fn setup(
     commands.insert_resource(support);
 }
 
+#[derive(Default)]
+struct FogBank {
+    powered: bool,
+    override_active: bool,
+    selected: u16,
+}
+
+impl FogBank {
+    // The last script callback controls the bank. Leaving the bus or
+    // Vulture Aid cloud explicitly selects bank 1 even after power came on.
+    fn update(&mut self, powered: bool, active: bool, power_bank: u16, active_bank: u16) -> u16 {
+        if active != self.override_active {
+            self.selected = if active { active_bank } else { 1 };
+        } else if self.selected == 0 || powered != self.powered {
+            self.selected = if powered { power_bank } else { 1 };
+        }
+        self.powered = powered;
+        self.override_active = active;
+        self.selected
+    }
+}
+
 fn source_camera_constants(
     mut commands: Commands,
     world: Option<Res<fog::WorldFogDefinition>>,
@@ -319,7 +341,7 @@ fn source_camera_constants(
     power: Option<Res<crate::maps::Power>>,
     on_bus: Option<Res<crate::maps::OnBus>>,
     buried: Option<Res<crate::maps::BuriedVision>>,
-    mut buried_bank: Local<(bool, bool, u16)>,
+    mut triggered_bank: Local<FogBank>,
     clock: Option<Res<crate::session::SessionClock>>,
     water_lights: Option<Res<world::WorldWaterLighting>>,
     time: Res<Time<Virtual>>,
@@ -344,6 +366,9 @@ fn source_camera_constants(
     let basis = world::source_frame();
     let mut sun = world.initial_sun_light();
     let powered = power.is_some_and(|power| power.on);
+    if world.is_added() {
+        *triggered_bank = FogBank::default();
+    }
     let bank = match *map {
         crate::maps::MapId::Origins => {
             let weather = weather.expect("Origins weather");
@@ -354,19 +379,12 @@ fn source_camera_constants(
                 crate::environment::weather::WeatherKind::Snow => 4,
             }
         }
-        crate::maps::MapId::TranZit if on_bus.is_some_and(|bus| bus.0) => 5,
-        crate::maps::MapId::TranZit if powered => 8,
+        crate::maps::MapId::TranZit => {
+            triggered_bank.update(powered, on_bus.is_some_and(|bus| bus.0), 8, 5)
+        }
         crate::maps::MapId::Buried => {
-            // Generator and Vulture Aid callbacks both select the active fog bank.
             let stink = buried.is_some_and(|vision| vision.stink > 0.);
-            if stink != buried_bank.1 {
-                buried_bank.2 = if stink { 2 } else { 1 };
-            } else if powered != buried_bank.0 || buried_bank.2 == 0 {
-                buried_bank.2 = if powered { 2 } else { 1 };
-            }
-            buried_bank.0 = powered;
-            buried_bank.1 = stink;
-            buried_bank.2
+            triggered_bank.update(powered, stink, 2, 2)
         }
         _ if powered => 2,
         _ => 1,

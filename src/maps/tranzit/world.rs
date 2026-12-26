@@ -870,8 +870,17 @@ fn signals(
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     use serde_json::json;
-    let duds = world.resource::<crate::equipment::EquipmentEvidence>().duds;
+    let mine_stock = world
+        .query_filtered::<&crate::mines::MineInventory, With<Player>>()
+        .single(world)
+        .ok()
+        .map(|m| json!({"weapon": m.definition, "count":m.count, "busy":m.busy()}));
+    let grenades = world.resource::<crate::equipment::EquipmentEvidence>();
+    let duds = grenades.duds;
+    let last_grenade = grenades.events.last().cloned();
     let mines = world.resource::<crate::mines::MineEvidence>();
+    let blocked = mines.blocked;
+    let planted = mines.placed;
     let unsafe_plants = mines.unsafe_plants;
     let detonated = mines.detonated;
     let burn = world.query::<&LavaBurn>().single(world).map_or(0., |b| b.0);
@@ -882,7 +891,9 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         .collect::<Vec<_>>();
     if let Ok((state, morse)) = world.query::<(&WorldState, &Morse)>().single(world) {
         result["world"] = json!({
-            "grenade_duds":duds,"unsafe_mines":unsafe_plants,"mines_detonated":detonated,"depot_crack":state.depot.cracked,"depot_center": state.depot.focus.to_array(),
+            "grenade_duds":duds,"last_grenade":last_grenade,"mine_stock":mine_stock,
+            "mines_placed":planted,"mines_blocked":blocked,"unsafe_mines":unsafe_plants,
+            "mines_detonated":detonated,"depot_crack":state.depot.cracked,"depot_center": state.depot.focus.to_array(),
             "lava_triggers":state.pits.len(),"lava_point":state.pits.first().map(|pit|pit.trigger.pose.translation.to_array()),
             "burns":state.burns,"burn_remaining":burn,"burning_deaths":state.explosions,
             "intact_glass":glass,"power_cycle":state.release,"released":state.released,"morse_pulses":morse.pulses

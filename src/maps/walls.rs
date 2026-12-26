@@ -1,6 +1,9 @@
 use super::*;
 
 #[derive(Component)]
+pub(super) struct ClaymoreWall;
+
+#[derive(Component)]
 pub(super) struct WallDisplay {
     model: Entity,
     sound: Vec3,
@@ -28,6 +31,9 @@ pub(crate) fn place(
         .find(|s| s.id == id)
         .expect("wall buy source");
     let weapon = site.get("zombie_weapon_upgrade");
+    if weapon == "claymore_zm" {
+        commands.entity(trigger).insert(ClaymoreWall);
+    }
     let suffix = match weapon {
         "beretta93r_zm" => "berreta93r",
         "bowie_knife_zm" => "bowie",
@@ -72,9 +78,26 @@ pub(crate) fn purchased(commands: &mut Commands, trigger: Entity) {
 pub(super) fn animate(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
+    owners: Query<&crate::mines::MineInventory, With<crate::player::Player>>,
+    claymores: Query<(Entity, Has<Inaccessible>), With<ClaymoreWall>>,
     mut walls: Query<(Entity, &mut WallDisplay)>,
     mut models: Query<(&mut Visibility, &mut Transform)>,
 ) {
+    // _zm_weap_claymore hides every purchase trigger while the player owns
+    // the equipment, even when the current round's two mines are spent.
+    if let Ok(stock) = owners.single() {
+        let owned = stock
+            .definition
+            .as_ref()
+            .is_some_and(|id| id.0 == "weapon.claymore_zm");
+        for (trigger, hidden) in &claymores {
+            if owned && !hidden {
+                commands.entity(trigger).insert(Inaccessible);
+            } else if !owned && hidden {
+                commands.entity(trigger).remove::<Inaccessible>();
+            }
+        }
+    }
     for (trigger, mut wall) in &mut walls {
         let Some(elapsed) = wall.elapsed.as_mut() else {
             continue;

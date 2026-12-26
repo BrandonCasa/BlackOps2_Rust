@@ -310,6 +310,11 @@ fn setup(
                     _ => 1,
                 };
                 for index in 0..count {
+                    let left = if key == "mine" && game.map != MapId::Origins {
+                        super::victis::EQUIPMENT_X - (count - index) as f32 * width
+                    } else {
+                        x - index as f32 * width
+                    };
                     parent.spawn((
                         Equipment {
                             key,
@@ -317,11 +322,11 @@ fn setup(
                             image_name: name,
                         },
                         SafeAnchor {
-                            x: x - index as f32 * width,
+                            x: left,
                             side: if key == "tablet" { -1. } else { 1. },
                         },
                         native::image(&game, &server, name),
-                        rect(x - index as f32 * width, y, width, height),
+                        rect(left, y, width, height),
                         Visibility::Hidden,
                     ));
                 }

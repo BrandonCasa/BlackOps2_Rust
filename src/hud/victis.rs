@@ -7,6 +7,8 @@ use crate::{
 };
 use bevy::prelude::*;
 
+pub(super) const EQUIPMENT_X: f32 = 1237.;
+
 #[derive(Component)]
 enum Inventory {
     Held(usize),
@@ -88,8 +90,8 @@ pub(super) fn equipment(
     parent.spawn((
         Inventory::Equipment,
         DisplayedIcon::default(),
-        SafeAnchor::right(1237.),
-        rect(1237., 625., 32., 32.),
+        SafeAnchor::right(EQUIPMENT_X),
+        rect(EQUIPMENT_X, 625., 32., 32.),
         ImageNode::default(),
         Visibility::Hidden,
     ));
