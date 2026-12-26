@@ -1728,10 +1728,13 @@ impl WeaponInventory {
         };
         let step =
             dt / (definition.mechanics.ads_seconds[if aiming { 0 } else { 1 }] * attachment_scale);
-        self.ads = if self.ads < target {
-            (self.ads + step).min(target)
+        // Full ADS switches the shot to its aimed spread and kick profile.
+        // Discard accumulated rounding error at both ends of the transition.
+        let delta = target - self.ads;
+        self.ads = if delta.abs() <= step + 1e-6 {
+            target
         } else {
-            (self.ads - step).max(target)
+            self.ads + step.copysign(delta)
         };
         let melee_definition = self
             .melee_definition(definitions)
@@ -2083,5 +2086,53 @@ impl WeaponInventory {
             }
         }
         emissions
+    }
+}
+
+#[test]
+fn ads_reaches_aimed_spread_and_returns_to_hip_on_the_authored_ticks() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let dt = 1. / 60.;
+    for (name, enter, leave) in [
+        ("weapon.ak74u_zm", 12, 12),
+        ("weapon.mp40_zm", 12, 12),
+        ("weapon.ballista_zm", 20, 21),
+        ("weapon.mg08_zm", 29, 27),
+        ("weapon.python_zm", 9, 9),
+    ] {
+        let weapon = weapons.iter().find(|w| w.id.0 == name).unwrap();
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(weapon).unwrap();
+        let aim = WeaponIntent {
+            ads: true,
+            ..default()
+        };
+        for tick in 1..=enter {
+            inventory.tick(dt, aim, &weapons);
+            assert_eq!(inventory.ads == 1., tick == enter, "{name} aim tick {tick}");
+        }
+        assert_eq!(
+            inventory.spread_angle(weapon, 1.6),
+            weapon.mechanics.spread[3]
+        );
+        for tick in 1..=leave {
+            inventory.tick(dt, default(), &weapons);
+            assert_eq!(inventory.ads == 0., tick == leave, "{name} hip tick {tick}");
+        }
+        if enter == leave {
+            for _ in 0..enter / 2 {
+                inventory.tick(dt, aim, &weapons);
+            }
+            assert!(inventory.ads > 0. && inventory.ads < 1.);
+            for _ in 0..enter / 2 {
+                inventory.tick(dt, default(), &weapons);
+            }
+            assert_eq!(inventory.ads, 0., "{name} interrupted aim");
+        }
     }
 }
