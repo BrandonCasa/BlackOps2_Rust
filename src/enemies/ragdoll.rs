@@ -285,6 +285,8 @@ fn missing_limbs_keep_their_profile_slots_in_diagnostics() {
         bodies: vec![Some(pelvis), None, None, Some(knee), None],
         seconds: 0.,
         active_seconds: 0.,
+        supported: false,
+        quiet_seconds: 0.,
     };
     assert_eq!(
         body.bone_bodies().collect::<Vec<_>>(),
