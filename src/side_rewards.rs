@@ -222,37 +222,62 @@ fn fires(
             "mus_side_stinger_1",
             crate::audio::SoundSource::World(Vec3::from_array(BLOOD)),
         );
-        if let Some(index) = game
-            .content
-            .powerups
-            .iter()
-            .position(|p| p.id.0.contains("zombie_blood"))
-        {
-            let id = commands
-                .spawn((
-                    SessionEntity,
-                    crate::powerups::Pickup {
-                        definition: index,
-                        remaining: 26.5,
-                    },
-                    Transform::from_translation(Vec3::from_array(BLOOD)),
-                    Visibility::Inherited,
-                ))
-                .id();
-            if let Some(scene) = game
-                .content
-                .presentations
-                .iter()
-                .find(|p| Some(&p.id) == game.content.powerups[index].presentation.as_ref())
-                .and_then(|p| p.scene.as_ref())
-            {
-                commands
-                    .entity(id)
-                    .insert(WorldAssetRoot(server.load(scene.clone())));
-            }
-        }
+        crate::powerups::spawn_named(
+            &mut commands,
+            &game,
+            &server,
+            "zombie_blood",
+            Vec3::from_array(BLOOD),
+        );
     }
 }
+
+#[test]
+fn the_wagon_reward_emits_the_normal_pickup_sounds_once() {
+    let mut game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    for alias in ["zmb_spawn_powerup", "zmb_spawn_powerup_loop"] {
+        game.audio
+            .aliases
+            .insert(alias.into(), crate::audio::Alias { native: Vec::new() });
+    }
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<WorldAsset>()
+        .insert_resource(game)
+        .init_resource::<Session>()
+        .init_resource::<crate::environment::weather::Weather>()
+        .add_message::<crate::environment::support::EnvironmentalHit>()
+        .insert_resource(SideRewards {
+            fires_out: [true; 3],
+            fire_timer: 1.,
+            ..default()
+        })
+        .add_systems(Update, fires);
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let (pickup, pose) = world
+        .query_filtered::<(&crate::powerups::Pickup, &Transform), With<WorldAssetRoot>>()
+        .single(world)
+        .unwrap();
+    assert_eq!(
+        world.resource::<GameDefinition>().content.powerups[pickup.definition]
+            .id
+            .0,
+        "powerup.zombie_blood"
+    );
+    assert_eq!(pose.translation, Vec3::from_array(BLOOD));
+    // One quest stinger, one pickup spawn and one attached loop.
+    assert_eq!(
+        world
+            .query::<&crate::audio::SoundRequest>()
+            .iter(world)
+            .count(),
+        3
+    );
+}
+
 fn medallions(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
