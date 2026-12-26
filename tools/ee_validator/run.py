@@ -81,6 +81,10 @@ def main():
     parser.add_argument("--background", action="store_true", help="Render and capture without showing or focusing the game window")
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    if not 0 <= args.seed < 2**64:
+        parser.error("--seed must be an unsigned 64-bit integer")
     if args.map != "origins" and (args.setup_only or args.start_at != "foundation" or
             args.until == "generators-tank" or (args.until == "combat" and args.map not in ("dierise", "buried"))):
         parser.error("Victis routes start in one fresh session, without Origins checkpoints")
@@ -177,6 +181,7 @@ def main():
         flags = subprocess.CREATE_NO_WINDOW if args.background and os.name == "nt" else 0
         process = subprocess.Popen([str(exe), "--asset-root", str(assets), "--map", args.map], cwd=REPO, env=env,
                                    stdout=output, stderr=subprocess.STDOUT, creationflags=flags)
+        client.process_id = process.pid
         (report / "process.json").write_text(json.dumps({"pid": process.pid, "exe": str(exe), "port": args.port}), encoding="utf-8")
         client.beat_start()
         deadline = time.monotonic() + 600
@@ -185,8 +190,6 @@ def main():
                 raise ValidationFailure(f"Game exited during startup: {process.returncode}; inspect {report / 'game.log'}")
             try:
                 state = client.state()
-                if state.get("process_id") != process.pid:
-                    raise ValidationFailure("BRP endpoint belongs to a different game process")
                 break
             except OSError:
                 pass

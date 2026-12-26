@@ -476,14 +476,8 @@ fn recover(
     if alive && !activated && (vision.remaining > 0. || vision.progress > 0.) {
         return;
     }
-    let quick = alive
-        && !activated
-        && saved.perks.solo_charges > 0
-        && saved.perks.owned.remove(&game.solo_revive.perk);
+    let quick = alive && !activated && saved.perks.owned.remove(&game.solo_revive.perk);
     if activated || quick {
-        if quick {
-            saved.perks.solo_charges -= 1;
-        }
         *perks = std::mem::take(&mut saved.perks);
         *weapons = std::mem::take(&mut saved.weapons);
         std::mem::swap(&mut *lethal, &mut saved.lethal);

@@ -372,7 +372,7 @@ fn wind(
     mut session: ResMut<crate::gameplay::Session>,
     mut hits: MessageReader<EnvironmentalHit>,
     mut rings: Query<
-        (Entity, &mut WindRing, &mut Transform),
+        (Entity, &mut WindRing, &mut Transform, Has<ColliderDisabled>),
         (Without<Player>, Without<SmokeEmitter>),
     >,
     mut smoke: Query<(Entity, &mut Smoke)>,
@@ -381,9 +381,13 @@ fn wind(
         Without<WindRing>,
     >,
 ) {
+    if puzzles.second[2] && puzzles.wind_cleanup == 0. && puzzles.smoke_cleanup == 0. {
+        hits.clear();
+        return;
+    }
     let dt = time.delta_secs();
     let mut arrived = false;
-    for (_, mut ring, mut pose) in &mut rings {
+    for (_, mut ring, mut pose, _) in &mut rings {
         if ring.remaining > 0. {
             ring.remaining = (ring.remaining - dt).max(0.);
             pose.rotation = Quat::from_rotation_y(
@@ -418,7 +422,7 @@ fn wind(
     if arrived
         && !puzzles.first[2]
         && puzzles.wind_rings == [0, 3, 2, 3]
-        && rings.iter().all(|(_, r, _)| r.remaining == 0.)
+        && rings.iter().all(|(_, r, ..)| r.remaining == 0.)
     {
         puzzles.first[2] = true;
         puzzles.wind_cleanup = 4.5;
@@ -448,7 +452,7 @@ fn wind(
             continue;
         }
         if !puzzles.first[2]
-            && let Ok((_, mut ring, pose)) = rings.get_mut(hit.target)
+            && let Ok((_, mut ring, ..)) = rings.get_mut(hit.target)
         {
             if ring.remaining > 0. {
                 continue;
@@ -457,7 +461,6 @@ fn wind(
             ring.from = ring.to;
             ring.to += std::f32::consts::FRAC_PI_2;
             ring.remaining = 0.5;
-            let _ = pose;
             crate::audio::emit(
                 &mut commands,
                 "zmb_squest_wind_ring_turn",
@@ -479,18 +482,24 @@ fn wind(
     if puzzles.wind_cleanup > 0. {
         puzzles.wind_cleanup = (puzzles.wind_cleanup - dt).max(0.);
         let elapsed = 4.5 - puzzles.wind_cleanup;
-        for (entity, ring, mut pose) in &mut rings {
+        for (entity, ring, mut pose, disabled) in &mut rings {
+            if disabled {
+                continue;
+            }
             if ring.index < 3 {
                 let amount = ((elapsed - ring.index as f32 * 1.5) / 1.5).clamp(0., 1.);
                 pose.translation.y = -14.2748 + (3 - ring.index) as f32 * 0.508 * amount;
                 pose.rotation = Quat::from_rotation_y(ring.to + std::f32::consts::TAU * amount);
-                if amount == 1. {
-                    commands
-                        .entity(entity)
-                        .remove::<ShootableEnvironment>()
-                        .insert(ColliderDisabled);
+                if amount < 1. {
+                    continue;
                 }
+            } else if puzzles.wind_cleanup > 0. {
+                continue;
             }
+            commands
+                .entity(entity)
+                .remove::<ShootableEnvironment>()
+                .insert(ColliderDisabled);
         }
         if puzzles.wind_cleanup == 0. {
             crate::audio::emit(
@@ -503,7 +512,15 @@ fn wind(
     if puzzles.smoke_cleanup > 0. {
         puzzles.smoke_cleanup = (puzzles.smoke_cleanup - dt).max(0.);
     }
-    for (entity, mut emitter, mut pose, mut visibility) in &mut emitters {
+    if puzzles.second[2] && puzzles.smoke_cleanup == 0. {
+        for (target, _) in &mut smoke {
+            commands
+                .entity(target)
+                .remove::<ShootableEnvironment>()
+                .insert(ColliderDisabled);
+        }
+    }
+    for (_, mut emitter, mut pose, mut visibility) in &mut emitters {
         if puzzles.second[2] {
             if puzzles.smoke_cleanup >= 5. {
                 pose.translation.y -= 25.4 * dt;
@@ -516,12 +533,6 @@ fn wind(
                     commands.entity(sound).try_despawn();
                 }
                 *visibility = Visibility::Hidden;
-                for (target, _) in &mut smoke {
-                    commands
-                        .entity(target)
-                        .remove::<ShootableEnvironment>()
-                        .insert(ColliderDisabled);
-                }
             }
         } else if let Some((_, target)) = smoke.iter().find(|(_, s)| s.index == emitter.index)
             && target.direction.length_squared() > 0.
@@ -532,8 +543,63 @@ fn wind(
                 .rotation
                 .slerp(destination, (dt / (target.remaining + dt)).clamp(0., 1.));
         }
-        let _ = entity;
     }
+}
+
+#[test]
+fn the_wind_puzzle_retires_all_targets_once_without_smoke_visuals() {
+    let mut app = App::new();
+    let mut time = Time::<Fixed>::default();
+    time.advance_by(std::time::Duration::from_millis(20));
+    app.insert_resource(time)
+        .init_resource::<crate::gameplay::Session>()
+        .init_resource::<StaffPuzzles>()
+        .add_message::<EnvironmentalHit>()
+        .add_systems(Update, wind);
+    let world = app.world_mut();
+    let mut puzzles = world.resource_mut::<StaffPuzzles>();
+    puzzles.first[2] = true;
+    puzzles.second[2] = true;
+    puzzles.wind_cleanup = 0.01;
+    puzzles.smoke_cleanup = 0.01;
+    let outer = world
+        .spawn((
+            WindRing {
+                index: 3,
+                remaining: 0.,
+                from: 0.,
+                to: 0.,
+            },
+            Transform::IDENTITY,
+            ShootableEnvironment,
+        ))
+        .id();
+    let smoke = world
+        .spawn((
+            Smoke {
+                index: 0,
+                remaining: 0.,
+                direction: Vec3::ZERO,
+                attacker: None,
+            },
+            ShootableEnvironment,
+        ))
+        .id();
+    app.update();
+    for target in [outer, smoke] {
+        assert!(app.world().get::<ShootableEnvironment>(target).is_none());
+        assert!(app.world().get::<ColliderDisabled>(target).is_some());
+    }
+    let tick = |app: &App| {
+        app.world()
+            .entity(smoke)
+            .get_ref::<ColliderDisabled>()
+            .unwrap()
+            .last_changed()
+    };
+    let stopped = tick(&app);
+    app.update();
+    assert_eq!(tick(&app), stopped);
 }
 
 #[derive(Component)]
@@ -885,6 +951,7 @@ fn ice(
         if puzzles.first[1]
             && !puzzles.second[1]
             && let Ok((_, stone, _, _, _, mut inputs)) = stones.get_mut(hit.target)
+            && !puzzles.broken_stones[stone.index]
         {
             let index = stone.index;
             if !puzzles.frozen_stones[index] && water {
@@ -932,6 +999,60 @@ fn ice(
             }
         }
     }
+}
+
+#[test]
+fn simultaneous_bullets_shatter_a_frozen_stone_only_once() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let mut game: crate::assets::GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    game.content.weapons = weapons;
+    let mut app = App::new();
+    app.init_resource::<Time<Fixed>>()
+        .init_resource::<StaffPuzzles>()
+        .init_resource::<crate::gameplay::Session>()
+        .init_resource::<crate::environment::weather::Weather>()
+        .insert_resource(game)
+        .add_message::<EnvironmentalHit>()
+        .add_systems(Update, ice);
+    let world = app.world_mut();
+    let mut puzzles = world.resource_mut::<StaffPuzzles>();
+    puzzles.first[1] = true;
+    puzzles.frozen_stones[0] = true;
+    let target = world
+        .spawn((
+            IceStone {
+                index: 0,
+                base: Vec3::ZERO,
+                rise: 1.,
+            },
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            ShootableEnvironment,
+            crate::presentation::cues::CueParameters::default(),
+        ))
+        .id();
+    for _ in 0..2 {
+        world.write_message(EnvironmentalHit {
+            target,
+            attacker: Entity::PLACEHOLDER,
+            weapon: crate::origins::WeaponId("weapon.c96_zm".into()),
+            category: crate::origins::DamageCategory::Bullet,
+            native_mod: None,
+            amount: 1,
+            point: Vec3::ZERO,
+            direction: Vec3::Z,
+        });
+    }
+    app.update();
+    let world = app.world_mut();
+    assert!(world.resource::<StaffPuzzles>().broken_stones[0]);
+    assert_eq!(world.query::<&PuzzleProgress>().iter(world).count(), 1);
 }
 
 #[derive(Component)]

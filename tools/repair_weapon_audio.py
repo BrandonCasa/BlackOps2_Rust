@@ -23,7 +23,11 @@ def group_gains(groups):
     gains = []
     for group in groups:
         gain = 1.
+        seen = set()
         while group:
+            if group["name"] in seen:
+                raise ValueError(f"Cycle in sound group parents at {group['name']}")
+            seen.add(group["name"])
             gain *= int(group["attenuationMp"]) / 65535.
             group = by_name[group["parent"]] if group["parent"] else None
         gains.append(gain)

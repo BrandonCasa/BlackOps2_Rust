@@ -53,6 +53,30 @@ impl OwnedWeapon {
 const SWITCH_EPSILON: f32 = 0.00001;
 
 #[test]
+fn menu_equips_an_owned_weapon_without_replacing_it() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let sniper = weapons.iter().find(|w| w.id.0 == "weapon.dsr50_zm").unwrap();
+    let ray = weapons.iter().find(|w| w.id.0 == "weapon.ray_gun_zm").unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.equip_from_menu(sniper);
+    let slot = inventory.active_slot();
+    inventory.slots[slot].as_mut().unwrap().magazine = 1;
+    inventory.set_attachment(&sniper.id, Some("silencer".into()));
+    inventory.equip_from_menu(ray);
+    assert_eq!(inventory.active().unwrap().definition, ray.id);
+    inventory.equip_from_menu(sniper);
+    assert_eq!(inventory.active_slot(), slot);
+    assert_eq!(inventory.active().unwrap().magazine, 1);
+    assert_eq!(inventory.attachment(), "silencer");
+    assert_eq!(inventory.owned().count(), 2);
+}
+
+#[test]
 fn weapon_swap_completes_each_raise_and_drop_on_its_authored_tick() {
     #[derive(serde::Deserialize)]
     struct Catalog {
@@ -98,6 +122,35 @@ impl WeaponDefinition {
         }
     }
 }
+#[test]
+fn empty_charged_staff_observes_dry_fire_cooldown_and_returns_to_idle() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let staff = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.staff_air_upgraded_zm")
+        .unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(staff).unwrap();
+    inventory.debit_ammunition(staff, u32::MAX);
+    let press = WeaponIntent {
+        pressed: true,
+        ..default()
+    };
+    assert!(matches!(
+        inventory.tick(0., press, &weapons).as_slice(),
+        [WeaponEmission::DryFire(_)]
+    ));
+    assert!(inventory.tick(0.1, press, &weapons).is_empty());
+    assert_eq!(inventory.signal, WeaponSignal::DryFire);
+    inventory.tick(0.08, default(), &weapons);
+    assert_eq!(inventory.signal, WeaponSignal::Idle);
+}
+
 #[test]
 fn shell_close_keeps_only_the_latest_switch_or_melee() {
     #[derive(serde::Deserialize)]
@@ -1178,12 +1231,17 @@ impl WeaponInventory {
             _ => 1.,
         }
     }
+    // Alternate fire replaces the active slot, but its parent is still owned.
+    pub(crate) fn owned_ids(&self) -> impl Iterator<Item = &WeaponId> {
+        self.slots
+            .iter()
+            .flatten()
+            .chain(&self.staff_backup)
+            .chain(&self.alternate_backup)
+            .map(|weapon| &weapon.definition)
+    }
     pub(crate) fn owns_staff(&self, id: &str) -> bool {
-        self.owned().any(|(_, weapon)| weapon.definition.0 == id)
-            || self
-                .staff_backup
-                .as_ref()
-                .is_some_and(|weapon| weapon.definition.0 == id)
+        self.owned_ids().any(|weapon| weapon.0 == id)
     }
     pub(crate) fn store_staff(&mut self, weapon: &OwnedWeapon) {
         if !weapon.definition.0.starts_with("weapon.staff_") {
@@ -1605,6 +1663,9 @@ impl WeaponInventory {
         ) {
             return Err(InventoryError::Busy);
         }
+        if self.owned_ids().any(|id| *id == definition.id) {
+            return Err(InventoryError::AlreadyOwned);
+        }
         self.restore_staff_mode();
         for slot in &mut self.slots {
             if slot
@@ -1625,6 +1686,25 @@ impl WeaponInventory {
         self.active = slot;
         self.equip_new(definition);
         Ok(slot)
+    }
+    pub(crate) fn equip_from_menu(&mut self, weapon: &WeaponDefinition) {
+        if self.active().is_some_and(|held| held.definition == weapon.id) {
+            return;
+        }
+        // An alternate fire mode can temporarily occupy the parent weapon's slot.
+        self.restore_staff_mode();
+        let owned = self
+            .owned()
+            .find_map(|(slot, held)| (held.definition == weapon.id).then_some(slot));
+        if let Some(slot) = owned {
+            self.active = slot;
+            self.equip_new(weapon);
+        } else {
+            self.action = WeaponAction::Ready;
+            if self.receive(weapon).is_ok() {
+                self.fill_received(weapon);
+            }
+        }
     }
     pub(crate) fn equip_new(&mut self, definition: &WeaponDefinition) {
         self.cancel_action();
@@ -2010,6 +2090,12 @@ impl WeaponInventory {
         self.emit(WeaponSignal::Fire);
         WeaponEmission::Shot(definition.id.clone())
     }
+    fn dry_fire(&mut self, definition: &WeaponDefinition) -> WeaponEmission {
+        self.burst = 0;
+        self.cooldown = 0.18;
+        self.emit(WeaponSignal::DryFire);
+        WeaponEmission::DryFire(definition.id.clone())
+    }
     fn charge_shot(
         &mut self,
         dt: f32,
@@ -2024,8 +2110,7 @@ impl WeaponInventory {
                 if !intent.pressed {
                     return None;
                 }
-                self.emit(WeaponSignal::DryFire);
-                return Some(WeaponEmission::DryFire(definition.id.clone()));
+                return Some(self.dry_fire(definition));
             }
             self.charging = (self.charging + dt).min(1.);
             let queued = 1 + ((self.charging + 1e-6) / 0.5) as u32;
@@ -2534,10 +2619,7 @@ impl WeaponInventory {
         };
         if firing && self.fire_ready() {
             if self.active().is_some_and(|w| w.magazine == 0) {
-                self.burst = 0;
-                self.cooldown = 0.18;
-                self.emit(WeaponSignal::DryFire);
-                emissions.push(WeaponEmission::DryFire(definition.id.clone()));
+                emissions.push(self.dry_fire(definition));
             } else {
                 self.shots_in_run = if was_cooling && self.shot.is_some() {
                     self.shots_in_run + 1

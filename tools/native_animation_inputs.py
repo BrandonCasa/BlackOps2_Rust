@@ -17,6 +17,7 @@ def correct_translations(gltf, binary, model, asset_type):
     parents = {child: index for index, node in enumerate(gltf["nodes"]) for child in node.get("children", [])}
     absolute = TRANSLATION_BY_ASSET_TYPE.get(asset_type) == "absolute"
     changed = 0
+    offsets = {}
     for animation in gltf.get("animations", []):
         extras = animation.setdefault("extras", {})
         if extras.get("sourceLocalTranslations"):
@@ -31,10 +32,17 @@ def correct_translations(gltf, binary, model, asset_type):
             desired = defaults[name] if parents.get(index) in joints else [0.0, 0.0, 0.0]
             previous = [0.0, 0.0, 0.0] if absolute and name not in OFFSET_BONES else node.get("translation", [0.0, 0.0, 0.0])
             offset = [wanted - old for wanted, old in zip(desired, previous, strict=True)]
+            sampler = animation["samplers"][channel["sampler"]]
+            output = sampler["output"]
+            if output in offsets:
+                if offsets[output] != offset:
+                    raise ValueError(f"Incompatible offsets for shared translation accessor {output}: {name}")
+                changed += int(any(offset))
+                continue
+            offsets[output] = offset
             if not any(offset):
                 continue
-            sampler = animation["samplers"][channel["sampler"]]
-            accessor = gltf["accessors"][sampler["output"]]
+            accessor = gltf["accessors"][output]
             assert accessor["componentType"] == 5126 and accessor["type"] == "VEC3" and "sparse" not in accessor
             view = gltf["bufferViews"][accessor["bufferView"]]
             start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)

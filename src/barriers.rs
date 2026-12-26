@@ -189,35 +189,27 @@ pub struct Barriers {
     round: u32,
     use_poll: f32,
     use_ticks: u32,
-    use_started: Option<u32>,
-    use_active: bool,
 }
 impl Barriers {
     pub(crate) fn attack_spot(&self, id: &ContentId, slot: usize) -> Option<Vec3> {
         self.attack_spots.get(id)?.get(slot).copied()
     }
     pub fn update_use(&mut self, held: bool, delta: f32) -> bool {
+        if !held {
+            self.use_ticks = 0;
+        }
         self.use_poll += delta;
         while self.use_poll >= 0.05 {
             self.use_poll -= 0.05;
-            self.use_ticks = self.use_ticks.wrapping_add(1);
-            if self.use_active {
-                if !held {
-                    self.use_active = false;
-                }
-            } else if held {
-                let started = *self.use_started.get_or_insert(self.use_ticks);
-                self.use_active = self.use_ticks.wrapping_sub(started) > 5;
-            } else {
-                self.use_started = None;
+            if held {
+                self.use_ticks = self.use_ticks.saturating_add(1);
             }
         }
-        self.use_active
+        // The first poll starts the hold. Require more than five full intervals.
+        self.use_ticks > 6
     }
     pub fn use_progress(&self) -> f32 {
-        self.use_started.map_or(0., |started| {
-            self.use_ticks.wrapping_sub(started) as f32 * 0.05
-        })
+        self.use_ticks.saturating_sub(1) as f32 * 0.05
     }
     pub fn repairable(&self, id: &ContentId) -> bool {
         self.windows
@@ -1093,6 +1085,21 @@ fn animate(
             Transform::from_translation(Vec3::from_array(root.translation_at(seconds)))
                 .with_rotation(Quat::from_array(root.rotation_at(seconds))),
         );
+    }
+}
+
+#[test]
+fn releasing_repair_between_polls_requires_a_fresh_hold() {
+    for release in [0.05, 0.01] {
+        let mut barriers = Barriers::default();
+        for _ in 0..2 {
+            for _ in 0..6 {
+                assert!(!barriers.update_use(true, 0.05));
+            }
+            assert!(barriers.update_use(true, 0.05));
+            assert!(!barriers.update_use(false, release));
+            assert_eq!(barriers.use_progress(), 0.);
+        }
     }
 }
 

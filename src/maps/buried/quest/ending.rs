@@ -216,9 +216,6 @@ pub(super) fn rewards(
                 .find(|p| !perks.owned.contains(&p.id))
         {
             perks.owned.insert(perk.id.clone());
-            if perk.id == game.solo_revive.perk {
-                perks.solo_charges = 1;
-            }
             state.grant = 0.25;
         }
     }
@@ -451,8 +448,15 @@ pub(super) fn eyes(
 
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
+    let slots = world
+        .query_filtered::<&WeaponInventory, With<Player>>()
+        .single(world)
+        .ok()
+        .map(WeaponInventory::capacity);
+    let effects = world.resource::<PowerupEffects>();
     let state = world.resource::<Ending>();
     result["ending"] = serde_json::json!({"available":state.armed,"open":state.open,"activated":state.pressed,
         "rewarded":state.reward,"elapsed":state.elapsed,"lights":state.bulbs.map(|e|e.is_some()),
+        "weapon_slots":slots,"fire_sale":effects.fire_sale,"maxis_vision":world.resource::<BuriedVision>().maxis,
         "possessed":state.possessed.map(|e|e.to_bits()),"kills":state.dead,"drops":state.drops});
 }

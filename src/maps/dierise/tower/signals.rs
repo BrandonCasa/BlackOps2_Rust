@@ -400,9 +400,6 @@ pub(super) fn advance(
             if inventory.owned.contains(&perk.id) {
                 continue;
             }
-            if perk.id == game.solo_revive.perk {
-                inventory.solo_charges = inventory.solo_charges.max(1);
-            }
             inventory.owned.insert(perk.id.clone());
             seq.clock = 1.;
             return;

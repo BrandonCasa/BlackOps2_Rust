@@ -15,4 +15,6 @@ if args.action == "state":
 else:
     client.session = state["session"]
     client.next_id = time.time_ns()
-    print(json.dumps(client.send({"op": args.action}, allow_failure=True), indent=2))
+    # Quit closes the BRP endpoint before a subsequent receipt poll can complete.
+    receipt = client.send({"op": args.action}, wait=args.action != "quit", allow_failure=True)
+    print(json.dumps(receipt, indent=2))

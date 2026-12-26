@@ -1316,8 +1316,45 @@ fn prone(
     mobility.stance = crate::movement::Stance::Prone;
     commands
         .entity(owner)
-        .insert(crate::player::capsule(game.tuning.radius, height));
+        .insert(crate::player::player_bounds(game.tuning.radius, height));
 }
+
+#[test]
+fn robot_prone_preserves_the_normal_player_hull_and_foot_position() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut world = World::new();
+    let owner = world.spawn_empty().id();
+    let mut player = Player {
+        yaw: 0.,
+        pitch: 0.,
+        velocity: Vec3::ZERO,
+        height: game.tuning.standing_height,
+        grounded: true,
+        crouched: false,
+        prone: false,
+        eye_height: game.tuning.eye_height,
+    };
+    let mut pose = Transform::from_xyz(0., player.height * 0.5, 0.);
+    prone(
+        &mut world.commands(),
+        owner,
+        &mut player,
+        &mut pose,
+        &mut default(),
+        &game,
+    );
+    world.flush();
+    let shape = world.get::<Collider>(owner).unwrap();
+    let bounds = shape.shape().as_cuboid().unwrap();
+    let radius = game.tuning.radius;
+    assert_eq!(
+        bounds.half_extents,
+        Vec3::new(radius, player.height * 0.5, radius)
+    );
+    assert!((pose.translation.y - bounds.half_extents.y).abs() < 0.00001);
+}
+
 fn reactions(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -1422,12 +1459,13 @@ fn select_landing(
     spatial: &SpatialQuery,
     sensors: &crate::environment::SceneSensors,
     owner: Entity,
-    player: &Player,
     occupancy: &Occupancy,
     reservations: &Query<&LandingReservation>,
     game: &GameDefinition,
 ) -> Option<Vec3> {
-    let shape = crate::player::capsule(game.tuning.radius, player.height);
+    // The evacuation places the player prone as soon as they land.
+    let height = game.tuning.mobility.prone_height;
+    let shape = crate::player::player_bounds(game.tuning.radius, height);
     let filter = crate::environment::player_solids(std::iter::once(owner).chain(sensors));
     let clear = |feet: Vec3| {
         !reservations
@@ -1436,7 +1474,7 @@ fn select_landing(
             && spatial
                 .shape_intersections(
                     &shape,
-                    feet + Vec3::Y * (player.height * 0.5 + 0.025),
+                    feet + Vec3::Y * (height * 0.5 + 0.025),
                     Quat::IDENTITY,
                     &filter,
                 )
@@ -1469,7 +1507,7 @@ fn select_landing(
         (0., -1.),
     ] {
         let candidate = footprint + Vec3::new(x, 0., z) * 1.27;
-        let start = candidate + Vec3::Y * (2.54 + player.height * 0.5);
+        let start = candidate + Vec3::Y * (2.54 + height * 0.5);
         let Some(hit) = spatial.cast_shape(
             &shape,
             start,
@@ -1483,7 +1521,7 @@ fn select_landing(
         ) else {
             continue;
         };
-        let feet = start - Vec3::Y * (hit.distance + player.height * 0.5);
+        let feet = start - Vec3::Y * (hit.distance + height * 0.5);
         if hit.normal1.y > 0.5 && clear(feet) {
             return Some(feet);
         }
@@ -1540,7 +1578,7 @@ fn transit(
             mobility.stance = crate::movement::Stance::Standing;
             commands
                 .entity(owner)
-                .insert(crate::player::capsule(game.tuning.radius, height));
+                .insert(crate::player::player_bounds(game.tuning.radius, height));
             let tube = source::TUBES[travel.occupancy.robot]
                 .iter()
                 .copied()
@@ -1688,7 +1726,6 @@ fn transit(
                     &spatial,
                     &sensors,
                     owner,
-                    &player,
                     &travel.occupancy,
                     &reservations.p0(),
                     &game,

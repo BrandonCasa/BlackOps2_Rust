@@ -28,6 +28,50 @@ pub(super) fn install(app: &mut App) {
         );
 }
 
+fn gun_view(gun: Gun) -> Option<(&'static str, Transform)> {
+    let model = match gun {
+        Gun::Tool => "t6_wpn_zmb_raygun_view",
+        Gun::Physics => "t6_wpn_zmb_raygun2_view",
+        Gun::Weapon => return None,
+    };
+    let pose = Transform::from_xyz(0.22, -0.25, -0.38)
+        .with_rotation(crate::presentation::viewmodel_basis());
+    Some((model, pose))
+}
+
+#[test]
+fn physics_and_tool_guns_stay_upright_and_aim_along_the_camera() {
+    let game: crate::assets::GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let camera = Transform::from_xyz(3., 2., -5.).with_rotation(Quat::from_euler(
+        EulerRot::YXZ,
+        0.65,
+        -0.4,
+        0.15,
+    ));
+    for (gun, scene) in [
+        (
+            Gun::Physics,
+            "model_export/t6_wpn_zmb_raygun2_view_lod0.glb#Scene0",
+        ),
+        (
+            Gun::Tool,
+            "model_export/t6_wpn_zmb_raygun_view_lod0.glb#Scene0",
+        ),
+    ] {
+        let (model, pose) = gun_view(gun).unwrap();
+        assert_eq!(
+            crate::assets::native_scene(&game, model).map(String::as_str),
+            Some(scene)
+        );
+        assert_eq!(pose.translation, Vec3::new(0.22, -0.25, -0.38));
+        let world = camera.mul_transform(pose);
+        assert!((world.rotation * Vec3::X).dot(*camera.forward()) > 0.99999);
+        assert!(world.up().dot(*camera.up()) > 0.99999);
+    }
+    assert!(gun_view(Gun::Weapon).is_none());
+}
+
 fn models(
     mut commands: Commands,
     cheats: Res<Cheats>,
@@ -66,16 +110,14 @@ fn models(
             *visibility = wanted;
         }
     }
-    if !active || cheats.gun == Gun::Weapon || exists {
+    if !active || exists {
         return;
     }
-    let (Some(game), Ok(camera), Ok(owner)) = (game, cameras.single(), players.single()) else {
+    let Some((model, pose)) = gun_view(cheats.gun) else {
         return;
     };
-    let model = if cheats.gun == Gun::Tool {
-        "t6_wpn_zmb_raygun_view"
-    } else {
-        "t6_wpn_zmb_raygun2_view"
+    let (Some(game), Ok(camera), Ok(owner)) = (game, cameras.single(), players.single()) else {
+        return;
     };
     let Some(scene) = crate::assets::native_scene(&game, model) else {
         return;
@@ -94,10 +136,7 @@ fn models(
                     .load(scene.clone()),
             ),
             crate::rendering::native_weapon_view::NativeWeaponViewOwner(owner),
-            Transform::from_xyz(0.22, -0.25, -0.38).with_rotation(
-                Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
-                    * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
-            ),
+            pose,
             Visibility::Inherited,
             Name::new(if cheats.gun == Gun::Tool {
                 "Tool Gun"
@@ -132,6 +171,19 @@ fn ready(
                 .insert((RenderLayers::layer(1), NoFrustumCulling));
         }
     }
+}
+
+fn tool_caption(cheats: &Cheats) -> String {
+    let mut caption = match cheats.gun {
+        Gun::Tool => format!("TOOL GUN  /  {}\nFire: spawn    Aim: undo    F1: choose spawn    F4: weapon", cheats.spawn.label()),
+        Gun::Physics => "PHYSICS GUN\nHold fire: grab enemy or body    Release: drop    Wheel: distance    F4: weapon".into(),
+        Gun::Weapon => return String::new(),
+    };
+    if !cheats.notice.is_empty() {
+        caption.push('\n');
+        caption.push_str(&cheats.notice);
+    }
+    caption
 }
 
 fn hud(
@@ -171,7 +223,7 @@ fn hud(
             .with_children(|parent| {
                 parent.spawn((
                     ToolLabel,
-                    Text::new(""),
+                    Text::new(tool_caption(&cheats)),
                     TextFont {
                         font_size: 18.0.into(),
                         ..default()
@@ -199,17 +251,10 @@ fn hud(
                 ));
             });
     }
-    let caption = match cheats.gun {
-        Gun::Tool => format!("TOOL GUN  /  {}\nFire: spawn    Aim: undo    F1: choose spawn    F4: weapon", cheats.spawn.label()),
-        Gun::Physics => "PHYSICS GUN\nHold fire: grab enemy or body    Release: drop    Wheel: distance    F4: weapon".into(),
-        Gun::Weapon => return,
-    };
-    for mut text in &mut label {
-        let caption = if cheats.notice.is_empty() {
-            caption.clone()
-        } else {
-            format!("{caption}\n{}", cheats.notice)
-        };
+    if cheats.is_changed()
+        && let Ok(mut text) = label.single_mut()
+    {
+        let caption = tool_caption(&cheats);
         if text.0 != caption {
             text.0 = caption;
         }
@@ -235,4 +280,37 @@ fn hud(
         rotation.rotation = Rot2::radians(delta.y.atan2(delta.x));
         *visibility = Visibility::Inherited;
     }
+}
+
+#[test]
+fn tool_hud_starts_populated_and_tracks_notices() {
+    let mut app = App::new();
+    app.insert_resource(Cheats {
+        gun: Gun::Tool,
+        ..default()
+    })
+    .insert_resource(State::new(GameState::Playing))
+    .init_resource::<PhysicsGun>()
+    .add_systems(Update, hud);
+    app.world_mut()
+        .spawn(crate::rendering::display::GameUiCamera);
+    app.update();
+    let mut labels = app.world_mut().query_filtered::<&Text, With<ToolLabel>>();
+    assert!(
+        labels
+            .single(app.world())
+            .unwrap()
+            .0
+            .contains("Mystery Box")
+    );
+    app.update();
+    app.world_mut().resource_mut::<Cheats>().notice = "Spawned a box".into();
+    app.update();
+    assert!(
+        labels
+            .single(app.world())
+            .unwrap()
+            .0
+            .ends_with("Spawned a box")
+    );
 }

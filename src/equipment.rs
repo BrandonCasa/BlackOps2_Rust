@@ -109,6 +109,9 @@ pub enum ThrowState {
         remaining: f32,
     },
 }
+// Several seconds of 60 Hz fuse ticks can leave a few microseconds at expiry.
+const THROW_EPSILON: f32 = 0.00001;
+
 #[derive(Component)]
 pub struct GrenadeInventory {
     pub definition: WeaponId,
@@ -145,7 +148,7 @@ impl GrenadeInventory {
     ) -> Option<(f32, bool)> {
         match self.state {
             ThrowState::Priming { remaining } => {
-                self.state = if remaining <= dt + 0.000001 {
+                self.state = if remaining <= dt + THROW_EPSILON {
                     ThrowState::Cooking {
                         remaining: tuning.fuse_seconds,
                     }
@@ -156,7 +159,7 @@ impl GrenadeInventory {
                 };
             }
             ThrowState::Cooking { remaining } => {
-                if tuning.cook_in_hand && remaining <= dt + 0.000001 {
+                if tuning.cook_in_hand && remaining <= dt + THROW_EPSILON {
                     return Some((0., true));
                 }
                 let fuse = if tuning.cook_in_hand {
@@ -177,10 +180,10 @@ impl GrenadeInventory {
             ThrowState::Releasing { remaining, fuse } => {
                 self.recovery = (self.recovery - dt).max(0.);
                 let fuse = if tuning.cook_in_hand { fuse - dt } else { fuse };
-                if tuning.cook_in_hand && fuse <= 0.000001 {
+                if tuning.cook_in_hand && fuse <= THROW_EPSILON {
                     return Some((0., true));
                 }
-                if remaining <= dt + 0.000001 {
+                if remaining <= dt + THROW_EPSILON {
                     return Some((fuse, false));
                 }
                 self.state = ThrowState::Releasing {
@@ -189,7 +192,7 @@ impl GrenadeInventory {
                 };
             }
             ThrowState::Recovery { remaining } => {
-                self.state = if remaining <= dt + 0.000001 {
+                self.state = if remaining <= dt + THROW_EPSILON {
                     ThrowState::Ready
                 } else {
                     ThrowState::Recovery {
@@ -222,6 +225,40 @@ impl GrenadeInventory {
         Ok(())
     }
 }
+
+#[test]
+fn frag_cooks_off_on_the_last_fuse_tick_and_monkey_priming_ends_on_time() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let dt = 1. / 60.;
+    for (id, prime_ticks) in [
+        ("weapon.frag_grenade_zm", 33),
+        ("weapon.cymbal_monkey_zm", 114),
+    ] {
+        let weapon = weapons.iter().find(|w| w.id.0 == id).unwrap();
+        let tuning = weapon.throwable.as_ref().unwrap();
+        let mut slot = GrenadeInventory::new(weapon.id.clone(), tuning);
+        slot.state = ThrowState::Priming {
+            remaining: tuning.prime_seconds,
+        };
+        for _ in 0..prime_ticks {
+            assert!(matches!(slot.state, ThrowState::Priming { .. }));
+            assert_eq!(slot.advance(true, tuning, dt), None);
+        }
+        assert!(matches!(slot.state, ThrowState::Cooking { .. }));
+        if tuning.cook_in_hand {
+            for _ in 1..210 {
+                assert_eq!(slot.advance(true, tuning, dt), None);
+            }
+            assert_eq!(slot.advance(true, tuning, dt), Some((0., true)));
+        }
+    }
+}
+
 #[derive(Component, Default)]
 pub struct TacticalInventory(pub Option<GrenadeInventory>);
 impl TacticalInventory {
@@ -305,6 +342,9 @@ impl Grenade {
         };
         let live_dt = dt.min(self.remaining.max(0.));
         self.remaining -= dt;
+        if self.remaining <= THROW_EPSILON {
+            self.remaining = 0.;
+        }
         self.elapsed += dt;
         if !native {
             return live_dt;
@@ -625,6 +665,21 @@ fn replenish(
         }
     }
 }
+#[derive(bevy::ecs::query::QueryData)]
+pub(crate) struct EquipmentLocks {
+    reserved: Has<crate::actions::HandReservation>,
+    stomp: Has<crate::robots::StompReaction>,
+    transit: Has<crate::robots::RobotTransit>,
+    rescue: Has<crate::tank::TankRescue>,
+    equipment: &'static crate::crafting::BuildableInventory,
+}
+
+impl EquipmentLocksItem<'_, '_> {
+    pub(crate) fn active(&self) -> bool {
+        self.reserved || self.stomp || self.transit || self.rescue || self.equipment.shield_held
+    }
+}
+
 pub(crate) fn throw_input(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -641,10 +696,7 @@ pub(crate) fn throw_input(
         &crate::mines::MineInventory,
         &mut TacticalInventory,
         Has<crate::perks::PerkDrinking>,
-        Has<crate::actions::HandReservation>,
-        Has<crate::robots::StompReaction>,
-        Has<crate::robots::RobotTransit>,
-        Has<crate::tank::TankRescue>,
+        EquipmentLocks,
         &crate::movement::MotionFeedback,
     )>,
     mut evidence: ResMut<EquipmentEvidence>,
@@ -660,18 +712,17 @@ pub(crate) fn throw_input(
         mines,
         mut tactical,
         drinking,
-        reserved,
-        stomp,
-        robot_transit,
-        tank_rescue,
+        locks,
         feedback,
     ) in &mut players
     {
         let standing = health.state() == LifeState::Standing;
-        if reserved || stomp || robot_transit || tank_rescue {
+        if locks.active() {
             lethal.cancel();
+            lethal.held = input.grenade_held;
             if let Some(tactical) = tactical.0.as_mut() {
                 tactical.cancel();
+                tactical.held = input.tactical_held;
             }
             continue;
         }

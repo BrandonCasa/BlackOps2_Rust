@@ -25,9 +25,38 @@ pub struct MudDefinition {
     pub stamin_scale: f32,
     pub step: f32,
     pub stamin_step: f32,
+    #[serde(deserialize_with = "mud_interval")]
     pub interval: f32,
     pub volumes: Vec<VolumeDefinition>,
 }
+
+const MUD_CLOCK_EPSILON: f32 = 1e-6;
+
+fn mud_interval<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+    let interval: f32 = serde::Deserialize::deserialize(deserializer)?;
+    // The stepping loop must stop when the motion clock reaches zero.
+    if !interval.is_finite() || interval <= MUD_CLOCK_EPSILON {
+        return Err(serde::de::Error::custom(
+            "mud interval must exceed the clock tolerance",
+        ));
+    }
+    Ok(interval)
+}
+
+#[test]
+fn invalid_mud_intervals_fail_before_the_first_movement_tick() {
+    let read = |interval| {
+        serde_json::from_value::<MudDefinition>(serde_json::json!({
+            "interval": interval, "scale": 0.6, "step": 0.1, "stamin_scale": 0.7,
+            "stamin_step": 0.05, "volumes": []
+        }))
+    };
+    for interval in [-1., 0., 1e-6] {
+        assert!(read(interval).is_err());
+    }
+    assert_eq!(read(0.1).unwrap().interval, 0.1);
+}
+
 #[derive(Clone, serde::Deserialize)]
 pub struct VolumeDefinition {
     pub id: String,
@@ -206,7 +235,7 @@ pub(crate) fn slow(
             );
         motion.muddy = muddy;
         motion.clock += time.delta_secs();
-        while motion.clock + 1e-6 >= mud.interval {
+        while motion.clock + MUD_CLOCK_EPSILON >= mud.interval {
             motion.clock = (motion.clock - mud.interval).max(0.);
             let stamin = game
                 .content

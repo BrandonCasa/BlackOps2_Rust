@@ -32,6 +32,34 @@ pub(crate) struct Cheats {
     notice: String,
 }
 
+impl Cheats {
+    fn equip(&mut self, gun: Gun) {
+        if self.gun != gun {
+            self.notice.clear();
+            self.gun = gun;
+        }
+    }
+}
+
+#[test]
+fn gun_switches_retire_feedback_without_forgetting_the_spawn() {
+    let mut cheats = Cheats {
+        gun: Gun::Tool,
+        spawn: tools::Spawn::Powerup("powerup.nuke".into()),
+        notice: "Tool Gun: powerup.nuke".into(),
+        ..default()
+    };
+    cheats.equip(Gun::Tool);
+    assert_eq!(cheats.notice, "Tool Gun: powerup.nuke");
+    cheats.equip(Gun::Physics);
+    assert!(cheats.notice.is_empty());
+    cheats.notice = "Aim at an enemy".into();
+    cheats.equip(Gun::Weapon);
+    assert!(cheats.notice.is_empty());
+    cheats.equip(Gun::Tool);
+    assert_eq!(cheats.spawn.label(), "powerup.nuke");
+}
+
 pub struct CheatPlugin;
 #[derive(Component)]
 struct Flight {

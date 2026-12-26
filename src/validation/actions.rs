@@ -67,6 +67,16 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             Ok(true)
         }
         Command::Start => {
+            if !matches!(
+                state,
+                GameState::Loading
+                    | GameState::StartingSession
+                    | GameState::Playing
+                    | GameState::MainMenu
+                    | GameState::GameOver
+            ) {
+                return Err("Start requires loading, a fresh match, the menu or game over".into());
+            }
             {
                 let mut c = world.resource_mut::<Controller>();
                 c.session = Some(request.session);
@@ -78,9 +88,6 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             }
             if state == GameState::Loading {
                 return Ok(false);
-            }
-            if !matches!(state, GameState::MainMenu | GameState::GameOver) {
-                return Err("Start requires loading, a fresh match, the menu or game over".into());
             }
             world.write_message(crate::frontend::FrontendAction::SelectDifficulty(
                 crate::frontend::Difficulty::Original,
@@ -173,6 +180,10 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             {
                 return Err("Only pending input can be cancelled".into());
             }
+            // Walking input can complete between the runner checking it and cancelling.
+            if receipt.phase == Phase::Executed {
+                return Ok(true);
+            }
             let active = world
                 .resource::<Controller>()
                 .active
@@ -195,9 +206,16 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
         Command::Abort => {
             pause(world);
             super::set_speed(world, None);
+            if state == GameState::Paused {
+                // Step or Resume may already have queued Playing this frame.
+                world.resource_mut::<NextState<GameState>>().reset();
+            }
             super::cancel_opportunities(world);
             let mut c = world.resource_mut::<Controller>();
             c.aborted = true;
+            c.step = None;
+            c.step_frame = false;
+            c.suspended = None;
             c.controls.clear();
             c.queue.clear();
             c.active = None;
@@ -375,6 +393,21 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
     }
 }
 
+#[test]
+fn rejected_start_does_not_take_over_a_paused_match() {
+    let mut world = World::new();
+    world.insert_resource(State::new(GameState::Paused));
+    world.insert_resource(Controller::new(0, default()));
+    let request = Request {
+        session: 1,
+        id: 1,
+        label: default(),
+        action: Command::Start,
+    };
+    assert!(execute(&mut world, &request).is_err());
+    assert!(!world.resource::<Controller>().owns_input());
+}
+
 fn loadout(
     game: &crate::assets::GameDefinition,
     active: &str,
@@ -475,6 +508,43 @@ fn loadout_is_atomic_and_uses_the_playable_weapon_and_attachment() {
     let inventory = world.get::<WeaponInventory>(owner).unwrap();
     assert_eq!(inventory.owned().count(), 1);
     assert_eq!(inventory.attachment(), "defaultattachment");
+}
+
+#[test]
+fn abort_disarms_pending_step() {
+    use crate::input::{Actions, ControlSettings, GameInput, menu::ControlMenu};
+    let mut app = App::new();
+    app.add_plugins((bevy::input::InputPlugin, bevy::time::TimePlugin))
+        .init_resource::<Actions>()
+        .init_resource::<ControlSettings>()
+        .init_resource::<ControlMenu>()
+        .init_resource::<GameInput>()
+        .init_resource::<NextState<GameState>>()
+        .insert_resource(State::new(GameState::Paused));
+    let world = app.world_mut();
+    let mut controller = Controller::new(0, default());
+    controller.paused = true;
+    controller.session = Some(1);
+    world.insert_resource(controller);
+    for (id, action) in [(1, Command::Step), (2, Command::Abort)] {
+        execute(
+            world,
+            &Request {
+                session: 1,
+                id,
+                label: default(),
+                action,
+            },
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        world.resource::<NextState<GameState>>(),
+        NextState::Unchanged
+    ));
+    let controller = world.resource::<Controller>();
+    assert!(!controller.stepping());
+    assert!(controller.step.is_none());
 }
 
 fn start_at(world: &mut World, name: &str) -> Result<(), String> {

@@ -152,14 +152,40 @@ fn replenish(
         }
     }
 }
+fn plant_position(
+    query: &SpatialQuery,
+    filter: &SpatialQueryFilter,
+    center: Vec3,
+    forward: Vec3,
+    height: f32,
+) -> Option<Vec3> {
+    let origin = center + forward * 0.7;
+    let hit = query.cast_ray(origin, Dir3::NEG_Y, height + 1., true, filter)?;
+    if hit.normal.y < 0.7 {
+        return None;
+    }
+    let position = origin - Vec3::Y * hit.distance + Vec3::Y * 0.08;
+    let (direction, distance) = Dir3::new_and_length(position - center).ok()?;
+    query
+        .cast_shape(
+            &Collider::sphere(0.06),
+            center,
+            Quat::IDENTITY,
+            direction,
+            &ShapeCastConfig::from_max_distance(distance),
+            filter,
+        )
+        .is_none()
+        .then_some(position)
+}
 fn place(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     input: Res<GameInput>,
     definition: Res<GameDefinition>,
     query: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     server: Res<AssetServer>,
-    reserved: Query<(), With<crate::actions::HandReservation>>,
     mines: Query<&PlantedMine>,
     lava: Query<&crate::maps::Lava>,
     bodies: Query<&Collider>,
@@ -173,11 +199,22 @@ fn place(
         &crate::equipment::GrenadeInventory,
         &crate::equipment::TacticalInventory,
         Has<crate::perks::PerkDrinking>,
+        crate::equipment::EquipmentLocks,
     )>,
     mut evidence: ResMut<MineEvidence>,
 ) {
-    for (owner, player, pose, vitality, mut inventory, mut weapon, grenades, tactical, drinking) in
-        &mut players
+    for (
+        owner,
+        player,
+        pose,
+        vitality,
+        mut inventory,
+        mut weapon,
+        grenades,
+        tactical,
+        drinking,
+        locks,
+    ) in &mut players
     {
         let pressed = input.mine_held && !inventory.held;
         inventory.held = input.mine_held;
@@ -193,7 +230,7 @@ fn place(
         else {
             continue;
         };
-        if vitality.state() != LifeState::Standing || drinking || reserved.contains(owner) {
+        if vitality.state() != LifeState::Standing || drinking || locks.active() {
             inventory.cancel();
             continue;
         }
@@ -204,25 +241,13 @@ fn place(
             }
             inventory.placing = false;
             let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
-            let origin = pose.translation + forward * 0.7;
-            let filter = crate::environment::player_solids([owner]);
-            let Some(hit) = query.cast_ray(origin, Dir3::NEG_Y, player.height + 1., true, &filter)
+            let filter = crate::environment::player_solids(std::iter::once(owner).chain(&sensors));
+            let Some(position) =
+                plant_position(&query, &filter, pose.translation, forward, player.height)
             else {
                 evidence.blocked += 1;
                 continue;
             };
-            if hit.normal.y < 0.7 {
-                evidence.blocked += 1;
-                continue;
-            }
-            let position = origin - Vec3::Y * hit.distance + Vec3::Y * 0.08;
-            if !query
-                .shape_intersections(&Collider::sphere(0.06), position, Quat::IDENTITY, &filter)
-                .is_empty()
-            {
-                evidence.blocked += 1;
-                continue;
-            }
             let owned = mines
                 .iter()
                 .filter(|m| m.owner == owner && !m.unsafe_plant)
@@ -322,7 +347,10 @@ fn detect(
     mut commands: Commands,
     query: SpatialQuery,
     mines: Query<(Entity, &PlantedMine, &Transform, &MineSensor)>,
-    targets: Query<(Entity, &Vitality, &Transform, &Collider), Without<PlantedMine>>,
+    targets: Query<
+        (Entity, &Vitality, &Transform, &Collider),
+        (With<crate::enemies::Zombie>, Without<ColliderDisabled>),
+    >,
     mut evidence: ResMut<MineEvidence>,
 ) {
     for (entity, mine, pose, sensor) in &mines {
@@ -402,6 +430,59 @@ mod tests {
     }
 
     #[test]
+    fn claymores_ignore_friendly_actors_and_inactive_zombie_colliders() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            AssetPlugin::default(),
+            bevy::mesh::MeshPlugin,
+            PhysicsPlugins::new(PostUpdate),
+        ))
+        .init_resource::<MineEvidence>()
+        .add_systems(Update, detect);
+        app.finish();
+        let mine = app
+            .world_mut()
+            .spawn((
+                PlantedMine {
+                    owner: Entity::PLACEHOLDER,
+                    definition: WeaponId("mine".into()),
+                    profile: profile(),
+                    unsafe_plant: false,
+                },
+                MineSensor(Collider::cylinder(3., 4.8768)),
+                Transform::IDENTITY,
+            ))
+            .id();
+        let target = app
+            .world_mut()
+            .spawn((
+                Vitality::ordinary_actor(200, 200).unwrap(),
+                Collider::sphere(0.4),
+                Transform::from_translation(Vec3::NEG_Z),
+            ))
+            .id();
+        app.update();
+        assert!(app.world().get::<MineFuse>(mine).is_none());
+        app.world_mut().entity_mut(target).insert((
+            crate::enemies::Zombie::new(
+                Vec3::NEG_Z,
+                ContentId("zombie".into()),
+                crate::rounds::Gait::Walk,
+            ),
+            ColliderDisabled,
+        ));
+        app.update();
+        assert!(app.world().get::<MineFuse>(mine).is_none());
+        app.world_mut()
+            .entity_mut(target)
+            .remove::<ColliderDisabled>();
+        app.update();
+        assert!(app.world().get::<MineFuse>(mine).is_some());
+    }
+
+    #[test]
     fn only_over_limit_plants_start_with_a_fuse() {
         let mut world = World::new();
         for unsafe_plant in [false, true] {
@@ -416,6 +497,40 @@ mod tests {
                 unsafe_plant.then_some(0.5)
             );
         }
+    }
+
+    #[test]
+    fn a_clear_landing_point_behind_a_wall_is_not_reachable() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            AssetPlugin::default(),
+            bevy::mesh::MeshPlugin,
+            PhysicsPlugins::new(PostUpdate),
+        ));
+        app.finish();
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(4., 0.2, 4.),
+            Transform::from_xyz(0., -0.1, 0.),
+        ));
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(1., 2., 0.05),
+            Transform::from_xyz(0., 1., -0.45),
+        ));
+        app.update();
+        app.update();
+        app.world_mut()
+            .run_system_once(|query: SpatialQuery| {
+                let filter = crate::environment::player_solids([]);
+                assert!(plant_position(&query, &filter, Vec3::Y, Vec3::Z, 2.).is_some());
+                assert!(plant_position(&query, &filter, Vec3::Y, Vec3::NEG_Z, 2.).is_none());
+            })
+            .unwrap();
     }
 
     #[test]
@@ -454,5 +569,93 @@ mod tests {
         assert_eq!(queue[0].center, Vec3::X);
         assert_eq!(queue[0].direction, Some((Vec3::NEG_Z, 0.4)));
         assert_eq!(queue[0].inner_damage, 150);
+    }
+
+    #[test]
+    fn holding_the_shield_blocks_both_grenades_and_claymores() {
+        use crate::{
+            crafting::BuildableInventory,
+            equipment::{EquipmentEvidence, GrenadeInventory, throw_input},
+        };
+        #[derive(serde::Deserialize)]
+        struct Catalog {
+            weapons: Vec<crate::origins::WeaponDefinition>,
+        }
+        let root = std::path::Path::new("gameplay/origins");
+        let mut game: GameDefinition = crate::origins::read(&root.join("game.json"));
+        let Catalog { weapons } = crate::origins::read(&root.join("weapons.json"));
+        let frag = weapons
+            .iter()
+            .find(|w| w.id.0 == "weapon.frag_grenade_zm")
+            .unwrap();
+        let grenades = GrenadeInventory::new(frag.id.clone(), frag.throwable.as_ref().unwrap());
+        let mut mines = MineInventory::default();
+        mines
+            .receive(weapons.iter().find(|w| w.mine.is_some()).unwrap())
+            .unwrap();
+        game.content.weapons = weapons;
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            AssetPlugin::default(),
+            bevy::mesh::MeshPlugin,
+            PhysicsPlugins::new(PostUpdate),
+        ))
+        .init_resource::<GameInput>()
+        .insert_resource(game)
+        .init_resource::<MineEvidence>()
+        .init_resource::<EquipmentEvidence>()
+        .init_resource::<crate::damage::DamageQueue>()
+        .add_systems(Update, (throw_input, place).chain());
+        app.finish();
+        let player = app
+            .world_mut()
+            .spawn((
+                Player {
+                    yaw: 0.,
+                    pitch: 0.,
+                    velocity: Vec3::ZERO,
+                    height: 1.8,
+                    grounded: true,
+                    crouched: false,
+                    prone: false,
+                    eye_height: 1.6,
+                },
+                Transform::default(),
+                Vitality::human(
+                    100,
+                    100,
+                    1,
+                    crate::life::PlayerLethalPolicy::SoloOrLastEligiblePlayer,
+                )
+                .unwrap(),
+                crate::weapons::WeaponInventory::default(),
+                BuildableInventory {
+                    shield_held: true,
+                    shield_health: 1500,
+                    ..default()
+                },
+                grenades,
+                mines,
+            ))
+            .id();
+        app.world_mut().resource_mut::<GameInput>().mine_held = true;
+        app.update();
+        assert!(!app.world().get::<MineInventory>(player).unwrap().busy());
+        app.world_mut().resource_mut::<GameInput>().grenade_held = true;
+        app.update();
+        assert!(!app.world().get::<GrenadeInventory>(player).unwrap().busy());
+        app.world_mut()
+            .get_mut::<BuildableInventory>(player)
+            .unwrap()
+            .shield_held = false;
+        app.update();
+        assert!(!app.world().get::<GrenadeInventory>(player).unwrap().busy());
+        app.world_mut().resource_mut::<GameInput>().grenade_held = false;
+        app.update();
+        app.world_mut().resource_mut::<GameInput>().grenade_held = true;
+        app.update();
+        assert!(app.world().get::<GrenadeInventory>(player).unwrap().busy());
     }
 }

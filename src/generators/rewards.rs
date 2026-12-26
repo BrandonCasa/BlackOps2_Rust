@@ -129,7 +129,7 @@ impl BoxGlowRamp {
     ) -> bool {
         self.timer_wait -= dt;
         if self.timer_wait <= 0. {
-            self.timer += 0.016;
+            self.timer = (self.timer + 0.016).min(1.);
             self.timer_wait = 0.016;
         }
         self.sample_wait -= dt;
@@ -151,6 +151,27 @@ impl BoxGlowRamp {
         true
     }
 }
+
+#[test]
+fn challenge_box_glow_ramps_finish_on_exact_shader_endpoints() {
+    for (fading_in, endpoint) in [(true, 0.), (false, 1.)] {
+        let mut ramp = BoxGlowRamp::new(fading_in);
+        let mut inputs = crate::presentation::cues::CueParameters::default();
+        let mut finished = false;
+        for _ in 0..120 {
+            let active = ramp.tick(1. / 60., &mut inputs);
+            let intensity = inputs.script_vectors[1][0];
+            assert!((0.0..=1.0).contains(&intensity));
+            if !active {
+                assert_eq!(intensity, endpoint);
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished);
+    }
+}
+
 #[derive(Component)]
 pub(crate) struct Reward {
     kind: RewardKind,
@@ -634,4 +655,34 @@ fn collect(
 fn church_use_point(eye: Vec3) -> Vec3 {
     let origin = Vec3::from_array(CHURCH_BOX);
     eye.clamp(origin - Vec3::splat(0.8128), origin + Vec3::splat(0.8128))
+}
+
+#[test]
+fn first_capture_has_a_usable_double_points_chest() {
+    use crate::environment::triggers::{TriggerActor, TriggerState};
+
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let reward = profile(&game, RewardKind::Initial).unwrap();
+    let powerup = game
+        .content
+        .powerups
+        .iter()
+        .find(|p| Some(&p.id) == reward.powerup)
+        .unwrap();
+    assert_eq!(powerup.id.0, "powerup.double_points");
+    assert_eq!(powerup.duration, 30.);
+    let trigger = game
+        .environment
+        .triggers
+        .iter()
+        .find(|t| Some(t.id.as_str()) == reward.source_trigger)
+        .unwrap();
+    assert_eq!(trigger.position, reward.position);
+    assert!(trigger.collider().is_some());
+    let actor = TriggerActor {
+        contact_mask: 0x200000,
+        ..default()
+    };
+    assert!(TriggerState::from_definition(trigger).accepts_actor(&actor, Some(0)));
 }

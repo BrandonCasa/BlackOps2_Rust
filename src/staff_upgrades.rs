@@ -110,6 +110,28 @@ pub struct StaffUpgrades {
     arrivals: Vec<(usize, f32)>,
 }
 impl StaffUpgrades {
+    fn deposit(
+        &mut self,
+        index: usize,
+        snapshot: Option<crate::weapons::AmmoSnapshot>,
+        collector: Option<&mut SoulCollector>,
+    ) {
+        let full = self.charged[index]
+            && snapshot
+                .as_ref()
+                .is_some_and(|s| s.reserve >= s.reserve_capacity);
+        if self.charged[index] {
+            self.deposited[index] = snapshot;
+            self.reload_ready[index] = full;
+        }
+        self.inserted[index] = true;
+        if let Some(collector) = collector {
+            collector.active = !full;
+            collector.collected = 0;
+            collector.required = if self.charged[index] { u32::MAX } else { 20 };
+        }
+    }
+
     pub(crate) fn weapon(&self, index: usize) -> &'static str {
         if self.charged[index] {
             [
@@ -622,7 +644,10 @@ fn orbs(
             } else {
                 presentation.arrived = true;
                 state.ring_delay = 0.;
-                commands.entity(entity).remove::<OrbApproach>();
+                commands
+                    .entity(entity)
+                    .remove::<(OrbApproach, ColliderDisabled)>()
+                    .insert(crate::environment::support::ShootableEnvironment);
                 if let Some(trail) = presentation.trail.take() {
                     commands.entity(trail).try_despawn();
                 }
@@ -681,11 +706,11 @@ fn orbs(
             continue;
         }
         let available = presentation.arrived && !state.unlocked[orb.0];
-        *visibility = if available || state.unlocked[orb.0] {
+        visibility.set_if_neq(if available || state.unlocked[orb.0] {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
         if (presentation.shot || state.unlocked[orb.0]) && presentation.glow.is_none() {
             presentation.glow = Some(crate::native_fx::attach(
                 &mut commands,
@@ -693,17 +718,6 @@ fn orbs(
                 entity,
                 Transform::IDENTITY,
             ));
-        }
-        if available {
-            commands
-                .entity(entity)
-                .insert(crate::environment::support::ShootableEnvironment)
-                .remove::<ColliderDisabled>();
-        } else {
-            commands
-                .entity(entity)
-                .remove::<crate::environment::support::ShootableEnvironment>()
-                .insert(ColliderDisabled);
         }
         let orientation = [2, 0, 3, 1][orb.0];
         if available
@@ -753,6 +767,59 @@ fn orbs(
             Quat::from_rotation_y(state.rings[disc.0] as f32 * std::f32::consts::FRAC_PI_2);
     }
 }
+
+#[test]
+fn orb_collision_changes_only_on_arrival_and_departure() {
+    use crate::environment::support::{EnvironmentalHit, ShootableEnvironment};
+
+    let mut app = App::new();
+    app.init_resource::<Time<Fixed>>()
+        .init_resource::<StaffUpgrades>()
+        .init_resource::<crate::staff_puzzles::StaffPuzzles>()
+        .init_resource::<crate::gameplay::Session>()
+        .add_message::<EnvironmentalHit>()
+        .add_systems(Update, orbs);
+    let orb = app
+        .world_mut()
+        .spawn((
+            Orb(0),
+            OrbPresentation::default(),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            ColliderDisabled,
+        ))
+        .id();
+    fn changed<C: Component>(app: &App, orb: Entity) -> u32 {
+        app.world()
+            .entity(orb)
+            .get_ref::<C>()
+            .unwrap()
+            .last_changed()
+            .get()
+    }
+    let disabled_at = changed::<ColliderDisabled>(&app, orb);
+    app.update();
+    assert_eq!(changed::<ColliderDisabled>(&app, orb), disabled_at);
+    app.world_mut().entity_mut(orb).insert(OrbApproach {
+        phase: 4,
+        looking: 0.,
+        poll: 0.,
+        path: Vec::new(),
+        next: 0,
+    });
+    app.update();
+    assert!(app.world().get::<ColliderDisabled>(orb).is_none());
+    let enabled_at = changed::<ShootableEnvironment>(&app, orb);
+    app.update();
+    assert_eq!(changed::<ShootableEnvironment>(&app, orb), enabled_at);
+    let mut state = app.world_mut().resource_mut::<StaffUpgrades>();
+    state.orb_shot[0] = true;
+    state.rings = [2; 4];
+    app.update();
+    assert!(app.world().get::<ShootableEnvironment>(orb).is_none());
+    assert!(app.world().get::<ColliderDisabled>(orb).is_some());
+}
+
 fn progress(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -976,16 +1043,7 @@ pub(crate) fn interact(
                 if inventory.deposit_active().is_err() {
                     return;
                 }
-                if state.charged[*index] {
-                    state.deposited[*index] = snapshot;
-                    state.reload_ready[*index] = false;
-                }
-                state.inserted[*index] = true;
-                if let Some(mut collector) = collector {
-                    collector.active = true;
-                    collector.collected = 0;
-                    collector.required = if state.charged[*index] { u32::MAX } else { 20 };
-                }
+                state.deposit(*index, snapshot, collector.map(|c| c.into_inner()));
                 if inventory.active().is_none()
                     && let Some(fists) = game
                         .content
@@ -1005,4 +1063,34 @@ pub(crate) fn interact(
     }
     state.latched = true;
     focus.accepted += 1;
+}
+
+#[test]
+fn a_full_upgraded_staff_needs_no_soul_to_retrieve() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let mut state = StaffUpgrades::default();
+    state.charged[0] = true;
+    let staff = weapons.iter().find(|w| w.id.0 == state.weapon(0)).unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(staff).unwrap();
+    inventory.fill_received(staff);
+    let mut snapshot = inventory.ammo_snapshot(staff).unwrap();
+    let mut collector = SoulCollector {
+        radius: 76.2,
+        collected: 0,
+        required: 20,
+        active: false,
+        ordinary_only: true,
+    };
+    state.deposit(0, Some(snapshot.clone()), Some(&mut collector));
+    assert!(state.inserted[0] && state.reload_ready[0]);
+    assert!(!collector.active);
+    snapshot.reserve -= 1;
+    state.deposit(0, Some(snapshot), Some(&mut collector));
+    assert!(collector.active && !state.reload_ready[0]);
 }

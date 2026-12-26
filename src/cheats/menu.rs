@@ -3,17 +3,17 @@ use crate::{GameState, player::Player};
 use avian3d::prelude::*;
 use bevy::{
     input_focus::{
-        AutoFocus, FocusCause, InputFocus,
-        tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin},
+        FocusCause, InputFocus,
+        tab_navigation::{TabIndex, TabNavigationPlugin},
     },
     picking::hover::Hovered,
     prelude::*,
-    text::{EditableText, TextCursorStyle},
-    ui::Pressed,
-    ui_widgets::{
-        Activate, Button, ControlOrientation, ScrollArea, Scrollbar, ScrollbarThumb, TextInput,
-    },
+    text::{EditableText, TextEdit},
+    ui::{Pressed, ScrollPosition},
+    ui_widgets::Activate,
 };
+
+mod panel;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Category {
@@ -53,12 +53,14 @@ struct Choice(Click);
 enum Click {
     Action(Action),
     Category(Category),
+    Clear,
     Close,
 }
 #[derive(Resource, Default)]
 struct Menu {
     category: Category,
     pending: Option<Click>,
+    submit_search: Option<Entity>,
 }
 #[derive(Component)]
 struct MenuRoot;
@@ -70,7 +72,13 @@ struct Row {
 #[derive(Component)]
 struct Search;
 #[derive(Component)]
-struct Badge(Click);
+struct Clear;
+#[derive(Component)]
+struct List;
+#[derive(Component)]
+struct Summary;
+#[derive(Component)]
+struct Badge(Action);
 #[derive(Component)]
 struct Notice;
 #[derive(Component)]
@@ -93,6 +101,8 @@ impl Action {
     }
 }
 impl Category {
+    const ALL: [Self; 3] = [Self::Cheats, Self::Weapons, Self::Spawns];
+
     fn title(self) -> &'static str {
         match self {
             Self::Cheats => "Player & world",
@@ -112,10 +122,10 @@ pub(super) fn install(app: &mut App) {
         .add_systems(
             Update,
             (
+                filter,
                 keyboard,
                 apply,
                 rebuild,
-                filter,
                 refresh,
                 styles,
                 #[cfg(not(feature = "renzora"))]
@@ -152,18 +162,24 @@ fn choices(game: &crate::assets::GameDefinition, category: Category) -> Vec<(Str
             ("Equip normal weapon (F4)".into(), Action::NormalGun),
             ("Undo last Tool Gun spawn".into(), Action::Undo),
         ],
-        Category::Weapons => game
-            .content
-            .weapons
-            .iter()
-            .filter(|weapon| {
-                weapon.presentation.is_some()
-                    && weapon.throwable.is_none()
-                    && weapon.mine.is_none()
-                    && weapon.magazine > 0
-            })
-            .map(|weapon| (weapon.name.clone(), Action::Weapon(weapon.id.0.clone())))
-            .collect(),
+        Category::Weapons => {
+            let mut weapons: Vec<_> = game
+                .content
+                .weapons
+                .iter()
+                .filter(|weapon| {
+                    weapon.presentation.is_some()
+                        && weapon.throwable.is_none()
+                        && weapon.mine.is_none()
+                        && weapon.magazine > 0
+                })
+                .collect();
+            weapons.sort_by_cached_key(|weapon| (weapon.name.to_lowercase(), weapon.id.0.as_str()));
+            weapons
+                .into_iter()
+                .map(|weapon| (weapon.name.clone(), Action::Weapon(weapon.id.0.clone())))
+                .collect()
+        }
         Category::Spawns => std::iter::once((
             "Mystery Box".into(),
             Action::Spawn(tools::Spawn::MysteryBox),
@@ -186,7 +202,7 @@ fn choices(game: &crate::assets::GameDefinition, category: Category) -> Vec<(Str
                 })
                 .map(|p| {
                     (
-                        p.id.0.trim_start_matches("powerup.").replace('_', " "),
+                        spawn_label(&p.id.0),
                         Action::Spawn(tools::Spawn::Powerup(p.id.0.clone())),
                     )
                 }),
@@ -198,13 +214,32 @@ fn choices(game: &crate::assets::GameDefinition, category: Category) -> Vec<(Str
                 .filter(|enemy| enemy.presentation.is_some())
                 .map(|enemy| {
                     (
-                        enemy.id.0.trim_start_matches("enemy.").replace('_', " "),
+                        spawn_label(&enemy.id.0),
                         Action::Spawn(tools::Spawn::Enemy(enemy.id.0.clone())),
                     )
                 }),
         )
         .collect(),
     }
+}
+
+fn spawn_label(id: &str) -> String {
+    let mut start = true;
+    id.split_once('.')
+        .map_or(id, |(_, name)| name)
+        .chars()
+        .map(|ch| {
+            let next = if ch == '_' {
+                ' '
+            } else if start {
+                ch.to_ascii_uppercase()
+            } else {
+                ch
+            };
+            start = ch == '_';
+            next
+        })
+        .collect()
 }
 
 fn keyboard(
@@ -216,8 +251,9 @@ fn keyboard(
     mut menu: ResMut<Menu>,
     mut input: ResMut<crate::input::GameInput>,
     mut focus: ResMut<InputFocus>,
-    rows: Query<(Entity, &Row, &Node)>,
-    search: Query<Entity, With<Search>>,
+    rows: Query<(Entity, &Row, &Node, &ComputedNode)>,
+    list: Query<&ComputedNode, With<List>>,
+    mut search: Query<(Entity, &mut EditableText), With<Search>>,
     #[cfg(feature = "dev-tools")] validator: Option<Res<crate::validation::Controller>>,
 ) {
     #[cfg(feature = "dev-tools")]
@@ -261,26 +297,47 @@ fn keyboard(
             }
         }
         if keys.just_pressed(KeyCode::KeyF)
-            && let Ok(entity) = search.single()
+            && let Ok((entity, mut input)) = search.single_mut()
         {
             focus.set(entity, FocusCause::Navigated);
+            input.queue_edit(TextEdit::SelectAll);
         }
     }
-    if !keys.any_just_pressed([
-        KeyCode::ArrowUp,
-        KeyCode::ArrowDown,
-        KeyCode::Home,
-        KeyCode::End,
-        KeyCode::PageUp,
-        KeyCode::PageDown,
-        KeyCode::Enter,
-    ]) {
+    let queued = menu.submit_search.take();
+    if menu.pending.is_some() {
+        return;
+    }
+    let field = search
+        .single()
+        .ok()
+        .filter(|(entity, _)| focus.get() == Some(*entity));
+    let submit = field
+        .is_some_and(|(entity, _)| keys.just_pressed(KeyCode::Enter) || queued == Some(entity));
+    // Bevy applies text edits after Update. If typing and Enter arrive in the
+    // same frame, wait for the edited list before running its first action.
+    if submit
+        && let Some((entity, input)) = field
+        && !input.pending_edits.is_empty()
+    {
+        menu.submit_search = Some(entity);
+        return;
+    }
+    if !submit
+        && !keys.any_just_pressed([
+            KeyCode::ArrowUp,
+            KeyCode::ArrowDown,
+            KeyCode::Home,
+            KeyCode::End,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+        ])
+    {
         return;
     }
     let mut visible: Vec<_> = rows
         .iter()
-        .filter(|(_, _, node)| node.display != Display::None)
-        .map(|(entity, row, _)| (row.index, entity))
+        .filter(|(_, _, node, _)| node.display != Display::None)
+        .map(|(entity, row, _, computed)| (row.index, entity, computed.size().y))
         .collect();
     if visible.is_empty() {
         return;
@@ -288,17 +345,28 @@ fn keyboard(
     visible.sort_unstable_by_key(|row| row.0);
     let current = visible
         .iter()
-        .position(|(_, entity)| Some(*entity) == focus.get());
-    let searching = focus.get().is_some_and(|entity| search.contains(entity));
-    if searching && keys.just_pressed(KeyCode::Enter) {
+        .position(|(_, entity, _)| Some(*entity) == focus.get());
+    if submit {
+        focus.set(visible[0].1, FocusCause::Navigated);
         commands.trigger(Activate {
             entity: visible[0].1,
         });
         return;
     }
-    if searching && !keys.any_just_pressed([KeyCode::ArrowUp, KeyCode::ArrowDown]) {
+    if field.is_some()
+        && !keys.any_just_pressed([
+            KeyCode::ArrowUp,
+            KeyCode::ArrowDown,
+            KeyCode::PageUp,
+            KeyCode::PageDown,
+        ])
+    {
         return;
     }
+    let page = list.single().map_or(1, |area| {
+        let row_height = visible[current.unwrap_or(0)].2.max(1.);
+        (area.size().y / row_height).floor().max(1.) as usize
+    });
     let index = if keys.just_pressed(KeyCode::Home) {
         0
     } else if keys.just_pressed(KeyCode::End) {
@@ -308,9 +376,12 @@ fn keyboard(
     } else if keys.just_pressed(KeyCode::ArrowDown) {
         current.map_or(0, |i| (i + 1).min(visible.len() - 1))
     } else if keys.just_pressed(KeyCode::PageUp) {
-        current.unwrap_or(0).saturating_sub(8)
+        current.unwrap_or(0).saturating_sub(page)
     } else if keys.just_pressed(KeyCode::PageDown) {
-        (current.unwrap_or(0) + 8).min(visible.len() - 1)
+        current
+            .unwrap_or(0)
+            .saturating_add(page)
+            .min(visible.len() - 1)
     } else {
         return;
     };
@@ -319,12 +390,13 @@ fn keyboard(
 
 fn click(
     event: On<Activate>,
-    choices: Query<&Choice>,
+    choices: Query<(&Choice, &Node)>,
     cheats: Res<Cheats>,
     mut menu: ResMut<Menu>,
 ) {
     if cheats.menu_open
-        && let Ok(choice) = choices.get(event.entity)
+        && let Ok((choice, node)) = choices.get(event.entity)
+        && node.display != Display::None
     {
         menu.pending = Some(choice.0.clone());
     }
@@ -346,6 +418,15 @@ fn apply(world: &mut World) {
                 world
                     .resource_mut::<NextState<GameState>>()
                     .set(GameState::Playing);
+            }
+        }
+        Click::Clear => {
+            let mut search = world.query_filtered::<(Entity, &mut EditableText), With<Search>>();
+            if let Ok((entity, mut input)) = search.single_mut(world) {
+                input.clear();
+                world
+                    .resource_mut::<InputFocus>()
+                    .set(entity, FocusCause::Navigated);
             }
         }
         Click::Category(category) => world.resource_mut::<Menu>().category = category,
@@ -467,20 +548,9 @@ fn execute(world: &mut World, action: Action) {
             if let Some(mut inventory) = world.get_mut::<crate::solo_revive::PerkInventory>(player)
             {
                 inventory.owned.extend(perks);
-                inventory.solo_charges = inventory.solo_charges.max(1);
             }
         }
-        Action::Power => {
-            for site in world
-                .resource_mut::<crate::generators::Generators>()
-                .sites
-                .values_mut()
-            {
-                site.state = crate::generators::GeneratorState::Active;
-                site.progress = 100.;
-                site.age = 0.;
-            }
-        }
+        Action::Power => crate::generators::power_all(world),
         Action::Zones => {
             world.resource_scope(|world, game: Mut<crate::assets::GameDefinition>| {
                 let mut access = world.resource_mut::<crate::access::ZoneAccess>();
@@ -493,6 +563,9 @@ fn execute(world: &mut World, action: Action) {
                 access
                     .activated
                     .extend(game.content.zones.iter().map(|z| z.id.clone()));
+                for link in &game.access.flag_links {
+                    access.set_flag(&game.content, &game.access, &link.flag);
+                }
                 access.refresh(&game.content);
             });
         }
@@ -540,21 +613,21 @@ fn execute(world: &mut World, action: Action) {
         Action::ToolGun => {
             let mut c = world.resource_mut::<Cheats>();
             c.tool_granted = true;
-            c.gun = Gun::Tool;
+            c.equip(Gun::Tool);
         }
         Action::PhysicsGun => {
             let mut c = world.resource_mut::<Cheats>();
             c.physics_granted = true;
-            c.gun = Gun::Physics;
+            c.equip(Gun::Physics);
         }
-        Action::NormalGun => world.resource_mut::<Cheats>().gun = Gun::Weapon,
+        Action::NormalGun => world.resource_mut::<Cheats>().equip(Gun::Weapon),
         Action::Undo => tools::undo(world),
         Action::Spawn(selection) => {
             let mut c = world.resource_mut::<Cheats>();
+            c.tool_granted = true;
+            c.equip(Gun::Tool);
             c.notice = format!("Tool Gun: {}", selection.label());
             c.spawn = selection;
-            c.tool_granted = true;
-            c.gun = Gun::Tool;
         }
         Action::Weapon(id) => {
             world.resource_scope(|world, game: Mut<crate::assets::GameDefinition>| {
@@ -562,17 +635,48 @@ fn execute(world: &mut World, action: Action) {
                     && let Some(mut inventory) =
                         world.get_mut::<crate::weapons::WeaponInventory>(player)
                 {
-                    inventory.action = crate::weapons::WeaponAction::Ready;
-                    if inventory.receive(weapon).is_ok() {
-                        inventory.fill_received(weapon);
-                    }
+                    inventory.equip_from_menu(weapon);
                 }
             });
-            world.resource_mut::<Cheats>().gun = Gun::Weapon;
+            world.resource_mut::<Cheats>().equip(Gun::Weapon);
         }
     }
     if world.resource::<Cheats>().gun != Gun::Physics {
         physics::release(world);
+    }
+}
+
+#[test]
+fn unlocking_every_zone_also_activates_the_village_plane_trigger() {
+    let mut game: crate::assets::GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    game.access = crate::origins::read(std::path::Path::new("gameplay/origins/zones.json"));
+    let mut world = World::new();
+    world.init_resource::<crate::access::ZoneAccess>();
+    world.init_resource::<Cheats>();
+    world.init_resource::<physics::PhysicsGun>();
+    world.insert_resource(game);
+    world.spawn(Player {
+        yaw: 0.,
+        pitch: 0.,
+        velocity: Vec3::ZERO,
+        height: 1.8,
+        grounded: true,
+        crouched: false,
+        prone: false,
+        eye_height: 1.6,
+    });
+    execute(&mut world, Action::Zones);
+    execute(&mut world, Action::Zones);
+    let access = world.resource::<crate::access::ZoneAccess>();
+    assert!(access.flags.contains("activate_zone_village_0"));
+    assert_eq!(access.purchases, 0);
+    for link in &world
+        .resource::<crate::assets::GameDefinition>()
+        .access
+        .flag_links
+    {
+        assert!(link.connections.iter().all(|id| access.opened(id)));
     }
 }
 
@@ -592,6 +696,7 @@ fn rebuild(
     cameras: Query<Entity, With<crate::rendering::display::GameUiCamera>>,
     roots: Query<Entity, With<MenuRoot>>,
     mut built: Local<Option<Category>>,
+    font: Res<crate::input::menu::MenuFont>,
 ) {
     if !cheats.menu_open || **state != GameState::Paused {
         for root in &roots {
@@ -610,277 +715,42 @@ fn rebuild(
         commands.entity(root).despawn();
     }
     *built = Some(menu.category);
-    commands
-        .spawn((
-            MenuRoot,
-            UiTargetCamera(camera),
-            GlobalZIndex(200),
-            TabGroup::modal(),
-            Node {
-                position_type: PositionType::Absolute,
-                width: percent(100.),
-                height: percent(100.),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.005, 0.008, 0.012, 0.85)),
-        ))
-        .with_children(|root| {
-            root.spawn((
-                Node {
-                    width: vw(92.),
-                    max_width: units(1100.),
-                    height: vh(90.),
-                    padding: UiRect::all(units(20.)),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: units(16.),
-                    border: UiRect::all(px(1.)),
-                    border_radius: BorderRadius::all(units(8.)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgb(0.025, 0.035, 0.045)),
-                BorderColor::all(Color::srgb(0.23, 0.29, 0.32)),
-            ))
-            .with_children(|panel| {
-                panel
-                    .spawn(Node {
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::SpaceBetween,
-                        flex_shrink: 0.,
-                        ..default()
-                    })
-                    .with_children(|header| {
-                        header.spawn(text("ORIGINS  /  SANDBOX", 27.));
-                        header.spawn(button("Close", Click::Close, 0)).insert(Node {
-                            width: units(125.),
-                            height: units(40.),
-                            ..button_node()
-                        });
-                    });
-                panel
-                    .spawn(Node {
-                        flex_grow: 1.,
-                        min_height: px(0.),
-                        column_gap: units(18.),
-                        ..default()
-                    })
-                    .with_children(|body| {
-                        body.spawn(Node {
-                            width: units(205.),
-                            flex_shrink: 0.,
-                            flex_direction: FlexDirection::Column,
-                            row_gap: units(8.),
-                            ..default()
-                        })
-                        .with_children(|sidebar| {
-                            for (index, category) in
-                                [Category::Cheats, Category::Weapons, Category::Spawns]
-                                    .into_iter()
-                                    .enumerate()
-                            {
-                                sidebar.spawn(button(
-                                    category.title(),
-                                    Click::Category(category),
-                                    index as i32 + 1,
-                                ));
-                            }
-                        });
-                        body.spawn(Node {
-                            flex_grow: 1.,
-                            min_width: px(0.),
-                            flex_direction: FlexDirection::Column,
-                            row_gap: units(8.),
-                            ..default()
-                        })
-                        .with_children(|content| {
-                            content.spawn(text(menu.category.title(), 22.));
-                            content.spawn(text("Search", 12.));
-                            content.spawn((
-                                Search,
-                                TextInput,
-                                EditableText {
-                                    allow_newlines: false,
-                                    ..default()
-                                },
-                                TextLayout::no_wrap(),
-                                TextCursorStyle::default(),
-                                TabIndex(4),
-                                TextFont::from_font_size(FontSize::Vh(16. / 7.2)),
-                                TextColor(Color::srgb(0.92, 0.95, 0.96)),
-                                Node {
-                                    height: units(40.),
-                                    flex_shrink: 0.,
-                                    padding: UiRect::all(units(9.)),
-                                    border: UiRect::all(px(1.)),
-                                    border_radius: BorderRadius::all(units(4.)),
-                                    ..default()
-                                },
-                                BorderColor::all(Color::srgb(0.27, 0.34, 0.38)),
-                                BackgroundColor(Color::srgb(0.045, 0.06, 0.075)),
-                            ));
-                            content
-                                .spawn((ResultCount, text(format!("{} items", rows.len()), 12.)));
-                            content.spawn((
-                                NoResults,
-                                text("No matches", 16.),
-                                Node {
-                                    display: Display::None,
-                                    padding: UiRect::all(units(16.)),
-                                    ..default()
-                                },
-                            ));
-                            content
-                                .spawn(Node {
-                                    display: Display::Grid,
-                                    flex_grow: 1.,
-                                    min_height: px(0.),
-                                    grid_template_columns: vec![
-                                        RepeatedGridTrack::flex(1, 1.),
-                                        RepeatedGridTrack::auto(1),
-                                    ],
-                                    grid_template_rows: vec![RepeatedGridTrack::flex(1, 1.)],
-                                    column_gap: units(8.),
-                                    ..default()
-                                })
-                                .with_children(|frame| {
-                                    let scroll = frame
-                                        .spawn((
-                                            ScrollArea,
-                                            Node {
-                                                flex_direction: FlexDirection::Column,
-                                                min_height: px(0.),
-                                                overflow: Overflow::scroll_y(),
-                                                row_gap: units(5.),
-                                                padding: UiRect::right(units(3.)),
-                                                ..default()
-                                            },
-                                        ))
-                                        .with_children(|list| {
-                                            for (index, (label, action)) in
-                                                rows.into_iter().enumerate()
-                                            {
-                                                let id = match &action {
-                                                    Action::Weapon(id) => id.as_str(),
-                                                    Action::Spawn(spawn) => spawn.label(),
-                                                    _ => "",
-                                                };
-                                                let mut row = list.spawn((
-                                                    button(
-                                                        &label,
-                                                        Click::Action(action.clone()),
-                                                        10 + index as i32,
-                                                    ),
-                                                    Row {
-                                                        index,
-                                                        search: format!("{label} {id}")
-                                                            .to_lowercase(),
-                                                    },
-                                                ));
-                                                if index == 0 {
-                                                    row.insert(AutoFocus);
-                                                }
-                                            }
-                                        })
-                                        .id();
-                                    frame
-                                        .spawn((
-                                            Node {
-                                                width: units(12.),
-                                                ..default()
-                                            },
-                                            Scrollbar::new(
-                                                scroll,
-                                                ControlOrientation::Vertical,
-                                                24.,
-                                            ),
-                                            BackgroundColor(Color::srgb(0.04, 0.06, 0.07)),
-                                        ))
-                                        .with_child((
-                                            ScrollbarThumb {
-                                                border_radius: BorderRadius::all(units(6.)),
-                                                ..default()
-                                            },
-                                            Hovered::default(),
-                                            BackgroundColor(Color::srgb(0.28, 0.40, 0.44)),
-                                        ));
-                                });
-                        });
-                    });
-                panel.spawn((
-                    Notice,
-                    text("", 13.),
-                    Node {
-                        display: Display::None,
-                        flex_shrink: 0.,
-                        ..default()
-                    },
-                ));
-            });
-        });
+    panel::spawn(&mut commands, camera, menu.category, rows, &font.0);
 }
 
-fn units(value: f32) -> Val {
-    vh(value / 7.2)
-}
-fn text(label: impl Into<String>, size: f32) -> impl Bundle {
-    (
-        Text::new(label),
-        TextFont::from_font_size(FontSize::Vh(size / 7.2)),
-        TextColor(Color::srgb(0.86, 0.91, 0.93)),
-        Pickable::IGNORE,
-    )
-}
-fn button_node() -> Node {
-    Node {
-        width: percent(100.),
-        min_height: units(44.),
-        flex_shrink: 0.,
-        padding: UiRect::axes(units(12.), units(8.)),
-        border: UiRect::all(px(1.)),
-        border_radius: BorderRadius::all(units(4.)),
-        align_items: AlignItems::Center,
-        justify_content: JustifyContent::SpaceBetween,
-        column_gap: units(10.),
-        ..default()
-    }
-}
-fn button(label: &str, click: Click, tab: i32) -> impl Bundle {
-    (
-        Button,
-        Hovered::default(),
-        Choice(click.clone()),
-        TabIndex(tab),
-        button_node(),
-        BackgroundColor(Color::srgb(0.065, 0.085, 0.10)),
-        BorderColor::all(Color::srgb(0.18, 0.24, 0.27)),
-        children![
-            (
-                text(label, 16.),
-                Node {
-                    flex_grow: 1.,
-                    ..default()
-                }
-            ),
-            (Badge(click), text("", 12.))
-        ],
-    )
+fn search_key(value: &str) -> String {
+    value.to_lowercase().replace(['_', '-', '.', '/'], " ")
 }
 
 fn filter(
-    search: Query<Ref<EditableText>, With<Search>>,
-    mut rows: Query<(&Row, &mut Node, &mut TabIndex)>,
+    search: Query<(Entity, Ref<EditableText>), With<Search>>,
+    mut previous: Local<String>,
+    mut rows: Query<(Entity, &Row, &mut Node, &mut TabIndex)>,
     mut counts: Query<&mut Text, With<ResultCount>>,
     mut empty: Query<&mut Node, (With<NoResults>, Without<Row>)>,
+    mut clear: Query<(&mut Node, &mut TabIndex), (With<Clear>, Without<Row>, Without<NoResults>)>,
+    mut list: Query<&mut ScrollPosition, With<List>>,
+    mut focus: ResMut<InputFocus>,
 ) {
-    let Ok(search) = search.single() else { return };
+    let Ok((field, search)) = search.single() else {
+        return;
+    };
     if !search.is_changed() {
         return;
     }
-    let query = search.value().to_string().trim().to_lowercase();
+    let value = search.value().to_string();
+    // Cursor movement and selection also mark EditableText changed.
+    if !search.is_added() && value == *previous {
+        return;
+    }
+    let query = search_key(&value);
     let mut visible = 0;
-    for (row, mut node, mut tab) in &mut rows {
-        let matches = row.search.contains(&query);
+    let mut total = 0;
+    for (entity, row, mut node, mut tab) in &mut rows {
+        total += 1;
+        let matches = query
+            .split_whitespace()
+            .all(|term| row.search.contains(term));
         visible += usize::from(matches);
         let display = if matches {
             Display::Flex
@@ -889,11 +759,29 @@ fn filter(
         };
         if node.display != display {
             node.display = display;
+            tab.0 = if matches { 10 + row.index as i32 } else { -1 };
         }
-        tab.0 = if matches { 10 + row.index as i32 } else { -1 };
+        if !matches && focus.get() == Some(entity) {
+            focus.set(field, FocusCause::Navigated);
+        }
+    }
+    for mut scroll in &mut list {
+        scroll.0 = Vec2::ZERO;
     }
     for mut text in &mut counts {
-        text.0 = format!("{visible} items");
+        text.0 = if value.is_empty() {
+            format!("{total} results")
+        } else {
+            format!("{visible} of {total}")
+        };
+    }
+    for (mut node, mut tab) in &mut clear {
+        node.display = if value.is_empty() {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        tab.0 = if value.is_empty() { -1 } else { 5 };
     }
     for mut node in &mut empty {
         node.display = if visible == 0 {
@@ -902,38 +790,74 @@ fn filter(
             Display::None
         };
     }
+    *previous = value;
+}
+
+impl Action {
+    fn badge(&self, cheats: &Cheats, equipped: Option<&str>) -> (&'static str, bool) {
+        if let Some(enabled) = self.enabled(cheats) {
+            return (if enabled { "ON" } else { "OFF" }, enabled);
+        }
+        let selected = match self {
+            Self::Weapon(id) => cheats.gun == Gun::Weapon && equipped == Some(id.as_str()),
+            Self::ToolGun => cheats.gun == Gun::Tool,
+            Self::PhysicsGun => cheats.gun == Gun::Physics,
+            Self::NormalGun => cheats.gun == Gun::Weapon,
+            Self::Spawn(spawn) if *spawn == cheats.spawn => return ("SELECTED", true),
+            Self::Spawn(_) => return ("SELECT", false),
+            _ => return ("RUN", false),
+        };
+        (if selected { "EQUIPPED" } else { "EQUIP" }, selected)
+    }
 }
 
 fn refresh(
     cheats: Res<Cheats>,
-    mut badges: Query<(Ref<Badge>, &mut Text, &mut TextColor)>,
+    players: Query<Ref<crate::weapons::WeaponInventory>, With<Player>>,
+    mut badges: Query<(Ref<Badge>, &mut Text, &mut TextColor, &mut BackgroundColor)>,
     mut notices: Query<(Ref<Notice>, &mut Text, &mut Node), Without<Badge>>,
+    mut summaries: Query<(Ref<Summary>, &mut Text), (Without<Badge>, Without<Notice>)>,
 ) {
-    for (badge, mut text, mut color) in &mut badges {
-        if !cheats.is_changed() && !badge.is_added() {
+    let inventory = players.single().ok();
+    let equipped = inventory
+        .as_ref()
+        .and_then(|inventory| inventory.active())
+        .map(|w| w.definition.0.as_str());
+    let changed = cheats.is_changed()
+        || inventory
+            .as_ref()
+            .is_some_and(|inventory| inventory.is_changed());
+    for (badge, mut text, mut color, mut background) in &mut badges {
+        if !changed && !badge.is_added() {
             continue;
         }
-        let enabled = match &badge.0 {
-            Click::Action(action) => action.enabled(&cheats),
-            _ => None,
-        };
-        text.0 = match (&badge.0, enabled) {
-            (_, Some(true)) => "ON",
-            (_, Some(false)) => "OFF",
-            (Click::Action(Action::Weapon(_)), _) => "EQUIP",
-            (Click::Action(Action::Spawn(_)), _) => "SELECT",
-            (Click::Action(_), _) => "RUN",
-            (Click::Close, _) => "ESC",
-            (Click::Category(Category::Cheats), _) => "1",
-            (Click::Category(Category::Weapons), _) => "2",
-            (Click::Category(Category::Spawns), _) => "3",
+        let (label, active) = badge.0.badge(&cheats, equipped);
+        if text.0 != label {
+            text.0 = label.to_owned();
+            color.0 = if active { panel::ACTIVE } else { panel::MUTED };
+            background.0 = if active {
+                Color::srgb(0.055, 0.23, 0.18)
+            } else {
+                Color::srgb(0.065, 0.075, 0.085)
+            };
         }
-        .into();
-        color.0 = if enabled == Some(true) {
-            Color::srgb(0.42, 0.90, 0.71)
-        } else {
-            Color::srgb(0.55, 0.69, 0.72)
-        };
+    }
+    for (summary, mut text) in &mut summaries {
+        if cheats.is_changed() || summary.is_added() {
+            let active = [
+                cheats.god,
+                cheats.noclip,
+                cheats.ammo,
+                cheats.sprint,
+                cheats.one_hit,
+                cheats.freeze_enemies,
+                cheats.freeze_rounds,
+            ]
+            .into_iter()
+            .filter(|on| *on)
+            .count();
+            text.0 = format!("{active} active");
+        }
     }
     for (notice, mut text, mut node) in &mut notices {
         if !cheats.is_changed() && !notice.is_added() {
@@ -971,21 +895,22 @@ fn styles(
             Click::Category(category) => category.eq(&menu.category),
             _ => false,
         };
+        let focused = focus.get() == Some(entity);
         let color = if pressed {
-            Color::srgb(0.16, 0.37, 0.39)
+            Color::srgb(0.39, 0.24, 0.095)
+        } else if active || focused {
+            Color::srgb(0.23, 0.16, 0.086)
         } else if hovered.0 {
-            Color::srgb(0.15, 0.22, 0.26)
-        } else if active {
-            Color::srgb(0.08, 0.24, 0.27)
+            Color::srgb(0.18, 0.206, 0.23)
         } else {
-            Color::srgb(0.065, 0.085, 0.10)
+            panel::ROW
         };
-        let edge = if focus.get() == Some(entity) {
-            Color::srgb(0.50, 0.90, 0.91)
-        } else if hovered.0 || active {
-            Color::srgb(0.30, 0.55, 0.59)
+        let edge = if focused {
+            Color::WHITE
+        } else if active || hovered.0 {
+            panel::AMBER
         } else {
-            Color::srgb(0.18, 0.24, 0.27)
+            panel::EDGE
         };
         if background.0 != color {
             background.0 = color;
@@ -997,9 +922,9 @@ fn styles(
     }
     for (entity, mut border) in &mut searches {
         let color = if focus.get() == Some(entity) {
-            Color::srgb(0.50, 0.90, 0.91)
+            panel::AMBER
         } else {
-            Color::srgb(0.27, 0.34, 0.38)
+            panel::EDGE
         };
         let wanted = BorderColor::all(color);
         if *border != wanted {
@@ -1015,5 +940,148 @@ fn reveal_focus(mut commands: Commands, focus: Res<InputFocus>, rows: Query<(), 
         && rows.contains(entity)
     {
         commands.trigger(bevy::ui_widgets::ScrollIntoView { entity });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn menu(rows: Vec<(String, Action)>) -> App {
+        let mut app = App::new();
+        app.insert_resource(State::new(GameState::Paused))
+            .insert_resource(Cheats {
+                menu_open: true,
+                ..default()
+            })
+            .init_resource::<Menu>()
+            .init_resource::<InputFocus>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<NextState<GameState>>()
+            .init_resource::<crate::input::GameInput>()
+            .init_resource::<physics::PhysicsGun>()
+            .add_observer(click)
+            .add_systems(Update, (filter, keyboard, apply, refresh, styles).chain());
+        let camera = app.world_mut().spawn_empty().id();
+        panel::spawn(
+            &mut app.world_mut().commands(),
+            camera,
+            Category::Cheats,
+            rows,
+            &default(),
+        );
+        app.world_mut().flush();
+        app.update();
+        app
+    }
+
+    fn one<T: Component>(world: &mut World) -> Entity {
+        world
+            .query_filtered::<Entity, With<T>>()
+            .single(world)
+            .unwrap()
+    }
+
+    #[test]
+    fn filtering_resets_scroll_and_enter_activates_only_the_first_match() {
+        let mut app = menu(vec![
+            ("God mode".into(), Action::God),
+            ("Unlimited ammo".into(), Action::Ammo),
+        ]);
+        let world = app.world_mut();
+        world.spawn(Player {
+            yaw: 0.,
+            pitch: 0.,
+            velocity: Vec3::ZERO,
+            height: 1.8,
+            grounded: true,
+            crouched: false,
+            prone: false,
+            eye_height: 1.6,
+        });
+        let search = one::<Search>(world);
+        let list = one::<List>(world);
+        assert_eq!(world.resource::<InputFocus>().get(), Some(search));
+        world.get_mut::<ScrollPosition>(list).unwrap().0.y = 400.;
+        world
+            .get_mut::<EditableText>(search)
+            .unwrap()
+            .queue_edit(TextEdit::Insert("AMMO unlim".into()));
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Enter);
+        app.update();
+        let world = app.world_mut();
+        assert!(!world.resource::<Cheats>().god);
+        assert!(!world.resource::<Cheats>().ammo);
+        // Simulate the text system applying the queued edit after Update.
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        let mut field = world.get_mut::<EditableText>(search).unwrap();
+        field.pending_edits.clear();
+        field.editor_mut().set_text("AMMO unlim");
+        app.update();
+        let world = app.world_mut();
+        assert!(!world.resource::<Cheats>().god);
+        assert!(world.resource::<Cheats>().ammo);
+        assert_eq!(world.get::<ScrollPosition>(list).unwrap().0.y, 0.);
+        let selected = world.resource::<InputFocus>().get().unwrap();
+        assert_eq!(world.get::<Row>(selected).unwrap().index, 1);
+        let count = one::<ResultCount>(world);
+        assert_eq!(world.get::<Text>(count).unwrap().0, "1 of 2");
+        let summary = one::<Summary>(world);
+        assert_eq!(world.get::<Text>(summary).unwrap().0, "1 active");
+        world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        *world.get_mut::<EditableText>(search).unwrap() = EditableText::new("xyz");
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.resource::<InputFocus>().get(), Some(search));
+        assert_eq!(world.get::<TabIndex>(selected).unwrap().0, -1);
+        world.trigger(Activate { entity: selected });
+        assert!(world.resource::<Menu>().pending.is_none());
+        let clear = one::<Clear>(world);
+        world.trigger(Activate { entity: clear });
+        app.update();
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.get::<Text>(count).unwrap().0, "2 results");
+        assert_eq!(world.get::<TabIndex>(selected).unwrap().0, 11);
+        assert_eq!(world.get::<Node>(clear).unwrap().display, Display::None);
+        assert_eq!(world.resource::<InputFocus>().get(), Some(search));
+    }
+
+    #[test]
+    fn weapon_ids_and_tool_selections_disambiguate_duplicate_names() {
+        let mut app = menu(vec![
+            (
+                "AK74fu2".into(),
+                Action::Weapon("weapon.ak74u_extclip_upgraded_zm".into()),
+            ),
+            (
+                "AK74fu2".into(),
+                Action::Weapon("weapon.ak74u_upgraded_zm".into()),
+            ),
+        ]);
+        let world = app.world_mut();
+        let search = one::<Search>(world);
+        *world.get_mut::<EditableText>(search).unwrap() = EditableText::new("extclip AK74");
+        world
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowDown);
+        app.update();
+        let world = app.world_mut();
+        let current = world.resource::<InputFocus>().get().unwrap();
+        assert_eq!(world.get::<Row>(current).unwrap().index, 0);
+        let count = one::<ResultCount>(world);
+        assert_eq!(world.get::<Text>(count).unwrap().0, "1 of 2");
+        let cheats = Cheats {
+            gun: Gun::Physics,
+            ..default()
+        };
+        assert_eq!(Action::PhysicsGun.badge(&cheats, None), ("EQUIPPED", true));
+        assert_eq!(Action::ToolGun.badge(&cheats, None), ("EQUIP", false));
+        assert_eq!(
+            Action::Spawn(tools::Spawn::MysteryBox).badge(&cheats, None),
+            ("SELECTED", true)
+        );
     }
 }

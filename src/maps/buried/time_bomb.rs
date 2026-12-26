@@ -153,7 +153,6 @@ fn save(world: &mut World, owner: Entity) {
         life: *player.get::<Vitality>().unwrap(),
         perks: PerkInventory {
             owned: perks.owned.clone(),
-            solo_charges: perks.solo_charges,
             solo_purchases: perks.solo_purchases,
             earned_slots: perks.earned_slots,
         },

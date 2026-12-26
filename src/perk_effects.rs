@@ -173,14 +173,7 @@ fn discharge(
             continue;
         }
         let (magazine, capacity, reload) = event.start.unwrap();
-        let magazine = if *weapon != event.weapon {
-            inventory
-                .owned()
-                .find(|(_, w)| w.definition == *weapon)
-                .map_or(magazine, |(_, w)| w.magazine)
-        } else {
-            magazine
-        };
+        // The two hands share the reload block, but each has its own magazine.
         let fraction = (magazine as f32 / capacity.max(1) as f32).clamp(0., 1.);
         let settings = perk.cherry.as_ref().unwrap();
         let radius = settings.radius[1] + (settings.radius[0] - settings.radius[1]) * fraction;
@@ -249,6 +242,72 @@ fn discharge(
         state.reload_fx = Some((emitter, 1.));
     }
 }
+
+#[test]
+fn electric_cherry_uses_the_reloading_hands_magazine_but_blocks_both_hands() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let root = std::path::Path::new("gameplay/origins");
+    let mut game: GameDefinition = crate::origins::read(&root.join("game.json"));
+    let Catalog { weapons } = crate::origins::read(&root.join("weapons.json"));
+    game.content.weapons = weapons;
+    let right = game
+        .content
+        .weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.fivesevendw_zm")
+        .unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(right).unwrap();
+    let mut app = App::new();
+    app.add_message::<ReloadEvent>()
+        .init_resource::<Time<Fixed>>()
+        .init_resource::<EffectEvidence>()
+        .add_systems(Update, discharge);
+    let owner = app
+        .world_mut()
+        .spawn((
+            Player {
+                yaw: 0.,
+                pitch: 0.,
+                velocity: Vec3::ZERO,
+                height: 1.8,
+                grounded: true,
+                crouched: false,
+                prone: false,
+                eye_height: 1.6,
+            },
+            Transform::default(),
+            Vitality::human(
+                100,
+                100,
+                1,
+                crate::life::PlayerLethalPolicy::SoloOrLastEligiblePlayer,
+            )
+            .unwrap(),
+            PerkInventory {
+                owned: [PerkId("perk.electric_cherry".into())].into(),
+                ..default()
+            },
+            inventory,
+        ))
+        .id();
+    for weapon in [right.dual_weapon.clone().unwrap(), right.id.clone()] {
+        app.world_mut().write_message(ReloadEvent {
+            owner,
+            weapon,
+            start: Some((0, right.magazine, 1.)),
+        });
+    }
+    app.insert_resource(game).update();
+    let events = &app.world().resource::<EffectEvidence>().events;
+    assert_eq!(events[0]["fraction"], 0.);
+    assert_eq!(events[0]["damage"], 1045);
+    assert_eq!(events[1]["event"], "cherry_reload_blocked");
+}
+
 fn deliver(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -300,6 +359,21 @@ pub struct DiveDefinition {
     pub damage: [u32; 2],
     pub minimum_drop: f32,
 }
+fn fall_damage(maximum: u32, percent: u32) -> u32 {
+    let percent = if percent == 100 { 110 } else { percent };
+    (u64::from(maximum) * u64::from(percent) / 100) as u32
+}
+
+#[test]
+fn landing_damage_truncates_only_after_scaling_maximum_health() {
+    for percent in 1..100 {
+        assert_eq!(fall_damage(100, percent), percent);
+        assert_eq!(fall_damage(250, percent), 5 * percent / 2);
+    }
+    assert_eq!(fall_damage(100, 100), 110);
+    assert_eq!(fall_damage(250, 100), 275);
+}
+
 fn land(
     mut commands: Commands,
     session: Res<crate::session::SessionId>,
@@ -324,12 +398,7 @@ fn land(
                 "fly_land_damage_plr",
                 crate::audio::SoundSource::attached(landing.owner),
             );
-            let fraction = if percent == 100 {
-                1.1
-            } else {
-                percent as f32 * 0.01
-            };
-            let amount = (fraction * health.maximum() as f32) as u32;
+            let amount = fall_damage(health.maximum(), percent);
             damage.0.push(crate::damage::Impact {
                 point: None,
                 attacker: landing.owner,

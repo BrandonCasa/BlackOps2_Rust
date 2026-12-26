@@ -46,10 +46,12 @@ def dds(data):
     faces, layers, header = (6 if caps2 & 0x200 else 1), 1, 128
     is_array = False
     fourcc = data[84:88]
+    dimensions = 3 if caps2 & 0x200000 or depth > 1 else 2
     if fourcc == b"DX10":
         fmt, dimension, misc, layers, alpha = struct.unpack_from("<5I", data, 128)
         if dimension not in (2, 3, 4) or not layers or alpha & 7 not in (0, 1):
             raise ValueError("Unsupported DDS dimensions or alpha mode")
+        dimensions = dimension - 1
         faces, header, is_array = (6 if misc & 4 else 1), 148, layers > 1
     elif fourcc in FOURCC:
         fmt = FOURCC[fourcc]
@@ -64,7 +66,10 @@ def dds(data):
     if faces == 6 and fourcc != b"DX10" and caps2 & 0xFC00 != 0xFC00:
         raise ValueError("Incomplete DDS cubemap")
     vk, block, size = FORMATS[fmt]
-    dimensions = 3 if caps2 & 0x200000 or depth > 1 else 2
+    if ((dimensions == 1 and height != 1) or (dimensions != 3 and depth != 1)
+            or (dimensions == 3 and is_array)
+            or (faces == 6 and (dimensions != 2 or width != height))):
+        raise ValueError("Inconsistent DDS texture dimensions")
     info = CreateInfo(0, vk, None, width, height, depth, dimensions,
                       levels, layers, faces, is_array, False)
     images = []
@@ -121,9 +126,12 @@ def check(code):
 
 
 def verify(output, info, images):
+    if len(output) < 80 + info.numLevels * 24:
+        raise ValueError("Truncated KTX2 header or level index")
     header = struct.unpack_from("<9I", output, 12)
     type_size = {97: 2, 109: 4, 100: 4}.get(info.vkFormat, 1)
-    expected = (info.vkFormat, type_size, info.baseWidth, info.baseHeight,
+    expected = (info.vkFormat, type_size, info.baseWidth,
+                info.baseHeight if info.numDimensions >= 2 else 0,
                 info.baseDepth if info.numDimensions == 3 else 0,
                 info.numLayers if info.isArray else 0, info.numFaces, info.numLevels, 0)
     if output[:12] != b"\xabKTX 20\xbb\r\n\x1a\n" or header != expected:

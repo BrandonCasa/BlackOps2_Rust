@@ -76,6 +76,27 @@ impl Default for BoundaryMonitor {
     }
 }
 
+impl BoundaryMonitor {
+    fn check(&mut self, playable: bool) -> bool {
+        let lethal = self.condemned && !playable;
+        self.condemned = !playable && !lethal;
+        self.remaining = if self.condemned { 0.5 } else { 3. };
+        lethal
+    }
+}
+
+#[test]
+fn getting_back_in_bounds_during_the_grace_period_cancels_damage() {
+    let mut monitor = BoundaryMonitor::default();
+    assert!(!monitor.check(false));
+    assert_eq!(monitor.remaining, 0.5);
+    assert!(!monitor.check(true));
+    assert_eq!(monitor.remaining, 3.);
+    assert!(!monitor.check(false));
+    assert!(monitor.check(false));
+    assert_eq!(monitor.remaining, 3.);
+}
+
 pub(super) fn boundary(trigger: &super::triggers::TriggerDefinition) -> Option<BoundaryVolume> {
     match trigger.source.get("script_noteworthy").map(String::as_str) {
         Some("life_brush") => Some(BoundaryVolume::Safe),
@@ -129,7 +150,7 @@ pub(super) fn boundaries(
         if monitor.remaining > 0. {
             continue;
         }
-        if monitor.condemned {
+        if monitor.check(playable(&spatial, shape, pose, &access, &volumes)) {
             damage.0.push(Impact {
                 point: None,
                 attacker: owner,
@@ -139,12 +160,7 @@ pub(super) fn boundaries(
                 region: HitRegion::Torso,
                 amount: health.maximum(),
             });
-            monitor.condemned = false;
-            monitor.remaining = 3.;
-            continue;
         }
-        monitor.condemned = !playable(&spatial, shape, pose, &access, &volumes);
-        monitor.remaining = if monitor.condemned { 0.5 } else { 3. };
     }
 }
 

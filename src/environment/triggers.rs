@@ -35,6 +35,15 @@ pub enum TriggerShape {
 }
 
 impl TriggerDefinition {
+    fn audio_sensor(&self) -> bool {
+        self.source.get("targetname").is_some_and(|name| {
+            matches!(
+                name.as_str(),
+                "sndBG" | "sndCaptureZone" | "ambient_package"
+            )
+        })
+    }
+
     pub fn removed_at_spawn(&self) -> bool {
         self.source
             .get("classname")
@@ -44,10 +53,7 @@ impl TriggerDefinition {
                 .get("spawnflags")
                 .and_then(|flags| flags.parse::<u32>().ok())
                 .is_some_and(|flags| flags & 0x80 != 0)
-            && !self
-                .source
-                .get("targetname")
-                .is_some_and(|name| matches!(name.as_str(), "sndBG" | "sndCaptureZone"))
+            && !self.audio_sensor()
     }
     pub fn collider(&self) -> Option<Collider> {
         match &self.shape {
@@ -233,6 +239,39 @@ pub(super) fn spawn(
     }
 }
 
+#[test]
+fn ambient_rooms_spawn_as_passive_sensors_for_weather_and_reverb() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut rooms: BTreeSet<_> = game
+        .environment
+        .triggers
+        .iter()
+        .filter(|t| {
+            t.source
+                .get("targetname")
+                .is_some_and(|n| n == "ambient_package")
+        })
+        .map(|t| t.id.clone())
+        .collect();
+    assert!(!rooms.is_empty());
+    let mut app = App::new();
+    app.insert_resource(game).add_systems(Startup, spawn);
+    app.update();
+    let world = app.world_mut();
+    for (trigger, state) in world
+        .query_filtered::<(&MapTrigger, &TriggerState), With<Sensor>>()
+        .iter(world)
+    {
+        if rooms.remove(&trigger.0) {
+            assert!(state.enabled);
+            assert!(!state.automatic);
+            assert!(!state.accepts_player(0));
+        }
+    }
+    assert!(rooms.is_empty(), "missing ambient rooms: {rooms:?}");
+}
+
 pub type TriggerSites<'w, 's> =
     Query<'w, 's, (Entity, &'static MapTrigger, &'static Transform), Without<Player>>;
 
@@ -289,11 +328,7 @@ impl TriggerState {
             .get("spawnflags")
             .and_then(|flags| flags.parse::<u32>().ok())
             .unwrap_or(0);
-        let client_sensor = spawnflags & 0x80 != 0
-            && definition
-                .source
-                .get("targetname")
-                .is_some_and(|name| matches!(name.as_str(), "sndBG" | "sndCaptureZone"));
+        let client_sensor = spawnflags & 0x80 != 0 && definition.audio_sensor();
         let automatic = !client_sensor
             && matches!(
                 class,

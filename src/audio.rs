@@ -396,7 +396,7 @@ impl Mixer {
                 self.entity_random
                     .iter()
                     .enumerate()
-                    .max_by(|(_, a), (_, b)| a.unwrap().1.total_cmp(&b.unwrap().1))
+                    .min_by(|(_, a), (_, b)| a.unwrap().1.total_cmp(&b.unwrap().1))
                     .map(|(index, _)| index)
                     .unwrap_or(0)
             }
@@ -448,6 +448,28 @@ impl Mixer {
         Some(available[choice])
     }
 }
+
+#[test]
+fn saturated_variation_cache_evicts_the_least_recent_emitter() {
+    let mut mixer = Mixer::default();
+    let first = mixer.entity_fraction(0);
+    for key in 1..136 {
+        mixer.clock += 0.01;
+        mixer.entity_fraction(key);
+    }
+    mixer.clock += 0.01;
+    assert_eq!(mixer.entity_fraction(0), first);
+    mixer.entity_fraction(136);
+    assert_eq!(mixer.entity_fraction(0), first);
+    assert!(
+        !mixer
+            .entity_random
+            .iter()
+            .flatten()
+            .any(|(key, _)| *key == 1)
+    );
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum SoundSource {
     World(Vec3),
@@ -593,7 +615,9 @@ pub struct DuckProfile {
 }
 impl DuckProfile {
     fn amount(&self, age: f32, stopped: Option<f32>, distance: f32) -> Option<f32> {
-        let start = age - self.delay;
+        // A short voice can reach its scheduled release before the attack ends.
+        // Freeze the attack at that instant, even if a frame crossed both edges.
+        let start = stopped.map_or(age, |stop| age.min(stop)) - self.delay;
         let fade = if let Some(stopped) = stopped.filter(|stopped| age > *stopped) {
             let elapsed = age - stopped;
             if start < 0. || elapsed > self.fades[1] {
@@ -619,6 +643,24 @@ impl DuckProfile {
         Some(fade.min(spatial))
     }
 }
+
+#[test]
+fn a_timed_duck_cannot_keep_attacking_during_release() {
+    let profile = DuckProfile {
+        name: "short".into(),
+        fades: [0.5, 1.],
+        delay: 0.25,
+        distance: 0.,
+        length: 0.375,
+        attenuation: [0.; 32],
+        filter: [1.; 32],
+        update_while_paused: false,
+    };
+    assert_eq!(profile.amount(0.375, Some(0.375), 0.), Some(0.25));
+    assert_eq!(profile.amount(0.5, Some(0.375), 0.), Some(0.125));
+    assert_eq!(profile.amount(0.5, Some(0.125), 0.), None);
+}
+
 #[test]
 fn muting_a_voice_releases_the_mix_without_restarting_its_clock() {
     let mut settings = AudioSettings {
@@ -927,6 +969,15 @@ pub(crate) fn fade_out(commands: &mut Commands, sound: Entity, duration: f32) {
     commands
         .entity(sound)
         .queue_silenced(move |mut entity: EntityWorldMut| {
+            // Distant loops can wait indefinitely for a listener. There is
+            // no voice to fade yet, and maintain only ticks playing sounds.
+            if entity
+                .get::<SoundRequest>()
+                .is_some_and(|request| request.looping)
+            {
+                entity.despawn();
+                return;
+            }
             let current = entity.get::<SoundFade>();
             let remaining = duration * current.map_or(1., SoundFade::level);
             if current.is_some_and(|fade| fade.out && fade.remaining <= remaining) {
@@ -944,6 +995,19 @@ impl SoundFade {
         let fraction = (self.remaining / self.duration.max(0.001)).clamp(0., 1.);
         if self.out { fraction } else { 1. - fraction }
     }
+}
+
+#[test]
+fn fading_a_loop_before_it_starts_cancels_the_request() {
+    let mut world = World::new();
+    let sound = emit_loop(
+        &mut world.commands(),
+        "distant",
+        SoundSource::World(Vec3::X * 100.),
+    );
+    fade_out(&mut world.commands(), sound, 1.);
+    world.flush();
+    assert!(world.get_entity(sound).is_err());
 }
 
 #[test]
@@ -1341,13 +1405,7 @@ fn play(
             continue;
         };
         if native.channel == Channel::Music && request.alias.starts_with("mus_zombie_") {
-            if music.0.is_some()
-                || generators.raid_active
-                    && !matches!(
-                        request.alias.as_str(),
-                        "mus_zombie_dog_start" | "mus_zombie_dog_end"
-                    )
-            {
+            if music.0.is_some() || generators.raid_active && !allowed_during_raid(&request.alias) {
                 commands.entity(entity).try_despawn();
                 events.write(PlaybackEvent {
                     entity,
@@ -1813,6 +1871,22 @@ pub(crate) fn stop(
     *ducks = NativeDucks::default();
     *subtitle = Subtitle::default();
 }
+// A generator raid can still be active when the player dies.
+fn allowed_during_raid(alias: &str) -> bool {
+    matches!(
+        alias,
+        "mus_zombie_dog_start" | "mus_zombie_dog_end" | "mus_zombie_game_over"
+    )
+}
+
+#[test]
+fn raids_suppress_round_cues_but_allow_game_over() {
+    assert!(allowed_during_raid("mus_zombie_game_over"));
+    assert!(allowed_during_raid("mus_zombie_dog_start"));
+    assert!(allowed_during_raid("mus_zombie_dog_end"));
+    assert!(!allowed_during_raid("mus_zombie_round_start"));
+}
+
 fn game_over(mut commands: Commands, game: Option<Res<GameDefinition>>) {
     if game.is_some_and(|g| g.audio.aliases.contains_key("mus_zombie_game_over")) {
         emit(

@@ -101,7 +101,8 @@ pub struct Navigation {
     entrances: Vec<crate::access::SpawnEntranceDefinition>,
     entrance_nodes: HashMap<ContentId, usize>,
     admissions: Vec<usize>,
-    cache: HashMap<(usize, usize), (Vec3, bool)>,
+    // A fallback's closest reachable node depends on the exact target position.
+    cache: HashMap<(usize, usize), (Vec3, Option<Vec3>)>,
     order: VecDeque<(usize, usize)>,
     search: RouteSearch,
     pub revision: u32,
@@ -555,8 +556,10 @@ impl Navigation {
                 (self.nodes[start].point, true)
             };
         }
-        if let Some((point, fallback)) = self.cache.get(&(start, goal)).copied() {
-            return (point, fallback);
+        if let Some((point, fallback_target)) = self.cache.get(&(start, goal)).copied()
+            && fallback_target.is_none_or(|old| old == target)
+        {
+            return (point, fallback_target.is_some());
         }
         let mut search = std::mem::take(&mut self.search);
         let RouteSearch {
@@ -608,13 +611,19 @@ impl Navigation {
         }
         self.search = search;
         let point = self.nodes[node].point;
-        if self.cache.len() >= 512 {
-            if let Some(old) = self.order.pop_front() {
+        let key = (start, goal);
+        if self
+            .cache
+            .insert(key, (point, fallback.then_some(target)))
+            .is_none()
+        {
+            self.order.push_back(key);
+            if self.order.len() > 512
+                && let Some(old) = self.order.pop_front()
+            {
                 self.cache.remove(&old);
             }
         }
-        self.cache.insert((start, goal), (point, fallback));
-        self.order.push_back((start, goal));
         (point, fallback)
     }
     pub fn traversal(
@@ -822,6 +831,42 @@ impl Navigation {
         goals
     }
 }
+#[test]
+fn fallback_tracks_a_moving_target_with_the_same_unreachable_goal_node() {
+    let mut nav = Navigation::default();
+    let start = Vec3::Z * 3.;
+    nav.nodes = [start, Vec3::NEG_X, Vec3::X, Vec3::ZERO]
+        .into_iter()
+        .map(|point| Node {
+            point,
+            zone: ZoneId("zone.unassigned".into()),
+            native: None,
+            exterior: false,
+        })
+        .collect();
+    nav.edges.resize(4, Vec::new());
+    for to in [1, 2] {
+        nav.edges[0].push(Edge {
+            to,
+            same_zone: true,
+            chamber_blocked: false,
+            perk_blocked: false,
+            traversal: Traversal::Walk,
+            animation: None,
+            blockers: vec![],
+            cost: 1.,
+            native: None,
+        });
+    }
+    let access = ZoneAccess::default();
+    for side in [Vec3::NEG_X, Vec3::X, Vec3::NEG_X] {
+        let target = side * 0.25;
+        assert_eq!(nav.nearest(target, &access, false), Some(3));
+        assert_eq!(nav.destination(start, target, &access), side);
+    }
+    assert_eq!(nav.order.len(), 1);
+}
+
 #[test]
 fn the_east_walkway_does_not_send_a_walker_back_to_the_previous_node() {
     use bevy::ecs::system::RunSystemOnce;

@@ -571,9 +571,7 @@ fn select_interaction(
                     continue;
                 };
                 if *perk == definition.solo_revive.perk {
-                    if perks.solo_charges > 0
-                        || perks.solo_purchases >= definition.solo_revive.maximum_purchases
-                    {
+                    if perks.can_buy_solo(&definition.solo_revive).is_err() {
                         continue;
                     }
                 } else if !profile.has_supported_effect() || perks.owned.contains(perk) {
@@ -656,6 +654,7 @@ pub(crate) fn interact(
         &mut crate::equipment::TacticalInventory,
         &crate::solo_revive::PerkInventory,
         Has<crate::perks::PerkDrinking>,
+        Has<crate::actions::HandReservation>,
     )>,
     mut focus: ResMut<InteractionFocus>,
     mut session: ResMut<Session>,
@@ -693,6 +692,7 @@ pub(crate) fn interact(
         mut tactical,
         perks,
         drinking,
+        reserved,
     )) = players.single_mut()
     else {
         focus.cancel();
@@ -718,7 +718,8 @@ pub(crate) fn interact(
         || grenades.busy()
         || mines.busy()
         || tactical.busy()
-        || drinking;
+        || drinking
+        || reserved;
     let perk = match &usable.source.action {
         InteractionAction::Perk { perk } => definition.content.perks.iter().find(|p| p.id == *perk),
         _ => None,

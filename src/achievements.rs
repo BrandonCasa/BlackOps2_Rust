@@ -7,10 +7,9 @@ pub struct Achievements {
     pub notification: String,
     pub persistence_error: Option<String>,
     notification_seconds: f32,
+    retry_seconds: f32,
     progress: MatchProgress,
     pending: std::collections::VecDeque<String>,
-    ride_start: Option<usize>,
-    ride_departed: bool,
     pub(crate) path: Option<std::path::PathBuf>,
 }
 #[derive(Default)]
@@ -20,8 +19,29 @@ struct MatchProgress {
     revives: [bool; 4],
     blood_revives: u32,
     blood_capture: bool,
+    first_trip: Option<u32>,
+    tank_moving: bool,
 }
 impl MatchProgress {
+    fn rode_round_trip(&mut self, tank: &crate::tank::Tank, aboard: bool) -> bool {
+        use crate::tank::TankPhase;
+        let moving = matches!(tank.phase, TankPhase::Moving | TankPhase::Departing);
+        // Interactions start the engine after platform tracking. On the departure
+        // tick a newly grounded rider has boarded before the tank travels.
+        let at_station = !moving || !self.tank_moving;
+        self.tank_moving = moving;
+        if !aboard {
+            self.first_trip = None;
+        } else if at_station {
+            let first = self.first_trip.get_or_insert(tank.trips);
+            if tank.trips.saturating_sub(*first) == 2 {
+                *first = tank.trips;
+                return true;
+            }
+        }
+        false
+    }
+
     fn release_claw(&mut self, player: Entity, captive: Entity) -> bool {
         self.claw_releases[usize::from(player != captive)] = true;
         self.claw_releases.iter().all(|released| *released)
@@ -97,36 +117,81 @@ fn load(mut state: ResMut<Achievements>) {
 fn reset(mut state: ResMut<Achievements>) {
     state.progress = default();
     state.pending.clear();
-    state.ride_start = None;
-    state.ride_departed = false;
     state.notification.clear();
     state.notification_seconds = 0.;
 }
 pub(crate) fn earn(state: &mut Achievements, id: &str, name: &str) {
-    if !state.earned.insert(id.into()) {
+    if state.earned.contains(id) {
         return;
     }
+    state.earned.insert(id.into());
     state
         .pending
         .push_back(format!("Achievement earned: {name}"));
-    if let Some(path) = &state.path {
-        let result = (|| {
-            let parent = path
-                .parent()
-                .ok_or_else(|| "Missing achievement directory".to_owned())?;
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let bytes = serde_json::to_vec_pretty(&state.earned).map_err(|e| e.to_string())?;
-            let temp = path.with_extension("tmp");
-            std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-            std::fs::rename(temp, path).map_err(|e| e.to_string())
-        })();
-        if let Err(error) = result {
+    save(state);
+}
+
+fn save(state: &mut Achievements) {
+    let Some(path) = &state.path else {
+        return;
+    };
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&temp, serde_json::to_vec_pretty(&state.earned)?)?;
+        std::fs::rename(&temp, path)
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(temp);
+        if state.persistence_error.is_none() {
             warn!("Achievements: {error}");
-            state.persistence_error = Some(error);
+        }
+        state.persistence_error = Some(error.to_string());
+        state.retry_seconds = 5.;
+    } else {
+        state.persistence_error = None;
+        state.retry_seconds = 0.;
+    }
+}
+
+fn retry_save(state: &mut Achievements, dt: f32) {
+    if state.retry_seconds > 0. {
+        state.retry_seconds = (state.retry_seconds - dt).max(0.);
+        if state.retry_seconds == 0. {
+            save(state);
         }
     }
 }
+
+#[test]
+fn transient_save_errors_retry_without_repeating_achievement_toasts() {
+    let root = std::env::temp_dir().join(format!("origins-achievements-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("earned.json");
+    std::fs::create_dir(&path).unwrap(); // Block the initial rename.
+    let mut state = Achievements {
+        path: Some(path.clone()),
+        ..default()
+    };
+    earn(&mut state, "test", "Test");
+    assert!(state.persistence_error.is_some());
+    std::fs::remove_dir(&path).unwrap();
+    earn(&mut state, "test", "Test");
+    retry_save(&mut state, 4.);
+    assert!(!path.exists());
+    retry_save(&mut state, 1.);
+    let persisted: BTreeSet<String> = crate::origins::read(&path);
+    assert_eq!(persisted, state.earned);
+    assert!(state.persistence_error.is_none());
+    assert_eq!(state.pending.len(), 1);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
 fn advance_notification(time: Res<Time<Fixed>>, mut state: ResMut<Achievements>) {
+    retry_save(&mut state, time.delta_secs());
     state.notification_seconds = (state.notification_seconds - time.delta_secs()).max(0.);
     if state.notification_seconds == 0. {
         state.notification = state.pending.pop_front().unwrap_or_default();
@@ -158,7 +223,16 @@ fn observe(
         With<Player>,
     >,
 ) {
-    let Ok((player, weapons, support, health)) = players.single() else {
+    let player = players.single().ok();
+    let aboard = player.is_some_and(|(_, _, support, health)| {
+        tank.entity.is_some()
+            && support.entity == tank.entity
+            && health.state() == crate::life::LifeState::Standing
+    });
+    if state.progress.rode_round_trip(&tank, aboard) {
+        earn(&mut state, "ZM_DLC4_IM_ON_A_TANK", "I'm on a Tank!");
+    }
+    let Some((player, weapons, _, health)) = player else {
         return;
     };
     for release in releases.read() {
@@ -239,28 +313,39 @@ fn observe(
     if state.progress.staffs.iter().all(|staff| *staff) {
         earn(&mut state, "ZM_DLC4_MASTER_WIZARD", "Master Wizard");
     }
-    let moving = matches!(
-        tank.phase,
-        crate::tank::TankPhase::Moving | crate::tank::TankPhase::Departing
-    );
-    let aboard = tank.entity.is_some()
-        && support.entity == tank.entity
-        && health.state() == crate::life::LifeState::Standing;
-    if !aboard {
-        state.ride_start = None;
-        state.ride_departed = false;
-    } else if let Some(start) = state.ride_start {
-        if moving {
-            state.ride_departed = true;
-        } else if state.ride_departed && tank.station == start {
-            earn(&mut state, "ZM_DLC4_IM_ON_A_TANK", "I'm on a Tank!");
-            state.ride_departed = false;
-        }
-    } else if !moving {
-        state.ride_start = Some(tank.station);
-        state.ride_departed = false;
-    }
 }
+
+#[test]
+fn tank_ride_includes_boarding_on_departure_but_not_partway_through_a_trip() {
+    use crate::tank::{Tank, TankPhase};
+    let mut tank = Tank::default();
+    let mut at_departure = MatchProgress::default();
+    let mut late = MatchProgress::default();
+    let mut interrupted = MatchProgress::default();
+    tank.phase = TankPhase::Moving;
+    assert!(!at_departure.rode_round_trip(&tank, true));
+    assert!(!late.rode_round_trip(&tank, false));
+    assert!(!interrupted.rode_round_trip(&tank, true));
+    assert!(!late.rode_round_trip(&tank, true));
+    assert!(!interrupted.rode_round_trip(&tank, false));
+
+    tank.trips = 1;
+    tank.phase = TankPhase::Cooling;
+    for rider in [&mut at_departure, &mut late, &mut interrupted] {
+        assert!(!rider.rode_round_trip(&tank, true));
+    }
+    tank.phase = TankPhase::Moving;
+    for rider in [&mut at_departure, &mut late, &mut interrupted] {
+        assert!(!rider.rode_round_trip(&tank, true));
+    }
+    tank.trips = 2;
+    tank.phase = TankPhase::Cooling;
+    assert!(at_departure.rode_round_trip(&tank, true));
+    assert!(!at_departure.rode_round_trip(&tank, true));
+    assert!(!late.rode_round_trip(&tank, true));
+    assert!(!interrupted.rode_round_trip(&tank, true));
+}
+
 #[derive(Component)]
 struct Toast;
 fn notification(

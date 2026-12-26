@@ -659,10 +659,11 @@ fn fall(
             DamageCategory::Environmental,
             100_000,
         );
+        let revive = perks.owned.contains(&game.solo_revive.perk);
         commands
             .entity(owner)
-            .insert(LavaBurn(if perks.solo_charges > 0 { 1. } else { 2. }));
-        if perks.solo_charges > 0 {
+            .insert(LavaBurn(if revive { 1. } else { 2. }));
+        if revive {
             state.falling = 0.75;
         }
     }

@@ -236,20 +236,23 @@ fn tick(
     }
     for (entity, mut wall, mut pose, mut visibility) in &mut walls {
         if stopped {
-            *visibility = Visibility::Hidden;
+            visibility.set_if_neq(Visibility::Hidden);
         }
         let target = if chamber.startup > 0. || chamber.active == Some(wall.index) {
             0.
         } else {
             25.4
         };
+        if wall.elevation == target {
+            continue;
+        }
         let initial_raise = startup > 0. || (chamber.changes == 0 && wall.elevation < 25.4);
         let speed = if initial_raise { 25.4 / 0.05 } else { 25.4 };
         let delta = (target - wall.elevation).clamp(-speed * dt, speed * dt);
         let previous = wall.elevation;
         wall.elevation += delta;
         pose.translation = CENTER + Vec3::Y * wall.elevation;
-        if previous != target && wall.elevation == target {
+        if wall.elevation == target {
             chamber.connectivity_dirty = true;
         }
         if previous > 0. && wall.elevation == 0. {
@@ -261,6 +264,55 @@ fn tick(
         rumble.write(crate::actions::Rumble::player(feet, 2));
     }
 }
+
+#[test]
+fn resting_dividers_only_move_when_the_active_wall_changes() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let mut time = Time::<Fixed>::default();
+    time.advance_by(std::time::Duration::from_millis(100));
+    world.insert_resource(time);
+    world.init_resource::<Session>();
+    world.init_resource::<MainQuest>();
+    world.init_resource::<crate::environment::parts::Parts>();
+    world.init_resource::<Messages<ChamberImpact>>();
+    world.init_resource::<Messages<crate::actions::Rumble>>();
+    world.insert_resource(Chamber {
+        active: Some(0),
+        timer: 10.,
+        changes: 1,
+        ..default()
+    });
+    let divider = |index, elevation| {
+        (
+            Divider {
+                index,
+                elevation,
+                ready: true,
+            },
+            Visibility::Inherited,
+            Transform::from_translation(CENTER + Vec3::Y * elevation),
+        )
+    };
+    let down = world.spawn(divider(0, 0.)).id();
+    let up = world.spawn(divider(1, 25.4)).id();
+    world.clear_trackers();
+    world.run_system_once(tick).unwrap();
+    for wall in [down, up] {
+        assert!(
+            !world
+                .entity(wall)
+                .get_ref::<Transform>()
+                .unwrap()
+                .is_changed()
+        );
+    }
+    world.resource_mut::<Chamber>().active = Some(1);
+    world.run_system_once(tick).unwrap();
+    assert!(world.get::<Divider>(down).unwrap().elevation > 0.);
+    assert!(world.get::<Divider>(up).unwrap().elevation < 25.4);
+}
+
 fn connectivity(
     mut chamber: ResMut<Chamber>,
     spatial: SpatialQuery,

@@ -217,13 +217,45 @@ pub(super) fn project(
 ) -> Option<Vec2> {
     let size = camera.logical_viewport_size()?;
     let ndc = camera.world_to_ndc(transform, position)?;
-    let mut point = Vec2::new(ndc.x, -ndc.y) * Vec2::new(size.x / size.y * 360., 360.);
-    if ndc.z < 0. {
-        point = -point;
+    marker_position(size, ndc)
+}
+
+fn marker_position(size: Vec2, ndc: Vec3) -> Option<Vec2> {
+    let half = Vec2::new(size.x / size.y * 360., 360.);
+    let bounds = half - Vec2::splat(32.);
+    let point = Vec2::new(ndc.x, -ndc.y) * half;
+    // An infinite projection would poison the marker's interpolated position.
+    if !point.is_finite() || !bounds.is_finite() || bounds.min_element() <= 0. {
+        return None;
     }
-    let bounds = Vec2::new(size.x / size.y * 360. - 32., 328.);
-    let ratio = (point.abs() / bounds).max_element().max(1.);
-    Some(point / ratio + Vec2::new(640., 360.))
+    let ratio = (point.abs() / bounds).max_element();
+    let offset = if ndc.z < 0. {
+        // Behind the camera, show the direction at the edge, never over the reticle.
+        if ratio == 0. {
+            Vec2::Y * bounds.y
+        } else {
+            -point / ratio
+        }
+    } else {
+        point / ratio.max(1.)
+    };
+    Some(offset + Vec2::new(640., 360.))
+}
+
+#[test]
+fn markers_stay_finite_and_behind_camera_targets_use_the_rim() {
+    let size = Vec2::new(1280., 720.);
+    assert_eq!(marker_position(size, Vec3::Z), Some(Vec2::new(640., 360.)));
+    assert_eq!(
+        marker_position(size, Vec3::NEG_Z),
+        Some(Vec2::new(640., 688.))
+    );
+    assert_eq!(
+        marker_position(size, Vec3::new(-0.1, 0., -1.)).unwrap().x,
+        1248.
+    );
+    assert_eq!(marker_position(size, Vec3::splat(f32::INFINITY)), None);
+    assert_eq!(marker_position(Vec2::ZERO, Vec3::Z), None);
 }
 
 fn update(
@@ -239,14 +271,7 @@ fn update(
     (players, cameras, attackers): (
         Query<(Entity, &Transform, &crate::life::Vitality), With<Player>>,
         Query<(&Camera, &GlobalTransform), With<crate::rendering::GameCamera>>,
-        Query<
-            (
-                &Transform,
-                &crate::rounds::PopulationKind,
-                &crate::life::Vitality,
-            ),
-            (With<crate::enemies::Zombie>, Without<Player>),
-        >,
+        Query<(&Transform, &crate::life::Vitality), With<crate::generators::GeneratorAttacker>>,
     ),
     mut cache: ResMut<WidgetState>,
     mut root: Query<&mut Visibility, With<WidgetRoot>>,
@@ -494,23 +519,36 @@ fn update(
             material.color = color;
         }
     }
-    let targets: Vec<_> = attackers
-        .iter()
-        .filter(|(_, kind, health)| {
-            **kind == crate::rounds::PopulationKind::GeneratorDefender
-                && health.state() != crate::life::LifeState::HumanTerminal
-        })
-        .map(|(transform, _, _)| transform.translation + Vec3::Y * 1.905)
-        .collect();
     for (marker, mut node, mut visible) in &mut raiders {
         *visible = Visibility::Hidden;
         if raids.under_attack
-            && let Some(position) = targets
-                .get(marker.0)
-                .and_then(|position| project(camera, camera_transform, *position))
+            && let Some(position) = attackers
+                .iter()
+                .filter_map(raider_position)
+                .nth(marker.0)
+                .and_then(|position| project(camera, camera_transform, position))
         {
             *node = rect(position.x - 16., position.y - 32., 32., 32.);
             *visible = Visibility::Inherited;
         }
     }
+}
+
+fn raider_position((transform, health): (&Transform, &crate::life::Vitality)) -> Option<Vec3> {
+    (health.state() == crate::life::LifeState::ActorAlive)
+        .then_some(transform.translation + Vec3::Y * 1.905)
+}
+
+#[test]
+fn dead_raiders_release_their_marker_before_despawn() {
+    let mut health = crate::life::Vitality::ordinary_actor(10, 10).unwrap();
+    let pose = Transform::from_translation(Vec3::X);
+    assert_eq!(
+        raider_position((&pose, &health)),
+        Some(Vec3::new(1., 1.905, 0.))
+    );
+    health
+        .apply(crate::life::ResolvedDamage::new(10).unwrap())
+        .unwrap();
+    assert_eq!(raider_position((&pose, &health)), None);
 }

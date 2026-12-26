@@ -6,7 +6,7 @@ use crate::{
     input::GameInput,
     interactions::{InteractionFocus, InteractionRejection},
     life::{LifeState, Vitality},
-    origins::PerkId,
+    origins::{ContentId, PerkId},
     player::Player,
     solo_revive::PerkInventory,
     weapons::{WeaponAction, WeaponInventory},
@@ -23,7 +23,10 @@ const MACHINES: [[f32; 3]; 6] = [
     [75.3872, -9.3472, -136.3472],
 ];
 #[derive(Component)]
-pub(crate) struct Machine(usize);
+pub(crate) struct Machine {
+    index: usize,
+    generator: Option<ContentId>,
+}
 #[derive(Component)]
 #[require(crate::animation::SceneClips)]
 struct MachineVisual {
@@ -157,7 +160,7 @@ fn setup(
     .collect();
     for (i, position) in MACHINES.iter().enumerate() {
         let mut entity = commands.spawn((
-            Machine(i),
+            Machine::new(i, &game),
             SessionEntity,
             Transform::from_translation(Vec3::from_array(*position)).with_rotation(
                 Quat::from_rotation_y([0_f32, 0., 210., 270., 315., 270.][i].to_radians()),
@@ -199,32 +202,60 @@ fn setup(
         ));
     }
 }
-fn powered(
-    state: &Wunderfizz,
-    game: &GameDefinition,
-    generators: &crate::generators::Generators,
-) -> bool {
-    powered_index(state.active, game, generators)
+impl Machine {
+    fn new(index: usize, game: &GameDefinition) -> Self {
+        let point = Vec3::from_array(MACHINES[index]);
+        let generator = game
+            .content
+            .generators
+            .iter()
+            .filter_map(|g| {
+                game.content
+                    .placements
+                    .iter()
+                    .find(|p| p.id == g.placement)
+                    .map(|p| (&g.id, Vec3::from_array(p.position).distance_squared(point)))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(id, _)| id.clone());
+        Self { index, generator }
+    }
+    fn powered(&self, generators: &crate::generators::Generators) -> bool {
+        self.generator
+            .as_ref()
+            .is_some_and(|id| generators.powered(id))
+    }
 }
-fn powered_index(
-    index: usize,
-    game: &GameDefinition,
-    generators: &crate::generators::Generators,
-) -> bool {
-    let point = Vec3::from_array(MACHINES[index]);
-    game.content
-        .generators
-        .iter()
-        .filter_map(|g| {
-            game.content
-                .placements
-                .iter()
-                .find(|p| p.id == g.placement)
-                .map(|p| (&g.id, Vec3::from_array(p.position).distance_squared(point)))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .is_some_and(|(id, _)| generators.powered(id))
+
+#[test]
+fn each_wunderfizz_site_tracks_its_nearest_generator_through_power_changes() {
+    use crate::generators::{Capture, GeneratorState, Generators};
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let machines: [_; MACHINES.len()] = std::array::from_fn(|index| Machine::new(index, &game));
+    for (active, name) in [
+        "tank_trench",
+        "church",
+        "nml_right",
+        "nml_left",
+        "mid_trench",
+        "start_bunker",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut generators = Generators::default();
+        let mut site = Capture::default();
+        site.state = GeneratorState::Active;
+        generators
+            .sites
+            .insert(ContentId(format!("generator.generator_{name}")), site);
+        for (index, machine) in machines.iter().enumerate() {
+            assert_eq!(machine.powered(&generators), index == active);
+        }
+    }
 }
+
 fn eligible(
     game: &GameDefinition,
     perks: &PerkInventory,
@@ -398,7 +429,8 @@ fn machine_presentation(
     let dt = time.delta_secs();
     for (entity, machine, pose, mut visual, mut scene_clips, mut player, mut graph) in &mut machines
     {
-        let active = state.active == machine.0 && !matches!(state.phase, BottlePhase::Moving(_));
+        let active =
+            state.active == machine.index && !matches!(state.phase, BottlePhase::Moving(_));
         let cycling = active
             && matches!(
                 state.phase,
@@ -463,7 +495,7 @@ fn machine_presentation(
                 &mut clips,
             );
         }
-        let light = if !powered_index(machine.0, &game, &generators) {
+        let light = if !machine.powered(&generators) {
             0
         } else if active {
             2
@@ -629,7 +661,8 @@ fn ball_visibility(
     mut bones: Query<(&Name, &mut Transform)>,
 ) {
     for (entity, machine) in &machines {
-        let active = machine.0 == state.active && !matches!(state.phase, BottlePhase::Moving(_));
+        let active =
+            machine.index == state.active && !matches!(state.phase, BottlePhase::Moving(_));
         for child in children.iter_descendants(entity) {
             if let Ok((name, mut pose)) = bones.get_mut(child)
                 && name.as_str() == "j_ball"
@@ -667,7 +700,7 @@ fn tick(
                     refund,
                 }
             } else if bear {
-                session.award(refund);
+                session.points = session.points.saturating_add(refund);
                 BottlePhase::Moving(10.)
             } else {
                 BottlePhase::Available {
@@ -717,13 +750,40 @@ fn tick(
             .is_ok_and(|p| p.owned.contains(perk) || p.owned.len() >= p.purchase_limit());
         if unavailable || *remaining <= 0. {
             if unavailable {
-                session.award(*refund);
+                session.points = session.points.saturating_add(*refund);
             }
             state.expired += 1;
             state.phase = BottlePhase::Idle;
         }
     }
 }
+
+#[test]
+fn wunderfizz_bear_returns_the_price_without_awarding_score() {
+    let mut session = Session::default();
+    session.award(1500);
+    let before = (session.points, session.score);
+    session.purchase(1500, || Ok(())).unwrap();
+    let mut app = App::new();
+    app.insert_resource(session)
+        .insert_resource(Wunderfizz {
+            phase: BottlePhase::Rolling {
+                owner: Entity::PLACEHOLDER,
+                perk: PerkId("perk.deadshot".into()),
+                remaining: 0.,
+                bear: true,
+                refund: 1500,
+            },
+            ..default()
+        })
+        .init_resource::<Time<Fixed>>()
+        .add_systems(Update, tick);
+    app.update();
+    app.update();
+    let session = app.world().resource::<Session>();
+    assert_eq!((session.points, session.score), before);
+}
+
 fn select_interaction(
     search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
@@ -733,7 +793,7 @@ fn select_interaction(
     for (entity, machine, pose) in &machines {
         let point = pose.translation + Vec3::Y * 1.2;
         if let Some(score) = search.visible(&spatial, point, 2.4, 0.8, 0.1) {
-            search.offer(entity, score, machine.0 != state.active);
+            search.offer(entity, score, machine.index != state.active);
         }
     }
 }
@@ -779,12 +839,12 @@ pub(crate) fn interact(
     let Some((_, machine, _)) = focus.target.and_then(|e| machines.get(e).ok()) else {
         return;
     };
-    let index = machine.0;
+    let index = machine.index;
     if index != state.active {
         focus.prompt = "Wunderfizz is at another location".into();
         return;
     }
-    if !powered(&state, &game, &generators) {
+    if !machine.powered(&generators) {
         focus.prompt = "Wunderfizz requires generator power".into();
         focus.rejection = Some(InteractionRejection::NoPower);
         return;

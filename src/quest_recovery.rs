@@ -133,7 +133,9 @@ fn spawn_plane(
         .id();
     presentation(commands, entity, "veh_t6_dlc_zm_biplane_lod0", game, server);
     if quest {
-        commands.entity(entity).insert(BloodRestricted);
+        commands
+            .entity(entity)
+            .insert((BloodRestricted, Visibility::Hidden, ColliderDisabled));
     } else {
         crate::native_fx::attach(
             commands,
@@ -278,9 +280,12 @@ fn movement(
 fn restricted_visibility(
     mut commands: Commands,
     effects: Res<crate::powerups::PowerupEffects>,
-    mut entities: Query<(Entity, &mut Visibility), With<BloodRestricted>>,
+    mut entities: Query<
+        (Entity, &mut Visibility, Has<ColliderDisabled>, Has<Plane>),
+        With<BloodRestricted>,
+    >,
     pilots: Query<
-        (&Vitality, Has<ColliderDisabled>),
+        &Vitality,
         (
             With<Pilot>,
             Without<PilotLanding>,
@@ -289,9 +294,11 @@ fn restricted_visibility(
     >,
     mut planes: Query<(Entity, &mut Plane)>,
 ) {
-    for (entity, mut visible) in &mut entities {
-        if let Ok((health, disabled)) = pilots.get(entity)
-            && health.state() == LifeState::ActorAlive
+    for (entity, mut visible, disabled, plane) in &mut entities {
+        if plane
+            || pilots
+                .get(entity)
+                .is_ok_and(|health| health.state() == LifeState::ActorAlive)
         {
             if effects.zombie_blood > 0. && disabled {
                 commands.entity(entity).remove::<ColliderDisabled>();
@@ -299,11 +306,11 @@ fn restricted_visibility(
                 commands.entity(entity).insert(ColliderDisabled);
             }
         }
-        *visible = if effects.zombie_blood > 0. {
+        visible.set_if_neq(if effects.zombie_blood > 0. {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
     }
     for (entity, mut plane) in &mut planes {
         if !plane.quest {
@@ -323,6 +330,44 @@ fn restricted_visibility(
         }
     }
 }
+
+#[test]
+fn the_quest_plane_is_shootable_only_during_zombie_blood() {
+    use crate::environment::support::{EnvironmentOwner, ShootableEnvironment, ShootableTargets};
+    use crate::powerups::PowerupEffects;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    world.init_resource::<PowerupEffects>();
+    let plane = world
+        .spawn((
+            Plane {
+                quest: true,
+                node: 0,
+                glow: None,
+            },
+            BloodRestricted,
+            Visibility::Inherited,
+            ShootableEnvironment,
+            EnvironmentOwner::Quest,
+            Collider::cuboid(6., 1.5, 4.),
+            GlobalTransform::IDENTITY,
+        ))
+        .id();
+    for seconds in [0., 1., 0.] {
+        world.resource_mut::<PowerupEffects>().zombie_blood = seconds;
+        world.run_system_once(restricted_visibility).unwrap();
+        let shootable = world
+            .run_system_once(move |targets: ShootableTargets| targets.contains(plane))
+            .unwrap();
+        assert_eq!(shootable, seconds > 0.);
+        assert_eq!(
+            world.get::<Visibility>(plane) == Some(&Visibility::Hidden),
+            seconds == 0.
+        );
+    }
+}
+
 fn observe(
     mut commands: Commands,
     time: Res<Time<Fixed>>,

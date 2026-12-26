@@ -118,6 +118,20 @@ fn visual(
             .insert(WorldAssetRoot(server.load(scene.clone())));
     }
 }
+
+fn shield_reachable(
+    spatial: &SpatialQuery,
+    eye: Vec3,
+    position: Vec3,
+    filter: &SpatialQueryFilter,
+) -> bool {
+    Dir3::new_and_length(position - eye).is_ok_and(|(direction, distance)| {
+        spatial
+            .cast_ray(eye, direction, distance, true, filter)
+            .is_none()
+    })
+}
+
 fn actions(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -152,6 +166,7 @@ fn actions(
     reserved: Query<(), With<crate::actions::HandReservation>>,
     mut damage: ResMut<DamageQueue>,
     query: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
 ) {
     let dt = time.delta_secs();
     state.melee_cooldown = (state.melee_cooldown - dt).max(0.);
@@ -227,13 +242,8 @@ fn actions(
             let facing = forward.with_y(0.).normalize_or_zero();
             let feet = pose.translation - Vec3::Y * player.height * 0.5;
             let start = feet + facing * 1.2 + Vec3::Y * 1.5;
-            let ground = query.cast_ray(
-                start,
-                Dir3::NEG_Y,
-                2.,
-                true,
-                &crate::environment::player_solids([owner]),
-            );
+            let filter = crate::environment::player_solids(std::iter::once(owner).chain(&sensors));
+            let ground = query.cast_ray(start, Dir3::NEG_Y, 2., true, &filter);
             if player.grounded
                 && let Some(hit) = ground
                 && hit.normal.y >= 0.7
@@ -244,13 +254,9 @@ fn actions(
                 if shields
                     .iter()
                     .all(|(_, p)| p.translation.distance_squared(position) >= 2.54_f32.powi(2))
+                    && shield_reachable(&query, player.eye(pose), position, &filter)
                     && query
-                        .shape_intersections(
-                            &shape,
-                            position,
-                            rotation,
-                            &crate::environment::player_solids([owner]),
-                        )
+                        .shape_intersections(&shape, position, rotation, &filter)
                         .is_empty()
                 {
                     if let Some(previous) = equipment.deployed_shield.take() {
@@ -358,6 +364,55 @@ fn actions(
         }
     }
 }
+
+#[test]
+fn shield_targets_stay_stable_until_the_closest_shield_changes() {
+    use crate::enemies::{EnemyGoal, Zombie};
+    use crate::rounds::{Gait, PopulationKind};
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let zombie = world
+        .spawn((
+            Zombie::new(
+                Vec3::ZERO,
+                crate::origins::ContentId("zombie".into()),
+                Gait::Walk,
+            ),
+            Transform::IDENTITY,
+            PopulationKind::Ordinary,
+        ))
+        .id();
+    let shield = |x| {
+        (
+            DeployedShield {
+                owner: Entity::PLACEHOLDER,
+            },
+            Vitality::ordinary_actor(1, 1).unwrap(),
+            Transform::from_xyz(x, 0., 0.),
+        )
+    };
+    let far = world.spawn(shield(4.)).id();
+    world.run_system_once(shield_targets).unwrap();
+    assert_eq!(world.get::<ShieldAggro>(zombie).unwrap().0, far);
+    world.clear_trackers();
+    world.run_system_once(shield_targets).unwrap();
+    assert!(
+        !world
+            .entity(zombie)
+            .get_ref::<EnemyGoal>()
+            .unwrap()
+            .is_changed()
+    );
+    let near = world.spawn(shield(2.)).id();
+    world.run_system_once(shield_targets).unwrap();
+    assert_eq!(world.get::<ShieldAggro>(zombie).unwrap().0, near);
+    world.despawn(near);
+    world.despawn(far);
+    world.run_system_once(shield_targets).unwrap();
+    assert!(world.get::<EnemyGoal>(zombie).is_none());
+    assert!(world.get::<ShieldAggro>(zombie).is_none());
+}
+
 pub(crate) fn shield_targets(
     mut commands: Commands,
     shields: Query<(Entity, &Transform, &Vitality), With<DeployedShield>>,
@@ -367,13 +422,18 @@ pub(crate) fn shield_targets(
             &Transform,
             &crate::rounds::PopulationKind,
             Option<&crate::enemies::EnemyGoal>,
-            Has<ShieldAggro>,
+            Option<&ShieldAggro>,
         ),
-        (With<crate::enemies::Zombie>, Without<crate::tank::TankChase>),
+        (
+            With<crate::enemies::Zombie>,
+            Without<crate::tank::TankChase>,
+        ),
     >,
 ) {
     for (entity, pose, kind, goal, assigned) in &enemies {
-        if *kind != crate::rounds::PopulationKind::Ordinary || (goal.is_some() && !assigned) {
+        if *kind != crate::rounds::PopulationKind::Ordinary
+            || (goal.is_some() && assigned.is_none())
+        {
             continue;
         }
         let selected = shields
@@ -388,6 +448,11 @@ pub(crate) fn shield_targets(
                     .total_cmp(&b.translation.distance_squared(pose.translation))
             });
         if let Some((shield, position, _)) = selected {
+            if assigned.is_some_and(|current| current.0 == shield)
+                && goal.is_some_and(|goal| goal.position == position.translation)
+            {
+                continue;
+            }
             commands.entity(entity).insert((
                 ShieldAggro(shield),
                 crate::enemies::EnemyGoal {
@@ -396,7 +461,7 @@ pub(crate) fn shield_targets(
                     radius: 1.65,
                 },
             ));
-        } else if assigned {
+        } else if assigned.is_some() {
             commands
                 .entity(entity)
                 .remove::<(ShieldAggro, crate::enemies::EnemyGoal)>();
@@ -409,7 +474,7 @@ fn drones(
     input: Res<GameInput>,
     query: SpatialQuery,
     players: Query<(Entity, &Player, &Transform, &Vitality), Without<Drone>>,
-    pickups: Query<(Entity, &crate::powerups::Pickup, &Transform), Without<Drone>>,
+    pickups: crate::powerups::DronePickups,
     mut drones: Query<
         (
             Entity,
@@ -479,19 +544,13 @@ fn drones(
         }
         let retrieval = if drone.revive.is_none() && !drone.returning && drone.quest_goal.is_none()
         {
-            owner.and_then(|(_, _, p, _)| {
+            owner.and_then(|(_, _, p, health)| {
                 pickups
-                    .iter()
-                    .filter(|(_, drop, t)| {
-                        drop.remaining > 0.
-                            && t.translation.distance_squared(p.translation) < 12.7_f32.powi(2)
+                    .in_range(p.translation, health.state())
+                    .min_by(|(_, a), (_, b)| {
+                        a.distance_squared(p.translation)
+                            .total_cmp(&b.distance_squared(p.translation))
                     })
-                    .min_by(|(_, _, a), (_, _, b)| {
-                        a.translation
-                            .distance_squared(p.translation)
-                            .total_cmp(&b.translation.distance_squared(p.translation))
-                    })
-                    .map(|(id, _, p)| (id, p.translation))
             })
         } else {
             None
@@ -655,6 +714,8 @@ fn drone_fire(
 }
 fn select_interaction(
     search: Res<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     shields: Query<(Entity, &Transform, &Vitality, &DeployedShield)>,
     players: Query<(&Player, &Transform, &BuildableInventory)>,
 ) {
@@ -667,8 +728,18 @@ fn select_interaction(
     let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
     for (entity, pose, health, shield) in &shields {
         let delta = pose.translation - body.translation;
-        if shield.owner == search.owner && health.state() == LifeState::ActorAlive
-            && delta.length_squared() <= 4. && delta.normalize_or_zero().dot(forward) >= 0.85
+        if shield.owner == search.owner
+            && health.state() == LifeState::ActorAlive
+            && delta.length_squared() <= 4.
+            && delta.normalize_or_zero().dot(forward) >= 0.85
+            && shield_reachable(
+                &spatial,
+                search.eye,
+                pose.translation,
+                &crate::environment::player_solids(
+                    [search.owner, entity].into_iter().chain(&sensors),
+                ),
+            )
         {
             let score = search.score(pose.translation);
             search.offer(entity, score, false);
@@ -717,10 +788,109 @@ pub(crate) fn collect_shield(
         focus.accepted += 1;
     }
 }
-fn cleanup(mut commands: Commands, shields: Query<(Entity, &Vitality), With<DeployedShield>>) {
-    for (entity, health) in &shields {
+
+#[test]
+fn destroying_a_shield_clears_only_its_own_inventory_link() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let owner = world.spawn(BuildableInventory::default()).id();
+    let mut broken = Vitality::ordinary_actor(1, 1).unwrap();
+    broken
+        .apply(crate::life::ResolvedDamage::new(1).unwrap())
+        .unwrap();
+    let first = world.spawn((DeployedShield { owner }, broken)).id();
+    world
+        .get_mut::<BuildableInventory>(owner)
+        .unwrap()
+        .deployed_shield = Some(first);
+    world.run_system_once(cleanup).unwrap();
+    assert!(world.get_entity(first).is_err());
+    assert_eq!(
+        world
+            .get::<BuildableInventory>(owner)
+            .unwrap()
+            .deployed_shield,
+        None
+    );
+    world.spawn((DeployedShield { owner }, broken));
+    let next = world
+        .spawn((
+            DeployedShield { owner },
+            Vitality::ordinary_actor(1, 1).unwrap(),
+        ))
+        .id();
+    world
+        .get_mut::<BuildableInventory>(owner)
+        .unwrap()
+        .deployed_shield = Some(next);
+    world.run_system_once(cleanup).unwrap();
+    assert_eq!(
+        world
+            .get::<BuildableInventory>(owner)
+            .unwrap()
+            .deployed_shield,
+        Some(next)
+    );
+}
+
+fn cleanup(
+    mut commands: Commands,
+    shields: Query<(Entity, &Vitality, &DeployedShield)>,
+    mut owners: Query<&mut BuildableInventory>,
+) {
+    for (entity, health, shield) in &shields {
         if health.state() != LifeState::ActorAlive {
+            if let Ok(mut inventory) = owners.get_mut(shield.owner)
+                && inventory.deployed_shield == Some(entity)
+            {
+                inventory.deployed_shield = None;
+            }
             commands.entity(entity).despawn();
         }
     }
+}
+
+#[test]
+fn shield_use_cannot_cross_a_thin_wall() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ));
+    app.finish();
+    let position = Vec3::NEG_Z * 1.2;
+    let shield = app
+        .world_mut()
+        .spawn((
+            RigidBody::Static,
+            Collider::cuboid(0.75, 1.2, 0.2),
+            Transform::from_translation(position),
+        ))
+        .id();
+    let reachable = |app: &mut App| {
+        app.update();
+        app.world_mut()
+            .run_system_once(move |query: SpatialQuery| {
+                shield_reachable(
+                    &query,
+                    Vec3::ZERO,
+                    position,
+                    &crate::environment::player_solids([shield]),
+                )
+            })
+            .unwrap()
+    };
+    app.update();
+    assert!(reachable(&mut app));
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(2., 2., 0.05),
+        Transform::from_xyz(0., 0., -0.6),
+    ));
+    assert!(!reachable(&mut app));
 }

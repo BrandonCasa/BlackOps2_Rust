@@ -342,7 +342,9 @@ pub fn cast(
 ) -> Option<ActorHit> {
     let hit = targets
         .iter()
-        .filter(|(_, health, _, _)| health.state() == LifeState::ActorAlive)
+        .filter(|(target, health, _, _)| {
+            *target != shooter && health.state() == LifeState::ActorAlive
+        })
         .filter_map(|(target, _, transform, hitboxes)| {
             hitboxes
                 .cast(transform, origin, direction, range)
@@ -363,6 +365,53 @@ pub fn cast(
         Some(hit)
     }
 }
+
+#[test]
+fn drone_shots_can_leave_the_shooters_own_hitboxes() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ));
+    app.finish();
+    let [shooter, target] = [Vec3::ZERO, Vec3::NEG_Z * 5.].map(|position| {
+        app.world_mut()
+            .spawn((
+                Vitality::ordinary_actor(200, 200).unwrap(),
+                Hitboxes::humanoid(0.8, 0.4),
+                Collider::sphere(0.4),
+                Transform::from_translation(position),
+            ))
+            .id()
+    });
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(
+            move |actors: RayTargets, surfaces: PenetrationSurfaces, query: SpatialQuery| {
+                let hit = cast(&actors, &query, shooter, Vec3::ZERO, Dir3::NEG_Z, 9.7536).unwrap();
+                assert_eq!(hit.target, target);
+                let trace = penetrating(
+                    &actors,
+                    &surfaces,
+                    &query,
+                    shooter,
+                    Vec3::ZERO,
+                    Dir3::NEG_Z,
+                    9.7536,
+                    None,
+                );
+                assert_eq!(trace.hits[0].0.target, target);
+            },
+        )
+        .unwrap();
+}
+
 pub fn melee(
     targets: &RayTargets,
     world: &SpatialQuery,
@@ -432,7 +481,9 @@ pub fn penetrating(
 ) -> BulletTrace {
     let mut actors: Vec<_> = targets
         .iter()
-        .filter(|(_, health, _, _)| health.state() == LifeState::ActorAlive)
+        .filter(|(target, health, _, _)| {
+            *target != shooter && health.state() == LifeState::ActorAlive
+        })
         .filter_map(|(target, _, pose, boxes)| {
             boxes
                 .cast(pose, origin, direction, range)
@@ -624,6 +675,7 @@ fn capture(
         let mut next = 0;
         for binding in &rig.bindings {
             let Ok(joint) = joints.get(binding.joint) else {
+                hitboxes.volumes.retain(|volume| volume.id != binding.id);
                 continue;
             };
             // Bounds use Y-up metres. OAT joint offsets use native inches.
@@ -637,7 +689,10 @@ fn capture(
             let bounds = binding.bounds.map(Vec3::from_array);
             let center = (bounds[0] + bounds[1]) * 0.5;
             let start = bone.transform_point3(center);
-            if !start.is_finite() {
+            // Native ray tests invert the joint transform. A collapsed joint
+            // must also lose the volume captured before it was hidden.
+            if !start.is_finite() || bone.matrix3.determinant() == 0. {
+                hitboxes.volumes.retain(|volume| volume.id != binding.id);
                 continue;
             }
             let native = Some(NativeVolume {
@@ -746,4 +801,50 @@ fn capture_tracks_late_joints_without_reordering_or_duplicating_volumes() {
     assert_eq!(volumes.len(), 2);
     assert_eq!(volumes[0].start, Vec3::X);
     assert_eq!(volumes[1].start, Vec3::Z);
+}
+
+#[test]
+fn a_removed_or_collapsed_joint_cannot_leave_a_stale_hitbox() {
+    let mut app = App::new();
+    app.add_plugins(HitRegionsPlugin);
+    let owner = app
+        .world_mut()
+        .spawn((
+            GlobalTransform::IDENTITY,
+            SkeletalReady,
+            Hitboxes::default(),
+        ))
+        .id();
+    let joint = app.world_mut().spawn(GlobalTransform::IDENTITY).id();
+    app.world_mut().spawn(HitRig {
+        owner,
+        active: true,
+        bindings: vec![HitBinding {
+            id: "arm".into(),
+            region: HitRegion::RightArm,
+            joint,
+            bounds: [[-0.1; 3], [0.1; 3]],
+            sphere: [0., 0., 0., 0.03],
+        }],
+    });
+    for (pose, expected) in [
+        (Some(GlobalTransform::IDENTITY), 1),
+        (None, 0),
+        (Some(GlobalTransform::IDENTITY), 1),
+        (Some(GlobalTransform::from_scale(Vec3::ZERO)), 0),
+        (Some(GlobalTransform::IDENTITY), 1),
+    ] {
+        if let Some(pose) = pose {
+            app.world_mut().entity_mut(joint).insert(pose);
+        } else {
+            app.world_mut()
+                .entity_mut(joint)
+                .remove::<GlobalTransform>();
+        }
+        app.update();
+        assert_eq!(
+            app.world().get::<Hitboxes>(owner).unwrap().volumes.len(),
+            expected
+        );
+    }
 }

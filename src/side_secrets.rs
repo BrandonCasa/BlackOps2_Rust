@@ -456,13 +456,47 @@ fn interact(
         music.0 = Some(entity);
     }
 }
+
+fn aiming_with_dsr_scope(
+    input: &crate::input::GameInput,
+    inventory: &crate::weapons::WeaponInventory,
+) -> bool {
+    input.ads
+        && inventory
+            .active()
+            .is_some_and(|w| w.definition.0.contains("dsr50"))
+        && inventory.attachment() != "is"
+}
+
+#[test]
+fn church_scare_uses_the_aim_toggle_and_requires_a_scope() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let dsr = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
+        .unwrap();
+    let mut inventory = crate::weapons::WeaponInventory::default();
+    inventory.grant(dsr).unwrap();
+    let mut input = crate::input::GameInput::default();
+    assert!(!aiming_with_dsr_scope(&input, &inventory));
+    input.ads = true;
+    assert!(aiming_with_dsr_scope(&input, &inventory));
+    inventory.set_attachment(&dsr.id, Some("is".into()));
+    assert!(!aiming_with_dsr_scope(&input, &inventory));
+}
+
 fn tick(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
     zone: Res<crate::access::CurrentZone>,
-    actions: Res<crate::input::Actions>,
+    input: Res<crate::input::GameInput>,
     mut state: ResMut<Secrets>,
     mut music: ResMut<crate::audio::MusicOverride>,
     mut events: MessageReader<crate::audio::PlaybackEvent>,
@@ -568,10 +602,10 @@ fn tick(
     let Ok((owner, player, pose, inventory)) = players.single() else {
         return;
     };
-    let held = actions.state(crate::input::Action::Aim).held;
+    let aiming = aiming_with_dsr_scope(&input, inventory);
     if state.scare_seconds > 0. {
         state.scare_seconds -= dt;
-        if state.scare_seconds <= 0. || !held {
+        if state.scare_seconds <= 0. || !aiming {
             state.scare_seconds = 0.;
             for entity in &scares {
                 commands.entity(entity).despawn();
@@ -581,15 +615,11 @@ fn tick(
     if state.scared {
         return;
     }
-    let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
+    let eye = player.eye(pose);
     let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
-    state.aiming = if held { state.aiming + dt } else { 0. };
-    let valid = held
-        && state.aiming >= 1.25
-        && inventory
-            .active()
-            .is_some_and(|w| w.definition.0.contains("dsr50"))
-        && inventory.attachment() != "is"
+    state.aiming = if aiming { state.aiming + dt } else { 0. };
+    let valid = state.aiming >= 1.25
+        && inventory.ads == 1.
         && zone.0.as_ref().is_some_and(|z| z.0.ends_with("nml_18"))
         && forward.dot((Vec3::new(30.0228, 25.4, 59.5884) - eye).normalize_or_zero()) > 0.998;
     if !valid || crate::audio::resolve_alias(&game, "zmb_easteregg_scarydog").is_none() {

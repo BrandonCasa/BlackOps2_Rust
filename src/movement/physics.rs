@@ -167,10 +167,7 @@ impl PhysicsTuning {
             let wish_speed = 4000. * 0.0254;
             let addition = (wish_speed - velocity.dot(direction)).max(0.);
             velocity += direction * addition.min(2. * wish_speed * dt);
-            let cap = 500. * 0.0254;
-            if velocity.length() > 500. * 500. * 0.0254 {
-                velocity = velocity.normalize_or_zero() * cap;
-            }
+            velocity = velocity.clamp_length_max(500. * crate::assets::SOURCE_UNIT_METERS);
         }
         velocity
     }
@@ -191,6 +188,26 @@ impl PhysicsTuning {
                 + self.step_speed_min
         }
     }
+}
+
+#[test]
+fn slick_slope_acceleration_stops_at_the_slide_speed_cap() {
+    let tuning = PhysicsTuning::default();
+    let slope = Vec3::new(0.6, 0.8, 0.);
+    let mut velocity = Vec3::ZERO;
+    for _ in 0..60 {
+        velocity = tuning.velocity(
+            velocity,
+            Vec3::ZERO,
+            Some(slope),
+            false,
+            false,
+            true,
+            false,
+            1. / 60.,
+        );
+    }
+    assert!(velocity.abs_diff_eq(Vec3::X * 12.7, 1e-5));
 }
 
 pub fn ground_velocity(velocity: Vec3, normal: Vec3) -> Vec3 {

@@ -90,7 +90,10 @@ impl Default for SoulBoxGlow {
 }
 impl SoulBoxGlow {
     fn queue(&mut self, delay: f32, active: bool) {
-        self.pending.push((self.elapsed + delay, active));
+        // A stomp or completion supersedes any delayed first-soul glow.
+        let when = self.elapsed + delay;
+        self.pending.retain(|(time, _)| *time < when);
+        self.pending.push((when, active));
     }
 
     fn advance(
@@ -100,7 +103,6 @@ impl SoulBoxGlow {
     ) -> Vec<bool> {
         self.ramps.retain_mut(|ramp| ramp.tick(dt, inputs));
         self.elapsed += dt;
-        self.pending.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut changed = Vec::new();
         while self
             .pending
@@ -120,6 +122,25 @@ impl SoulBoxGlow {
         changed
     }
 }
+#[test]
+fn a_reset_during_the_first_soul_delay_keeps_the_chest_dark() {
+    let mut glow = SoulBoxGlow::default();
+    let mut inputs = default();
+    assert_eq!(glow.advance(2., &mut inputs), [true, false]);
+
+    glow.queue(1., true);
+    glow.advance(0.25, &mut inputs);
+    glow.queue(0., false);
+    assert!(glow.advance(1., &mut inputs).is_empty());
+    assert!(!glow.active);
+
+    glow.queue(1., true);
+    assert_eq!(glow.advance(1., &mut inputs), [true]);
+    glow.queue(0., false);
+    glow.queue(1., true);
+    assert_eq!(glow.advance(1., &mut inputs), [false, true]);
+}
+
 pub struct RitualPlugin;
 impl Plugin for RitualPlugin {
     fn build(&self, app: &mut App) {
@@ -354,6 +375,7 @@ pub(crate) fn claim(
             &crate::solo_revive::PerkInventory,
             &mut IronFists,
             Has<crate::perks::PerkDrinking>,
+            Has<crate::actions::HandReservation>,
         ),
         With<Player>,
     >,
@@ -361,7 +383,7 @@ pub(crate) fn claim(
     if !input.use_held {
         rituals.latched = false;
     }
-    let Ok((owner, player, pose, health, mut inventory, perks, mut fists, drinking)) =
+    let Ok((owner, player, pose, health, mut inventory, perks, mut fists, drinking, reserved)) =
         players.single_mut()
     else {
         return;
@@ -396,7 +418,7 @@ pub(crate) fn claim(
         return;
     }
     rituals.latched = true;
-    if inventory.action != WeaponAction::Ready || drinking {
+    if inventory.action != WeaponAction::Ready || drinking || reserved {
         focus.rejection = Some(InteractionRejection::Busy);
         return;
     }
@@ -456,6 +478,62 @@ pub(crate) fn claim(
         focus.rejection = Some(InteractionRejection::Unavailable);
     }
 }
+
+#[test]
+fn claiming_a_reward_cannot_interrupt_a_station_animation() {
+    use crate::actions::{HandAction, HandReservation};
+    use crate::life::PlayerLethalPolicy;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(crate::origins::read::<GameDefinition>(
+            std::path::Path::new("gameplay/origins/game.json"),
+        ))
+        .init_resource::<Session>()
+        .init_resource::<crate::input::ControlSettings>()
+        .init_resource::<InteractionFocus>()
+        .init_resource::<GameInput>()
+        .insert_resource(Rituals {
+            chests: 4,
+            ..default()
+        })
+        .add_systems(Update, claim);
+    let world = app.world_mut();
+    let chest = world.spawn((ChallengeBox, Transform::IDENTITY)).id();
+    world.resource_mut::<InteractionFocus>().target = Some(chest);
+    world.resource_mut::<GameInput>().use_held = true;
+    let owner = world
+        .spawn((
+            Player {
+                yaw: 0.,
+                pitch: 0.,
+                velocity: Vec3::ZERO,
+                height: 2.,
+                grounded: true,
+                crouched: false,
+                prone: false,
+                eye_height: 1.,
+            },
+            Transform::IDENTITY,
+            Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
+            WeaponInventory::default(),
+            IronFists::default(),
+            HandReservation::timed(HandAction::Station, 1.),
+        ))
+        .id();
+    app.update();
+    let world = app.world();
+    assert_eq!(
+        world.resource::<InteractionFocus>().rejection,
+        Some(InteractionRejection::Busy)
+    );
+    assert!(!world.resource::<Rituals>().claimed[3]);
+    assert_eq!(
+        world.get::<HandReservation>(owner).unwrap().action,
+        HandAction::Station
+    );
+}
+
 fn punches(
     mut rituals: ResMut<Rituals>,
     mut players: Query<(&Vitality, &mut WeaponInventory, &mut IronFists)>,

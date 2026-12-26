@@ -440,7 +440,6 @@ fn update(
         return;
     };
     let weapon = inventory.definition(&game.content.weapons);
-    let held = inventory.active();
     let notice = raids
         .target
         .as_ref()
@@ -500,10 +499,7 @@ fn update(
                 localized(&game, "ZOMBIE_REVIVING", "Reviving").into()
             }),
             Field::Reload => {
-                if held.is_some_and(|w| w.magazine <= 2)
-                    && inventory.action == crate::weapons::WeaponAction::Ready
-                    && weapon.is_some_and(|w| inventory.reserve(w) > 0)
-                {
+                if weapon.is_some_and(|w| needs_reload(inventory, w)) {
                     format!(
                         "{} {}",
                         settings.label(crate::input::Action::Reload),
@@ -621,6 +617,62 @@ fn update(
     }
 }
 
+fn needs_reload(
+    inventory: &crate::weapons::WeaponInventory,
+    weapon: &crate::origins::WeaponDefinition,
+) -> bool {
+    let Some(held) = inventory.active() else {
+        return false;
+    };
+    let low = |rounds, left| {
+        rounds <= 2 && rounds < weapon.magazine && inventory.hand_reload_timing(left).is_none()
+    };
+    inventory.action == crate::weapons::WeaponAction::Ready
+        && (low(held.magazine, false) || held.left_magazine.is_some_and(|rounds| low(rounds, true)))
+        && inventory.reserve(weapon) > 0
+}
+
+#[test]
+fn reload_hint_requires_a_low_magazine_that_can_accept_rounds() {
+    use crate::weapons::{WeaponIntent, WeaponInventory};
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let find = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    let launcher = find("weapon.gl_type95_zm");
+    assert!(!needs_reload(
+        &WeaponInventory::temporary(launcher, 1),
+        launcher
+    ));
+
+    let dual = find("weapon.fivesevendw_zm");
+    let mut inventory = WeaponInventory::temporary(dual, 2);
+    for _ in 0..dual.magazine - 2 {
+        inventory.tick(
+            dual.fire_interval + 0.01,
+            WeaponIntent {
+                secondary_pressed: true,
+                ..default()
+            },
+            &weapons,
+        );
+    }
+    assert_eq!(inventory.active().unwrap().left_magazine, Some(2));
+    assert!(needs_reload(&inventory, dual));
+    inventory.tick(
+        dual.fire_interval + 0.01,
+        WeaponIntent {
+            reload: true,
+            ..default()
+        },
+        &weapons,
+    );
+    assert!(!needs_reload(&inventory, dual));
+}
+
 pub(super) fn localized<'a>(game: &'a GameDefinition, key: &str, fallback: &'a str) -> &'a str {
     game.content
         .localized_strings
@@ -671,7 +723,8 @@ fn icons(
     let (Some(game), Ok((owner, inventory, perks))) = (game, players.single()) else {
         return;
     };
-    if cache.player != Some(owner) {
+    let new_player = cache.player != Some(owner);
+    if new_player {
         *cache = HudCache {
             player: Some(owner),
             ..default()
@@ -729,7 +782,8 @@ fn icons(
         } else {
             false
         };
-        if !changed {
+        // HUD roots outlive the session, even when the new inventory is empty.
+        if !new_player && !changed {
             continue;
         }
         if let Some(children) = children {
@@ -900,6 +954,48 @@ fn icons(
     }
 }
 
+#[test]
+fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(game)
+        .insert_resource(State::new(GameState::Playing))
+        .init_resource::<Session>()
+        .init_resource::<crate::powerups::PowerupEffects>()
+        .insert_resource(HudCache {
+            player: Some(Entity::PLACEHOLDER),
+            perks: vec!["old".into()],
+            ammo: "8/40".into(),
+            ..default()
+        })
+        .add_systems(Update, icons);
+    let world = app.world_mut();
+    world.spawn((
+        Player {
+            yaw: 0.,
+            pitch: 0.,
+            velocity: Vec3::ZERO,
+            height: 1.8,
+            grounded: true,
+            crouched: false,
+            prone: false,
+            eye_height: 1.6,
+        },
+        crate::weapons::WeaponInventory::default(),
+    ));
+    let perks = world.spawn(PerkRow).id();
+    let ammo = world.spawn(Ammo).id();
+    let icons = [perks, ammo].map(|root| world.spawn(ChildOf(root)).id());
+    app.update();
+    assert!(
+        icons
+            .into_iter()
+            .all(|icon| app.world().get_entity(icon).is_err())
+    );
+}
+
 fn round_animation(
     cache: Res<HudCache>,
     mut roots: Query<(&mut Node, &mut SafeAnchor), (With<RoundMarks>, Without<RoundDigit>)>,
@@ -1020,7 +1116,13 @@ fn combat_feedback(
     cameras: Query<&Projection, With<crate::rendering::GameCamera>>,
     mut weapon_labels: Query<(&Field, &mut NativeText), Without<PointChange>>,
     mut changes: Query<
-        (Entity, &mut PointChange, &mut NativeText, &mut Node),
+        (
+            Entity,
+            &mut PointChange,
+            &mut NativeText,
+            &mut Node,
+            &mut SafeAnchor,
+        ),
         Without<CrosshairArm>,
     >,
 ) {
@@ -1149,21 +1251,47 @@ fn combat_feedback(
                     } else {
                         Color::linear_rgb(0.21, 0., 0.)
                     }),
+                    SafeAnchor::right(1102.),
                     rect(1102., 550., 120., 30.),
                 ));
             });
         }
     }
     cache.points = Some(session.points);
-    for (entity, mut change, mut text, mut node) in &mut changes {
+    for (entity, mut change, mut text, mut node, mut anchor) in &mut changes {
         change.remaining -= time.delta_secs();
-        node.left = px(1102. + change.motion.x * (1. - change.remaining / 0.9));
+        anchor.x = 1102. + change.motion.x * (1. - change.remaining / 0.9);
         node.top = px(550. + change.motion.y * (1. - change.remaining / 0.9));
         text.color.set_alpha((change.remaining / 0.3).clamp(0., 1.));
         if change.remaining <= 0. || **state != GameState::Playing {
             commands.entity(entity).despawn();
         }
     }
+}
+
+#[test]
+fn floating_point_changes_follow_the_right_aligned_score() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(State::new(GameState::Playing))
+        .insert_resource(Session {
+            points: 500,
+            ..default()
+        })
+        .insert_resource(HudCache {
+            points: Some(450),
+            ..default()
+        })
+        .add_message::<crate::damage::DamageApplied>()
+        .add_systems(Update, combat_feedback);
+    app.world_mut().spawn(HudRoot);
+    app.update();
+    let world = app.world_mut();
+    let anchor = world
+        .query_filtered::<&SafeAnchor, With<PointChange>>()
+        .single(world)
+        .unwrap();
+    assert_eq!((anchor.x, anchor.side), (1102., 1.));
 }
 
 fn powerup_notices(

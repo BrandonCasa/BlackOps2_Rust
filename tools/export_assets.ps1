@@ -1,7 +1,7 @@
 #requires -Version 7.0
 [CmdletBinding()]
 param(
-    [string]$GameDir = (Join-Path ${env:ProgramFiles(x86)} 'Steam/steamapps/common/Call of Duty Black Ops II'),
+    [string]$GameDir,
     [string[]]$Map = @('origins'),
     [switch]$SkipOat,
     [switch]$GameplayOnly
@@ -42,6 +42,11 @@ if ($GameplayOnly) {
         if ($LASTEXITCODE -ne 0) { throw "Gameplay refresh failed for $key." }
     }
     return
+}
+
+if (!$GameDir) {
+    if (!${env:ProgramFiles(x86)}) { throw 'Specify the BO2 installation with -GameDir.' }
+    $GameDir = Join-Path ${env:ProgramFiles(x86)} 'Steam/steamapps/common/Call of Duty Black Ops II'
 }
 
 $shared = 'code_post_gfx_zm', 'common_zm', 'patch_zm'

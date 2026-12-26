@@ -18,7 +18,7 @@ use bevy::{
 
 const PAGE_SIZE: usize = 8;
 #[derive(Resource)]
-struct MenuFont(Handle<Font>);
+pub(crate) struct MenuFont(pub(crate) Handle<Font>);
 
 fn units(value: f32) -> Val {
     vh(value / 7.2)
@@ -629,26 +629,30 @@ pub(crate) fn navigate(
             );
         }
     }
-    if mouse.just_pressed(MouseButton::Right) {
-        let choice = choices[selected];
-        if matches!(
-            choice,
+    if mouse.just_pressed(MouseButton::Right)
+        && let Some((row, _)) = rows.iter().find(|(_, hovered)| hovered.0)
+        && matches!(
+            row.choice,
             Choice::Sensitivity
                 | Choice::AdsSensitivity
                 | Choice::Renderer
                 | Choice::Dlss
                 | Choice::Reconstruction
-        ) {
-            activate(
-                choice,
-                -1.,
-                &mut menu,
-                &mut settings,
-                &mut next,
-                &mut store,
-                &mut audio,
-            );
-        }
+                | Choice::Master
+                | Choice::Music
+                | Choice::Effects
+                | Choice::Dialogue
+        )
+    {
+        activate(
+            row.choice,
+            -1.,
+            &mut menu,
+            &mut settings,
+            &mut next,
+            &mut store,
+            &mut audio,
+        );
     }
     for (row, hovered) in &rows {
         if hovered.is_changed() && hovered.0 {
@@ -689,7 +693,7 @@ fn pointer_activate(
 
 fn capture(
     state: Res<State<GameState>>,
-    held: Res<ButtonInput<KeyCode>>,
+    mut held: ResMut<ButtonInput<KeyCode>>,
     mut menu: ResMut<ControlMenu>,
     mut settings: ResMut<ControlSettings>,
     mut keys: MessageReader<KeyboardInput>,
@@ -727,6 +731,10 @@ fn capture(
         return;
     };
     menu.handled_input = key.is_some() || button.is_some() || scroll.is_some();
+    if let Some(key) = key {
+        // A rejected binding must not trigger its shortcut in Update.
+        held.clear_just_pressed(key);
+    }
     if key == Some(KeyCode::Escape) {
         menu.capturing = None;
         menu.notice = "Binding unchanged.".into();
@@ -748,6 +756,57 @@ fn capture(
         Err(error) => menu.notice = error,
     }
 }
+#[test]
+fn reserved_shortcuts_do_not_fire_during_binding_capture() {
+    use bevy::input::{ButtonState, keyboard::Key};
+
+    let mut app = App::new();
+    app.insert_resource(State::new(GameState::Paused))
+        .insert_resource(ControlMenu {
+            capturing: Some(Action::Jump),
+            ..default()
+        })
+        .init_resource::<ControlSettings>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_message::<KeyboardInput>()
+        .add_message::<MouseButtonInput>()
+        .add_message::<MouseWheel>()
+        .add_systems(PreUpdate, capture);
+    for key in [
+        KeyCode::F1,
+        KeyCode::F2,
+        KeyCode::F3,
+        KeyCode::F4,
+        KeyCode::F10,
+        KeyCode::F11,
+    ] {
+        let world = app.world_mut();
+        world.resource_mut::<ButtonInput<KeyCode>>().press(key);
+        world.write_message(KeyboardInput {
+            key_code: key,
+            logical_key: Key::F1,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(key)
+        );
+        assert_eq!(
+            app.world().resource::<ControlMenu>().capturing,
+            Some(Action::Jump)
+        );
+    }
+    assert_eq!(
+        app.world().resource::<ControlSettings>().bindings[&Action::Jump],
+        [Binding::Key(KeyCode::Space)]
+    );
+}
+
 fn labels(
     menu: Res<ControlMenu>,
     settings: Res<ControlSettings>,
@@ -800,4 +859,37 @@ fn labels(
             text.0 = value;
         }
     }
+}
+
+#[test]
+fn right_click_turns_down_only_the_hovered_volume() {
+    use crate::audio::AudioSettings;
+    let mut app = App::new();
+    let (settings, store) = SettingsStore::load(None);
+    app.insert_resource(settings)
+        .insert_resource(store)
+        .init_resource::<NextState<GameState>>()
+        .init_resource::<AudioSettings>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .insert_resource(ControlMenu {
+            tab: Some(Tab::Audio),
+            ..default()
+        })
+        .add_message::<crate::frontend::FrontendAction>()
+        .add_systems(Update, navigate);
+    app.world_mut().spawn((
+        MenuRow {
+            index: 2,
+            choice: Choice::Effects,
+        },
+        Hovered(true),
+    ));
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Right);
+    app.update();
+    let audio = app.world().resource::<AudioSettings>();
+    assert_eq!(audio.effects, 0.95);
+    assert_eq!(audio.master, 1.);
 }

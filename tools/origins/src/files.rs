@@ -6,31 +6,9 @@ use std::{
     path::Path,
 };
 
-// A single authored JSON can be tens of megabytes. Avoid loading two
-// complete copies just to decide whether to update the staged file.
-pub(super) fn matches_file(source: &Path, dest: &Path) -> io::Result<bool> {
-    let mut old = match fs::File::open(dest) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(err),
-    };
-    let mut new = fs::File::open(source)?;
-    if new.metadata()?.len() != old.metadata()?.len() {
-        return Ok(false);
-    }
-    let mut a = [0; 64 * 1024];
-    let mut b = [0; 64 * 1024];
-    loop {
-        let n = new.read(&mut a)?;
-        if n == 0 {
-            return Ok(true);
-        }
-        old.read_exact(&mut b[..n])?;
-        if a[..n] != b[..n] {
-            return Ok(false);
-        }
-    }
-}
+#[path = "compare.rs"]
+mod compare;
+pub(super) use compare::matches_file;
 
 // Replace the directory entry only after a complete copy. In particular,
 // never truncate another project's hard-linked file.
@@ -63,7 +41,12 @@ pub(super) fn link(source: &Path, dest: &Path) -> Result<()> {
         if err.kind() != io::ErrorKind::NotFound {
             return Err(err.into());
         }
-        junction::create(source, dest)
+        #[cfg(windows)]
+        use junction::create as link_directory;
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as link_directory;
+
+        link_directory(source, dest)
             .with_context(|| format!("linking {} to {}", dest.display(), source.display()))?;
     }
     let source = source.canonicalize()?;

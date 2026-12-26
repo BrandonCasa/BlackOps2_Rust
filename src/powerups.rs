@@ -38,6 +38,90 @@ pub struct Pickup {
     pub definition: usize,
     pub remaining: f32,
 }
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct DronePickups<'w, 's> {
+    game: Res<'w, GameDefinition>,
+    pickups: Query<
+        'w,
+        's,
+        (Entity, &'static Pickup, &'static Transform),
+        (
+            Without<crate::buildables::Drone>,
+            Without<crate::environment::digging::RisingPickup>,
+        ),
+    >,
+}
+impl DronePickups<'_, '_> {
+    pub(crate) fn in_range(
+        &self,
+        owner: Vec3,
+        life: LifeState,
+    ) -> impl Iterator<Item = (Entity, Vec3)> + '_ {
+        self.pickups
+            .iter()
+            .filter_map(move |(entity, pickup, pose)| {
+                if pickup.remaining <= 0.
+                    || pose.translation.distance_squared(owner) >= 12.7_f32.powi(2)
+                {
+                    return None;
+                }
+                let powerup = self.game.content.powerups.get(pickup.definition)?;
+                PickupKind::from_id(&powerup.id.0)?
+                    .accepts(life)
+                    .then_some((entity, pose.translation))
+            })
+    }
+}
+
+#[test]
+fn drone_targets_only_drops_its_owner_can_collect() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let pickup = |id: &str| {
+        let definition = game
+            .content
+            .powerups
+            .iter()
+            .position(|p| p.id.0 == id)
+            .unwrap();
+        (
+            Pickup {
+                definition,
+                remaining: 10.,
+            },
+            Transform::IDENTITY,
+        )
+    };
+    let hidden = world
+        .spawn((
+            pickup("powerup.nuke"),
+            crate::environment::digging::RisingPickup {
+                remaining: 0.6,
+                position: Vec3::Y,
+                depth: 1.,
+                duration: 0.6,
+            },
+        ))
+        .id();
+    let visible = world.spawn(pickup("powerup.zombie_blood")).id();
+    world.insert_resource(game);
+    let query = |life| move |drops: DronePickups| drops.in_range(Vec3::ZERO, life).next();
+    let standing = world.run_system_once(query(LifeState::Standing)).unwrap();
+    assert_eq!(standing, Some((visible, Vec3::ZERO)));
+    assert_eq!(
+        world.run_system_once(query(LifeState::Downed)).unwrap(),
+        None
+    );
+    world
+        .entity_mut(hidden)
+        .remove::<crate::environment::digging::RisingPickup>();
+    let eligible = world.run_system_once(query(LifeState::Downed)).unwrap();
+    assert_eq!(eligible, Some((hidden, Vec3::ZERO)));
+}
+
 #[derive(Resource)]
 pub struct Drops {
     #[cfg(feature = "dev-tools")]
@@ -679,7 +763,13 @@ fn detonate(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut waves: Query<(Entity, &mut Nuke)>,
-    enemies: Query<(Entity, &Transform, &Vitality), With<Zombie>>,
+    enemies: Query<
+        (Entity, &Transform, &Vitality),
+        (
+            With<Zombie>,
+            Without<crate::quest_recovery::BloodRestricted>,
+        ),
+    >,
     panzers: Query<(), With<crate::panzer::Panzer>>,
     mut queue: ResMut<DamageQueue>,
     mut session: ResMut<Session>,
@@ -762,6 +852,46 @@ fn detonate(
         session.award(400 * effects.multiplier());
         commands.entity(entity).despawn();
     }
+}
+
+#[test]
+fn nuke_does_not_claim_the_zombie_blood_pilot() {
+    let mut app = App::new();
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    app.insert_resource(game)
+        .init_resource::<Time<Fixed>>()
+        .init_resource::<Session>()
+        .init_resource::<PowerupEffects>()
+        .init_resource::<DamageQueue>()
+        .add_systems(Update, detonate);
+    let spawn = |world: &mut World| {
+        world
+            .spawn((
+                Zombie::new(
+                    Vec3::ZERO,
+                    crate::origins::ContentId("test".into()),
+                    crate::rounds::Gait::Walk,
+                ),
+                Transform::IDENTITY,
+                Vitality::ordinary_actor(100, 100).unwrap(),
+            ))
+            .id()
+    };
+    let pilot = spawn(app.world_mut());
+    app.world_mut()
+        .entity_mut(pilot)
+        .insert(crate::quest_recovery::BloodRestricted);
+    let ordinary = spawn(app.world_mut());
+    app.world_mut().spawn(Nuke {
+        owner: Entity::PLACEHOLDER,
+        origin: Vec3::ZERO,
+        remaining: 0.,
+        targets: None,
+    });
+    app.update();
+    assert!(app.world().get::<NukeTarget>(pilot).is_none());
+    assert!(app.world().get::<NukeTarget>(ordinary).is_some());
 }
 
 #[test]

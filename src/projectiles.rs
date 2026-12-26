@@ -426,31 +426,38 @@ pub(crate) fn flight(
         projectile.velocity.y -= gravity_step;
         let distance = delta.length();
         let direction = Dir3::new(delta).unwrap_or(direction);
-        let actor = crate::hit_regions::cast(
-            &targets,
-            &query,
-            projectile.owner,
-            pose.translation,
-            direction,
-            distance,
-        );
-        let solid = query.cast_shape_predicate(
-            shape.get_or_insert_with(|| Collider::sphere(PROJECTILE_RADIUS)),
-            pose.translation,
-            Quat::IDENTITY,
-            direction,
-            &ShapeCastConfig::from_max_distance(distance),
-            &crate::environment::solids([]),
-            &|candidate| candidate != projectile.owner && !targets.contains(candidate),
-        );
-        let environment = crate::environment::support::cast(
-            &environmental,
-            &query,
-            projectile.owner,
-            pose.translation,
-            direction,
-            distance,
-        );
+        // A bounce schedules detonation at the contact point on this tick.
+        // The reflected velocity orients the explosion but adds no flight segment.
+        let (actor, solid, environment) = if projectile.detonate {
+            (None, None, None)
+        } else {
+            let actor = crate::hit_regions::cast(
+                &targets,
+                &query,
+                projectile.owner,
+                pose.translation,
+                direction,
+                distance,
+            );
+            let solid = query.cast_shape_predicate(
+                shape.get_or_insert_with(|| Collider::sphere(PROJECTILE_RADIUS)),
+                pose.translation,
+                Quat::IDENTITY,
+                direction,
+                &ShapeCastConfig::from_max_distance(distance),
+                &crate::environment::solids([]),
+                &|candidate| candidate != projectile.owner && !targets.contains(candidate),
+            );
+            let environment = crate::environment::support::cast(
+                &environmental,
+                &query,
+                projectile.owner,
+                pose.translation,
+                direction,
+                distance,
+            );
+            (actor, solid, environment)
+        };
         let solid_distance = solid.map_or(f32::INFINITY, |hit| hit.distance);
         let actor_distance = actor.map_or(f32::INFINITY, |hit| hit.hit.distance);
         let environment_distance = environment.map_or(f32::INFINITY, |(_, distance)| distance);
@@ -476,7 +483,7 @@ pub(crate) fn flight(
             }
         }
         let wind_blast = matches!(projectile.flight, Flight::WindCone { .. });
-        if !wind_blast {
+        if !wind_blast && !projectile.detonate {
             crate::environment::support::trace_damage(
                 &trigger_targets,
                 (game.map == crate::maps::MapId::Origins).then_some(&query),
@@ -719,5 +726,82 @@ fn remote_revive(
                 crate::audio::SoundSource::attached(player),
             );
         }
+    }
+}
+
+#[test]
+fn a_bounced_launcher_round_explodes_without_a_second_direct_hit_trace() {
+    use bevy::ecs::system::RunSystemOnce;
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+
+    let root = std::path::Path::new("gameplay/origins");
+    let mut game: GameDefinition = crate::origins::read(&root.join("game.json"));
+    let Catalog { weapons } = crate::origins::read(&root.join("weapons.json"));
+    game.content.weapons = weapons;
+    let weapon_index = game
+        .content
+        .weapons
+        .iter()
+        .position(|w| w.id.0 == "weapon.m32_zm")
+        .unwrap();
+    let speed = game.content.weapons[weapon_index]
+        .mechanics
+        .projectile_speed;
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ))
+    .insert_resource(game)
+    .insert_resource(crate::origins::read::<crate::native_fx::Catalog>(
+        &root.join("fx_catalog.json"),
+    ))
+    .init_resource::<crate::session::SessionId>()
+    .init_resource::<crate::damage::DamageQueue>()
+    .init_resource::<crate::equipment::BlastQueue>()
+    .add_message::<crate::environment::support::EnvironmentalHit>()
+    .add_message::<ProjectileImpact>();
+    app.finish();
+    let world = app.world_mut();
+    world
+        .resource_mut::<Time<Fixed>>()
+        .advance_by(std::time::Duration::from_secs_f32(1. / 60.));
+    let owner = world.spawn_empty().id();
+    world.spawn((
+        crate::life::Vitality::ordinary_actor(300, 300).unwrap(),
+        crate::hit_regions::Hitboxes::humanoid(1.7, 0.2),
+        Transform::from_xyz(0.6, 0., 0.),
+    ));
+    for detonate in [true, false] {
+        world.spawn((
+            WeaponProjectile {
+                owner,
+                weapon_index,
+                flight: Flight::Standard,
+                velocity: Vec3::X * speed * 0.5,
+                remaining: 1.,
+                trail: None,
+                traveled: 5.,
+                detonate,
+            },
+            Transform::default(),
+        ));
+        world.run_system_once(flight).unwrap();
+        assert_eq!(
+            world.resource::<crate::damage::DamageQueue>().0.len(),
+            usize::from(!detonate)
+        );
+        let blast = world
+            .resource_mut::<crate::equipment::BlastQueue>()
+            .0
+            .pop()
+            .unwrap();
+        assert_eq!(blast.center.length() < 0.01, detonate);
     }
 }

@@ -51,6 +51,16 @@ pub fn read(path: &Path) -> Result<ControlSettings, String> {
         &std::fs::read(path).map_err(|e| format!("Cannot read settings: {e}"))?,
     )
     .map_err(|e| format!("Invalid settings: {e}"))?;
+    // The user master is applied after the mixer's peak guard.
+    let audio = &mut settings.audio;
+    for gain in [
+        &mut audio.master,
+        &mut audio.effects,
+        &mut audio.music,
+        &mut audio.dialogue,
+    ] {
+        *gain = gain.clamp(0., 1.);
+    }
     let defaults = ControlSettings::default();
     if settings.version < 2 {
         use super::{Action, Binding, PressMode};
@@ -141,4 +151,21 @@ pub(super) fn capture_audio(
     if audio.is_changed() && *audio != settings.audio {
         settings.audio = audio.clone();
     }
+}
+
+#[test]
+fn saved_gains_stay_in_the_menu_range_before_playback() {
+    let path = std::env::temp_dir().join(format!("origins-gains-{}.json", std::process::id()));
+    std::fs::write(
+        &path,
+        br#"{"audio":{"master":10,"music":0.42,"effects":-2,"dialogue":1.5}}"#,
+    )
+    .unwrap();
+    let result = read(&path);
+    std::fs::remove_file(path).unwrap();
+    let audio = result.unwrap().audio;
+    assert_eq!(
+        [audio.master, audio.music, audio.effects, audio.dialogue],
+        [1., 0.42, 0., 1.]
+    );
 }

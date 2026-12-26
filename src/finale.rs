@@ -426,7 +426,7 @@ fn portal(
     mut finale: ResMut<Finale>,
     mut quest: ResMut<MainQuest>,
     upgrades: Res<crate::staff_upgrades::StaffUpgrades>,
-    mut drones: Query<(Entity, &mut crate::buildables::Drone, &Transform)>,
+    mut drones: Query<(Entity, &mut crate::buildables::Drone, &Transform, &Vitality)>,
     mut buildables: ResMut<crate::buildables::BuildableState>,
     mut portals: Query<(Entity, &Transform, &mut Visibility, &mut FinalPortal)>,
     mut playback: MessageReader<crate::audio::PlaybackEvent>,
@@ -532,7 +532,15 @@ fn portal(
         }
     }
     if finale.portal_open && !finale.drone_entered {
-        for (entity, mut drone, pose) in &mut drones {
+        for (entity, mut drone, pose, health) in &mut drones {
+            if health.state() != LifeState::ActorAlive {
+                finale.drone_ascending = false;
+                finale.drone_pause = 0.;
+                if let Some(voice) = finale.drone_voice.take() {
+                    commands.entity(voice).try_despawn();
+                }
+                continue;
+            }
             let entrance = Vec3::new(262.636, -6.2992, 200.8124);
             if !finale.drone_ascending
                 && (pose.translation - entrance).xz().length_squared() >= 12.7_f32.powi(2)
@@ -592,6 +600,52 @@ fn portal(
             );
         }
     }
+}
+
+#[test]
+fn a_crashing_drone_cannot_complete_the_finale_or_skip_the_next_approach() {
+    use crate::buildables::{BuildableState, Drone};
+
+    let mut app = App::new();
+    app.init_resource::<Time<Fixed>>()
+        .init_resource::<MainQuest>()
+        .init_resource::<crate::staff_upgrades::StaffUpgrades>()
+        .init_resource::<BuildableState>()
+        .insert_resource(Finale {
+            portal_open: true,
+            drone_ascending: true,
+            ..default()
+        })
+        .add_message::<crate::audio::PlaybackEvent>()
+        .add_systems(Update, portal);
+    let world = app.world_mut();
+    world.resource_mut::<MainQuest>().enabled = true;
+    let mut health = Vitality::ordinary_actor(1, 1).unwrap();
+    health
+        .apply(crate::life::ResolvedDamage::new(1).unwrap())
+        .unwrap();
+    let drone = || Drone::new(Entity::PLACEHOLDER, Vec3::ZERO, true);
+    let crashed = world
+        .spawn((
+            drone(),
+            health,
+            Transform::from_xyz(262.636, 7.9248, 200.8124),
+        ))
+        .id();
+    app.update();
+    assert!(!app.world().resource::<Finale>().drone_entered);
+    assert!(!app.world().resource::<BuildableState>().drone_disabled);
+    app.world_mut().despawn(crashed);
+    let next = app
+        .world_mut()
+        .spawn((
+            drone(),
+            Vitality::ordinary_actor(1, 1).unwrap(),
+            Transform::IDENTITY,
+        ))
+        .id();
+    app.update();
+    assert!(app.world().get::<Drone>(next).unwrap().quest_goal.is_none());
 }
 
 fn select_interaction(

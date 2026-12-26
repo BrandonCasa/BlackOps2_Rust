@@ -161,6 +161,19 @@ def verify(assets, reports, mpv):
                     if slot["vertexCount"]), default=0)
     if not lighting.is_file() or lighting.stat().st_size < expected:
         raise ValueError(f"Incomplete model lighting, expected at least {expected} bytes in {lighting}")
+    grid = world["lightGrid"]
+    axis = grid["rowAxis"]
+    if grid["coeffCount"] <= 0 or grid["colorCount"] != 0:
+        raise ValueError("Expected a coefficient-based light grid")
+    rows = grid["maxs"][axis] - grid["mins"][axis] + 1
+    for field, size in (("rowDataStartFile", rows * 2),
+                        ("rawRowDataFile", grid["rawRowDataSize"]),
+                        ("entriesFile", grid["entryCount"] * 4),
+                        ("skyGridVolumesFile", grid["skyGridVolumeCount"] * 40),
+                        ("coefficientsFile", grid["coeffCount"] * 54)):
+        path = assets / grid[field]
+        if not path.is_file() or path.stat().st_size != size:
+            raise ValueError(f"Expected {size} bytes of light-grid data at {path}")
     require(f"model_export/{world['sky']['model']}.native_model")
     materials = {surface["materialFile"] for surface in world["surfaces"]}
     for model in world["modelGeometry"].values():
@@ -178,16 +191,31 @@ def verify(assets, reports, mpv):
         images.update(texture["image"] for texture in read(path)["textures"])
     for name in filter(None, images):
         file = assets / "images" / (name.replace("*", "_") + ".ktx2")
-        if not file.is_file():
-            raise FileNotFoundError(f"Missing native texture: {file}")
+        if not file.is_file() or not file.stat().st_size:
+            raise FileNotFoundError(f"Missing or empty native texture: {file}")
     textures = read(reports / "ktx2-repack.json")["textures"]
     native = read(reports / "native-images.json")
     if native["unavailable"] or textures != native["counts"]["images"]:
         raise ValueError("Not every source texture was converted to KTX2")
+    models = read(assets / "native_models.json")
+    for name, model in models.items():
+        require(f"model_export/{name}.native_model")
+        surfaces = [surface for lod in model["lods"] for surface in lod["surfaces"]]
+        sizes = {
+            "verticesFile": sum(s["vertexCount"] for s in surfaces) * 32,
+            "indicesFile": sum(s["triCount"] for s in surfaces) * 6,
+            "blendsFile": sum(s["blendByteLength"] for s in surfaces),
+            "tensionFile": sum(s["tensionByteLength"] for s in surfaces),
+            "bindFile": len(model["boneNames"]) * 32,
+        }
+        for field, size in sizes.items():
+            path = assets / model[field]
+            if not path.is_file() or path.stat().st_size != size:
+                raise ValueError(f"Expected {size} bytes for {name} at {path}")
     return {
         "recordings": len(recordings), "cinematics": len(movies), "textures": textures,
         "world_surfaces": len(world["surfaces"]), "static_models": len(world["staticModels"]),
-        "native_models": len(read(assets / "native_models.json")), "animated_scenes": len(scenes),
+        "native_models": len(models), "animated_scenes": len(scenes),
         "weapons_with_geometry": len(sources), "animation_files": len(clips),
         "fx": read(reports / "fx-coverage.json"),
     }

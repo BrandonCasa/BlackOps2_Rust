@@ -49,7 +49,7 @@ pub struct Crafting {
     pub gramophone: bool,
     benches: BTreeMap<usize, String>,
     bench_positions: Vec<Vec3>,
-    selected: BTreeMap<usize, usize>,
+    selected: BTreeMap<usize, &'static str>,
     active: Option<Entity>,
     progress: f32,
     latched: bool,
@@ -104,7 +104,7 @@ fn part_id(name: &str) -> String {
     }
     format!("part.{name}")
 }
-fn requirements(recipe: &str) -> Vec<String> {
+fn requirements(recipe: &str) -> impl Iterator<Item = String> + '_ {
     let pieces: &[&str] = if recipe == SHIELD {
         &["top", "door", "bracket"]
     } else if recipe == DRONE {
@@ -114,13 +114,10 @@ fn requirements(recipe: &str) -> Vec<String> {
     };
     pieces
         .iter()
-        .map(|piece| format!("part.{recipe}.{piece}"))
-        .collect()
+        .map(move |piece| format!("part.{recipe}.{piece}"))
 }
 fn available(recipe: &str, parts: &Parts) -> bool {
-    requirements(recipe)
-        .iter()
-        .all(|id| matches!(parts.pieces.get(id), Some(PartState::Owned { .. })))
+    requirements(recipe).all(|id| matches!(parts.pieces.get(&id), Some(PartState::Owned { .. })))
 }
 
 #[cfg(feature = "dev-tools")]
@@ -277,19 +274,47 @@ fn bind_parts(
     }
 }
 impl Crafting {
-    fn recipe<'a>(&'a self, index: usize, name: &'a str) -> Option<&'a str> {
+    fn recipe<'a>(&'a self, index: usize, name: &'a str, parts: &Parts) -> Option<&'a str> {
         if name != "open_table" {
             return Some(name);
         }
         if let Some(recipe) = self.benches.get(&index) {
             return Some(recipe);
         }
-        let choices = [SHIELD, DRONE];
-        let start = self.selected.get(&index).copied().unwrap_or_default();
-        (0..choices.len())
-            .map(|offset| choices[(start + offset) % choices.len()])
-            .find(|recipe| !self.crafted.contains(*recipe))
+        match (self.crafted.contains(SHIELD), self.crafted.contains(DRONE)) {
+            (true, true) => None,
+            (true, false) => Some(DRONE),
+            (false, true) => Some(SHIELD),
+            (false, false) => Some(self.selected.get(&index).copied().unwrap_or_else(|| {
+                if !available(SHIELD, parts) && available(DRONE, parts) {
+                    DRONE
+                } else {
+                    SHIELD
+                }
+            })),
+        }
     }
+}
+
+#[test]
+fn open_table_prefers_a_complete_recipe_until_the_player_selects_another() {
+    let mut crafting = Crafting::default();
+    let mut parts = Parts::default();
+    let table = "open_table";
+    assert_eq!(crafting.recipe(2, table, &parts), Some(SHIELD));
+    for id in requirements(DRONE) {
+        parts.pieces.insert(id, PartState::Owned { player: 0 });
+    }
+    assert_eq!(crafting.recipe(2, table, &parts), Some(DRONE));
+    crafting.selected.insert(2, SHIELD);
+    assert_eq!(crafting.recipe(2, table, &parts), Some(SHIELD));
+    assert_eq!(crafting.recipe(3, table, &parts), Some(DRONE));
+    crafting.crafted.insert(SHIELD.into());
+    assert_eq!(crafting.recipe(2, table, &parts), Some(DRONE));
+    crafting.crafted.insert(DRONE.into());
+    assert_eq!(crafting.recipe(2, table, &parts), None);
+    crafting.benches.insert(2, SHIELD.into());
+    assert_eq!(crafting.recipe(2, table, &parts), Some(SHIELD));
 }
 
 fn select_interaction(
@@ -337,7 +362,7 @@ fn select_interaction(
                 false
             }
             CraftTarget::Bench(index, name) => {
-                let Some(recipe) = crafting.recipe(*index, name) else {
+                let Some(recipe) = crafting.recipe(*index, name, &parts) else {
                     continue;
                 };
                 if let Some(i) = crate::staff_upgrades::RECIPES.iter().position(|r| *r == recipe)
@@ -476,24 +501,35 @@ pub(crate) fn interact(
             let Some(bench) = definition.environment.crafting_benches.get(*index) else {
                 return;
             };
-            if input.buildable && name == "open_table" && !crafting.benches.contains_key(index) {
-                input.buildable = false;
-                let selection = crafting.selected.entry(*index).or_default();
-                *selection = (*selection + 1) % 2;
-                crafting.progress = 0.;
-            }
-            let Some(recipe) = crafting.recipe(*index, name).map(str::to_owned) else {
+            let Some(recipe) = crafting.recipe(*index, name, &parts) else {
                 return;
+            };
+            let can_cycle = name == "open_table"
+                && !crafting.crafted.contains(SHIELD)
+                && !crafting.crafted.contains(DRONE);
+            let recipe = if can_cycle && input.buildable {
+                input.buildable = false;
+                let next = if recipe == SHIELD { DRONE } else { SHIELD };
+                crafting.selected.insert(*index, next);
+                crafting.progress = 0.;
+                next.to_owned()
+            } else {
+                recipe.to_owned()
             };
             let crafted = crafting.crafted.contains(&recipe);
             let label = recipe_name(&recipe);
+            let ready = crafted || available(&recipe, &parts);
             focus.prompt = if crafted {
                 format!("Press {key} to take the {label}")
-            } else if available(&recipe, &parts) {
+            } else if ready {
                 format!("Hold {key} to craft the {label}")
             } else {
                 format!("{label}: missing parts")
             };
+            if can_cycle {
+                let cycle = settings.label(crate::input::Action::Buildable);
+                focus.prompt.push_str(&format!("  [{cycle}] Switch recipe"));
+            }
             focus.hold_seconds = if crafted { 0. } else { bench.use_seconds };
             if !input.use_held || crafting.latched || busy {
                 crafting.progress = 0.;
@@ -505,7 +541,7 @@ pub(crate) fn interact(
                 return;
             }
             if !crafted {
-                if !available(&recipe, &parts) {
+                if !ready {
                     if building {
                         commands
                             .entity(owner)
