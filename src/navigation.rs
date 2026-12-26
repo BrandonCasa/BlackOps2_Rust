@@ -44,6 +44,23 @@ struct Edge {
     cost: f32,
     native: Option<NativeNegotiation>,
 }
+
+const TRAVERSAL_RADIUS_SQUARED: f32 = 0.8 * 0.8;
+// A native negotiation marker can be anywhere within a standing zombie's
+// 72-inch height. Its coordinates are not necessarily on the walking surface.
+const NATIVE_TRAVERSAL_HEIGHT: f32 = 72. * 0.0254;
+
+impl Edge {
+    fn at_start(&self, feet: Vec3, marker: Vec3) -> bool {
+        let offset = marker - feet;
+        if self.native.is_some() && (0.0..=NATIVE_TRAVERSAL_HEIGHT).contains(&offset.y) {
+            offset.xz().length_squared() <= TRAVERSAL_RADIUS_SQUARED
+        } else {
+            offset.length_squared() <= TRAVERSAL_RADIUS_SQUARED
+        }
+    }
+}
+
 pub struct TraversalStep {
     pub start: Vec3,
     pub end: Vec3,
@@ -110,6 +127,49 @@ impl Ord for Work {
             .then_with(|| other.node.cmp(&self.node))
     }
 }
+#[test]
+fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut world = World::new();
+    world.insert_resource(game);
+    world.init_resource::<Navigation>();
+    world.run_system_once(reset).unwrap();
+    let mut nav = world.resource_mut::<Navigation>();
+    let mut access = ZoneAccess::default();
+    access
+        .reachable
+        .extend(nav.nodes.iter().map(|n| n.zone.clone()));
+
+    // Floor elevations at the bunker and chamber jumps and the east and
+    // west scaffold approaches to the Pack-a-Punch walkways.
+    for (from, to, floor_y, alias) in [
+        (2162, 2161, -5.2832, "zm_jump_down_127"),
+        (1617, 1616, -7.2136, "zm_jump_down_96"),
+        (624, 625, 7.2644, "zm_scaffold_72"),
+        (630, 631, 7.3152, "zm_scaffold_72"),
+    ] {
+        let marker = nav.nodes[from].point;
+        let landing = nav.nodes[to].point;
+        let feet = marker.with_y(floor_y);
+        assert!(marker.distance(feet) > 0.8);
+        assert_eq!(nav.destination(feet, landing, &access), landing);
+        let step = nav.traversal(feet, landing, &access).unwrap();
+        assert_eq!(step.alias, alias);
+        assert_eq!(step.start, marker);
+        assert_eq!(step.end, landing);
+        assert!(nav.traversal(feet + Vec3::Z, landing, &access).is_none());
+        assert!(
+            nav.traversal(marker - Vec3::Y * 3., landing, &access)
+                .is_none()
+        );
+        nav.chamber_blocked.insert((from, to));
+        assert!(nav.traversal(feet, landing, &access).is_none());
+    }
+}
+
 impl Navigation {
     fn mark_exterior_approaches(&mut self) {
         // One-way drops make incoming and outgoing window paths asymmetric.
@@ -324,11 +384,11 @@ impl Navigation {
         self.approach(position, start, point)
     }
     fn approach(&self, position: Vec3, start: usize, point: Vec3) -> Vec3 {
-        if self.nodes[start].point.distance_squared(position) > 0.64
-            && self.edges[start].iter().any(|edge| {
-                !matches!(edge.traversal, Traversal::Walk) && self.nodes[edge.to].point == point
-            })
-        {
+        if self.edges[start].iter().any(|edge| {
+            !matches!(edge.traversal, Traversal::Walk)
+                && self.nodes[edge.to].point == point
+                && !edge.at_start(position, self.nodes[start].point)
+        }) {
             self.nodes[start].point
         } else {
             point
@@ -370,7 +430,7 @@ impl Navigation {
                 return None;
             }
             if edge.animation.as_deref() != Some("zm_mantle_over_40")
-                && position.distance_squared(self.nodes[from].point) > 0.64
+                && !edge.at_start(position, self.nodes[from].point)
             {
                 return None;
             }
@@ -464,9 +524,15 @@ impl Navigation {
         destination: Vec3,
         access: &ZoneAccess,
     ) -> Option<TraversalStep> {
-        let from = self.nearest_within(position, access, true, 0.64)?;
+        let from = self.nearest_within(
+            position,
+            access,
+            true,
+            TRAVERSAL_RADIUS_SQUARED + NATIVE_TRAVERSAL_HEIGHT.powi(2),
+        )?;
         let edge = self.edges[from].iter().find(|edge| {
             !matches!(edge.traversal, Traversal::Walk)
+                && edge.at_start(position, self.nodes[from].point)
                 && self.nodes[edge.to].point.distance_squared(destination) < 0.25
                 && self.allowed(from, edge, access)
         })?;
