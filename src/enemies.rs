@@ -1104,6 +1104,7 @@ pub(crate) fn lifecycle(
         })
         .map(|(e, _, t, ..)| (e, t.translation))
         .collect();
+    let mut pending_landings = PendingLandings::default();
     for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
         &mut enemies
     {
@@ -1122,31 +1123,34 @@ pub(crate) fn lifecycle(
         if !ready {
             continue;
         }
-        let landing_position = |shape: &Collider, end: Vec3, half_height: f32, wait: f32| {
+        let mut landing_position = |shape: &Collider, end: Vec3, half_height: f32, wait: f32| {
             let filter = crate::environment::actor_solids([entity]);
             let occupied = |p: Vec3| {
                 positions.iter().any(|(_, point)| {
                     (point - p).xz().length_squared() < 0.49 && (point.y - p.y).abs() < 1.
-                })
+                }) || pending_landings.overlaps(shape, p)
             };
             let supported = resolve_floor_overlap(&query, shape, end, &filter, &definition.tuning);
-            if let Some(point) = supported.filter(|point| !occupied(*point)) {
-                return Some(point);
-            }
-            if wait <= 0.3 {
-                return None;
-            }
-            nearby_landing(
-                &query,
-                shape,
-                end,
-                half_height,
-                &filter,
-                &crate::environment::actor_solids([entity, player_entity]),
-                &navigation,
-                &access,
-                &occupied,
-            )
+            let point = if let Some(point) = supported.filter(|point| !occupied(*point)) {
+                point
+            } else {
+                if wait <= 0.3 {
+                    return None;
+                }
+                nearby_landing(
+                    &query,
+                    shape,
+                    end,
+                    half_height,
+                    &filter,
+                    &crate::environment::actor_solids([entity, player_entity]),
+                    &navigation,
+                    &access,
+                    &occupied,
+                )?
+            };
+            pending_landings.reserve(shape, point);
+            Some(point)
         };
         if let Some(anchor) = zombie.spawn_anchor.as_mut() {
             anchor.elapsed += dt;
@@ -2115,6 +2119,48 @@ fn nearby_landing(
     }
     None
 }
+
+// ColliderDisabled is removed by deferred commands. Other actors landing in
+// this tick cannot see the restored hull in SpatialQuery yet.
+#[derive(Default)]
+struct PendingLandings(Vec<(Vec3, Vec3)>);
+
+impl PendingLandings {
+    fn reserve(&mut self, shape: &Collider, center: Vec3) {
+        if let Some(bounds) = shape.shape().as_cuboid() {
+            self.0.push((center, bounds.half_extents));
+        }
+    }
+
+    fn overlaps(&self, shape: &Collider, center: Vec3) -> bool {
+        let Some(bounds) = shape.shape().as_cuboid() else {
+            return false;
+        };
+        self.0.iter().any(|(other, half)| {
+            (center - *other)
+                .abs()
+                .cmplt(bounds.half_extents + *half)
+                .all()
+        })
+    }
+}
+
+#[test]
+fn simultaneous_landings_respect_the_full_zombie_hull() {
+    let mut pending = PendingLandings::default();
+    let body = Collider::cuboid(0.762, 1.8288, 0.762);
+    let crawler = Collider::cuboid(0.762, 0.6096, 0.762);
+    assert!(!pending.overlaps(&body, Vec3::ZERO));
+    pending.reserve(&body, Vec3::ZERO);
+
+    // Both nearby-landing rings can still intersect a 30-inch square body.
+    assert!(pending.overlaps(&body, Vec3::X * 0.75));
+    assert!(pending.overlaps(&body, (Vec3::X + Vec3::Z).normalize()));
+    assert!(pending.overlaps(&body, Vec3::Y * 1.4));
+    assert!(!pending.overlaps(&crawler, Vec3::Y * 1.4));
+    assert!(!pending.overlaps(&body, Vec3::Z * 0.8));
+}
+
 fn corpses(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
