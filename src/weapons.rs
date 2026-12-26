@@ -306,6 +306,57 @@ pub struct WeaponIntent {
     pub slot: Option<usize>,
     pub ads: bool,
 }
+
+#[test]
+fn switches_follow_the_selected_slot_even_before_the_previous_swap_finishes() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let find = |id: &str| weapons.iter().find(|weapon| weapon.id.0 == id).unwrap();
+    let dual = find("weapon.fivesevendw_zm");
+    let rifle = find("weapon.ak74u_zm");
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(dual).unwrap();
+    inventory.grant(rifle).unwrap();
+    let cycle = WeaponIntent {
+        cycle: true,
+        ..default()
+    };
+    let select = |slot| WeaponIntent {
+        slot: Some(slot),
+        ..default()
+    };
+
+    inventory.tick(0., cycle, &weapons);
+    let mut three = inventory.clone();
+    three.set_third_slot(true, &weapons);
+    three.grant(find("weapon.mp40_zm")).unwrap();
+    three.tick(dual.mechanics.unequip_seconds, cycle, &weapons);
+    assert_eq!(three.active_slot(), 2);
+
+    let sequence = inventory.sequence;
+    inventory.tick(0.01, cycle, &weapons);
+    assert_eq!(inventory.sequence, sequence);
+    inventory.tick(dual.mechanics.unequip_seconds, default(), &weapons);
+    assert_eq!(inventory.active_slot(), 0);
+    assert_eq!(inventory.signal, WeaponSignal::Equip);
+
+    inventory.tick(0.01, select(1), &weapons);
+    let mut cancelled = inventory.clone();
+    cancelled.tick(0.01, select(0), &weapons);
+    cancelled.tick(dual.mechanics.equip_seconds, default(), &weapons);
+    assert_eq!(cancelled.action, WeaponAction::Ready);
+    inventory.tick(dual.mechanics.equip_seconds, default(), &weapons);
+    assert_eq!(inventory.signal, WeaponSignal::Unequip);
+    inventory.tick(dual.mechanics.unequip_seconds, default(), &weapons);
+    assert_eq!(inventory.active_slot(), 1);
+    inventory.tick(rifle.mechanics.equip_seconds, default(), &weapons);
+    assert_eq!(inventory.action, WeaponAction::Ready);
+}
+
 #[derive(Clone, Debug)]
 pub enum InventoryError {
     Full,
@@ -1746,13 +1797,20 @@ impl WeaponInventory {
             self.pending.pressed |= intent.pressed;
             self.pending.secondary_pressed |= intent.secondary_pressed;
         }
+        let selected = match self.action {
+            WeaponAction::Unequipping {
+                target: Some(slot), ..
+            } => slot,
+            WeaponAction::Equipping { .. } => self.pending.slot.unwrap_or(self.active),
+            _ => self.active,
+        };
         let direct_selection = intent.slot.is_some();
-        intent.slot = intent.slot.filter(|&slot| {
-            slot != self.active && slot < self.capacity && self.slots[slot].is_some()
-        });
+        intent.slot = intent
+            .slot
+            .filter(|&slot| slot != selected && slot < self.capacity && self.slots[slot].is_some());
         if !direct_selection && intent.cycle {
             intent.slot = (1..self.capacity)
-                .map(|offset| (self.active + offset) % self.capacity)
+                .map(|offset| (selected + offset) % self.capacity)
                 .find(|&slot| self.slots[slot].is_some());
         }
         intent.cycle = false;
@@ -1855,6 +1913,9 @@ impl WeaponInventory {
                 remaining,
                 duration,
             } => {
+                if let Some(slot) = intent.slot {
+                    self.pending.slot = (slot != self.active).then_some(slot);
+                }
                 if remaining > dt {
                     self.action = WeaponAction::Equipping {
                         remaining: remaining - dt,
@@ -1862,6 +1923,7 @@ impl WeaponInventory {
                     };
                     return emissions;
                 }
+                intent.slot = self.pending.slot.take();
                 self.action = WeaponAction::Ready;
                 self.emit(WeaponSignal::Idle);
             }
@@ -1870,6 +1932,9 @@ impl WeaponInventory {
                 duration,
                 target,
             } => {
+                // Retarget the in-progress drop without restarting its timer.
+                // A missing target means a staff mode change, handled separately.
+                let target = target.map(|slot| intent.slot.unwrap_or(slot));
                 if remaining > dt {
                     self.action = WeaponAction::Unequipping {
                         remaining: remaining - dt,
@@ -1881,9 +1946,11 @@ impl WeaponInventory {
                     .as_ref()
                     .and_then(|w| definitions.iter().find(|d| d.id == w.definition))
                 {
-                    self.restore_staff_mode();
-                    self.active = target;
-                    self.cooldown = 0.;
+                    if target != self.active {
+                        self.restore_staff_mode();
+                        self.active = target;
+                        self.cooldown = 0.;
+                    }
                     let first = self.first_raise(next);
                     let duration = if first {
                         next.mechanics.first_equip_seconds
