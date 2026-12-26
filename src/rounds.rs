@@ -91,11 +91,10 @@ impl RoundProfile {
     pub fn spawn_delay(&self, round: u32) -> f32 {
         let mut delay = self.spawn_seconds;
         for _ in 1..round.clamp(1, 255) {
-            delay = if delay > self.minimum_spawn_seconds {
-                delay * self.spawn_decay
-            } else {
-                self.minimum_spawn_seconds
-            };
+            delay *= self.spawn_decay;
+            if delay <= self.minimum_spawn_seconds {
+                return self.minimum_spawn_seconds;
+            }
         }
         delay
     }
@@ -117,6 +116,24 @@ impl RoundProfile {
             Gait::Sprint
         }
     }
+}
+
+#[test]
+fn spawn_delay_reaches_its_floor_without_undershooting() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let profile = &game.rounds;
+    let mut previous = profile.spawn_delay(1);
+    assert_eq!(previous, profile.spawn_seconds);
+    for round in 2..=255 {
+        let delay = profile.spawn_delay(round);
+        assert!(
+            (profile.minimum_spawn_seconds..=previous).contains(&delay),
+            "round {round}: {delay}"
+        );
+        previous = delay;
+    }
+    assert_eq!(previous, profile.minimum_spawn_seconds);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
