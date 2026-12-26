@@ -1,5 +1,6 @@
 """Run with python -m unittest discover -s tools -p test_asset_export.py."""
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -60,6 +61,15 @@ class EntryPoint(unittest.TestCase):
              "-GameDir", self.root / "absent game", *args],
             capture_output=True, text=True, errors="replace",
         )
+
+    def test_gameplay_only_needs_no_steam_path(self):
+        env = {k: v for k, v in os.environ.items() if k.casefold() != "programfiles(x86)"}
+        result = subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-File", self.script, "-GameplayOnly"],
+            env=env, capture_output=True, text=True, errors="replace",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / "target/assets/game.json").is_file())
 
     def test_invalid_install_stops_before_downloads(self):
         result = self.invoke()

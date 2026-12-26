@@ -1,7 +1,7 @@
 #requires -Version 7.0
 [CmdletBinding()]
 param(
-    [string]$GameDir = (Join-Path ${env:ProgramFiles(x86)} 'Steam/steamapps/common/Call of Duty Black Ops II'),
+    [string]$GameDir,
     [switch]$SkipOat,
     [switch]$GameplayOnly
 )
@@ -22,6 +22,11 @@ function Copy-GameplayAssets($Destination) {
     }
 }
 if ($GameplayOnly) { Copy-GameplayAssets $runtime; return }
+
+if (!$GameDir) {
+    if (!${env:ProgramFiles(x86)}) { throw 'Specify the BO2 installation with -GameDir.' }
+    $GameDir = Join-Path ${env:ProgramFiles(x86)} 'Steam/steamapps/common/Call of Duty Black Ops II'
+}
 
 $zones = 'code_post_gfx_zm', 'common_zm', 'patch_zm', 'zm_tomb', 'zm_tomb_patch'
 $required = @($zones + 'dlc4_load_zm' | ForEach-Object { "zone/all/$_.ff" })
