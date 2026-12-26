@@ -253047,6 +253047,17 @@
       {
         "id": "generator.generator_start_bunker",
         "placement": "placement.generator.generator_start_bunker",
+        "initial_reward": {
+          "position": [
+            68.723002,
+            -7.9248,
+            -118.373398
+          ],
+          "yaw": 1.5707963267948966,
+          "presentation": "actor.p6_zm_tm_challenge_box",
+          "powerup": "powerup.double_points",
+          "source_trigger": "trigger.generator_start_bunker.reward"
+        },
         "zones": [
           "zone.start_b"
         ],
@@ -683544,6 +683555,74 @@
             }
           ]
         }
+      },
+      {
+        "id": "trigger.generator_start_bunker.reward",
+        "position": [
+          68.723002,
+          -7.9248,
+          -118.373398
+        ],
+        "source": {
+          "classname": "trigger_box_use",
+          "targetname": "challenge_box",
+          "script_string": "start_bunker"
+        },
+        "shape": {
+          "kind": "convex",
+          "volumes": [
+            {
+              "id": "trigger.generator_start_bunker.reward.volume",
+              "position": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "vertices": [
+                [
+                  -0.8128,
+                  0.0,
+                  -0.8128
+                ],
+                [
+                  -0.8128,
+                  0.0,
+                  0.8128
+                ],
+                [
+                  -0.8128,
+                  1.6256,
+                  -0.8128
+                ],
+                [
+                  -0.8128,
+                  1.6256,
+                  0.8128
+                ],
+                [
+                  0.8128,
+                  0.0,
+                  -0.8128
+                ],
+                [
+                  0.8128,
+                  0.0,
+                  0.8128
+                ],
+                [
+                  0.8128,
+                  1.6256,
+                  -0.8128
+                ],
+                [
+                  0.8128,
+                  1.6256,
+                  0.8128
+                ]
+              ]
+            }
+          ]
+        }
       }
     ],
     "brush_entities": [
@@ -692129,6 +692208,11 @@
       {
         "id": "trigger.064c7d7c.790231c794e313734e9c9e09.0",
         "owner": "crafting",
+        "shootable": false
+      },
+      {
+        "id": "trigger.generator_start_bunker.reward",
+        "owner": "native",
         "shootable": false
       }
     ],
