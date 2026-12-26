@@ -42,6 +42,16 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             Ok(true)
         }
         Command::Start => {
+            if !matches!(
+                state,
+                GameState::Loading
+                    | GameState::StartingSession
+                    | GameState::Playing
+                    | GameState::MainMenu
+                    | GameState::GameOver
+            ) {
+                return Err("Start requires loading, a fresh match, the menu or game over".into());
+            }
             {
                 let mut c = world.resource_mut::<Controller>();
                 c.session = Some(request.session);
@@ -53,9 +63,6 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             }
             if state == GameState::Loading {
                 return Ok(false);
-            }
-            if !matches!(state, GameState::MainMenu | GameState::GameOver) {
-                return Err("Start requires loading, a fresh match, the menu or game over".into());
             }
             world.write_message(crate::frontend::FrontendAction::SelectDifficulty(
                 crate::frontend::Difficulty::Original,
@@ -345,6 +352,21 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
         }
         Command::Input { .. } => unreachable!("Input is executed only by FixedPreUpdate"),
     }
+}
+
+#[test]
+fn rejected_start_does_not_take_over_a_paused_match() {
+    let mut world = World::new();
+    world.insert_resource(State::new(GameState::Paused));
+    world.insert_resource(Controller::new(0, default()));
+    let request = Request {
+        session: 1,
+        id: 1,
+        label: default(),
+        action: Command::Start,
+    };
+    assert!(execute(&mut world, &request).is_err());
+    assert!(!world.resource::<Controller>().owns_input());
 }
 
 fn loadout(
