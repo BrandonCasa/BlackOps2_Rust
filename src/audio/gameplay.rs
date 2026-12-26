@@ -525,7 +525,7 @@ fn actions(
             .is_ok_and(|(_, rig, player)| rig.action_sample(player).is_some())
     });
     for (entity, rig, player) in &rigs {
-        let Some((owner, _, clip, sequence, sampled, looping)) = rig.action_sample(player) else {
+        let Some((owner, left, clip, sequence, sampled, looping)) = rig.action_sample(player) else {
             continue;
         };
         let animation_index = || {
@@ -554,6 +554,9 @@ fn actions(
         }
         let animation = &game.content.animations[cursor.animation];
         if let Some(notes) = game.audio.timelines.get(&clip.0) {
+            // Matching reload notes can arrive in the same frame. Keep the
+            // left arm as a separate emitter for the per-source voice limit.
+            let source = SoundSource::attached(if left { entity } else { owner });
             for note in notes {
                 let count = note_crossings(
                     note.seconds,
@@ -563,11 +566,7 @@ fn actions(
                     looping,
                 );
                 for _ in 0..count {
-                    emit(
-                        &mut commands,
-                        note.alias.clone(),
-                        SoundSource::attached(owner),
-                    );
+                    emit(&mut commands, note.alias.clone(), source);
                 }
             }
         }

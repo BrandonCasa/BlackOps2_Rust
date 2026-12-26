@@ -32,7 +32,7 @@ use bevy::{
         },
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         sync_component::SyncComponent,
-        sync_world::MainEntity,
+        sync_world::{MainEntity, RenderEntity},
         texture::GpuImage,
         uniform::{ComponentUniforms, DynamicUniformIndex, UniformComponentPlugin},
         view::{
@@ -167,8 +167,13 @@ pub struct NativeWorldScene {
     pub texture_mip_scale: f32,
 }
 
+// Bevy retains extracted components until removal. A new render entity also
+// needs the current value, even if the source itself hasn't changed.
+pub(super) type ChangedForRender<T> = Or<(Changed<T>, Changed<RenderEntity>)>;
+
 #[derive(Component, Clone, Copy, PartialEq, ShaderType, ExtractComponent)]
 #[extract_app(RenderApp)]
+#[extract_component_filter(ChangedForRender<Self>)]
 pub struct NativeWorldObject {
     pub world_rows: [Vec4; 4],
     pub reflection_lighting_sh0: Vec4,
@@ -1050,7 +1055,7 @@ impl SyncComponent<RenderApp> for NativeWorldSurface {
 
 impl ExtractComponent<RenderApp> for NativeWorldSurface {
     type QueryData = &'static Self;
-    type QueryFilter = ();
+    type QueryFilter = ChangedForRender<Self>;
     type Out = ExtractedNativeSurface;
 
     fn extract_component(surface: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
@@ -2449,4 +2454,64 @@ pub(crate) fn shader_game_time(seconds: f32) -> Vec4 {
     let fraction = seconds - seconds.floor();
     let (sin, cos) = (fraction * std::f32::consts::TAU).sin_cos();
     Vec4::new(sin, cos, fraction, seconds)
+}
+
+#[cfg(test)]
+#[test]
+fn retained_draw_data_tracks_changes_and_removal() {
+    use bevy::{ecs::schedule::ScheduleLabel, render::extract_plugin::ExtractPlugin};
+
+    let mut app = App::new();
+    app.add_plugins((
+        ExtractPlugin::<RenderApp>::new(
+            |_, _| {},
+            Render::base_schedule,
+            Render.intern(),
+            RenderSystems::ExtractCommands.intern(),
+            RenderSystems::PostCleanup.intern(),
+        ),
+        ExtractComponentPlugin::<NativeWorldObject>::default(),
+    ));
+    app.sub_app_mut(RenderApp).update_schedule = Some(Render.intern());
+    let object = NativeWorldObject {
+        world_rows: [Vec4::ZERO; 4],
+        reflection_lighting_sh0: Vec4::X,
+        reflection_lighting_sh1: Vec4::Y,
+        reflection_lighting_sh2: Vec4::Z,
+        color: Vec4::ONE,
+    };
+    let entity = app.world_mut().spawn(object).id();
+    app.update();
+    let render = app.world().get::<RenderEntity>(entity).unwrap().id();
+    let read = |app: &App| {
+        let world = app.sub_app(RenderApp).world();
+        let draw = world.entity(render).get_ref::<NativeWorldObject>()?;
+        Some((draw.last_changed(), draw.color))
+    };
+    let initial = read(&app).unwrap();
+    assert_eq!(initial.1, Vec4::ONE);
+    app.update();
+    assert_eq!(read(&app), Some(initial));
+
+    app.world_mut()
+        .get_mut::<NativeWorldObject>(entity)
+        .unwrap()
+        .color = Vec4::X;
+    app.update();
+    let changed = read(&app).unwrap();
+    assert_eq!(changed.1, Vec4::X);
+    app.world_mut()
+        .get_mut::<RenderEntity>(entity)
+        .unwrap()
+        .set_changed();
+    app.update();
+    let refreshed = read(&app).unwrap();
+    assert_eq!(refreshed.1, Vec4::X);
+    assert_ne!(refreshed.0, changed.0);
+
+    app.world_mut()
+        .entity_mut(entity)
+        .remove::<NativeWorldObject>();
+    app.update();
+    assert_eq!(read(&app), None);
 }

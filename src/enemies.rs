@@ -746,6 +746,41 @@ struct TraversalMotion {
     rotation: Quat,
     profile: usize,
 }
+fn scaffold_in_use(
+    center: Vec3,
+    radius: f32,
+    climbing: &[Vec3],
+    grounded: &[(Entity, Vec3)],
+    actor: Entity,
+) -> bool {
+    climbing
+        .iter()
+        .chain(
+            grounded
+                .iter()
+                .filter_map(|(other, point)| (*other != actor).then_some(point)),
+        )
+        .any(|other| {
+            let delta = (*other - center).abs();
+            delta.y < 1. && delta.x.max(delta.z) < radius * 2.
+        })
+}
+#[test]
+fn a_scaffold_landing_stays_reserved_until_the_climb_ends() {
+    let actor = Entity::from_raw_u32(1).unwrap();
+    let other = Entity::from_raw_u32(2).unwrap();
+    let east = Vec3::new(11.5824, 9.20117, -1.2192);
+    let radius = 0.381;
+    assert!(!scaffold_in_use(east, radius, &[], &[(actor, east)], actor));
+    assert!(scaffold_in_use(east, radius, &[], &[(other, east)], actor));
+    let in_use = |p, r| scaffold_in_use(p, r, &[east], &[], actor);
+    assert!(in_use(east, radius));
+    assert!(in_use(east + Vec3::new(0.71, 0., 0.69), radius));
+    assert!(!in_use(east + Vec3::X * 0.8, radius));
+    assert!(!in_use(east + Vec3::Y * 2., radius));
+    assert!(!in_use(Vec3::new(-11.4, 9.2, 1.2), radius));
+}
+
 impl TraversalMotion {
     fn ground_endpoints(
         &mut self,
@@ -1100,15 +1135,20 @@ pub(crate) fn lifecycle(
     let (player_entity, player_transform, health, player_state) = player.into_inner();
     let targetable = health.state() == LifeState::Standing && effects.zombie_blood <= 0.;
     let dt = time.delta_secs();
-    let mut positions: Vec<_> = enemies
-        .iter()
-        .filter(|(_, zombie, _, _, v, ..)| {
-            v.state() == LifeState::ActorAlive
-                && zombie.spawn_anchor.is_none()
-                && zombie.traversal.is_none()
-        })
-        .map(|(e, _, t, ..)| (e, t.translation))
-        .collect();
+    let mut positions = Vec::new();
+    let mut scaffolds = Vec::new();
+    for (entity, zombie, pose, _, vitality, ..) in &enemies {
+        if vitality.state() != LifeState::ActorAlive || zombie.spawn_anchor.is_some() {
+            continue;
+        }
+        if let Some(motion) = &zombie.traversal {
+            if motion.alias.starts_with("zm_scaffold_") {
+                scaffolds.push(motion.end);
+            }
+        } else {
+            positions.push((entity, pose.translation));
+        }
+    }
     for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
         &mut enemies
     {
@@ -1899,6 +1939,22 @@ pub(crate) fn lifecycle(
                                     .map(|hit| hit.distance)
                             },
                         );
+                        if motion.alias.starts_with("zm_scaffold_") {
+                            // Climbers have no collider. Leave the next walker solid at
+                            // the foot of the climb until there is room on the boards.
+                            if scaffold_in_use(
+                                motion.end,
+                                physics.radius,
+                                &scaffolds,
+                                &positions,
+                                entity,
+                            ) {
+                                zombie.velocity = Vec3::ZERO;
+                                zombie.transition(EnemyAnimation::Idle);
+                                continue;
+                            }
+                            scaffolds.push(motion.end);
+                        }
                     }
                     zombie.traversal = Some(motion);
                     zombie.traversal_clip =

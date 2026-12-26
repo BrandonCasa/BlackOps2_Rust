@@ -317,6 +317,10 @@ impl Default for AudioSettings {
     }
 }
 impl AudioSettings {
+    fn can_duck(&self, channel: Channel, control: Option<&SoundControl>) -> bool {
+        self.channel_gain(channel) > 0. && control.is_none_or(|control| control.volume > 0.)
+    }
+
     pub(crate) fn channel_gain(&self, channel: Channel) -> f32 {
         match channel {
             Channel::Music => self.music,
@@ -444,6 +448,15 @@ pub enum SoundSource {
     Entity { entity: Entity, offset: Vec3 },
 }
 impl SoundSource {
+    fn same_emitter(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::World(a), Self::World(b)) => a == b,
+            (Self::Entity { entity: a, .. }, Self::Entity { entity: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+
+    // A compact native key seeds variation. It is not unique across emitters.
     fn key(self) -> u32 {
         match self {
             Self::World(_) => 0xfff,
@@ -600,8 +613,58 @@ impl DuckProfile {
         Some(fade.min(spatial))
     }
 }
+#[test]
+fn muting_a_voice_releases_the_mix_without_restarting_its_clock() {
+    let mut settings = AudioSettings {
+        dialogue: 0.,
+        ..default()
+    };
+    let controls = SoundControl {
+        volume: 0.,
+        ..default()
+    };
+    assert!(settings.can_duck(Channel::Effects, None));
+    assert!(!settings.can_duck(Channel::Effects, Some(&controls)));
+
+    let id = Entity::from_raw_u32(1).unwrap();
+    let profile = DuckProfile {
+        name: "log".into(),
+        fades: [1., 1.],
+        delay: 0.,
+        distance: 0.,
+        length: 0.,
+        attenuation: [0.75; 32],
+        filter: [0.5; 32],
+        update_while_paused: false,
+    };
+    let profiles = BTreeMap::from([(1, profile)]);
+    let mut voices = [DuckVoice {
+        entity: id,
+        profile: 1,
+        position: Vec3::ZERO,
+        seconds: 17.,
+        looping: false,
+        playing: true,
+        paused: false,
+        audible: settings.can_duck(Channel::Dialogue, None),
+    }];
+    let mut ducks = NativeDucks::default();
+    ducks.update(&profiles, &voices, Vec3::ZERO, 0.5, false);
+    assert_eq!(ducks.gain(8), 1.);
+    assert_eq!(ducks.filter[8], 1.);
+    settings.dialogue = 0.5;
+    voices[0].audible = settings.can_duck(Channel::Dialogue, None);
+    ducks.update(&profiles, &voices, Vec3::ZERO, 0.5, false);
+    assert_eq!(ducks.active[&id].amount, 1.);
+    voices[0].audible = false;
+    ducks.update(&profiles, &voices, Vec3::ZERO, 0.5, false);
+    assert_eq!(ducks.gain(8), 1.);
+    assert_eq!(ducks.filter[8], 1.);
+}
+
 struct DuckVoice {
     entity: Entity,
+    audible: bool,
     profile: u32,
     position: Vec3,
     seconds: f32,
@@ -635,6 +698,20 @@ impl Default for NativeDucks {
         }
     }
 }
+#[test]
+fn duck_release_takes_the_same_time_at_30_and_120_frames_per_second() {
+    for fps in [30, 60, 120] {
+        let mut ducks = NativeDucks::default();
+        ducks.attenuation[0] = 0.;
+        ducks.filter[0] = 0.;
+        for _ in 0..fps / 10 {
+            ducks.update(&BTreeMap::new(), &[], Vec3::ZERO, 1. / fps as f32, false);
+        }
+        assert!((ducks.gain(0) - 1.).abs() < 1e-5);
+        assert!((ducks.filter[0] - 1.).abs() < 1e-5);
+    }
+}
+
 impl NativeDucks {
     fn update(
         &mut self,
@@ -681,23 +758,20 @@ impl NativeDucks {
         }
         self.active.retain(|entity, instance| {
             let profile = &profiles[&instance.profile];
-            if let Some(voice) = self.voice_indices.get(entity).map(|&index| &voices[index]) {
-                instance.position = voice.position;
-                if !voice.playing && instance.stopped.is_none() {
-                    instance.stopped = Some(instance.age);
-                }
-            } else if instance
-                .stopped
-                .is_none_or(|stopped| stopped > instance.age)
-            {
-                if paused || instance.amount < 1.52879e-05 {
-                    return false;
-                }
-                instance.stopped = Some(instance.age);
-            }
+            let voice = self.voice_indices.get(entity).map(|&index| &voices[index]);
             if paused && !profile.update_while_paused {
                 return true;
             }
+            let Some(voice) = voice.filter(|voice| voice.playing) else {
+                // A stolen or stopped voice can end during the attack. Release
+                // from its current amount instead of continuing to duck the mix.
+                if profile.fades[1] <= 0. {
+                    return false;
+                }
+                instance.amount -= delta / profile.fades[1];
+                return instance.amount > 0.;
+            };
+            instance.position = voice.position;
             instance.age += delta;
             let Some(amount) = profile.amount(
                 instance.age,
@@ -711,7 +785,17 @@ impl NativeDucks {
         });
         let mut target = [1_f32; 32];
         let mut filter = [1_f32; 32];
-        for instance in self.active.values() {
+        for (entity, instance) in &mut self.active {
+            // Keep the profile clock in sync so unmuting a long line picks up
+            // at the right point. A muted voice must not leave a release tail.
+            if self
+                .voice_indices
+                .get(entity)
+                .is_some_and(|&index| !voices[index].audible)
+            {
+                instance.amount = 0.;
+                continue;
+            }
             let profile = &profiles[&instance.profile];
             for (target, attenuation) in target.iter_mut().zip(profile.attenuation) {
                 *target = target.min(1. - instance.amount * (1. - attenuation));
@@ -720,7 +804,8 @@ impl NativeDucks {
                 *target = target.min(1. - instance.amount * (1. - value));
             }
         }
-        let step = (delta * 10.).min(0.1);
+        // Slew a full-scale change over 100 ms on any display refresh rate.
+        let step = (delta * 10.).clamp(0., 1.);
         for (current, target) in self.attenuation.iter_mut().zip(target) {
             *current += (target - *current).clamp(-step, step);
         }
@@ -732,6 +817,39 @@ impl NativeDucks {
         self.attenuation[group as usize].powi(2)
     }
 }
+#[test]
+fn cutting_a_pistol_voice_mid_attack_cannot_duck_the_next_sound_more() {
+    let profile = DuckProfile {
+        name: "wpn_cmn_shot_plr".into(),
+        fades: [0.1, 1.],
+        delay: 0.,
+        distance: 0.,
+        length: 1.,
+        attenuation: [0.; 32],
+        filter: [1.; 32],
+        update_while_paused: false,
+    };
+    let id = Entity::from_raw_u32(1).unwrap();
+    let profiles = BTreeMap::from([(1, profile)]);
+    let shot = DuckVoice {
+        audible: true,
+        entity: id,
+        profile: 1,
+        position: Vec3::ZERO,
+        seconds: 0.95,
+        looping: false,
+        playing: true,
+        paused: false,
+    };
+    let mut ducks = NativeDucks::default();
+    ducks.update(&profiles, &[shot], Vec3::ZERO, 0.05, false);
+    assert_eq!(ducks.active[&id].amount, 0.5);
+    ducks.update(&profiles, &[], Vec3::ZERO, 0.05, false);
+    assert!((ducks.active[&id].amount - 0.45).abs() < 1e-6);
+    ducks.update(&profiles, &[], Vec3::ZERO, 0.5, false);
+    assert!(ducks.active.is_empty());
+}
+
 #[derive(Component, Default)]
 pub(crate) struct SemanticPlayback {
     pub(crate) accepted: bool,
@@ -798,12 +916,52 @@ pub struct SoundFade {
     pub out: bool,
 }
 pub(crate) fn fade_out(commands: &mut Commands, sound: Entity, duration: f32) {
+    // Read the fade at command application, including any fade queued this frame.
     // A loop can outlive its mixer voice.
-    commands.entity(sound).try_insert(SoundFade {
-        remaining: duration,
-        duration,
-        out: true,
+    commands
+        .entity(sound)
+        .queue_silenced(move |mut entity: EntityWorldMut| {
+            let current = entity.get::<SoundFade>();
+            let remaining = duration * current.map_or(1., SoundFade::level);
+            if current.is_some_and(|fade| fade.out && fade.remaining <= remaining) {
+                return;
+            }
+            entity.insert(SoundFade {
+                remaining,
+                duration,
+                out: true,
+            });
+        });
+}
+impl SoundFade {
+    fn level(&self) -> f32 {
+        let fraction = (self.remaining / self.duration.max(0.001)).clamp(0., 1.);
+        if self.out { fraction } else { 1. - fraction }
+    }
+}
+
+#[test]
+fn reversing_a_fade_keeps_its_current_level() {
+    let mut world = World::new();
+    let sound = world.spawn_empty().id();
+    world.commands().entity(sound).insert(SoundFade {
+        remaining: 0.375,
+        duration: 0.5,
+        out: false,
     });
+    fade_out(&mut world.commands(), sound, 1.);
+    world.flush();
+    let fade = world.get::<SoundFade>(sound).unwrap();
+    assert!(fade.out);
+    assert_eq!(fade.level(), 0.25);
+    assert_eq!(fade.remaining, 0.25);
+
+    // A repeat request cannot stretch the tail or turn the volume back up.
+    fade_out(&mut world.commands(), sound, 2.);
+    world.flush();
+    let fade = world.get::<SoundFade>(sound).unwrap();
+    assert_eq!(fade.level(), 0.25);
+    assert_eq!(fade.remaining, 0.25);
 }
 pub fn binding(commands: &mut Commands, game: &GameDefinition, key: &str, source: SoundSource) {
     if let Some(alias) = game.audio.bindings.get(key) {
@@ -854,7 +1012,7 @@ pub(crate) struct RetiringSound;
 struct NativeVoice<'a> {
     entity: Entity,
     alias: &'a str,
-    source: u32,
+    source: SoundSource,
     priority: f32,
     started: f32,
     frame: u64,
@@ -891,6 +1049,27 @@ fn native_limit(
         _ => Err(()),
     }
 }
+#[test]
+fn simultaneous_footsteps_at_different_points_do_not_share_an_entity_limit() {
+    let left = SoundSource::World(Vec3::NEG_X);
+    let right = SoundSource::World(Vec3::X);
+    assert_eq!(left.key(), right.key());
+    assert!(!left.same_emitter(right));
+    assert!(left.same_emitter(left));
+
+    let a = Entity::from_raw_u32(1).unwrap();
+    let b = Entity::from_raw_u32(4097).unwrap();
+    let source = SoundSource::attached(a);
+    let other = SoundSource::attached(b);
+    assert_eq!(source.key(), other.key());
+    assert!(!source.same_emitter(other));
+    assert!(source.same_emitter(SoundSource::Entity {
+        entity: a,
+        offset: Vec3::Y
+    }));
+    assert!(!source.same_emitter(right));
+}
+
 pub struct GameAudioPlugin;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AudioPlayback;
@@ -1029,7 +1208,7 @@ fn play(
         native_voices.push(NativeVoice {
             entity,
             alias: &sound.alias,
-            source: sound.source.key(),
+            source: sound.source,
             priority: sound.priority,
             started: sound.started,
             frame: sound.frame,
@@ -1211,7 +1390,7 @@ fn play(
                 .iter()
                 .filter(|voice| {
                     voice.alias == alias_name.as_str()
-                        && (!per_entity || voice.source == request.source.key())
+                        && (!per_entity || voice.source.same_emitter(request.source))
                         && !victims.contains(&voice.entity)
                 })
                 .collect::<Vec<_>>();
@@ -1241,7 +1420,7 @@ fn play(
             victims.extend(
                 native_voices
                     .iter()
-                    .filter(|voice| voice.voice_limit && voice.source == request.source.key())
+                    .filter(|voice| voice.voice_limit && voice.source.same_emitter(request.source))
                     .map(|voice| voice.entity),
             );
         }
@@ -1313,7 +1492,7 @@ fn play(
         native_voices.push(NativeVoice {
             entity,
             alias: alias_name,
-            source: request.source.key(),
+            source: request.source,
             priority,
             started: mixer.clock,
             frame: mixer.native_frame,
@@ -1398,7 +1577,7 @@ fn maintain(
         queries
             .p1()
             .iter()
-            .filter_map(|(entity, sound, semantic, pose, ..)| {
+            .filter_map(|(entity, sound, semantic, pose, .., ctrl)| {
                 let native = &game.audio.aliases[&sound.alias].native[sound.native];
                 let profile = native.duck?;
                 if !native.spatial && game.audio.ducks[&profile].distance > 1.52879e-05 {
@@ -1406,6 +1585,7 @@ fn maintain(
                 }
                 Some(DuckVoice {
                     entity,
+                    audible: settings.can_duck(sound.channel, ctrl),
                     profile,
                     position: positions[&entity].unwrap_or(pose.translation),
                     seconds: native.seconds.unwrap_or(0.) / pitch_speed(sound.speed),
@@ -1518,8 +1698,7 @@ fn maintain(
             if !paused {
                 fade.remaining = (fade.remaining - time.delta_secs()).max(0.);
             }
-            let fraction = (fade.remaining / fade.duration.max(0.001)).clamp(0., 1.);
-            gain *= (if fade.out { fraction } else { 1. - fraction }).powi(2);
+            gain *= fade.level().powi(2);
             if fade.remaining == 0. {
                 if fade.out {
                     commands.entity(entity).try_despawn();

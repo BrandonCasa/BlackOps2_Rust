@@ -630,7 +630,13 @@ impl LoadedModels {
             let model = models[placement.model.as_str()][&placement.reflection_probe_index].clone();
             let pose = placement.transform();
             let fixture = super::hybrid::enabled()
-                .then(|| super::hybrid::Fixture::for_model(&placement.model, pose))
+                .then(|| {
+                    super::hybrid::Fixture::for_model(
+                        &placement.model,
+                        pose,
+                        placement.primary_light_index,
+                    )
+                })
                 .flatten();
             let owner = commands
                 .spawn((
