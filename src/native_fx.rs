@@ -115,7 +115,9 @@ struct BillboardTrim {
 }
 impl BillboardTrim {
     fn widths(self) -> [f32; 2] {
-        [self.bottom_width, self.top_width]
+        // Geometry indexes this pair by texture V. The top edge is V=0,
+        // independent of how the sprite is turned in the world.
+        [self.top_width, self.bottom_width]
     }
 }
 #[derive(Clone, Deserialize)]
