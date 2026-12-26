@@ -93,12 +93,10 @@ impl AssetLoader for AnimatedModelLoader {
         let mut read = async |path: &str| {
             #[cfg(feature = "renzora")]
             {
-                let mut reader = context
-                    .read_asset(path.to_owned())
-                    .await
-                    .map_err(Error::other)?;
+                let path = bevy::asset::AssetPath::parse(path);
+                let mut reader = context.read_asset(path).await.map_err(Error::other)?;
                 let mut bytes = Vec::new();
-                reader.read_to_end(&mut bytes).await?;
+                reader.as_mut().read_to_end(&mut bytes).await?;
                 Ok::<_, Error>(bytes)
             }
             #[cfg(not(feature = "renzora"))]

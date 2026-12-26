@@ -18,10 +18,20 @@ index 2182830..5e675e6 100644
      "vendor/bevy_oxr",
      "vendor/egui-wgpu",
 diff --git a/crates/renzora_runtime/Cargo.toml b/crates/renzora_runtime/Cargo.toml
-index 0682ad9..b1594ae 100644
+index 0682ad9..6ead091 100644
 --- a/crates/renzora_runtime/Cargo.toml
 +++ b/crates/renzora_runtime/Cargo.toml
-@@ -486,6 +486,7 @@ renzora_terrain_graph = { path = "../renzora_terrain_graph", optional = true }
+@@ -392,7 +392,8 @@ renzora_scripting = { path = "../renzora_scripting", default-features = false, o
+ renzora_lang = { path = "../renzora_lang", optional = true }
+ renzora_input = { path = "../renzora_input" }
+ # OpenXR/VR boot mode — desktop only, behind the `xr` feature (see [features]).
+-renzora_xr = { path = "../renzora_xr", optional = true }
++# origins_dlss enables raw_vulkan_init. Keep OpenXR on that RenderCreation signature.
++renzora_xr = { path = "../renzora_xr", optional = true, features = ["dlss"] }
+ renzora_physics = { path = "../renzora_physics", optional = true }
+ renzora_terrain = { path = "../renzora_terrain", optional = true }
+ renzora_lighting = { path = "../renzora_lighting" }
+@@ -486,6 +487,7 @@ renzora_terrain_graph = { path = "../renzora_terrain_graph", optional = true }
  # entry here pointing at a directory that no longer exists stops cargo
  # loading the workspace, including to run the generator that would fix
  # it. If you hit that, delete the offending line below.
@@ -30,7 +40,7 @@ index 0682ad9..b1594ae 100644
  # ── end generated ──
  
 diff --git a/crates/renzora_runtime/src/lib.rs b/crates/renzora_runtime/src/lib.rs
-index 8c72584..c11919f 100644
+index 8c72584..61d881a 100644
 --- a/crates/renzora_runtime/src/lib.rs
 +++ b/crates/renzora_runtime/src/lib.rs
 @@ -532,9 +532,14 @@ pub fn add_default_rendering(app: &mut App, is_editor: bool) {
@@ -50,6 +60,27 @@ index 8c72584..c11919f 100644
                  ..default()
              })
              .set(ImagePlugin {
+@@ -1629,10 +1634,16 @@ pub fn add_engine_plugins(app: &mut App, is_editor: bool) {
+     // via `ViewportRenderTarget`, separate concern). The plugin is
+     // a no-op when `project.viewport.stretch_mode == Disabled`.
+     if !is_editor {
+-        info!("[runtime] foundation: ViewportStretchPlugin");
+-        app.add_plugins(viewport_stretch::ViewportStretchPlugin);
+-        info!("[runtime] foundation: RenderScalePlugin");
+-        app.add_plugins(render_scale::RenderScalePlugin);
++        // Origins composes its 3D and film/UI cameras at the same physical
++        // size. A logical-pixel blit of just the 3D view breaks this on HiDPI.
++        let origins = app.world().get_resource::<renzora_project_api::CurrentProject>()
++            .is_some_and(|project| renzora_origins::is_origins(&project.config));
++        if !origins {
++            info!("[runtime] foundation: ViewportStretchPlugin");
++            app.add_plugins(viewport_stretch::ViewportStretchPlugin);
++            info!("[runtime] foundation: RenderScalePlugin");
++            app.add_plugins(render_scale::RenderScalePlugin);
++        }
+         #[cfg(not(target_arch = "wasm32"))]
+         app.add_systems(Last, fast_exit_on_app_exit);
+     }
 diff --git a/crates/renzora_runtime/src/plugins.rs b/crates/renzora_runtime/src/plugins.rs
 index ff888e5..e0be3a8 100644
 --- a/crates/renzora_runtime/src/plugins.rs

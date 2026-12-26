@@ -3,7 +3,7 @@
 // Origins camera
 entity 4294965210 {
     bevy_ecs::name::Name: "Origins camera",
-    bevy_transform::components::transform::Transform: (translation:(0.0,2.0,0.0),rotation:(0.0,0.0,0.0,1.0),scale:(1.0,1.0,1.0)),
+    bevy_transform::components::transform::Transform: (translation:(0.0,54.0,72.0),rotation:(-0.31622776,0.0,0.0,0.9486833),scale:(1.0,1.0,1.0)),
     renzora::core::components::SceneCamera: (),
     renzora::core::components::DefaultCamera: (),
 }
@@ -14,4 +14,13 @@ entity 4294965209 {
     bevy_camera::visibility::Visibility: Inherited,
     bevy_transform::components::transform::Transform: (translation:(0.0,0.0,0.0),rotation:(0.0,0.0,0.0,1.0),scale:(1.0,1.0,1.0)),
     renzora::core::components::MeshInstanceData: (model_path:Some("world.glb")),
+    origins::LevelPreview: (),
+}
+
+// Editor reference light
+entity 4294965208 {
+    bevy_ecs::name::Name: "Origins preview light",
+    bevy_transform::components::transform::Transform: (translation:(0.0,44.0,0.0),rotation:(-0.5257311,0.0,0.0,0.8506508),scale:(1.0,1.0,1.0)),
+    bevy_light::directional_light::DirectionalLight: (color:Srgba((red:1.0,green:1.0,blue:1.0,alpha:1.0)),illuminance:3400.0,shadow_maps_enabled:true,contact_shadows_enabled:false,affects_lightmapped_mesh_diffuse:true,shadow_depth_bias:0.02,shadow_normal_bias:1.8),
+    origins::LevelPreview: (),
 }

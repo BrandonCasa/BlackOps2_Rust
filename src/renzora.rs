@@ -29,33 +29,39 @@ pub fn configure_renderer(
 #[derive(Default)]
 pub struct OriginsPlugin;
 
+/// Editable scene references that have a separate in-game renderer.
+#[derive(Component, Clone, Debug, Reflect, serde::Serialize, serde::Deserialize)]
+#[reflect(Component, Serialize, Deserialize)]
+#[type_path = "origins"]
+struct LevelPreview;
+
 /// The editor can display the exported mesh without starting a game. The
 /// runtime draws that geometry with our material passes and visibility data.
-/// Drop just the preview descriptor before alpha8 rehydrates models in Update.
+/// Remove the tagged previews before alpha8 rehydrates models in Update.
 fn configure_level_preview(
     mut commands: Commands,
     session: Res<EditorSession>,
     project: Option<Res<CurrentProject>>,
-    added: Query<(Entity, &MeshInstanceData), Added<MeshInstanceData>>,
+    added: Query<Entity, Added<LevelPreview>>,
 ) {
     if !project.is_some_and(|p| is_origins(&p.config)) {
         return;
     }
-    for (entity, model) in &added {
-        if model.model_path.as_deref() != Some("world.glb") {
-            continue;
-        }
+    for entity in &added {
         if session.is_editor() {
             // Collision and gameplay positions use the exported origin.
             commands.entity(entity).insert(EditorLocked);
         } else {
-            commands.entity(entity).remove::<MeshInstanceData>();
+            commands
+                .entity(entity)
+                .remove::<(MeshInstanceData, DirectionalLight)>();
         }
     }
 }
 
 impl Plugin for OriginsPlugin {
     fn build(&self, app: &mut App) {
+        app.register_type::<LevelPreview>();
         if app.world().resource::<EditorSession>().is_editor() {
             app.add_plugins(physics::OriginsPhysicsPlugin)
                 .add_systems(Update, configure_level_preview);
@@ -87,6 +93,11 @@ impl Plugin for OriginsPlugin {
             .insert_resource(crate::assets::LaunchOptions { asset_root })
             .add_plugins(origins_dlss::DlssPlugin);
         crate::install_game(app);
+        // The Renzora diagnostics log distinguishes a loaded scene from a
+        // playable session (assets, player rig and first frame all ready).
+        app.add_systems(OnEnter(crate::GameState::Playing), || {
+            info!("Origins entered gameplay");
+        });
     }
 }
 
@@ -115,6 +126,8 @@ mod tests {
         app.register_type::<Transform>()
             .register_type::<Name>()
             .register_type::<Visibility>()
+            .register_type::<LevelPreview>()
+            .register_type::<DirectionalLight>()
             .register_type::<MeshInstanceData>()
             .register_type::<SceneCamera>()
             .register_type::<DefaultCamera>();
@@ -135,6 +148,12 @@ mod tests {
             .single(world)
             .unwrap();
         assert_eq!(preview.model_path.as_deref(), Some("world.glb"));
+        assert!(
+            world
+                .query_filtered::<&DirectionalLight, With<LevelPreview>>()
+                .single(world)
+                .is_ok()
+        );
         world.spawn(MeshInstanceData {
             model_path: Some("prop.glb".into()),
         });
@@ -145,6 +164,7 @@ mod tests {
         let world = app.world_mut();
         let prop = world.query::<&MeshInstanceData>().single(world).unwrap();
         assert_eq!(prop.model_path.as_deref(), Some("prop.glb"));
+        assert_eq!(world.query::<&DirectionalLight>().iter(world).count(), 0);
     }
 
     #[test]
