@@ -611,7 +611,9 @@ pub struct DuckProfile {
 }
 impl DuckProfile {
     fn amount(&self, age: f32, stopped: Option<f32>, distance: f32) -> Option<f32> {
-        let start = age - self.delay;
+        // A short voice can reach its scheduled release before the attack ends.
+        // Freeze the attack at that instant, even if a frame crossed both edges.
+        let start = stopped.map_or(age, |stop| age.min(stop)) - self.delay;
         let fade = if let Some(stopped) = stopped.filter(|stopped| age > *stopped) {
             let elapsed = age - stopped;
             if start < 0. || elapsed > self.fades[1] {
@@ -637,6 +639,24 @@ impl DuckProfile {
         Some(fade.min(spatial))
     }
 }
+
+#[test]
+fn a_timed_duck_cannot_keep_attacking_during_release() {
+    let profile = DuckProfile {
+        name: "short".into(),
+        fades: [0.5, 1.],
+        delay: 0.25,
+        distance: 0.,
+        length: 0.375,
+        attenuation: [0.; 32],
+        filter: [1.; 32],
+        update_while_paused: false,
+    };
+    assert_eq!(profile.amount(0.375, Some(0.375), 0.), Some(0.25));
+    assert_eq!(profile.amount(0.5, Some(0.375), 0.), Some(0.125));
+    assert_eq!(profile.amount(0.5, Some(0.125), 0.), None);
+}
+
 #[test]
 fn muting_a_voice_releases_the_mix_without_restarting_its_clock() {
     let mut settings = AudioSettings {
