@@ -667,7 +667,7 @@ fn tick(
                     refund,
                 }
             } else if bear {
-                session.award(refund);
+                session.points = session.points.saturating_add(refund);
                 BottlePhase::Moving(10.)
             } else {
                 BottlePhase::Available {
@@ -717,13 +717,40 @@ fn tick(
             .is_ok_and(|p| p.owned.contains(perk) || p.owned.len() >= p.purchase_limit());
         if unavailable || *remaining <= 0. {
             if unavailable {
-                session.award(*refund);
+                session.points = session.points.saturating_add(*refund);
             }
             state.expired += 1;
             state.phase = BottlePhase::Idle;
         }
     }
 }
+
+#[test]
+fn wunderfizz_bear_returns_the_price_without_awarding_score() {
+    let mut session = Session::default();
+    session.award(1500);
+    let before = (session.points, session.score);
+    session.purchase(1500, || Ok(())).unwrap();
+    let mut app = App::new();
+    app.insert_resource(session)
+        .insert_resource(Wunderfizz {
+            phase: BottlePhase::Rolling {
+                owner: Entity::PLACEHOLDER,
+                perk: PerkId("perk.deadshot".into()),
+                remaining: 0.,
+                bear: true,
+                refund: 1500,
+            },
+            ..default()
+        })
+        .init_resource::<Time<Fixed>>()
+        .add_systems(Update, tick);
+    app.update();
+    app.update();
+    let session = app.world().resource::<Session>();
+    assert_eq!((session.points, session.score), before);
+}
+
 fn select_interaction(
     search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
