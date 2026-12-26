@@ -654,7 +654,7 @@ fn drone_fire(
     }
 }
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     shields: Query<(Entity, &Transform, &Vitality, &DeployedShield)>,
     players: Query<(&Player, &Transform, &BuildableInventory)>,
 ) {

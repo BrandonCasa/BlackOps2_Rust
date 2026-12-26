@@ -184,6 +184,7 @@ pub(super) fn select_visible(
     definition: Option<Res<GameDefinition>>,
     owners: Owners,
     mut views: Query<(&FirstPerson, &mut Visibility, &mut Transform)>,
+    mut scopes: Query<(&scope::Scope, &mut Visibility), Without<FirstPerson>>,
     motions: Query<&crate::movement::MotionFeedback>,
     camera: Query<&Transform, (With<GameCamera>, Without<FirstPerson>)>,
     fixed: Res<Time<Fixed>>,
@@ -198,6 +199,14 @@ pub(super) fn select_visible(
             .map(|s| &s.weapon)
             .or_else(|| primary.active().map(|w| &w.definition));
         let weapon = visible.and_then(|id| definition.content.weapons.iter().find(|w| &w.id == id));
+        let overlay = weapon.and_then(|w| scope::active(primary, w, selected.is_some()));
+        for (scope, mut visibility) in &mut scopes {
+            visibility.set_if_neq(if overlay == Some(&scope.0) {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
         let feedback = motions.get(owner).map_or(Transform::IDENTITY, |motion| {
             motion.weapon_pose(
                 fixed.overstep_fraction(),
@@ -208,7 +217,9 @@ pub(super) fn select_visible(
             if view.owner != owner {
                 continue;
             }
-            if let Some(weapon) = weapon.filter(|weapon| weapon.id == view.weapon) {
+            if let Some(weapon) =
+                weapon.filter(|weapon| overlay.is_none() && weapon.id == view.weapon)
+            {
                 pose.translation = Vec3::from_array(weapon.view_offset) + feedback.translation;
                 pose.rotation =
                     feedback.rotation * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);

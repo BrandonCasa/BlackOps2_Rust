@@ -440,7 +440,7 @@ fn medallions(
     }
 }
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     rewards: Query<(Entity, &Transform), With<Reward>>,
 ) {

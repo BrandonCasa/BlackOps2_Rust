@@ -19,6 +19,11 @@ pub(super) enum Command {
     StartAt {
         stage: String,
     },
+    Loadout {
+        active: String,
+        secondary: Option<String>,
+        attachment: Option<String>,
+    },
     Input {
         ticks: u32,
         #[serde(default)]
