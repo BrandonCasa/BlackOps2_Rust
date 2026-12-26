@@ -204,7 +204,7 @@ impl Default for GraphicsSettings {
             ray_reconstruction: true,
             neural_preset: 0,
             neural_style: 2,
-            neural_intensity: 1.,
+            neural_intensity: 0.,
         }
     }
 }

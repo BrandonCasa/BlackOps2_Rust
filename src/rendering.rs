@@ -282,7 +282,7 @@ pub(crate) fn setup(
             intensity: graphics.neural_intensity.clamp(0., 1.),
             ..default()
         });
-        info!("DLSS Neural Rendering enabled (F11 toggles)");
+        info!("DLSS Neural Rendering available (F11 toggles)");
     }
     commands.insert_resource(support);
 }
