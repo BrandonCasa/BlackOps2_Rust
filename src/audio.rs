@@ -392,7 +392,7 @@ impl Mixer {
                 self.entity_random
                     .iter()
                     .enumerate()
-                    .max_by(|(_, a), (_, b)| a.unwrap().1.total_cmp(&b.unwrap().1))
+                    .min_by(|(_, a), (_, b)| a.unwrap().1.total_cmp(&b.unwrap().1))
                     .map(|(index, _)| index)
                     .unwrap_or(0)
             }
@@ -444,6 +444,28 @@ impl Mixer {
         Some(available[choice])
     }
 }
+
+#[test]
+fn saturated_variation_cache_evicts_the_least_recent_emitter() {
+    let mut mixer = Mixer::default();
+    let first = mixer.entity_fraction(0);
+    for key in 1..136 {
+        mixer.clock += 0.01;
+        mixer.entity_fraction(key);
+    }
+    mixer.clock += 0.01;
+    assert_eq!(mixer.entity_fraction(0), first);
+    mixer.entity_fraction(136);
+    assert_eq!(mixer.entity_fraction(0), first);
+    assert!(
+        !mixer
+            .entity_random
+            .iter()
+            .flatten()
+            .any(|(key, _)| *key == 1)
+    );
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum SoundSource {
     World(Vec3),
