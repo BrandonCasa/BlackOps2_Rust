@@ -145,6 +145,8 @@ mod tests {
             AssetPlugin::default(),
             bevy::input::InputPlugin,
         ))
+        .init_asset::<Font>()
+        .init_asset::<Shader>()
         .init_state::<crate::GameState>()
         .add_plugins(
             GamePlugins
