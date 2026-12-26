@@ -3069,6 +3069,24 @@ fn leg_wounds_keep_the_rig_at_the_existing_body_origin_until_crawler_conversion(
         app.world().get::<Transform>(body).unwrap().translation,
         -crawling
     );
+    let ticks = |app: &App| {
+        let entity = app.world().entity(body);
+        (
+            entity.get_ref::<Visibility>().unwrap().last_changed(),
+            entity.get_ref::<Transform>().unwrap().last_changed(),
+        )
+    };
+    let settled = ticks(&app);
+    app.update();
+    assert_eq!(ticks(&app), settled);
+    // A ready body must still recover if another system hides it.
+    *app.world_mut().get_mut::<Visibility>(body).unwrap() = Visibility::Hidden;
+    app.update();
+    assert_ne!(ticks(&app).0, settled.0);
+    assert_eq!(
+        *app.world().get::<Visibility>(body).unwrap(),
+        Visibility::Inherited
+    );
 }
 
 fn wounds_visibility(
@@ -3114,7 +3132,7 @@ fn wounds_visibility(
             }
         }
     }
-    for (mut rig, mut visibility, mut pose, hit_rig) in &mut rigs {
+    for (mut rig, mut visibility, pose, hit_rig) in &mut rigs {
         if let Ok((wounds, _, armor, zombie)) = actors.get(rig.owner) {
             let enemy = zombie.and_then(|zombie| {
                 game.content
@@ -3122,15 +3140,18 @@ fn wounds_visibility(
                     .iter()
                     .find(|enemy| enemy.id == zombie.definition)
             });
-            if let Some(enemy) = enemy
+            let desired = if let Some(enemy) = enemy
                 && let Some(gibs) = &enemy.gibs
             {
                 let models = wounds.body_gib.and_then(|kind| gibs.models.get(&kind));
-                rig.primary = if let Some(models) = models {
+                let primary = if let Some(models) = models {
                     rig.presentation == models.body
                 } else {
                     enemy.presentation.as_ref() == Some(&rig.presentation)
                 };
+                if rig.primary != primary {
+                    rig.primary = primary;
+                }
                 let visible = if rig.replacement {
                     rig.presentation == gibs.beheaded && wounds.headless
                         || models.is_some_and(|models| {
@@ -3145,39 +3166,35 @@ fn wounds_visibility(
                         .is_some_and(|hat| hat.presentation == rig.presentation);
                     !(wounds.headless && !hat || wounds.hatless && hat)
                 };
-                *visibility = if visible {
+                if visible {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
-                };
-                if let Some(mut hit_rig) = hit_rig {
-                    hit_rig.active = visible;
                 }
+            } else if armor.is_some_and(|a| {
+                (a.broken && rig.socket.as_deref() == Some("j_helmet"))
+                    || (a.powerplant_cover == 0 && rig.socket.as_deref() == Some("tag_powersupply"))
+            }) || wounds.headless && rig.presentation.0.to_lowercase().contains("head")
+                || wounds.hatless && rig.presentation.0.to_lowercase().contains("hat")
+            {
+                Visibility::Hidden
+            } else if rig.ready && rig.attached {
+                Visibility::Inherited
             } else {
-                if rig.ready && rig.attached {
-                    *visibility = Visibility::Inherited;
-                }
-                if armor.is_some_and(|a| {
-                    (a.broken && rig.socket.as_deref() == Some("j_helmet"))
-                        || (a.powerplant_cover == 0
-                            && rig.socket.as_deref() == Some("tag_powersupply"))
-                }) {
-                    *visibility = Visibility::Hidden;
-                }
-                if wounds.headless && rig.presentation.0.to_lowercase().contains("head") {
-                    *visibility = Visibility::Hidden;
-                }
-                if wounds.hatless && rig.presentation.0.to_lowercase().contains("hat") {
-                    *visibility = Visibility::Hidden;
-                }
-                if let Some(mut hit_rig) = hit_rig {
-                    hit_rig.active = *visibility != Visibility::Hidden;
-                }
+                *visibility
+            };
+            visibility.set_if_neq(desired);
+            if let Some(hit_rig) = hit_rig {
+                hit_rig
+                    .map_unchanged(|hit| &mut hit.active)
+                    .set_if_neq(desired != Visibility::Hidden);
             }
             // Body wounds also select a missing-leg death clip. Only lifecycle
             // changes the actor's center, and it never converts a dead zombie.
             if zombie.is_some_and(Zombie::crawler) && rig.socket.is_none() {
-                pose.translation.y = enemy.map_or(-0.35, |enemy| -body_center(enemy, true).y);
+                let y = enemy.map_or(-0.35, |enemy| -body_center(enemy, true).y);
+                pose.map_unchanged(|pose| &mut pose.translation.y)
+                    .set_if_neq(y);
             }
         }
     }
