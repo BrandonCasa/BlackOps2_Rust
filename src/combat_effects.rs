@@ -165,6 +165,55 @@ fn gib_refs(
     vec![Guts, RightArm, LeftArm, RightLeg, LeftLeg, NoLegs]
 }
 
+// Origins filters leg options for zombies sent to take a powered generator
+// back. Zombies defending an initial capture still use the normal choices.
+fn select_gib(
+    mut refs: Vec<BodyGib>,
+    recapturing: bool,
+    session: &mut crate::gameplay::Session,
+) -> Option<BodyGib> {
+    if recapturing {
+        refs.retain(|part| !matches!(part, BodyGib::LeftLeg | BodyGib::RightLeg | BodyGib::NoLegs));
+    }
+    (!refs.is_empty()).then(|| refs[session.random() as usize % refs.len()])
+}
+
+#[test]
+fn only_recapture_zombies_exclude_leg_gibs_from_hits_and_blasts() {
+    use BodyGib::*;
+
+    let mut session = crate::gameplay::Session::default();
+    let seed = session.seed;
+    for (location, tag, side) in [
+        (HitRegion::LeftFoot, "j_knee_le", LeftLeg),
+        (HitRegion::RightUpperLeg, "j_ankle_ri", RightLeg),
+    ] {
+        assert!(gib_refs(location, false, None, |_| None).is_empty());
+        let hit = gib_refs(location, true, None, |_| None);
+        assert_eq!(hit, [side, side, side, NoLegs]);
+        assert_eq!(select_gib(hit, true, &mut session), None);
+        let splash = gib_refs(HitRegion::None, false, Some(Vec3::ZERO), |name| {
+            (name == tag).then_some(Vec3::ZERO)
+        });
+        assert_eq!(splash, [side, NoLegs]);
+        assert_eq!(select_gib(splash, true, &mut session), None);
+    }
+    assert_eq!(session.seed, seed);
+    let splash = vec![LeftLeg, NoLegs];
+    assert!(matches!(
+        select_gib(splash, false, &mut session),
+        Some(LeftLeg | NoLegs)
+    ));
+    assert_eq!(
+        select_gib(
+            vec![RightLeg, NoLegs, RightArm, LeftLeg],
+            true,
+            &mut session
+        ),
+        Some(RightArm)
+    );
+}
+
 #[derive(Component, Default)]
 pub struct Wounds {
     pub limbs: [u32; 3],
@@ -324,6 +373,7 @@ fn observe(
     shooters: Query<&crate::weapons::WeaponInventory, With<crate::player::Player>>,
     rigs: Query<&crate::enemies::ActorRig>,
     joints: Query<&GlobalTransform>,
+    recapturing: Query<(), With<crate::generators::GeneratorAttacker>>,
 ) {
     for event in applied.read() {
         let hit = &event.impact;
@@ -448,8 +498,9 @@ fn observe(
                         None
                     };
                     let refs = gib_refs(hit.region, event.lethal, point, joint);
-                    if !refs.is_empty() {
-                        let selected = refs[session.random() as usize % refs.len()];
+                    if let Some(selected) =
+                        select_gib(refs, recapturing.contains(hit.target), &mut session)
+                    {
                         wounds.body_gib = Some(selected);
                         let pieces = match selected {
                             BodyGib::Guts => 0,
