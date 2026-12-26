@@ -283,6 +283,96 @@ def weapon_mechanics(info, spec, mechanics, reserve, penetration, impacts):
         mechanics["alternate"] = "weapon." + info["altWeapon"]
 
 
+def attachment_bindings(sources, root, clips):
+    from cod.equiv import parse_infostring
+
+    # Like the weapon records, later zone and patch definitions take priority.
+    def records(folder):
+        return {p.name: parse_infostring(p.read_bytes()) for src in sources
+                for p in (src / folder).glob("*") if p.is_file()}
+
+    shared = records("attachment")
+    unique = records("attachmentunique")
+
+    def bindings(info):
+        result = {}
+        for name in info.get("attachmentUniques", "").split():
+            # The solo station selects one attachment at a time.
+            if "+" in name or name.endswith("_none"):
+                continue
+            entry = unique[name]
+            kind = entry["attachmentType"]
+            model = entry.get("viewModel")
+            if model and not (root / "model_export" / (model + "_lod0.glb")).is_file():
+                # Common banks also list models absent from this solo map.
+                continue
+            hide = entry.get("hideTags", "").split()
+            if entry.get("disableBaseWeaponAttachment"):
+                piece = info["attachViewModel1"]
+                hide.append(load(root / "model_export" / (piece + ".native_model"))["boneNames"][0])
+            data = dict(hide_tags=hide)
+            if model:
+                data.update(presentation="actor." + model,
+                            offset=[entry["viewModelOffset" + axis] * INCH for axis in "XYZ"],
+                            rotation=[math.radians(entry["viewModelOffset" + axis])
+                                      for axis in ("Pitch", "Yaw", "Roll")])
+                if ads := entry.get("viewModelADS"):
+                    data["ads_presentation"] = "actor." + ads
+            if alternate := entry.get("altWeapon"):
+                data["alternate"] = "weapon." + alternate
+            if shader := entry.get("adsOverlayShader"):
+                data["ads_overlay"] = "ui." + shader
+            pair = [entry.get(k, "").lower() for k in ("adsUpAnim", "adsDownAnim")]
+            if all(name in clips for name in pair):
+                data["ads_animations"] = pair
+            optic = shared[kind]
+            fov = dict.fromkeys(optic["adsZoomFov" + k] for k in "123")
+            angles = [math.degrees(2 * math.atan(.75 * math.tan(math.radians(v) / 2)))
+                      for v in fov if v > 1]
+            if angles:
+                data["ads_fov"] = angles
+                data["ads_zoom_fraction"] = [optic["adsZoomInFrac"], optic["adsZoomOutFrac"]]
+            result[kind] = data
+        return result
+
+    return bindings
+
+
+def bind_attachments(weapon, source):
+    if "attachments" not in source:
+        return
+    bindings = source["attachments"]
+    attachments = weapon.get("attachments", {})
+    # Some shared entries alias a reflex sight to extbarrel. The map's
+    # attachmentType determines which selection actually mounts the sight.
+    for name, item in attachments.items():
+        if item.get("presentation") and name not in bindings:
+            attachments[name] = copy.deepcopy(attachments.get("defaultattachment", {}))
+    for name, binding in bindings.items():
+        # Keep fields absent from the map record, such as selector overrides.
+        attachments.setdefault(name, {}).update(binding)
+    if attachments:
+        weapon["attachments"] = attachments
+
+
+def scope_overlays(root, facts, images):
+    # The shared catalog only knows the optics available on Origins.
+    present = {image["id"] for image in images}
+    shaders = {source["info"].get("adsOverlayShader") for source in facts.values()}
+    shaders.update(binding["ads_overlay"].removeprefix("ui.") for source in facts.values()
+                   for binding in source.get("attachments", {}).values() if binding.get("ads_overlay"))
+    for shader in sorted(filter(None, shaders)):
+        ident = "ui." + shader
+        if ident in present:
+            continue
+        material = load(root / "materials" / (shader + ".json"))
+        texture, = [t for t in material["textures"] if t.get("name") == "colorMap"]
+        path = "images/" + texture["image"] + ".ktx2"
+        if not (root / path).is_file() and not (root / path).with_suffix(".dds").is_file():
+            raise ValueError(f"Missing scope overlay texture for {shader}: {path}")
+        images.append(dict(id=ident, path=path, material=shader, sampler=texture["samplerState"]))
+
+
 def weapons(level):
     root = level.root
     facts = load(root / "source-weapons.json")
@@ -303,6 +393,7 @@ def weapons(level):
         info, spec = source["info"], source["spec"]
         key = "weapon." + name
         weapon = copy.deepcopy(templates.get(name, {}))
+        bind_attachments(weapon, source)
         label = info.get("displayName", "")
         gun = "actor.weapon_" + name
         model = info.get("worldModel", "").lstrip(",")
@@ -373,4 +464,5 @@ def weapons(level):
             shutil.copyfile(ORIGINS / image["path"], root / image["path"])
         if (root / image["path"]).exists() or (root / image["path"]).with_suffix(".dds").exists():
             catalog["ui_assets"].append(image)
+    scope_overlays(root, facts, catalog["ui_assets"])
     save(root / "weapons.json", catalog)

@@ -37,7 +37,9 @@ def verify(assets, reports, mpv):
         raise FileNotFoundError(f"Missing cinematic player: {mpv}")
 
     def require(path):
-        file = assets / path.split("#", 1)[0]
+        # GLB scene labels use "#". Some native image filenames contain it literally.
+        source = path.split("#", 1)[0]
+        file = assets / (source if source.endswith((".glb", ".gltf")) else path)
         if not file.is_file() or not file.stat().st_size:
             raise FileNotFoundError(f"Missing or empty runtime asset: {file}")
 
@@ -113,11 +115,26 @@ def verify(assets, reports, mpv):
     for bindings in hands.values():
         clips.update(bindings.values())
     sources = read(assets / "source-weapons.json")
+    ui_ids = {image["id"] for image in weapons["ui_assets"]}
+    presentations = {p["id"] for p in game["content"]["presentations"]}
+    weapon_ids = {w["id"] for w in weapons["weapons"]}
     for weapon in weapons["weapons"]:
         if weapon.get("presentation") and weapon["id"].removeprefix("weapon.") not in sources:
             raise ValueError(f"Missing first-person weapon binding: {weapon['id']}")
+        if key != "origins":
+            for binding in weapon.get("attachments", {}).values():
+                for field in ("presentation", "ads_presentation"):
+                    if binding.get(field) and binding[field] not in presentations:
+                        raise ValueError(f"Missing attachment model: {binding[field]}")
+                if binding.get("alternate") and binding["alternate"] not in weapon_ids:
+                    raise ValueError(f"Missing attachment alternate: {binding['alternate']}")
+                if binding.get("ads_overlay") and binding["ads_overlay"] not in ui_ids:
+                    raise ValueError(f"Missing attachment scope: {binding['ads_overlay']}")
     for weapon in sources.values():
         require(weapon["scene"])
+        shader = weapon["info"].get("adsOverlayShader")
+        if shader and "ui." + shader not in ui_ids:
+            raise ValueError(f"Missing weapon scope: {shader}")
         clips.update(weapon["clip_bindings"].values())
         for part in weapon["parts"]:
             require(part["scene"])
@@ -128,14 +145,13 @@ def verify(assets, reports, mpv):
     if world["baseName"] != zone:
         raise ValueError(f"Unexpected world {world['baseName']}, expected {zone}")
     if key != "origins":
-        available = {w["id"] for w in weapons["weapons"]}
         required = set(read(assets / "stations.json")["weapons"]) | {
             "weapon.m1911_zm", game["solo_revive"]["downed_weapon"],
         }
         required.update(i["action"]["weapon"] for i in game["content"]["interactions"]
                         if i["action"]["kind"] == "weapon")
-        if required - available:
-            raise ValueError(f"Unavailable map weapons: {sorted(required - available)}")
+        if required - weapon_ids:
+            raise ValueError(f"Unavailable map weapons: {sorted(required - weapon_ids)}")
     for field in ("vertexFile", "vertexDataFile0", "vertexDataFile1", "indexFile",
                   "lightGridCoefficientsFile"):
         require(world[field])

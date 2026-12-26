@@ -60,6 +60,8 @@ if origins:
     model_bindings = json.loads(Path(__file__).with_name("origins_model_animation_bindings.json").read_text())
     characters = ("dempsey", "nikolai", "richtofen", "takeo")
 else:
+    from map_loadouts import attachment_bindings
+    attachments = attachment_bindings(sources, args.out, clips)
     actors = map_actors.actor_bindings(args.zone.stem, sources)
     model_bindings = map_actors.prop_bindings(json.loads((args.out / "native_models.json").read_bytes()), clips)
     scripted_models.update(model_bindings)
@@ -210,6 +212,8 @@ if args.weapon_parts_only:
             value.lower() for key, value in source["info"].items()
             if value and (key.endswith(("Anim", "AnimLeft", "AnimRight")) or key.startswith("dtp_"))}
         source["parts"] = export_weapon_parts(source["info"], wanted)
+        if not origins:
+            source["attachments"] = attachments(source["info"])
         tracks = export_clips(model_path(source["info"]["gunModel"]), wanted, source["scene"].split("#", 1)[0])
         source["clip_bindings"] = {track["name"]: track["animation_path"] for track in tracks if track["animation_path"]}
     for scene, record in model_report.items():
@@ -254,6 +258,8 @@ for weapon, source in sorted(weapon_files.items()):
     roles, absent = role_clips(info, clips)
     spec = weapon_definition("t6",weapon,info,roles,clips,hidden_bones(info,joints),used=wanted)
     source_weapons[weapon] = {"info":raw_info,"spec":spec,"scene":f"model_export/weapon_{weapon}.glb#Scene0"}
+    if not origins:
+        source_weapons[weapon]["attachments"] = attachments(info)
     tracks = export_clips(gun, wanted, f"model_export/weapon_{weapon}.glb")
     source_weapons[weapon]["clip_bindings"] = {track["name"]:track["animation_path"] for track in tracks if track["animation_path"]}
     source_weapons[weapon]["parts"] = export_weapon_parts(info, wanted)

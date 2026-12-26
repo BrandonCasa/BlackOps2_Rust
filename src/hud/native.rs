@@ -261,7 +261,8 @@ pub(crate) fn load_image(
             settings.is_srgb = false;
             settings.sampler = ImageSampler::Descriptor(sampler.clone());
         })
-        .load(asset.path.clone())
+        // The Barrett scope's source image has a literal "#0" in its filename.
+        .load(std::path::PathBuf::from(&asset.path))
 }
 
 fn resize(

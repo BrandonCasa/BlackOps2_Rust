@@ -41,6 +41,7 @@ struct SocketAttachment {
 struct WeaponAttachment {
     rig: Entity,
     selected: String,
+    ads: bool,
 }
 #[derive(Component)]
 struct AttachmentHidden;
@@ -568,7 +569,7 @@ fn attachment_visuals(
     server: Res<AssetServer>,
     inventories: Query<&WeaponInventory>,
     rigs: Query<(Entity, &Rig)>,
-    existing: Query<(Entity, &WeaponAttachment)>,
+    mut existing: Query<(Entity, &WeaponAttachment, &mut Visibility)>,
     children: Query<&Children>,
     names: Query<&Name>,
     hidden: Query<(), With<AttachmentHidden>>,
@@ -596,16 +597,31 @@ fn attachment_visuals(
         } else {
             "defaultattachment"
         };
-        if existing
-            .iter()
-            .any(|(_, a)| a.rig == entity && a.selected == selected)
-        {
+        let attachment = weapon.attachments.get(selected);
+        let aimed =
+            inventory.ads >= 0.99 && attachment.is_some_and(|a| a.ads_presentation.is_some());
+        let visibility = |ads| {
+            if aimed == ads {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            }
+        };
+        let mut mounted = false;
+        for (holder, part, mut visible) in &mut existing {
+            if part.rig != entity {
+                continue;
+            }
+            if part.selected == selected {
+                visible.set_if_neq(visibility(part.ads));
+                mounted = true;
+            } else {
+                commands.entity(holder).despawn();
+            }
+        }
+        if mounted {
             continue;
         }
-        for (attachment, _) in existing.iter().filter(|(_, a)| a.rig == entity) {
-            commands.entity(attachment).despawn();
-        }
-        let attachment = weapon.attachments.get(selected);
         for child in children.iter_descendants(entity) {
             if hidden.contains(child) {
                 commands
@@ -627,52 +643,66 @@ fn attachment_visuals(
                     .insert((AttachmentHidden, Visibility::Hidden));
             }
         }
-        let mut holder = commands.spawn((
-            WeaponAttachment {
-                rig: entity,
-                selected: selected.into(),
-            },
-            crate::rendering::native_weapon_view::NativeWeaponViewOwner(rig.owner),
-            Transform::default(),
-            Visibility::Inherited,
-        ));
-        if let Some(a) = attachment
-            && let Some(scene) = a
-                .presentation
-                .as_ref()
-                .and_then(|id| {
-                    definition
-                        .content
-                        .presentations
-                        .iter()
-                        .find(|p| p.id == *id)
-                })
-                .and_then(|p| p.scene.as_ref())
-        {
-            holder.insert((
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                            settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
-                        })
-                        .load(scene.clone()),
-                ),
-                Transform::from_translation(Vec3::new(a.offset[0], a.offset[2], -a.offset[1]))
-                    .with_rotation(Quat::from_euler(
-                        EulerRot::YXZ,
-                        -a.rotation[1],
-                        a.rotation[0],
-                        -a.rotation[2],
-                    )),
+        // Load both optic scenes on equip. Switching at full aim should never
+        // wait for an asset load or replace the rangefinder's HUD bones.
+        for ads in [false, true] {
+            let id = attachment.and_then(|a| {
+                if ads {
+                    a.ads_presentation.as_ref()
+                } else {
+                    a.presentation.as_ref()
+                }
+            });
+            if ads && id.is_none() {
+                continue;
+            }
+            let mut holder = commands.spawn((
+                WeaponAttachment {
+                    rig: entity,
+                    selected: selected.into(),
+                    ads,
+                },
+                crate::rendering::native_weapon_view::NativeWeaponViewOwner(rig.owner),
+                Transform::default(),
+                visibility(ads),
             ));
+            if let Some(a) = attachment
+                && let Some(scene) = id
+                    .and_then(|id| {
+                        definition
+                            .content
+                            .presentations
+                            .iter()
+                            .find(|p| p.id == *id)
+                    })
+                    .and_then(|p| p.scene.as_ref())
+            {
+                holder.insert((
+                    WorldAssetRoot(
+                        server
+                            .load_builder()
+                            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
+                                settings.load_animations = false;
+                                settings.load_materials =
+                                    bevy::asset::RenderAssetUsages::RENDER_WORLD;
+                            })
+                            .load(scene.clone()),
+                    ),
+                    Transform::from_translation(Vec3::new(a.offset[0], a.offset[2], -a.offset[1]))
+                        .with_rotation(Quat::from_euler(
+                            EulerRot::YXZ,
+                            -a.rotation[1],
+                            a.rotation[0],
+                            -a.rotation[2],
+                        )),
+                ));
+            }
+            if rig.weapon.0.ends_with("_upgraded_zm") {
+                holder.insert(camo::PackCamo);
+            }
+            let attached = holder.id();
+            commands.entity(entity).add_child(attached);
         }
-        if rig.weapon.0.ends_with("_upgraded_zm") {
-            holder.insert(camo::PackCamo);
-        }
-        let attached = holder.id();
-        commands.entity(entity).add_child(attached);
     }
 }
 fn attachment_ready(
