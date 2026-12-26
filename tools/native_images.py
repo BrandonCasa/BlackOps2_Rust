@@ -162,14 +162,21 @@ def stage_source_images(walks, assets, *, write=True):
     for source in sources:
         path = assets / "images" / (source["name"].replace("*", "_") + ".dds")
         before = path.read_bytes() if path.is_file() else None
-        before_info, before_pixels = _dds_info(before) if before is not None else (None, None)
         entry = {key: value for key, value in source.items() if key not in ("pixels", "dds")}
+        try:
+            before_info, before_pixels = _dds_info(before) if before is not None else (None, None)
+        except ValueError as error:
+            entry["before_error"] = str(error)
+            before_info, before_pixels = None, None
         entry.update(payload_bytes=len(source["pixels"]), source_payload_sha256=_sha(source["pixels"]),
                      before=before_info, before_payload_equal=before_pixels == source["pixels"],
                      before_dds_sha256=_sha(before) if before is not None else None,
                      dds_changed=_write(path, source["dds"], write))
-        result = path.read_bytes() if path.is_file() else None
-        info, pixels = _dds_info(result) if result is not None else (None, None)
+        if write:
+            result = path.read_bytes()
+            info, pixels = _dds_info(result)
+        else:
+            result, info, pixels = before, before_info, before_pixels
         verified = (info is not None
                     and all(info[key] == source[key] for key in ("width", "height", "mips", "faces"))
                     and (source["format"] != 28 or info["format"] == 28)
