@@ -2393,9 +2393,6 @@ pub(crate) fn render_ordered<const PASS: u8>(
     else {
         return;
     };
-    let (Some((_, scene_group)), Some((_, object_group))) = (&groups.scene, &groups.object) else {
-        return;
-    };
     let attachments = target.material_attachments(false);
     let hybrid = target.gbuffer.is_some() && stage != NativeWorldPass::Translucent;
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
@@ -2423,6 +2420,10 @@ pub(crate) fn render_ordered<const PASS: u8>(
             }
             continue;
         }
+        let (Some((_, scene_group)), Some((_, object_group))) = (&groups.scene, &groups.object)
+        else {
+            continue;
+        };
         let (Some(pipeline), Ok((surface, object))) = (
             cache.get_render_pipeline(draw.pipeline),
             surfaces.get(draw.entity),
