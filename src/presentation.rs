@@ -183,6 +183,11 @@ impl Plugin for PresentationPlugin {
         app.add_observer(invalidate_socket_bindings);
     }
 }
+pub(crate) fn viewmodel_basis() -> Quat {
+    // Exported gun models already use Y up. Aim their +X barrel down camera -Z.
+    Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
+}
+
 fn spawn_viewmodels(
     mut commands: Commands,
     session: Res<crate::gameplay::Session>,
@@ -259,7 +264,7 @@ fn spawn_viewmodels(
                         _weapon_audio: definition.load_weapon_audio(weapon, &server),
                     },
                     Transform::from_translation(Vec3::from_array(weapon.view_offset))
-                        .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+                        .with_rotation(viewmodel_basis()),
                     Visibility::Hidden,
                     Name::new("Original first-person rig"),
                 ))
@@ -863,7 +868,7 @@ fn rig_ready(
     }
 }
 fn camera_tag_pose(local: Mat4) -> Transform {
-    let basis = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let basis = viewmodel_basis();
     let (_, rotation, translation) = local.to_scale_rotation_translation();
     Transform {
         translation: basis * translation,

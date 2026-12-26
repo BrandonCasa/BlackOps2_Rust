@@ -28,6 +28,50 @@ pub(super) fn install(app: &mut App) {
         );
 }
 
+fn gun_view(gun: Gun) -> Option<(&'static str, Transform)> {
+    let model = match gun {
+        Gun::Tool => "t6_wpn_zmb_raygun_view",
+        Gun::Physics => "t6_wpn_zmb_raygun2_view",
+        Gun::Weapon => return None,
+    };
+    let pose = Transform::from_xyz(0.22, -0.25, -0.38)
+        .with_rotation(crate::presentation::viewmodel_basis());
+    Some((model, pose))
+}
+
+#[test]
+fn physics_and_tool_guns_stay_upright_and_aim_along_the_camera() {
+    let game: crate::assets::GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let camera = Transform::from_xyz(3., 2., -5.).with_rotation(Quat::from_euler(
+        EulerRot::YXZ,
+        0.65,
+        -0.4,
+        0.15,
+    ));
+    for (gun, scene) in [
+        (
+            Gun::Physics,
+            "model_export/t6_wpn_zmb_raygun2_view_lod0.glb#Scene0",
+        ),
+        (
+            Gun::Tool,
+            "model_export/t6_wpn_zmb_raygun_view_lod0.glb#Scene0",
+        ),
+    ] {
+        let (model, pose) = gun_view(gun).unwrap();
+        assert_eq!(
+            crate::assets::native_scene(&game, model).map(String::as_str),
+            Some(scene)
+        );
+        assert_eq!(pose.translation, Vec3::new(0.22, -0.25, -0.38));
+        let world = camera.mul_transform(pose);
+        assert!((world.rotation * Vec3::X).dot(*camera.forward()) > 0.99999);
+        assert!(world.up().dot(*camera.up()) > 0.99999);
+    }
+    assert!(gun_view(Gun::Weapon).is_none());
+}
+
 fn models(
     mut commands: Commands,
     cheats: Res<Cheats>,
@@ -66,16 +110,14 @@ fn models(
             *visibility = wanted;
         }
     }
-    if !active || cheats.gun == Gun::Weapon || exists {
+    if !active || exists {
         return;
     }
-    let (Some(game), Ok(camera), Ok(owner)) = (game, cameras.single(), players.single()) else {
+    let Some((model, pose)) = gun_view(cheats.gun) else {
         return;
     };
-    let model = if cheats.gun == Gun::Tool {
-        "t6_wpn_zmb_raygun_view"
-    } else {
-        "t6_wpn_zmb_raygun2_view"
+    let (Some(game), Ok(camera), Ok(owner)) = (game, cameras.single(), players.single()) else {
+        return;
     };
     let Some(scene) = crate::assets::native_scene(&game, model) else {
         return;
@@ -94,10 +136,7 @@ fn models(
                     .load(scene.clone()),
             ),
             crate::rendering::native_weapon_view::NativeWeaponViewOwner(owner),
-            Transform::from_xyz(0.22, -0.25, -0.38).with_rotation(
-                Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
-                    * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
-            ),
+            pose,
             Visibility::Inherited,
             Name::new(if cheats.gun == Gun::Tool {
                 "Tool Gun"
