@@ -606,6 +606,9 @@ fn capture(
     mut evidence: ResMut<HitEvidence>,
 ) {
     for rig in &rigs {
+        if rig.bindings.is_empty() {
+            continue;
+        }
         let Ok((owner, mut hitboxes, panzer)) = actors.get_mut(rig.owner) else {
             continue;
         };
@@ -616,6 +619,9 @@ fn capture(
             continue;
         }
         let inverse = owner.affine().inverse();
+        // Each rig normally appends its volumes in binding order. Check the ID
+        // before using that order, since joints can appear late or be removed.
+        let mut next = 0;
         for binding in &rig.bindings {
             let Ok(joint) = joints.get(binding.joint) else {
                 continue;
@@ -639,18 +645,24 @@ fn capture(
                 bounds,
                 sphere: binding.sphere,
             });
-            if let Some(volume) = hitboxes.volumes.iter_mut().find(|v| v.id == binding.id) {
+            let volumes = &mut hitboxes.volumes;
+            let index = if volumes.get(next).is_some_and(|v| v.id == binding.id) {
+                Some(next)
+            } else {
+                volumes.iter().position(|v| v.id == binding.id)
+            };
+            if let Some(index) = index {
+                next = index + 1;
+                let volume = &mut volumes[index];
                 volume.start = start;
                 volume.end = start;
                 volume.shape.take();
                 volume.native = native;
             } else {
                 if panzer && binding.region == HitRegion::Head {
-                    hitboxes
-                        .volumes
-                        .retain(|v| v.native.is_some() || v.region == HitRegion::Powerplant);
+                    volumes.retain(|v| v.native.is_some() || v.region == HitRegion::Powerplant);
                 }
-                hitboxes.volumes.push(HitVolume {
+                volumes.push(HitVolume {
                     id: binding.id.clone(),
                     region: binding.region,
                     start,
@@ -664,4 +676,74 @@ fn capture(
             evidence.pose_updates += 1;
         }
     }
+}
+
+#[test]
+fn capture_tracks_late_joints_without_reordering_or_duplicating_volumes() {
+    let mut app = App::new();
+    app.add_plugins(HitRegionsPlugin);
+    let owner = app
+        .world_mut()
+        .spawn((
+            GlobalTransform::IDENTITY,
+            SkeletalReady,
+            Hitboxes::default(),
+        ))
+        .id();
+    let first = app.world_mut().spawn_empty().id();
+    let second = app
+        .world_mut()
+        .spawn(GlobalTransform::from_translation(Vec3::Y))
+        .id();
+    let binding = |id: &str, joint| HitBinding {
+        id: id.into(),
+        region: HitRegion::Torso,
+        joint,
+        bounds: [[-0.1; 3], [0.1; 3]],
+        sphere: [0., 0., 0., 0.03],
+    };
+    let rig = app
+        .world_mut()
+        .spawn(HitRig {
+            owner,
+            bindings: vec![binding("first", first), binding("second", second)],
+            active: true,
+        })
+        .id();
+    app.update();
+    app.world_mut()
+        .entity_mut(first)
+        .insert(GlobalTransform::from_translation(Vec3::X));
+    app.update();
+    app.world_mut()
+        .entity_mut(second)
+        .insert(GlobalTransform::from_translation(Vec3::Z));
+    app.update();
+    let volumes = &app.world().get::<Hitboxes>(owner).unwrap().volumes;
+    assert_eq!(volumes.len(), 2);
+    assert_eq!(
+        (volumes[0].id.as_str(), volumes[0].start),
+        ("second", Vec3::Z)
+    );
+    assert_eq!(
+        (volumes[1].id.as_str(), volumes[1].start),
+        ("first", Vec3::X)
+    );
+    assert_eq!(app.world().resource::<HitEvidence>().pose_updates, 5);
+    app.world_mut().get_mut::<HitRig>(rig).unwrap().active = false;
+    app.update();
+    assert!(
+        app.world()
+            .get::<Hitboxes>(owner)
+            .unwrap()
+            .volumes
+            .is_empty()
+    );
+    app.world_mut().get_mut::<HitRig>(rig).unwrap().active = true;
+    app.update();
+    app.update();
+    let volumes = &app.world().get::<Hitboxes>(owner).unwrap().volumes;
+    assert_eq!(volumes.len(), 2);
+    assert_eq!(volumes[0].start, Vec3::X);
+    assert_eq!(volumes[1].start, Vec3::Z);
 }
