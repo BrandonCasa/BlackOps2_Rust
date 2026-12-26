@@ -201,7 +201,10 @@ fn regenerate(
             } else {
                 profile.regular_delay
             };
-            if age + 0.000001 < delay || (recovery.critical && age <= delay + 0.000001) {
+            // Five seconds of 60 Hz steps can accumulate over 10 µs of error.
+            // Regular healing includes its boundary, critical healing excludes it.
+            const DELAY_EPSILON: f32 = 0.0001;
+            if age + DELAY_EPSILON < delay || (recovery.critical && age <= delay + DELAY_EPSILON) {
                 continue;
             }
             let before = health.current().unwrap_or(0);
@@ -223,6 +226,64 @@ fn regenerate(
         }
     }
 }
+
+#[test]
+fn regeneration_respects_regular_and_critical_delay_boundaries_at_60_hz() {
+    use crate::life::PlayerLethalPolicy;
+
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut time = Time::<Fixed>::from_hz(60.);
+    time.advance_by(time.timestep());
+    let mut app = App::new();
+    app.insert_resource(time)
+        .insert_resource(game)
+        .init_resource::<HealthEvidence>()
+        .add_systems(Update, regenerate);
+    for (current, first_tick, healed) in [(50, 144, 100), (20, 303, 30)] {
+        let mut recovery = Recovery::default();
+        recovery.hit(
+            100,
+            current,
+            100,
+            &app.world().resource::<GameDefinition>().player_health,
+        );
+        let player = app
+            .world_mut()
+            .spawn((
+                Player {
+                    yaw: 0.,
+                    pitch: 0.,
+                    velocity: Vec3::ZERO,
+                    height: 1.8,
+                    eye_height: 1.62,
+                    grounded: true,
+                    crouched: false,
+                    prone: false,
+                },
+                Vitality::human(
+                    current,
+                    100,
+                    1,
+                    PlayerLethalPolicy::SoloOrLastEligiblePlayer,
+                )
+                .unwrap(),
+                recovery,
+            ))
+            .id();
+        app.update(); // The hit itself is not a healing tick.
+        for tick in 1..=first_tick {
+            app.update();
+            let expected = if tick < first_tick { current } else { healed };
+            assert_eq!(
+                app.world().get::<Vitality>(player).unwrap().current(),
+                Some(expected),
+                "tick {tick}"
+            );
+        }
+    }
+}
+
 fn terminal(
     mut events: MessageReader<PlayerDeath>,
     mut next: ResMut<NextState<GameState>>,
