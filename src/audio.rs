@@ -16,7 +16,9 @@ mod obstruction;
 mod output;
 mod reverb;
 #[cfg(feature = "renzora")]
-use output::RoomOutput;
+use output::{MixTime, RoomOutput};
+#[cfg(not(feature = "renzora"))]
+type MixTime<'w> = Res<'w, Time<Real>>;
 #[cfg(not(feature = "renzora"))]
 type RoomOutput = AudioPlayer<reverb::RoomBus>;
 pub(crate) use dialogue::voice;
@@ -1152,7 +1154,7 @@ fn play(
     game: Option<Res<GameDefinition>>,
     server: Res<AssetServer>,
     state: Res<State<GameState>>,
-    time: Res<Time<Real>>,
+    time: MixTime,
     requests: Query<(Entity, &SoundRequest, Option<&SoundControl>)>,
     playing: Query<(Entity, &PlayingSound, &SemanticPlayback)>,
     camera: Query<Entity, With<crate::rendering::GameCamera>>,
@@ -1522,7 +1524,7 @@ fn maintain(
     mut commands: Commands,
     state: Res<State<GameState>>,
     settings: Res<AudioSettings>,
-    time: Res<Time<Real>>,
+    time: MixTime,
     game: Option<Res<GameDefinition>>,
     camera: Query<(Entity, &SpatialListener), With<crate::rendering::GameCamera>>,
     mut queries: ParamSet<(
@@ -1797,7 +1799,7 @@ fn game_over(mut commands: Commands, game: Option<Res<GameDefinition>>) {
         );
     }
 }
-fn subtitles(state: Res<State<GameState>>, time: Res<Time<Real>>, mut subtitle: ResMut<Subtitle>) {
+fn subtitles(state: Res<State<GameState>>, time: MixTime, mut subtitle: ResMut<Subtitle>) {
     if **state != GameState::Paused || !subtitle.pauseable {
         subtitle.remaining = (subtitle.remaining - time.delta_secs()).max(0.);
     }

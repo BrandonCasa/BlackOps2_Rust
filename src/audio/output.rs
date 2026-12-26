@@ -1,13 +1,30 @@
 //! The room mixer produces stereo at 48 kHz. Renzora's feed expects stereo at
 //! the output device's rate, including after a device change.
 use super::{AudioSettings, reverb::BusSamples};
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use renzora_audio_api::{audio::AudioLink, audio_backend::Caps};
 use std::time::Duration;
 
 const MIX_RATE: u32 = 48_000;
 // Alpha8's feed holds 24,000 interleaved stereo samples per bus.
 const MAX_FEED_FRAMES: usize = 12_000;
+
+// The feed and its controls must advance together. On a long stall discard
+// the same excess time from both, without accumulating work for later frames.
+fn mix_elapsed(elapsed: Duration) -> Duration {
+    elapsed.min(Duration::from_millis(100))
+}
+
+#[derive(SystemParam)]
+pub(super) struct MixTime<'w> {
+    real: Res<'w, Time<Real>>,
+}
+
+impl MixTime<'_> {
+    pub(super) fn delta_secs(&self) -> f32 {
+        mix_elapsed(self.real.delta()).as_secs_f32()
+    }
+}
 
 #[derive(Component)]
 pub(crate) struct RoomOutput {
@@ -67,9 +84,7 @@ struct FrameClock {
 
 impl FrameClock {
     fn advance(&mut self, elapsed: Duration, rate: u32) -> usize {
-        // Bound the time spent catching up after stalls independently of the
-        // device rate. The converter drops any frames too old for the feed.
-        let ns = elapsed.min(Duration::from_millis(100)).as_nanos() as u64;
+        let ns = mix_elapsed(elapsed).as_nanos() as u64;
         let scaled = ns * u64::from(rate) + self.remainder;
         self.remainder = scaled % 1_000_000_000;
         (scaled / 1_000_000_000) as usize
@@ -196,6 +211,43 @@ mod tests {
         app.world_mut().despawn(output);
         app.update();
         assert_eq!(*capture.0.lock().unwrap(), [("Master".to_owned(), 441 * 2)]);
+    }
+
+    #[test]
+    fn stalled_subtitles_and_room_output_advance_by_the_same_bounded_time() {
+        use crate::{
+            GameState,
+            audio::{Subtitle, subtitles},
+        };
+
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<AudioSettings>()
+            .insert_resource(State::new(GameState::Playing))
+            .insert_resource(Subtitle {
+                text: "test".into(),
+                remaining: 0.5,
+                pauseable: true,
+            })
+            .add_systems(PostUpdate, subtitles)
+            .add_systems(Last, submit);
+        let output = app
+            .world_mut()
+            .spawn(RoomOutput::new(
+                ListenerRoom::default().start_bus(None).decoder(),
+            ))
+            .id();
+        for (elapsed_ms, expected_frames) in [(5_000, 4_800), (10, 480)] {
+            let before = app.world().resource::<Subtitle>().remaining;
+            app.world_mut()
+                .resource_mut::<Time<Real>>()
+                .advance_by(Duration::from_millis(elapsed_ms));
+            app.update();
+            let frames = app.world().get::<RoomOutput>(output).unwrap().samples.len() / 2;
+            assert_eq!(frames, expected_frames);
+            let elapsed = before - app.world().resource::<Subtitle>().remaining;
+            assert!((elapsed - frames as f32 / MIX_RATE as f32).abs() < 1e-6);
+        }
     }
 
     #[test]
