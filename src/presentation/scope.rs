@@ -5,7 +5,10 @@ use crate::hud::native;
 pub(super) struct Scope(pub(super) ContentId);
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(OnEnter(GameState::StartingSession), setup);
+    app.add_systems(
+        OnEnter(GameState::StartingSession),
+        setup.in_set(crate::session::SessionSetup::Player),
+    );
 }
 
 fn setup(
