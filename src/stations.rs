@@ -182,9 +182,57 @@ impl BoxVisual {
             open_seconds: None,
         }
     }
+
+    fn set_pose(&mut self, commands: &mut Commands, site: Entity, next: BoxPose) {
+        if self.pose == next {
+            return;
+        }
+        let source = crate::audio::SoundSource::attached(site);
+        if next == BoxPose::Leaving {
+            // The effect has its own finite heat and spark sequence at the
+            // old site. It must not move to the next box when the route changes.
+            crate::native_fx::attach(
+                commands,
+                "maps/zombie_tomb/fx_tomb_magicbox_leave",
+                site,
+                Transform::IDENTITY,
+            );
+            for alias in ["zmb_hellbox_rise", "zmb_box_move", "zmb_whoosh"] {
+                crate::audio::emit(commands, alias, source);
+            }
+        } else if self.pose == BoxPose::Leaving {
+            crate::audio::emit(commands, "zmb_box_poof", source);
+        }
+        self.pose = next;
+        self.elapsed = 0.;
+    }
+}
+
+#[test]
+fn mystery_box_leaves_one_effect_at_the_departing_station() {
+    let mut world = World::new();
+    let old = world.spawn_empty().id();
+    let new = world.spawn_empty().id();
+    let mut visual = BoxVisual::new(2);
+    let mut tick = |pose| {
+        visual.set_pose(&mut world.commands(), old, pose);
+        world.flush();
+        let count = world.get::<Children>(old).map_or(0, |children| children.len());
+        assert!(world.get::<Children>(new).is_none());
+        let sounds = world.query::<&crate::audio::SoundRequest>().iter(&world).count();
+        (count, sounds)
+    };
+    assert_eq!(tick(BoxPose::Open), (0, 0));
+    assert_eq!(tick(BoxPose::Closed), (0, 0));
+    assert_eq!(tick(BoxPose::Open), (0, 0));
+    assert_eq!(tick(BoxPose::Leaving), (1, 3));
+    assert_eq!(tick(BoxPose::Leaving), (1, 3));
+    assert_eq!(tick(BoxPose::Closed), (1, 4));
+    assert_eq!(tick(BoxPose::Closed), (1, 4));
 }
 
 pub(crate) fn present_boxes(
+    mut commands: Commands,
     time: Res<Time>,
     game: Res<GameDefinition>,
     stations: Res<Stations>,
@@ -197,9 +245,10 @@ pub(crate) fn present_boxes(
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
         &mut AnimationGraphHandle,
+        &ChildOf,
     )>,
 ) {
-    for (mut visual, source, mut visibility, mut clips, mut player, mut graph) in &mut boxes {
+    for (mut visual, source, mut visibility, mut clips, mut player, mut graph, parent) in &mut boxes {
         let Some(phase) = stations.boxes.get(visual.index) else {
             continue;
         };
@@ -210,10 +259,7 @@ pub(crate) fn present_boxes(
             BoxPhase::Relocating { .. } => BoxPose::Leaving,
             BoxPhase::Idle | BoxPhase::Closing { .. } => BoxPose::Closed,
         };
-        if visual.pose != desired {
-            visual.pose = desired;
-            visual.elapsed = 0.;
-        }
+        visual.set_pose(&mut commands, parent.parent(), desired);
         let visible = visual.index >= BOX_POSITIONS.len()
             || stations.normal_box == visual.index
             || effects.fire_sale > 0.
