@@ -228,6 +228,11 @@ pub(crate) fn resolve(
         else {
             continue;
         };
+        // Later pellets and splash can still be queued after a lethal hit.
+        // Ignore them before armor, ignition or disintegration can mutate the corpse.
+        if health.state() == crate::life::LifeState::ActorDead {
+            continue;
+        }
         if transit
             || robot_transit
             || pilot_landing
@@ -520,6 +525,58 @@ pub(crate) fn resolve(
         });
     }
 }
+
+#[test]
+fn impacts_after_a_lethal_hit_cannot_damage_the_corpses_helmet() {
+    use crate::combat_effects::Armor;
+    use crate::environment::support::DamageEmitter;
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut app = App::new();
+    app.insert_resource(game)
+        .init_resource::<DamageQueue>()
+        .init_resource::<Session>()
+        .init_resource::<crate::player_health::HealthEvidence>()
+        .init_resource::<crate::perk_effects::EffectEvidence>()
+        .init_resource::<crate::powerups::PowerupEffects>()
+        .add_message::<DamageApplied>()
+        .add_message::<crate::player_health::PlayerDamage>()
+        .add_message::<crate::player_health::PlayerDeath>()
+        .add_message::<crate::solo_revive::PlayerDowned>()
+        .add_systems(Update, resolve);
+    let emitter = DamageEmitter::Vehicle("vehicle.tank".into());
+    let source = emitter.source();
+    let attacker = app.world_mut().spawn(emitter).id();
+    let target = app
+        .world_mut()
+        .spawn((
+            Vitality::ordinary_actor(1, 1000).unwrap(),
+            Armor::panzer(1000),
+        ))
+        .id();
+    for region in [HitRegion::Torso, HitRegion::Head] {
+        app.world_mut()
+            .resource_mut::<DamageQueue>()
+            .0
+            .push(Impact {
+                point: None,
+                attacker,
+                target,
+                source: source.clone(),
+                category: DamageCategory::Crush,
+                region,
+                amount: 500,
+            });
+    }
+    app.update();
+    assert_eq!(
+        app.world().get::<Vitality>(target).unwrap().state(),
+        crate::life::LifeState::ActorDead
+    );
+    let armor = app.world().get::<Armor>(target).unwrap();
+    assert_eq!(armor.helmet, armor.helmet_maximum);
+}
+
 fn rewards(
     mut applied: MessageReader<DamageApplied>,
     mut deaths: MessageWriter<EnemyDeath>,
