@@ -72,6 +72,10 @@ def main():
     parser.add_argument("--background", action="store_true", help="Render and capture without showing or focusing the game window")
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    if not 0 <= args.seed < 2**64:
+        parser.error("--seed must be an unsigned 64-bit integer")
     if args.setup_only and (args.start_at == "foundation" or args.until):
         parser.error("--setup-only requires a checkpoint and cannot be combined with --until")
     first = "finale" if args.start_at in FINALE_STAGES else args.start_at
