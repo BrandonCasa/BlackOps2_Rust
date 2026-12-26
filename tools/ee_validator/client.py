@@ -1,6 +1,7 @@
 """Small JSON-RPC client. Transport retries always reuse the original command ID."""
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import time
@@ -27,8 +28,12 @@ class Client:
     def rpc(self, method: str, params=None, timeout=5):
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
         request = urllib.request.Request(self.url, body, {"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            result = json.load(response)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                result = json.load(response)
+        except http.client.IncompleteRead as error:
+            # Let command retries and the heartbeat loop handle a lost response.
+            raise OSError("Incomplete validator response") from error
         if "error" in result:
             raise ValidationFailure(str(result["error"]))
         return result["result"]
