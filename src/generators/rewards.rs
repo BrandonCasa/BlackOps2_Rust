@@ -129,7 +129,7 @@ impl BoxGlowRamp {
     ) -> bool {
         self.timer_wait -= dt;
         if self.timer_wait <= 0. {
-            self.timer += 0.016;
+            self.timer = (self.timer + 0.016).min(1.);
             self.timer_wait = 0.016;
         }
         self.sample_wait -= dt;
@@ -151,6 +151,27 @@ impl BoxGlowRamp {
         true
     }
 }
+
+#[test]
+fn challenge_box_glow_ramps_finish_on_exact_shader_endpoints() {
+    for (fading_in, endpoint) in [(true, 0.), (false, 1.)] {
+        let mut ramp = BoxGlowRamp::new(fading_in);
+        let mut inputs = crate::presentation::cues::CueParameters::default();
+        let mut finished = false;
+        for _ in 0..120 {
+            let active = ramp.tick(1. / 60., &mut inputs);
+            let intensity = inputs.script_vectors[1][0];
+            assert!((0.0..=1.0).contains(&intensity));
+            if !active {
+                assert_eq!(intensity, endpoint);
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished);
+    }
+}
+
 #[derive(Component)]
 pub(crate) struct Reward {
     kind: RewardKind,
