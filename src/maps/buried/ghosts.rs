@@ -89,7 +89,7 @@ pub(super) struct Mansion {
     pit_perk: Vec3,
     clock: f32,
     room: Option<usize>,
-    in_house: bool,
+    pub(super) in_house: bool,
     window: Option<Entity>,
     index: usize,
     phase: f32,

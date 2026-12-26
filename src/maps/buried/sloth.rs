@@ -176,8 +176,7 @@ pub(super) struct Sloth {
     pub(super) captive: Option<Entity>,
     job: Option<jobs::Job>,
     carry: Vec<Part>,
-    attack: f32,
-    attacked: bool,
+    attack: Option<Entity>,
 
     frightened: bool,
 }
@@ -190,8 +189,7 @@ impl Sloth {
         self.next = 0.;
         self.stuck = 0.;
         self.delay = 0.;
-        self.attack = 0.;
-        self.attacked = false;
+        self.attack = None;
         self.defending = matches!(mood, Mood::Protect | Mood::Dance);
     }
     fn play(&mut self, clip: &'static str, looping: bool) {
@@ -379,8 +377,7 @@ fn setup(
             captive: None,
             job: None,
             carry: Vec::new(),
-            attack: 0.,
-            attacked: false,
+            attack: None,
             frightened: false,
         },
     ));
@@ -777,6 +774,7 @@ fn decide(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     assembly: Res<Assembly>,
+    mansion: Res<ghosts::Mansion>,
     mut session: ResMut<Session>,
     mut town: ResMut<Town>,
     mut brushes: ResMut<Brushes>,
@@ -940,16 +938,23 @@ fn decide(
         }
         Mood::Job => {}
         Mood::Protect => {
-            if actor.elapsed > 45. || hp.state() != LifeState::Standing {
+            if actor.elapsed > 45. || mansion.in_house || hp.state() != LifeState::Standing {
                 actor.phase(Mood::Roam);
                 actor.idle("idle");
                 return;
+            }
+            if actor.attack.is_some() {
+                if !done {
+                    return;
+                }
+                actor.attack = None;
             }
             let nearest = zombies
                 .iter()
                 .filter(|(_, t, h, z)| {
                     h.state() == LifeState::ActorAlive
                         && z.completed_emerging()
+                        && !z.scripted_motion()
                         && (t.translation.y - pp.translation.y).abs() <= 120. * INCH
                         && t.translation.distance_squared(pp.translation) <= (240. * INCH).powi(2)
                 })
@@ -958,31 +963,21 @@ fn decide(
                         .distance_squared(pp.translation)
                         .total_cmp(&b.translation.distance_squared(pp.translation))
                 });
-            if let Some((e, other, h, _)) = nearest {
+            if let Some((e, other, _, _)) = nearest {
                 let delta = other.translation - (here + Vec3::Y * HALF);
-                if delta.length() < 72. * INCH {
+                if delta.length_squared() < (64. * INCH).powi(2) {
                     face(&mut pose, delta);
                     actor.goal = None;
-                    if actor.attack <= 0. {
-                        let variant = session.random() as usize % 4;
-                        let clip = ["attack_v1", "attack_v2", "attack_v3", "attack_v4"][variant];
-                        actor.play(clip, false);
-                        actor.frame = 0.;
-                        actor.attack = town.clip(&game, clip).seconds;
-                        actor.attacked = false;
-                    }
-                    if !actor.attacked && actor.frame >= actor.attack * 0.5 {
-                        crush(&mut queue, player_entity, e, other.translation, *h);
-                        actor.attacked = true;
-                    }
-                    if actor.frame >= actor.attack {
-                        actor.attack = 0.;
-                    }
+                    let variant = session.random() as usize % 4;
+                    let clip = ["attack_v1", "attack_v2", "attack_v3", "attack_v4"][variant];
+                    actor.play(clip, false);
+                    actor.previous = "";
+                    actor.frame = 0.;
+                    actor.attack = Some(e);
                 } else {
                     actor.walk(other.translation - Vec3::Y * HALF, "run_protect", 193.83609);
-                    actor.attack = 0.;
                 }
-            } else if to.length() > 90. * INCH {
+            } else if to.length_squared() >= (180. * INCH).powi(2) {
                 actor.walk(target, "run_protect", 193.83609);
             } else {
                 actor.idle("idle_protect");
@@ -1276,6 +1271,10 @@ fn animate(
     mut session: ResMut<Session>,
     spatial: SpatialQuery,
     surfaces: Query<&SurfaceSound>,
+    players: Query<Entity, With<Player>>,
+    zombies: Query<(Entity, &Transform, &Vitality), With<Zombie>>,
+    rigs: Query<&crate::enemies::ActorRig>,
+    mut queue: ResMut<DamageQueue>,
     mut actors: Query<(Entity, &Transform, &mut Sloth, &mut ScriptAnimation)>,
 ) {
     for (e, pose, mut actor, mut animation) in &mut actors {
@@ -1287,6 +1286,7 @@ fn animate(
         let track = town.clip(&game, actor.clip);
         let changed = actor.previous != actor.clip;
         if changed {
+            *animation = default();
             animation.play(track.id.0.rsplit('.').next().unwrap(), actor.looping);
             actor.previous = actor.clip;
         }
@@ -1296,7 +1296,37 @@ fn animate(
             if note.seconds < actor.frame || note.seconds >= end {
                 continue;
             }
-            if let Some(alias) = note.event.strip_prefix("sndnt#")
+            if matches!(
+                note.event.as_str(),
+                "j_wrist_ri" | "j_wrist_le" | "j_ball_ri"
+            ) && let Some(victim) = actor.attack
+                && let Ok(player) = players.single()
+            {
+                let facing = pose.rotation * Vec3::X;
+                for (other, t, health) in &zombies {
+                    if health.state() != LifeState::ActorAlive || Some(other) == actor.captive {
+                        continue;
+                    }
+                    if other == victim {
+                        if let Some(head) = rigs.iter().find_map(|rig| rig.joint(other, "j_head")) {
+                            native_fx::attach(
+                                &mut commands,
+                                "misc/fx_zombie_bloodsplat",
+                                head,
+                                Transform::IDENTITY,
+                            );
+                        }
+                    } else {
+                        let delta = t.translation - (pose.translation + Vec3::Y * HALF);
+                        if delta.length_squared() >= (64. * INCH).powi(2)
+                            || delta.with_y(0.).normalize_or_zero().dot(facing) <= 0.7
+                        {
+                            continue;
+                        }
+                    }
+                    crush(&mut queue, player, other, t.translation, *health);
+                }
+            } else if let Some(alias) = note.event.strip_prefix("sndnt#")
                 && let Some(alias) = crate::audio::resolve_alias(&game, alias)
             {
                 sound(&mut commands, alias, pose.translation);
