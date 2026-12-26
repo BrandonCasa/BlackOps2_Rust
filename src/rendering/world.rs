@@ -231,6 +231,11 @@ pub(crate) struct WorldSurfaceLighting(pub(crate) [Vec4; 3]);
 #[derive(Component)]
 pub(crate) struct WorldSurfaceColor(pub(crate) Vec4);
 
+/// A prop or BSP surface whose placement no longer matches the source map.
+/// Keep this on the render entity only while an authored override is applied.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct EditedPlacement;
+
 #[derive(Resource)]
 pub(crate) struct WorldWaterLighting(pub(crate) Arc<NativeWaterLights>);
 
@@ -524,6 +529,9 @@ impl LoadedWorld {
                             state.alpha_cutoff,
                         )
                     };
+                    if index == 0 && surface.tri_count != 0 {
+                        entity.insert(rays.next_bsp_surface(owner));
+                    }
                     rays.world_surface(
                         &decal_world.primary,
                         &decal_world.indices,

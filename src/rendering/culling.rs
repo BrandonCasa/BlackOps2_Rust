@@ -661,8 +661,12 @@ pub(crate) fn filter_visibility(
         Option<&Aabb>,
         &GlobalTransform,
         Has<NoFrustumCulling>,
+        Has<super::world::EditedPlacement>,
     )>,
-    instances: Query<&super::models::StaticModelInstance>,
+    instances: Query<(
+        &super::models::StaticModelInstance,
+        Has<super::world::EditedPlacement>,
+    )>,
 ) {
     let Some(world) = world else {
         return;
@@ -678,17 +682,22 @@ pub(crate) fn filter_visibility(
             TypeId::of::<super::native_water::NativeWaterSurface>(),
         ] {
             camera.get_mut(class).retain(|&entity| {
-                let Ok((bsp, model, bounds, transform, no_culling)) = surfaces.get(entity) else {
+                let Ok((bsp, model, bounds, transform, no_culling, edited)) = surfaces.get(entity)
+                else {
                     return true;
                 };
                 if no_culling {
                     return true;
                 }
-                if let Some(bsp) = bsp {
+                // Precomputed cells and occlusion bounds describe the original placement.
+                // Moved geometry follows the same transformed bounds path as moving brushes.
+                if let Some(bsp) = bsp
+                    && !edited
+                {
                     return source.surfaces[bsp.0];
                 }
                 if let Some(model) = model
-                    && let Ok(instance) = instances.get(model.placement)
+                    && let Ok((instance, false)) = instances.get(model.placement)
                 {
                     return source.models[instance.source_index as usize];
                 }
@@ -702,5 +711,55 @@ pub(crate) fn filter_visibility(
                 source.dynamic_visible(&world, &bounds)
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rendering::{GameCamera, native::NativeWorldSurface, world::EditedPlacement};
+
+    #[test]
+    fn moved_bsp_draws_are_culled_at_their_new_bounds() {
+        let mut app = App::new();
+        let mut source = SourceVisibility {
+            eye: Some(Vec3::ZERO),
+            surfaces: vec![false],
+            ..default()
+        };
+        source.base.push(Vec4::X);
+        app.insert_resource(source)
+            .insert_resource(VisibilityWorld {
+                surface_count: 1,
+                model_count: 0,
+                sorted_surfaces: vec![],
+                surface_bounds: vec![],
+                model_bounds: vec![],
+                cells: vec![],
+                occluders: vec![],
+            })
+            .add_systems(Update, filter_visibility);
+        let surface = |x: f32| {
+            (
+                BspSurface(0),
+                Aabb::default(),
+                GlobalTransform::from_translation(Vec3::X * x),
+            )
+        };
+        let original = app.world_mut().spawn(surface(1.)).id();
+        let entered = app.world_mut().spawn((surface(1.), EditedPlacement)).id();
+        let left = app.world_mut().spawn((surface(-1.), EditedPlacement)).id();
+        let class = TypeId::of::<NativeWorldSurface>();
+        let mut visible = VisibleEntities::default();
+        visible.get_mut(class).extend([original, entered, left]);
+        let camera = app.world_mut().spawn((GameCamera, visible)).id();
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<VisibleEntities>(camera)
+                .unwrap()
+                .get(class),
+            &[entered]
+        );
     }
 }

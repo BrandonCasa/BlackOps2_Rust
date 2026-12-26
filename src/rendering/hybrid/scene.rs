@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use bevy::{
     core_pipeline::schedule::camera_driver,
@@ -19,7 +19,7 @@ use super::{
 use crate::rendering::{
     native::{NativeWorldGeometry, PreparedNativeGeometry},
     native_model::NativeModelMaterial,
-    world::source_frame,
+    world::{EditedPlacement, source_frame},
 };
 
 pub(super) fn install(render: &mut SubApp) {
@@ -36,7 +36,15 @@ pub(super) fn install(render: &mut SubApp) {
         );
 }
 
-type MeshId = (AssetId<NativeWorldGeometry>, u32);
+// Geometry identity includes the slice: splitting a BSP mesh can leave the
+// same first index in a shorter BLAS after an edit.
+type MeshId = (AssetId<NativeWorldGeometry>, u32, usize, usize);
+
+#[derive(Component)]
+pub(in crate::rendering) struct BspRaySurface {
+    owner: Entity,
+    slot: usize,
+}
 
 #[derive(Component, Clone)]
 pub(in crate::rendering) struct RayGeometry(Arc<Mesh>);
@@ -96,6 +104,13 @@ impl Mesh {
         }
     }
 
+    pub(in crate::rendering) fn next_bsp_surface(&self, owner: Entity) -> BspRaySurface {
+        BspRaySurface {
+            owner,
+            slot: self.surfaces.len(),
+        }
+    }
+
     pub(in crate::rendering) fn world_surface(
         &mut self,
         primary: &[u8],
@@ -149,13 +164,42 @@ impl Mesh {
         (!self.surfaces.is_empty()).then(|| RayGeometry(Arc::new(self)))
     }
 
-    fn id(&self) -> MeshId {
-        (self.source, self.surfaces[0].first_index)
+    fn id(&self, range: &Range<usize>) -> MeshId {
+        (
+            self.source,
+            self.surfaces[0].first_index,
+            range.start,
+            range.end,
+        )
+    }
+}
+
+/// A contiguous span of source surfaces sharing a transform. In the unedited
+/// case this is the entire mesh. Splitting does not copy positions or UVs.
+struct MeshBatch {
+    mesh: Arc<Mesh>,
+    range: Range<usize>,
+}
+
+impl MeshBatch {
+    fn surfaces(&self) -> &[Surface] {
+        &self.mesh.surfaces[self.range.clone()]
+    }
+
+    fn world_positions(&self) -> &[u8] {
+        if self.mesh.world_positions.is_empty() {
+            return &[];
+        }
+        let surfaces = self.surfaces();
+        let first = surfaces[0].first_vertex;
+        let last = &surfaces[surfaces.len() - 1];
+        let end = last.first_vertex + last.vertex_count;
+        &self.mesh.world_positions[first as usize * 12..end as usize * 12]
     }
 
     fn mask(&self) -> u8 {
         // Invisible shadow helpers must stay out of reflections.
-        if self.surfaces[0].material.is_none() {
+        if self.surfaces()[0].material.is_none() {
             2
         } else {
             1
@@ -167,19 +211,19 @@ impl Mesh {
         device: &RenderDevice,
         assets: &RenderAssets<PreparedNativeGeometry>,
     ) -> Option<BuildInput> {
-        let (vertices, indices) = if self.world_positions.is_empty() {
-            let native = assets.get(self.source)?;
+        let (vertices, indices) = if self.mesh.world_positions.is_empty() {
+            let native = assets.get(self.mesh.source)?;
             (native.primary.clone(), Some(native.indices.clone()))
         } else {
             let positions = device.create_buffer_with_data(&BufferInitDescriptor {
                 label: Some("Origins BSP triangle positions"),
-                contents: &self.world_positions,
+                contents: self.world_positions(),
                 usage: BufferUsages::BLAS_INPUT,
             });
             (positions, None)
         };
         let descriptors: Vec<_> = self
-            .surfaces
+            .surfaces()
             .iter()
             .map(|surface| BlasTriangleGeometrySizeDescriptor {
                 vertex_format: VertexFormat::Float32x3,
@@ -249,15 +293,20 @@ struct BuildInput {
 }
 
 impl BuildInput {
-    fn entry<'a>(&'a self, mesh: &'a Mesh) -> BlasBuildEntry<'a> {
+    fn entry<'a>(&'a self, mesh: &'a MeshBatch) -> BlasBuildEntry<'a> {
+        let start = if self.indices.is_some() {
+            0
+        } else {
+            mesh.surfaces()[0].first_vertex
+        };
         let triangles = mesh
-            .surfaces
+            .surfaces()
             .iter()
             .zip(&self.descriptors)
             .map(|(surface, size)| BlasTriangleGeometry {
                 size,
                 vertex_buffer: &self.vertices,
-                first_vertex: surface.first_vertex,
+                first_vertex: surface.first_vertex - start,
                 vertex_stride: if self.indices.is_some() { 32 } else { 12 },
                 index_buffer: self.indices.as_deref(),
                 first_index: self.indices.as_ref().map(|_| surface.first_index),
@@ -275,7 +324,8 @@ impl BuildInput {
 #[derive(Resource, Default)]
 pub(super) struct RigidScene {
     owners: usize,
-    meshes: HashMap<MeshId, Arc<Mesh>>,
+    edits: usize,
+    meshes: HashMap<MeshId, MeshBatch>,
     instances: Vec<(MeshId, [f32; 12])>,
     dirty: bool,
 }
@@ -285,8 +335,52 @@ fn rows(matrix: Mat4) -> [f32; 12] {
     std::array::from_fn(|i| matrix[i])
 }
 
+type SurfaceEdit = (usize, Option<[f32; 12]>);
+
+impl RigidScene {
+    /// Split only at edited surfaces. A hidden surface keeps its BLAS cached
+    /// but contributes no instance, so dragging and visibility toggles only
+    /// update the top-level structure.
+    fn append(
+        &mut self,
+        geometry: &RayGeometry,
+        transform: Option<[f32; 12]>,
+        edits: &mut [SurfaceEdit],
+    ) {
+        let mut batch = |range: Range<usize>, pose| {
+            if range.is_empty() {
+                return;
+            }
+            let key = geometry.0.id(&range);
+            self.meshes.entry(key).or_insert_with(|| MeshBatch {
+                mesh: geometry.0.clone(),
+                range,
+            });
+            if let Some(rows) = pose {
+                self.instances.push((key, rows));
+            }
+        };
+        edits.sort_unstable_by_key(|(slot, _)| *slot);
+        let mut start = 0;
+        for &(slot, pose) in edits.iter() {
+            batch(start..slot, transform);
+            batch(slot..slot + 1, pose);
+            start = slot + 1;
+        }
+        batch(start..geometry.0.surfaces.len(), transform);
+    }
+}
+
 fn extract(
-    owners: Extract<Query<(&RayGeometry, &GlobalTransform, &InheritedVisibility)>>,
+    owners: Extract<Query<(Entity, &RayGeometry, &GlobalTransform, &InheritedVisibility)>>,
+    edits: Extract<
+        Query<(
+            &BspRaySurface,
+            Ref<GlobalTransform>,
+            Ref<InheritedVisibility>,
+            Ref<EditedPlacement>,
+        )>,
+    >,
     changed: Extract<
         Query<
             (),
@@ -302,24 +396,39 @@ fn extract(
     >,
     mut rigid: ResMut<RigidScene>,
 ) {
-    if rigid.owners == owners.iter().len() && changed.is_empty() {
+    if rigid.owners == owners.iter().len()
+        && rigid.edits == edits.iter().len()
+        && changed.is_empty()
+        && !edits.iter().any(|(_, pose, visible, marker)| {
+            pose.is_changed() || visible.is_changed() || marker.is_added()
+        })
+    {
         return;
     }
     rigid.owners = owners.iter().len();
+    rigid.edits = edits.iter().len();
     rigid.meshes.clear();
     rigid.instances.clear();
+    let mut overrides = HashMap::<Entity, Vec<SurfaceEdit>>::default();
+    for (surface, transform, visibility, _) in &edits {
+        // Unlike the parent, a BSP surface's transform already includes the
+        // source coordinate frame.
+        let pose = (visibility.get() && transform.affine().matrix3.determinant() != 0.0)
+            .then(|| rows(transform.to_matrix()));
+        overrides
+            .entry(surface.owner)
+            .or_default()
+            .push((surface.slot, pose));
+    }
     let frame = source_frame();
-    for (geometry, transform, visibility) in &owners {
-        let key = geometry.0.id();
-        rigid
-            .meshes
-            .entry(key)
-            .or_insert_with(|| geometry.0.clone());
-        if visibility.get() && transform.affine().matrix3.determinant() != 0.0 {
-            rigid
-                .instances
-                .push((key, rows(transform.to_matrix() * frame)));
-        }
+    for (entity, geometry, transform, visibility) in &owners {
+        let pose = (visibility.get() && transform.affine().matrix3.determinant() != 0.0)
+            .then(|| rows(transform.to_matrix() * frame));
+        let edits = overrides
+            .get_mut(&entity)
+            .map(Vec::as_mut_slice)
+            .unwrap_or_default();
+        rigid.append(geometry, pose, edits);
     }
     rigid.dirty = true;
 }
@@ -458,10 +567,10 @@ impl RayScene {
             if self.meshes.contains_key(id) {
                 continue;
             }
-            if mesh.world_positions.len() as u64 > limits.max_buffer_size
-                || mesh.surfaces.len() > limits.max_blas_geometry_count as usize
+            if mesh.world_positions().len() as u64 > limits.max_buffer_size
+                || mesh.surfaces().len() > limits.max_blas_geometry_count as usize
                 || mesh
-                    .surfaces
+                    .surfaces()
                     .iter()
                     .map(|s| u64::from(s.index_count / 3))
                     .sum::<u64>()
@@ -472,20 +581,20 @@ impl RayScene {
                 return false;
             }
             if let Some(input) = mesh.prepare(context.render_device(), assets) {
-                pending.push((mesh, input));
+                pending.push((*id, mesh, input));
             }
         }
         let topology_changed = self.meshes.len() != previous_count || !pending.is_empty();
         if !pending.is_empty() {
             let entries: Vec<_> = pending
                 .iter()
-                .map(|(mesh, input)| input.entry(mesh))
+                .map(|(_, mesh, input)| input.entry(mesh))
                 .collect();
             context
                 .command_encoder()
                 .build_acceleration_structures(&entries, []);
-            for (mesh, input) in pending {
-                self.meshes.insert(mesh.id(), (input.blas, 0));
+            for (id, _, input) in pending {
+                self.meshes.insert(id, (input.blas, 0));
             }
         }
         // Multi-frame uploads can leave the TLAS incomplete.
@@ -502,7 +611,7 @@ impl RayScene {
         self.materials.clear();
         for (id, (_, offset)) in &mut self.meshes {
             *offset = self.materials.len() as u32;
-            for surface in &rigid.meshes[id].surfaces {
+            for surface in rigid.meshes[id].surfaces() {
                 if let Some(material) = surface.material {
                     self.materials.push(material);
                     self.uvs.append(&surface.uvs);
@@ -616,7 +725,7 @@ pub(super) fn build(
         let mut cutout = 0u64;
         let mut shadow_only = 0u64;
         for mesh in rigid.meshes.values() {
-            for surface in &mesh.surfaces {
+            for surface in mesh.surfaces() {
                 let triangles = u64::from(surface.index_count / 3);
                 unique += triangles;
                 if surface.alpha_test {
@@ -630,7 +739,7 @@ pub(super) fn build(
         let instanced: u64 = rigid
             .instances
             .iter()
-            .flat_map(|(id, _)| &rigid.meshes[id].surfaces)
+            .flat_map(|(id, _)| rigid.meshes[id].surfaces())
             .map(|surface| u64::from(surface.index_count / 3))
             .sum();
         info!(
@@ -643,6 +752,67 @@ pub(super) fn build(
             animated_instances = animated.instances.len(),
             uv_buffer_bytes = scene.triangles.as_ref().map_or(0, |buffer| buffer.size()),
             "Origins Vulkan ray scene"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bsp_edits_split_only_the_selected_instances_and_reuse_their_geometry() {
+        let mut mesh = Mesh::new(default());
+        let mut primary = vec![0; 5 * 108];
+        let indices = [0u8, 0, 1, 0, 2, 0].repeat(5);
+        for i in 0..5 {
+            primary[i * 108] = i as u8;
+            mesh.world_surface(
+                &primary,
+                &indices,
+                (i * 108) as u64,
+                (i * 3) as u32,
+                3,
+                None,
+            );
+        }
+        let geometry = mesh.finish().unwrap();
+        let original = rows(source_frame());
+        let moved = rows(Mat4::from_translation(Vec3::X) * source_frame());
+        let mut clean = RigidScene::default();
+        clean.append(&geometry, Some(original), &mut []);
+        assert_eq!(clean.instances.len(), 1);
+        let mut edited = RigidScene::default();
+        edited.append(
+            &geometry,
+            Some(original),
+            &mut [(2, None), (0, Some(moved))],
+        );
+        assert_eq!(edited.meshes.len(), 4);
+        assert!(!edited.meshes.contains_key(&clean.instances[0].0));
+        let spans: Vec<_> = edited
+            .instances
+            .iter()
+            .map(|(id, pose)| (edited.meshes[id].range.clone(), *pose))
+            .collect();
+        assert_eq!(spans, [(0..1, moved), (1..2, original), (3..5, original)]);
+        for batch in edited.meshes.values() {
+            assert!(Arc::ptr_eq(&batch.mesh, &geometry.0));
+            assert_eq!(batch.world_positions().len(), batch.range.len() * 36);
+            assert_eq!(batch.world_positions()[0], batch.range.start as u8);
+        }
+        let mut revealed = RigidScene::default();
+        revealed.append(
+            &geometry,
+            Some(original),
+            &mut [(0, Some(original)), (2, Some(moved))],
+        );
+        assert_eq!(revealed.instances.len(), 4);
+        assert!(
+            revealed
+                .meshes
+                .keys()
+                .all(|key| edited.meshes.contains_key(key))
         );
     }
 }

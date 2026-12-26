@@ -90,6 +90,30 @@ quality** when it starts. To preview a different setting for one launch in
 PowerShell, run `cmd /c "set ORIGINS_RENDERER=quality&& cargo origins editor"`.
 Use `original` for Off, or `balanced`, `quality` or `ultra` on supported hardware.
 
+### Editing a Zombies level
+
+1. Open **Origins** and use **Save As** to start a variation in `scenes/`.
+   Keep the default camera and the level entity. Select a prop or a surface
+   in the perspective viewport, or expand the level in the hierarchy and
+   search by model or material name. The number after the name is its
+   index in the original level.
+2. Use **W**, **E** and **R** for move, rotate and scale. The gizmo acts on
+   the whole prop across detail levels, or on a single world surface around
+   its centre. The eye icon hides it. Use **Ctrl+Z** to undo.
+3. Move `player_start` to change the spawn point. Its position is at the
+   player's feet. Rotate around Y to set the starting direction.
+4. From the arrow beside **Play**, choose **Play Current Scene** to test the
+   open scene without the intro. **Play Game** starts the boot scene with
+   the cinematic. Both save before launching. The game runs in a separate
+   process embedded in the **Game** panel on Windows by default. **Stop**
+   restores the editing layout. **Simulate** runs editor physics only.
+
+The level expands from the local export. The scene stores edited placements,
+their groups and deletions. It does not copy the triangle data. Keep the same
+source level when sharing edits. The original collision, navigation, lightmaps,
+triggers and quest logic are separate data. Moving a visual mesh does not
+rebake them. A variation still uses Origins gameplay and the Origins export.
+
 The scene directory links back to `renzora/scenes`. Editor changes to
 `target/assets/project.toml` stay local until copied into `renzora/project.toml`.
 

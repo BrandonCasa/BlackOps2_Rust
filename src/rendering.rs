@@ -23,6 +23,8 @@ pub(crate) mod native_sonar;
 mod native_vision;
 pub(crate) mod native_water;
 pub(crate) mod native_weapon_view;
+#[cfg(feature = "renzora")]
+pub(crate) mod picking;
 pub(crate) mod reflection;
 pub(crate) mod shadow;
 pub(crate) mod skinning;
@@ -71,6 +73,15 @@ impl Plugin for GameRenderingPlugin {
 pub(crate) struct WorldRenderingPlugin;
 impl Plugin for WorldRenderingPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(feature = "renzora")]
+        if app
+            .world()
+            .resource::<renzora_project_api::EditorSession>()
+            .is_editor()
+        {
+            app.init_resource::<picking::PickingGeometry>()
+                .add_systems(PostUpdate, picking::retain_geometry);
+        }
         // The runtime deserializes the project's camera during Startup.
         #[cfg(feature = "renzora")]
         app.add_systems(PostStartup, setup);

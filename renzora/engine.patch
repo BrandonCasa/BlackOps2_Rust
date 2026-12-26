@@ -17,6 +17,34 @@ index 2182830..5e675e6 100644
      "bevy",
      "vendor/bevy_oxr",
      "vendor/egui-wgpu",
+diff --git a/crates/renzora_engine/editor/src/lib.rs b/crates/renzora_engine/editor/src/lib.rs
+index 6c5e133..9929544 100644
+--- a/crates/renzora_engine/editor/src/lib.rs
++++ b/crates/renzora_engine/editor/src/lib.rs
+@@ -97,9 +97,6 @@ impl Plugin for EngineEditorPlugin {
+                 ),
+             );
+ 
+-        // Save-scene event from the editor.
+-        app.add_observer(on_save_current_scene);
+-
+         // Native (ember) crash-report overlay — surfaces the previous session's
+         // crash while in the editor. The runtime-side `CrashReportPlugin` (in
+         // renzora_engine) owns the panic hook and the `CrashReportWindowState`
+@@ -140,13 +137,6 @@ impl Plugin for EngineEditorPlugin {
+ }
+ 
+ 
+-/// Listen for the editor's save-scene event and persist the current scene.
+-fn on_save_current_scene(_trigger: On<renzora_shell_api::SaveCurrentScene>, mut commands: Commands) {
+-    commands.queue(|world: &mut World| {
+-        renzora_engine::scene_io::save_current_scene(world);
+-    });
+-}
+-
+ /// Tracks the last selection processed for auto-view-switching, so the 2D-flip
+ /// fires on selection *change* only — same pattern the UI auto-switch uses, but
+ /// kept independent so the two systems don't fight over a shared tracker.
 diff --git a/crates/renzora_rmip/src/bake.rs b/crates/renzora_rmip/src/bake.rs
 index bc97e40..56e50e2 100644
 --- a/crates/renzora_rmip/src/bake.rs
@@ -112,12 +140,47 @@ index 8c72584..cca799c 100644
          app.add_systems(Last, fast_exit_on_app_exit);
      }
 diff --git a/crates/renzora_scene/src/lib.rs b/crates/renzora_scene/src/lib.rs
-index fa0a654..b519977 100644
+index fa0a654..6625072 100644
 --- a/crates/renzora_scene/src/lib.rs
 +++ b/crates/renzora_scene/src/lib.rs
-@@ -449,6 +449,18 @@ pub(crate) fn extract_orbit_from_scene_camera(world: &mut World) {
+@@ -442,13 +442,53 @@ fn stamp_orbit_on_scene_camera(world: &mut World) {
+     }
+ }
+ 
++/// Play saves the current scene without going through the Save or Save As
++/// systems. Include the live editor view here too, since loading consumed it.
++fn on_save_current_scene(_trigger: On<renzora_shell_api::SaveCurrentScene>, mut commands: Commands) {
++    commands.queue(|world: &mut World| {
++        stamp_orbit_on_scene_camera(world);
++        scene_io::save_current_scene(world);
++    });
++}
++
+ /// Take the saved orbit off the `SceneCamera` entity after loading and make it
+ /// the live one.
+ pub(crate) fn extract_orbit_from_scene_camera(world: &mut World) {
+     let mut query = world
          .query_filtered::<(Entity, &renzora_scene_api::SceneCameraOrbit), With<SceneCamera>>();
      let result = query.iter(world).next().map(|(e, o)| (e, OrbitCameraState::from_saved(o)));
++    // Recover the camera after Play saved an older Origins scene without
++    // its orbit. Respect an authored view, including one saved at the origin.
++    let result = result.or_else(|| {
++        if world.get_resource::<CurrentProject>()?.config.name != "Origins" {
++            return None;
++        }
++        let mut camera = world.query_filtered::<(Entity, &Transform), (
++            With<SceneCamera>, With<renzora_scene_api::DefaultCamera>,
++        )>();
++        let (entity, pose) = camera.single(world).ok()?;
++        let (yaw, pitch, _) = pose.rotation.to_euler(EulerRot::YXZ);
++        Some((entity, OrbitCameraState::from_saved(&renzora_scene_api::SceneCameraOrbit {
++            focus: pose.translation + pose.forward() * 4.0,
++            distance: 3.0,
++            pitch,
++            yaw,
++            orthographic: false,
++        })))
++    });
      if let Some((entity, orbit)) = result {
 +        // Before the first camera update there is no previous orbit to
 +        // compare against. Seed the focused slot too, or mirror-in replaces
@@ -134,6 +197,14 @@ index fa0a654..b519977 100644
          world.insert_resource(orbit);
          world.entity_mut(entity).remove::<renzora_scene_api::SceneCameraOrbit>();
      }
+@@ -2787,6 +2827,7 @@ impl Plugin for ScenePlugin {
+             // still references them).
+             .add_observer(tab_asset_cache::evict_closed_tab)
+             .add_observer(toast_skipped_scene_types)
++            .add_observer(on_save_current_scene)
+             // Simulate-mode scene snapshot/restore. Lives here because this is the
+             // crate with both `scene_io` and `despawn_scene_entities` — restoring
+             // MUST despawn the live scene before re-spawning the snapshot, exactly
 diff --git a/crates/renzora_solari/src/diagnostics.rs b/crates/renzora_solari/src/diagnostics.rs
 index 29cdf04..6cf1972 100644
 --- a/crates/renzora_solari/src/diagnostics.rs
@@ -153,6 +224,151 @@ index 29cdf04..6cf1972 100644
      let settle_frames = if solari.iter().any(|s| s.denoise) {
          DENOISER_SETTLE_FRAMES
      } else {
+diff --git a/crates/renzora_viewport/src/external_runtime.rs b/crates/renzora_viewport/src/external_runtime.rs
+index 9754d16..4d4928a 100644
+--- a/crates/renzora_viewport/src/external_runtime.rs
++++ b/crates/renzora_viewport/src/external_runtime.rs
+@@ -18,10 +18,8 @@ use bevy::prelude::*;
+ use std::path::{Path, PathBuf};
+ use std::process::Child;
+ 
+-/// How long after the spawn the game counts as still starting. The editor
+-/// cannot see from here when the child's window actually opens, and a cold
+-/// boot loads every plugin before it does, so this only covers the usual
+-/// delay before treating the game as up.
++/// Fallback only for a game in its own window. The embedded game tells the
++/// Game panel when it has drawn, even when a cold start takes much longer.
+ const PREPARE_GRACE_SECS: f32 = 2.0;
+ 
+ /// Which stage of the game process's life we're in.
+@@ -48,8 +46,8 @@ pub struct ExternalRuntime {
+     /// the whole session rather than leaving a server holding the port.
+     companions: Vec<Child>,
+     phase: RuntimePhase,
+-    /// Seconds spent in [`RuntimePhase::Preparing`] so far.
+-    prepare_elapsed: f32,
++    /// Elapsed time for a separate window. Embedded games wait for a frame.
++    prepare_elapsed: Option<f32>,
+ }
+ 
+ impl ExternalRuntime {
+@@ -70,18 +68,18 @@ impl ExternalRuntime {
+         self.child.as_ref().map(Child::id)
+     }
+ 
+-    /// The game's window has been found, so it is up whatever the timer says.
++    /// The embedded window has signalled that it has drawn.
+     pub fn mark_running(&mut self) {
+         if self.child.is_some() {
+             self.phase = RuntimePhase::Running;
+         }
+     }
+ 
+-    /// Mark the runtime as just-spawned and start the grace timer. Called
+-    /// right after a successful spawn.
+-    pub fn begin_preparing(&mut self) {
++    /// Use the actual launch target, which may differ from the editor setting
++    /// if there was no native parent window available.
++    pub fn begin_preparing(&mut self, embedded: bool) {
+         self.phase = RuntimePhase::Preparing;
+-        self.prepare_elapsed = 0.0;
++        self.prepare_elapsed = (!embedded).then_some(0.0);
+     }
+ 
+     /// Track a process that belongs to this Play session.
+@@ -236,7 +234,7 @@ pub fn spawn_runtime(
+ /// was killed (so callers can log meaningfully).
+ pub fn kill_runtime(runtime: &mut ExternalRuntime) -> bool {
+     runtime.phase = RuntimePhase::Idle;
+-    runtime.prepare_elapsed = 0.0;
++    runtime.prepare_elapsed = None;
+     runtime.kill_companions();
+     let Some(mut child) = runtime.child.take() else {
+         return false;
+@@ -262,7 +260,7 @@ pub fn runtime_child_running(runtime: Res<ExternalRuntime>) -> bool {
+ /// The runtime is in its "preparing" grace window, the only phase
+ /// [`advance_runtime_phase`] acts in.
+ pub fn runtime_preparing(runtime: Res<ExternalRuntime>) -> bool {
+-    runtime.phase == RuntimePhase::Preparing
++    runtime.phase == RuntimePhase::Preparing && runtime.prepare_elapsed.is_some()
+ }
+ 
+ /// Reap the child if it exited on its own (user closed the runtime
+@@ -291,7 +289,7 @@ pub fn poll_external_runtime(mut runtime: ResMut<ExternalRuntime>) {
+             runtime.child = None;
+             runtime.kill_companions();
+             runtime.phase = RuntimePhase::Idle;
+-            runtime.prepare_elapsed = 0.0;
++            runtime.prepare_elapsed = None;
+         }
+         Ok(None) => {}
+         Err(_) => {
+@@ -300,7 +298,7 @@ pub fn poll_external_runtime(mut runtime: ResMut<ExternalRuntime>) {
+             runtime.child = None;
+             runtime.kill_companions();
+             runtime.phase = RuntimePhase::Idle;
+-            runtime.prepare_elapsed = 0.0;
++            runtime.prepare_elapsed = None;
+         }
+     }
+ }
+@@ -317,8 +315,9 @@ pub fn advance_runtime_phase(time: Res<Time>, mut runtime: ResMut<ExternalRuntim
+         runtime.phase = RuntimePhase::Idle;
+         return;
+     }
+-    runtime.prepare_elapsed += time.delta_secs();
+-    if runtime.prepare_elapsed >= PREPARE_GRACE_SECS {
++    let Some(elapsed) = runtime.prepare_elapsed.as_mut() else { return };
++    *elapsed += time.delta_secs();
++    if *elapsed >= PREPARE_GRACE_SECS {
+         runtime.phase = RuntimePhase::Running;
+     }
+ }
+diff --git a/crates/renzora_viewport/src/game_panel.rs b/crates/renzora_viewport/src/game_panel.rs
+index 4d5dfc6..97bc91f 100644
+--- a/crates/renzora_viewport/src/game_panel.rs
++++ b/crates/renzora_viewport/src/game_panel.rs
+@@ -212,7 +212,6 @@ fn place_game_window(
+             };
+             state.hwnd = Some(hwnd);
+             state.holes = Default::default();
+-            runtime.mark_running();
+             hwnd
+         }
+     };
+@@ -231,6 +230,9 @@ fn place_game_window(
+     // then the panel's own black stands in, and the window is still placed so
+     // it appears at the right size.
+     let drawn = win32::has_drawn(hwnd);
++    if drawn && runtime.phase() == RuntimePhase::Preparing {
++        runtime.mark_running();
++    }
+     let over_panel = tab_shown && surface.is_some();
+     let (rect, shown) = match surface {
+         Some((node, transform, _)) if tab_shown => {
+diff --git a/crates/renzora_viewport/src/play_mode.rs b/crates/renzora_viewport/src/play_mode.rs
+index bb3b8ee..c5a2135 100644
+--- a/crates/renzora_viewport/src/play_mode.rs
++++ b/crates/renzora_viewport/src/play_mode.rs
+@@ -139,6 +139,9 @@ pub fn handle_play_mode_transitions(world: &mut World) {
+     // The game reads the scene from disk, so unsaved edits would otherwise be
+     // invisible to it.
+     world.trigger(renzora_shell_api::SaveCurrentScene);
++    // The save observer queues its write. Finish it before the child reads
++    // the scene, including when this is a restart.
++    world.flush();
+ 
+     console_info(
+         "PlayMode",
+@@ -195,7 +198,7 @@ pub fn handle_play_mode_transitions(world: &mut World) {
+         Ok(child) => {
+             if let Some(mut runtime) = world.get_resource_mut::<ExternalRuntime>() {
+                 replace_child(&mut runtime, child);
+-                runtime.begin_preparing();
++                runtime.begin_preparing(embed_parent.is_some());
+                 runtime.add_companions(server);
+             }
+             if embed_parent.is_some() {
 diff --git a/crates/shared/renzora_dylib/Cargo.toml b/crates/shared/renzora_dylib/Cargo.toml
 index 828d28e..09af55e 100644
 --- a/crates/shared/renzora_dylib/Cargo.toml

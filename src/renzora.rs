@@ -4,6 +4,7 @@ use bevy::{app::PluginGroupBuilder, prelude::*, render::settings::WgpuSettings};
 use renzora_project_api::{CurrentProject, EditorSession, ProjectConfig};
 use renzora_scene_api::{HideInHierarchy, Persistent};
 
+mod map;
 mod physics;
 mod viewport;
 
@@ -11,7 +12,7 @@ mod viewport;
 struct OriginsRenderer;
 
 pub fn is_origins(config: &ProjectConfig) -> bool {
-    config.name == "Origins" && config.main_scene == "scenes/origins.bsn"
+    config.name == "Origins" && config.physics.backend_3d.as_deref() == Some("avian3d")
 }
 
 /// Both Vulkan extension negotiation and the glTF attribute registry close
@@ -85,6 +86,7 @@ fn track_game_entities(
 impl Plugin for OriginsPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<LevelPreview>();
+        map::register(app);
         if app.world().resource::<EditorSession>().is_editor() {
             app.add_plugins(physics::OriginsPhysicsPlugin);
             if app.world().contains_resource::<OriginsRenderer>() {
@@ -117,6 +119,14 @@ impl Plugin for OriginsPlugin {
             .insert_resource(crate::assets::LaunchOptions { asset_root })
             .add_plugins(origins_dlss::DlssPlugin);
         crate::install_game(app);
+        map::install_game(app);
+        // Alpha8's Play Current Scene sets --scene. Jump straight into
+        // the level for iteration, keeping Play Game's normal intro.
+        if std::env::args_os().any(|arg| arg == "--scene") {
+            app.world_mut()
+                .resource_mut::<crate::cinematics::LoadingPlayback>()
+                .done = true;
+        }
         app.add_systems(PostUpdate, track_game_entities);
         // The Renzora diagnostics log distinguishes a loaded scene from a
         // playable session (assets, player rig and first frame all ready).
@@ -155,18 +165,36 @@ mod tests {
             .register_type::<SceneCamera>()
             .register_type::<renzora_scene_api::SceneCameraOrbit>()
             .register_type::<DefaultCamera>();
+        map::register(&mut app);
         let world = app.world_mut();
         let registry = world.resource::<AppTypeRegistry>().clone();
-        // Strict mode fails even on components the interactive loader would skip.
-        let scene = BsnSerializer
-            .deserialize(&source, &registry.read())
-            .unwrap();
+        // A saved project also contains inspector and renderer components
+        // outside this minimal registry. The shipped template must load strictly.
+        let saved = source.contains("renzora::core::components::SceneEntityId:");
+        let scene = if saved {
+            let (scene, skipped) = BsnSerializer
+                .deserialize_lossy(&source, &registry.read())
+                .unwrap();
+            assert!(
+                !skipped.iter().any(|s| s.contains("origins::")),
+                "{skipped:?}"
+            );
+            scene
+        } else {
+            BsnSerializer
+                .deserialize(&source, &registry.read())
+                .unwrap()
+        };
         scene
             .write_to_world(world, &mut Default::default())
             .unwrap();
         let mut cameras =
             world.query_filtered::<&Transform, (With<SceneCamera>, With<DefaultCamera>)>();
         assert!(cameras.single(world).is_ok());
+        if saved {
+            assert!(world.query::<&LevelPreview>().single(world).is_ok());
+            return;
+        }
         let orbit = world
             .query_filtered::<&renzora_scene_api::SceneCameraOrbit, With<DefaultCamera>>()
             .single(world)

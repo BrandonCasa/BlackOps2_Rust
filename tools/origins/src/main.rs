@@ -5,6 +5,7 @@ use std::{env, fs, path::Path, process::Command};
 
 mod svg;
 
+const ENGINE_TAG: &str = "r1-alpha8";
 const ENGINE: &str = "125451b3382132b8fd6785e5f519c7ff9b1cfd76";
 const VENDOR: &[&str] = &[
     "avian3d",
@@ -116,6 +117,10 @@ fn cargo(engine: &Path) -> Command {
     // custom Vulkan DLSS plugin instead of registering NGX twice.
     cmd.current_dir(engine)
         .env_remove("RUSTUP_TOOLCHAIN")
+        // Match the verified engine checkout. Without the release stamp the
+        // updater ranks this build below its own tag, even on Stable.
+        .env("RENZORA_RELEASE_TAG", ENGINE_TAG)
+        .env("RENZORA_BUILD_COMMIT", ENGINE)
         .env("RENZORA_DLSS", "0");
     cmd
 }
@@ -134,7 +139,7 @@ fn prepare(root: &Path, engine: &Path) -> Result<()> {
                 "--depth",
                 "1",
                 "--branch",
-                "r1-alpha8",
+                ENGINE_TAG,
                 "https://github.com/renzora/engine.git",
             ])
             .arg(engine))?;
@@ -336,6 +341,24 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dist_reports_the_project_engine_release_to_the_updater() -> Result<()> {
+        let project: toml::Table = include_str!("../../../renzora/project.toml").parse()?;
+        let mut cmd = cargo(Path::new("target/renzora"));
+        cmd.args(["renzora", "dist"]);
+        let stamp = |name: &str| {
+            cmd.get_envs()
+                .find(|(key, _)| *key == name)
+                .and_then(|(_, value)| value?.to_str())
+        };
+        assert_eq!(
+            stamp("RENZORA_RELEASE_TAG"),
+            project["created_with"].as_str()
+        );
+        assert_eq!(stamp("RENZORA_BUILD_COMMIT"), Some(ENGINE));
+        Ok(())
+    }
 
     #[test]
     fn a_capture_of_a_stalled_loading_screen_fails_the_smoke_test() -> Result<()> {

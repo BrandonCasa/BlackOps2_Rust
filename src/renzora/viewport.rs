@@ -55,6 +55,7 @@ pub(super) fn install(app: &mut App) {
     app.sub_app_mut(RenderApp)
         .init_resource::<rendering::native_weapon_view::NativeWeaponOwners>();
     depth::install(app);
+    super::map::install_editor(app);
     crate::assets::install_preview(app);
     crate::native_fx::install_preview(app);
 }
@@ -63,7 +64,6 @@ fn level_changed(
     mut commands: Commands,
     project: Option<Res<CurrentProject>>,
     levels: Query<Entity, With<LevelPreview>>,
-    added: Query<Entity, Added<LevelPreview>>,
     cameras: Query<
         (Entity, Option<&Projection>),
         (
@@ -82,9 +82,6 @@ fn level_changed(
     >,
     mut state: ResMut<NextState<GameState>>,
 ) {
-    for level in &added {
-        commands.entity(level).insert(EditorLocked);
-    }
     let project = project.filter(|project| is_origins(&project.config) && !levels.is_empty());
     if let Some(loaded) = loaded {
         if project.is_some_and(|p| p.path == loaded.asset_root) {
