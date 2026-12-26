@@ -343,7 +343,7 @@ fn close(
     mut commands: Commands,
     mut playback: ResMut<LoadingPlayback>,
     mut cameras: Query<&mut Camera, With<crate::rendering::GameCamera>>,
-    mut windows: Query<&mut Window>,
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
 ) {
     *playback = LoadingPlayback::default();
     for mut camera in &mut cameras {
