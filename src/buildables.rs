@@ -717,9 +717,63 @@ pub(crate) fn collect_shield(
         focus.accepted += 1;
     }
 }
-fn cleanup(mut commands: Commands, shields: Query<(Entity, &Vitality), With<DeployedShield>>) {
-    for (entity, health) in &shields {
+
+#[test]
+fn destroying_a_shield_clears_only_its_own_inventory_link() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let owner = world.spawn(BuildableInventory::default()).id();
+    let mut broken = Vitality::ordinary_actor(1, 1).unwrap();
+    broken
+        .apply(crate::life::ResolvedDamage::new(1).unwrap())
+        .unwrap();
+    let first = world.spawn((DeployedShield { owner }, broken)).id();
+    world
+        .get_mut::<BuildableInventory>(owner)
+        .unwrap()
+        .deployed_shield = Some(first);
+    world.run_system_once(cleanup).unwrap();
+    assert!(world.get_entity(first).is_err());
+    assert_eq!(
+        world
+            .get::<BuildableInventory>(owner)
+            .unwrap()
+            .deployed_shield,
+        None
+    );
+    world.spawn((DeployedShield { owner }, broken));
+    let next = world
+        .spawn((
+            DeployedShield { owner },
+            Vitality::ordinary_actor(1, 1).unwrap(),
+        ))
+        .id();
+    world
+        .get_mut::<BuildableInventory>(owner)
+        .unwrap()
+        .deployed_shield = Some(next);
+    world.run_system_once(cleanup).unwrap();
+    assert_eq!(
+        world
+            .get::<BuildableInventory>(owner)
+            .unwrap()
+            .deployed_shield,
+        Some(next)
+    );
+}
+
+fn cleanup(
+    mut commands: Commands,
+    shields: Query<(Entity, &Vitality, &DeployedShield)>,
+    mut owners: Query<&mut BuildableInventory>,
+) {
+    for (entity, health, shield) in &shields {
         if health.state() != LifeState::ActorAlive {
+            if let Ok(mut inventory) = owners.get_mut(shield.owner)
+                && inventory.deployed_shield == Some(entity)
+            {
+                inventory.deployed_shield = None;
+            }
             commands.entity(entity).despawn();
         }
     }
