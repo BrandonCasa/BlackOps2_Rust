@@ -85,7 +85,7 @@ pub(crate) struct Rig {
     selection_sequence: u64,
     ads_weights: [crate::animation::GoalWeight; 2],
     ads_requested: Option<bool>,
-    ads_nodes: [Option<AnimationNodeIndex>; 2],
+    ads_nodes: [Option<BlendNodeIndex>; 2],
 }
 fn owns_action_audio(arms: bool, left: bool, action: WeaponAnimation) -> bool {
     // Split arms both play the one shared melee clip.
@@ -974,8 +974,8 @@ fn camera_pose(
 fn sight_nodes(
     weapon: &WeaponDefinition,
     attachment: &str,
-    nodes: &BTreeMap<String, AnimationNodeIndex>,
-) -> [Option<AnimationNodeIndex>; 2] {
+    nodes: &BTreeMap<String, BlendNodeIndex>,
+) -> [Option<BlendNodeIndex>; 2] {
     if let Some([up, down]) = weapon
         .attachments
         .get(attachment)
@@ -1007,7 +1007,7 @@ fn sight_changes_use_a_complete_pose_pair_or_the_base_pair() {
         .insert(WeaponAnimation::AdsEnter, ContentId("base.up".into()));
     dsr.animation_actions
         .insert(WeaponAnimation::AdsLeave, ContentId("base.down".into()));
-    let [up, down, iron_up, iron_down] = [1, 2, 3, 4].map(AnimationNodeIndex::new);
+    let [up, down, iron_up, iron_down] = [1, 2, 3, 4].map(BlendNodeIndex::new);
     let mut nodes = BTreeMap::from([
         ("up".into(), up),
         ("down".into(), down),
