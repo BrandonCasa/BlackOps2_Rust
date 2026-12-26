@@ -34,6 +34,9 @@ impl OwnedWeapon {
     pub(crate) fn fires_left(&self, id: &WeaponId) -> bool {
         self.left_magazine.is_some() && self.definition != *id
     }
+    fn attachment_name(&self) -> &str {
+        self.attachment.as_deref().unwrap_or("defaultattachment")
+    }
     fn consume_rounds(&mut self, definition: &WeaponDefinition, cost: u32) {
         self.magazine -= cost;
         if let Some(cycle) = definition.mechanics.rechamber {
@@ -45,6 +48,38 @@ impl OwnedWeapon {
         }
     }
 }
+
+// Account for accumulated subtraction error at fixed-step boundaries.
+const SWITCH_EPSILON: f32 = 0.00001;
+
+#[test]
+fn weapon_swap_completes_each_raise_and_drop_on_its_authored_tick() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let mut inventory = WeaponInventory::default();
+    for name in ["weapon.dsr50_zm", "weapon.ray_gun_zm"] {
+        let weapon = weapons.iter().find(|w| w.id.0 == name).unwrap();
+        let slot = inventory.grant(weapon).unwrap();
+        inventory.slots[slot].as_mut().unwrap().raised = true;
+    }
+    for (target, drop_ticks, raise_ticks) in [(1, 45, 48), (0, 48, 45)] {
+        inventory.select(target, &weapons).unwrap();
+        for tick in 1..=drop_ticks {
+            inventory.tick(1. / 60., WeaponIntent::default(), &weapons);
+            assert_eq!(inventory.active_slot() == target, tick == drop_ticks);
+        }
+        for tick in 1..=raise_ticks {
+            assert!(matches!(inventory.action, WeaponAction::Equipping { .. }));
+            inventory.tick(1. / 60., WeaponIntent::default(), &weapons);
+            assert_eq!(inventory.action == WeaponAction::Ready, tick == raise_ticks);
+        }
+    }
+}
+
 impl WeaponDefinition {
     fn upgraded_staff(&self) -> bool {
         self.id.0.starts_with("weapon.staff_") && self.id.0.contains("_upgraded")
@@ -663,6 +698,81 @@ pub fn spread_direction(rotation: Quat, degrees: f32, seed: u64) -> Dir3 {
         .unwrap_or(Dir3::NEG_Z)
 }
 
+// Reload markers are authored in milliseconds. Repeated 60 Hz subtraction
+// can leave a few microseconds at a marker and slip a whole simulation tick.
+const RELOAD_EPSILON: f32 = 0.00001;
+
+fn reload_remaining(remaining: f32, dt: f32) -> f32 {
+    if remaining <= dt + RELOAD_EPSILON {
+        0.
+    } else {
+        remaining - dt
+    }
+}
+
+#[test]
+fn reload_clocks_transfer_and_finish_on_authored_fixed_ticks() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let dt = 1. / 60.;
+    // Standard and empty reloads, with and without Speed Cola.
+    for (name, empty, scale, transfer, finish) in [
+        ("weapon.fivesevendw_zm", false, 1., 78, 114),
+        ("weapon.fivesevendw_zm", true, 1., 78, 144),
+        ("weapon.fivesevendw_upgraded_zm", false, 0.5, 39, 57),
+        ("weapon.fivesevendw_upgraded_zm", true, 0.5, 39, 72),
+        ("weapon.ak74u_zm", false, 1., 90, 126),
+        ("weapon.ak74u_zm", true, 1., 168, 168),
+        ("weapon.mg08_zm", true, 0.5, 86, 153),
+        // A per-shell completion is emitted when that shell goes in.
+        ("weapon.m32_zm", false, 1., 132, 132),
+    ] {
+        let weapon = weapons.iter().find(|w| w.id.0 == name).unwrap();
+        let mut inventory = WeaponInventory::default();
+        let slot = inventory.grant(weapon).unwrap();
+        inventory.set_reload_duration_scale(scale);
+        let initial = if empty { 0 } else { weapon.magazine - 1 };
+        let gun = inventory.slots[slot].as_mut().unwrap();
+        gun.magazine = initial;
+        gun.left_magazine = gun.left_magazine.map(|_| initial);
+        inventory.tick(
+            dt,
+            WeaponIntent {
+                reload: true,
+                ..default()
+            },
+            &weapons,
+        );
+        for tick in 1..=finish {
+            let events = inventory.tick(dt, default(), &weapons);
+            let gun = inventory.active().unwrap();
+            let rounds = if tick < transfer {
+                initial
+            } else {
+                weapon.magazine
+            };
+            assert_eq!(gun.magazine, rounds, "{name} tick {tick}");
+            if let Some(left) = gun.left_magazine {
+                assert_eq!(left, rounds, "{name} left tick {tick}");
+            }
+            let completed = events
+                .iter()
+                .filter(|e| matches!(e, WeaponEmission::ReloadCompleted(_)))
+                .count();
+            let hands = if gun.left_magazine.is_some() { 2 } else { 1 };
+            assert_eq!(
+                completed,
+                if tick == finish { hands } else { 0 },
+                "{name} tick {tick}"
+            );
+        }
+    }
+}
+
 impl WeaponInventory {
     pub(crate) fn jump_spread(&mut self) {
         self.spread_amount = (self.spread_amount + 64. / 255.).min(1.);
@@ -1046,8 +1156,7 @@ impl WeaponInventory {
     }
     pub fn attachment(&self) -> &str {
         self.active()
-            .and_then(|w| w.attachment.as_deref())
-            .unwrap_or("defaultattachment")
+            .map_or("defaultattachment", OwnedWeapon::attachment_name)
     }
     pub fn set_attachment(&mut self, id: &WeaponId, attachment: Option<String>) {
         if let Some(weapon) = self
@@ -1434,13 +1543,17 @@ impl WeaponInventory {
         {
             pool.rounds = pool.capacity;
         }
-        for definition in definitions {
-            if self
-                .staff_backup
-                .as_ref()
-                .is_some_and(|w| w.definition == definition.id)
-                || self.owned().any(|(_, w)| w.definition == definition.id)
-            {
+        for owned in self.slots.iter().flatten()
+            .chain(&self.staff_backup)
+            .chain(&self.alternate_backup)
+        {
+            let Some(weapon) = definitions.iter().find(|d| d.id == owned.definition) else {
+                continue;
+            };
+            let alternate = weapon.attachments.get(owned.attachment_name())
+                .and_then(|a| a.alternate.as_ref())
+                .and_then(|id| definitions.iter().find(|d| d.id == *id));
+            for definition in std::iter::once(weapon).chain(alternate) {
                 let pool = self.ammunition.entry(Self::group(definition)).or_default();
                 pool.capacity = pool.capacity.max(definition.reserve);
                 pool.rounds = pool.capacity;
@@ -1665,9 +1778,10 @@ impl WeaponInventory {
                 hand.sequence = hand.sequence.wrapping_add(1);
             }
             if let Some(reload) = &mut hand.reload {
-                reload.remaining = (reload.remaining - dt / self.reload_duration_scale).max(0.);
+                reload.remaining =
+                    reload_remaining(reload.remaining, dt / self.reload_duration_scale);
                 if !reload.transferred
-                    && reload.duration - reload.remaining + 0.000001 >= reload.transfer
+                    && reload.duration - reload.remaining + RELOAD_EPSILON >= reload.transfer
                 {
                     let transfer = definition
                         .magazine
@@ -2077,7 +2191,7 @@ impl WeaponInventory {
                 if let Some(slot) = intent.slot {
                     self.pending.slot = (slot != self.active).then_some(slot);
                 }
-                if remaining > dt {
+                if remaining > dt + SWITCH_EPSILON {
                     self.action = WeaponAction::Equipping {
                         remaining: remaining - dt,
                         duration,
@@ -2096,7 +2210,7 @@ impl WeaponInventory {
                 // Retarget the in-progress drop without restarting its timer.
                 // A missing target means a staff mode change, handled separately.
                 let target = target.map(|slot| intent.slot.unwrap_or(slot));
-                if remaining > dt {
+                if remaining > dt + SWITCH_EPSILON {
                     self.action = WeaponAction::Unequipping {
                         remaining: remaining - dt,
                         duration,
@@ -2144,11 +2258,7 @@ impl WeaponInventory {
                 empty,
                 mut transferred,
             } => {
-                let remaining = if remaining <= reload_dt + 0.000001 {
-                    0.
-                } else {
-                    remaining - reload_dt
-                };
+                let remaining = reload_remaining(remaining, reload_dt);
                 if !transferred && let Some(timing) = definition.mechanics.reload_transfer_seconds {
                     let duration = if empty {
                         definition.mechanics.empty_reload
@@ -2160,7 +2270,7 @@ impl WeaponInventory {
                     } else {
                         duration
                     };
-                    if duration - remaining + 0.000001 >= transfer {
+                    if duration - remaining + RELOAD_EPSILON >= transfer {
                         self.insert(definition, u32::MAX);
                         transferred = true;
                     }
@@ -2188,7 +2298,7 @@ impl WeaponInventory {
                 phase,
                 mut inserted,
             } => {
-                let remaining = (remaining - reload_dt).max(0.);
+                let remaining = reload_remaining(remaining, reload_dt);
                 let duration = if phase == ShellPhase::Start {
                     definition.mechanics.reload_start_seconds
                 } else {
@@ -2201,7 +2311,7 @@ impl WeaponInventory {
                 };
                 if phase != ShellPhase::End
                     && !inserted
-                    && duration - remaining + 0.000001 >= at.min(duration)
+                    && duration - remaining + RELOAD_EPSILON >= at.min(duration)
                 {
                     self.insert(definition, 1);
                     emissions.push(WeaponEmission::ReloadCompleted(definition.id.clone()));
@@ -2414,4 +2524,50 @@ impl WeaponInventory {
         }
         emissions
     }
+}
+
+#[test]
+fn max_ammo_refills_both_modes_only_while_the_attachment_is_owned() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let lookup = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    let rifle = lookup("weapon.type95_upgraded_zm");
+    let launcher = lookup("weapon.gl_type95_zm");
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(rifle).unwrap();
+    inventory.refill(&weapons);
+    assert_eq!(inventory.reserve(launcher), 0);
+    inventory.set_attachment(&rifle.id, Some("gl".into()));
+    assert!(inventory.equip_alternate(&weapons));
+    for launcher_selected in [true, false] {
+        inventory.debit_ammunition(rifle, 3);
+        inventory.debit_ammunition(launcher, 1);
+        let before = inventory.active().unwrap().magazine;
+        inventory.refill(&weapons);
+        assert_eq!(inventory.reserve(rifle), 270);
+        assert_eq!(inventory.reserve(launcher), 8);
+        assert_eq!(inventory.active().unwrap().magazine, before);
+        if launcher_selected {
+            inventory.restore_staff_mode();
+        }
+    }
+    inventory.debit_ammunition(launcher, 2);
+    inventory.set_attachment(&rifle.id, None);
+    inventory.refill(&weapons);
+    assert_eq!(inventory.reserve(launcher), 6);
+
+    let smg = lookup("weapon.qcw05_upgraded_zm");
+    let fire_mode = lookup("weapon.sf_qcw05_upgraded_zm");
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(smg).unwrap();
+    inventory.set_attachment(&smg.id, Some("sf".into()));
+    assert!(inventory.equip_alternate(&weapons));
+    inventory.debit_ammunition(fire_mode, 5);
+    inventory.refill(&weapons);
+    assert_eq!(inventory.reserve(smg), 200);
+    assert_eq!(inventory.reserve(fire_mode), 200);
 }
