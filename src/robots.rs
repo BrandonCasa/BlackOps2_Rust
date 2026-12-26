@@ -1731,7 +1731,7 @@ fn transit(
     }
 }
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     robots: Res<Robots>,
     players: Query<&Transform, With<Player>>,
     exits: Query<(Entity, &Evacuation, &Transform)>,

@@ -381,7 +381,7 @@ pub fn relocate(
 const RECORDS: [&str; 5] = ["master", "fire", "air", "elec", "ice"];
 
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     portals: Res<Portals>,
     crafting: Res<Crafting>,

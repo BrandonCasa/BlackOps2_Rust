@@ -231,7 +231,7 @@ fn rock_loops(
     }
 }
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     state: Res<Secrets>,
     music: Res<crate::audio::MusicOverride>,

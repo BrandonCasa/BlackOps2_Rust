@@ -366,7 +366,7 @@ fn tablet_target(
 }
 
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     game: Res<crate::assets::GameDefinition>,
     players: Query<&Tablet>,

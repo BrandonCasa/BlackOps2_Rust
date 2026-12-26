@@ -1091,7 +1091,7 @@ fn tank_call(
 }
 
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     game: Res<GameDefinition>,
     tank: Res<Tank>,
