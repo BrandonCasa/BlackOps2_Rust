@@ -530,7 +530,7 @@ fn observe(
     }
 }
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     quest: Res<MainQuest>,
     spatial: SpatialQuery,
     pickups: Query<(Entity, &Transform), With<DronePickup>>,

@@ -187,6 +187,17 @@ pub struct QuestPlugin;
 
 impl Plugin for QuestPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            crate::session::clear::<SoulCollected>,
+        );
+        app.add_systems(
+            OnEnter(crate::GameState::StartingSession),
+            (|difficulty: Res<crate::frontend::Difficulty>, mut quest: ResMut<MainQuest>| {
+                *quest = MainQuest::reset(*difficulty);
+            })
+            .in_set(crate::session::SessionSetup::Prepare),
+        );
         app.init_resource::<MainQuest>()
             .add_message::<SoulCollected>()
             .add_systems(

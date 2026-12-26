@@ -394,7 +394,7 @@ impl WetMixer {
             }
             active
         });
-        for (frame, (output, input)) in output.chunks_exact_mut(2).zip(sends).enumerate() {
+        for (output, input) in output.chunks_exact_mut(2).zip(sends) {
             let wet = self.network.sample(input);
             let mixed = [
                 output[0] + wet[0] * self.gain,
@@ -404,7 +404,7 @@ impl WetMixer {
                 &self
                     .master
                     .as_mut()
-                    .map_or(mixed, |master| master.sample(mixed, frame)),
+                    .map_or(mixed, |master| master.sample(mixed)),
             );
         }
     }

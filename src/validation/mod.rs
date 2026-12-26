@@ -67,6 +67,18 @@ impl Controller {
     pub(crate) fn owns_input(&self) -> bool {
         self.session.is_some()
     }
+    fn runner_expired(&mut self, state: GameState, now: Instant) -> bool {
+        // A new session invalidates the old runner heartbeat. BRP cannot service
+        // the new session while the main thread is loading the map and rigs.
+        if matches!(state, GameState::Loading | GameState::StartingSession) {
+            self.heartbeat = now;
+            return false;
+        }
+        self.owns_input()
+            && !self.aborted
+            && self.failure.is_none()
+            && now.duration_since(self.heartbeat) >= Duration::from_secs(5)
+    }
     pub(crate) fn stepping(&self) -> bool {
         self.step_frame
     }
@@ -169,8 +181,49 @@ pub(crate) fn install(app: &mut App) {
     app.insert_resource(methods);
 }
 
+// Configure the primary window before Winit creates it. Disabling the
+// focus-loss pause alone still lets a fullscreen game take the desktop.
+fn configure_background_window(world: &mut World) {
+    let mut window = world
+        .query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>()
+        .single_mut(world)
+        .expect("validator primary window");
+    window.mode = bevy::window::WindowMode::Windowed;
+    window.focused = false;
+    window.visible = false;
+}
+
+#[test]
+fn background_validation_keeps_a_render_target_without_activating_it() {
+    let mut world = World::new();
+    let primary = world
+        .spawn((
+            bevy::window::PrimaryWindow,
+            Window {
+                mode: bevy::window::WindowMode::BorderlessFullscreen(
+                    bevy::window::MonitorSelection::Primary,
+                ),
+                focused: true,
+                visible: true,
+                resolution: bevy::window::WindowResolution::new(1920, 1080),
+                ..default()
+            },
+        ))
+        .id();
+    let other = world.spawn(Window::default()).id();
+    configure_background_window(&mut world);
+    let window = world.get::<Window>(primary).unwrap();
+    assert_eq!(window.mode, bevy::window::WindowMode::Windowed);
+    assert!(!window.focused && !window.visible);
+    assert_eq!(window.physical_size(), UVec2::new(1920, 1080));
+    assert!(world.get::<Window>(other).unwrap().visible);
+}
+
 fn install_controller(app: &mut App, controller: Controller) {
     let background = std::env::var_os("ORIGINS_VALIDATOR_BACKGROUND").is_some();
+    if background {
+        configure_background_window(app.world_mut());
+    }
     app.insert_resource(controller)
         .add_systems(First, control.before(bevy::time::TimeSystems))
         .add_systems(First, step_time.after(bevy::time::TimeSystems))
@@ -390,6 +443,7 @@ fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, S
             request.action,
             Command::Input { .. }
                 | Command::StartAt { .. }
+                | Command::Loadout { .. }
                 | Command::Assist { .. }
                 | Command::Teleport { .. }
                 | Command::SpawnChoice { .. }
@@ -412,18 +466,25 @@ fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, S
     Ok(None)
 }
 
+#[test]
+fn slow_load_does_not_use_up_the_gameplay_heartbeat_timeout() {
+    let mut controller = Controller::new(0, PathBuf::new());
+    controller.session = Some(1);
+    let initial = controller.heartbeat;
+    let ready = initial + Duration::from_secs(15);
+    assert!(!controller.runner_expired(GameState::Loading, initial + Duration::from_secs(6)));
+    assert!(!controller.runner_expired(GameState::StartingSession, ready));
+    assert!(!controller.runner_expired(GameState::Playing, ready + Duration::from_secs(4)));
+    assert!(controller.runner_expired(GameState::Playing, ready + Duration::from_secs(5)));
+    assert!(controller.runner_expired(GameState::Paused, ready + Duration::from_secs(5)));
+}
+
 fn control(world: &mut World) {
     if !owns_input(world) && world.resource::<Controller>().controls.is_empty() {
         return;
     }
-    let expired = {
-        let c = world.resource::<Controller>();
-        c.owns_input()
-            && !c.aborted
-            && c.failure.is_none()
-            && c.heartbeat.elapsed() >= Duration::from_secs(5)
-    };
-    if expired {
+    let state = *world.resource::<State<GameState>>().get();
+    if world.resource_mut::<Controller>().runner_expired(state, Instant::now()) {
         fail(world, "Runner heartbeat expired".into());
     }
     while let Some(request) = world.resource_mut::<Controller>().controls.pop_front() {
@@ -443,7 +504,8 @@ fn control(world: &mut World) {
                 if owns_input(world)
                     && !matches!(
                         request.action,
-                        Command::Teleport { .. }
+                        Command::Loadout { .. }
+                            | Command::Teleport { .. }
                             | Command::SpawnChoice { .. }
                             | Command::RobotChoice { .. }
                             | Command::WeatherChoice { .. }

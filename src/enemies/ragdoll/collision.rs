@@ -124,9 +124,11 @@ pub(super) fn limb(
 }
 
 pub(super) fn ground_resistance(
+    clock: Res<super::ClientPhysicsClock>,
     graph: Res<ConstraintGraph>,
     mut bodies: ResMut<SolverBodies>,
     limbs: Query<(&Limb, &ComputedMass), Without<Sleeping>>,
+    mut actors: Query<&mut super::PhysicalRagdoll>,
 ) {
     if limbs.is_empty() {
         return;
@@ -162,6 +164,23 @@ pub(super) fn ground_resistance(
             continue;
         };
         let tangent = body.linear_velocity.reject_from_normalized(normal);
+        if let Ok(mut actor) = actors.get_mut(limb.owner) {
+            actor.supported = true;
+            // Braking velocity alone leaves the slip integrated during substeps.
+            // Cancel only tiny tangential creep within the spare friction budget.
+            let settling = actor.settling();
+            if settling > 0.
+                && limb.motion_squared(body.linear_velocity, body.angular_velocity)
+                    < super::RELEASE_SPEED_SQUARED
+            {
+                let dt = clock.delta.as_secs_f32();
+                let slip = body.delta_position.reject_from_normalized(normal);
+                let grip = (brake - tangent.length()).max(0.);
+                if slip.length_squared() < (0.005 * dt).powi(2) {
+                    body.delta_position -= slip.clamp_length_max(grip * dt) * settling;
+                }
+            }
+        }
         body.linear_velocity -= tangent.clamp_length_max(brake);
         body.angular_velocity = body
             .angular_velocity

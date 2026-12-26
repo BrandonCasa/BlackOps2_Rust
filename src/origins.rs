@@ -19,6 +19,8 @@ pub struct GameDefinition {
     pub scene_models: std::collections::BTreeMap<String, String>,
     #[serde(skip)]
     pub tank_collision: Option<avian3d::prelude::Collider>,
+    #[serde(skip)]
+    pub(crate) leg_pieces: Option<[EnemyGibPiece; 2]>,
     pub scene: String,
     #[serde(default)]
     pub additional_scenes: Vec<String>,

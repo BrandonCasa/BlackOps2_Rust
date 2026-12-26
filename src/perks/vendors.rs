@@ -721,7 +721,7 @@ fn tick(
     }
 }
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     machines: Query<(Entity, &Machine, &Transform)>,
     state: Res<Wunderfizz>,

@@ -101,7 +101,6 @@ fn ragdolls(world: &mut World) -> Value {
         }
         let center = points.iter().sum::<Vec3>() / bones as f32;
         let radius = points.iter().map(|p| p.distance(center)).fold(0., f32::max);
-        // Missing limbs break the correspondence between body and joint indices.
         let mut mesh_radius = None;
         let mut mesh_gap = None;
         if let Some(zombie) = world.get::<crate::enemies::Zombie>(owner)
@@ -109,7 +108,13 @@ fn ragdolls(world: &mut World) -> Value {
                 crate::cheats::physics::profile(world.resource(), zombie, world.get(owner))
             && let Some(children) = world.get::<Children>(owner)
         {
-            for bone in &profile.bones {
+            // A cut can leave a visible stump joint without a simulated limb.
+            for (index, limb) in body.bone_bodies() {
+                let (Some(bone), Ok((position, ..))) =
+                    (profile.bones.get(index), limbs.get(world, limb))
+                else {
+                    continue;
+                };
                 let Some(joint) = children.iter().find_map(|e| {
                     if world.get::<Visibility>(e) == Some(&Visibility::Hidden) {
                         return None;
@@ -123,10 +128,7 @@ fn ragdolls(world: &mut World) -> Value {
                     continue;
                 }
                 let p = joint.translation();
-                let gap = points
-                    .iter()
-                    .map(|q| p.distance(*q))
-                    .fold(f32::INFINITY, f32::min);
+                let gap = p.distance(position.0);
                 mesh_radius = Some(f32::max(mesh_radius.unwrap_or(0.), p.distance(center)));
                 mesh_gap = Some(f32::max(mesh_gap.unwrap_or(0.), gap));
             }
@@ -163,6 +165,11 @@ fn firing_state(
         "rechambering": inventory.signal == crate::weapons::WeaponSignal::Rechamber,
         "automatic": matches!(weapon.mechanics.fire, crate::origins::content::FirePattern::Automatic),
         "aim_seconds": weapon.mechanics.ads_seconds[0],
+        "ads": inventory.ads,
+        "ads_fov": inventory.effective_ads_fov(weapon),
+        "attachment": inventory.attachment(),
+        "left_magazine": inventory.active()?.left_magazine,
+        "action": format!("{:?}", inventory.action),
         "ready": inventory.fire_ready(),
         "magazine": inventory.active()?.magazine,
         "reserve": inventory.reserve(weapon),

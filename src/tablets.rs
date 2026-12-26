@@ -83,6 +83,10 @@ pub(crate) struct TabletInput {
 pub struct TabletPlugin;
 impl Plugin for TabletPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            crate::session::clear::<BeaconStrike>,
+        );
         app.register_required_components::<Player, Tablet>()
             .init_resource::<TabletInput>()
             .init_resource::<TabletProgress>()
@@ -366,7 +370,7 @@ fn tablet_target(
 }
 
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     game: Res<crate::assets::GameDefinition>,
     players: Query<&Tablet>,
