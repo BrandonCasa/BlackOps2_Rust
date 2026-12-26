@@ -173,6 +173,19 @@ fn ready(
     }
 }
 
+fn tool_caption(cheats: &Cheats) -> String {
+    let mut caption = match cheats.gun {
+        Gun::Tool => format!("TOOL GUN  /  {}\nFire: spawn    Aim: undo    F1: choose spawn    F4: weapon", cheats.spawn.label()),
+        Gun::Physics => "PHYSICS GUN\nHold fire: grab enemy or body    Release: drop    Wheel: distance    F4: weapon".into(),
+        Gun::Weapon => return String::new(),
+    };
+    if !cheats.notice.is_empty() {
+        caption.push('\n');
+        caption.push_str(&cheats.notice);
+    }
+    caption
+}
+
 fn hud(
     mut commands: Commands,
     cheats: Res<Cheats>,
@@ -210,7 +223,7 @@ fn hud(
             .with_children(|parent| {
                 parent.spawn((
                     ToolLabel,
-                    Text::new(""),
+                    Text::new(tool_caption(&cheats)),
                     TextFont {
                         font_size: 18.0.into(),
                         ..default()
@@ -238,17 +251,10 @@ fn hud(
                 ));
             });
     }
-    let caption = match cheats.gun {
-        Gun::Tool => format!("TOOL GUN  /  {}\nFire: spawn    Aim: undo    F1: choose spawn    F4: weapon", cheats.spawn.label()),
-        Gun::Physics => "PHYSICS GUN\nHold fire: grab enemy or body    Release: drop    Wheel: distance    F4: weapon".into(),
-        Gun::Weapon => return,
-    };
-    for mut text in &mut label {
-        let caption = if cheats.notice.is_empty() {
-            caption.clone()
-        } else {
-            format!("{caption}\n{}", cheats.notice)
-        };
+    if cheats.is_changed()
+        && let Ok(mut text) = label.single_mut()
+    {
+        let caption = tool_caption(&cheats);
         if text.0 != caption {
             text.0 = caption;
         }
@@ -274,4 +280,37 @@ fn hud(
         rotation.rotation = Rot2::radians(delta.y.atan2(delta.x));
         *visibility = Visibility::Inherited;
     }
+}
+
+#[test]
+fn tool_hud_starts_populated_and_tracks_notices() {
+    let mut app = App::new();
+    app.insert_resource(Cheats {
+        gun: Gun::Tool,
+        ..default()
+    })
+    .insert_resource(State::new(GameState::Playing))
+    .init_resource::<PhysicsGun>()
+    .add_systems(Update, hud);
+    app.world_mut()
+        .spawn(crate::rendering::display::GameUiCamera);
+    app.update();
+    let mut labels = app.world_mut().query_filtered::<&Text, With<ToolLabel>>();
+    assert!(
+        labels
+            .single(app.world())
+            .unwrap()
+            .0
+            .contains("Mystery Box")
+    );
+    app.update();
+    app.world_mut().resource_mut::<Cheats>().notice = "Spawned a box".into();
+    app.update();
+    assert!(
+        labels
+            .single(app.world())
+            .unwrap()
+            .0
+            .ends_with("Spawned a box")
+    );
 }
