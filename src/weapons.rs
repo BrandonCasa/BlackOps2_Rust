@@ -99,6 +99,35 @@ impl WeaponDefinition {
     }
 }
 #[test]
+fn empty_charged_staff_observes_dry_fire_cooldown_and_returns_to_idle() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let staff = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.staff_air_upgraded_zm")
+        .unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(staff).unwrap();
+    inventory.debit_ammunition(staff, u32::MAX);
+    let press = WeaponIntent {
+        pressed: true,
+        ..default()
+    };
+    assert!(matches!(
+        inventory.tick(0., press, &weapons).as_slice(),
+        [WeaponEmission::DryFire(_)]
+    ));
+    assert!(inventory.tick(0.1, press, &weapons).is_empty());
+    assert_eq!(inventory.signal, WeaponSignal::DryFire);
+    inventory.tick(0.08, default(), &weapons);
+    assert_eq!(inventory.signal, WeaponSignal::Idle);
+}
+
+#[test]
 fn shell_close_keeps_only_the_latest_switch_or_melee() {
     #[derive(serde::Deserialize)]
     struct Catalog {
@@ -1982,6 +2011,12 @@ impl WeaponInventory {
         self.emit(WeaponSignal::Fire);
         WeaponEmission::Shot(definition.id.clone())
     }
+    fn dry_fire(&mut self, definition: &WeaponDefinition) -> WeaponEmission {
+        self.burst = 0;
+        self.cooldown = 0.18;
+        self.emit(WeaponSignal::DryFire);
+        WeaponEmission::DryFire(definition.id.clone())
+    }
     fn charge_shot(
         &mut self,
         dt: f32,
@@ -1996,8 +2031,7 @@ impl WeaponInventory {
                 if !intent.pressed {
                     return None;
                 }
-                self.emit(WeaponSignal::DryFire);
-                return Some(WeaponEmission::DryFire(definition.id.clone()));
+                return Some(self.dry_fire(definition));
             }
             self.charging = (self.charging + dt).min(1.);
             let queued = 1 + ((self.charging + 1e-6) / 0.5) as u32;
@@ -2506,10 +2540,7 @@ impl WeaponInventory {
         };
         if firing && self.fire_ready() {
             if self.active().is_some_and(|w| w.magazine == 0) {
-                self.burst = 0;
-                self.cooldown = 0.18;
-                self.emit(WeaponSignal::DryFire);
-                emissions.push(WeaponEmission::DryFire(definition.id.clone()));
+                emissions.push(self.dry_fire(definition));
             } else {
                 self.shots_in_run = if was_cooling && self.shot.is_some() {
                     self.shots_in_run + 1
