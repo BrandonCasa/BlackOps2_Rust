@@ -34,6 +34,9 @@ impl OwnedWeapon {
     pub(crate) fn fires_left(&self, id: &WeaponId) -> bool {
         self.left_magazine.is_some() && self.definition != *id
     }
+    fn attachment_name(&self) -> &str {
+        self.attachment.as_deref().unwrap_or("defaultattachment")
+    }
     fn consume_rounds(&mut self, definition: &WeaponDefinition, cost: u32) {
         self.magazine -= cost;
         if let Some(cycle) = definition.mechanics.rechamber {
@@ -758,8 +761,7 @@ impl WeaponInventory {
     }
     pub fn attachment(&self) -> &str {
         self.active()
-            .and_then(|w| w.attachment.as_deref())
-            .unwrap_or("defaultattachment")
+            .map_or("defaultattachment", OwnedWeapon::attachment_name)
     }
     pub fn set_attachment(&mut self, id: &WeaponId, attachment: Option<String>) {
         if let Some(weapon) = self
@@ -1146,13 +1148,17 @@ impl WeaponInventory {
         {
             pool.rounds = pool.capacity;
         }
-        for definition in definitions {
-            if self
-                .staff_backup
-                .as_ref()
-                .is_some_and(|w| w.definition == definition.id)
-                || self.owned().any(|(_, w)| w.definition == definition.id)
-            {
+        for owned in self.slots.iter().flatten()
+            .chain(&self.staff_backup)
+            .chain(&self.alternate_backup)
+        {
+            let Some(weapon) = definitions.iter().find(|d| d.id == owned.definition) else {
+                continue;
+            };
+            let alternate = weapon.attachments.get(owned.attachment_name())
+                .and_then(|a| a.alternate.as_ref())
+                .and_then(|id| definitions.iter().find(|d| d.id == *id));
+            for definition in std::iter::once(weapon).chain(alternate) {
                 let pool = self.ammunition.entry(Self::group(definition)).or_default();
                 pool.capacity = pool.capacity.max(definition.reserve);
                 pool.rounds = pool.capacity;
@@ -2084,4 +2090,50 @@ impl WeaponInventory {
         }
         emissions
     }
+}
+
+#[test]
+fn max_ammo_refills_both_modes_only_while_the_attachment_is_owned() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let lookup = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    let rifle = lookup("weapon.type95_upgraded_zm");
+    let launcher = lookup("weapon.gl_type95_zm");
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(rifle).unwrap();
+    inventory.refill(&weapons);
+    assert_eq!(inventory.reserve(launcher), 0);
+    inventory.set_attachment(&rifle.id, Some("gl".into()));
+    assert!(inventory.equip_alternate(&weapons));
+    for launcher_selected in [true, false] {
+        inventory.debit_ammunition(rifle, 3);
+        inventory.debit_ammunition(launcher, 1);
+        let before = inventory.active().unwrap().magazine;
+        inventory.refill(&weapons);
+        assert_eq!(inventory.reserve(rifle), 270);
+        assert_eq!(inventory.reserve(launcher), 8);
+        assert_eq!(inventory.active().unwrap().magazine, before);
+        if launcher_selected {
+            inventory.restore_staff_mode();
+        }
+    }
+    inventory.debit_ammunition(launcher, 2);
+    inventory.set_attachment(&rifle.id, None);
+    inventory.refill(&weapons);
+    assert_eq!(inventory.reserve(launcher), 6);
+
+    let smg = lookup("weapon.qcw05_upgraded_zm");
+    let fire_mode = lookup("weapon.sf_qcw05_upgraded_zm");
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(smg).unwrap();
+    inventory.set_attachment(&smg.id, Some("sf".into()));
+    assert!(inventory.equip_alternate(&weapons));
+    inventory.debit_ammunition(fire_mode, 5);
+    inventory.refill(&weapons);
+    assert_eq!(inventory.reserve(smg), 200);
+    assert_eq!(inventory.reserve(fire_mode), 200);
 }
