@@ -141,7 +141,7 @@ pub(crate) fn supported(device: &RenderDevice, adapter: &RenderAdapterInfo) -> b
         && limits.max_blas_geometry_count > 0
         && limits.max_blas_primitive_count > 0
         && limits.max_tlas_instance_count > 0
-        && limits.max_bindings_per_bind_group >= 14
+        && limits.max_bindings_per_bind_group >= 15
         && limits.max_storage_buffers_per_shader_stage >= 6
         && limits.max_sampled_textures_per_shader_stage >= 6
         && limits.max_storage_textures_per_shader_stage >= 1
@@ -168,18 +168,21 @@ pub(crate) struct Fixture {
     source_lens: Vec3,
     source_axis: Vec3,
     radius: f32,
+    emitter_radius: f32,
     spotlight: bool,
     portable_primary: Option<u8>,
 }
 
 impl Fixture {
     pub(super) fn for_model(name: &str, pose: Transform, primary_light_index: u8) -> Option<Self> {
-        let (offset, radius) = match name {
-            "p6_zm_tm_portable_lantern_on" => (Vec3::Z * 7.2, 2.6),
-            "p6_zm_tm_lantern_01_on" => (Vec3::NEG_Y * 7.2, 4.0),
-            "p6_zm_tm_gas_lamp_straight_on" => (Vec3::NEG_Z * 0.6, 3.0),
-            "p_rus_desklamp_wmd_on" => (Vec3::new(0.6, -10.6, 11.4), 1.6),
-            "p6_zm_tm_hanging_light_fixture_on" => (Vec3::NEG_Z * 10.8, 3.5),
+        // Glass radii follow the model dimensions in inches. The authored light
+        // range controls attenuation independently of its emitting area.
+        let (offset, radius, glass) = match name {
+            "p6_zm_tm_portable_lantern_on" => (Vec3::Z * 7.2, 2.6, 2.35),
+            "p6_zm_tm_lantern_01_on" => (Vec3::NEG_Y * 7.2, 4.0, 4.3),
+            "p6_zm_tm_gas_lamp_straight_on" => (Vec3::NEG_Z * 0.6, 3.0, 2.43),
+            "p_rus_desklamp_wmd_on" => (Vec3::new(0.6, -10.6, 11.4), 1.6, 2.52),
+            "p6_zm_tm_hanging_light_fixture_on" => (Vec3::NEG_Z * 10.8, 3.5, 1.5),
             _ => return None,
         };
         let offset = super::world::source_frame().transform_point3(offset);
@@ -188,6 +191,7 @@ impl Fixture {
             source_lens: pose.transform_point(offset),
             source_axis: pose.rotation * Vec3::Z,
             radius,
+            emitter_radius: glass * SOURCE_UNIT_METERS,
             spotlight: name == "p6_zm_tm_lantern_01_on",
             portable_primary: (name == "p6_zm_tm_portable_lantern_on")
                 .then_some(primary_light_index),
@@ -209,6 +213,7 @@ struct Light {
     shell: f32,
     inv_falloff_sq: f32,
     beam_length: f32,
+    emitter_radius: f32,
 }
 
 #[derive(ShaderType)]
@@ -268,6 +273,8 @@ impl FixedLights {
                 }
                 self.lights.push(Light {
                     position_radius: axes(l.origin).extend(l.radius) * SOURCE_UNIT_METERS,
+                    // Primary lights without a matched fixture have no source dimensions.
+                    emitter_radius: 0.04,
                     rgb_inner: l.diffuse_color.with_w(l.cos_half_fov_inner),
                     direction_outer: if l.kind == 2 {
                         axes(-l.dir).extend(l.cos_half_fov_outer)
@@ -288,6 +295,7 @@ impl FixedLights {
                 position_radius: lens.extend(fixture.radius),
                 rgb_inner: Vec4::new(1.8, 1.05, 0.45, 0.),
                 shell: 0.18,
+                emitter_radius: fixture.emitter_radius * transform.affine().matrix3.x_axis.length(),
                 ..default()
             };
             // Pair by the original placement so moving or hiding a lantern
@@ -309,6 +317,7 @@ impl FixedLights {
                 }
                 cube.position_radius = lens.extend(cube.position_radius.w);
                 cube.shell = light.shell;
+                cube.emitter_radius = light.emitter_radius;
                 continue;
             }
             if fixture.spotlight {
@@ -347,6 +356,7 @@ impl FixedLights {
                     spot.position_radius = lens.extend(spot.position_radius.w);
                     spot.direction_outer = axis.extend(spot.direction_outer.w);
                     spot.shell = 0.01;
+                    spot.emitter_radius = light.emitter_radius;
                     spot.beam_length = fixture.radius.min(spot.position_radius.w);
                     continue;
                 }
@@ -413,6 +423,7 @@ fn extract_lights(
                     .translation()
                     .extend(light.radius * SOURCE_UNIT_METERS),
                 rgb_inner: light.rgb.extend(0.),
+                emitter_radius: (light.radius * SOURCE_UNIT_METERS * 0.5).min(0.02),
                 ..default()
             });
         }
@@ -524,6 +535,8 @@ impl TraceView {
 
 #[derive(Resource)]
 pub(super) struct Pipelines {
+    indirect: ComputePipeline,
+    indirect_layout: BindGroupLayout,
     trace: ComputePipeline,
     trace_layout: BindGroupLayout,
     composite: RenderPipeline,
@@ -535,14 +548,18 @@ fn create_pipelines(mut commands: Commands, device: Res<RenderDevice>) {
         label: Some("Origins hybrid lighting"),
         source: ShaderSource::Wgsl(include_str!("hybrid/trace.wgsl").into()),
     });
-    let trace = device.create_compute_pipeline(&RawComputePipelineDescriptor {
-        label: Some("Origins hybrid lighting"),
-        layout: None,
-        module: &module,
-        entry_point: Some("trace"),
-        compilation_options: default(),
-        cache: None,
-    });
+    let compute = |name| {
+        device.create_compute_pipeline(&RawComputePipelineDescriptor {
+            label: Some(name),
+            layout: None,
+            module: &module,
+            entry_point: Some(name),
+            compilation_options: default(),
+            cache: None,
+        })
+    };
+    let indirect = compute("bounce");
+    let trace = compute("trace");
     let module = device.create_and_validate_shader_module(ShaderModuleDescriptor {
         label: Some("Origins native transparency input"),
         source: ShaderSource::Wgsl(include_str!("hybrid/composite.wgsl").into()),
@@ -573,6 +590,8 @@ fn create_pipelines(mut commands: Commands, device: Res<RenderDevice>) {
         cache: None,
     });
     commands.insert_resource(Pipelines {
+        indirect_layout: indirect.get_bind_group_layout(0).into(),
+        indirect,
         trace_layout: trace.get_bind_group_layout(0).into(),
         composite_layout: composite.get_bind_group_layout(0).into(),
         trace,
@@ -586,6 +605,7 @@ pub(crate) struct HybridOutput {
     pub rendered: bool,
     size: UVec2,
     pub(super) history: [Buffer; 2],
+    samples: Buffer,
     cache: Buffer,
     uniforms: UniformBuffer<TraceView>,
     composite: BindGroup,
@@ -630,7 +650,7 @@ fn allocate(
     let history = std::array::from_fn(|_| {
         device.create_buffer(&BufferDescriptor {
             label: Some("Origins temporal radiance"),
-            size: history_bytes(size),
+            size: lighting_bytes(size),
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         })
@@ -646,6 +666,12 @@ fn allocate(
         rendered: false,
         size,
         history,
+        samples: device.create_buffer(&BufferDescriptor {
+            label: Some("Origins incident radiance"),
+            size: lighting_bytes((size + UVec2::ONE) / 2),
+            usage: BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        }),
         cache,
         uniforms: default(),
         composite,
@@ -656,7 +682,8 @@ fn allocate(
     }
 }
 
-fn history_bytes(size: UVec2) -> u64 {
+// History and Incident each contain six 32-bit words per record.
+fn lighting_bytes(size: UVec2) -> u64 {
     24 * u64::from(size.x) * u64::from(size.y)
 }
 
@@ -689,8 +716,8 @@ fn prepare(
         };
         let limits = device.limits();
         if size.min_element() == 0
-            || size.max_element().div_ceil(8) > limits.max_compute_workgroups_per_dimension
-            || history_bytes(size) > storage_limit(&limits)
+            || (size.max_element() + 7).div_ceil(8) > limits.max_compute_workgroups_per_dimension
+            || lighting_bytes(size) > storage_limit(&limits)
         {
             if previous.is_some() {
                 commands.entity(entity).remove::<HybridOutput>();
@@ -755,7 +782,7 @@ fn prepare(
                 "Origins hybrid targets {}x{}, internal history {} MiB",
                 size.x,
                 size.y,
-                history_bytes(size) * 2 >> 20
+                lighting_bytes(size) * 2 >> 20
             );
             commands.entity(entity).insert(new);
         }
@@ -811,39 +838,73 @@ pub(super) fn trace(
         .depth_stencil_views()
         .depth_only_view()
         .expect("native depth aspect");
+    let indirect = device.create_bind_group(
+        "Origins indirect lighting",
+        &pipelines.indirect_layout,
+        &BindGroupEntries::with_indices((
+            (0, tlas.as_binding()),
+            (1, out.uniforms.binding().unwrap()),
+            (2, depth),
+            (4, &gbuffer.normal.default_view),
+            (5, &gbuffer.albedo.default_view),
+            (6, &out.hdr.default_view),
+            (9, out.cache.as_entire_binding()),
+            (10, materials.as_entire_binding()),
+            (11, atlas),
+            (12, triangles.as_entire_binding()),
+            (13, lights.grid.binding().unwrap()),
+            (14, out.samples.as_entire_binding()),
+        )),
+    );
     let group = device.create_bind_group(
         "Origins hybrid lighting",
         &pipelines.trace_layout,
-        &BindGroupEntries::sequential((
-            tlas.as_binding(),
-            out.uniforms.binding().unwrap(),
-            depth,
-            &color.image.default_view,
-            &gbuffer.normal.default_view,
-            &gbuffer.albedo.default_view,
-            &out.hdr.default_view,
-            out.history[out.index ^ 1].as_entire_binding(),
-            out.history[out.index].as_entire_binding(),
-            out.cache.as_entire_binding(),
-            materials.as_entire_binding(),
-            atlas,
-            triangles.as_entire_binding(),
-            lights.grid.binding().unwrap(),
+        &BindGroupEntries::with_indices((
+            (0, tlas.as_binding()),
+            (1, out.uniforms.binding().unwrap()),
+            (2, depth),
+            (3, &color.image.default_view),
+            (4, &gbuffer.normal.default_view),
+            (5, &gbuffer.albedo.default_view),
+            (6, &out.hdr.default_view),
+            (7, out.history[out.index ^ 1].as_entire_binding()),
+            (8, out.history[out.index].as_entire_binding()),
+            (10, materials.as_entire_binding()),
+            (11, atlas),
+            (12, triangles.as_entire_binding()),
+            (13, lights.grid.binding().unwrap()),
+            (14, out.samples.as_entire_binding()),
         )),
     );
     if !out.history_valid {
         encoder.clear_buffer(&out.cache, 0, None);
     }
-    let size = out.size;
-    {
+    // The direct pass shifts the filter tile by up to seven pixels per axis.
+    for (label, pipeline, inputs, size, tile) in [
+        (
+            "Origins indirect lighting",
+            &pipelines.indirect,
+            &indirect,
+            out.size,
+            16,
+        ),
+        (
+            "Origins direct lighting and resolve",
+            &pipelines.trace,
+            &group,
+            out.size + UVec2::splat(7),
+            8,
+        ),
+    ] {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Origins hybrid path tracing"),
+            label: Some(label),
             timestamp_writes: None,
         });
-        pass.set_pipeline(&pipelines.trace);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(size.x.div_ceil(8), size.y.div_ceil(8), 1);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, inputs, &[]);
+        pass.dispatch_workgroups(size.x.div_ceil(tile), size.y.div_ceil(tile), 1);
     }
+    let size = out.size;
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("Origins hybrid to source transparency"),
         color_attachments: &[Some(color.attachment())],
@@ -921,6 +982,7 @@ mod tests {
         );
         assert_eq!(beam.rgb_inner, Vec4::new(8., 5., 2., 0.78));
         assert_eq!(beam.beam_length, fixture.radius);
+        assert!((beam.emitter_radius - 4.3 * SOURCE_UNIT_METERS * 0.75).abs() < 1e-6);
 
         let moved = GlobalTransform::from_translation(Vec3::Z * 10.);
         assert!(fixture.matches_beam(&moved, lens));
@@ -994,6 +1056,7 @@ mod tests {
         assert_eq!(lamp.rgb_inner, original.rgb_inner);
         assert_eq!(lamp.inv_falloff_sq, original.inv_falloff_sq);
         assert_eq!(lamp.shell, 0.18);
+        assert!((lamp.emitter_radius - 2.35 * SOURCE_UNIT_METERS * 1.5).abs() < 1e-6);
         assert_eq!(lamp.direction_outer, Vec4::ZERO);
         assert_eq!(lamp.beam_length, 0.);
 
