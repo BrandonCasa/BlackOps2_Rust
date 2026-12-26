@@ -169,8 +169,49 @@ pub(crate) fn install(app: &mut App) {
     app.insert_resource(methods);
 }
 
+// Configure the primary window before Winit creates it. Disabling the
+// focus-loss pause alone still lets a fullscreen game take the desktop.
+fn configure_background_window(world: &mut World) {
+    let mut window = world
+        .query_filtered::<&mut Window, With<bevy::window::PrimaryWindow>>()
+        .single_mut(world)
+        .expect("validator primary window");
+    window.mode = bevy::window::WindowMode::Windowed;
+    window.focused = false;
+    window.visible = false;
+}
+
+#[test]
+fn background_validation_keeps_a_render_target_without_activating_it() {
+    let mut world = World::new();
+    let primary = world
+        .spawn((
+            bevy::window::PrimaryWindow,
+            Window {
+                mode: bevy::window::WindowMode::BorderlessFullscreen(
+                    bevy::window::MonitorSelection::Primary,
+                ),
+                focused: true,
+                visible: true,
+                resolution: bevy::window::WindowResolution::new(1920, 1080),
+                ..default()
+            },
+        ))
+        .id();
+    let other = world.spawn(Window::default()).id();
+    configure_background_window(&mut world);
+    let window = world.get::<Window>(primary).unwrap();
+    assert_eq!(window.mode, bevy::window::WindowMode::Windowed);
+    assert!(!window.focused && !window.visible);
+    assert_eq!(window.physical_size(), UVec2::new(1920, 1080));
+    assert!(world.get::<Window>(other).unwrap().visible);
+}
+
 fn install_controller(app: &mut App, controller: Controller) {
     let background = std::env::var_os("ORIGINS_VALIDATOR_BACKGROUND").is_some();
+    if background {
+        configure_background_window(app.world_mut());
+    }
     app.insert_resource(controller)
         .add_systems(First, control.before(bevy::time::TimeSystems))
         .add_systems(First, step_time.after(bevy::time::TimeSystems))
