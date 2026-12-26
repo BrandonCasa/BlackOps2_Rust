@@ -1,5 +1,7 @@
 use crate::{GameState, assets::GameDefinition, player::Player};
 use bevy::prelude::*;
+#[cfg(feature = "renzora")]
+use renzora_scene_api::{DefaultCamera, SceneCamera, UiViewCamera};
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;
@@ -87,7 +89,14 @@ impl Plugin for WorldRenderingPlugin {
         }
         // The runtime deserializes the project's camera during Startup.
         #[cfg(feature = "renzora")]
-        app.add_systems(PostStartup, setup);
+        app.add_systems(PostStartup, setup).add_systems(
+            PostUpdate,
+            world::apply_scaled_parents
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(models::select_lods)
+                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
+                .run_if(any_with_component::<world::ScaledParent>),
+        );
         #[cfg(not(feature = "renzora"))]
         app.add_systems(Startup, setup);
         app.add_plugins((
@@ -140,15 +149,53 @@ impl Plugin for WorldRenderingPlugin {
         );
     }
 }
+#[cfg(feature = "renzora")]
+type SceneCameras<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, Has<DefaultCamera>, Has<Camera2d>),
+    (With<SceneCamera>, Without<UiViewCamera>),
+>;
+
+/// Match alpha8's active camera selection without attaching Camera3d to a
+/// sprite camera. A SceneCamera without either marker is rehydrated as 3D.
+/// Resolve missing or duplicate defaults only in the running game.
+#[cfg(feature = "renzora")]
+fn runtime_camera(cameras: SceneCameras, mut commands: Commands) -> Entity {
+    let selected = cameras
+        .iter()
+        .filter(|(_, _, sprite)| !*sprite)
+        .min_by_key(|(entity, primary, _)| (!*primary, *entity));
+    let camera = match selected {
+        Some((entity, true, _)) => entity,
+        Some((entity, false, _)) => {
+            warn!("No default 3D camera. Using scene camera {entity} for Origins.");
+            entity
+        }
+        None => {
+            warn!("No 3D scene camera. Creating one for this Origins session.");
+            commands.spawn(SceneCamera).id()
+        }
+    };
+    for (other, primary, _) in &cameras {
+        if other != camera && primary {
+            warn!("Ignoring conflicting default camera {other} for this Origins session.");
+            commands.entity(other).remove::<DefaultCamera>();
+        }
+    }
+    // camera_follow supplies a world pose. The native film and game views
+    // must share the primary window and its full physical extent.
+    commands.entity(camera).remove::<ChildOf>().insert((
+        DefaultCamera,
+        Camera::default(),
+        bevy::camera::RenderTarget::default(),
+    ));
+    camera
+}
+
 pub(crate) fn setup(
     #[cfg(feature = "renzora")] session: Res<renzora_project_api::EditorSession>,
-    #[cfg(feature = "renzora")] scene_camera: Query<
-        Entity,
-        (
-            With<renzora_scene_api::DefaultCamera>,
-            With<renzora_scene_api::SceneCamera>,
-        ),
-    >,
+    #[cfg(feature = "renzora")] scene_cameras: SceneCameras,
     mut commands: Commands,
     settings: Res<crate::input::ControlSettings>,
     device: Res<bevy::render::renderer::RenderDevice>,
@@ -162,11 +209,8 @@ pub(crate) fn setup(
     let mut camera = if session.is_editor() {
         commands.spawn_empty()
     } else {
-        commands.entity(
-            scene_camera
-                .single()
-                .expect("Origins needs exactly one default 3D camera in the main scene"),
-        )
+        let entity = runtime_camera(scene_cameras, commands.reborrow());
+        commands.entity(entity)
     };
     #[cfg(not(feature = "renzora"))]
     let mut camera = commands.spawn_empty();
@@ -389,4 +433,60 @@ fn source_inverse_view_rows(rotation: Quat) -> [Vec4; 3] {
             .normalize()
             .extend(0.)
     })
+}
+
+#[cfg(all(test, feature = "renzora"))]
+mod camera_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn conflicting_defaults_resolve_to_one_3d_game_view() {
+        let mut world = World::new();
+        let sprite = world.spawn((SceneCamera, DefaultCamera, Camera2d)).id();
+        let ui = world.spawn((SceneCamera, DefaultCamera, UiViewCamera)).id();
+        let other = world.spawn((SceneCamera, Camera3d::default())).id();
+        let defaults = [0, 1].map(|_| {
+            world
+                .spawn((SceneCamera, DefaultCamera, Camera3d::default()))
+                .id()
+        });
+        let game = world.run_system_once(runtime_camera).unwrap();
+        assert!(defaults.contains(&game));
+        assert_ne!(game, other);
+        assert_eq!(
+            world
+                .query_filtered::<Entity, (With<DefaultCamera>, Without<UiViewCamera>)>()
+                .single(&world)
+                .unwrap(),
+            game
+        );
+        assert!(world.get::<DefaultCamera>(ui).is_some());
+        assert!(world.get::<Camera2d>(sprite).is_some());
+        assert!(world.get::<Camera3d>(sprite).is_none());
+    }
+
+    #[test]
+    fn missing_default_reuses_an_unhydrated_scene_camera_in_world_space() {
+        let mut world = World::new();
+        let parent = world.spawn(Transform::from_xyz(1., 2., 3.)).id();
+        let scene = world.spawn((SceneCamera, ChildOf(parent))).id();
+        assert_eq!(world.run_system_once(runtime_camera).unwrap(), scene);
+        assert!(world.get::<DefaultCamera>(scene).is_some());
+        assert!(world.get::<ChildOf>(scene).is_none());
+        assert!(world.get::<Camera>(scene).unwrap().is_active);
+    }
+
+    #[test]
+    fn a_2d_only_scene_gets_a_separate_runtime_camera() {
+        let mut world = World::new();
+        let sprite = world.spawn((SceneCamera, DefaultCamera, Camera2d)).id();
+        let game = world.run_system_once(runtime_camera).unwrap();
+        assert_ne!(sprite, game);
+        assert!(world.get::<DefaultCamera>(sprite).is_none());
+        assert!(world.get::<Camera2d>(sprite).is_some());
+        assert!(world.get::<Camera2d>(game).is_none());
+        assert!(world.get::<SceneCamera>(game).is_some());
+        assert_eq!(world.run_system_once(runtime_camera).unwrap(), game);
+    }
 }

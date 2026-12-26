@@ -386,7 +386,7 @@ fn tick(
         &Transform,
         &crate::weapons::WeaponInventory,
     )>,
-    cameras: Query<Entity, With<crate::rendering::GameCamera>>,
+    cameras: Query<Entity, With<crate::rendering::display::GameUiCamera>>,
     scares: Query<Entity, With<Scare>>,
 ) {
     use crate::audio::PlaybackStatus;

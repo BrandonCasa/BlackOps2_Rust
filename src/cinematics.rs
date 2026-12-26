@@ -12,6 +12,9 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+#[cfg(all(windows, feature = "renzora"))]
+mod embedded;
+
 #[derive(Resource, Default)]
 pub(crate) struct LoadingPlayback {
     pub done: bool,
@@ -62,6 +65,17 @@ impl Drop for Video {
 pub struct CinematicPlugin;
 impl Plugin for CinematicPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(all(windows, feature = "renzora"))]
+        if std::env::args_os().any(|arg| arg == "--embed-parent") {
+            // The current-scene path skips mpv but may still take a while
+            // to stream the map and warm the native renderer.
+            app.add_systems(Startup, embedded::show).add_systems(
+                PostUpdate,
+                embedded::update
+                    .before(bevy::camera::CameraUpdateSystems)
+                    .run_if(any_with_component::<embedded::LoadingSurface>),
+            );
+        }
         app.init_resource::<LoadingPlayback>()
             .add_systems(
                 Update,
