@@ -2412,6 +2412,7 @@ pub(crate) fn render_ordered<const PASS: u8>(
     {
         pass.set_camera_viewport(&viewport);
     }
+    let world_groups = groups.scene.as_ref().zip(groups.object.as_ref());
     for draw in draws {
         if draw.model {
             if let Some(pipeline) = cache.get_render_pipeline(draw.pipeline) {
@@ -2420,8 +2421,7 @@ pub(crate) fn render_ordered<const PASS: u8>(
             }
             continue;
         }
-        let (Some((_, scene_group)), Some((_, object_group))) = (&groups.scene, &groups.object)
-        else {
+        let Some(((_, scene_group), (_, object_group))) = world_groups else {
             continue;
         };
         let (Some(pipeline), Ok((surface, object))) = (
@@ -2461,6 +2461,8 @@ pub(crate) fn shader_game_time(seconds: f32) -> Vec4 {
 fn retained_draw_data_tracks_changes_and_removal() {
     use bevy::{ecs::schedule::ScheduleLabel, render::extract_plugin::ExtractPlugin};
 
+    use super::native_model::ModelSourceObject;
+
     let mut app = App::new();
     app.add_plugins((
         ExtractPlugin::<RenderApp>::new(
@@ -2471,6 +2473,7 @@ fn retained_draw_data_tracks_changes_and_removal() {
             RenderSystems::PostCleanup.intern(),
         ),
         ExtractComponentPlugin::<NativeWorldObject>::default(),
+        ExtractComponentPlugin::<ModelSourceObject>::default(),
     ));
     app.sub_app_mut(RenderApp).update_schedule = Some(Render.intern());
     let object = NativeWorldObject {
@@ -2480,6 +2483,20 @@ fn retained_draw_data_tracks_changes_and_removal() {
         reflection_lighting_sh2: Vec4::Z,
         color: Vec4::ONE,
     };
+    let model = app.world_mut().spawn(ModelSourceObject(object)).id();
+    app.update();
+    let model_render = app.world().get::<RenderEntity>(model).unwrap().id();
+    let model_color = |app: &App| {
+        let draw = app.sub_app(RenderApp).world().entity(model_render);
+        assert!(!draw.contains::<NativeWorldObject>());
+        draw.get::<ModelSourceObject>().map(|source| source.0.color)
+    };
+    assert_eq!(model_color(&app), Some(Vec4::ONE));
+    app.world_mut()
+        .get_mut::<ModelSourceObject>(model)
+        .unwrap()
+        .0
+        .color = Vec4::Y;
     let entity = app.world_mut().spawn(object).id();
     app.update();
     let render = app.world().get::<RenderEntity>(entity).unwrap().id();
@@ -2488,6 +2505,7 @@ fn retained_draw_data_tracks_changes_and_removal() {
         let draw = world.entity(render).get_ref::<NativeWorldObject>()?;
         Some((draw.last_changed(), draw.color))
     };
+    assert_eq!(model_color(&app), Some(Vec4::Y));
     let initial = read(&app).unwrap();
     assert_eq!(initial.1, Vec4::ONE);
     app.update();
