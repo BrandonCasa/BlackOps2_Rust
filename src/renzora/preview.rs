@@ -2,6 +2,8 @@
 //! game process that Renzora starts for Play Current Scene. They never enter
 //! ControlSettings, the scene, or an exported project's configuration.
 
+pub mod collision;
+
 use crate::rendering::{
     display::NativeDisplaySettings,
     hybrid::{self, Mode},
@@ -60,30 +62,35 @@ fn section(root: &Path) -> String {
     format!("origins_preview.{}", path.display())
 }
 
-fn launch_section(args: &[String], editor: bool) -> Option<String> {
-    let value = |name: &str| {
-        args.windows(2)
-            .find(|pair| pair[0] == name)
-            .map(|pair| pair[1].as_str())
-            .filter(|value| !value.is_empty() && !value.starts_with("--"))
-    };
-    // Play Game has a live link but no scene. Standalone --scene runs and
-    // extra network clients have a scene but no link to the Game panel.
-    if !editor {
-        value("--scene")?;
-        value("--live-link")?
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port != 0)?;
-    }
-    let path = Path::new(value("--project")?);
-    Some(section(if path.ends_with("project.toml") {
+fn arg<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.windows(2)
+        .find(|pair| pair[0] == name)
+        .map(|pair| pair[1].as_str())
+        .filter(|value| !value.is_empty() && !value.starts_with("--"))
+}
+
+pub(super) fn project_root(args: &[String]) -> Option<&Path> {
+    let path = Path::new(arg(args, "--project")?);
+    Some(if path.ends_with("project.toml") {
         path.parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
     } else {
         path
-    }))
+    })
+}
+
+fn launch_section(args: &[String], editor: bool) -> Option<String> {
+    // Play Game has a live link but no scene. Standalone --scene runs and
+    // extra network clients have a scene but no link to the Game panel.
+    if !editor {
+        arg(args, "--scene")?;
+        arg(args, "--live-link")?
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)?;
+    }
+    Some(section(project_root(args)?))
 }
 
 #[derive(Resource)]
@@ -155,7 +162,20 @@ pub(super) fn install(app: &mut App) {
             switch_project.run_if(resource_exists_and_changed::<CurrentProject>),
         )
         .add_systems(Last, save_edits);
+    } else {
+        // Only a linked Play Current Scene reaches this branch. Read the
+        // player's usual settings and achievements in Startup, then detach
+        // both save paths before the first frame or any subsequent restart.
+        app.add_systems(PostStartup, keep_profile_in_memory);
     }
+}
+
+fn keep_profile_in_memory(
+    mut settings: ResMut<crate::input::settings::SettingsStore>,
+    mut achievements: ResMut<crate::achievements::Achievements>,
+) {
+    settings.path = None;
+    achievements.path = None;
 }
 
 fn switch_project(
@@ -163,7 +183,7 @@ fn switch_project(
     mut preview: ResMut<RendererPreview>,
     mut display: ResMut<NativeDisplaySettings>,
 ) {
-    if !super::is_origins(&project.config) {
+    if !super::is_origins_project(&project) {
         return;
     }
     let key = section(&project.path);
@@ -192,6 +212,16 @@ pub(crate) fn requested(world: &World, game: Mode) -> Mode {
         .get_resource::<RendererPreview>()
         .and_then(|preview| preview.current.renderer)
         .unwrap_or(game)
+}
+
+/// Resolve "Follow game" in the inspector so the next preview can be
+/// compared with the current viewport before starting another process.
+pub fn scene_preset(world: &World) -> &'static str {
+    let game = world
+        .get_resource::<crate::input::ControlSettings>()
+        .map(|settings| settings.graphics.renderer)
+        .unwrap_or_default();
+    label(Some(requested(world, game)))
 }
 
 pub fn active_preset() -> &'static str {
@@ -245,6 +275,25 @@ pub fn reset(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_play_keeps_loaded_progress_and_detaches_both_save_paths() {
+        use crate::{achievements::Achievements, input::settings::SettingsStore};
+        let mut app = App::new();
+        let (_, mut settings) = SettingsStore::load(None);
+        settings.path = Some("settings.json".into());
+        let mut earned = Achievements::default();
+        earned.path = Some("achievements.json".into());
+        earned.earned.insert("existing".into());
+        app.insert_resource(settings)
+            .insert_resource(earned)
+            .add_systems(PostStartup, keep_profile_in_memory);
+        app.update();
+        assert!(app.world().resource::<SettingsStore>().path.is_none());
+        let state = app.world().resource::<Achievements>();
+        assert!(state.path.is_none());
+        assert!(state.earned.contains("existing"));
+    }
 
     fn launch(args: &[&str], editor: bool) -> Option<String> {
         launch_section(
@@ -311,8 +360,12 @@ mod tests {
     #[test]
     fn preview_presets_override_only_the_renderer_request() {
         let mut world = preview_world();
-        let game = crate::input::ControlSettings::default();
+        let mut game = crate::input::ControlSettings::default();
         world.insert_resource(game.clone());
+        assert_eq!(scene_preset(&world), "Off");
+        game.graphics.renderer = Mode::Ultra;
+        world.insert_resource(game.clone());
+        assert_eq!(scene_preset(&world), "Ultra");
         for (&preset, expected) in PRESETS.iter().zip([
             Mode::Ultra,
             Mode::Original,
@@ -323,6 +376,7 @@ mod tests {
             set_preset(&mut world, preset);
             assert_eq!(world.resource::<RendererPreview>().preset(), preset);
             assert_eq!(requested(&world, Mode::Ultra), expected);
+            assert_eq!(scene_preset(&world), label(Some(expected)));
         }
         reset(&mut world);
         assert_eq!(requested(&world, Mode::Balanced), Mode::Balanced);

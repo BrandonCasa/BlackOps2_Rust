@@ -1,18 +1,19 @@
 //! A native sub-object tool, like mesh vertex editing. The map owns one
 //! sparse component. Selecting a node never selects (or deletes) the map.
+mod history;
+mod inspector;
 mod overlay;
 #[cfg(test)]
 mod tests;
 
 use bevy::prelude::*;
 use renzora_editor_api::{
-    ActiveTool, AppEditorExt, EditorSelection, FieldDef, FieldType, FieldValue, GizmoMode,
-    GizmoTarget, InspectorEntry, ToolEntry, ToolSection,
+    ActiveTool, AppEditorExt, EditorSelection, GizmoMode, GizmoTarget, ToolEntry, ToolSection,
 };
 use renzora_origins::{
     LevelPreview,
     assets::GameDefinition,
-    navigation::authoring::{Collision, Edit, Graph, Ground, ZombiePaths},
+    navigation::authoring::{Collision, Edit, Graph, Ground, LinkKind, ZombiePaths},
 };
 use renzora_project_api::{CameraViewRequest, PlayModeState};
 use renzora_shell_api::{
@@ -38,7 +39,7 @@ struct Editing {
     // None means the original graph. Do not clone the graph until the
     // first edit, or the collision is loaded for existing custom paths.
     shown: Option<Graph>,
-    edits: ZombiePaths,
+    requested: Option<String>,
     ready: bool,
     mode: Mode,
     selected: Option<usize>,
@@ -56,6 +57,19 @@ impl Editing {
         self.hover = None;
     }
 
+    fn allows(&self, mode: Mode) -> bool {
+        if !self.ready {
+            return false;
+        }
+        let graph = self.graph();
+        let Some(target) = graph.repair_target() else { return true };
+        match mode {
+            Mode::Move => true,
+            Mode::Disconnect => graph.outgoing[target].iter().any(|e| e.kind == LinkKind::Authored),
+            Mode::Extend | Mode::Connect => false,
+        }
+    }
+
     fn status(&self) -> String {
         if !self.ready {
             return "Loading zombie collision…".into();
@@ -71,6 +85,9 @@ impl Editing {
             Mode::Connect => "Click destination to link",
             Mode::Disconnect => "Click destination to cut",
         };
+        if graph.repair_target().is_some() {
+            return format!("Repair {} • {hint} • Esc exits", node.id);
+        }
         format!(
             "{hint} • {} • {} • {} outgoing",
             node.id,
@@ -125,7 +142,7 @@ pub(super) fn install(app: &mut App) {
         app.register_tool(
             ToolEntry::new(id, icon, tooltip, section)
                 .order(order as i32 + 1)
-                .visible_if(|w| w.contains_resource::<Editing>())
+                .visible_if(move |w| w.get_resource::<Editing>().is_some_and(|s| s.allows(mode)))
                 .active_if(move |w| w.get_resource::<Editing>().is_some_and(|s| s.mode == mode))
                 .on_activate(move |world| set_mode(world, mode)),
         );
@@ -191,44 +208,7 @@ pub(super) fn install(app: &mut App) {
             )]
         },
     });
-    app.register_inspector(InspectorEntry {
-        type_id: "origins.zombie_paths",
-        display_name: "Zombie Paths",
-        icon: "path",
-        category: "Origins",
-        has_fn: |world, entity| world.get::<LevelPreview>(entity).is_some(),
-        add_fn: None,
-        remove_fn: None,
-        is_enabled_fn: None,
-        set_enabled_fn: None,
-        fields: vec![
-            FieldDef {
-                name: "Edits",
-                field_type: FieldType::ReadOnly,
-                get_fn: |world, entity| {
-                    Some(FieldValue::ReadOnly(
-                        world
-                            .get::<ZombiePaths>(entity)
-                            .map_or_else(|| "Original routes".into(), ZombiePaths::summary),
-                    ))
-                },
-                set_fn: |_, _, _| {},
-            },
-            FieldDef {
-                name: "Edit zombie paths",
-                field_type: FieldType::Button { icon: "path" },
-                get_fn: |w, _| (!available(w)).then_some(FieldValue::Bool(false)),
-                set_fn: |w, _, _| toggle(w),
-            },
-            FieldDef {
-                name: "Restore original paths",
-                field_type: FieldType::Button { icon: "arrow-counter-clockwise" },
-                get_fn: |w, e| (!available(w) || w.get::<ZombiePaths>(e).is_none())
-                    .then_some(FieldValue::Bool(false)),
-                set_fn: |w, e, _| restore(w, e),
-            },
-        ],
-    });
+    inspector::install(app);
     overlay::install(app);
 }
 
@@ -238,9 +218,13 @@ fn restore(world: &mut World, level: Entity) {
     if !available(world) || world.get::<LevelPreview>(level).is_none() {
         return;
     }
-    let Some(before) = world.entity_mut(level).take::<ZombiePaths>() else { return };
-    renzora_undo::record_component_change(world, level, Some(before), "Restore original zombie paths", None);
-    world.get_resource_or_insert_with(Toasts::default).info("Restored original zombie paths. Undo to recover your edits.");
+    let Some(before) = world.entity_mut(level).take::<ZombiePaths>() else {
+        return;
+    };
+    history::record(world, level, Some(before), "Restore original zombie paths");
+    world
+        .get_resource_or_insert_with(Toasts::default)
+        .info("Restored original zombie paths. Undo to recover your edits.");
 }
 
 fn available(world: &World) -> bool {
@@ -262,12 +246,12 @@ fn warn_user(world: &mut World, why: impl Into<String>) {
 fn toggle(world: &mut World) {
     if world.contains_resource::<Editing>() {
         finish(world);
-    } else if let Err(why) = begin(world) {
+    } else if let Err(why) = begin(world, None) {
         warn_user(world, why);
     }
 }
 
-fn begin(world: &mut World) -> Result<(), String> {
+fn begin(world: &mut World, search: Option<&str>) -> Result<(), String> {
     if !available(world) {
         return Err("Stop Play and switch to a 3D view to edit paths".into());
     }
@@ -284,6 +268,16 @@ fn begin(world: &mut World) -> Result<(), String> {
             .get_resource::<GameDefinition>()
             .ok_or("Wait for the map to load")?,
     )?;
+    let requested = search
+        .map(|query| {
+            let originals = base.points.iter().map(|p| p.id.as_str());
+            let added = world
+                .get::<ZombiePaths>(level)
+                .into_iter()
+                .flat_map(ZombiePaths::custom_ids);
+            inspector::resolve(query, originals.chain(added))
+        })
+        .transpose()?;
     let collision = Collision::request(world)?;
     let previous = (
         tool,
@@ -298,16 +292,18 @@ fn begin(world: &mut World) -> Result<(), String> {
         collision,
         base,
         previous,
+        requested,
         shown: None,
-        edits: ZombiePaths::default(),
         mode: Mode::Move,
         selected: None,
         hover: None,
         ready: false,
     });
-    world
-        .get_resource_or_insert_with(Toasts::default)
-        .info("Pick a green node to move or extend. Amber nodes are protected. Esc exits.");
+    if search.is_none() {
+        world
+            .get_resource_or_insert_with(Toasts::default)
+            .info("Pick a green node to move or extend. Amber nodes are protected. Esc exits.");
+    }
     Ok(())
 }
 
@@ -340,16 +336,48 @@ fn frame(world: &mut World) {
     };
     let Some(index) = state.selected else { return };
     let target = state.graph().points[index].position;
-    world.insert_resource(CameraViewRequest::LookAt {
-        eye: target + Vec3::new(0., 2.0, 2.5),
-        target,
+    let Ok(surface) = ground(world, state.collision) else {
+        return;
+    };
+    let view = view_for(surface, target);
+    world.insert_resource(view);
+}
+
+fn view_for(surface: &Ground, target: Vec3) -> CameraViewRequest {
+    let eye = frame_eye(target, |ray, distance| {
+        surface
+            .hit(ray, distance)
+            .map(|(point, _)| point.distance(ray.origin))
     });
+    CameraViewRequest::LookAt { eye, target }
+}
+
+// A fixed camera offset often lands behind the wall of a trench. Try the
+// surrounding sides first, then use the longest clear line inside the room.
+fn frame_eye(target: Vec3, mut obstacle: impl FnMut(Ray3d, f32) -> Option<f32>) -> Vec3 {
+    let origin = target + 0.05 * Vec3::Y;
+    let mut best = (0., target + Vec3::new(0., 1.65, 2.5));
+    for side in [Vec3::Z, Vec3::X, Vec3::NEG_X, Vec3::NEG_Z] {
+        let offset = 2.5 * side + 1.6 * Vec3::Y;
+        let ray = Ray3d::new(origin, Dir3::new(offset).expect("nonzero camera offset"));
+        let Some(distance) = obstacle(ray, offset.length()) else {
+            return origin + offset;
+        };
+        let clearance = distance - 0.2;
+        if clearance > best.0 {
+            best = (clearance, ray.get_point(clearance));
+        }
+    }
+    best.1
 }
 
 fn set_mode(world: &mut World, mode: Mode) {
     let Some(mut state) = world.get_resource_mut::<Editing>() else {
         return;
     };
+    if !state.allows(mode) {
+        return warn_user(world, "Finish checking the current paths before editing other routes.");
+    }
     if mode != Mode::Move {
         let Some(i) = state.selected else {
             return warn_user(world, "Pick a green walking node first");
@@ -384,41 +412,108 @@ fn sync(world: &mut World) {
     {
         return finish(world);
     }
-    let Some(changed) = world.entity(state.collision).get_ref::<Collision>().map(|c| c.is_changed()) else { return };
-    let paths = world.get::<ZombiePaths>(state.level);
-    if state.ready && !changed && paths.map_or_else(|| state.edits.is_empty(), |v| v == &state.edits) {
+    let Some(changed) = world
+        .entity(state.collision)
+        .get_ref::<Collision>()
+        .map(|c| c.is_changed())
+    else {
+        if state.ready {
+            let mut state = world.resource_mut::<Editing>();
+            state.ready = false;
+            state.mode = Mode::Move;
+            world.resource_mut::<GizmoTarget>().release();
+            world.resource_mut::<ViewportOverlayChanged>().set_changed();
+        }
+        return;
+    };
+    let level = world.entity(state.level);
+    let current = level.get_ref::<ZombiePaths>();
+    let saved = state.graph().edits();
+    // Renzora can restore the whole component during undo. Most frames
+    // need only a change tick, even in scenes with hundreds of waypoints.
+    if state.ready
+        && !changed
+        && current
+            .as_ref()
+            .map_or_else(|| saved.is_empty(), |v| !v.is_changed() || &**v == saved)
+    {
         return;
     }
+    let paths = current.as_deref();
+    // Recovery is opt-in through a node lookup. Keep that same target
+    // across geometry refreshes, but never open an unsafe graph by default.
+    let repair_id = state.requested.as_deref().or_else(|| {
+        state.graph().repair_target().map(|i| state.graph().points[i].id.as_str())
+    });
+    let mut notice = None;
     let shown = ground(world, state.collision).and_then(|g| {
-        paths
-            .filter(|p| !p.is_empty())
-            .map(|p| state.base.edited(p, g))
-            .transpose()
+        let Some(paths) = paths.filter(|p| !p.is_empty()) else { return Ok(None) };
+        match state.base.edited(paths, g) {
+            Ok(graph) => Ok(Some(graph)),
+            Err(reason) => {
+                let Some(id) = repair_id else { return Err(reason) };
+                let graph = state.base.repair_view(paths, g, id).map_err(|why| {
+                    if reason == why { reason.clone() } else { format!("{reason} {why}") }
+                })?;
+                if state.requested.is_some() {
+                    notice = Some(format!("Repair {id}. {reason} Changes apply only when all paths pass."));
+                }
+                Ok(Some(graph))
+            }
+        }
     });
     let shown = match shown {
         Ok(shown) => shown,
         Err(reason) => {
+            let level = state.level;
+            let needs_repair = paths.is_some_and(|paths| !paths.is_empty());
+            let inspect = state.requested.as_deref().and_then(|id| {
+                let surface = ground(world, state.collision).ok()?;
+                let target = state.base.inspection_point(paths?, id, surface)?;
+                Some(view_for(surface, target))
+            });
             finish(world);
+            if needs_repair {
+                // Keep the map inspector and recovery controls available.
+                // A lookup can show the obstruction even when the graph
+                // cannot safely be edited or used in Play.
+                world.resource::<EditorSelection>().set(Some(level));
+                if let Some(view) = inspect {
+                    world.insert_resource(view);
+                }
+                return warn_user(
+                    world,
+                    format!("{reason} Find an edited node by ID to repair it, or correct the map geometry."),
+                );
+            }
             return warn_user(world, reason);
         }
     };
-    let selected = state.selected.and_then(|i| {
-        shown
-            .as_ref()
-            .unwrap_or(&state.base)
-            .find(&state.graph().points[i].id)
-    });
-    let edits = paths.cloned().unwrap_or_default();
+    let selected = state
+        .requested
+        .as_deref()
+        .or_else(|| state.selected.map(|i| state.graph().points[i].id.as_str()))
+        .and_then(|id| shown.as_ref().unwrap_or(&state.base).find(id));
+    if state.requested.is_some() && selected.is_none() {
+        finish(world);
+        return warn_user(world, "That node disappeared while the scene was loading");
+    }
     let mut state = world.resource_mut::<Editing>();
-    state.edits = edits;
     state.shown = shown;
-    if !state.ready {
+    if !state.ready && state.graph().repair_target().is_none() {
         renzora_log_api::console_info("Zombie paths", "Ready to edit zombie paths");
     }
     state.ready = true;
     state.select(selected);
+    let requested = state.requested.take().is_some();
     world.resource_mut::<GizmoTarget>().release();
     world.resource_mut::<ViewportOverlayChanged>().set_changed();
+    if requested {
+        frame(world);
+    }
+    if let Some(message) = notice {
+        warn_user(world, message);
+    }
 }
 
 fn apply(world: &mut World, action: Edit) {
@@ -431,22 +526,23 @@ fn apply(world: &mut World, action: Edit) {
     let Some(from) = state.selected else { return };
     let level = state.level;
     let before = world.get::<ZombiePaths>(level);
-    if before.map_or_else(|| !state.edits.is_empty(), |v| v != &state.edits) {
+    let previous = state.graph().edits();
+    let repairing = state.graph().repair_target().is_some();
+    if before.map_or_else(|| !previous.is_empty(), |v| v != previous) {
         return warn_user(world, "Paths changed. Select the node again.");
     }
-    let result = ground(world, state.collision).and_then(|g| {
-        state
-            .base
-            .propose(state.graph(), &state.edits, g, from, action)
-    });
+    let result = ground(world, state.collision)
+        .and_then(|g| state.base.propose(state.graph(), previous, g, from, action));
     let (edits, shown, selected) = match result {
         Ok(change) => change,
+        Err(reason) if repairing => return warn_user(world, format!("Repair left paths unchanged. {reason}")),
         Err(reason) => return warn_user(world, reason),
     };
-    if edits == state.edits {
+    if &edits == previous {
         return;
     }
     let label = match action {
+        _ if repairing => "Repair zombie path",
         Edit::Move(_) => "Move zombie node",
         Edit::Extend(_) => "Extend zombie path",
         Edit::Connect(_) => "Connect zombie nodes",
@@ -458,17 +554,22 @@ fn apply(world: &mut World, action: Edit) {
     if edits.is_empty() {
         world.entity_mut(level).remove::<ZombiePaths>();
     } else {
-        world.entity_mut(level).insert(edits.clone());
+        world.entity_mut(level).insert(edits);
     }
-    renzora_undo::record_component_change(world, level, before, label, None);
+    history::record(world, level, before, label);
     let mut state = world.resource_mut::<Editing>();
-    state.edits = edits;
-    state.shown = (!state.edits.is_empty()).then_some(shown);
+    state.shown = (!shown.edits().is_empty()).then_some(shown);
     state.select(Some(selected));
-    renzora_log_api::console_info("Zombie paths", format!("{label} • {}", state.graph().points[selected].id));
+    renzora_log_api::console_info(
+        "Zombie paths",
+        format!("{label} • {}", state.graph().points[selected].id),
+    );
     if matches!(action, Edit::Extend(_)) {
         // Let an author lay out a whole path with consecutive floor clicks.
         state.mode = Mode::Extend;
+    }
+    if repairing {
+        world.get_resource_or_insert_with(Toasts::default).info("All zombie paths passed validation. Undo to restore the previous edits.");
     }
     world.resource_mut::<ViewportOverlayChanged>().set_changed();
 }

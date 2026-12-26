@@ -2,7 +2,7 @@
 //! still owns navigation, picking, authoring and the overlay cameras.
 mod depth;
 
-use super::{LevelPreview, is_origins};
+use super::{LevelPreview, has_export, uses_avian};
 use crate::{
     GameState,
     assets::LaunchOptions,
@@ -23,8 +23,8 @@ use bevy::{
 };
 use renzora_project_api::CurrentProject;
 use renzora_scene_api::{
-    EditorCamera, EditorLocked, HideInHierarchy, IsolatedCamera, Persistent, ViewportCamera,
-    ViewportRedrawDemand,
+    EditorCamera, EditorHidden, EditorLocked, HideInHierarchy, IsolatedCamera, Persistent,
+    ViewportCamera, ViewportRedrawDemand,
 };
 
 const LEVEL_LAYER: RenderLayers = RenderLayers::layer(63);
@@ -92,19 +92,19 @@ fn level_changed(
     // Two scenes in the same project may override different placements.
     // A tab switch can replace the marker without an empty frame in between.
     let current = levels.single().ok();
-    let project = project.filter(|project| is_origins(&project.config) && current.is_some());
+    // An active map is already identified by its level marker and export.
+    // Avoid touching the filesystem again while it is open.
+    let project = project.filter(|project| uses_avian(&project.config) && current.is_some());
     if let Some(loaded) = loaded {
         if matches!(current, Some((_, true)))
             && project.is_some_and(|p| p.path == loaded.asset_root)
         {
             return;
         }
-        for (root, _) in &levels {
-            commands.entity(root).remove::<PreviewOwner>();
-        }
         for root in &roots {
             commands.entity(root).try_despawn();
         }
+        super::map::release_bindings(&mut commands);
         crate::assets::release_world(&mut commands);
         crate::native_fx::release_preview(&mut commands);
         commands.remove_resource::<LaunchOptions>();
@@ -112,7 +112,7 @@ fn level_changed(
         state.set(GameState::Loading);
     } else if let (Some(project), Some((root, _))) = (project, current) {
         let asset_root = project.path.clone();
-        if asset_root.join("game.json").is_file() && asset_root.join("world.json").is_file() {
+        if has_export(&asset_root) {
             // Alpha8 mirrors the default scene camera's lens onto its viewport
             // cameras. Let its projection controller own aspect and navigation.
             for (camera, lens) in &cameras {
@@ -175,17 +175,57 @@ fn isolate_level(
     }
 }
 
+#[derive(bevy::ecs::system::SystemParam)]
+struct LevelVisibility<'w, 's> {
+    // A new tab can already have a level marker before it owns any draws.
+    levels: Query<'w, 's, Entity, (With<LevelPreview>, With<PreviewOwner>)>,
+    hierarchy: Query<
+        'w,
+        's,
+        (
+            Has<EditorHidden>,
+            Option<&'static Visibility>,
+            Option<&'static ChildOf>,
+        ),
+    >,
+}
+
+impl LevelVisibility<'_, '_> {
+    // Sync runs before visibility propagation. Apply the same hierarchy
+    // rules as Renzora's eye, which takes priority even over an explicitly
+    // Visible child. Neither the scene camera nor the film is a child here.
+    fn visible(&self) -> bool {
+        let Ok(root) = self.levels.single() else {
+            return false;
+        };
+        let mut current = Some(root);
+        let mut inherited = Visibility::Inherited;
+        while let Some(entity) = current {
+            let Ok((hidden, visibility, parent)) = self.hierarchy.get(entity) else {
+                return false;
+            };
+            if hidden {
+                return false;
+            }
+            if inherited == Visibility::Inherited {
+                inherited = visibility.copied().unwrap_or_default();
+            }
+            current = parent.map(ChildOf::parent);
+        }
+        inherited != Visibility::Hidden
+    }
+}
+
 // The animated sky, water, particles and temporal lighting change even
 // when no authored entity moves. The editor still gates hidden panels
 // and pauses the viewport when the separate game window is running.
 fn redraw_level(
     state: Res<State<GameState>>,
-    levels: Query<&Visibility, With<LevelPreview>>,
+    levels: LevelVisibility,
     mut demand: ResMut<ViewportRedrawDemand>,
 ) {
     const REASON: &str = "Origins animated level";
-    let visible = *state.get() == GameState::StartingSession
-        && levels.iter().any(|v| *v != Visibility::Hidden);
+    let visible = *state.get() == GameState::StartingSession && levels.visible();
     if visible && demand.continuous.is_none() {
         demand.continuous = Some(REASON);
     } else if !visible && demand.continuous == Some(REASON) {
@@ -200,8 +240,7 @@ struct SavedOutput(ClearColorConfig, CameraOutputMode);
 fn sync_viewport(
     mut commands: Commands,
     state: Res<State<GameState>>,
-    // A new tab can already have a level marker before it owns any draws.
-    levels: Query<&Visibility, (With<LevelPreview>, With<PreviewOwner>)>,
+    levels: LevelVisibility,
     images: Res<Assets<Image>>,
     mut slots: Query<
         (
@@ -230,8 +269,7 @@ fn sync_viewport(
         ),
     >,
 ) {
-    let ready = *state.get() == GameState::StartingSession
-        && levels.iter().any(|v| *v != Visibility::Hidden);
+    let ready = *state.get() == GameState::StartingSession && levels.visible();
     let mut source = None;
     for (entity, focused, pose, projection, target, mut camera, output) in &mut slots {
         if ready
@@ -369,6 +407,15 @@ mod tests {
             app.world_mut().entity_mut(*slot).remove::<EditorCamera>();
         }
         app.world_mut().entity_mut(slots[1].0).insert(EditorCamera);
+        let parent = app.world_mut().spawn(EditorHidden).id();
+        app.world_mut()
+            .entity_mut(level)
+            .insert((ChildOf(parent), Visibility::Visible));
+        app.update();
+        assert!(!app.world().get::<Camera>(scene).unwrap().is_active);
+        app.world_mut().entity_mut(parent).remove::<EditorHidden>();
+        app.update();
+        assert!(app.world().get::<Camera>(scene).unwrap().is_active);
         app.world_mut().entity_mut(level).insert(Visibility::Hidden);
         app.update();
         for entity in [film, scene] {

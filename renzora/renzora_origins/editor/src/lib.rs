@@ -1,4 +1,5 @@
 //! Editor-only registrations for the Origins distribution.
+mod collision;
 mod navigation;
 mod placements;
 mod player_start;
@@ -10,7 +11,7 @@ use renzora_editor_api::{
     SceneStarterRegistry,
 };
 use renzora_origins::{
-    LevelPreview, MapGroup, PlayerStart, SourceMesh, assets::GameDefinition, is_origins,
+    LevelPreview, MapGroup, PlayerStart, SourceMesh, assets::GameDefinition, is_origins_project,
 };
 use renzora_project_api::{CameraViewRequest, CurrentProject};
 use renzora_scene_api::{DefaultCamera, SceneCamera};
@@ -25,6 +26,11 @@ impl Plugin for OriginsEditorPlugin {
         placements::install(app);
         player_start::install(app);
         preview::install(app);
+        app.init_resource::<renzora_undo::duplicate::DuplicateGuards>()
+            .world_mut()
+            .resource_mut::<renzora_undo::duplicate::DuplicateGuards>()
+            .0
+            .push(allow_duplicate);
         app.world_mut()
             .get_resource_or_insert_with(renzora_engine::scene_io::SceneSaveFilters::default)
             .0
@@ -76,12 +82,47 @@ impl Plugin for OriginsEditorPlugin {
     }
 }
 
+/// A level owns one native catalog and one player start. Do not let a
+/// deep clone manufacture 20,000 mesh copies under a second, inert root.
+fn allow_duplicate(world: &mut World, sources: &[Entity]) -> bool {
+    let mut pending = sources.to_vec();
+    while let Some(entity) = pending.pop() {
+        let message = if world.get::<LevelPreview>(entity).is_some() {
+            "Use Save As to make a copy of the Zombies map."
+        } else if world.get::<PlayerStart>(entity).is_some() {
+            "A Zombies map has one player start. Move the existing flag."
+        } else if world
+            .get::<MapGroup>(entity)
+            .is_some_and(MapGroup::is_collection_root)
+        {
+            "Choose a numbered group or individual meshes to duplicate."
+        } else {
+            if let Some(children) = world.get::<Children>(entity) {
+                pending.extend(children.iter());
+            }
+            continue;
+        };
+        world
+            .get_resource_or_insert_with(renzora_shell_api::Toasts::default)
+            .warning(message);
+        return false;
+    }
+    true
+}
+
 fn register_starter(
     project: Option<Res<CurrentProject>>,
     mut registry: ResMut<SceneStarterRegistry>,
+    notices: Option<ResMut<renzora_shell_api::Toasts>>,
 ) {
     let Some(project) = project else { return };
-    if project.is_added() && is_origins(&project.config) {
+    if project.is_changed() && is_origins_project(&project) {
+        if project.is_added()
+            && !renzora_origins::has_export(&project.path)
+            && let Some(mut notices) = notices
+        {
+            notices.warning("Missing Origins assets. Export the game, then open target/assets with cargo origins editor.");
+        }
         registry.register(SceneStarter {
             id: "origins_zombies",
             title: "Origins Zombies",
@@ -113,6 +154,23 @@ fn find_start(world: &mut World) {
 }
 
 fn start_map(world: &mut World) {
+    if world
+        .get_resource::<CurrentProject>()
+        .is_some_and(|project| !is_origins_project(project))
+    {
+        world
+            .get_resource_or_insert_with(renzora_shell_api::Toasts::default)
+            .warning("Open an exported Zombies project before starting a map.");
+        return;
+    }
+    if world
+        .query_filtered::<Entity, With<LevelPreview>>()
+        .iter(world)
+        .next()
+        .is_some()
+    {
+        return;
+    }
     let level = world
         .spawn((
             Name::new("origins_level"),

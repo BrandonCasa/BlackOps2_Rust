@@ -1,6 +1,8 @@
 //! Editable, source-indexed map geometry. A placement is one object, not one
 //! object per material pass or LOD. The renderer owns the packed buffers.
 //! The editor owns transforms, names, hierarchy, selection and undo.
+mod groups;
+
 use super::LevelPreview;
 use crate::{
     GameState,
@@ -11,7 +13,7 @@ use crate::{
         native::NativeWorldSurface,
         native_water::NativeWaterSurface,
         picking::{self, PickingGeometry},
-        world::{EditedPlacement, NativeCopy, duplicate_draw, source_frame},
+        world::{EditedPlacement, NativeCopy, ScaledParent, duplicate_draw, source_frame},
     },
 };
 use bevy::{
@@ -65,23 +67,38 @@ fn clone_placement(source: &SourceComponent, ctx: &mut ComponentCloneCtx) {
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Copy, Hash, Eq, PartialEq)]
 #[reflect(Component, Serialize, Deserialize)]
 #[type_path = "origins"]
-#[component(clone_behavior = Ignore)]
+#[component(clone_behavior = Custom(super::no_component_copy))]
 pub struct MapGroup {
     models: bool,
     block: Option<u32>,
+}
+
+impl MapGroup {
+    fn block(models: bool, index: u32) -> Self {
+        Self {
+            models,
+            block: Some(index / 128 * 128),
+        }
+    }
+
+    /// A top-level collection spans the whole export. The smaller numbered
+    /// groups can be duplicated without copying thousands of hidden draws.
+    pub fn is_collection_root(&self) -> bool {
+        self.block.is_none()
+    }
 }
 
 /// A missing generated item is different from one that was never edited.
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Default)]
 #[reflect(Component, Serialize, Deserialize)]
 #[type_path = "origins"]
-#[component(clone_behavior = Ignore)]
+#[component(clone_behavior = Custom(super::no_component_copy))]
 struct DeletedMeshes(Vec<SourceMesh>);
 
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Default)]
 #[reflect(Component, Default, Serialize, Deserialize)]
 #[type_path = "origins"]
-#[component(clone_behavior = Ignore)]
+#[component(clone_behavior = Custom(super::no_component_copy))]
 pub struct PlayerStart;
 
 pub(super) fn register(app: &mut App) {
@@ -94,7 +111,9 @@ pub(super) fn register(app: &mut App) {
 pub(super) fn install_game(app: &mut App) {
     app.add_systems(
         OnEnter(GameState::StartingSession),
-        apply_scene.before(crate::session::SessionSetup::Initialize),
+        (groups::expand, apply_scene, super::spawn::apply)
+            .chain()
+            .before(crate::session::SessionSetup::Initialize),
     )
     .add_systems(PostUpdate, update_draws.before(TransformSystems::Propagate));
 }
@@ -165,6 +184,17 @@ impl Draw {
     }
 
     fn apply(self, commands: &mut Commands, pose: Transform, hidden: bool, copy: bool) {
+        self.apply_with_parent(commands, pose, hidden, copy, None);
+    }
+
+    fn apply_with_parent(
+        self,
+        commands: &mut Commands,
+        pose: Transform,
+        hidden: bool,
+        copy: bool,
+        parent: Option<GlobalTransform>,
+    ) {
         let mut entity = commands.entity(self.entity);
         entity.try_insert((
             self.native_pose(pose),
@@ -174,7 +204,12 @@ impl Draw {
                 Visibility::Inherited
             },
         ));
-        if copy || hidden || pose != self.original {
+        if let Some(parent) = parent {
+            entity.try_insert(ScaledParent(parent));
+        } else {
+            entity.try_remove::<ScaledParent>();
+        }
+        if copy || hidden || pose != self.original || parent.is_some() {
             entity.try_insert(EditedPlacement);
         } else {
             entity.try_remove::<EditedPlacement>();
@@ -186,17 +221,11 @@ impl Draw {
 /// while owning its own transform, lifetime, physics and render object.
 fn apply_scene(
     mut commands: Commands,
-    mut definition: ResMut<GameDefinition>,
-    starts: Query<&GlobalTransform, With<PlayerStart>>,
     deleted: Query<&DeletedMeshes, With<LevelPreview>>,
     edits: Query<(Entity, &SourceMesh, Option<&Bound>)>,
     models: Query<(Entity, &StaticModelInstance), Without<NativeCopy>>,
     surfaces: Query<(Entity, &BspSurface, &Aabb), Without<NativeCopy>>,
 ) {
-    if let Ok(start) = starts.single() {
-        definition.spawn = start.translation().to_array();
-        definition.yaw = start.rotation().to_euler(EulerRot::YXZ).0;
-    }
     let mut wanted: HashSet<_> = edits.iter().map(|(_, key, _)| key.source()).collect();
     for list in &deleted {
         wanted.extend(list.0.iter().copied());
@@ -212,7 +241,10 @@ fn apply_scene(
         }
     }
     for (entity, surface, bounds) in &surfaces {
-        let key = SourceMesh::Surface(surface.0 as u32);
+        let BspSurface::World(index) = *surface else {
+            continue;
+        };
+        let key = SourceMesh::Surface(index);
         if wanted.remove(&key) {
             sources.insert(key, Draw::surface(entity, bounds));
         }
@@ -267,12 +299,17 @@ impl Catalog {
 }
 
 #[derive(Component)]
-struct Bound {
+#[component(summary_tick)]
+pub(super) struct Bound {
     source: Entity,
     draw: Draw,
 }
 
 impl Bound {
+    pub(super) fn original(&self) -> Transform {
+        self.draw.original
+    }
+
     fn is_copy(&self) -> bool {
         self.draw.entity != self.source
     }
@@ -284,12 +321,49 @@ impl Bound {
 struct Generated {
     name: Name,
     parent: Entity,
+    pose: Transform,
 }
 
 impl Generated {
     fn under(parent: Entity, name: Name) -> impl Bundle {
-        (ChildOf(parent), name.clone(), Self { parent, name })
+        Self::at(parent, name, Transform::IDENTITY)
     }
+
+    fn at(parent: Entity, name: Name, pose: Transform) -> impl Bundle {
+        (ChildOf(parent), name.clone(), Self { parent, name, pose })
+    }
+}
+
+/// A placement can be reparented outside the level. It then survives a
+/// level deletion and can be saved or rebound after Undo. Its GPU draw and
+/// CPU picking mesh belong to the old export, even if the scene ID survives.
+pub(super) fn release_bindings(commands: &mut Commands) {
+    commands.queue(|world: &mut World| {
+        let roots = world
+            .query_filtered::<Entity, Or<(With<Catalog>, With<super::viewport::PreviewOwner>)>>()
+            .iter(world)
+            .collect::<Vec<_>>();
+        for root in roots {
+            world
+                .entity_mut(root)
+                .remove::<(Catalog, super::viewport::PreviewOwner)>();
+        }
+        let surviving: Vec<_> = world
+            .query::<(Entity, &Bound)>()
+            .iter(world)
+            .map(|(entity, binding)| (entity, binding.is_copy().then_some(binding.draw.entity)))
+            .collect();
+        for (entity, copy) in surviving {
+            if let Some(copy) = copy
+                && let Ok(draw) = world.get_entity_mut(copy)
+            {
+                draw.despawn();
+            }
+            if let Ok(mut item) = world.get_entity_mut(entity) {
+                item.remove::<(Bound, SimplifiedMesh, RayCastBackfaces, Aabb)>();
+            }
+        }
+    });
 }
 
 /// Renzora asks the editor bundle to filter the final entity list for both
@@ -298,6 +372,7 @@ impl Generated {
 pub fn retain_authored(world: &World, entities: &mut Vec<Entity>) {
     use std::any::TypeId;
     let registry = world.resource::<AppTypeRegistry>().read();
+    let raw = world.get_resource::<renzora_bsn::RawComponentRegistry>();
     let mut extra = HashMap::<_, _>::default();
     let mut keep = HashSet::<_>::default();
     // Alpha8's scene ids, render state and picking helpers are infrastructure.
@@ -325,27 +400,35 @@ pub fn retain_authored(world: &World, entities: &mut Vec<Entity>) {
             let archetype = entity_ref.archetype();
             let has_extra = *extra.entry(archetype.id()).or_insert_with(|| {
                 archetype.components().iter().any(|&id| {
-                    world
+                    match world
                         .components()
                         .get_info(id)
                         .and_then(|info| info.type_id())
-                        .is_some_and(|ty| {
+                    {
+                        Some(ty) => {
                             !standard.contains(&ty)
                                 && registry
                                     .get(ty)
                                     .is_some_and(|r| r.data::<ReflectComponent>().is_some())
-                        })
+                        }
+                        // Alpha8 also writes layout-only plugin components.
+                        None => raw
+                            .and_then(|registry| {
+                                let path = registry.0.by_component.get(&id)?;
+                                registry.0.by_path.get(path)
+                            })
+                            .is_some_and(|info| !info.is_resource && !info.transient),
+                    }
                 })
             });
-            let source = world
-                .get::<Bound>(entity)
-                .map_or(Transform::IDENTITY, |b| b.draw.original);
             if !has_extra
+                && world
+                    .get::<renzora_bsn::OrphanedRawComponents>(entity)
+                    .is_none_or(|blobs| blobs.0.is_empty())
                 && world.get::<Name>(entity) == Some(&generated.name)
                 && world.get::<ChildOf>(entity).map(ChildOf::parent) == Some(generated.parent)
-                && world.get::<Transform>(entity) == Some(&source)
+                && world.get::<Transform>(entity) == Some(&generated.pose)
                 && world.get::<Visibility>(entity) == Some(&Visibility::Inherited)
-                && !transformed_parent(world, generated.parent)
             {
                 continue;
             }
@@ -359,24 +442,6 @@ pub fn retain_authored(world: &World, entities: &mut Vec<Entity>) {
         }
     }
     entities.retain(|e| keep.contains(e));
-}
-
-// A moved or hidden branch also affects the original meshes in Play. Include
-// its descendants so they follow the same hierarchy in the game.
-fn transformed_parent(world: &World, mut entity: Entity) -> bool {
-    loop {
-        if world
-            .get::<Transform>(entity)
-            .is_some_and(|t| *t != Transform::IDENTITY)
-            || world.get::<Visibility>(entity) == Some(&Visibility::Hidden)
-        {
-            return true;
-        }
-        let Some(parent) = world.get::<ChildOf>(entity) else {
-            return false;
-        };
-        entity = parent.parent();
-    }
 }
 
 /// Reuse the same hierarchy and sanitized names when bringing back a deleted
@@ -393,15 +458,16 @@ fn source_home(
         SourceMesh::Surface(i) => (false, i, "world_surfaces"),
         _ => unreachable!("Only exported geometry is generated"),
     };
-    let block = index / 128 * 128;
     let mut parent = root;
-    for section in [None, Some(block)] {
-        let group = MapGroup {
+    for group in [
+        MapGroup {
             models,
-            block: section,
-        };
+            block: None,
+        },
+        MapGroup::block(models, index),
+    ] {
         parent = *folders.entry(group).or_insert_with(|| {
-            let name = match section {
+            let name = match group.block {
                 None => Name::new(label),
                 Some(start) => Name::new(format!("{label}_{start:05}_{:05}", start + 127)),
             };
@@ -426,13 +492,27 @@ impl SourceMesh {
     /// Authored transforms are local to their current parent. Leave parent
     /// transforms, visibility and any custom components alone when resetting.
     pub fn original_pose(world: &World, entity: Entity) -> Option<Transform> {
-        Some(world.get::<Bound>(entity)?.draw.original)
+        world.get::<Bound>(entity).map(Bound::original)
     }
 
     pub fn deleted(world: &World, level: Entity) -> &[Self] {
         world
             .get::<DeletedMeshes>(level)
             .map_or(&[], |d| d.0.as_slice())
+    }
+
+    /// Invalidate a local inspector search after Undo, Redo or a new
+    /// export binding, without rebuilding the result on every UI frame.
+    pub fn deleted_revision(world: &World, level: Entity) -> (Option<u32>, Option<u32>) {
+        let Ok(entity) = world.get_entity(level) else {
+            return (None, None);
+        };
+        (
+            entity
+                .get_ref::<DeletedMeshes>()
+                .map(|r| r.last_changed().get()),
+            entity.get_ref::<Catalog>().map(|r| r.last_changed().get()),
+        )
     }
 
     pub fn source_name(self, world: &World, level: Entity) -> Option<&str> {
@@ -471,7 +551,11 @@ impl SourceMesh {
                 draw.original,
                 Visibility::Inherited,
             ))
-            .insert(Generated { parent, name })
+            .insert(Generated {
+                parent,
+                name,
+                pose: draw.original,
+            })
             .id();
         Some(id)
     }
@@ -540,7 +624,7 @@ fn populate(
         }
         let (parent, name) = source_home(&mut commands, root, key, name, &mut folders);
         commands.spawn((
-            Generated::under(parent, name),
+            Generated::at(parent, name, draw.original),
             key,
             draw.original,
             Visibility::Inherited,
@@ -562,10 +646,13 @@ fn populate(
         );
     }
     for (entity, surface, name, bounds, material, water) in &surfaces {
+        let BspSurface::World(index) = *surface else {
+            continue;
+        };
         let mesh = picking::mesh_for_world(material, water, bounds, &geometry);
         let local = mesh.get_aabb().unwrap_or_default();
         add(
-            SourceMesh::Surface(surface.0 as u32),
+            SourceMesh::Surface(index),
             Draw::surface(entity, bounds),
             name,
             meshes.add(mesh),
@@ -651,49 +738,150 @@ fn restored_placement(
     }
 }
 
+/// The eye is independent of Visibility. Alpha8 enforces it on the authored
+/// hierarchy after propagation, but native draws have a different parent.
+#[derive(bevy::ecs::system::SystemParam)]
+struct HierarchyEyes<'w, 's> {
+    session: Option<Res<'w, renzora_project_api::EditorSession>>,
+    project: Option<Res<'w, renzora_project_api::CurrentProject>>,
+    active: Local<'s, bool>,
+    marked: Query<'w, 's, (Entity, Ref<'static, renzora_scene_api::EditorHidden>)>,
+    unmarked: RemovedComponents<'w, 's, renzora_scene_api::EditorHidden>,
+}
+
 // Both hosts follow the authored transform. This includes ordinary parents,
 // physics-driven movement, and changing visibility after a match starts.
 fn update_draws(
     mut commands: Commands,
-    items: Query<
-        (&Bound, &Transform, &Visibility, Option<&ChildOf>),
-        Or<(
-            Added<Bound>,
-            Changed<Transform>,
-            Changed<Visibility>,
-            Changed<ChildOf>,
-            Changed<GlobalTransform>,
-            Changed<InheritedVisibility>,
-        )>,
+    items: Query<(&Bound, &Transform, &Visibility, Option<&ChildOf>)>,
+    direct: Query<
+        Entity,
+        (
+            With<Bound>,
+            Or<(Added<Bound>, Changed<Transform>, Changed<ChildOf>)>,
+        ),
     >,
+    // Visibility has no table summary tick in alpha8. Keep its change scan
+    // separate so the transform query can skip untouched tables altogether.
+    visibility_changes: Query<Entity, (With<Bound>, Changed<Visibility>)>,
     parents: Query<(Option<&Transform>, Option<&Visibility>, Option<&ChildOf>)>,
+    changed: Query<(), Or<(Changed<Transform>, Changed<Visibility>, Changed<ChildOf>)>>,
+    children: Query<&Children>,
+    mut detached: RemovedComponents<ChildOf>,
+    mut removed_pose: RemovedComponents<Transform>,
+    mut removed_visibility: RemovedComponents<Visibility>,
+    mut ancestors: Local<HashSet<Entity>>,
+    mut indirect: Local<HashSet<Entity>>,
     native: Query<(&Visibility, Has<EditedPlacement>)>,
+    mut eyes: HierarchyEyes,
 ) {
-    for (binding, transform, visibility, parent) in &items {
+    // GlobalTransform and InheritedVisibility still describe the previous
+    // frame here. Watch the small set of actual ancestors instead. Look up
+    // their current children on demand, so an undo or reparent cannot reuse
+    // a stale list of placements.
+    let hide = eyes.session.as_ref().is_some_and(|s| s.is_editor())
+        || eyes
+            .project
+            .as_ref()
+            .is_some_and(|p| p.config.editor_hidden_in_game);
+    let mode_changed = hide != *eyes.active;
+    *eyes.active = hide;
+    let marked = eyes.marked.iter().filter_map(|(entity, marker)| {
+        (mode_changed || (hide && marker.is_added())).then_some(entity)
+    });
+    let mut affected_parents = HashSet::<Entity>::default();
+    for entity in detached
+        .read()
+        .chain(removed_pose.read())
+        .chain(removed_visibility.read())
+        .chain(eyes.unmarked.read().filter(|_| hide || mode_changed))
+        .chain(marked)
+    {
+        if items.contains(entity) {
+            indirect.insert(entity);
+        }
+        if ancestors.contains(&entity) {
+            affected_parents.insert(entity);
+        }
+    }
+    ancestors.retain(|&ancestor| {
+        if !children.contains(ancestor) {
+            return false;
+        }
+        if !changed.contains(ancestor) && !affected_parents.contains(&ancestor) {
+            return true;
+        }
+        let mut live = false;
+        for child in children.iter_descendants(ancestor) {
+            if items.contains(child) {
+                indirect.insert(child);
+                live = true;
+            }
+        }
+        live
+    });
+    let toggles = visibility_changes.iter().filter(|&e| !direct.contains(e));
+    let affected = indirect
+        .drain()
+        .filter(|&e| !direct.contains(e) && !visibility_changes.contains(e));
+    for entity in direct.iter().chain(toggles).chain(affected) {
+        let Ok((binding, transform, visibility, parent)) = items.get(entity) else {
+            continue;
+        };
         // Follow all parents before transform propagation, so native draws
         // and picking meshes share a pose in the same frame. Preserve the
         // exact source transform when there are no transformed ancestors.
-        let mut world = None;
+        let mut world = GlobalTransform::IDENTITY;
+        let mut nonuniform = false;
+        let invalid = |t: &Transform| !t.is_finite() || t.scale.abs().min_element() == 0.;
+        let mut singular = invalid(transform);
         let mut inherited = *visibility;
+        let mut eye_hidden = hide && eyes.marked.contains(entity);
         let mut next = parent.map(ChildOf::parent);
         while let Some(cursor) = next {
             let Ok((local, vis, ancestor)) = parents.get(cursor) else {
                 break;
             };
+            ancestors.insert(cursor);
+            eye_hidden |= hide && eyes.marked.contains(cursor);
             if let Some(local) = local.filter(|t| **t != Transform::IDENTITY) {
-                world = Some(
-                    GlobalTransform::from(*local)
-                        * world.unwrap_or(GlobalTransform::from(*transform)),
-                );
+                if invalid(local) {
+                    singular = true;
+                    break;
+                }
+                let scale = local.scale;
+                nonuniform |= scale.x != scale.y || scale.y != scale.z;
+                world = GlobalTransform::from(*local) * world;
             }
             if inherited == Visibility::Inherited {
                 inherited = vis.copied().unwrap_or_default();
             }
             next = ancestor.map(ChildOf::parent);
         }
-        let pose = world.map_or(*transform, |global| global.compute_transform());
-        let hidden = inherited == Visibility::Hidden;
         let draw = binding.draw;
+        // A collapsed axis has no usable inverse for normal transforms or RT.
+        // Keep a finite hidden draw until the author restores the scale.
+        if singular {
+            draw.apply(&mut commands, draw.original, true, binding.is_copy());
+            continue;
+        }
+        let hidden = eye_hidden || inherited == Visibility::Hidden;
+        let pose = if world == GlobalTransform::IDENTITY {
+            *transform
+        } else if nonuniform {
+            // Keep the original local pivot conversion for BSP and water.
+            // Decomposing the whole matrix here would discard shear.
+            draw.apply_with_parent(
+                &mut commands,
+                *transform,
+                hidden,
+                binding.is_copy(),
+                Some(world),
+            );
+            continue;
+        } else {
+            (world * *transform).compute_transform()
+        };
         if !binding.is_copy()
             && pose == draw.original
             && !hidden
@@ -730,6 +918,97 @@ mod tests {
                     .abs_diff_eq(expected, 0.0001)
             );
         }
+    }
+
+    #[test]
+    fn scaled_groups_keep_model_and_bsp_draws_aligned_with_picking() {
+        use crate::rendering::world::{WorldSurfaceLighting, apply_scaled_parents};
+
+        let mut app = App::new();
+        app.add_plugins(TransformPlugin).add_systems(
+            PostUpdate,
+            (
+                update_draws.before(TransformSystems::Propagate),
+                apply_scaled_parents.after(TransformSystems::Propagate),
+            ),
+        );
+        let world = app.world_mut();
+        let parent = world
+            .spawn(Transform::from_xyz(2., 3., 4.).with_scale(Vec3::new(2., 1., 0.5)))
+            .id();
+        let pose = Transform::from_xyz(3., 1., -2.).with_rotation(Quat::from_rotation_y(0.7));
+        let frame = Transform::from_matrix(source_frame());
+        let model = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let material = world
+            .spawn((ChildOf(model), frame, WorldSurfaceLighting(default())))
+            .id();
+        let bsp = world.spawn((frame, Visibility::Inherited)).id();
+        let center = Vec3::new(200., 800., 10.);
+        let bounds = Aabb::from_min_max(center - Vec3::ONE, center + Vec3::ONE);
+        let mut proxy = |draw: Draw| {
+            world
+                .spawn((
+                    ChildOf(parent),
+                    pose,
+                    Visibility::Inherited,
+                    Bound {
+                        source: draw.entity,
+                        draw,
+                    },
+                ))
+                .id()
+        };
+        let prop = proxy(Draw::model(model, Transform::IDENTITY));
+        let brush = proxy(Draw::surface(bsp, &bounds));
+        app.update();
+        let global = |entity| *app.world().get::<GlobalTransform>(entity).unwrap();
+        for delta in [Vec3::ZERO, Vec3::X * 8., Vec3::Y * 3., Vec3::Z * 2.] {
+            let point = source_frame().transform_vector3(delta);
+            for (draw, picked) in [
+                (
+                    global(material).transform_point(delta),
+                    global(prop).transform_point(point),
+                ),
+                (
+                    global(bsp).transform_point(center + delta),
+                    global(brush).transform_point(point),
+                ),
+            ] {
+                assert!(draw.abs_diff_eq(picked, 0.0001), "{draw:?} != {picked:?}");
+            }
+        }
+        app.world_mut()
+            .entity_mut(prop)
+            .insert(pose.with_scale(Vec3::new(1., 0., 1.)));
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(model),
+            Some(&Visibility::Hidden)
+        );
+        assert!(app.world().get::<ScaledParent>(model).is_none());
+        assert!(
+            app.world()
+                .get::<GlobalTransform>(material)
+                .unwrap()
+                .to_matrix()
+                .is_finite()
+        );
+        app.world_mut()
+            .entity_mut(prop)
+            .remove::<ChildOf>()
+            .insert(Transform::IDENTITY);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(model),
+            Some(&Visibility::Inherited)
+        );
+        assert!(app.world().get::<EditedPlacement>(model).is_none());
+        assert_eq!(
+            app.world().get::<GlobalTransform>(material),
+            Some(&GlobalTransform::from(frame))
+        );
     }
 
     #[test]
@@ -924,10 +1203,86 @@ mod tests {
         assert_eq!(save(world), vec![root, mesh]);
         world.entity_mut(mesh).remove::<CollisionShapeData>();
         assert_eq!(save(world), vec![root]);
+        // Saving with a disabled plugin must preserve its opaque fields
+        // even if the mesh it decorated is otherwise untouched.
+        let blob = renzora_bsn::RawComponent {
+            type_path: "example::LightSwitch".into(),
+            bytes: vec![17, 5],
+        };
+        world
+            .entity_mut(mesh)
+            .insert(renzora_bsn::OrphanedRawComponents(vec![blob]));
+        assert_eq!(save(world), vec![root, mesh]);
+        let snapshot = DynamicSceneBuilder::from_world(world)
+            .extract_entity(mesh)
+            .build();
+        assert_eq!(snapshot.entities[0].raw[0].bytes, vec![17, 5]);
+        world
+            .entity_mut(mesh)
+            .remove::<renzora_bsn::OrphanedRawComponents>();
+        assert_eq!(save(world), vec![root]);
         let child = world.spawn((ChildOf(mesh), Name::new("tool"))).id();
         let mut ids = vec![child, root, mesh];
         retain_authored(world, &mut ids);
         assert_eq!(ids, vec![child, root, mesh]);
+    }
+
+    #[test]
+    fn reparented_mesh_rebinds_after_the_old_level_is_removed_and_restored() {
+        let mut app = App::new();
+        app.add_systems(Update, (bind_items, update_draws).chain());
+        let key = SourceMesh::Model(4);
+        let catalog = |source| {
+            let mut catalog = Catalog::default();
+            catalog.items.insert(
+                key,
+                Item {
+                    draw: Draw::model(source, Transform::IDENTITY),
+                    picking: default(),
+                    bounds: default(),
+                },
+            );
+            catalog
+        };
+        let world = app.world_mut();
+        let old = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let level = world
+            .spawn((LevelPreview, catalog(old), DeletedMeshes::default()))
+            .id();
+        let custom = world.spawn(Name::new("custom")).id();
+        let place = Transform::from_xyz(3., 4., 2.);
+        let object = world
+            .spawn((ChildOf(custom), key, place, Visibility::Inherited))
+            .id();
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.get::<Bound>(object).unwrap().source, old);
+        assert!(world.get::<SimplifiedMesh>(object).is_some());
+        world.despawn(level);
+        world.despawn(old);
+        release_bindings(&mut world.commands());
+        world.flush();
+        assert!(world.get::<Bound>(object).is_none());
+        assert!(world.get::<SimplifiedMesh>(object).is_none());
+        assert!(world.get::<Aabb>(object).is_none());
+        assert_eq!(world.get::<SourceMesh>(object), Some(&key));
+        assert_eq!(world.get::<ChildOf>(object).unwrap().parent(), custom);
+        let replacement = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let restored = world
+            .spawn((LevelPreview, catalog(replacement), DeletedMeshes::default()))
+            .id();
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(world.get::<Bound>(object).unwrap().source, replacement);
+        assert_eq!(world.get::<Transform>(replacement), Some(&place));
+        release_bindings(&mut world.commands());
+        world.flush();
+        assert!(world.get::<Catalog>(restored).is_none());
+        assert!(world.get::<DeletedMeshes>(restored).is_some());
     }
 
     #[test]
@@ -950,6 +1305,144 @@ mod tests {
         world.flush();
         assert_eq!(world.get::<Visibility>(target), Some(&Visibility::Hidden));
         assert!(world.get::<EditedPlacement>(target).is_some());
+    }
+
+    #[test]
+    fn hierarchy_eyes_follow_editor_and_game_policy_without_changing_authored_visibility() {
+        use renzora_project_api::{CurrentProject, EditorSession};
+        use renzora_scene_api::EditorHidden;
+
+        let mut app = App::new();
+        app.insert_resource(EditorSession(true))
+            .insert_resource(CurrentProject {
+                path: default(),
+                config: default(),
+            })
+            .add_systems(Update, update_draws);
+        let world = app.world_mut();
+        let folder = world.spawn(Transform::IDENTITY).id();
+        let target = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let item = world
+            .spawn((
+                ChildOf(folder),
+                Transform::IDENTITY,
+                Visibility::Visible,
+                Bound {
+                    source: target,
+                    draw: Draw::model(target, Transform::IDENTITY),
+                },
+            ))
+            .id();
+        let check = |app: &mut App, expected| {
+            app.update();
+            assert_eq!(app.world().get::<Visibility>(target), Some(&expected));
+            assert_eq!(
+                app.world().get::<Visibility>(item),
+                Some(&Visibility::Visible)
+            );
+        };
+        check(&mut app, Visibility::Inherited);
+        app.world_mut().entity_mut(folder).insert(EditorHidden);
+        check(&mut app, Visibility::Hidden);
+        app.world_mut().entity_mut(folder).remove::<EditorHidden>();
+        check(&mut app, Visibility::Inherited);
+        app.world_mut().entity_mut(item).insert(EditorHidden);
+        check(&mut app, Visibility::Hidden);
+        app.world_mut().entity_mut(item).remove::<EditorHidden>();
+        check(&mut app, Visibility::Inherited);
+
+        app.insert_resource(EditorSession(false));
+        app.world_mut().entity_mut(folder).insert(EditorHidden);
+        check(&mut app, Visibility::Inherited);
+        app.world_mut()
+            .resource_mut::<CurrentProject>()
+            .config
+            .editor_hidden_in_game = true;
+        check(&mut app, Visibility::Hidden);
+        app.world_mut()
+            .resource_mut::<CurrentProject>()
+            .config
+            .editor_hidden_in_game = false;
+        check(&mut app, Visibility::Inherited);
+    }
+
+    #[test]
+    fn ordinary_ancestor_edits_reach_draws_on_the_first_frame_after_idle() {
+        let mut app = App::new();
+        app.add_plugins(TransformPlugin)
+            .add_systems(PostUpdate, update_draws.before(TransformSystems::Propagate));
+        let world = app.world_mut();
+        let first = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let second = world.spawn(Transform::from_xyz(12., 0., 0.)).id();
+        let folder = world.spawn((ChildOf(first), Transform::IDENTITY)).id();
+        // Leave a sibling behind when the edited branch moves away.
+        world.spawn((ChildOf(first), Transform::IDENTITY));
+        let target = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        // Game-side holders need only a binding, not an editor SourceMesh.
+        world.spawn((
+            ChildOf(folder),
+            Transform::from_xyz(1., 0., 0.),
+            Visibility::Inherited,
+            Bound {
+                source: target,
+                draw: Draw::model(target, Transform::IDENTITY),
+            },
+        ));
+        let position = |app: &App| {
+            app.world()
+                .get::<GlobalTransform>(target)
+                .unwrap()
+                .translation()
+        };
+        let last_write = |app: &App| {
+            app.world()
+                .entity(target)
+                .get_ref::<Transform>()
+                .unwrap()
+                .last_changed()
+        };
+        for _ in 0..3 {
+            app.update();
+        }
+        app.world_mut()
+            .entity_mut(first)
+            .insert(Transform::from_xyz(5., 0., 0.));
+        app.update();
+        assert_eq!(position(&app), Vec3::X * 6.);
+        let written = last_write(&app);
+        app.update();
+        app.update();
+        assert_eq!(last_write(&app), written);
+        app.world_mut().entity_mut(first).insert(Visibility::Hidden);
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(target),
+            Some(&Visibility::Hidden)
+        );
+        app.update();
+        app.world_mut().entity_mut(folder).insert(ChildOf(second));
+        app.update();
+        assert_eq!(position(&app), Vec3::X * 13.);
+        assert_eq!(
+            app.world().get::<Visibility>(target),
+            Some(&Visibility::Inherited)
+        );
+        let written = last_write(&app);
+        app.update();
+        app.world_mut()
+            .entity_mut(first)
+            .insert(Transform::IDENTITY);
+        app.update();
+        assert_eq!(last_write(&app), written);
+        app.world_mut().entity_mut(folder).remove::<ChildOf>();
+        app.update();
+        assert_eq!(position(&app), Vec3::X);
     }
 
     #[test]

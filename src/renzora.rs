@@ -7,14 +7,46 @@ use renzora_scene_api::{HideInHierarchy, Persistent};
 mod map;
 pub use map::{MapGroup, PlayerStart, SourceMesh, retain_authored};
 mod physics;
+pub(crate) use physics::HeightfieldChild;
 pub mod preview;
+pub mod spawn;
 mod viewport;
 
 #[derive(Resource)]
 struct OriginsRenderer;
 
+fn uses_avian(config: &ProjectConfig) -> bool {
+    config.physics.backend_3d.as_deref() == Some("avian3d")
+}
+
+fn is_project_at(config: &ProjectConfig, path: &std::path::Path) -> bool {
+    uses_avian(config) && (config.name == "Origins" || has_export(path))
+}
+
+/// Alpha8 chooses rendering features before it creates CurrentProject.
 pub fn is_origins(config: &ProjectConfig) -> bool {
-    config.name == "Origins" && config.physics.backend_3d.as_deref() == Some("avian3d")
+    let args = std::env::args().collect::<Vec<_>>();
+    is_project_at(
+        config,
+        preview::project_root(&args).unwrap_or(std::path::Path::new(".")),
+    )
+}
+
+/// The open project may differ from the one on the command line. Use its
+/// own export, even if the author changed the project's display name.
+pub fn is_origins_project(project: &CurrentProject) -> bool {
+    is_project_at(&project.config, &project.path)
+}
+
+pub fn has_export(root: &std::path::Path) -> bool {
+    [
+        "game.json",
+        "world.json",
+        "native_models.json",
+        "collision-bevy.glb",
+    ]
+    .iter()
+    .all(|name| root.join(name).is_file())
 }
 
 /// Both Vulkan extension negotiation and the glTF attribute registry close
@@ -37,11 +69,20 @@ pub fn configure_renderer(
 #[derive(Default)]
 pub struct OriginsPlugin;
 
+// Renzora's BSN reader skips components with CloneBehavior::Ignore, even
+// on file load. A custom no-op leaves identity on the original when a
+// user duplicates a folder, while still restoring it from BSN and Undo.
+pub(crate) fn no_component_copy(
+    _: &bevy::ecs::entity::SourceComponent,
+    _: &mut bevy::ecs::entity::ComponentCloneCtx,
+) {
+}
+
 /// The level's presence and visibility in the editor scene.
 #[derive(Component, Clone, Debug, Reflect, serde::Serialize, serde::Deserialize)]
 #[reflect(Component, Serialize, Deserialize)]
 #[type_path = "origins"]
-#[component(clone_behavior = Ignore)]
+#[component(clone_behavior = Custom(no_component_copy))]
 pub struct LevelPreview;
 
 // Alpha8's Last schedule removes unnamed scene entities after two frames.
@@ -105,6 +146,13 @@ fn has_level(source: &str) -> bool {
         })
 }
 
+/// Called after alpha8 resolves the scene override, both when choosing
+/// viewport plugins and when deciding whether to boot the game.
+pub fn is_game_scene(project: &CurrentProject) -> bool {
+    is_origins_project(project)
+        && std::fs::read_to_string(project.main_scene_path()).is_ok_and(|source| has_level(&source))
+}
+
 impl Plugin for OriginsPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<LevelPreview>();
@@ -128,12 +176,12 @@ impl Plugin for OriginsPlugin {
         let Some(project) = app.world().get_resource::<CurrentProject>() else {
             return;
         };
-        if !is_origins(&project.config) {
+        if !uses_avian(&project.config) {
             return;
         }
         let asset_root = project.path.clone();
         let scene = project.main_scene_path();
-        if !std::fs::read_to_string(&scene).is_ok_and(|source| has_level(&source)) {
+        if !is_game_scene(project) {
             app.add_plugins(physics::OriginsPhysicsPlugin::Scene);
             info!(
                 "No Origins level in {}, using the standard Renzora scene",
@@ -181,7 +229,8 @@ mod tests {
     #[test]
     fn project_scene_spawns_the_camera_expected_by_the_renderer() {
         let project = project();
-        assert!(is_origins(&project.config));
+        assert!(is_origins_project(&project));
+        assert!(is_game_scene(&project));
         assert_eq!(
             project.config.physics.backend_3d.as_deref(),
             Some("avian3d")
@@ -278,10 +327,46 @@ mod tests {
     }
 
     #[test]
+    fn renamed_export_distinguishes_an_ordinary_scene_from_a_zombies_map() {
+        let mut project = project();
+        let root = std::env::temp_dir().join(format!("origins-scenes-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        project.path = root.clone();
+        project.config.name = "My map collection".into();
+        project.config.main_scene = "current.bsn".into();
+        for file in [
+            "game.json",
+            "native_models.json",
+            "world.json",
+            "collision-bevy.glb",
+        ] {
+            std::fs::write(root.join(file), []).unwrap();
+        }
+        assert!(is_origins_project(&project));
+        let scene = project.main_scene_path();
+        std::fs::write(&scene, "entity 1 {\n    origins::LevelPreview: (),\n}\n").unwrap();
+        assert!(is_game_scene(&project));
+        std::fs::write(&scene, "// origins::LevelPreview: (),\nentity 1 {}\n").unwrap();
+        assert!(!is_game_scene(&project));
+        project.config.physics.backend_3d = None;
+        assert!(!is_origins_project(&project));
+        for file in [
+            "game.json",
+            "native_models.json",
+            "world.json",
+            "collision-bevy.glb",
+            "current.bsn",
+        ] {
+            std::fs::remove_file(root.join(file)).unwrap();
+        }
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn unrelated_projects_and_headless_sessions_do_not_boot_the_game() {
         let mut other = project();
         other.config.name = "Another project".into();
-        assert!(!is_origins(&other.config));
+        assert!(!is_origins_project(&other));
         let mut app = App::new();
         app.insert_resource(EditorSession(false))
             .insert_resource(project())

@@ -57,6 +57,26 @@ fn assert_copy(world: &World, level: Entity, copy: Entity) {
 }
 
 #[test]
+fn duplicate_cannot_clone_the_export_or_a_second_start_even_via_a_parent() {
+    let mut app = editor();
+    let world = app.world_mut();
+    let parent = world.spawn(Name::new("user_folder")).id();
+    let level = world.spawn((LevelPreview, ChildOf(parent))).id();
+    let flag = world.spawn((PlayerStart, ChildOf(level))).id();
+    let mesh = world.spawn((SourceMesh::Surface(8), ChildOf(level))).id();
+    world.resource::<EditorSelection>().set(Some(flag));
+    for selection in [&[level][..], &[flag], &[parent], &[mesh, flag]] {
+        assert!(duplicate_entities_with_undo(world, selection).is_empty());
+        assert_eq!(world.resource::<EditorSelection>().get(), Some(flag));
+    }
+    assert!(!world.resource::<UndoStacks>().scene_edited);
+    assert!(!undo_once(world));
+    start_map(world);
+    assert_eq!(single::<LevelPreview>(world), level);
+    assert_eq!(single::<SourceMesh>(world), mesh);
+}
+
+#[test]
 fn duplicate_snapshots_the_copy_roles_and_restores_both_sides_of_the_hierarchy() {
     let mut app = editor();
     let world = app.world_mut();
@@ -189,4 +209,38 @@ fn starter_history_restores_the_camera_and_the_saved_flag_still_navigates() {
     assert_eq!(world.resource::<EditorSelection>().get(), Some(start));
     assert!(matches!(world.resource::<CameraViewRequest>(),
         CameraViewRequest::LookAt { target, .. } if *target == feet));
+}
+
+#[test]
+fn resetting_a_moved_mesh_is_one_undo_step_and_preserves_customization() {
+    let mut app = editor();
+    let world = app.world_mut();
+    let parent = world
+        .spawn((Name::new("new_room"), Transform::from_xyz(7., 0., 1.)))
+        .id();
+    let moved = Transform::from_xyz(1., 3., 4.).with_scale(Vec3::splat(1.5));
+    let entity = world
+        .spawn((
+            Name::new("custom_bench"),
+            ChildOf(parent),
+            SourceMesh::ModelCopy(3),
+            moved,
+            Visibility::Hidden,
+        ))
+        .id();
+    let original = Transform::from_xyz(10., 0., 12.);
+    crate::placements::set_pose(world, entity, original);
+    crate::placements::set_pose(world, entity, original);
+    assert_eq!(world.get::<Transform>(entity), Some(&original));
+    assert!(undo_once(world));
+    assert_eq!(world.get::<Transform>(entity), Some(&moved));
+    assert!(redo_once(world));
+    assert_eq!(world.get::<Transform>(entity), Some(&original));
+    assert_eq!(world.get::<Name>(entity).unwrap().as_str(), "custom_bench");
+    assert_eq!(world.get::<ChildOf>(entity).unwrap().parent(), parent);
+    assert_eq!(world.get::<Visibility>(entity), Some(&Visibility::Hidden));
+    assert_eq!(
+        world.get::<SourceMesh>(entity),
+        Some(&SourceMesh::ModelCopy(3))
+    );
 }

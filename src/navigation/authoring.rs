@@ -9,16 +9,18 @@ use crate::{
     GameState, LevelPreview,
     assets::GameDefinition,
     origins::{ContentId, NativePathNode, NavigationLink, NavigationNode, Traversal, ZoneId},
+    renzora::no_component_copy,
 };
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-pub use ground::{Collision, Ground};
+pub use ground::{Collision, Ground, MapCollision, PlayerStartWatch, PreparePathCollision};
 
 /// Stable content IDs are scoped to this export, not the current entity or
 /// graph index. One component makes a complete link edit a single undo step.
 #[derive(Component, Default, Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
+#[component(clone_behavior = Custom(no_component_copy))]
 #[reflect(opaque)]
 #[reflect(Component, Default, Serialize, Deserialize)]
 #[type_path = "origins"]
@@ -38,6 +40,10 @@ struct Waypoint {
 }
 
 impl ZombiePaths {
+    pub fn custom_ids(&self) -> impl Iterator<Item = &str> {
+        self.added.keys().map(String::as_str)
+    }
+
     /// The inspector reports the sparse changes, never a second baked graph.
     pub fn summary(&self) -> String {
         format!(
@@ -82,18 +88,23 @@ fn apply_paths(
     edits: Query<Option<&ZombiePaths>, With<LevelPreview>>,
     navigation: Res<super::Navigation>,
     mut game: ResMut<GameDefinition>,
-    surfaces: ground::CollisionSurfaces,
-    authored: ground::AuthoredSurfaces,
+    collision: MapCollision,
 ) {
-    let Ok(Some(paths)) = edits.single() else { return };
-    if paths.is_empty() || !navigation.nodes.is_empty() {
+    if !navigation.nodes.is_empty() {
         return;
     }
-    let checked = Ground::new(&game, &surfaces, &authored)
+    let Ok(active) = edits.single() else {
+        if edits.iter().flatten().any(|paths| !paths.is_empty()) {
+            error!("Zombie paths require exactly one Zombies Map. Using the original graph.");
+        }
+        return;
+    };
+    let Some(paths) = active.filter(|p| !p.is_empty()) else { return };
+    let checked = Ground::new(&game, &collision)
         .and_then(|ground| Graph::from_game(&game)?.edited(paths, &ground));
     match checked {
         Ok(graph) => {
-            graph.commit(paths, &mut game);
+            graph.commit(&mut game);
             info!(
                 "Applied zombie paths: {} moved, {} new nodes, {} added and {} removed directed links",
                 paths.moved.len(),
@@ -132,11 +143,22 @@ pub struct Link {
     pub kind: LinkKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Graph {
     pub points: Vec<Point>,
     pub outgoing: Vec<Vec<Link>>,
     indices: HashMap<String, usize>,
+    edits: ZombiePaths,
+    validation: Validation,
+}
+
+#[derive(Clone, Debug, Default)]
+enum Validation {
+    #[default]
+    Original,
+    Checked(std::sync::Arc<()>),
+    /// Structurally safe to display. Never authorizes a partial check.
+    Repair(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -149,12 +171,46 @@ pub enum Edit {
     ResetPosition,
 }
 
+/// Only the editor's single-operation transaction can narrow validation.
+/// Scene loads, changed collision, undo and Play always check everything.
+#[derive(Clone, Copy)]
+enum Check<'a> {
+    All,
+    Repair(&'a str),
+    Node(&'a str),
+    Link(&'a str, &'a str),
+    Cut,
+}
+
+impl Check<'_> {
+    fn segment(self, a: &str, b: &str) -> bool {
+        match self {
+            Self::All | Self::Repair(_) => true,
+            Self::Node(id) => a == id || b == id,
+            Self::Link(from, to) => a == from && b == to,
+            Self::Cut => false,
+        }
+    }
+}
+
 impl Graph {
+    pub fn edits(&self) -> &ZombiePaths {
+        &self.edits
+    }
+
+    pub fn repair_target(&self) -> Option<usize> {
+        match &self.validation {
+            Validation::Repair(index) => Some(*index),
+            _ => None,
+        }
+    }
+
     pub fn from_game(game: &GameDefinition) -> Result<Self, String> {
         let mut graph = Self {
             points: Vec::with_capacity(game.content.navigation_nodes.len()),
             outgoing: Vec::with_capacity(game.content.navigation_nodes.len()),
             indices: HashMap::with_capacity(game.content.navigation_nodes.len()),
+            ..default()
         };
         for (index, source) in game.content.navigation_nodes.iter().enumerate() {
             graph.push(Point {
@@ -230,6 +286,17 @@ impl Graph {
         self.indices.get(id).copied()
     }
 
+    /// A saved wall or terrain edit can invalidate an otherwise helpful
+    /// waypoint. Permit framing its location without adopting the bad graph.
+    pub fn inspection_point(&self, paths: &ZombiePaths, id: &str, ground: &Ground) -> Option<Vec3> {
+        let point = if let Some(i) = self.find(id) {
+            paths.moved.get(id).copied().unwrap_or(self.points[i].position)
+        } else {
+            paths.added.get(id)?.position
+        };
+        ground.near_map(point).then_some(point)
+    }
+
     fn editable(&self, node: usize) -> Result<&Point, String> {
         let point = self
             .points
@@ -254,7 +321,20 @@ impl Graph {
         selected: usize,
         action: Edit,
     ) -> Result<(ZombiePaths, Self, usize), String> {
+        if !std::ptr::eq(shown.edits(), edits) && shown.edits() != edits {
+            return Err("Paths changed. Select the node again.".into());
+        }
         let node = shown.editable(selected)?;
+        if let Some(target) = shown.repair_target() {
+            if target != selected || matches!(action, Edit::Connect(_) | Edit::Extend(_)) {
+                return Err(format!("Repair {} before editing other paths.", shown.points[target].id));
+            }
+            if let Edit::Disconnect(to) = action
+                && !shown.outgoing[selected].iter().any(|link| link.to == to && link.kind == LinkKind::Authored)
+            {
+                return Err("Repair can only cut a custom outgoing walk.".into());
+            }
+        }
         let mut next = edits.clone();
         let mut focus = node.id.clone();
         match action {
@@ -320,7 +400,21 @@ impl Graph {
                 }
             }
         }
-        let checked = self.edited(&next, ground)?;
+        let unchanged = match &shown.validation {
+            Validation::Original => edits.is_empty(),
+            Validation::Checked(v) => std::sync::Arc::ptr_eq(v, &ground.version),
+            Validation::Repair(_) => false,
+        };
+        let scope = if unchanged {
+            match action {
+                Edit::Move(_) | Edit::Extend(_) | Edit::ResetPosition => Check::Node(&focus),
+                Edit::Connect(to) => Check::Link(&node.id, &shown.points[to].id),
+                Edit::Disconnect(_) | Edit::Remove => Check::Cut,
+            }
+        } else {
+            Check::All
+        };
+        let checked = self.resolve(&next, ground, scope)?;
         let selected = checked.index(&focus)?;
         Ok((next, checked, selected))
     }
@@ -349,10 +443,102 @@ impl Graph {
         false
     }
 
+    fn check_detours(&self, source_count: usize) -> Result<(), String> {
+        if self.edits.added.is_empty() && self.edits.unlinked.is_empty() {
+            return Ok(());
+        }
+        // One component pass for every custom node, instead of two graph
+        // searches per waypoint. A group shares paths in both directions.
+        let groups = self.walk_components();
+        for (index, node) in self.points.iter().enumerate().skip(source_count) {
+            if groups[index] != groups[node.anchor] {
+                return Err(format!(
+                    "{} needs a way in and a way back to the original graph.",
+                    node.id
+                ));
+            }
+        }
+        for (a, b) in &self.edits.unlinked {
+            let (from, to) = (self.index(a)?, self.index(b)?);
+            // Crossing components is fine for a genuinely one-way detour.
+            if groups[from] != groups[to] && !self.walk_reaches(from, to) {
+                return Err(format!(
+                    "No detour from {a} to {b}. Make a replacement path first."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    // Iterative Kosaraju. Long custom chains must not consume the thread
+    // stack. Neither pass can use zone boundaries, closed doors or jumps.
+    fn walk_components(&self) -> Vec<usize> {
+        let count = self.points.len();
+        let mut seen = vec![false; count];
+        let mut reverse = vec![Vec::new(); count];
+        let mut order = Vec::with_capacity(count);
+        let mut stack = Vec::new();
+        for root in 0..count {
+            if seen[root] {
+                continue;
+            }
+            stack.push((root, false));
+            while let Some((node, finishing)) = stack.pop() {
+                if finishing {
+                    order.push(node);
+                } else if !std::mem::replace(&mut seen[node], true) {
+                    stack.push((node, true));
+                    for link in &self.outgoing[node] {
+                        if matches!(link.kind, LinkKind::Walk | LinkKind::Authored) {
+                            reverse[link.to].push(node);
+                            if !seen[link.to] {
+                                stack.push((link.to, false));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut group = vec![usize::MAX; count];
+        let mut open = Vec::new();
+        for root in order.into_iter().rev() {
+            if group[root] != usize::MAX {
+                continue;
+            }
+            group[root] = root;
+            open.push(root);
+            while let Some(node) = open.pop() {
+                for &previous in &reverse[node] {
+                    if group[previous] == usize::MAX {
+                        group[previous] = root;
+                        open.push(previous);
+                    }
+                }
+            }
+        }
+        group
+    }
+
     /// Validate the same sparse data for a live gesture, a reopened scene and
     /// a game launch. The source graph remains immutable on any failure.
     pub fn edited(&self, paths: &ZombiePaths, ground: &Ground) -> Result<Self, String> {
+        self.resolve(paths, ground, Check::All)
+    }
+
+    /// Explicit recovery after a collision failure. Reconstruct only a
+    /// sound, bounded topology. The next edit must validate the whole map.
+    pub fn repair_view(&self, paths: &ZombiePaths, ground: &Ground, target: &str) -> Result<Self, String> {
+        self.resolve(paths, ground, Check::Repair(target))
+    }
+
+    fn resolve(
+        &self,
+        paths: &ZombiePaths,
+        ground: &Ground,
+        check: Check<'_>,
+    ) -> Result<Self, String> {
         let mut graph = self.clone();
+        graph.edits = paths.clone();
         let mut touched = vec![false; self.points.len()];
         for (id, &position) in &paths.moved {
             let node = self.index(id)?;
@@ -378,19 +564,38 @@ impl Graph {
             })?;
             touched.push(true);
         }
-        for (index, node) in graph.points.iter().enumerate().filter(|(i, _)| touched[*i]) {
-            ground
-                .check_node(node)
-                .map_err(|why| format!("{}: {why}", node.id))?;
+        for (index, node) in graph.points.iter().enumerate() {
+            let inspect = match check {
+                Check::Repair(_) => {
+                    if touched[index] && !ground.near_map(node.position) {
+                        return Err(format!("{} lies outside the loaded map.", node.id));
+                    }
+                    false
+                }
+                Check::All => touched[index],
+                Check::Node(id) => node.id == id,
+                _ => false,
+            };
+            if !inspect {
+                continue;
+            }
+            if touched[index] {
+                ground
+                    .check_node(node)
+                    .map_err(|why| format!("{}: {why}", node.id))?;
+            }
+            // Resetting a native node can overlap a custom waypoint placed
+            // where it used to be. Compare that pair on reset too.
             if let Some(other) = graph.points.iter().enumerate().find_map(|(i, point)| {
                 (i != index
+                    && (touched[index] || touched[i])
                     && (node.position.y - point.position.y).abs() < ground.height()
                     && node.position.xz().distance_squared(point.position.xz()) < 0.25 * 0.25)
                     .then_some(point)
             }) {
                 return Err(format!(
-                    "Too close to {}. Place walking nodes at least 25 cm apart.",
-                    other.id
+                    "{} is too close to {}. Place walking nodes at least 25 cm apart.",
+                    node.id, other.id
                 ));
             }
         }
@@ -424,31 +629,29 @@ impl Graph {
             {
                 return Err(format!("Invalid or duplicate link {a} to {b}"));
             }
-            if start.zone != end.zone || !self.walk_reaches(start.anchor, end.anchor) {
-                return Err("That path would cross a zone, door or one-way obstacle. Choose nodes in the same walking area.".into());
+            let new_route = matches!(check, Check::All | Check::Repair(_) | Check::Link(..)) && check.segment(a, b);
+            if start.zone != end.zone || (new_route && !self.walk_reaches(start.anchor, end.anchor))
+            {
+                return Err(format!("{a} to {b} would cross a zone, door or one-way obstacle. Choose nodes in the same walking area."));
             }
             graph.outgoing[from].push(Link {
                 to,
                 kind: LinkKind::Authored,
             });
         }
-        // A cut must have a detour. This covers every affected source route,
-        // including directed routes from spawn entrances, without baking paths.
-        for (a, b) in &paths.unlinked {
-            if !graph.walk_reaches(self.index(a)?, self.index(b)?) {
-                return Err(format!(
-                    "No detour from {a} to {b}. Make a replacement path first."
-                ));
-            }
+        // Moving points or adding connections cannot destroy reachability.
+        // Extend always attaches a new waypoint in both directions.
+        if matches!(check, Check::All | Check::Repair(_) | Check::Cut) {
+            graph.check_detours(self.points.len())?;
         }
-        for index in self.points.len()..graph.points.len() {
-            let node = &graph.points[index];
-            if !graph.walk_reaches(index, node.anchor) || !graph.walk_reaches(node.anchor, index) {
-                return Err(format!(
-                    "{} needs a way in and a way back to the original graph.",
-                    node.id
-                ));
+        if let Check::Repair(id) = check {
+            let index = graph.index(id)?;
+            graph.editable(index)?;
+            if !touched[index] && !paths.linked.iter().any(|(a, b)| a == id || b == id) {
+                return Err("Find a moved node, a waypoint or the end of an added walk.".into());
             }
+            graph.validation = Validation::Repair(index);
+            return Ok(graph);
         }
         // Validate each direction independently. The motor has different
         // climb and descent limits. A walk up is not necessarily a walk down.
@@ -457,18 +660,30 @@ impl Graph {
                 if touched[from] || touched[to] || kind == LinkKind::Authored {
                     let a = &graph.points[from];
                     let b = &graph.points[to];
+                    if !check.segment(&a.id, &b.id) {
+                        continue;
+                    }
                     ground
-                        .check_walk(a.position, b.position)
+                        .check_walk(
+                            a.position,
+                            b.position,
+                            // A moved native walk is a new segment too. Keep
+                            // true boundary links passable between their zones.
+                            matches!(kind, LinkKind::Walk | LinkKind::Authored).then_some(&a.zone),
+                        )
                         .map_err(|why| format!("{} to {}: {why}", a.id, b.id))?;
                 }
             }
         }
+        graph.validation = Validation::Checked(ground.version.clone());
         Ok(graph)
     }
 
     /// Keep original row order, costs, blocker names, negotiations and
     /// animation aliases intact. Only touched walk costs need remeasurement.
-    fn commit(self, paths: &ZombiePaths, game: &mut GameDefinition) {
+    fn commit(self, game: &mut GameDefinition) {
+        debug_assert!(matches!(self.validation, Validation::Checked(_)));
+        let paths = &self.edits;
         let content = &mut game.content;
         let original_count = content.navigation_nodes.len();
         for (id, position) in &paths.moved {

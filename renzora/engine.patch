@@ -99,11 +99,180 @@ index 9c9e969..bd49423 100644
      if entities.is_empty() {
          return Ok("(entities: {}, resources: {})".to_string());
      }
+diff --git a/crates/renzora_gizmo/src/box_select.rs b/crates/renzora_gizmo/src/box_select.rs
+index 7245104..679e066 100644
+--- a/crates/renzora_gizmo/src/box_select.rs
++++ b/crates/renzora_gizmo/src/box_select.rs
+@@ -5,6 +5,7 @@
+ //! the pending pick (or deselects on empty space); over it, everything whose
+ //! origin projects inside the rectangle is selected.
+ 
++use bevy::ecs::entity::EntityIndexSet;
+ use bevy::prelude::*;
+ use bevy::window::PrimaryWindow;
+ 
+@@ -23,7 +24,10 @@ pub(crate) fn box_selection_system(
+     nav_overlay: Option<Res<NavOverlayState>>,
+     camera_q: Query<(&Camera, &GlobalTransform), With<EditorCamera>>,
+     selection: Res<EditorSelection>,
+-    named_entities: Query<(Entity, &GlobalTransform), With<Name>>,
++    named_entities: Query<
++        (Entity, &GlobalTransform, Option<&InheritedVisibility>),
++        (With<Name>, Without<renzora_scene_api::EditorHidden>),
++    >,
+     hidden_entities: Query<(), With<HideInHierarchy>>,
+     gizmo_meshes: Query<(), Or<(With<GizmoMesh>, With<GizmoRoot>)>>,
+     box_select_excluded: Query<
+@@ -109,9 +113,14 @@ pub(crate) fn box_selection_system(
+     let (box_min, box_max) = box_sel.get_rect();
+ 
+     // Find all named entities whose screen projection falls within the box
+-    let mut entities_in_box = Vec::new();
++    let mut entities_in_box = EntityIndexSet::new();
+ 
+-    for (entity, global_transform) in named_entities.iter() {
++    for (entity, global_transform, visibility) in named_entities.iter() {
++        // Match the ray picker's effective visibility, including an ancestor's
++        // hierarchy eye. Empty nodes without visibility remain selectable.
++        if visibility.is_some_and(|v| !v.get()) {
++            continue;
++        }
+         if hidden_entities.get(entity).is_ok() {
+             continue;
+         }
+@@ -121,18 +130,6 @@ pub(crate) fn box_selection_system(
+         if box_select_excluded.get(entity).is_ok() {
+             continue;
+         }
+-        // Same rules as a click: a locked entity is left out, and a part of
+-        // something that picks as one object selects that object.
+-        if resolver.is_locked(entity) {
+-            continue;
+-        }
+-        let Some(entity) = resolver.target(entity) else {
+-            continue;
+-        };
+-        if entities_in_box.contains(&entity) {
+-            continue;
+-        }
+-
+         let world_pos = global_transform.translation();
+         let Some(ndc) = camera.world_to_ndc(cam_gt, world_pos) else {
+             continue;
+@@ -151,8 +148,11 @@ pub(crate) fn box_selection_system(
+             && screen_x <= box_max.x
+             && screen_y >= box_min.y
+             && screen_y <= box_max.y
++            && !resolver.is_locked(entity)
+         {
+-            entities_in_box.push(entity);
++            if let Some(target) = resolver.target(entity) {
++                entities_in_box.insert(target);
++            }
+         }
+     }
+ 
+@@ -163,23 +163,16 @@ pub(crate) fn box_selection_system(
+         return;
+     }
+ 
+-    if shift {
+-        // Add to existing selection
+-        let mut current = selection.get_all();
+-        for e in entities_in_box {
+-            if !current.contains(&e) {
+-                current.push(e);
+-            }
+-        }
+-        selection.set_multiple(current);
+-    } else if ctrl {
+-        // Toggle each entity
+-        for e in entities_in_box {
+-            selection.toggle(e);
+-        }
++    if shift || ctrl {
++        // Preserve the primary selection and toggle each resolved unit once.
++        let current: EntityIndexSet = selection.get_all().into_iter().collect();
++        selection.set_multiple(if shift {
++            current.union(&entities_in_box).copied().collect()
++        } else {
++            current.symmetric_difference(&entities_in_box).copied().collect()
++        });
+     } else {
+-        // Replace selection
+-        selection.set_multiple(entities_in_box);
++        selection.set_multiple(entities_in_box.into_iter().collect());
+     }
+ }
+ 
 diff --git a/crates/renzora_gizmo/src/drag.rs b/crates/renzora_gizmo/src/drag.rs
-index ada5b36..1eb1107 100644
+index ada5b36..105ef0e 100644
 --- a/crates/renzora_gizmo/src/drag.rs
 +++ b/crates/renzora_gizmo/src/drag.rs
-@@ -124,7 +124,7 @@ pub(crate) fn gizmo_drag(
+@@ -49,6 +49,7 @@ fn release_drag_cursor(cursor_q: &mut Query<&mut CursorOptions, With<PrimaryWind
+ #[derive(SystemParam)]
+ pub(crate) struct DragGeom<'w, 's> {
+     pub(crate) target: Option<ResMut<'w, renzora_editor_api::GizmoTarget>>,
++    borrowed_drag: Local<'s, Option<GizmoMode>>,
+     global: Query<'w, 's, &'static GlobalTransform, Without<EditorCamera>>,
+     aabb: Query<'w, 's, &'static bevy::camera::primitives::Aabb>,
+     pivot_aabbs: Query<
+@@ -65,6 +66,23 @@ pub(crate) struct DragGeom<'w, 's> {
+     box_sel: ResMut<'w, crate::types::BoxSelectionState>,
+ }
+ 
++// The target can be released between frames (Escape, undo or another scene).
++// A camera gesture can also swallow the one left-button release we need.
++fn borrow_interrupted(
++    active: Option<GizmoMode>,
++    target: Option<&renzora_editor_api::GizmoTarget>,
++    buttons: &ButtonInput<MouseButton>,
++    editing_collider: bool,
++) -> bool {
++    let Some(mode) = active else { return false };
++    editing_collider
++        || !target.is_some_and(|t| t.dragging && t.mode == mode)
++        || (!buttons.pressed(MouseButton::Left)
++            && (!buttons.just_released(MouseButton::Left)
++                || buttons.pressed(MouseButton::Right)
++                || buttons.pressed(MouseButton::Middle)))
++}
++
+ pub(crate) fn gizmo_drag(
+     mut gizmo_state: ResMut<GizmoState>,
+     mode: Res<GizmoMode>,
+@@ -103,6 +121,21 @@ pub(crate) fn gizmo_drag(
+     // is read from the target rather than from the global `GizmoMode`, which
+     // stays `None` so that click-picking and box selection remain disengaged —
+     // the borrower is doing its own picking. See the `GizmoTarget` module docs.
++    let editing_collider = collider_edit.is_some_and(|c| c.active);
++    if borrow_interrupted(*geom.borrowed_drag, geom.target.as_deref(), &mouse_button, editing_collider) {
++        // Never deliver a cancelled drag as an edit, or let a stale axis
++        // move the next entity that happens to be selected.
++        *geom.borrowed_drag = None;
++        if let Some(t) = geom.target.as_deref_mut().filter(|t| t.dragging) {
++            t.release();
++        }
++        gizmo_state.active_axis = None;
++        gizmo_state.hovered_axis = None;
++        gizmo_state.drag_starts.clear();
++        gizmo_state.drag_parents.clear();
++        mouse_motion.clear();
++        return;
++    }
+     let borrowed = geom.target.as_deref().is_some_and(|t| t.engaged());
+     let mode: GizmoMode = if borrowed {
+         geom.target.as_deref().map(|t| t.mode).unwrap_or(*mode)
+@@ -113,7 +146,7 @@ pub(crate) fn gizmo_drag(
+         mouse_motion.clear();
+         return;
+     }
+-    if collider_edit.map(|c| c.active).unwrap_or(false) {
++    if editing_collider {
+         if gizmo_state.active_axis.is_some() {
+             release_drag_cursor(&mut cursor_options);
+         }
+@@ -124,7 +157,7 @@ pub(crate) fn gizmo_drag(
      }
  
      let selected_entities = selection.get_all();
@@ -112,7 +281,23 @@ index ada5b36..1eb1107 100644
          if gizmo_state.active_axis.is_some() {
              release_drag_cursor(&mut cursor_options);
          }
-@@ -356,7 +356,9 @@ pub(crate) fn gizmo_drag(
+@@ -221,6 +254,7 @@ pub(crate) fn gizmo_drag(
+             if let Some(t) = geom.target.as_deref_mut().filter(|t| t.engaged()) {
+                 gizmo_state.drag_basis = gizmo_basis(*space, mode, t.basis);
+                 gizmo_state.drag_pivot = t.pivot;
++                *geom.borrowed_drag = Some(mode);
+                 t.dragging = true;
+                 t.drag_started = true;
+                 t.translation = Vec3::ZERO;
+@@ -274,6 +308,7 @@ pub(crate) fn gizmo_drag(
+             // records its own undo off this edge.
+             t.dragging = false;
+             t.drag_ended = true;
++            *geom.borrowed_drag = None;
+             gizmo_state.active_axis = None;
+             gizmo_state.drag_starts.clear();
+             release_drag_cursor(&mut cursor_options);
+@@ -356,7 +391,9 @@ pub(crate) fn gizmo_drag(
          let sum: Vec3 = gizmo_state.drag_starts.iter().map(|(_, t, _, _)| *t).sum();
          sum / gizmo_state.drag_starts.len() as f32
      };
@@ -123,6 +308,33 @@ index ada5b36..1eb1107 100644
          center
      } else {
          let mut sum = Vec3::ZERO;
+@@ -652,6 +689,26 @@ mod tests {
+     use bevy::camera::primitives::Aabb;
+     use std::f32::consts::PI;
+ 
++    #[test]
++    fn borrowed_drags_end_normally_but_scene_switches_and_lost_releases_cancel() {
++        let mut target = renzora_editor_api::GizmoTarget::default();
++        target.engage(GizmoMode::Translate, Vec3::ZERO, Quat::IDENTITY);
++        target.dragging = true;
++        let active = Some(GizmoMode::Translate);
++        let mut buttons = ButtonInput::default();
++        buttons.press(MouseButton::Left);
++        assert!(!borrow_interrupted(active, Some(&target), &buttons, false));
++        assert!(borrow_interrupted(active, Some(&target), &buttons, true));
++        assert!(borrow_interrupted(active, None, &buttons, false));
++        buttons.release(MouseButton::Left);
++        assert!(!borrow_interrupted(active, Some(&target), &buttons, false));
++        buttons.press(MouseButton::Right);
++        assert!(borrow_interrupted(active, Some(&target), &buttons, false));
++        assert!(!borrow_interrupted(None, Some(&target), &buttons, true));
++        target.release();
++        assert!(borrow_interrupted(active, Some(&target), &buttons, false));
++    }
++
+     // ── screen-delta helpers ────────────────────────────────────────────────
+ 
+     #[test]
 diff --git a/crates/renzora_gizmo/src/hover.rs b/crates/renzora_gizmo/src/hover.rs
 index ed97727..4e750ac 100644
 --- a/crates/renzora_gizmo/src/hover.rs
@@ -286,8 +498,143 @@ index 0682ad9..6ead091 100644
  renzora_physics = { path = "../renzora_physics", optional = true }
  renzora_terrain = { path = "../renzora_terrain", optional = true }
  renzora_lighting = { path = "../renzora_lighting" }
+diff --git a/crates/renzora_runtime/src/embed.rs b/crates/renzora_runtime/src/embed.rs
+index 31d4153..d0dc5a0 100644
+--- a/crates/renzora_runtime/src/embed.rs
++++ b/crates/renzora_runtime/src/embed.rs
+@@ -25,6 +25,17 @@
+ //! pass it.
+ 
+ use bevy::prelude::*;
++#[cfg(target_os = "windows")]
++use bevy::{
++    camera::NormalizedRenderTarget,
++    render::{
++        camera::ExtractedCamera, sync_world::MainEntity, view::{ExtractedWindow, ViewTarget},
++        Render, RenderApp, RenderSystems,
++    },
++    window::{PrimaryWindow, RawHandleWrapper},
++};
++#[cfg(target_os = "windows")]
++use std::sync::{Arc, atomic::{AtomicIsize, Ordering}};
+ 
+ /// The editor window handle passed in `--embed-parent`, or `None` when the
+ /// game runs in a window of its own.
+@@ -47,7 +58,13 @@ pub fn embed_parent() -> Option<isize> {
+ pub(crate) fn register(app: &mut App) {
+     #[cfg(target_os = "windows")]
+     if embed_parent().is_some() {
+-        app.add_systems(Update, (adopt_embed_parent, focus_on_click, announce_drawn).chain())
++        let presented = PresentedWindow::default();
++        if let Some(render) = app.get_sub_app_mut(RenderApp) {
++            render.insert_resource(presented.clone())
++                .add_systems(Render, observe_present.in_set(RenderSystems::Cleanup));
++        }
++        app.insert_resource(presented)
++            .add_systems(Update, (adopt_embed_parent, focus_on_click, announce_drawn).chain())
+             .add_systems(PostUpdate, stay_windowed);
+     }
+     #[cfg(not(target_os = "windows"))]
+@@ -60,39 +77,64 @@ pub(crate) fn register(app: &mut App) {
+ #[cfg(target_os = "windows")]
+ pub const DRAWN_PROP: &str = "RenzoraEmbedDrawn";
+ 
+-/// Tell the editor the game's window has real frames in it.
+-///
+-/// The editor used to show the window the moment it found it, which was before
+-/// the game had presented anything: an unpainted window is white, and it sat
+-/// at its creation size until the editor's next placement, so every Play opened
+-/// with a white rectangle where the game would be. So the game tags its window
+-/// a few frames in (the first ones can still be the surface being set up), and
+-/// the editor keeps it hidden behind the panel's black until the tag is there.
+-/// A window property rather than a message on the live link: the editor checks
+-/// it with the same handle it places the window by, and it needs no link.
+-///
+-/// Main thread only, for the reason `adopt_embed_parent` gives.
++/// One Play process, shared only between its render world and main world.
+ #[cfg(target_os = "windows")]
+-fn announce_drawn(
+-    _main_thread: bevy::ecs::system::NonSendMarker,
+-    frames: Res<bevy::diagnostic::FrameCount>,
+-    mut done: Local<bool>,
+-    windows: Query<&bevy::window::RawHandleWrapper, With<bevy::window::PrimaryWindow>>,
++#[derive(Resource, Clone, Default)]
++struct PresentedWindow(Arc<AtomicIsize>);
++
++/// Bevy's render_system calls present() before Cleanup. Present consumes
++/// the acquired texture, leaving its view until the next extraction. Also
++/// require a camera write, excluding the empty initial surface commit.
++#[cfg(target_os = "windows")]
++fn observe_present(
++    presented: Res<PresentedWindow>,
++    windows: Query<(MainEntity, &ExtractedWindow, &RawHandleWrapper), With<PrimaryWindow>>,
++    views: Query<(&ViewTarget, &ExtractedCamera)>,
+ ) {
+     use winit::raw_window_handle::RawWindowHandle;
+ 
+-    /// Frames presented before the window counts as drawn.
+-    const SETTLE_FRAMES: u32 = 5;
+-    if *done || frames.0 < SETTLE_FRAMES {
++    let Ok((entity, window, handle)) = windows.single() else { return };
++    let RawWindowHandle::Win32(win) = handle.get_window_handle() else { return };
++    let hwnd = win.hwnd.get();
++    if presented.0.load(Ordering::Relaxed) == hwnd
++        || window.swap_chain_texture_view.is_none()
++        || window.swap_chain_texture.is_some()
++    {
+         return;
+     }
++    if views.iter().any(|(target, camera)| {
++        matches!(camera.target, Some(NormalizedRenderTarget::Window(w)) if w.entity() == entity)
++            && target.needs_present()
++    }) {
++        presented.0.store(hwnd, Ordering::Release);
++    }
++}
++
++/// Tag the matching live HWND from its owning thread. Retry failed writes:
++/// the editor deliberately keeps an untagged child window hidden.
++#[cfg(target_os = "windows")]
++fn announce_drawn(
++    _main_thread: bevy::ecs::system::NonSendMarker,
++    presented: Res<PresentedWindow>,
++    mut announced: Local<isize>,
++    windows: Query<&RawHandleWrapper, With<PrimaryWindow>>,
++) {
++    use winit::raw_window_handle::RawWindowHandle;
++
+     let Ok(handle) = windows.single() else { return };
+     let RawWindowHandle::Win32(win) = handle.get_window_handle() else { return };
++    let hwnd = win.hwnd.get();
++    if *announced == hwnd || presented.0.load(Ordering::Acquire) != hwnd {
++        return;
++    }
+     let name: Vec<u16> = DRAWN_PROP.encode_utf16().chain(Some(0)).collect();
+     // SAFETY: this process's own live window; `name` is NUL-terminated and
+     // outlives the call. The value is a flag, not a handle anything frees.
+-    unsafe { win32::SetPropW(win.hwnd.get(), name.as_ptr(), 1) };
+-    *done = true;
++    if unsafe { win32::SetPropW(hwnd, name.as_ptr(), 1) } != 0 {
++        *announced = hwnd;
++    } else {
++        warn_once!("[embed] could not signal the first presented frame, retrying");
++    }
+ }
+ 
+ /// Keep an embedded game windowed, whatever it asks for.
+@@ -170,7 +212,9 @@ fn adopt_embed_parent(
+         }
+         let style = (style & !win32::TOP_LEVEL_STYLES) | win32::WS_CHILD | win32::WS_CLIPSIBLINGS;
+         win32::SetWindowLongPtrW(hwnd, win32::GWL_STYLE, style as i32 as isize);
+-        if win32::SetParent(hwnd, parent) == 0 {
++        // SetParent returns the previous parent, which can itself be null.
++        win32::SetParent(hwnd, parent);
++        if win32::GetParent(hwnd) != parent {
+             // Once: this is retried every frame, and a line per frame is
+             // enough log traffic to stall the game.
+             if !std::mem::replace(&mut *warned, true) {
 diff --git a/crates/renzora_runtime/src/lib.rs b/crates/renzora_runtime/src/lib.rs
-index 8c72584..cca799c 100644
+index 8c72584..e870cc5 100644
 --- a/crates/renzora_runtime/src/lib.rs
 +++ b/crates/renzora_runtime/src/lib.rs
 @@ -524,17 +524,22 @@ pub fn add_default_rendering(app: &mut App, is_editor: bool) {
@@ -329,7 +676,7 @@ index 8c72584..cca799c 100644
 +        // Origins composes its 3D and film/UI cameras at the same physical
 +        // size. A logical-pixel blit of just the 3D view breaks this on HiDPI.
 +        let origins = app.world().get_resource::<renzora_project_api::CurrentProject>()
-+            .is_some_and(|project| renzora_origins::is_origins(&project.config));
++            .is_some_and(renzora_origins::is_game_scene);
 +        if !origins {
 +            info!("[runtime] foundation: ViewportStretchPlugin");
 +            app.add_plugins(viewport_stretch::ViewportStretchPlugin);
@@ -340,19 +687,82 @@ index 8c72584..cca799c 100644
          app.add_systems(Last, fast_exit_on_app_exit);
      }
 diff --git a/crates/renzora_scene/src/lib.rs b/crates/renzora_scene/src/lib.rs
-index fa0a654..6625072 100644
+index fa0a654..78f36c7 100644
 --- a/crates/renzora_scene/src/lib.rs
 +++ b/crates/renzora_scene/src/lib.rs
-@@ -442,13 +442,53 @@ fn stamp_orbit_on_scene_camera(world: &mut World) {
+@@ -442,13 +442,116 @@ fn stamp_orbit_on_scene_camera(world: &mut World) {
      }
  }
  
-+/// Play saves the current scene without going through the Save or Save As
-+/// systems. Include the live editor view here too, since loading consumed it.
++/// An asset tab leaves a scene live, including an untitled scene. Neither
++/// the asset filename nor the last saved scene is a safe write target.
++fn play_document(world: &mut World) -> Result<(u64, Option<String>), String> {
++    if world.contains_resource::<TabSwitchRequest>() {
++        return Err("Wait for the scene to finish opening.".into());
++    }
++    let unavailable = "Select the scene tab before starting Play.";
++    let mut tabs = world.get_resource_mut::<DocumentTabState>().ok_or(unavailable)?;
++    let active = tabs.active_tab;
++    let index = if tabs.active_tab().ok_or(unavailable)?.kind == DocTabKind::Scene {
++        active
++    } else {
++        tabs.find_mru_scene_tab().ok_or(unavailable)?
++    };
++    let scene = &tabs.tabs[index];
++    let path = scene.scene_path.clone().filter(|p| !p.is_empty());
++    if index != active && path.is_none() {
++        return Err("Select and save the untitled scene before starting Play.".into());
++    }
++    Ok((scene.id, path))
++}
++
++#[test]
++fn play_uses_the_live_scene_and_never_an_asset_or_a_previous_file() {
++    let mut world = World::new();
++    let mut tabs = DocumentTabState::default();
++    tabs.tabs[0].scene_path = Some("scenes/origins.bsn".into());
++    let new = tabs.add_tab("Untitled".into(), None);
++    let asset = tabs.add_tab_of_kind("Wood".into(), Some("wood.material".into()), DocTabKind::Material);
++    tabs.activate_tab(new);
++    let id = tabs.tabs[new].id;
++    world.insert_resource(tabs);
++    assert_eq!(play_document(&mut world).unwrap(), (id, None));
++    world.resource_mut::<DocumentTabState>().activate_tab(asset);
++    assert!(play_document(&mut world).is_err());
++    world.resource_mut::<DocumentTabState>().tabs[new].scene_path = Some("scenes/variant.bsn".into());
++    assert_eq!(play_document(&mut world).unwrap(), (id, Some("scenes/variant.bsn".into())));
++}
++
++fn save_scene_for_play(world: &mut World) -> Result<Option<String>, String> {
++    let (id, path) = play_document(world)?;
++    let Some(rel) = path else {
++        // Save As owns the native file dialog, orbit stamp and tab rename.
++        // Cancelling it must leave the previous scene and boot scene intact.
++        world.insert_resource(SaveAsSceneRequested);
++        save_as_scene_system(world);
++        let (saved_id, path) = play_document(world)?;
++        if saved_id != id || path.is_none() {
++            return Err("Save the new scene in the project to play it.".into());
++        }
++        return Ok(path);
++    };
++    let path = world.get_resource::<CurrentProject>().ok_or("Open a project first.")?
++        .resolve_path(&rel);
++    stamp_orbit_on_scene_camera(world);
++    scene_io::save_scene(world, &path)
++        .map_err(|e| format!("Could not save {}. {e}", path.display()))?;
++    if let Some(mut tabs) = world.get_resource_mut::<DocumentTabState>() {
++        if let Some(tab) = tabs.tabs.iter_mut().find(|t| t.id == id) {
++            tab.is_modified = false;
++        }
++    }
++    Ok(None)
++}
++
 +fn on_save_current_scene(_trigger: On<renzora_shell_api::SaveCurrentScene>, mut commands: Commands) {
 +    commands.queue(|world: &mut World| {
-+        stamp_orbit_on_scene_camera(world);
-+        scene_io::save_current_scene(world);
++        let result = save_scene_for_play(world);
++        world.insert_resource(renzora_viewport::play_mode::PlaySceneSave(result));
 +    });
 +}
 +
@@ -397,7 +807,7 @@ index fa0a654..6625072 100644
          world.insert_resource(orbit);
          world.entity_mut(entity).remove::<renzora_scene_api::SceneCameraOrbit>();
      }
-@@ -2787,6 +2827,7 @@ impl Plugin for ScenePlugin {
+@@ -2787,6 +2890,7 @@ impl Plugin for ScenePlugin {
              // still references them).
              .add_observer(tab_asset_cache::evict_closed_tab)
              .add_observer(toast_skipped_scene_types)
@@ -405,6 +815,39 @@ index fa0a654..6625072 100644
              // Simulate-mode scene snapshot/restore. Lives here because this is the
              // crate with both `scene_io` and `despawn_scene_entities` — restoring
              // MUST despawn the live scene before re-spawning the snapshot, exactly
+diff --git a/crates/renzora_shell/src/play_focus.rs b/crates/renzora_shell/src/play_focus.rs
+index 0626e3c..42267ae 100644
+--- a/crates/renzora_shell/src/play_focus.rs
++++ b/crates/renzora_shell/src/play_focus.rs
+@@ -192,9 +192,8 @@ pub(crate) fn play_session_clicks(
+             continue;
+         }
+         pm.request_stop = true;
+-        if *which == PlaySessionBtn::Restart {
+-            restart.0 = true;
+-        }
++        // A Stop during the gap between games also cancels the queued restart.
++        restart.0 = *which == PlaySessionBtn::Restart;
+     }
+ }
+ 
+@@ -452,13 +451,9 @@ pub(crate) fn play_focus_live(focus: Res<PlayFocus>) -> bool {
+ /// was started embedded. Embedding exists on Windows only; elsewhere the game
+ /// has its own window and the editor's layout has no reason to change.
+ fn game_embedded(world: &World) -> bool {
+-    cfg!(target_os = "windows")
+-        && world
+-            .get_resource::<renzora_project_api::PlayModeState>()
+-            .is_some_and(|p| p.game_launched)
+-        && world
+-            .get_resource::<renzora_editor_framework::EditorSettings>()
+-            .is_some_and(|s| s.embed_game)
++    world
++        .get_resource::<renzora_viewport::external_runtime::ExternalRuntime>()
++        .is_some_and(|runtime| runtime.embedded())
+ }
+ 
+ /// Enter play focus when an embedded game starts, leave it when it ends.
 diff --git a/crates/renzora_solari/src/diagnostics.rs b/crates/renzora_solari/src/diagnostics.rs
 index 29cdf04..6cf1972 100644
 --- a/crates/renzora_solari/src/diagnostics.rs
@@ -424,11 +867,39 @@ index 29cdf04..6cf1972 100644
      let settle_frames = if solari.iter().any(|s| s.denoise) {
          DENOISER_SETTLE_FRAMES
      } else {
+diff --git a/crates/renzora_undo/src/duplicate.rs b/crates/renzora_undo/src/duplicate.rs
+index 2c755fb..9d724d2 100644
+--- a/crates/renzora_undo/src/duplicate.rs
++++ b/crates/renzora_undo/src/duplicate.rs
+@@ -8,6 +8,11 @@
+ use bevy::prelude::*;
+ use renzora_editor_framework::EditorSelection;
+ 
++/// Plugins can reject a deep copy before it clones any linked entities.
++/// Returning false leaves the scene, selection and history unchanged.
++#[derive(Resource, Default)]
++pub struct DuplicateGuards(pub Vec<fn(&mut World, &[Entity]) -> bool>);
++
+ /// Deep-clone each of `sources` and everything under it, select the copies,
+ /// and record one undo step that removes them all. Returns the copies.
+ ///
+@@ -25,6 +30,11 @@ use renzora_editor_framework::EditorSelection;
+ ///   renderer children, which the copy's own components rebuild. Cloned, they
+ ///   became visible, named rows drawing a second, frozen copy of the effect.
+ pub fn duplicate_entities_with_undo(world: &mut World, sources: &[Entity]) -> Vec<Entity> {
++    if let Some(guards) = world.get_resource::<DuplicateGuards>().map(|g| g.0.clone()) {
++        if !guards.into_iter().all(|allow| allow(world, sources)) {
++            return Vec::new();
++        }
++    }
+     let skip: Vec<bevy::ecs::component::ComponentId> =
+         match world.get_resource::<renzora_physics_api::physics::PhysicsBackends>() {
+             Some(backends) => {
 diff --git a/crates/renzora_viewport/src/external_runtime.rs b/crates/renzora_viewport/src/external_runtime.rs
-index 9754d16..4d4928a 100644
+index 9754d16..17e2dc0 100644
 --- a/crates/renzora_viewport/src/external_runtime.rs
 +++ b/crates/renzora_viewport/src/external_runtime.rs
-@@ -18,10 +18,8 @@ use bevy::prelude::*;
+@@ -18,11 +18,12 @@ use bevy::prelude::*;
  use std::path::{Path, PathBuf};
  use std::process::Child;
  
@@ -439,20 +910,38 @@ index 9754d16..4d4928a 100644
 +/// Fallback only for a game in its own window. The embedded game tells the
 +/// Game panel when it has drawn, even when a cold start takes much longer.
  const PREPARE_GRACE_SECS: f32 = 2.0;
++/// Slow machines may still be compiling shaders. Offer Stop, don't time out
++/// the process or claim it has produced a frame.
++const SLOW_EMBED_SECS: f32 = 30.0;
  
  /// Which stage of the game process's life we're in.
-@@ -48,8 +46,8 @@ pub struct ExternalRuntime {
+ #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+@@ -48,7 +49,7 @@ pub struct ExternalRuntime {
      /// the whole session rather than leaving a server holding the port.
      companions: Vec<Child>,
      phase: RuntimePhase,
 -    /// Seconds spent in [`RuntimePhase::Preparing`] so far.
--    prepare_elapsed: f32,
-+    /// Elapsed time for a separate window. Embedded games wait for a frame.
-+    prepare_elapsed: Option<f32>,
++    embedded: bool,
+     prepare_elapsed: f32,
  }
  
- impl ExternalRuntime {
-@@ -70,18 +68,18 @@ impl ExternalRuntime {
+@@ -64,26 +65,44 @@ impl ExternalRuntime {
+         self.phase
+     }
+ 
++    /// Use the target passed to the running process, even if the preference
++    /// has since changed or a parent window wasn't available at launch.
++    pub fn embedded(&self) -> bool {
++        self.phase != RuntimePhase::Idle && self.embedded
++    }
++
++    pub(crate) fn slow_embed(&self) -> bool {
++        self.phase == RuntimePhase::Preparing && self.embedded && self.prepare_elapsed >= SLOW_EMBED_SECS
++    }
++
+     /// The running game's process id, which is how the editor finds the
+     /// game's window to place in the Game panel.
+     pub fn pid(&self) -> Option<u32> {
          self.child.as_ref().map(Child::id)
      }
  
@@ -471,64 +960,186 @@ index 9754d16..4d4928a 100644
 +    /// if there was no native parent window available.
 +    pub fn begin_preparing(&mut self, embedded: bool) {
          self.phase = RuntimePhase::Preparing;
--        self.prepare_elapsed = 0.0;
-+        self.prepare_elapsed = (!embedded).then_some(0.0);
++        self.embedded = embedded;
+         self.prepare_elapsed = 0.0;
      }
  
++    fn tick_preparing(&mut self, dt: f32) {
++        self.prepare_elapsed += dt;
++        if !self.embedded && self.prepare_elapsed >= PREPARE_GRACE_SECS {
++            self.phase = RuntimePhase::Running;
++        }
++    }
++
      /// Track a process that belongs to this Play session.
-@@ -236,7 +234,7 @@ pub fn spawn_runtime(
+     pub fn add_companion(&mut self, child: Child) {
+         self.companions.push(child);
+@@ -236,7 +255,6 @@ pub fn spawn_runtime(
  /// was killed (so callers can log meaningfully).
  pub fn kill_runtime(runtime: &mut ExternalRuntime) -> bool {
      runtime.phase = RuntimePhase::Idle;
 -    runtime.prepare_elapsed = 0.0;
-+    runtime.prepare_elapsed = None;
      runtime.kill_companions();
      let Some(mut child) = runtime.child.take() else {
          return false;
-@@ -262,7 +260,7 @@ pub fn runtime_child_running(runtime: Res<ExternalRuntime>) -> bool {
- /// The runtime is in its "preparing" grace window, the only phase
- /// [`advance_runtime_phase`] acts in.
+@@ -259,10 +277,9 @@ pub fn runtime_child_running(runtime: Res<ExternalRuntime>) -> bool {
+     runtime.child.is_some()
+ }
+ 
+-/// The runtime is in its "preparing" grace window, the only phase
+-/// [`advance_runtime_phase`] acts in.
++/// Don't keep ticking the resource after the slow-start warning.
  pub fn runtime_preparing(runtime: Res<ExternalRuntime>) -> bool {
 -    runtime.phase == RuntimePhase::Preparing
-+    runtime.phase == RuntimePhase::Preparing && runtime.prepare_elapsed.is_some()
++    runtime.phase == RuntimePhase::Preparing && !runtime.slow_embed()
  }
  
  /// Reap the child if it exited on its own (user closed the runtime
-@@ -291,7 +289,7 @@ pub fn poll_external_runtime(mut runtime: ResMut<ExternalRuntime>) {
+@@ -278,6 +295,9 @@ pub fn poll_external_runtime(mut runtime: ResMut<ExternalRuntime>) {
+             // own is indistinguishable from one the user closed, and the two
+             // want very different reactions.
+             match status.code() {
++                Some(0) | None if runtime.embedded() && runtime.phase == RuntimePhase::Preparing => {
++                    renzora_log_api::console_warn("PlayMode", "The game closed before its window appeared")
++                }
+                 Some(0) | None => {
+                     renzora_log_api::console_info("PlayMode", "Runtime window closed")
+                 }
+@@ -291,22 +311,21 @@ pub fn poll_external_runtime(mut runtime: ResMut<ExternalRuntime>) {
              runtime.child = None;
              runtime.kill_companions();
              runtime.phase = RuntimePhase::Idle;
 -            runtime.prepare_elapsed = 0.0;
-+            runtime.prepare_elapsed = None;
          }
          Ok(None) => {}
-         Err(_) => {
-@@ -300,7 +298,7 @@ pub fn poll_external_runtime(mut runtime: ResMut<ExternalRuntime>) {
+-        Err(_) => {
++        Err(error) => {
+             // try_wait failure is unrecoverable for this handle — drop it
+             // so we don't keep retrying every frame.
++            renzora_log_api::console_error("PlayMode", format!("Lost the game process: {error}"));
++            let _ = child.kill();
              runtime.child = None;
              runtime.kill_companions();
              runtime.phase = RuntimePhase::Idle;
 -            runtime.prepare_elapsed = 0.0;
-+            runtime.prepare_elapsed = None;
          }
      }
  }
-@@ -317,8 +315,9 @@ pub fn advance_runtime_phase(time: Res<Time>, mut runtime: ResMut<ExternalRuntim
+ 
+-/// Tick the "preparing" grace timer and flip to [`RuntimePhase::Running`]
+-/// once it elapses.
++/// Only a separate window graduates from Preparing based on elapsed time.
+ pub fn advance_runtime_phase(time: Res<Time>, mut runtime: ResMut<ExternalRuntime>) {
+     if runtime.phase != RuntimePhase::Preparing {
+         return;
+@@ -317,9 +336,9 @@ pub fn advance_runtime_phase(time: Res<Time>, mut runtime: ResMut<ExternalRuntim
          runtime.phase = RuntimePhase::Idle;
          return;
      }
 -    runtime.prepare_elapsed += time.delta_secs();
 -    if runtime.prepare_elapsed >= PREPARE_GRACE_SECS {
-+    let Some(elapsed) = runtime.prepare_elapsed.as_mut() else { return };
-+    *elapsed += time.delta_secs();
-+    if *elapsed >= PREPARE_GRACE_SECS {
-         runtime.phase = RuntimePhase::Running;
+-        runtime.phase = RuntimePhase::Running;
++    runtime.tick_preparing(time.delta_secs());
++    if runtime.slow_embed() {
++        renzora_log_api::console_warn("PlayMode", "Still waiting for the embedded window. Stop and retry with Embed Game in Editor disabled to open a separate window.");
      }
  }
+ 
+@@ -369,3 +388,32 @@ pub fn kill_on_app_exit(
+     info!("[exit] fast exit (code {code})");
+     renzora_shell_api::exit_now(code);
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn slow_embedded_launch_stays_preparing_until_shown_and_resets_on_stop() {
++        let mut runtime = ExternalRuntime::default();
++        runtime.begin_preparing(true);
++        runtime.tick_preparing(SLOW_EMBED_SECS + 1.0);
++        assert!(runtime.slow_embed());
++        assert_eq!(runtime.phase(), RuntimePhase::Preparing);
++        kill_runtime(&mut runtime);
++        assert!(!runtime.embedded());
++        assert!(!runtime.slow_embed());
++        runtime.begin_preparing(true);
++        assert!(!runtime.slow_embed());
++        assert_eq!(runtime.phase(), RuntimePhase::Preparing);
++    }
++
++    #[test]
++    fn separate_window_keeps_the_alpha8_grace_period() {
++        let mut runtime = ExternalRuntime::default();
++        runtime.begin_preparing(false);
++        assert!(!runtime.embedded());
++        runtime.tick_preparing(PREPARE_GRACE_SECS);
++        assert_eq!(runtime.phase(), RuntimePhase::Running);
++    }
++}
 diff --git a/crates/renzora_viewport/src/game_panel.rs b/crates/renzora_viewport/src/game_panel.rs
-index 4d5dfc6..97bc91f 100644
+index 4d5dfc6..881ef78 100644
 --- a/crates/renzora_viewport/src/game_panel.rs
 +++ b/crates/renzora_viewport/src/game_panel.rs
-@@ -212,7 +212,6 @@ fn place_game_window(
+@@ -140,11 +140,19 @@ fn build(commands: &mut Commands, fonts: &EmberFonts) -> Entity {
+         ))
+         .id();
+     bind_text(commands, label, |w| {
+-        let phase = w
+-            .get_resource::<ExternalRuntime>()
+-            .map(|r| r.phase())
+-            .unwrap_or_default();
+-        let embed = w.get_resource::<EditorSettings>().is_some_and(|s| s.embed_game);
++        let runtime = w.get_resource::<ExternalRuntime>();
++        if runtime.is_some_and(ExternalRuntime::slow_embed) {
++            return renzora_lang_api::t_or(
++                "game_panel.waiting_for_window",
++                "Still waiting for the game window.\nYou can Stop and check the Console.",
++            );
++        }
++        let phase = runtime.map(ExternalRuntime::phase).unwrap_or_default();
++        let embed = if phase == RuntimePhase::Idle {
++            w.get_resource::<EditorSettings>().is_some_and(|s| s.embed_game)
++        } else {
++            runtime.is_some_and(ExternalRuntime::embedded)
++        };
+         let key = match (phase, embed && EMBED_SUPPORTED) {
+             (RuntimePhase::Idle, true) => "game_panel.idle",
+             (RuntimePhase::Idle, false) if !EMBED_SUPPORTED => "game_panel.unsupported",
+@@ -182,20 +190,16 @@ type Floating = Or<(With<OverlaySurface>, With<ModalSurface>)>;
+ fn place_game_window(
+     mut runtime: ResMut<ExternalRuntime>,
+     mut state: ResMut<GameEmbedState>,
+-    settings: Option<Res<EditorSettings>>,
+     dock: Option<Res<renzora_ui::dock::Dock>>,
+     fixed: Option<Res<renzora_ui::dock::FixedDock>>,
+     surfaces: Query<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility), With<GameSurface>>,
+     overlays: Query<EditorSurface, Floating>,
+     windows: Query<&bevy::window::RawHandleWrapper, With<bevy::window::PrimaryWindow>>,
+ ) {
+-    let Some(pid) = runtime.pid() else {
++    let Some(pid) = runtime.pid().filter(|_| EMBED_SUPPORTED && runtime.embedded()) else {
+         *state = GameEmbedState::default();
+         return;
+     };
+-    if !EMBED_SUPPORTED || !settings.is_some_and(|s| s.embed_game) {
+-        return;
+-    }
+     let Ok(editor) = windows.single() else { return };
+     let raw_window_handle::RawWindowHandle::Win32(editor) = editor.get_window_handle() else {
+         return;
+@@ -203,7 +207,8 @@ fn place_game_window(
+     let editor = editor.hwnd.get();
+ 
+     let hwnd = match state.hwnd {
+-        Some(hwnd) if win32::is_window(hwnd) => hwnd,
++        // Stop and replay can happen between placements. HWNDs are reusable.
++        Some(hwnd) if win32::belongs_to(hwnd, editor, pid) => hwnd,
+         _ => {
+             state.placed = None;
+             let Some(hwnd) = win32::find_child_of_process(editor, pid) else {
+@@ -212,7 +217,6 @@ fn place_game_window(
              };
              state.hwnd = Some(hwnd);
              state.holes = Default::default();
@@ -536,31 +1147,157 @@ index 4d5dfc6..97bc91f 100644
              hwnd
          }
      };
-@@ -231,6 +230,9 @@ fn place_game_window(
-     // then the panel's own black stands in, and the window is still placed so
-     // it appears at the right size.
-     let drawn = win32::has_drawn(hwnd);
-+    if drawn && runtime.phase() == RuntimePhase::Preparing {
+@@ -250,7 +254,13 @@ fn place_game_window(
+     // spilling over the panels beside the Game panel, with a black gap where
+     // it fell short. Two cheap reads a frame keep it where the panel is.
+     let drifted = over_panel && win32::client_rect_in(hwnd, editor).is_some_and(|actual| actual != rect);
+-    if state.placed != Some((rect, shown)) || drifted {
++    // SWP_ASYNCWINDOWPOS queues the visibility change on the game thread.
++    // Only clear the progress indicator once Windows confirms it took effect.
++    let visible = win32::visible(hwnd);
++    if shown && visible && runtime.phase() == RuntimePhase::Preparing {
 +        runtime.mark_running();
 +    }
-     let over_panel = tab_shown && surface.is_some();
-     let (rect, shown) = match surface {
-         Some((node, transform, _)) if tab_shown => {
++    if state.placed != Some((rect, shown)) || drifted || visible != shown {
+         state.placed = Some((rect, shown));
+         win32::place(hwnd, rect, shown);
+     }
+@@ -302,7 +312,7 @@ mod win32 {
+         ) -> i32;
+         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+         fn GetParent(hwnd: isize) -> isize;
+-        fn IsWindow(hwnd: isize) -> i32;
++        fn IsWindowVisible(hwnd: isize) -> i32;
+         fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+         fn SetWindowRgn(hwnd: isize, region: isize, redraw: i32) -> i32;
+         fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+@@ -405,11 +415,7 @@ mod win32 {
+         // SAFETY: `lparam` is the `&mut Search` passed to `EnumChildWindows`
+         // below, alive for the whole enumeration.
+         let search = unsafe { &mut *(lparam as *mut Search) };
+-        let mut pid = 0u32;
+-        // SAFETY: `hwnd` comes from the enumeration and `pid` is a valid out
+-        // pointer.
+-        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+-        if pid == search.pid && unsafe { GetParent(hwnd) } == search.parent {
++        if belongs_to(hwnd, search.parent, search.pid) {
+             search.found = hwnd;
+             return 0;
+         }
+@@ -429,9 +435,18 @@ mod win32 {
+         (search.found != 0).then_some(search.found)
+     }
+ 
+-    pub fn is_window(hwnd: isize) -> bool {
+-        // SAFETY: `IsWindow` accepts any value and only reports on it.
+-        unsafe { IsWindow(hwnd) != 0 }
++    pub fn belongs_to(hwnd: isize, parent: isize, pid: u32) -> bool {
++        let mut owner = 0;
++        // SAFETY: the functions read the handle and fail on a stale window.
++        // The out pointer is valid until GetWindowThreadProcessId returns.
++        unsafe {
++            GetWindowThreadProcessId(hwnd, &mut owner) != 0 && owner == pid && GetParent(hwnd) == parent
++        }
++    }
++
++    pub fn visible(hwnd: isize) -> bool {
++        // SAFETY: a read-only check that returns false for stale handles.
++        unsafe { IsWindowVisible(hwnd) != 0 }
+     }
+ 
+     /// Move the game's window to `rect` (editor client pixels) and show or
+@@ -462,7 +477,10 @@ mod win32 {
+     pub fn find_child_of_process(_parent: isize, _pid: u32) -> Option<isize> {
+         None
+     }
+-    pub fn is_window(_hwnd: isize) -> bool {
++    pub fn belongs_to(_hwnd: isize, _parent: isize, _pid: u32) -> bool {
++        false
++    }
++    pub fn visible(_hwnd: isize) -> bool {
+         false
+     }
+     pub fn client_rect_in(_hwnd: isize, _parent: isize) -> Option<IRect> {
 diff --git a/crates/renzora_viewport/src/play_mode.rs b/crates/renzora_viewport/src/play_mode.rs
-index bb3b8ee..fa6c698 100644
+index bb3b8ee..f126555 100644
 --- a/crates/renzora_viewport/src/play_mode.rs
 +++ b/crates/renzora_viewport/src/play_mode.rs
-@@ -139,6 +139,9 @@ pub fn handle_play_mode_transitions(world: &mut World) {
+@@ -39,6 +39,25 @@ pub fn play_request_pending(play: Option<Res<PlayModeState>>) -> bool {
+     play.is_some_and(|p| p.request_play || p.request_stop || p.request_simulate || p.request_pause)
+ }
+ 
++/// Synchronous acknowledgement of SaveCurrentScene. A newly named scene
++/// supplies its actual project path to Play Current Scene.
++#[derive(Resource)]
++pub struct PlaySceneSave(pub Result<Option<String>, String>);
++
++fn save_before_play(world: &mut World, scene: &mut Option<String>) -> Result<(), String> {
++    world.remove_resource::<PlaySceneSave>();
++    world.trigger(renzora_shell_api::SaveCurrentScene);
++    // The save observer queues its write. A stale scene on disk is not a
++    // successful save, even if it exists and the project can run it.
++    world.flush();
++    let saved = world.remove_resource::<PlaySceneSave>()
++        .ok_or("Scene saving is unavailable. Open a scene and try again.")?.0?;
++    if let (Some(_), Some(new_path)) = (scene.as_ref(), saved) {
++        *scene = Some(new_path);
++    }
++    Ok(())
++}
++
+ /// Handles Play/Stop requests each frame.
+ ///
+ /// While the game is running, *every* request means Stop. That keeps a second
+@@ -54,7 +73,7 @@ pub fn handle_play_mode_transitions(world: &mut World) {
+     let requested_stop = std::mem::take(&mut play_mode.request_stop);
+     let requested_simulate = std::mem::take(&mut play_mode.request_simulate);
+     // "Play this scene": which scene to start in, when not the boot scene.
+-    let play_scene = play_mode.play_scene.take();
++    let mut play_scene = play_mode.play_scene.take();
+     play_mode.request_pause = false;
+     let simulating = play_mode.is_simulating();
+ 
+@@ -92,9 +111,9 @@ pub fn handle_play_mode_transitions(world: &mut World) {
+         }
+         return;
+     }
+-    if !requested_play {
+-        // A Stop while Play was waiting for scripts cancels the wait.
+-        world.remove_resource::<WaitingForScripts>();
++    if requested_stop || !requested_play {
++        // A queued Play and Stop can land in the same editor frame.
++        // Never launch a new process after the user cancelled.
+         return;
+     }
+ 
+@@ -138,7 +157,14 @@ pub fn handle_play_mode_transitions(world: &mut World) {
+ 
      // The game reads the scene from disk, so unsaved edits would otherwise be
      // invisible to it.
-     world.trigger(renzora_shell_api::SaveCurrentScene);
-+    // The save observer queues its write. Finish it before the child reads
-+    // the scene, including when this is a restart.
-+    world.flush();
+-    world.trigger(renzora_shell_api::SaveCurrentScene);
++    if let Err(reason) = save_before_play(world, &mut play_scene) {
++        let message = format!("Play cancelled. {reason}");
++        console_warn("PlayMode", &message);
++        if let Some(mut notices) = world.get_resource_mut::<renzora_shell_api::Toasts>() {
++            notices.warning(message);
++        }
++        return;
++    }
  
      console_info(
          "PlayMode",
-@@ -195,7 +198,7 @@ pub fn handle_play_mode_transitions(world: &mut World) {
+@@ -162,10 +188,6 @@ pub fn handle_play_mode_transitions(world: &mut World) {
+     // join a server running a different level.
+     if let Some(scene) = &play_scene {
+         session.with_scene(scene);
+-        console_info("PlayMode", format!("Playing {scene} instead of the boot scene"));
+-    }
+-    if let Some(mut play_mode) = world.get_resource_mut::<PlayModeState>() {
+-        play_mode.playing_scene = play_scene.clone();
+     }
+ 
+     // A dedicated server first, so it is listening by the time the game asks.
+@@ -195,9 +217,15 @@ pub fn handle_play_mode_transitions(world: &mut World) {
          Ok(child) => {
              if let Some(mut runtime) = world.get_resource_mut::<ExternalRuntime>() {
                  replace_child(&mut runtime, child);
@@ -568,8 +1305,16 @@ index bb3b8ee..fa6c698 100644
 +                runtime.begin_preparing(embed_parent.is_some());
                  runtime.add_companions(server);
              }
++            if let Some(scene) = &play_scene {
++                console_info("PlayMode", format!("Playing {scene} instead of the boot scene"));
++            }
++            if let Some(mut play_mode) = world.get_resource_mut::<PlayModeState>() {
++                play_mode.playing_scene = play_scene;
++            }
              if embed_parent.is_some() {
-@@ -252,8 +255,8 @@ fn stop_simulate(world: &mut World) {
+                 show_game_panel(world);
+             }
+@@ -252,8 +280,8 @@ fn stop_simulate(world: &mut World) {
      renzora_log_api::console_info("PlayMode", "Simulation stopped; scene restored");
  }
  
@@ -580,7 +1325,7 @@ index bb3b8ee..fa6c698 100644
  ///
  /// Adding the tab must also arm [`DockDirty`](renzora_ui::dock::DockDirty).
  /// Without it the tree said the Game tab was the active one while the UI was
-@@ -264,6 +267,14 @@ fn show_game_panel(world: &mut World) {
+@@ -264,6 +292,14 @@ fn show_game_panel(world: &mut World) {
      use crate::game_panel::GAME_PANEL_ID;
      use renzora_ui::dock::{Dock, DockDirty, FixedDock, FocusPanelRequest};
  
@@ -595,16 +1340,66 @@ index bb3b8ee..fa6c698 100644
      let present = world
          .get_resource::<Dock>()
          .is_some_and(|d| d.tree.contains_panel(GAME_PANEL_ID))
-@@ -335,8 +346,40 @@ impl PlaySession {
+@@ -335,8 +371,90 @@ impl PlaySession {
  
  #[cfg(test)]
  mod tests {
 -    use super::PlaySession;
-+    use super::{show_game_panel, PlaySession};
++    use super::{handle_play_mode_transitions, show_game_panel, PlayModeState, PlaySession, WaitingForScripts};
 +    use bevy::prelude::World;
      use renzora_project_api::{NetworkProjectConfig, PlayNetworkMode};
 +    use renzora_ui::dock::{Dock, DockDirty, DockTree, FocusPanelRequest};
 +    use renzora_ui::workspace::WorkspaceSwitch;
++
++    #[test]
++    fn play_requires_its_own_successful_save_and_uses_the_new_scene_path() {
++        use super::{PlaySceneSave, save_before_play};
++        use bevy::prelude::{Commands, On};
++        use renzora_shell_api::SaveCurrentScene;
++
++        let mut world = World::new();
++        let mut current = Some("scenes/old.bsn".to_owned());
++        world.insert_resource(PlaySceneSave(Ok(None)));
++        assert!(save_before_play(&mut world, &mut current).is_err());
++        world.add_observer(|_: On<SaveCurrentScene>, mut commands: Commands| {
++            commands.insert_resource(PlaySceneSave(Err("write failed".into())));
++        });
++        assert_eq!(save_before_play(&mut world, &mut current).unwrap_err(), "write failed");
++        assert_eq!(current.as_deref(), Some("scenes/old.bsn"));
++
++        let mut world = World::new();
++        world.add_observer(|_: On<SaveCurrentScene>, mut commands: Commands| {
++            commands.insert_resource(PlaySceneSave(Ok(Some("scenes/new.bsn".into()))));
++        });
++        save_before_play(&mut world, &mut current).unwrap();
++        assert_eq!(current.as_deref(), Some("scenes/new.bsn"));
++        let mut boot = None;
++        save_before_play(&mut world, &mut boot).unwrap();
++        assert_eq!(boot, None);
++    }
++
++    #[test]
++    fn stop_cancels_a_queued_scene_launch_before_or_during_a_build() {
++        for waiting in [false, true] {
++            let mut world = World::new();
++            world.insert_resource(PlayModeState {
++                request_play: true,
++                request_stop: true,
++                play_scene: Some("scenes/test.bsn".into()),
++                ..Default::default()
++            });
++            let mut scripts = renzora_project_api::ScriptBuilds::default();
++            scripts.pending = true;
++            world.insert_resource(scripts);
++            if waiting {
++                world.insert_resource(WaitingForScripts);
++            }
++            handle_play_mode_transitions(&mut world);
++            assert!(!world.contains_resource::<WaitingForScripts>());
++            let pm = world.resource::<PlayModeState>();
++            assert!(!pm.request_play && !pm.request_stop && pm.play_scene.is_none());
++        }
++    }
 +
 +    #[test]
 +    fn embedded_play_leaves_the_shells_editing_layout_intact() {

@@ -25,6 +25,7 @@ bevy_input = { path = "../../bevy/crates/bevy_input", features = ["serialize"] }
 renzora_scene_api = { path = "../api/renzora_scene_api" }
 renzora_audio_api = { path = "../api/renzora_audio_api" }
 renzora_physics_api = { path = "../api/renzora_physics_api" }
+renzora_platform_api = { path = "../api/renzora_platform_api" }
 renzora_project_api = { path = "../api/renzora_project_api" }
 origins_dlss = { path = "../../vendor/origins_dlss" }
 avian3d = { path = "../../vendor/avian3d", default-features = false, features = ["3d", "parry-f32", "collider-from-mesh", "parallel", "enhanced-determinism", "xpbd_joints"] }

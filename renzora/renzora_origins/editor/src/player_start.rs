@@ -4,11 +4,20 @@ use bevy::prelude::*;
 use renzora_editor_api::{
     AppEditorExt, EditorSelection, FieldDef, FieldType, FieldValue, InspectorEntry,
 };
-use renzora_origins::{PlayerStart, assets::GameDefinition};
+use renzora_origins::{
+    PlayerStart,
+    assets::GameDefinition,
+    navigation::authoring::{MapCollision, PlayerStartWatch},
+    spawn::{heading as yaw, validate},
+};
 use renzora_project_api::PlayModeState;
 use renzora_shell_api::undo::{UndoContext, UndoStacks};
 
 pub(super) fn install(app: &mut App) {
+    app.init_resource::<StartCheck>().add_systems(
+        PostUpdate,
+        check_selected.after(TransformSystems::Propagate),
+    );
     app.register_inspector(InspectorEntry {
         type_id: "origins.player_start",
         display_name: "Player Start",
@@ -38,22 +47,40 @@ pub(super) fn install(app: &mut App) {
                 get_fn: |w, e| {
                     let text = match yaw(w.get::<GlobalTransform>(e)?) {
                         Some(angle) => format!("{:.1}° around Y", angle.to_degrees()),
-                        None => "Check parent scale".into(),
+                        None => "Check rotation and scale".into(),
                     };
                     Some(FieldValue::ReadOnly(text))
                 },
                 set_fn: |_, _, _| {},
             },
             FieldDef {
-                name: "Controls",
+                name: "Play start",
                 field_type: FieldType::ReadOnly,
                 get_fn: |w, e| {
-                    Some(FieldValue::ReadOnly(if unique(w, e) {
-                        "W moves feet · E turns Y".into()
+                    let status = if !unique(w, e) {
+                        "Using export · keep one start".into()
                     } else {
-                        "Keep one player start".into()
-                    }))
+                        match w.get_resource::<StartCheck>()?.get(e) {
+                            None => "Checking…".into(),
+                            Some(Err(reason)) => format!("Using export · {reason}"),
+                            Some(Ok(feet)) => {
+                                let y = w.get::<GlobalTransform>(e)?.translation().y;
+                                if (feet.y - y).abs() > 1e-3 {
+                                    format!("Ready at Y {:.3}", feet.y)
+                                } else {
+                                    "Ready".into()
+                                }
+                            }
+                        }
+                    };
+                    Some(FieldValue::ReadOnly(status))
                 },
+                set_fn: |_, _, _| {},
+            },
+            FieldDef {
+                name: "Controls",
+                field_type: FieldType::ReadOnly,
+                get_fn: |_, _| Some(FieldValue::ReadOnly("W moves feet · E turns Y".into())),
                 set_fn: |_, _, _| {},
             },
             FieldDef {
@@ -87,7 +114,51 @@ pub(super) fn install(app: &mut App) {
                 ..default()
             },
         )
-        .add_systems(PostUpdate, draw.after(TransformSystems::Propagate));
+        .add_systems(PostUpdate, draw.after(check_selected));
+    }
+}
+
+/// Transient feedback for the selected marker. Keep validation out of scene
+/// serialization, native transform history, and the inspector's field getters.
+#[derive(Resource, Default)]
+struct StartCheck(Option<(Entity, Result<Vec3, String>)>);
+
+impl StartCheck {
+    fn get(&self, entity: Entity) -> Option<&Result<Vec3, String>> {
+        self.0
+            .as_ref()
+            .filter(|(e, _)| *e == entity)
+            .map(|(_, result)| result)
+    }
+}
+
+fn check_selected(
+    selected: Option<Res<EditorSelection>>,
+    starts: Query<(Entity, Ref<GlobalTransform>), With<PlayerStart>>,
+    game: Option<Res<GameDefinition>>,
+    collision: MapCollision,
+    mut watch: Local<PlayerStartWatch>,
+    mut check: ResMut<StartCheck>,
+) {
+    let current = starts
+        .single()
+        .ok()
+        .filter(|(e, _)| selected.as_ref().and_then(|s| s.get()) == Some(*e));
+    let (Some((entity, at)), Some(game)) = (current, game) else {
+        if check.0.is_some() {
+            check.0 = None;
+        }
+        return;
+    };
+    if collision.player_start_changed(&mut watch)
+        || check.get(entity).is_none()
+        || at.is_changed()
+        || game.is_changed()
+    {
+        check.0 = Some((
+            entity,
+            validate(&at, &game, &collision).map(|(feet, _)| feet),
+        ));
     }
 }
 
@@ -107,10 +178,6 @@ fn rotation(at: &GlobalTransform) -> Option<Quat> {
         return None;
     }
     Some(at.rotation())
-}
-
-fn yaw(at: &GlobalTransform) -> Option<f32> {
-    Some(rotation(at)?.to_euler(EulerRot::YXZ).0)
 }
 
 fn reset_pose(world: &World, entity: Entity) -> Option<Transform> {
@@ -133,7 +200,11 @@ fn reset_pose(world: &World, entity: Entity) -> Option<Transform> {
 }
 
 fn local_pose(parent: GlobalTransform, scale: Vec3, feet: Vec3, heading: f32) -> Option<Transform> {
-    if !feet.is_finite() || !heading.is_finite() || !scale.cmpgt(Vec3::ZERO).all() {
+    if !feet.is_finite()
+        || !heading.is_finite()
+        || !scale.is_finite()
+        || !scale.cmpgt(Vec3::ZERO).all()
+    {
         return None;
     }
     let target = Quat::from_rotation_y(heading);
@@ -163,6 +234,7 @@ struct SpawnGuide;
 fn draw(
     mut lines: Gizmos<SpawnGuide>,
     selected: Res<EditorSelection>,
+    check: Res<StartCheck>,
     starts: Query<(Entity, &GlobalTransform, &InheritedVisibility), With<PlayerStart>>,
 ) {
     let Ok((entity, at, visible)) = starts.single() else {
@@ -173,12 +245,19 @@ fn draw(
     }
     let Some(heading) = yaw(at) else { return };
     let feet = at.translation();
-    let green = Color::srgb(0.46, 0.94, 0.60);
+    if !feet.is_finite() {
+        return;
+    }
+    let color = match check.get(entity) {
+        Some(Ok(_)) => Color::srgb(0.46, 0.94, 0.60),
+        Some(Err(_)) => Color::srgb(1., 0.32, 0.24),
+        None => Color::srgb(1., 0.78, 0.28),
+    };
     let floor = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-    lines.circle(Isometry3d::new(feet, floor), 0.25, green);
+    lines.circle(Isometry3d::new(feet, floor), 0.25, color);
     let forward = Quat::from_rotation_y(heading) * Vec3::NEG_Z;
     lines
-        .arrow(feet, feet + forward, green)
+        .arrow(feet, feet + forward, color)
         .with_tip_length(0.18);
 }
 

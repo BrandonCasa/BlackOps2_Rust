@@ -301,6 +301,7 @@ fn rebuild(
     menu: Res<ControlMenu>,
     font: Res<MenuFont>,
     settings: Res<ControlSettings>,
+    store: Res<SettingsStore>,
     roots: Query<Entity, With<MenuRoot>>,
     cameras: Query<Entity, With<crate::rendering::display::GameUiCamera>>,
     mut built: Local<Option<u64>>,
@@ -401,7 +402,9 @@ fn rebuild(
                     });
                 }
                 if menu.tab==Some(Tab::Graphics) {
-                    let hint = if std::env::var_os("ORIGINS_RENDERER").is_some() {
+                    let hint = if store.path.is_none() && store.error.is_none() {
+                        "Set ray tracing in Origins Preview and DLSS in Play Game."
+                    } else if std::env::var_os("ORIGINS_RENDERER").is_some() {
                         "ORIGINS_RENDERER overrides the saved ray tracing preset."
                     } else {
                         "Restart the application to apply ray tracing and DLSS changes."
@@ -788,6 +791,8 @@ fn labels(
                 action.label(),
                 menu.notice
             )
+        } else if store.path.is_none() && store.error.is_none() && menu.notice.is_empty() {
+            "Settings and achievements last only for this play session.".into()
         } else {
             store.error.clone().unwrap_or_else(|| menu.notice.clone())
         };

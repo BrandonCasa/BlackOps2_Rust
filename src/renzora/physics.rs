@@ -45,6 +45,11 @@ mod meshes;
 #[derive(Component)]
 struct CommandForce;
 
+/// Only a fallback static body may be replaced when its collider is moved
+/// under an authored body. Explicit bodies must retain their own settings.
+#[derive(Component)]
+struct ImplicitStatic;
+
 fn has_body_ancestor(
     entity: Entity,
     bodies: &Query<(), With<PhysicsBodyData>>,
@@ -279,6 +284,7 @@ type BodyParts = (
         MaxAngularSpeed,
         SleepingDisabled,
         BodyAsleep,
+        ImplicitStatic,
     ),
 );
 
@@ -455,7 +461,7 @@ struct HeightfieldPart(Entity);
 
 /// On a chunk: the [`HeightfieldPart`] carrying its collider.
 #[derive(Component)]
-struct HeightfieldChild(Entity);
+pub(crate) struct HeightfieldChild(pub(crate) Entity);
 
 /// Take away an entity's heightfield child, if it has one.
 fn drop_heightfield_child(commands: &mut Commands, entity: Entity) {
@@ -524,7 +530,7 @@ fn remove_dropped_bodies(
                 e.try_remove::<BodyParts>();
                 // A collider left behind is still solid; see `has_body_ancestor`.
                 if colliders.contains(entity) && !has_body_ancestor(entity, &has_body, &parents) {
-                    e.try_insert(RigidBody::Static);
+                    e.try_insert((RigidBody::Static, ImplicitStatic));
                 }
             }
         }
@@ -559,33 +565,70 @@ fn sync_bodies(
             Or<(Added<RuntimePhysics>, Changed<PhysicsBodyData>)>,
         ),
     >,
-    new_colliders: Query<
-        Entity,
+    shape_only: Query<
         (
-            Added<RuntimePhysics>,
+            Entity,
+            Has<RigidBody>,
+            Has<ImplicitStatic>,
+            Option<&HeightfieldChild>,
+        ),
+        (
+            With<RuntimePhysics>,
             Without<RuntimePhysics2d>,
             With<CollisionShapeData>,
             Without<PhysicsBodyData>,
         ),
     >,
+    attached: Query<Option<&ColliderOf>, With<Collider>>,
     all_bodies: Query<(), With<PhysicsBodyData>>,
     parents: Query<&ChildOf>,
 ) {
     for (entity, body) in &bodies {
         insert_body(&mut commands, entity, body);
     }
-    // A child collider belongs to the ancestor's body. Only standalone
-    // colliders need an explicit static body.
-    for entity in &new_colliders {
-        if !has_body_ancestor(entity, &all_bodies, &parents) {
-            commands.entity(entity).try_insert(RigidBody::Static);
+    // Reparenting an existing group, or adding/removing a body above it,
+    // changes ownership without changing any data on the shape itself.
+    // Only authored shape-only entities need this check, never baked meshes.
+    for (entity, has_body, implicit, field) in &shape_only {
+        if has_body && !implicit {
+            continue;
+        }
+        let collider = field.map_or(entity, |child| child.0);
+        let Some(body) = parents
+            .iter_ancestors(entity)
+            .find(|&e| all_bodies.contains(e))
+        else {
+            if !has_body {
+                // A detached group can leave the collider's own ChildOf
+                // unchanged. Force Avian to recalculate its relative scale.
+                if matches!(attached.get(collider), Ok(Some(_))) {
+                    commands
+                        .entity(collider)
+                        .try_remove::<(ColliderOf, ColliderTransform)>();
+                }
+                commands
+                    .entity(entity)
+                    .try_insert((RigidBody::Static, ImplicitStatic));
+            }
+            continue;
+        };
+        if implicit {
+            commands.entity(entity).try_remove::<BodyParts>();
+        }
+        // Avian clears ColliderOf when the old body is removed. Re-attach
+        // explicitly even when the hierarchy edit was on an ancestor.
+        if let Ok(owner) = attached.get(collider)
+            && (implicit || owner.is_none_or(|old| old.body != body))
+        {
+            commands.entity(collider).try_insert(ColliderOf { body });
         }
     }
 }
 
 fn insert_body(commands: &mut Commands, entity: Entity, body: &PhysicsBodyData) {
     let mut e = commands.entity(entity);
-    e.try_insert(body_parts(body));
+    e.try_remove::<ImplicitStatic>()
+        .try_insert(body_parts(body));
     if body.ccd {
         e.try_insert(SweptCcd::default());
     } else {
@@ -631,7 +674,9 @@ fn sync_colliders(
             match body {
                 Some(body) => insert_body(&mut commands, entity, body),
                 None if !has_body_ancestor(entity, &all_bodies, &parents) => {
-                    commands.entity(entity).try_insert(RigidBody::Static);
+                    commands
+                        .entity(entity)
+                        .try_insert((RigidBody::Static, ImplicitStatic));
                 }
                 None => {}
             }
@@ -684,6 +729,9 @@ fn sync_colliders(
             drop_heightfield_child(&mut commands, entity);
         }
         let Some(collider) = placed_collider(resolved) else {
+            // An invalid replacement must not leave the previous solid in
+            // the simulation while the author repairs the shape.
+            commands.entity(entity).try_remove::<ColliderParts>();
             continue;
         };
         let mut e = commands.entity(entity);
@@ -1198,6 +1246,105 @@ mod tests {
     }
 
     #[test]
+    fn authored_shape_follows_a_reparented_group_and_detaches_as_static() {
+        let mut app = scene_app(true);
+        app.world_mut().resource_mut::<PhysicsSettings>().gravity = Vec3::ZERO;
+        let world = app.world_mut();
+        let actor = world
+            .spawn((
+                RuntimePhysics,
+                PhysicsBodyData::default(),
+                Transform::from_xyz(8., 0., 0.),
+            ))
+            .id();
+        let group = world.spawn(Transform::IDENTITY).id();
+        let shape = world
+            .spawn((
+                ChildOf(group),
+                Transform::from_scale(Vec3::splat(2.)),
+                RuntimePhysics,
+                CollisionShapeData::sphere(1.),
+                ResolvedCollider::new(ResolvedShape::Sphere { radius: 1. }),
+            ))
+            .id();
+        let ray = |app: &App, x| {
+            PhysicsBackends::cast_one(
+                app.world(),
+                Cast::ray(PhysicsDim::D3, Vec3::new(x, 5., 0.), Vec3::NEG_Y, 10.),
+            )
+        };
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().get::<RigidBody>(shape),
+            Some(&RigidBody::Static)
+        );
+        assert!((ray(&app, 0.).unwrap().distance - 3.).abs() < 1e-4);
+        app.world_mut().entity_mut(group).insert(ChildOf(actor));
+        for _ in 0..3 {
+            app.update();
+        }
+        assert!(app.world().get::<RigidBody>(shape).is_none());
+        assert_eq!(app.world().get::<ColliderOf>(shape).unwrap().body, actor);
+        assert!(ray(&app, 0.).is_none());
+        assert!((ray(&app, 8.).unwrap().distance - 3.).abs() < 1e-4);
+        app.world_mut().entity_mut(group).remove::<ChildOf>();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(
+            app.world().get::<RigidBody>(shape),
+            Some(&RigidBody::Static)
+        );
+        assert_eq!(app.world().get::<ColliderOf>(shape).unwrap().body, shape);
+        assert!(ray(&app, 8.).is_none());
+        assert!((ray(&app, 0.).unwrap().distance - 3.).abs() < 1e-4);
+    }
+
+    #[test]
+    fn adding_and_removing_a_body_on_an_existing_ancestor_rebinds_the_shape() {
+        let mut app = scene_app(true);
+        let group = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, RuntimePhysics))
+            .id();
+        let shape = app
+            .world_mut()
+            .spawn((
+                ChildOf(group),
+                Transform::IDENTITY,
+                RuntimePhysics,
+                CollisionShapeData::sphere(1.),
+                ResolvedCollider::new(ResolvedShape::Sphere { radius: 1. }),
+            ))
+            .id();
+        app.update();
+        assert_eq!(app.world().get::<ColliderOf>(shape).unwrap().body, shape);
+        app.world_mut()
+            .entity_mut(group)
+            .insert(PhysicsBodyData::kinematic_body());
+        app.update();
+        assert_eq!(app.world().get::<ColliderOf>(shape).unwrap().body, group);
+        assert!(app.world().get::<RigidBody>(shape).is_none());
+        app.world_mut()
+            .entity_mut(group)
+            .remove::<PhysicsBodyData>();
+        app.update();
+        assert_eq!(app.world().get::<ColliderOf>(shape).unwrap().body, shape);
+        assert_eq!(
+            app.world().get::<RigidBody>(shape),
+            Some(&RigidBody::Static)
+        );
+        // A shape the 3D backend cannot resolve must not keep the old sphere.
+        app.world_mut()
+            .entity_mut(shape)
+            .insert(ResolvedCollider::new(ResolvedShape::Circle { radius: 1. }));
+        app.update();
+        assert!(app.world().get::<Collider>(shape).is_none());
+    }
+
+    #[test]
     fn editing_a_child_shape_keeps_its_scale_in_physics_queries() {
         let mut app = scene_app(true);
         let parent = app
@@ -1304,7 +1451,11 @@ mod tests {
             .id();
         let floor = app
             .world_mut()
-            .spawn((Transform::IDENTITY, RigidBody::Static, Collider::sphere(1.0)))
+            .spawn((
+                Transform::IDENTITY,
+                RigidBody::Static,
+                Collider::sphere(1.0),
+            ))
             .id();
         for _ in 0..3 {
             app.update();
@@ -1312,7 +1463,10 @@ mod tests {
         let from = Vec3::Y * 6.;
         let mut ray = Cast::ray(PhysicsDim::D3, from, Vec3::NEG_Y, 10.);
         ray.include_sensors = true;
-        assert_eq!(PhysicsBackends::cast_one(app.world(), ray).unwrap().entity, trigger);
+        assert_eq!(
+            PhysicsBackends::cast_one(app.world(), ray).unwrap().entity,
+            trigger
+        );
         app.world_mut()
             .run_system_once(move |sensors: SceneSensors, spatial: SpatialQuery| {
                 for filter in [
@@ -1320,7 +1474,9 @@ mod tests {
                     actor_solids(&sensors),
                     solids(&sensors),
                 ] {
-                    let hit = spatial.cast_ray(from, Dir3::NEG_Y, 10., false, &filter).unwrap();
+                    let hit = spatial
+                        .cast_ray(from, Dir3::NEG_Y, 10., false, &filter)
+                        .unwrap();
                     assert_eq!(hit.entity, floor);
                 }
             })

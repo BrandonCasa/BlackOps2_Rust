@@ -201,6 +201,10 @@ impl Sequence {
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         let player = command.spawn().expect("start mpv cinematic player");
+        // Stop and Restart can terminate the game without running Video::drop.
+        // Alpha8's job handle belongs to this game process, even in the editor.
+        #[cfg(all(windows, feature = "renzora"))]
+        renzora_platform_api::child_process::tie_to_editor(&player, "the Origins movie player");
         Video {
             player,
             pipe,

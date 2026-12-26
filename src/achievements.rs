@@ -11,7 +11,7 @@ pub struct Achievements {
     pending: std::collections::VecDeque<String>,
     ride_start: Option<usize>,
     ride_departed: bool,
-    path: Option<std::path::PathBuf>,
+    pub(crate) path: Option<std::path::PathBuf>,
 }
 #[derive(Default)]
 struct MatchProgress {

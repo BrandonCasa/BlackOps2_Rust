@@ -15,7 +15,9 @@ use bevy::{
     camera::primitives::Aabb, picking::mesh_picking::ray_cast::SimplifiedMesh,
     platform::collections::HashMap, prelude::*,
 };
-use renzora_physics_api::physics::{CollisionShapeData, CollisionShapeType, PhysicsSet};
+use renzora_physics_api::physics::{
+    CollisionShapeData, CollisionShapeType, PhysicsSet, ResolvedCollider,
+};
 
 pub(super) fn install_editor(app: &mut App) {
     app.add_systems(Update, editor_meshes.before(PhysicsSet::Prepare));
@@ -38,53 +40,62 @@ fn editor_meshes(
     mut sources: Query<
         (
             Entity,
-            &SimplifiedMesh,
-            &mut CollisionShapeData,
+            Has<SourceMesh>,
+            Option<&SimplifiedMesh>,
+            Option<&mut CollisionShapeData>,
             Option<&Mesh3d>,
+            Option<&BorrowedMesh>,
         ),
-        With<SourceMesh>,
+        Or<(
+            With<BorrowedMesh>,
+            (With<SourceMesh>, With<CollisionShapeData>),
+        )>,
     >,
-    borrowed: Query<(Entity, &BorrowedMesh, Option<&Mesh3d>)>,
 ) {
-    // Removing a shape, changing back to a primitive or unbinding the proxy
-    // must not remove an independently authored Mesh3d.
-    for (entity, previous, mesh) in &borrowed {
-        if mesh.is_none_or(|mesh| mesh.id() != previous.0) {
+    for (entity, proxy, source, shape, mesh, borrowed) in &mut sources {
+        let needs_mesh = shape
+            .as_ref()
+            .is_some_and(|s| s.shape_type == CollisionShapeType::Mesh);
+        let owned = borrowed.is_some_and(|b| mesh.is_some_and(|m| m.id() == b.0));
+        // Do not overwrite a separate Mesh3d attached by the author.
+        if mesh.is_some() && !owned {
+            if borrowed.is_none() {
+                continue;
+            }
             commands.entity(entity).try_remove::<BorrowedMesh>();
-        } else if !sources
-            .get(entity)
-            .is_ok_and(|(_, _, shape, _)| shape.shape_type == CollisionShapeType::Mesh)
-        {
+        } else if let Some(source) = source.filter(|_| proxy && needs_mesh) {
+            if mesh.is_some_and(|mesh| mesh.id() == source.0.id()) {
+                continue;
+            }
+            commands
+                .entity(entity)
+                .try_insert((Mesh3d(source.0.clone()), BorrowedMesh(source.0.id())));
+        } else if borrowed.is_some() {
             commands
                 .entity(entity)
                 .try_remove::<(Mesh3d, BorrowedMesh)>();
-        }
-    }
-    for (entity, source, mut shape, mesh) in &mut sources {
-        if shape.shape_type != CollisionShapeType::Mesh {
+        } else {
             continue;
         }
-        if let Some(mesh) = mesh {
-            if mesh.id() == source.0.id()
-                || !borrowed
-                    .get(entity)
-                    .is_ok_and(|(_, old, _)| old.0 == mesh.id())
-            {
-                continue;
-            }
-            // Rebinding after an undo or reload can change the source mesh
-            // without editing the shape. Ask alpha8 to resolve it again.
+        // Alpha8 re-resolves on shape changes, not Mesh3d changes. This
+        // drops the old collider while unbound and rebuilds it on reattach.
+        if let Some(mut shape) = shape.filter(|_| needs_mesh) {
             shape.set_changed();
         }
-        commands
-            .entity(entity)
-            .try_insert((Mesh3d(source.0.clone()), BorrowedMesh(source.0.id())));
     }
 }
 
 fn game_meshes(
     mut commands: Commands,
-    authored: Query<(Entity, &SourceMesh, &CollisionShapeData), Without<Mesh3d>>,
+    mut authored: Query<
+        (
+            Entity,
+            &SourceMesh,
+            &mut CollisionShapeData,
+            Has<ResolvedCollider>,
+        ),
+        Without<Mesh3d>,
+    >,
     models: Query<(&StaticModelInstance, &Name), Without<NativeCopy>>,
     surfaces: Query<
         (
@@ -99,7 +110,7 @@ fn game_meshes(
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     let mut requests = HashMap::<SourceMesh, Vec<Entity>>::default();
-    for (entity, key, shape) in &authored {
+    for (entity, key, shape, _) in &authored {
         if shape.shape_type == CollisionShapeType::Mesh {
             requests.entry(key.source()).or_default().push(entity);
         }
@@ -109,6 +120,17 @@ fn game_meshes(
     }
     let mut geometry = PickingGeometry::default();
     geometry.capture(&geometries);
+    let mut attach = |entities: Vec<Entity>, handle: &Handle<Mesh>| {
+        for entity in entities {
+            // While the map was loading, alpha8 may have built a mesh from
+            // an authored child. Replace that fallback with the proxy's own
+            // triangles. Already pending shapes retry automatically.
+            if let Ok((_, _, mut shape, true)) = authored.get_mut(entity) {
+                shape.set_changed();
+            }
+            commands.entity(entity).try_insert(Mesh3d(handle.clone()));
+        }
+    };
     let mut shared = HashMap::<&str, Handle<Mesh>>::default();
     for (model, name) in &models {
         let Some(entities) = requests.remove(&SourceMesh::Model(model.source_index)) else {
@@ -117,18 +139,17 @@ fn game_meshes(
         let handle = shared
             .entry(name.as_str())
             .or_insert_with(|| meshes.add(picking::mesh_for_model(model, &geometry)));
-        for entity in entities {
-            commands.entity(entity).try_insert(Mesh3d(handle.clone()));
-        }
+        attach(entities, handle);
     }
     for (surface, bounds, material, water) in &surfaces {
-        let Some(entities) = requests.remove(&SourceMesh::Surface(surface.0 as u32)) else {
+        let BspSurface::World(index) = *surface else {
+            continue;
+        };
+        let Some(entities) = requests.remove(&SourceMesh::Surface(index)) else {
             continue;
         };
         let handle = meshes.add(picking::mesh_for_world(material, water, bounds, &geometry));
-        for entity in entities {
-            commands.entity(entity).try_insert(Mesh3d(handle.clone()));
-        }
+        attach(entities, &handle);
     }
     for key in requests.keys() {
         warn!("Origins mesh collider refers to missing source {key:?}");
@@ -180,6 +201,46 @@ mod tests {
     }
 
     #[test]
+    fn losing_and_rebinding_a_proxy_invalidates_the_resolved_mesh_only_once() {
+        let mut app = App::new();
+        install_editor(&mut app);
+        let meshes = Assets::<Mesh>::default();
+        let proxy = app
+            .world_mut()
+            .spawn((
+                SourceMesh::ModelCopy(5),
+                SimplifiedMesh(meshes.reserve_handle()),
+                CollisionShapeData::mesh(),
+            ))
+            .id();
+        let changed = |app: &App| {
+            app.world()
+                .entity(proxy)
+                .get_ref::<CollisionShapeData>()
+                .unwrap()
+                .last_changed()
+        };
+        app.update();
+        let bound = changed(&app);
+        app.update();
+        assert_eq!(changed(&app), bound);
+        app.world_mut().entity_mut(proxy).remove::<SimplifiedMesh>();
+        app.update();
+        let unbound = changed(&app);
+        assert_ne!(unbound, bound);
+        assert!(app.world().get::<Mesh3d>(proxy).is_none());
+        app.update();
+        assert_eq!(changed(&app), unbound);
+        let next = meshes.reserve_handle();
+        app.world_mut()
+            .entity_mut(proxy)
+            .insert(SimplifiedMesh(next.clone()));
+        app.update();
+        assert_ne!(changed(&app), unbound);
+        assert_eq!(app.world().get::<Mesh3d>(proxy).unwrap().id(), next.id());
+    }
+
+    #[test]
     fn editor_preserves_a_replacement_mesh_on_shape_removal() {
         let mut app = App::new();
         install_editor(&mut app);
@@ -227,9 +288,10 @@ mod tests {
                     indices: vec![0, 0, 1, 0, 2, 0].into(),
                     vertex_stride: 12,
                 });
+        world.spawn((BspSurface::Model(7), Aabb::default()));
         let draw = world
             .spawn((
-                BspSurface(7),
+                BspSurface::World(7),
                 Aabb::default(),
                 NativeWaterSurface {
                     geometry,
@@ -253,7 +315,13 @@ mod tests {
             ))
             .id();
         let original = world
-            .spawn((SourceMesh::Surface(7), CollisionShapeData::mesh()))
+            .spawn((
+                SourceMesh::Surface(7),
+                CollisionShapeData::mesh(),
+                ResolvedCollider::new(renzora_physics_api::physics::ResolvedShape::Sphere {
+                    radius: 1.,
+                }),
+            ))
             .id();
         let copy = world
             .spawn((SourceMesh::SurfaceCopy(7), CollisionShapeData::mesh()))
@@ -261,8 +329,19 @@ mod tests {
         let primitive = world
             .spawn((SourceMesh::SurfaceCopy(7), CollisionShapeData::default()))
             .id();
+        let shape_tick = |world: &World, entity: Entity| {
+            world
+                .entity(entity)
+                .get_ref::<CollisionShapeData>()
+                .unwrap()
+                .last_changed()
+        };
+        let stale = shape_tick(world, original);
+        let pending = shape_tick(world, copy);
         app.update();
         let world = app.world();
+        assert_ne!(shape_tick(world, original), stale);
+        assert_eq!(shape_tick(world, copy), pending);
         assert!(world.get::<Mesh3d>(draw).is_none());
         assert!(world.get::<Mesh3d>(primitive).is_none());
         let id = world.get::<Mesh3d>(original).unwrap().id();

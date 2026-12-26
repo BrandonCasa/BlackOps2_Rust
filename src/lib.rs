@@ -72,8 +72,8 @@ pub mod rounds;
 mod run_log;
 #[cfg(feature = "renzora")]
 pub use renzora::{
-    LevelPreview, MapGroup, OriginsPlugin, PlayerStart, SourceMesh, configure_renderer, is_origins,
-    preview, retain_authored,
+    LevelPreview, MapGroup, OriginsPlugin, PlayerStart, SourceMesh, configure_renderer, has_export,
+    is_game_scene, is_origins, is_origins_project, preview, retain_authored, spawn,
 };
 
 #[cfg(not(feature = "renzora"))]

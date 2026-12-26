@@ -88,7 +88,8 @@ Renzora's grid can be visible through the broken roof at spawn. Use
 Ray tracing defaults to **Off**. Select the level in the hierarchy and open
 **Origins Preview**. **Active RT** shows what the viewport is using.
 **Preview RT** defaults to **Follow game**, which includes any quality you
-saved in the game. Choose Off, Balanced, Quality or Ultra on supported
+saved in the game. **Scene Play RT** shows what Play Current Scene will use.
+Choose Off, Balanced, Quality or Ultra on supported
 hardware and click **Play Current Scene** to compare. Restart the editor
 to change the viewport's ray tracing mode. Brightness updates live.
 These preferences stay local to the project. **Reset Preview** returns to
@@ -105,14 +106,17 @@ This takes precedence over the inspector. Use `original` for Off, or
    Save it in `scenes/`. To start from your existing edits, use **Save As**
    on the open map. Keep one level entity and one default camera.
    Select a prop or a surface in the perspective viewport, or expand
-   the level in the hierarchy and
-   search by model or material name. The number after the name is its
+   the level in the hierarchy and search by model or material name.
+   The number after the name is its
    index in the original level. The **Map Mesh** inspector shows the source
    kind and index even after a rename.
 2. Use **W**, **E** and **R** for move, rotate and scale. The gizmo acts on
    the whole prop across detail levels, or on a single world surface around
-   its centre. The eye icon hides it. Duplicate a prop or surface to make
-   an independent copy. **Reset local pose** returns its transform to the
+   its centre. The hierarchy eye hides it while editing. Play follows
+   Renzora's `editor_hidden_in_game` project setting for the eye. Set
+   **Visibility** to Hidden for an object that should be hidden in both.
+   Duplicate a prop or surface to make an independent copy.
+   **Reset local pose** returns its transform to the
    source values relative to the current parent. Use **Ctrl+Z** to undo.
    To recover a deleted original after reopening the map, select the level,
    choose the source under **Deleted Meshes** and click **Restore from export**.
@@ -120,14 +124,21 @@ This takes precedence over the inspector. Use `original` for Off, or
 3. The flag button at the bottom of the hierarchy selects `player_start` and
    moves the viewport to it. Move the marker to set the starting position
    at the player's feet. Rotate around Y to set the starting direction.
+   **Player Start** shows the world coordinates, heading and whether the
+   player can stand there. A blocked, invalid or ambiguous start falls back
+   to the exported spawn in Play. **Reset from export** restores the flag.
 4. Select **Edit zombie paths** to edit walk nodes and their connections.
    See the [path editing guide](docs/renzora-navigation.md) for how to add
    routes, move points and check which directions zombies can follow.
 5. From the arrow beside **Play**, choose **Play Current Scene** to test the
    open scene without the intro. **Play Game** starts the boot scene with
-   the cinematic. Both save before launching. The game runs in a separate
+   the cinematic. Both save before launching. An untitled map opens Save As.
+   Cancel the dialog to keep editing. With the live link active, Play Current
+   Scene keeps settings changes and achievements in memory for that session.
+   Play Game uses your normal profile. The game runs in a separate
    process embedded in the **Game** panel on Windows by default. **Stop**
-   restores the editing layout. **Simulate** runs editor physics only.
+   restores the editing layout. **Simulate** waits for map collision and
+   runs editor physics. Use Play for the player, zombies and scripts.
    A scene without a level marker runs as an ordinary Renzora scene when
    you choose **Play Current Scene**.
 
@@ -136,9 +147,18 @@ their groups, deletions, the player start and changes to zombie paths.
 It does not copy the triangle data. Keep the same source level when sharing
 edits. The exported collision, navigation, lightmaps, triggers and quest
 logic are separate data. Moving a visual mesh leaves the original collision
-in place. Add a Renzora collision shape for a new obstacle. A mesh shape
-uses the object's geometry. A variation still uses Origins gameplay and
-the Origins export.
+in place. For a new static obstacle, select the moved object or copy and
+choose **Map Mesh → Add mesh collider**. A mesh shape uses the object's
+geometry. Use a primitive or a convex shape for a dynamic body.
+**Show simulated shapes** compares the selected mesh with its original
+location. Blue outlines the original bounds. White shows simulated shapes.
+Amber shows nearby triangles from the shared collision mesh. The editor
+limits this overlay on dense surfaces. Hiding a mesh leaves its collider
+active. Avoid a rotated collider under nonuniform parent scale because
+the physics shape cannot follow shear.
+Use separate collision layers for triggers so weapon and spawn checks
+don't treat them as solid obstacles. A variation still uses Origins
+gameplay and the Origins export.
 
 The scene directory links back to `renzora/scenes`. Editor changes to
 `target/assets/project.toml` stay local until copied into `renzora/project.toml`.

@@ -2,7 +2,7 @@
 //! tracks the viewport at half resolution and on high-DPI screens too.
 use super::*;
 use bevy::window::PrimaryWindow;
-use renzora_origins::navigation::authoring::{LinkKind, Point};
+use renzora_origins::navigation::authoring::{Point, PreparePathCollision};
 use renzora_project_api::InputFocusState;
 use renzora_scene_api::EditorCamera;
 use renzora_viewport_api::ViewportState;
@@ -30,7 +30,10 @@ pub(super) fn install(app: &mut App) {
     )
     .add_systems(
         PostUpdate,
-        (sync, interact).chain().run_if(resource_exists::<Editing>),
+        (sync, interact)
+            .chain()
+            .after(PreparePathCollision)
+            .run_if(resource_exists::<Editing>),
     );
 }
 
@@ -54,27 +57,50 @@ fn local_cursor(window: &Window, viewport: &ViewportState) -> Option<Vec2> {
     (p.cmpge(Vec2::ZERO).all() && p.cmplt(viewport.screen_size).all()).then_some(p)
 }
 
-fn pick(
-    graph: &Graph,
-    cursor: Vec2,
+#[derive(Default)]
+struct OverlayState {
+    visible: Vec<usize>,
+    previous: Option<Vec3>,
+    focused_on_grab: bool,
+    landing: Option<(Ray3d, Result<(Vec3, bool), String>)>,
+}
+
+// Project each nearby node once. Reuse the same list for rendering and
+// selection so off-screen rooms cost neither circles nor path arrows.
+fn project(
+    state: &Editing,
+    cursor: Option<Vec2>,
     camera: &Camera,
     at: &GlobalTransform,
-    scale: Vec2,
-    selected: Option<usize>,
+    viewport: &ViewportState,
+    visible: &mut Vec<usize>,
 ) -> Option<usize> {
+    visible.clear();
+    let scale = viewport.screen_size / viewport.current_size.as_vec2();
     let mut distance = HIT_RADIUS * HIT_RADIUS;
     let mut best = None;
-    for (i, point) in graph.points.iter().enumerate() {
-        if !nearby(point, at.translation(), Some(i) == selected) {
+    for (i, point) in state.graph().points.iter().enumerate() {
+        let selected = Some(i) == state.selected;
+        if !nearby(point, at.translation(), selected) {
             continue;
         }
         let Ok(projected) = camera.world_to_viewport(at, point.position) else {
             continue;
         };
-        let squared = cursor.distance_squared(projected / scale);
-        if squared < distance {
-            best = Some(i);
-            distance = squared;
+        let pixel = projected * scale;
+        if !selected
+            && (pixel.min_element() < -HIT_RADIUS
+                || (pixel - viewport.screen_size).max_element() > HIT_RADIUS)
+        {
+            continue;
+        }
+        visible.push(i);
+        if let Some(cursor) = cursor {
+            let squared = cursor.distance_squared(pixel);
+            if squared < distance {
+                best = Some(i);
+                distance = squared;
+            }
         }
     }
     best
@@ -105,14 +131,13 @@ fn draw_nodes(
     projection: &Projection,
     height: f32,
     drag: Vec3,
+    visible: &[usize],
 ) {
     let eye = cam.translation();
     let graph = state.graph();
-    for (i, node) in graph.points.iter().enumerate() {
+    for &i in visible {
+        let node = &graph.points[i];
         let selected = state.selected == Some(i);
-        if !nearby(node, eye, selected) {
-            continue;
-        }
         let position = if selected {
             node.position + drag
         } else {
@@ -128,7 +153,9 @@ fn draw_nodes(
             _ => return,
         };
         let hovered = state.hover == Some(i);
-        let color = if hovered {
+        let color = if selected && graph.repair_target().is_some() {
+            CUT
+        } else if hovered {
             Color::WHITE
         } else if selected {
             SELECTED
@@ -159,6 +186,10 @@ fn draw_nodes(
             } else {
                 next.position
             };
+            if !selected {
+                lines.line(position, end, AUTHORED.with_alpha(0.5));
+                continue;
+            }
             let tint = match link.kind {
                 LinkKind::Walk => WALK,
                 LinkKind::Authored => AUTHORED,
@@ -188,8 +219,7 @@ fn interact(
     collision: Query<&Collision>,
     mut lines: Gizmos<PathOverlay>,
     mut redraw: ResMut<ViewportOverlayChanged>,
-    mut previous_preview: Local<Option<Vec3>>,
-    mut focused_on_grab: Local<bool>,
+    mut overlay: Local<OverlayState>,
 ) {
     let Some(mut state) = state else { return };
     if !input.ui_wants_keyboard && keys.just_pressed(KeyCode::Escape) {
@@ -213,7 +243,7 @@ fn interact(
     // The official MCP pointer is usable in an unfocused editor. Only
     // cancel on a loss of focus during a local user's drag.
     if target.drag_started {
-        *focused_on_grab = window.focused;
+        overlay.focused_on_grab = window.focused;
     }
     let scale = viewport.current_size.as_vec2() / viewport.screen_size;
     let cursor = local_cursor(window, &viewport).filter(|_| {
@@ -222,8 +252,19 @@ fn interact(
             && !mouse.pressed(MouseButton::Middle)
             && !target.dragging
     });
-    let hovered = cursor
-        .and_then(|position| pick(state.graph(), position, camera, cam, scale, state.selected));
+    let repair = state.graph().repair_target();
+    let hovered = project(&state, cursor, camera, cam, &viewport, &mut overlay.visible)
+        .filter(|&i| repair.is_none_or(|target| {
+            if state.mode == Mode::Disconnect {
+                state.graph().outgoing[target].iter().any(|e| e.to == i && e.kind == LinkKind::Authored)
+            } else {
+                i == target
+            }
+        }));
+    if state.is_changed() {
+        // Includes scene changes, undo, edited geometry and selection.
+        overlay.landing = None;
+    }
     if state.hover != hovered {
         state.hover = hovered;
         redraw.set_changed();
@@ -232,10 +273,15 @@ fn interact(
     let mut preview = None;
     if let Some(i) = state.selected {
         let node = &state.graph().points[i];
-        let surface = collision.get(state.collision).ok().and_then(|c| c.0.as_ref().ok());
+        let surface = collision
+            .get(state.collision)
+            .ok()
+            .and_then(|c| c.0.as_ref().ok());
         match state.mode {
             Mode::Move => {
-                if target.dragging && let Some(surface) = surface {
+                if target.dragging
+                    && let Some(surface) = surface
+                {
                     let desired = node.position + target.translation;
                     let (point, color) = match surface.landing(node, desired) {
                         Ok(ground) => (ground, AUTHORED),
@@ -244,12 +290,15 @@ fn interact(
                     preview = Some(point);
                     lines.circle(
                         Isometry3d::new(point, Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-                        surface.radius(), color,
+                        surface.radius(),
+                        color,
                     );
                 }
                 if target.drag_ended {
                     redraw.set_changed();
-                    if target.translation.length_squared() > 1e-8 && (!*focused_on_grab || window.focused) {
+                    if target.translation.length_squared() > 1e-8
+                        && (!overlay.focused_on_grab || window.focused)
+                    {
                         let at = node.position + target.translation;
                         commands.queue(move |w: &mut World| apply(w, Edit::Move(at)));
                     }
@@ -260,10 +309,20 @@ fn interact(
                     cursor.and_then(|p| camera.viewport_to_world(cam, p * scale).ok())
                     && let Some(surface) = surface
                 {
-                    match surface.placement(ray) {
-                        Ok(point) => {
+                    // A stationary cursor and camera should not query all
+                    // the map colliders again on every frame.
+                    if overlay.landing.as_ref().is_none_or(|(last, _)| {
+                        last.origin != ray.origin || last.direction != ray.direction
+                    }) {
+                        let result = surface
+                            .placement(ray)
+                            .map(|point| (point, surface.landing(node, point).is_ok()));
+                        overlay.landing = Some((ray, result));
+                    }
+                    match overlay.landing.as_ref().map(|(_, result)| result.as_ref()) {
+                        Some(Ok(&(point, valid))) => {
                             preview = Some(point);
-                            let color = if surface.landing(node, point).is_ok() { AUTHORED } else { CUT };
+                            let color = if valid { AUTHORED } else { CUT };
                             lines.arrow(node.position, point, color);
                             lines.circle(
                                 Isometry3d::new(
@@ -277,8 +336,11 @@ fn interact(
                                 commands.queue(move |w: &mut World| apply(w, Edit::Extend(point)));
                             }
                         }
-                        Err(why) if click => commands.queue(move |w: &mut World| warn_user(w, why)),
-                        Err(_) => {}
+                        Some(Err(why)) if click => {
+                            let why = why.clone();
+                            commands.queue(move |w: &mut World| warn_user(w, why));
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -302,18 +364,19 @@ fn interact(
             }
         }
     }
-    if *previous_preview != preview {
-        *previous_preview = preview;
+    if overlay.previous != preview {
+        overlay.previous = preview;
         redraw.set_changed();
     }
-    if click && state.mode == Mode::Move {
+    if click && repair.is_none() && state.mode == Mode::Move && state.selected != hovered {
         state.select(hovered);
         redraw.set_changed();
     }
     if state.mode == Mode::Move
-        && let Some(index) = state.selected
-        && let node = &state.graph().points[index]
-        && node.fixed.is_none()
+        && let Some(node) = state
+            .selected
+            .map(|i| &state.graph().points[i])
+            .filter(|point| point.fixed.is_none())
     {
         target.engage(GizmoMode::Translate, node.position, Quat::IDENTITY);
     } else if target.engaged() {
@@ -331,5 +394,6 @@ fn interact(
         projection,
         viewport.screen_size.y,
         drag,
+        &overlay.visible,
     );
 }

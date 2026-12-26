@@ -20,6 +20,8 @@ renzora_undo = { path = "../../renzora_undo" }
 renzora_shell_api = { path = "../../api/renzora_shell_api" }
 renzora_log_api = { path = "../../api/renzora_log_api" }
 renzora_viewport_api = { path = "../../api/renzora_viewport_api" }
+renzora_physics_api = { path = "../../api/renzora_physics_api" }
+renzora_ui = { path = "../../renzora_ui" }
 
 [lints]
 workspace = true
