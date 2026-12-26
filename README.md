@@ -75,10 +75,21 @@ together from `target/assets/` after building.
 
 After exporting the game, run `cargo origins play` at the repository root.
 Use `cargo origins editor` to open the same project in the editor. Play starts
-the game in a separate Renzora process. The editor loads a full-size
-`world.glb` reference for placing entities. Play replaces this preview with
-the game's own geometry, materials and collision from the same local export.
-The preview uses standard glTF materials, so lighting and effects differ.
+the game in a separate Renzora process. The focused perspective viewport
+draws the level with the game's Rust renderer. It reads the same graphics
+settings and uses the same world and model shaders, lighting, sky, water,
+map effects and film passes. The editor controls the camera and viewport
+resolution. The player, weapon, HUD, scripted events and collision start in
+Play. Hide **Origins level** to work with just the authored scene objects.
+Other views, including orthographic views, keep Renzora's regular renderer.
+Renzora's grid can be visible through the broken roof at spawn. Use
+**Ctrl+G** in the viewport to toggle the grid when comparing lighting.
+
+Ray tracing defaults to Off. The editor reads the game's saved **Ray tracing
+quality** when it starts. To preview a different setting for one launch in
+PowerShell, run `cmd /c "set ORIGINS_RENDERER=quality&& cargo origins editor"`.
+Use `original` for Off, or `balanced`, `quality` or `ultra` on supported hardware.
+
 The scene directory links back to `renzora/scenes`. Editor changes to
 `target/assets/project.toml` stay local until copied into `renzora/project.toml`.
 

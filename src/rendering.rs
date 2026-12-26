@@ -50,6 +50,27 @@ fn prepare_single_row_textures(
 pub struct GameRenderingPlugin;
 impl Plugin for GameRenderingPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins((
+            WorldRenderingPlugin,
+            native_weapon_view::NativeWeaponViewPlugin,
+            native_rangefinder_ui::NativeRangefinderUiPlugin,
+            native_sonar::NativeSonarPlugin,
+            animated_models::AnimatedModelPlugin,
+        ))
+        .add_systems(
+            Update,
+            (
+                camera_follow.before(crate::presentation::PresentationAnimation),
+                dlss::toggle_neural_rendering,
+            ),
+        );
+    }
+}
+
+/// Shared by the interactive editor viewport and the game.
+pub(crate) struct WorldRenderingPlugin;
+impl Plugin for WorldRenderingPlugin {
+    fn build(&self, app: &mut App) {
         // The runtime deserializes the project's camera during Startup.
         #[cfg(feature = "renzora")]
         app.add_systems(PostStartup, setup);
@@ -62,12 +83,8 @@ impl Plugin for GameRenderingPlugin {
             native_effect::NativeEffectPlugin,
             model_lighting::ModelLightingPlugin,
             native_model::NativeModelPlugin,
-            native_weapon_view::NativeWeaponViewPlugin,
-            native_rangefinder_ui::NativeRangefinderUiPlugin,
             native_sky::NativeSkyPlugin,
-            native_sonar::NativeSonarPlugin,
             skinning::NativeSkinningPlugin,
-            animated_models::AnimatedModelPlugin,
             native_water::NativeWaterPlugin,
         ))
         .add_plugins((
@@ -92,13 +109,6 @@ impl Plugin for GameRenderingPlugin {
                 .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         )
         .add_systems(
-            Update,
-            (
-                camera_follow.before(crate::presentation::PresentationAnimation),
-                dlss::toggle_neural_rendering,
-            ),
-        )
-        .add_systems(
             PostUpdate,
             (source_camera_constants, world::object_constants)
                 .after(culling::filter_visibility)
@@ -117,6 +127,7 @@ impl Plugin for GameRenderingPlugin {
     }
 }
 pub(crate) fn setup(
+    #[cfg(feature = "renzora")] session: Res<renzora_project_api::EditorSession>,
     #[cfg(feature = "renzora")] scene_camera: Query<
         Entity,
         (
@@ -134,11 +145,15 @@ pub(crate) fn setup(
     neural_rendering: Option<Res<crate::upscale::neural_rendering::DlssNeuralRenderingStatus>>,
 ) {
     #[cfg(feature = "renzora")]
-    let mut camera = commands.entity(
-        scene_camera
-            .single()
-            .expect("Origins needs exactly one default 3D camera in the main scene"),
-    );
+    let mut camera = if session.is_editor() {
+        commands.spawn_empty()
+    } else {
+        commands.entity(
+            scene_camera
+                .single()
+                .expect("Origins needs exactly one default 3D camera in the main scene"),
+        )
+    };
     #[cfg(not(feature = "renzora"))]
     let mut camera = commands.spawn_empty();
     camera.insert((

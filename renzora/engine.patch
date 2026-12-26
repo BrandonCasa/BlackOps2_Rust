@@ -59,17 +59,28 @@ index 0682ad9..6ead091 100644
  renzora_terrain = { path = "../renzora_terrain", optional = true }
  renzora_lighting = { path = "../renzora_lighting" }
 diff --git a/crates/renzora_runtime/src/lib.rs b/crates/renzora_runtime/src/lib.rs
-index 8c72584..61d881a 100644
+index 8c72584..cca799c 100644
 --- a/crates/renzora_runtime/src/lib.rs
 +++ b/crates/renzora_runtime/src/lib.rs
-@@ -532,9 +532,14 @@ pub fn add_default_rendering(app: &mut App, is_editor: bool) {
+@@ -524,17 +524,22 @@ pub fn add_default_rendering(app: &mut App, is_editor: bool) {
+     // race — see the function doc for why the IO workers need a larger stack.
+     init_io_task_pool_with_large_stack();
+     insert_dlss_project_id(app);
+-    // Before `platform_wgpu_settings` below, which reads it: the editor asks for
+-    // its user's backend, a game for its project's. See `renderer_backend`.
++    // Origins uses the same device features and project backend in the editor.
++    let origins = early_project::early_project_config().is_some_and(renzora_origins::is_origins);
+     #[cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
+-    let backend_choice = renderer_backend::select(is_editor);
++    let backend_choice = renderer_backend::select(is_editor && !origins);
+     #[cfg(not(target_arch = "wasm32"))]
      use renzora_diagnostics_api::bench::{BenchArgs, OFFSCREEN as BENCH_AT, SIZE as BENCH_SIZE};
      #[cfg(not(target_arch = "wasm32"))]
      let bench = BenchArgs::active();
 -    let plugins = DefaultPlugins
 +    let mut settings = platform_wgpu_settings();
 +    let mut plugins = DefaultPlugins.build().disable::<bevy::audio::AudioPlugin>();
-+    if !is_editor && early_project::early_project_config().is_some_and(renzora_origins::is_origins) {
++    if origins {
 +        plugins = renzora_origins::configure_renderer(app, &mut settings, plugins);
 +    }
 +    let plugins = plugins
@@ -123,6 +134,25 @@ index fa0a654..b519977 100644
          world.insert_resource(orbit);
          world.entity_mut(entity).remove::<renzora_scene_api::SceneCameraOrbit>();
      }
+diff --git a/crates/renzora_solari/src/diagnostics.rs b/crates/renzora_solari/src/diagnostics.rs
+index 29cdf04..6cf1972 100644
+--- a/crates/renzora_solari/src/diagnostics.rs
++++ b/crates/renzora_solari/src/diagnostics.rs
+@@ -214,7 +214,13 @@ fn demand_redraw(
+     mut demand: ResMut<ViewportRedrawDemand>,
+ ) {
+     let measuring = request.is_some_and(|r| r.stats || r.reference);
+-    let continuous = measuring.then_some("ray tracing diagnostics");
++    // Other renderers can request continuous redraw through the same API.
++    // An idle Solari must not cancel that request before viewport activation.
++    const REASON: &str = "ray tracing diagnostics";
++    if demand.continuous.is_some_and(|why| why != REASON) {
++        return;
++    }
++    let continuous = measuring.then_some(REASON);
+     let settle_frames = if solari.iter().any(|s| s.denoise) {
+         DENOISER_SETTLE_FRAMES
+     } else {
 diff --git a/crates/shared/renzora_dylib/Cargo.toml b/crates/shared/renzora_dylib/Cargo.toml
 index 828d28e..09af55e 100644
 --- a/crates/shared/renzora_dylib/Cargo.toml

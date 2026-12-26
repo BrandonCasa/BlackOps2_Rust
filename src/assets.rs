@@ -213,11 +213,26 @@ impl Plugin for GameAssetsPlugin {
             .add_systems(Update, asset_failures)
             .add_systems(
                 Update,
-                (poll_definition, finish_load)
+                (poll_definition::<true>, finish_load::<true>)
                     .chain()
                     .run_if(in_state(GameState::Loading)),
             );
     }
+}
+
+#[cfg(feature = "renzora")]
+pub(crate) fn install_preview(app: &mut App) {
+    app.add_systems(
+        Update,
+        (
+            begin_load.run_if(resource_added::<LaunchOptions>),
+            poll_definition::<false>,
+            finish_load::<false>,
+        )
+            .chain()
+            .run_if(resource_exists::<LaunchOptions>)
+            .run_if(in_state(GameState::Loading)),
+    );
 }
 
 #[derive(Resource)]
@@ -293,7 +308,7 @@ pub(crate) fn begin_load(
     commands.insert_resource(DefinitionTask(task));
 }
 
-fn poll_definition(
+fn poll_definition<const COLLISION: bool>(
     mut commands: Commands,
     pending: Option<ResMut<DefinitionTask>>,
     server: Res<AssetServer>,
@@ -323,20 +338,22 @@ fn poll_definition(
         &sun,
         &definition,
     );
-    let handle: Handle<WorldAsset> = server
-        .load_builder()
-        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-            settings.load_animations = false;
-            settings.load_meshes = bevy::asset::RenderAssetUsages::MAIN_WORLD;
-            settings.load_materials = bevy::asset::RenderAssetUsages::empty();
-        })
-        .load(definition.collision_scene.clone());
-    commands.spawn((
-        Name::new("Origins map collision"),
-        WorldAssetRoot(handle),
-        MapRoot,
-        Visibility::Hidden,
-    ));
+    if COLLISION {
+        let handle: Handle<WorldAsset> = server
+            .load_builder()
+            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
+                settings.load_animations = false;
+                settings.load_meshes = bevy::asset::RenderAssetUsages::MAIN_WORLD;
+                settings.load_materials = bevy::asset::RenderAssetUsages::empty();
+            })
+            .load(definition.collision_scene.clone());
+        commands.spawn((
+            Name::new("Origins map collision"),
+            WorldAssetRoot(handle),
+            MapRoot,
+            Visibility::Hidden,
+        ));
+    }
     models.spawn(
         &mut commands,
         &server,
@@ -491,7 +508,7 @@ fn asset_failures(mut failures: MessageReader<bevy::asset::UntypedAssetLoadFaile
     }
 }
 
-fn finish_load(
+fn finish_load<const COLLISION: bool>(
     mut commands: Commands,
     roots: Query<(&WorldAssetRoot, Option<&WorldInstance>), With<MapRoot>>,
     spawner: Res<WorldInstanceSpawner>,
@@ -500,7 +517,7 @@ fn finish_load(
     native_models: Query<(Entity, &crate::rendering::models::NativeModelsRoot)>,
     mut next: ResMut<NextState<GameState>>,
 ) {
-    if roots.is_empty()
+    if (COLLISION && roots.is_empty())
         || native_worlds.is_empty()
         || native_models.is_empty()
         || native_worlds

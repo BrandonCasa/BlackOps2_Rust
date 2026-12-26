@@ -210,10 +210,10 @@ fn project(root: &Path) -> Result<()> {
     let assets = root.join("target/assets");
     ensure!(
         assets
-            .join("world.glb")
+            .join("world.json")
             .metadata()
             .is_ok_and(|m| m.len() > 0),
-        "Missing world.glb. Run tools/export_assets.ps1 before playing."
+        "Missing world.json. Run tools/export_assets.ps1 before opening Origins."
     );
     for name in [
         "game.json",

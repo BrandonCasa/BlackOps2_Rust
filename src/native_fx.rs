@@ -241,23 +241,36 @@ impl Plugin for NativeFxPlugin {
             OnEnter(GameState::Loading),
             load_catalog.after(crate::assets::begin_load),
         );
-        app.add_systems(
-            OnEnter(GameState::StartingSession),
-            map::spawn.in_set(crate::session::SessionSetup::World),
-        );
-        app.add_systems(
-            Update,
-            (map::activate, spawn, animate, decal::fade)
-                .chain()
-                .run_if(in_state(GameState::Playing)),
-        );
-        app.add_systems(
-            PostUpdate,
-            object_constants
-                .after(bevy::transform::TransformSystems::Propagate)
-                .after(bevy::camera::CameraUpdateSystems),
-        );
+        install_map_effects(app, GameState::Playing);
     }
+}
+
+#[cfg(feature = "renzora")]
+pub(crate) fn install_preview(app: &mut App) {
+    app.add_systems(
+        Update,
+        load_catalog.run_if(resource_added::<crate::assets::LaunchOptions>),
+    );
+    install_map_effects(app, GameState::StartingSession);
+}
+
+fn install_map_effects(app: &mut App, active: GameState) {
+    app.add_systems(
+        OnEnter(GameState::StartingSession),
+        map::spawn.in_set(crate::session::SessionSetup::World),
+    );
+    app.add_systems(
+        Update,
+        (map::activate, spawn, animate, decal::fade)
+            .chain()
+            .run_if(in_state(active)),
+    );
+    app.add_systems(
+        PostUpdate,
+        object_constants
+            .after(bevy::transform::TransformSystems::Propagate)
+            .after(bevy::camera::CameraUpdateSystems),
+    );
 }
 fn load_catalog(
     mut commands: Commands,

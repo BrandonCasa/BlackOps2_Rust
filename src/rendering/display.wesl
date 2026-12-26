@@ -4,7 +4,9 @@ struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32
 fn display_linear(input: Input) -> vec4<f32> {
     let color = textureLoad(composed, vec2<i32>(input.position.xy), 0);
     let u = clamp(color.rgb + vec3<f32>(brightness_offset.x), vec3<f32>(0.0), vec3<f32>(1.0));
-    return vec4<f32>(u * u, color.a);
+    // Film stores luminance in alpha. The final image is opaque, including
+    // when a viewport samples it as a UI image instead of a swapchain.
+    return vec4<f32>(u * u, 1.0);
 }
 @fragment fn fragment_srgb(input: Input) -> @location(0) vec4<f32> {
     return display_linear(input);

@@ -2,9 +2,13 @@
 //! share this binary, so only an Origins game session installs the game.
 use bevy::{app::PluginGroupBuilder, prelude::*, render::settings::WgpuSettings};
 use renzora_project_api::{CurrentProject, EditorSession, ProjectConfig};
-use renzora_scene_api::{EditorLocked, HideInHierarchy, MeshInstanceData, Persistent};
+use renzora_scene_api::{HideInHierarchy, Persistent};
 
 mod physics;
+mod viewport;
+
+#[derive(Resource)]
+struct OriginsRenderer;
 
 pub fn is_origins(config: &ProjectConfig) -> bool {
     config.name == "Origins" && config.main_scene == "scenes/origins.bsn"
@@ -18,6 +22,7 @@ pub fn configure_renderer(
     plugins: PluginGroupBuilder,
 ) -> PluginGroupBuilder {
     settings.features |= bevy::render::settings::WgpuFeatures::DEPTH32FLOAT_STENCIL8;
+    app.insert_resource(OriginsRenderer);
     crate::configure_dlss(app);
     app.add_plugins(origins_dlss::DlssInitPlugin);
     plugins.set(
@@ -29,35 +34,11 @@ pub fn configure_renderer(
 #[derive(Default)]
 pub struct OriginsPlugin;
 
-/// Editable scene references that have a separate in-game renderer.
+/// The level's presence and visibility in the editor scene.
 #[derive(Component, Clone, Debug, Reflect, serde::Serialize, serde::Deserialize)]
 #[reflect(Component, Serialize, Deserialize)]
 #[type_path = "origins"]
 struct LevelPreview;
-
-/// The editor can display the exported mesh without starting a game. The
-/// runtime draws that geometry with our material passes and visibility data.
-/// Remove the tagged previews before alpha8 rehydrates models in Update.
-fn configure_level_preview(
-    mut commands: Commands,
-    session: Res<EditorSession>,
-    project: Option<Res<CurrentProject>>,
-    added: Query<Entity, Added<LevelPreview>>,
-) {
-    if !project.is_some_and(|p| is_origins(&p.config)) {
-        return;
-    }
-    for entity in &added {
-        if session.is_editor() {
-            // Collision and gameplay positions use the exported origin.
-            commands.entity(entity).insert(EditorLocked);
-        } else {
-            commands
-                .entity(entity)
-                .remove::<(MeshInstanceData, DirectionalLight)>();
-        }
-    }
-}
 
 // Alpha8's Last schedule removes unnamed scene entities after two frames.
 // A glTF can spawn well after the session starts. Keep its authored names
@@ -105,8 +86,10 @@ impl Plugin for OriginsPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<LevelPreview>();
         if app.world().resource::<EditorSession>().is_editor() {
-            app.add_plugins(physics::OriginsPhysicsPlugin)
-                .add_systems(Update, configure_level_preview);
+            app.add_plugins(physics::OriginsPhysicsPlugin);
+            if app.world().contains_resource::<OriginsRenderer>() {
+                viewport::install(app);
+            }
             return;
         }
         if app
@@ -130,7 +113,6 @@ impl Plugin for OriginsPlugin {
         let asset_root = project.path.clone();
         info!("Origins runtime loading {}", asset_root.display());
         app.add_plugins(physics::OriginsPhysicsPlugin)
-            .add_systems(PostStartup, configure_level_preview)
             .insert_resource(crate::cinematics::Cinematics::load(&asset_root))
             .insert_resource(crate::assets::LaunchOptions { asset_root })
             .add_plugins(origins_dlss::DlssPlugin);
@@ -170,8 +152,6 @@ mod tests {
             .register_type::<Name>()
             .register_type::<Visibility>()
             .register_type::<LevelPreview>()
-            .register_type::<DirectionalLight>()
-            .register_type::<MeshInstanceData>()
             .register_type::<SceneCamera>()
             .register_type::<renzora_scene_api::SceneCameraOrbit>()
             .register_type::<DefaultCamera>();
@@ -191,28 +171,24 @@ mod tests {
             .query_filtered::<&renzora_scene_api::SceneCameraOrbit, With<DefaultCamera>>()
             .single(world)
             .unwrap();
-        assert!(orbit.distance > 50.0 && orbit.pitch > 0.);
-        let preview = world
-            .query_filtered::<&MeshInstanceData, With<InheritedVisibility>>()
+        let eye = orbit.focus + Quat::from_rotation_y(orbit.yaw) * Vec3::Z * orbit.distance;
+        let floor = -9.3472185;
+        let tuning = crate::assets::Tuning::default();
+        let eye_y = floor + tuning.physics.skin_width + tuning.eye_height;
+        assert!(eye.abs_diff_eq(Vec3::new(69.9008, eye_y, -139.8016), 0.001));
+        let (pose, visibility) = world
+            .query_filtered::<(&Transform, &Visibility), With<LevelPreview>>()
             .single(world)
             .unwrap();
-        assert_eq!(preview.model_path.as_deref(), Some("world.glb"));
-        assert!(
+        assert_eq!(*pose, Transform::IDENTITY);
+        assert_eq!(*visibility, Visibility::Inherited);
+        assert_eq!(
             world
-                .query_filtered::<&DirectionalLight, With<LevelPreview>>()
-                .single(world)
-                .is_ok()
+                .query::<&renzora_scene_api::MeshInstanceData>()
+                .iter(world)
+                .count(),
+            0
         );
-        world.spawn(MeshInstanceData {
-            model_path: Some("prop.glb".into()),
-        });
-        app.insert_resource(project)
-            .insert_resource(EditorSession(false))
-            .add_systems(PostStartup, configure_level_preview);
-        app.update();
-        let world = app.world_mut();
-        let prop = world.query::<&MeshInstanceData>().single(world).unwrap();
-        assert_eq!(prop.model_path.as_deref(), Some("prop.glb"));
         assert_eq!(world.query::<&DirectionalLight>().iter(world).count(), 0);
     }
 

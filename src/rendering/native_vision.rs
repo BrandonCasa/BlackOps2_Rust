@@ -119,8 +119,14 @@ impl NativeVision {
 pub(crate) struct NativeVisionPlugin;
 impl Plugin for NativeVisionPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, load_vision)
-            .add_systems(PostUpdate, update_vision);
+        app.add_systems(
+            PreUpdate,
+            load_vision.run_if(resource_added::<LaunchOptions>),
+        )
+        .add_systems(
+            PostUpdate,
+            update_vision.run_if(resource_exists::<NativeVision>),
+        );
     }
 }
 fn load_vision(
