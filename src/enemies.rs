@@ -1902,7 +1902,7 @@ fn corpses(
             .and_then(|pelvis| positions.get(pelvis).ok())
             .map_or(fallback, |p| p.0)
     };
-    for (entity, zombie, _, wounds, pose, _, _, corpse, physical, _) in enemies.iter() {
+    for (entity, zombie, _, _, pose, _, _, corpse, physical, _) in enemies.iter() {
         if let Some(corpse) = corpse
             && let Some(enemy) = definition
                 .content
@@ -1915,7 +1915,7 @@ fn corpses(
                 entity,
                 location(
                     physical,
-                    pose.translation - body_center(enemy, wounds.crawler),
+                    pose.translation - body_center(enemy, zombie.crawler),
                 ),
             ));
         }
@@ -2088,7 +2088,7 @@ fn corpses(
                 entity,
                 location(
                     physical,
-                    pose.translation - body_center(enemy, wounds.crawler),
+                    pose.translation - body_center(enemy, zombie.crawler),
                 ),
             ));
             commands
@@ -2649,6 +2649,77 @@ fn replace_distant(
     }
 }
 
+#[test]
+fn leg_wounds_keep_the_rig_at_the_existing_body_origin_until_crawler_conversion() {
+    use crate::combat_effects::{BodyGib, Wounds};
+    use std::path::Path;
+
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        enemies: Vec<EnemyDefinition>,
+    }
+    let mut game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
+    let catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/enemies.json"));
+    game.content.enemies = catalog.enemies;
+    let enemy = game
+        .content
+        .enemies
+        .iter()
+        .find(|e| e.id.0 == "enemy.zombie")
+        .unwrap();
+    let standing = body_center(enemy, false);
+    let crawling = body_center(enemy, true);
+    assert!(standing.y > crawling.y);
+    let mut app = App::new();
+    let owner = app
+        .world_mut()
+        .spawn(Zombie::new(
+            Vec3::ZERO,
+            enemy.id.clone(),
+            crate::rounds::Gait::Walk,
+        ))
+        .id();
+    let mut wounds = app.world_mut().get_mut::<Wounds>(owner).unwrap();
+    wounds.body_gib = Some(BodyGib::LeftLeg);
+    wounds.crawler = true;
+    let body = app
+        .world_mut()
+        .spawn((
+            ActorRig {
+                presentation: enemy.presentation.clone().unwrap(),
+                replacement: false,
+                primary: true,
+                owner,
+                source: default(),
+                socket: None,
+                socket_entity: None,
+                partial_root: None,
+                ready: true,
+                attached: true,
+                sockets: default(),
+            },
+            Transform::from_translation(-standing),
+            Visibility::Inherited,
+        ))
+        .id();
+    app.insert_resource(game)
+        .add_systems(Update, wounds_visibility);
+    // A lethal wound changes the death clip but never resizes the actor.
+    app.update();
+    assert_eq!(
+        app.world().get::<Transform>(body).unwrap().translation,
+        -standing
+    );
+
+    // A survivor's rig follows the smaller body once lifecycle lowers its center.
+    app.world_mut().get_mut::<Zombie>(owner).unwrap().crawler = true;
+    app.update();
+    assert_eq!(
+        app.world().get::<Transform>(body).unwrap().translation,
+        -crawling
+    );
+}
+
 fn wounds_visibility(
     game: Res<GameDefinition>,
     mut rigs: Query<(
@@ -2747,15 +2818,10 @@ fn wounds_visibility(
                     hit_rig.active = *visibility != Visibility::Hidden;
                 }
             }
-            if wounds.crawler && rig.socket.is_none() {
-                pose.translation.y = zombie
-                    .and_then(|zombie| {
-                        game.content
-                            .enemies
-                            .iter()
-                            .find(|enemy| enemy.id == zombie.definition)
-                    })
-                    .map_or(-0.35, |enemy| -body_center(enemy, true).y);
+            // Body wounds also select a missing-leg death clip. Only lifecycle
+            // changes the actor's center, and it never converts a dead zombie.
+            if zombie.is_some_and(Zombie::crawler) && rig.socket.is_none() {
+                pose.translation.y = enemy.map_or(-0.35, |enemy| -body_center(enemy, true).y);
             }
         }
     }
