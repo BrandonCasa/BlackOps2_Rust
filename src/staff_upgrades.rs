@@ -622,7 +622,10 @@ fn orbs(
             } else {
                 presentation.arrived = true;
                 state.ring_delay = 0.;
-                commands.entity(entity).remove::<OrbApproach>();
+                commands
+                    .entity(entity)
+                    .remove::<(OrbApproach, ColliderDisabled)>()
+                    .insert(crate::environment::support::ShootableEnvironment);
                 if let Some(trail) = presentation.trail.take() {
                     commands.entity(trail).try_despawn();
                 }
@@ -681,11 +684,11 @@ fn orbs(
             continue;
         }
         let available = presentation.arrived && !state.unlocked[orb.0];
-        *visibility = if available || state.unlocked[orb.0] {
+        visibility.set_if_neq(if available || state.unlocked[orb.0] {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
         if (presentation.shot || state.unlocked[orb.0]) && presentation.glow.is_none() {
             presentation.glow = Some(crate::native_fx::attach(
                 &mut commands,
@@ -693,17 +696,6 @@ fn orbs(
                 entity,
                 Transform::IDENTITY,
             ));
-        }
-        if available {
-            commands
-                .entity(entity)
-                .insert(crate::environment::support::ShootableEnvironment)
-                .remove::<ColliderDisabled>();
-        } else {
-            commands
-                .entity(entity)
-                .remove::<crate::environment::support::ShootableEnvironment>()
-                .insert(ColliderDisabled);
         }
         let orientation = [2, 0, 3, 1][orb.0];
         if available
@@ -753,6 +745,59 @@ fn orbs(
             Quat::from_rotation_y(state.rings[disc.0] as f32 * std::f32::consts::FRAC_PI_2);
     }
 }
+
+#[test]
+fn orb_collision_changes_only_on_arrival_and_departure() {
+    use crate::environment::support::{EnvironmentalHit, ShootableEnvironment};
+
+    let mut app = App::new();
+    app.init_resource::<Time<Fixed>>()
+        .init_resource::<StaffUpgrades>()
+        .init_resource::<crate::staff_puzzles::StaffPuzzles>()
+        .init_resource::<crate::gameplay::Session>()
+        .add_message::<EnvironmentalHit>()
+        .add_systems(Update, orbs);
+    let orb = app
+        .world_mut()
+        .spawn((
+            Orb(0),
+            OrbPresentation::default(),
+            Transform::IDENTITY,
+            Visibility::Hidden,
+            ColliderDisabled,
+        ))
+        .id();
+    fn changed<C: Component>(app: &App, orb: Entity) -> u32 {
+        app.world()
+            .entity(orb)
+            .get_ref::<C>()
+            .unwrap()
+            .last_changed()
+            .get()
+    }
+    let disabled_at = changed::<ColliderDisabled>(&app, orb);
+    app.update();
+    assert_eq!(changed::<ColliderDisabled>(&app, orb), disabled_at);
+    app.world_mut().entity_mut(orb).insert(OrbApproach {
+        phase: 4,
+        looking: 0.,
+        poll: 0.,
+        path: Vec::new(),
+        next: 0,
+    });
+    app.update();
+    assert!(app.world().get::<ColliderDisabled>(orb).is_none());
+    let enabled_at = changed::<ShootableEnvironment>(&app, orb);
+    app.update();
+    assert_eq!(changed::<ShootableEnvironment>(&app, orb), enabled_at);
+    let mut state = app.world_mut().resource_mut::<StaffUpgrades>();
+    state.orb_shot[0] = true;
+    state.rings = [2; 4];
+    app.update();
+    assert!(app.world().get::<ShootableEnvironment>(orb).is_none());
+    assert!(app.world().get::<ColliderDisabled>(orb).is_some());
+}
+
 fn progress(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
