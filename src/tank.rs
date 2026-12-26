@@ -11,6 +11,7 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
+mod flames;
 mod source;
 
 #[derive(Component)]
@@ -36,11 +37,6 @@ pub(crate) struct TankRescue {
     disabled: bool,
 }
 #[derive(Component)]
-struct TankBurn {
-    remaining: f32,
-    amount: u32,
-}
-#[derive(Component)]
 pub(crate) struct TankMotion {
     tag: usize,
     alias: String,
@@ -62,15 +58,6 @@ pub enum TankPhase {
     Moving,
     Cooling,
 }
-#[derive(Default)]
-struct FlameCycle {
-    check: f32,
-    empty: f32,
-    interval: f32,
-    active: f32,
-    fx: Option<Entity>,
-    sound: Option<Entity>,
-}
 #[derive(Resource, Default)]
 pub struct Tank {
     pub entity: Option<Entity>,
@@ -87,7 +74,6 @@ pub struct Tank {
     activated_once: bool,
     engine: Option<Entity>,
     engine_delay: f32,
-    flames: [FlameCycle; 3],
     drops: [u32; 3],
     drop_check: f32,
 }
@@ -116,7 +102,7 @@ impl Plugin for TankPlugin {
                     board
                         .after(crate::buildables::shield_targets)
                         .before(crate::enemies::lifecycle),
-                    flames,
+                    flames::update,
                 )
                     .in_set(GameStep::EnemyIntent)
                     .run_if(in_state(GameState::Playing)),
@@ -290,6 +276,7 @@ fn setup(
     let entity = commands
         .spawn((
             TankBody,
+            flames::Flamethrowers::new(&mut session),
             MovingPlatform,
             SessionEntity,
             RigidBody::Kinematic,
@@ -307,10 +294,6 @@ fn setup(
     tank.entity = Some(entity);
     tank.node = 1;
     tank.drops = [session.round, session.round + 1, session.round + 2];
-    for (i, flame) in tank.flames.iter_mut().enumerate() {
-        flame.check = 1. + i as f32 * 0.25;
-        flame.interval = 3. + (session.random() % 3001) as f32 / 1000.;
-    }
     if let Some(scene) = crate::assets::native_scene(&game, "veh_t6_dlc_mkiv_tank") {
         commands.entity(entity).with_children(|parent| {
             parent.spawn((WorldAssetRoot(server.load(scene.clone())), model_offset()));
@@ -834,147 +817,6 @@ fn board(
                     onboard: false,
                     previous: *body,
                 });
-            }
-        }
-    }
-}
-fn in_flame_cone(tag: Vec3, forward: Vec3, target: Vec3) -> bool {
-    let offset = target.xz() - tag.xz();
-    let direction = forward.xz();
-    offset.distance_squared(direction * 2.032) <= 2.032_f32.powi(2)
-        && direction.dot(offset.normalize_or_zero()) >= 0.95
-}
-fn flames(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    mut tank: ResMut<Tank>,
-    mut session: ResMut<Session>,
-    body: Query<(Entity, &Transform), With<TankBody>>,
-    mut zombies: Query<
-        (
-            Entity,
-            &Transform,
-            &Vitality,
-            &mut crate::combat_effects::Wounds,
-            Option<&TankMotion>,
-            Option<&mut TankBurn>,
-        ),
-        (Without<TankBody>, With<crate::enemies::Zombie>),
-    >,
-    mut damage: ResMut<crate::damage::DamageQueue>,
-) {
-    let Ok((owner, pose)) = body.single() else {
-        return;
-    };
-    let dt = time.delta_secs();
-    let moving = tank.phase == TankPhase::Moving;
-    for (target, _, health, _, _, burn) in &mut zombies {
-        if let Some(mut burn) = burn {
-            burn.remaining -= dt;
-            if burn.remaining <= 0. {
-                if health.state() == LifeState::ActorAlive {
-                    damage.0.push(crate::damage::Impact {
-                        point: None,
-                        attacker: owner,
-                        target,
-                        source: crate::damage::ImpactSource::Vehicle("vehicle.tank".into()),
-                        category: crate::origins::DamageCategory::Fire,
-                        region: crate::weapons::HitRegion::Torso,
-                        amount: burn.amount,
-                    });
-                }
-                commands.entity(target).remove::<TankBurn>();
-            }
-        }
-    }
-    for index in 0..3 {
-        let cycle = &mut tank.flames[index];
-        cycle.check -= dt;
-        if cycle.active > 0. {
-            cycle.active -= dt;
-            if !moving || cycle.active <= 0. {
-                if let Some(e) = cycle.fx.take() {
-                    commands.entity(e).try_despawn();
-                }
-                if let Some(e) = cycle.sound.take() {
-                    commands.entity(e).try_despawn();
-                }
-                crate::audio::emit(
-                    &mut commands,
-                    "zmb_tank_flame_stop",
-                    crate::audio::SoundSource::attached(owner),
-                );
-                cycle.active = 0.;
-                cycle.empty = 0.;
-                cycle.interval = 3. + (session.random() % 3001) as f32 / 1000.;
-                cycle.check = 1.;
-                continue;
-            }
-        } else if !moving || cycle.check > 0. {
-            continue;
-        }
-        let (tag, forward) = tag_pose(pose, index);
-        let targets: Vec<_> = zombies
-            .iter()
-            .filter(|(_, p, h, _, m, _)| {
-                h.state() == LifeState::ActorAlive
-                    && m.is_none()
-                    && in_flame_cone(tag, forward, p.translation)
-            })
-            .map(|(e, _, _, _, _, _)| e)
-            .collect();
-        if cycle.active <= 0. {
-            cycle.check = 1.;
-            if !targets.is_empty() || cycle.empty > cycle.interval {
-                cycle.active = if targets.is_empty() { 3. } else { 6. };
-                let offset = Transform::from_translation(Vec3::from_array(source::TAGS[index].1))
-                    .with_rotation(Quat::from_rotation_arc(
-                        Vec3::X,
-                        Vec3::from_array(source::TAGS[index].2).normalize(),
-                    ));
-                cycle.fx = Some(crate::native_fx::attach(
-                    &mut commands,
-                    "maps/zombie_tomb/fx_tomb_mech_wpn_flamethrower",
-                    owner,
-                    offset,
-                ));
-                crate::audio::emit(
-                    &mut commands,
-                    "zmb_tank_flame_start",
-                    crate::audio::SoundSource::attached(owner),
-                );
-                cycle.sound = Some(crate::audio::emit_loop(
-                    &mut commands,
-                    "zmb_tank_flame_loop",
-                    crate::audio::SoundSource::attached(owner),
-                ));
-            } else {
-                cycle.empty += 1.;
-                continue;
-            }
-        }
-        for target in targets {
-            if let Ok((_, _, health, mut wounds, _, burn)) = zombies.get_mut(target) {
-                if index == 0 {
-                    damage.0.push(crate::damage::Impact {
-                        point: None,
-                        attacker: owner,
-                        target,
-                        source: crate::damage::ImpactSource::Vehicle("vehicle.tank".into()),
-                        category: crate::origins::DamageCategory::Fire,
-                        region: crate::weapons::HitRegion::Torso,
-                        amount: health.current().unwrap_or(0),
-                    });
-                    wounds.burned = true;
-                    wounds.burning = 8.5;
-                } else if burn.is_none() {
-                    commands.entity(target).insert(TankBurn {
-                        remaining: 0.5,
-                        amount: health.current().unwrap_or(0),
-                    });
-                    wounds.burned = true;
-                    wounds.burning = 8.5;
-                }
             }
         }
     }
