@@ -412,7 +412,7 @@ impl Plugin for StationPlugin {
         app.init_resource::<Stations>()
             .add_systems(
                 Update,
-                (present_boxes, present_pack).run_if(in_state(GameState::Playing)),
+                (present_boxes, present_pack, box_runes).run_if(in_state(GameState::Playing)),
             )
             .add_systems(
                 OnEnter(GameState::StartingSession),
@@ -441,6 +441,12 @@ fn setup(
     for (index, position) in BOX_POSITIONS.iter().enumerate() {
         let scene = crate::assets::native_scene(&game, "p6_anim_zm_tm_magic_box")
             .expect("Origins Mystery Box model");
+        let generator = game
+            .content
+            .generators
+            .iter()
+            .find(|g| g.number as u32 == BOX_GENERATORS[index])
+            .expect("Origins Mystery Box generator");
         commands
             .spawn((
                 Station::Box(index),
@@ -452,6 +458,7 @@ fn setup(
             .with_children(|parent| {
                 parent.spawn((
                     BoxVisual::new(index),
+                    BoxRunes(generator.id.clone()),
                     WorldAssetRoot(server.load(scene.clone())),
                     Transform::IDENTITY,
                     Visibility::Hidden,
@@ -470,6 +477,53 @@ fn setup(
         Visibility::Inherited,
     ));
 }
+
+// The crystal material consumes the Y lane of ScriptVector0 on the animated model.
+#[derive(Component)]
+#[require(crate::presentation::cues::CueParameters)]
+struct BoxRunes(crate::origins::ContentId);
+
+fn box_runes(
+    generators: Res<crate::generators::Generators>,
+    mut boxes: Query<(&BoxRunes, &mut crate::presentation::cues::CueParameters)>,
+) {
+    for (site, mut inputs) in &mut boxes {
+        let value = if generators.powered(&site.0) { 1. } else { 0. };
+        if inputs.script_available & 1 == 0 || inputs.script_vectors[0][1] != value {
+            inputs.script_vectors[0][1] = value;
+            inputs.script_available |= 1;
+        }
+    }
+}
+
+#[test]
+fn mystery_box_runes_follow_only_their_generator_and_reset_on_power_loss() {
+    use crate::generators::{Capture, GeneratorState, Generators};
+    use crate::origins::ContentId;
+    use crate::presentation::cues::CueParameters;
+
+    let mut app = App::new();
+    app.init_resource::<Generators>().add_systems(Update, box_runes);
+    let local = ContentId("generator.local".into());
+    let other = ContentId("generator.other".into());
+    let a = app.world_mut().spawn(BoxRunes(local.clone())).id();
+    let b = app.world_mut().spawn(BoxRunes(other)).id();
+    let tick = |app: &mut App, state| {
+        let mut site = Capture::default();
+        site.state = state;
+        app.world_mut().resource_mut::<Generators>().sites.insert(local.clone(), site);
+        app.update();
+        [a, b].map(|entity| {
+            let inputs = app.world().get::<CueParameters>(entity).unwrap();
+            assert_eq!(inputs.script_available, 1);
+            inputs.script_vectors[0]
+        })
+    };
+    assert_eq!(tick(&mut app, GeneratorState::Capturing), [[0.; 4]; 2]);
+    assert_eq!(tick(&mut app, GeneratorState::Active), [[0., 1., 0., 0.], [0.; 4]]);
+    assert_eq!(tick(&mut app, GeneratorState::Disabled), [[0.; 4]; 2]);
+}
+
 fn tick(
     time: Res<Time<Fixed>>,
     mut stations: ResMut<Stations>,
