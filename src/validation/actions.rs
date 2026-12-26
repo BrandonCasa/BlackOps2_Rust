@@ -136,6 +136,10 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             {
                 return Err("Only pending input can be cancelled".into());
             }
+            // Walking input can complete between the runner checking it and cancelling.
+            if receipt.phase == Phase::Executed {
+                return Ok(true);
+            }
             let active = world
                 .resource::<Controller>()
                 .active

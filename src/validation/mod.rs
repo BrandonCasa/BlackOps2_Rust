@@ -289,7 +289,7 @@ pub(crate) fn initialize(world: &mut World, session: &mut Session) {
     for receipt in c
         .receipts
         .values_mut()
-        .filter(|r| r.phase == Phase::Accepted || r.phase == Phase::Executed)
+        .filter(|r| r.phase == Phase::Accepted)
     {
         if !matches!(receipt.request.action, Command::Start) {
             receipt.phase = Phase::Cancelled;
@@ -319,6 +319,39 @@ pub(crate) fn initialize(world: &mut World, session: &mut Session) {
         receipt.resulting_session = Some(id);
     }
     info!("Validator session {previous:?} -> {id}, seed {}", c.seed);
+}
+
+#[test]
+fn completed_inputs_survive_cancel_and_session_changes() {
+    let mut world = World::new();
+    world.insert_resource(State::new(GameState::Playing));
+    world.insert_resource(SessionId(1));
+    let mut controller = Controller::new(0, default());
+    controller.session = Some(1);
+    world.insert_resource(controller);
+    for id in 1..=2 {
+        remote_command(
+            In(Some(json!({
+                "session":1, "id":id, "action":{"op":"input", "ticks":1}
+            }))),
+            &mut world,
+        )
+        .unwrap();
+    }
+    world.resource_mut::<Controller>().queue.pop_front();
+    executed(&mut world, (1, 1));
+    let cancel = Request {
+        session: 1,
+        id: 3,
+        action: Command::Cancel { command: 1 },
+        label: default(),
+    };
+    assert!(actions::execute(&mut world, &cancel).unwrap());
+    world.insert_resource(SessionId(2));
+    initialize(&mut world, &mut Session::default());
+    let receipts = &world.resource::<Controller>().receipts;
+    assert_eq!(receipts[&(1, 1)].phase, Phase::Executed);
+    assert_eq!(receipts[&(1, 2)].phase, Phase::Cancelled);
 }
 
 fn error(message: impl Into<String>) -> BrpError {
