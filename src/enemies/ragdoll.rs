@@ -14,6 +14,7 @@ pub(crate) mod motion;
 use motion::{JointDrive, Stumble, variation};
 
 const RAGDOLL_ACTIVE_SECONDS: f32 = 0.65;
+const RELEASE_SPEED_SQUARED: f32 = 0.20 * 0.20;
 
 pub(super) fn handoff_time(clip: &crate::origins::content::AnimationDefinition) -> f32 {
     if let Some(note) = clip
@@ -152,6 +153,14 @@ pub(crate) struct Limb {
     pub(crate) carried_mass: f32,
     head: bool,
 }
+
+impl Limb {
+    // Include rotation at the scale of the bone so a swinging foot can release the pose.
+    fn motion_squared(&self, linear: Vec3, angular: Vec3) -> f32 {
+        linear.length_squared() + angular.length_squared() * (self.length * 0.5 + self.radius).powi(2)
+    }
+}
+
 #[derive(Message, Clone, Copy)]
 pub(crate) struct RagdollExplosion {
     pub(crate) center: Vec3,
@@ -220,8 +229,15 @@ pub(crate) struct PhysicalRagdoll {
     bodies: Vec<Option<Entity>>,
     seconds: f32,
     active_seconds: f32,
+    supported: bool,
+    quiet_seconds: f32,
 }
 impl PhysicalRagdoll {
+    fn settling(&self) -> f32 {
+        // Ignore brief pauses, then relax before Avian's default 0.5 s sleep delay.
+        ((self.quiet_seconds - 0.10) / 0.30).clamp(0., 1.)
+    }
+
     #[cfg(feature = "dev-tools")]
     pub(crate) fn age(&self) -> f32 {
         self.seconds
@@ -305,7 +321,7 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             PhysicsSchedule,
-            (align_hinges, motion::step, motion::resist)
+            (align_hinges, motion::step, motion::settle, motion::resist)
                 .chain()
                 .after(PhysicsStepSystems::NarrowPhase)
                 .before(PhysicsStepSystems::Solver)
@@ -881,6 +897,8 @@ fn begin(
                 bodies,
                 seconds: 0.,
                 active_seconds: 0.,
+                supported: false,
+                quiet_seconds: 0.,
             });
     }
 }
