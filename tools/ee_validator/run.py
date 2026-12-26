@@ -123,6 +123,7 @@ def main():
         process = subprocess.Popen([str(exe), "--asset-root", str(assets)], cwd=REPO, env=env,
                                    stdout=output, stderr=subprocess.STDOUT, creationflags=flags)
         (report / "process.json").write_text(json.dumps({"pid": process.pid, "exe": str(exe), "port": args.port}), encoding="utf-8")
+        client.process_id = process.pid
         client.beat_start()
         deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
@@ -130,8 +131,6 @@ def main():
                 raise ValidationFailure(f"Game exited during startup: {process.returncode}; inspect {report / 'game.log'}")
             try:
                 state = client.state()
-                if state.get("process_id") != process.pid:
-                    raise ValidationFailure("BRP endpoint belongs to a different game process")
                 break
             except OSError:
                 pass
