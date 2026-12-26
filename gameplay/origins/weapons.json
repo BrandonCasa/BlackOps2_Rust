@@ -1218,6 +1218,10 @@
           "hide_tags": [
             "tag_sights"
           ],
+          "ads_animations": [
+            "viewmodel_ak74u_t6_reflex_ads_up",
+            "viewmodel_ak74u_t6_reflex_ads_down"
+          ],
           "ads_zoom_fraction": [
             0.0,
             0.0
@@ -2067,6 +2071,10 @@
           ],
           "hide_tags": [
             "tag_sights"
+          ],
+          "ads_animations": [
+            "viewmodel_ak74u_t6_reflex_ads_up",
+            "viewmodel_ak74u_t6_reflex_ads_down"
           ],
           "ads_zoom_fraction": [
             0.0,
@@ -2993,6 +3001,10 @@
           "hide_tags": [
             "tag_sights"
           ],
+          "ads_animations": [
+            "viewmodel_ballista_ads_up",
+            "viewmodel_ballista_ads_down"
+          ],
           "ads_zoom_fraction": null
         },
         "acog": {
@@ -3013,6 +3025,10 @@
           ],
           "hide_tags": [
             "tag_sights"
+          ],
+          "ads_animations": [
+            "viewmodel_ballista_acog_ads_up",
+            "viewmodel_ballista_acog_ads_down"
           ],
           "ads_zoom_fraction": [
             0.5,
@@ -7693,6 +7709,10 @@
             "tag_scope_dial",
             "tag_scope_knob"
           ],
+          "ads_animations": [
+            "viewmodel_dsr50_iron_sights_ads_up",
+            "viewmodel_dsr50_iron_sights_ads_down"
+          ],
           "ads_zoom_fraction": [
             0.5,
             0.4
@@ -8923,6 +8943,10 @@
           "hide_tags": [
             "tag_sights"
           ],
+          "ads_animations": [
+            "viewmodel_skorpion_evo_rangefinder_ads_up",
+            "viewmodel_skorpion_evo_rangefinder_ads_down"
+          ],
           "ads_zoom_fraction": [
             0.3,
             0.0
@@ -8946,6 +8970,10 @@
           ],
           "hide_tags": [
             "tag_sights"
+          ],
+          "ads_animations": [
+            "viewmodel_skorpion_evo_reflex_ads_up",
+            "viewmodel_skorpion_evo_reflex_ads_down"
           ],
           "ads_zoom_fraction": [
             0.0,
@@ -14060,6 +14088,10 @@
           "hide_tags": [
             "tag_sights_on"
           ],
+          "ads_animations": [
+            "viewmodel_hamr_acog_ads_up",
+            "viewmodel_hamr_acog_ads_down"
+          ],
           "ads_zoom_fraction": [
             0.5,
             0.4
@@ -14082,6 +14114,10 @@
           "hide_tags": [
             "tag_sights_off"
           ],
+          "ads_animations": [
+            "viewmodel_hamr_grip_ads_up",
+            "viewmodel_hamr_grip_ads_down"
+          ],
           "ads_zoom_fraction": null
         },
         "reflex": {
@@ -14102,6 +14138,10 @@
           ],
           "hide_tags": [
             "tag_sights_on"
+          ],
+          "ads_animations": [
+            "viewmodel_hamr_reflex_ads_up",
+            "viewmodel_hamr_reflex_ads_down"
           ],
           "ads_zoom_fraction": [
             0.0,
@@ -15891,6 +15931,10 @@
           "hide_tags": [
             "tag_sights",
             "tag_fast_mag"
+          ],
+          "ads_animations": [
+            "viewmodel_ksg_reflex_ads_up",
+            "viewmodel_ksg_reflex_ads_down"
           ],
           "ads_zoom_fraction": [
             0.0,
@@ -22991,6 +23035,10 @@
             "tag_sights",
             "tag_fast_mag"
           ],
+          "ads_animations": [
+            "viewmodel_pdw57_mms_ads_up",
+            "viewmodel_pdw57_mms_ads_down"
+          ],
           "ads_zoom_fraction": [
             0.0,
             0.0
@@ -23016,6 +23064,10 @@
             "tag_sights",
             "tag_fast_mag"
           ],
+          "ads_animations": [
+            "viewmodel_pdw57_rangefinder_ads_up",
+            "viewmodel_pdw57_rangefinder_ads_down"
+          ],
           "ads_zoom_fraction": [
             0.3,
             0.0
@@ -23040,6 +23092,10 @@
           "hide_tags": [
             "tag_sights",
             "tag_fast_mag"
+          ],
+          "ads_animations": [
+            "viewmodel_pdw57_reflex_ads_up",
+            "viewmodel_pdw57_reflex_ads_down"
           ],
           "ads_zoom_fraction": [
             0.0,
@@ -24620,6 +24676,10 @@
             0.0
           ],
           "hide_tags": [],
+          "ads_animations": [
+            "viewmodel_qcw05_grip_ads_up",
+            "viewmodel_qcw05_grip_ads_down"
+          ],
           "ads_zoom_fraction": null
         },
         "reflex": {
@@ -24640,6 +24700,10 @@
           ],
           "hide_tags": [
             "tag_sights"
+          ],
+          "ads_animations": [
+            "viewmodel_qcw05_reflex_ads_up",
+            "viewmodel_qcw05_reflex_ads_down"
           ],
           "ads_zoom_fraction": [
             0.0,
@@ -27423,6 +27487,10 @@
           "hide_tags": [
             "tag_sights_on"
           ],
+          "ads_animations": [
+            "viewmodel_scar_h_acog_ads_up",
+            "viewmodel_scar_h_acog_ads_down"
+          ],
           "ads_zoom_fraction": [
             0.5,
             0.4
@@ -27466,6 +27534,10 @@
           "hide_tags": [
             "tag_sights_on"
           ],
+          "ads_animations": [
+            "viewmodel_scar_h_rangefinder_ads_up",
+            "viewmodel_scar_h_rangefinder_ads_down"
+          ],
           "ads_zoom_fraction": [
             0.3,
             0.0
@@ -27489,6 +27561,10 @@
           ],
           "hide_tags": [
             "tag_sights_on"
+          ],
+          "ads_animations": [
+            "viewmodel_scar_h_reflex_ads_up",
+            "viewmodel_scar_h_reflex_ads_down"
           ],
           "ads_zoom_fraction": [
             0.0,
@@ -40529,6 +40605,10 @@
           "hide_tags": [
             "tag_sights_off"
           ],
+          "ads_animations": [
+            "viewmodel_type95_ar_gl_ads_up",
+            "viewmodel_type95_ar_gl_ads_down"
+          ],
           "ads_zoom_fraction": null
         },
         "longbreath": {
@@ -40548,6 +40628,10 @@
           "hide_tags": [
             "tag_sights_on",
             "tag_rails"
+          ],
+          "ads_animations": [
+            "viewmodel_type95_ar_eotech_ads_up",
+            "viewmodel_type95_ar_eotech_ads_down"
           ],
           "ads_zoom_fraction": null
         },
@@ -40570,6 +40654,10 @@
           "hide_tags": [
             "tag_sights_on",
             "tag_rails"
+          ],
+          "ads_animations": [
+            "viewmodel_type95_ar_mms_ads_up",
+            "viewmodel_type95_ar_mms_ads_down"
           ],
           "ads_zoom_fraction": [
             0.0,
@@ -40596,6 +40684,10 @@
             "tag_sights_on",
             "tag_rails"
           ],
+          "ads_animations": [
+            "viewmodel_type95_ar_rangefinder_ads_up",
+            "viewmodel_type95_ar_rangefinder_ads_down"
+          ],
           "ads_zoom_fraction": [
             0.3,
             0.0
@@ -40620,6 +40712,10 @@
           "hide_tags": [
             "tag_sights_on",
             "tag_rails"
+          ],
+          "ads_animations": [
+            "viewmodel_type95_ar_reflex_ads_up",
+            "viewmodel_type95_ar_reflex_ads_down"
           ],
           "ads_zoom_fraction": [
             0.0,
