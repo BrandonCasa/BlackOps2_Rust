@@ -186,7 +186,7 @@ mod tests {
         let output = app
             .world_mut()
             .spawn(RoomOutput::new(
-                ListenerRoom::default().start_bus(None).decoder(),
+                ListenerRoom::default().start_bus(None, false).decoder(),
             ))
             .id();
         let capture = Capture::default();
@@ -234,7 +234,7 @@ mod tests {
         let output = app
             .world_mut()
             .spawn(RoomOutput::new(
-                ListenerRoom::default().start_bus(None).decoder(),
+                ListenerRoom::default().start_bus(None, false).decoder(),
             ))
             .id();
         for (elapsed_ms, expected_frames) in [(5_000, 4_800), (10, 480)] {

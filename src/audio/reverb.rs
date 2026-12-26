@@ -58,6 +58,7 @@ impl Default for ListenerRoom {
                 voices: Vec::new(),
                 gain: 1.,
                 master: None,
+                silent: false,
             })),
             started: false,
         }
@@ -233,6 +234,19 @@ impl Network {
     }
 }
 #[test]
+fn silent_output_advances_the_mixer_without_emitting_reverb() {
+    for silent in [false, true] {
+        let mut room = ListenerRoom::default();
+        // Start with a nonzero reverb tail in both channels.
+        room.mixer.lock().unwrap().network.highpass[1] = [0.5; 4];
+        let bus = room.start_bus(None, silent);
+        let samples: Vec<_> = bus.decoder().take(1024).collect();
+        assert_eq!(samples.iter().all(|&sample| sample == 0.), silent);
+        assert_eq!(room.mixer.lock().unwrap().network.cursor, 512);
+    }
+}
+
+#[test]
 fn silent_room_stops_recirculating_inaudible_filter_residue() {
     let mut room = Network::new(48000);
     room.parameters.0[15] = 0.1;
@@ -404,6 +418,7 @@ struct WetMixer {
     voices: Vec<Reader>,
     gain: f32,
     master: Option<super::master::Master>,
+    silent: bool,
 }
 impl WetMixer {
     fn render(&mut self, output: &mut [f32; 512]) {
@@ -431,6 +446,10 @@ impl WetMixer {
                     .map_or(mixed, |master| master.sample(mixed)),
             );
         }
+        // Keep voice clocks and validator peaks live, including the first audio callback.
+        if self.silent {
+            output.fill(0.);
+        }
     }
 }
 impl ListenerRoom {
@@ -442,8 +461,13 @@ impl ListenerRoom {
             .voices
             .push(reader);
     }
-    pub(super) fn start_bus(&mut self, master: Option<&super::MasterDefinition>) -> RoomBus {
+    pub(super) fn start_bus(
+        &mut self,
+        master: Option<&super::MasterDefinition>,
+        silent: bool,
+    ) -> RoomBus {
         let mut mixer = self.mixer.lock().unwrap_or_else(|error| error.into_inner());
+        mixer.silent = silent;
         mixer.master = master.map(super::master::Master::new);
         mixer.gain = master.map_or(1., |master| master.buses[0]);
         self.started = true;

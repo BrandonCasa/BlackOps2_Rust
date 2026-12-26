@@ -1808,7 +1808,11 @@ fn subtitles(state: Res<State<GameState>>, time: MixTime, mut subtitle: ResMut<S
     }
 }
 
+#[derive(Resource)]
+pub(crate) struct SilentOutput;
+
 fn route(
+    silent: Option<Res<SilentOutput>>,
     mut commands: Commands,
     server: Res<AssetServer>,
     streams: Res<Assets<AudioSource>>,
@@ -1848,7 +1852,7 @@ fn route(
             let voice = Arc::new(reverb::VoiceControl::new(native));
             room.enqueue(input, sound.looping, voice.clone());
             if !room.started {
-                let bus = room.start_bus(game.audio.master.as_ref());
+                let bus = room.start_bus(game.audio.master.as_ref(), silent.is_some());
                 #[cfg(feature = "renzora")]
                 commands.spawn((SessionEntity, RoomOutput::new(bus.decoder())));
                 #[cfg(not(feature = "renzora"))]
