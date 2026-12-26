@@ -14,7 +14,9 @@ use bevy::{prelude::*, world_serialization::WorldInstanceReady};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod eyes;
 mod gibs;
+mod leg_skins;
 pub(crate) mod ragdoll;
+pub(crate) use leg_skins::{ActorSkin, model_owner};
 pub(crate) use ragdoll::{RagdollBullet, RagdollCollisionHooks, RagdollExplosion};
 
 pub(crate) fn reset(world: &mut World) {
@@ -874,6 +876,7 @@ impl Plugin for EnemyPlugin {
     fn build(&self, app: &mut App) {
         ragdoll::plugin(app);
         gibs::plugin(app);
+        leg_skins::plugin(app);
         app.add_systems(Update, eyes::update.run_if(in_state(GameState::Playing)))
             .add_systems(
                 FixedUpdate,
@@ -3076,7 +3079,7 @@ fn wounds_visibility(
 }
 fn wounded_joints(
     game: Res<GameDefinition>,
-    rigs: Query<&ActorRig>,
+    rigs: Query<&ActorRig, Without<leg_skins::Applied>>,
     actors: Query<(&crate::combat_effects::Wounds, Option<&Zombie>)>,
     mut joints: Query<&mut Transform>,
 ) {
