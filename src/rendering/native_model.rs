@@ -32,7 +32,7 @@ use bevy::{
     prelude::*,
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
-        extract_component::ExtractComponentPlugin,
+        extract_component::{ExtractComponent, ExtractComponentPlugin},
         mesh::allocator::MeshSlabs,
         render_asset::{
             AssetExtractionError, PrepareAssetError, RenderAsset, RenderAssetPlugin, RenderAssets,
@@ -1623,6 +1623,13 @@ pub(crate) struct ExtractedNativeModelSurface {
     viewmodel: bool,
 }
 
+// Models read the same camera-relative data as world surfaces, but pack their
+// own NativeModelObject per placement. Keep this input out of the world UBO.
+#[derive(Component, Clone, Copy, PartialEq, ExtractComponent)]
+#[extract_app(RenderApp)]
+#[extract_component_filter(super::native::ChangedForRender<Self>)]
+pub(crate) struct ModelSourceObject(pub NativeWorldObject);
+
 impl SyncComponent<RenderApp> for NativeModelSurface {
     type Target = ExtractedNativeModelSurface;
 }
@@ -1734,6 +1741,7 @@ impl Plugin for NativeModelPlugin {
             .add_plugins((
                 RenderAssetPlugin::<PreparedModelVertexLighting>::default(),
                 SyncComponentPlugin::<NativeModelSurface>::default(),
+                ExtractComponentPlugin::<ModelSourceObject>::default(),
                 ExtractComponentPlugin::<DynamicLightingOrigin>::default(),
                 RenderAssetPlugin::<PreparedModelMaterial, GpuImage>::default(),
             ));
@@ -4256,7 +4264,7 @@ fn queue_models(
         &NativeWorldScene,
         Option<&ExtractedEffectView>,
     )>,
-    surfaces: Query<(&ExtractedNativeModelSurface, &NativeWorldObject)>,
+    surfaces: Query<(&ExtractedNativeModelSurface, &ModelSourceObject)>,
     atlas: Option<ResMut<ModelLightingAtlas>>,
     frame: Res<FrameCount>,
     script_owners: Res<ModelScriptOwners>,
@@ -4314,7 +4322,7 @@ fn queue_models(
             .insert(view.retained_view_entity, scene_offsets);
         let queued = queued.entry(view.retained_view_entity).or_default();
         for (&entity, &main_entity) in visible.iter_visible() {
-            let Ok((surface, source_object)) = surfaces.get(entity) else {
+            let Ok((surface, ModelSourceObject(source_object))) = surfaces.get(entity) else {
                 continue;
             };
             let scene = &scenes[usize::from(surface.viewmodel)];

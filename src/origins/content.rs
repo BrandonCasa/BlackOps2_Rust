@@ -61,6 +61,8 @@ pub struct WeaponDefinition {
     pub model_parts: Vec<WeaponModelPart>,
     #[serde(skip)]
     pub world_parts: Vec<(String, String)>,
+    #[serde(skip)]
+    pub(crate) pickup_parts: Vec<WeaponPickupPart>,
     #[serde(default)]
     pub dual_weapon: Option<WeaponId>,
     #[serde(default)]
@@ -115,6 +117,12 @@ pub struct WeaponEffects {
     pub melee_swipe: Option<String>,
     pub melee: Option<String>,
     pub melee_no_blood: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct WeaponPickupPart {
+    pub scene: String,
+    pub translation: [f32; 3],
 }
 
 #[derive(Clone, Deserialize)]
