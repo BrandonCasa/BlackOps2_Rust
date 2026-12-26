@@ -53,11 +53,18 @@ python tools/ee_validator/run.py --map dierise --side richtofen --until finale -
 python tools/ee_validator/run.py --map buried --side maxis --until finale --background --quit
 python tools/ee_validator/run.py --map dierise --until combat --background --quit
 python tools/ee_validator/run.py --map dierise --until stations --background --quit
+python tools/ee_validator/run.py --map buried --until combat --background --quit
+python tools/ee_validator/run.py --map tranzit --until equipment --background --quit
+python tools/ee_validator/run.py --map buried --until collectibles --background --quit
 ```
 
 The Die Rise combat run leaves power off until round ten and checks the perfect
 Jumping Jack reward. The stations run buys all six perks across a Quick Revive
-and upgrades a weapon on a moving Pack-a-Punch machine. These routes use
+and upgrades a weapon on a moving Pack-a-Punch machine. The Buried combat
+route uses a powered Subsurface Resonator and plays through round 20 in the
+maze. The TranZit equipment route covers ballistic blades, mines and lava.
+Use `--until collectibles` on any of the three maps to test the three hidden
+objects, one-time interaction and delayed activation. These routes use
 assisted travel, points, ammunition, loadouts and invulnerability. They disable
 protection for down and revive checks. They also select eligible spawns.
 They do not measure ordinary route finding, balance or unassisted play.
@@ -84,8 +91,10 @@ for Super Resolution without Ray Reconstruction. To check Ray Reconstruction
 at native resolution, use `--dlss dlaa --ray-reconstruction`. The route checks completed
 weapon material passes when scaling, the ray scene when enabled, and denoiser
 selection. It holds the camera through idle, sight release and recovery on
-the M14, SVU, Paralyzer or DSR 50. Inspect the PNGs alongside the reported
-mean one-pixel luma gradients. Weapon sway and lighting affect those values.
+the M14, SVU, Paralyzer or DSR 50. For the two sniper rifles it also checks
+the scope mask and visible aperture while holding full aim. Inspect the PNGs
+alongside the reported mean one-pixel luma gradients. Weapon sway and lighting
+affect those values.
 
 TranZit also captures the Diner door six times. The check fails if more than
 5% of the sampled strip changes by 20 or more counts in any RGB channel

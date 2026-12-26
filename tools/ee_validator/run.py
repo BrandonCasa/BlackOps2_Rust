@@ -63,7 +63,7 @@ def main():
     parser.add_argument("--side", choices=("maxis", "richtofen"), help="Story branch for the three Victis maps")
     parser.add_argument("--start-at", choices=STARTS, default="foundation")
     parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
-    parser.add_argument("--until", choices=(*ROUTE, "rendering", "stations", "collectibles"))
+    parser.add_argument("--until", choices=(*ROUTE, "rendering", "stations", "collectibles", "equipment"))
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xB02)
     parser.add_argument("--speed", type=int, choices=range(1, 11), default=2, help="Gameplay speed from 1x through 10x; ending playback remains at 1x")
     parser.add_argument("--port", type=int, default=15702)
@@ -82,7 +82,7 @@ def main():
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.map != "origins" and (args.setup_only or args.start_at != "foundation" or
-            args.until == "generators-tank" or (args.until == "combat" and args.map != "dierise")):
+            args.until == "generators-tank" or (args.until == "combat" and args.map not in ("dierise", "buried"))):
         parser.error("Victis routes start in one fresh session, without Origins checkpoints")
     if args.map == "origins" and (args.side or args.profile):
         parser.error("--side and --profile select Victis campaign options")
@@ -100,6 +100,10 @@ def main():
         steps = ("rendering",)
     elif args.dlss or args.ray_reconstruction:
         parser.error("--dlss and --ray-reconstruction require --until rendering")
+    elif until == "equipment":
+        if args.map != "tranzit":
+            parser.error("Equipment and lava checks require TranZit")
+        steps = ("equipment",)
     elif until == "collectibles":
         if args.map == "origins":
             parser.error("Origins side secrets are part of the original route")
@@ -108,7 +112,7 @@ def main():
         if args.map != "dierise":
             parser.error("Moving-machine checks require Die Rise")
         steps = ("foundation", "stations")
-    elif args.map == "dierise" and until == "combat":
+    elif args.map in ("dierise", "buried") and until == "combat":
         steps = ("combat",)
     elif args.map != "origins":
         route = ("foundation", "preparation", "upgrades", "finale")

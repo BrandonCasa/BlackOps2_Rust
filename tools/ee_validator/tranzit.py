@@ -618,11 +618,52 @@ def preparation(run):
                 hazards=_hazards(run))
 
 
-def _lava_equipment(run):
-    # Check both script paths. Hand-thrown offhands and launcher grenades
-    # become duds. An unsafe Claymore takes its short fuse instead.
+def _safe_mine(run, origin):
+    for i in range(8):
+        target = [origin[0] + math.sin(i * math.pi / 4), origin[1], origin[2] + math.cos(i * math.pi / 4)]
+        run.face(target, label="Aim Claymore along a flat part of the floor")
+        run.client.input(1, ["mine"], label="Plant a Claymore on dry ground")
+        run.client.input(79)
+        candidates = [s for s in run.state()["map_interactions"]
+                      if s["enabled"] and s["prompt"] == "pick up Claymore"]
+        if candidates:
+            return min(candidates, key=lambda s: math.dist(origin, s["position"]))
+    raise ValidationFailure("No dry placement accepted a Claymore")
+
+
+def equipment(run):
+    """Short independent regression for inventory returns and lava safety."""
+    bus = _bus(_at_depot(run))
+    _floor(run, bus["deck"], radius=1, aim=bus["driver"])
+    blade = _blade(run)
+    _loadout(run, "weapon.m14_zm")
     wall = next(w for w in run.state()["wall_buys"] if w["weapon"] == "weapon.claymore_zm")
+    run.stage(wall["position"], entity=wall["entity"], reach=wall["reach"])
+    run.capture("tranzit_claymore_chalk")
     run.use(dict(wall, prompt="Buy Claymores at the Farm"))
+    run.client.input(70, label="Watch the newly exposed Claymores slide into place")
+    run.capture("tranzit_claymore_wall")
+    feet = run.state()["player"]["feet"]
+    mine = _safe_mine(run, feet)
+    run.capture("tranzit_mine_return")
+    run.use(mine)
+    run.wait(lambda s: s["retrieval"]["mines_recovered"] == 1, seconds=3)
+    mine = _safe_mine(run, run.state()["player"]["feet"])
+    _throw(run, "Disable the mine with a real EMP")
+    state = run.wait(lambda s: s["retrieval"]["mines_disarmed"] == 1, seconds=5)
+    run.check(all(s["entity"] != mine["entity"] for s in state["map_interactions"]),
+              "Disarmed Claymore retained a pickup")
+    return dict(blade=blade, returned=state["retrieval"]["mines_recovered"],
+                disabled=state["retrieval"]["mines_disarmed"],
+                lava=_lava_equipment(run, stocked=True))
+
+
+def _lava_equipment(run, *, stocked=False):
+    # Hand-thrown offhands and launcher grenades become duds. An unsafe
+    # Claymore takes its short fuse instead.
+    if not stocked:
+        wall = next(w for w in run.state()["wall_buys"] if w["weapon"] == "weapon.claymore_zm")
+        run.use(dict(wall, prompt="Buy Claymores at the Farm"))
     _loadout(run, "weapon.m32_zm", "weapon.m14_zm")
     _stock(run)
     staged = _floor(run, [37.389, -1.549, 10.135], radius=0.48)
@@ -633,15 +674,28 @@ def _lava_equipment(run):
     run.wait(lambda s: s["tranzit"]["world"]["grenade_duds"] > before["grenade_duds"],
              seconds=4)
     run.wait(lambda s: s["firing"]["ready"], seconds=4)
-    _throw(run, "Drop an EMP grenade onto the burning ground")
-    run.wait(lambda s: s["tranzit"]["world"]["grenade_duds"] >= before["grenade_duds"] + 2,
-             seconds=4)
-    run.client.input(45, label="Wait for the throw to finish")
+    # Avoid the lip of a raised rock or a nearby zombie deflecting the EMP
+    # over the lava trigger. Each attempt consumes a genuine tactical grenade.
+    for x, z in ((36.7, 10.0), (38.0, 9.1), (37.389, 10.135), (36.5, 12.0)):
+        try:
+            staged = _floor(run, [x, -1.55, z], radius=0.48)
+        except ValidationFailure as error:
+            if not str(error).startswith("No supporting floor"):
+                raise
+            continue
+        feet = staged["player"]["feet"]
+        _throw(run, "Drop an EMP grenade onto the burning ground")
+        run.client.input(75, label="Wait through the grenade fuse")
+        if run.state()["tranzit"]["world"]["grenade_duds"] >= before["grenade_duds"] + 2:
+            break
+    else:
+        raise ValidationFailure("No EMP came to rest inside a lava volume")
+    run.capture("tranzit_lava_dud")
     for i in range(8):
         target = [feet[0] + math.sin(i * math.pi / 4), feet[1], feet[2] + math.cos(i * math.pi / 4)]
         run.face(target, label="Aim Claymore along the seam")
         run.client.input(1, ["mine"], label="Plant the Claymore in lava")
-        run.client.input(30)
+        run.client.input(45)
         after = run.state()["tranzit"]["world"]
         if after["unsafe_mines"] > before["unsafe_mines"]:
             run.check(after["mines_detonated"] > before["mines_detonated"], "Unsafe mine did not blow")

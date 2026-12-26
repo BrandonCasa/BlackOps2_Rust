@@ -20,7 +20,7 @@ def detail(frame, box):
     stats = ImageStat.Stat(image)
     if stats.stddev[0] < 1:
         raise ValidationFailure(f"Flat weapon crop in {frame['path']}")
-    differences = [ImageChops.difference(image.crop((x, y, w, h)), image.crop((0, 0, w-x, h-y)))
+    differences = [ImageChops.difference(image.crop((x, y, w, h)), image.crop((0, 0, w - x, h - y)))
                    for x, y in ((1, 0), (0, 1))]
     return dict(box=box, luma=stats.mean[0],
                 mean_gradient=sum(ImageStat.Stat(d).mean[0] for d in differences) / 2)
@@ -64,6 +64,20 @@ def origins_pillar(client):
     return dict(box=box, frames=frames, counts=counts, pixels=pixels, threshold=12, feet=feet, aim=aim)
 
 
+def scope(client, gun, aim):
+    # A capture queued after the input completes sees the sight being lowered.
+    hold = client.send(dict(op="input", ticks=150, held=["aim"], aim=aim), wait=False)
+    client.wait(lambda s: s["firing"]["ads"] == 1, seconds=3)
+    frame = capture(client, f"{gun}-scope")
+    client.wait(lambda _: client.receipt(hold["request"]["id"])["phase"] == "executed", seconds=5)
+    # A loaded 480-line scope covers the sides with black and leaves a visible aperture.
+    sides = ((120, 260, 285, 630), (1600, 260, 1750, 630))
+    if any(max(ImageStat.Stat(region(frame, box)).mean) > 1 for box in sides):
+        raise ValidationFailure(f"Missing scope mask in {frame['path']}")
+    detail(frame, (784, 360, 1136, 720))
+    return frame
+
+
 def rendering(client, dlss, reconstruction):
     level = client.state()["map"]
     gun, box = {
@@ -96,7 +110,10 @@ def rendering(client, dlss, reconstruction):
         result["wall"] = diner_wall(frames)
     if pillar:
         result["pillar"] = pillar
-    client.input(75, ("aim",), aim=aim)
+    if gun in ("svu", "dsr50"):
+        frames.append(scope(client, gun, aim))
+    else:
+        client.input(75, ("aim",), aim=aim)
     frames.append(capture(client, f"{gun}-release"))
     client.input(50, aim=aim)
     frames.append(capture(client, f"{gun}-steady"))

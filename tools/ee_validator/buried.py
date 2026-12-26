@@ -806,6 +806,11 @@ def _signs(run):
     quest = _quest(run.state())
     signs = [s for s in quest["signs"] if s["needed"]]
     run.check(len(signs) == 3, "The lantern did not reveal three tunnel signs")
+    if run.side == "maxis":
+        # The final sign chooses the route. Favor one that goes through the
+        # populated town before the long stretch over the stables.
+        order = ("dry", "lunger", "consumption", "bone", "ground")
+        signs.sort(key=lambda s: order.index(s["model"].rsplit("_", 1)[-1]))
     for sign in signs:
         if sign["active"]:
             continue
@@ -836,8 +841,34 @@ def _follow(run, point):
     return False
 
 
+def _gather_wave(run, minimum):
+    # The wisp can empower a given zombie just once. If too few remain,
+    # finish the wave with normal gunfire and let the next group emerge.
+    state = run.state()
+    deadline = _clock(state) + 180
+    while _clock(state) < deadline:
+        living = [e for e in state["enemies"] if e["life"] == "ActorAlive"
+                  and e["definition"] != "enemy.ghost"]
+        if len(living) + state["round"]["pending"] >= minimum:
+            return state["round"]["number"]
+        if not living:
+            run.client.input(90, label="Wait for the next wave before releasing the wisp")
+        else:
+            eye = state["player"]["eye"]
+            target = min(living, key=lambda e: (not e["visible"], math.dist(eye, e["position"])))
+            if target["visible"] and math.dist(eye, target["position"]) < 18:
+                shoot_at(run.client, target["entity"], shots=8, label="Finish the wave for the wisp")
+            else:
+                point = target["position"]
+                if not next(_ring(run, point, point, (3., 1.7, 4.2, 6.)), None):
+                    run.client.input(45, aim=point, label="Wait for a clear shot at the straggler")
+        state = run.state()
+    raise ValidationFailure(f"Could not gather {minimum} zombies for the wisp")
+
+
 def _escort(run):
-    for _ in range(4):
+    for _ in range(6):
+        _gather_wave(run, 15)
         signs = _signs(run)
         state = run.state()
         end = _clock(state) + 160
@@ -865,6 +896,7 @@ def _escort(run):
 
 def _maxis(run):
     _gear(run, "lsat_upgraded")
+    _gather_wave(run, 15)
     saved = _plant(run)
     first = _escort(run)
     run.check(_quest(run.state())["tubes"] == 1, "First vacuum tube not lit")
@@ -881,6 +913,7 @@ def _maxis(run):
 
 def _hunt(run):
     _gear(run, "lsat_upgraded")
+    _gather_wave(run, 8)
     signs = _signs(run)
     state = run.wait(lambda s: _quest(s)["wisp"]["active"] == "hunt", seconds=8)
     # The first checkpoint lies alongside the last struck sign. It can
@@ -898,22 +931,33 @@ def _hunt(run):
     run.check(guide["step"] == guide["steps"] == len(visited) + released,
               "Lost a wisp checkpoint")
     run.capture("buried_guillotine")
-    end = _clock(state) + 160
+    return dict(signs=signs, on_release=released, path=visited, spirits=_souls(run))
+
+
+def _souls(run):
+    state = run.state()
+    end = _clock(state) + 260
+    searching = _clock(state)
     while _quest(state)["stage"] == "wisp" and _clock(state) < end:
         guide = _quest(state)["wisp"]
         target = next((e for e in state["enemies"] if e["entity"] == guide["target"]), None)
-        if target and target["life"] == "ActorAlive" and target["visible"] and (
-                guide["empowered"] > guide["orbs"]):
+        if target and target["life"] == "ActorAlive" and guide["empowered"] > guide["orbs"]:
+            if not target["visible"]:
+                next(_ring(run, target["position"], target["position"], (2.5, 4.)), None)
             shoot_at(run.client, target["entity"], shots=14, label="Release the empowered spirit")
-        elif not target and state["round"]["pending"] == 0 and not any(
-                e["visible"] and e["life"] == "ActorAlive" for e in state["enemies"]):
-            _follow(run, guide["position"])
+            searching = _clock(state)
+        elif guide["active"] == "seek" and _clock(state) - searching > 18:
+            # A survivor in another building cannot be reached by the wisp.
+            # Finish that group or draw it back into the guillotine yard.
+            _gather_wave(run, 8)
+            _place(run, [0.305, 0.353, 43.332], radius=1.25)
+            searching = _clock(run.state())
         else:
-            run.client.input(30, aim=guide["position"])
+            run.client.input(30, aim=guide["position"], label="Guard the guillotine")
         state = run.state()
     run.check(_quest(state)["stage"] == "time_bomb" and _quest(state)["wisp"]["orbs"] == 5,
               f"Guillotine is missing spirit orbs: {_quest(state)['wisp']}")
-    return dict(signs=signs, on_release=released, path=visited, spirits=_quest(state)["wisp"]["orbs"])
+    return _quest(state)["wisp"]["orbs"]
 
 
 def _future(run):
@@ -932,11 +976,27 @@ def _future(run):
         found = _quest(after)["search"]["found"]
         restores = _rewind(run, saved)
         if found:
-            result = run.use(_tag(run, "install the switch"))
-            run.check(_quest(result)["stage"] == "puzzle", "Switch did not start the maze puzzle")
+            _install(run)
             return dict(trips=_quest(after)["search"]["trips"], restores=restores,
                         sites=[b["site"] for b in bodies], found=found)
     raise ValidationFailure("Failed three rounds of searching the bodies")
+
+
+def _install(run):
+    # Rewinding puts the horde back exactly where the remote was pressed.
+    # Open the guillotine work area before the three-second interaction.
+    socket = _tag(run, "install the switch")
+    for _ in range(18):
+        state = run.state()
+        nearby = [e for e in state["enemies"] if e["life"] == "ActorAlive" and e["visible"]
+                  and math.dist(e["position"], socket["position"]) < 5.]
+        if not nearby:
+            break
+        enemy = min(nearby, key=lambda e: math.dist(e["position"], state["player"]["eye"]))
+        shoot_at(run.client, enemy["entity"], shots=7, label="Clear the guillotine switch")
+    result = run.use(socket)
+    run.check(_quest(result)["stage"] == "puzzle", "Switch did not start the maze puzzle")
+    return socket["position"]
 
 
 def _bells(run):

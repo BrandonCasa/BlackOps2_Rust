@@ -45,7 +45,13 @@ class MapRun:
 
     def milestone(self, name):
         before = self.state()["control"]["tick"]
-        outcomes = self.collectibles() if name == "collectibles" else getattr(self.route, name)(self)
+        if name == "collectibles":
+            outcomes = self.collectibles()
+        elif name == "combat" and self.level == "buried":
+            from buried_combat import combat
+            outcomes = combat(self)
+        else:
+            outcomes = getattr(self.route, name)(self)
         state = self.state()
         self.check(isinstance(outcomes, dict) and outcomes and state["control"]["tick"] > before,
                    f"No gameplay evidence recorded for {name}")

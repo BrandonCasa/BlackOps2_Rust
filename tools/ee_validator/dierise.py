@@ -644,9 +644,12 @@ def stations(run):
     run.check(before["round"]["points"] - paid["round"]["points"] == 5000, "Wrong Pack price")
     run.wait(lambda s: s["interaction"]["target"] == machine["entity"]
              and "collect" in s["interaction"]["prompt"].lower(), seconds=12)
+    run.client.input(33, aim=machine["position"], label="Wait for the upgraded weapon to slide out")
     run.capture("upgrade_in_elevator")
     use_target(run.client, machine, "Collect the upgraded M1911")
     complete = run.wait(lambda s: "ZM_DLC1_SHAFTED" in s["achievements"], seconds=6)
     progress = complete["dierise_awards"]
     run.check(len(progress["purchased"]) == 6 and progress["packed"], "Not all seven machines registered")
+    run.check(any(w["id"] == "weapon.m1911_upgraded_zm" for w in complete["player"]["inventory"]),
+              "Shafted registered but the moving tray did not return Mustang & Sally")
     return dict(purchases=progress, achievements=complete["achievements"], inventory=complete["player"]["inventory"])
