@@ -2,7 +2,7 @@
 //! tracks the viewport at half resolution and on high-DPI screens too.
 use super::*;
 use bevy::window::PrimaryWindow;
-use renzora_origins::navigation::authoring::{Point, PreparePathCollision};
+use renzora_origins::navigation::authoring::PreparePathCollision;
 use renzora_project_api::InputFocusState;
 use renzora_scene_api::EditorCamera;
 use renzora_viewport_api::ViewportState;
@@ -57,10 +57,6 @@ const PROTECTED: Color = Color::srgb(0.98, 0.66, 0.2);
 const SELECTED: Color = Color::srgb(1., 0.94, 0.34);
 const CUT: Color = Color::srgb(1., 0.27, 0.3);
 
-fn nearby(node: &Point, eye: Vec3, selected: bool) -> bool {
-    selected || node.position.distance_squared(eye) <= NEARBY * NEARBY
-}
-
 fn local_cursor(cursor: Option<Vec2>, viewport: &ViewportState) -> Option<Vec2> {
     if !viewport.hovered || !viewport.docked {
         return None;
@@ -77,6 +73,27 @@ struct OverlayState {
     landing: Option<(Ray3d, Result<(Vec3, bool), String>)>,
 }
 
+// Test eligibility *before* choosing the nearest point. In a dense group a
+// protected node or the link's own source can sit over the intended target.
+fn pickable(state: &Editing, candidate: usize) -> bool {
+    let graph = state.graph();
+    match state.mode {
+        Mode::Move => graph
+            .repair_target()
+            .is_none_or(|target| target == candidate),
+        Mode::Extend => false,
+        Mode::Connect | Mode::Disconnect => {
+            state.selected != Some(candidate)
+                && graph.points[candidate].fixed.is_none()
+                && graph.repair_target().is_none_or(|target| {
+                    graph.outgoing[target]
+                        .iter()
+                        .any(|e| e.to == candidate && e.kind == LinkKind::Authored)
+                })
+        }
+    }
+}
+
 // Project each nearby node once. Reuse the same list for rendering and
 // selection so off-screen rooms cost neither circles nor path arrows.
 fn project(
@@ -88,12 +105,13 @@ fn project(
     visible: &mut Vec<usize>,
 ) -> Option<usize> {
     visible.clear();
+    let eye = at.translation();
     let scale = viewport.screen_size / viewport.current_size.as_vec2();
     let mut distance = HIT_RADIUS * HIT_RADIUS;
     let mut best = None;
     for (i, point) in state.graph().points.iter().enumerate() {
         let selected = Some(i) == state.selected;
-        if !nearby(point, at.translation(), selected) {
+        if !selected && point.position.distance_squared(eye) > NEARBY * NEARBY {
             continue;
         }
         let Ok(projected) = camera.world_to_viewport(at, point.position) else {
@@ -109,7 +127,7 @@ fn project(
         visible.push(i);
         if let Some(cursor) = cursor {
             let squared = cursor.distance_squared(pixel);
-            if squared < distance {
+            if squared < distance && pickable(state, i) {
                 best = Some(i);
                 distance = squared;
             }
@@ -146,6 +164,13 @@ fn draw_nodes(
     visible: &[usize],
 ) {
     let eye = cam.translation();
+    let forward = *cam.forward();
+    let facing = cam.rotation();
+    let (slope, constant) = match projection {
+        Projection::Perspective(p) => (2.0 * (p.fov * 0.5).tan() / height, 0.),
+        Projection::Orthographic(p) => (0., p.area.height() / height),
+        _ => return,
+    };
     let graph = state.graph();
     for &i in visible {
         let node = &graph.points[i];
@@ -155,15 +180,11 @@ fn draw_nodes(
         } else {
             node.position
         };
-        let depth = (position - eye).dot(*cam.forward());
+        let depth = (position - eye).dot(forward);
         if depth <= 0. {
             continue;
         }
-        let per_pixel = match projection {
-            Projection::Perspective(p) => 2.0 * depth * (p.fov * 0.5).tan() / height,
-            Projection::Orthographic(p) => p.area.height() / height,
-            _ => return,
-        };
+        let per_pixel = depth * slope + constant;
         let hovered = state.hover == Some(i);
         let color = if selected && graph.repair_target().is_some() {
             CUT
@@ -182,7 +203,7 @@ fn draw_nodes(
         marker(
             lines,
             position,
-            cam.rotation(),
+            facing,
             radius * per_pixel,
             color,
             node.fixed.is_some(),
@@ -266,18 +287,7 @@ fn interact(
             && !target.dragging
     });
     let repair = state.graph().repair_target();
-    let hovered =
-        project(&state, cursor, camera, cam, &viewport, &mut overlay.visible).filter(|&i| {
-            repair.is_none_or(|target| {
-                if state.mode == Mode::Disconnect {
-                    state.graph().outgoing[target]
-                        .iter()
-                        .any(|e| e.to == i && e.kind == LinkKind::Authored)
-                } else {
-                    i == target
-                }
-            })
-        });
+    let hovered = project(&state, cursor, camera, cam, &viewport, &mut overlay.visible);
     if state.is_changed() {
         // Includes scene changes, undo, edited geometry and selection.
         overlay.landing = None;
@@ -362,7 +372,7 @@ fn interact(
                 }
             }
             Mode::Connect | Mode::Disconnect => {
-                if let Some(to) = hovered.filter(|&to| to != i) {
+                if let Some(to) = hovered {
                     let end = state.graph().points[to].position;
                     let add = state.mode == Mode::Connect;
                     lines.arrow(node.position, end, if add { SELECTED } else { CUT });
@@ -375,8 +385,9 @@ fn interact(
                         commands.queue(move |w: &mut World| apply(w, action));
                     }
                 } else if click {
-                    commands
-                        .queue(|w: &mut World| warn_user(w, "Pick a different destination node"));
+                    commands.queue(|w: &mut World| {
+                        warn_user(w, "Pick a different, editable destination node")
+                    });
                 }
             }
         }

@@ -1,8 +1,12 @@
 //! Local preview controls on the authored map root. Renzora owns the Play
 //! transition, including the scene save, the Game panel and the child process.
 
+use crate::{
+    idle,
+    inspector::{column, section, text},
+};
 use bevy::prelude::*;
-use renzora_editor_api::{AppEditorExt, EditorCommands, InspectorEntry};
+use renzora_editor_api::{AppEditorExt, EditorCommands};
 use renzora_origins::{
     LevelPreview,
     preview::{self, RendererPreview},
@@ -10,7 +14,6 @@ use renzora_origins::{
 use renzora_project_api::{CurrentProject, LiveLinkEndpoint, PlayModeState};
 use renzora_ui::{
     UiInteraction, UiInteractionReactions,
-    font::ui_font,
     inspector::{inspector_body, inspector_row},
     reactive::tracked::{bind_2way, bind_display, bind_text},
     theme::{rgb, value_text, warn_amber},
@@ -22,18 +25,13 @@ const ID: &str = "origins.renderer_preview";
 pub(super) fn install(app: &mut App) {
     // Alpha8 records declarative field changes against the focused document.
     // These settings belong to the local project preferences, including Reset.
-    app.register_inspector(InspectorEntry {
-        type_id: ID,
-        display_name: "Origins Preview",
-        icon: "eye",
-        category: "Origins",
-        has_fn: |world, entity| world.get::<LevelPreview>(entity).is_some(),
-        add_fn: None,
-        remove_fn: None,
-        is_enabled_fn: None,
-        set_enabled_fn: None,
-        fields: Vec::new(),
-    })
+    app.register_inspector(section(
+        ID,
+        "Origins Preview",
+        "eye",
+        |world, entity| world.get::<LevelPreview>(entity).is_some(),
+        Vec::new(),
+    ))
     .register_native_inspector_ui(ID, drawer)
     .add_systems(Update, click.in_set(UiInteractionReactions));
 }
@@ -72,36 +70,18 @@ fn drawer(world: &mut World, level: Entity) -> Entity {
         None
     };
     inspector_body(world, |commands, fonts| {
-        let text = |commands: &mut Commands, label: &str| {
-            commands
-                .spawn((
-                    Text::new(label),
-                    ui_font(&fonts.ui, 11.),
-                    TextColor(rgb(value_text())),
-                ))
-                .id()
-        };
         let Some((selected, brightness)) = initial else {
-            return text(commands, "Open with --project");
+            return text(commands, fonts, "Open with --project");
         };
-        let root = commands
-            .spawn(Node {
-                width: percent(100.),
-                min_width: px(0.),
-                flex_direction: FlexDirection::Column,
-                row_gap: px(4.),
-                ..default()
-            })
-            .id();
-        let active = text(commands, &active);
-        let scene = text(commands, "");
+        let active = text(commands, fonts, &active);
+        let scene = text(commands, fonts, "");
         bind_text(commands, scene, move |world| {
             if !supported {
                 "Off".into()
             } else if overridden {
                 preview::active_preset().into()
             } else {
-                preview::scene_preset(world.untracked()).into()
+                preview::scene_preset(world.get_resource(), world.get_resource()).into()
             }
         });
         let warnings: Vec<_> = (0..preview::PRESETS.len())
@@ -132,21 +112,22 @@ fn drawer(world: &mut World, level: Entity) -> Entity {
         if supported && !overridden {
             let note = text(
                 commands,
+                fonts,
                 "Reopen the editor to apply this mode to the viewport.",
             );
             commands.entity(note).insert(TextColor(rgb(warn_amber())));
             bind_display(commands, note, |w| {
-                preview::scene_preset(w.untracked()) != preview::active_preset()
+                preview::scene_preset(w.get_resource(), w.get_resource())
+                    != preview::active_preset()
             });
             rows.push(note);
         }
         if let Some((first, reason)) = warning {
-            let note = text(commands, reason);
+            let note = text(commands, fonts, reason);
             commands.entity(note).insert(TextColor(rgb(warn_amber())));
             bind_display(commands, note, move |w| {
                 w.get_resource::<RendererPreview>().is_some_and(|p| {
-                    first == 0
-                        || (preset_index(p) != 1 && preview::scene_preset(w.untracked()) != "Off")
+                    first == 0 || preview::scene_preset(Some(p), w.get_resource()) != "Off"
                 })
             });
             rows.push(note);
@@ -178,7 +159,7 @@ fn drawer(world: &mut World, level: Entity) -> Entity {
         commands
             .entity(reset)
             .insert(PreviewButton(level, preview::reset));
-        let status = text(commands, "");
+        let status = text(commands, fonts, "");
         bind_text(commands, status, |w| {
             if w.get_resource::<RendererPreview>()
                 .is_some_and(|p| p.error().is_some())
@@ -196,8 +177,7 @@ fn drawer(world: &mut World, level: Entity) -> Entity {
             reset,
             inspector_row(commands, &fonts.ui, "Game panel", status),
         ]);
-        commands.entity(root).add_children(&rows);
-        root
+        column(commands, &rows)
     })
 }
 
@@ -249,13 +229,7 @@ fn play_current_scene(world: &mut World) -> Result<(), &'static str> {
 
 fn request_scene(play: &mut PlayModeState, scene: String) -> Result<(), &'static str> {
     // In alpha8 a second Play would stop the current game or simulation.
-    if !play.is_editing()
-        || play.game_launched
-        || play.request_play
-        || play.request_stop
-        || play.request_simulate
-        || play.request_pause
-    {
+    if !idle(play) {
         return Err("Stop the running game or simulation before starting a preview.");
     }
     if scene.is_empty() {

@@ -63,6 +63,18 @@ impl Drop for Video {
     }
 }
 pub struct CinematicPlugin;
+
+/// Scene previews skip the intro on every restart. Playing resets the
+/// playback state so the ending movie can still start normally.
+#[cfg(feature = "renzora")]
+pub(crate) fn skip_scene_intro(app: &mut App) {
+    fn skip(mut playback: ResMut<LoadingPlayback>) {
+        playback.done = true;
+    }
+    app.add_systems(OnEnter(GameState::Loading), skip)
+        .add_systems(OnEnter(GameState::StartingSession), skip);
+}
+
 impl Plugin for CinematicPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(all(windows, feature = "renzora"))]
@@ -342,4 +354,32 @@ fn close(
         window.focused = true;
     }
     commands.insert_resource(bevy::winit::WinitSettings::game());
+}
+
+#[cfg(feature = "renzora")]
+#[test]
+fn scene_play_skips_the_intro_on_restart_but_never_skips_the_ending() {
+    use GameState::{Ending, Loading, Playing, StartingSession};
+
+    for preview in [false, true] {
+        let mut app = App::new();
+        app.add_plugins(CinematicPlugin)
+            .init_schedule(OnEnter(Loading))
+            .init_schedule(OnEnter(StartingSession))
+            .init_schedule(OnEnter(Ending));
+        if preview {
+            skip_scene_intro(&mut app);
+        }
+        let world = app.world_mut();
+        world.run_schedule(OnEnter(Loading));
+        assert_eq!(world.resource::<LoadingPlayback>().done, preview);
+        for _ in 0..2 {
+            world.run_schedule(OnEnter(StartingSession));
+            assert_eq!(world.resource::<LoadingPlayback>().done, preview);
+            world.run_schedule(OnEnter(Playing));
+            assert!(!world.resource::<LoadingPlayback>().done);
+        }
+        world.run_schedule(OnEnter(Ending));
+        assert!(!world.resource::<LoadingPlayback>().done);
+    }
 }

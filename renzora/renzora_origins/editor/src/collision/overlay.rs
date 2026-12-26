@@ -1,5 +1,6 @@
 //! Extend Gizmos > Physics > Simulated shapes for the selected map mesh.
 //! Alpha8 already draws all resolved authored shapes, including trimeshes.
+use crate::inspector::read_only;
 use bevy::{camera::visibility::RenderLayers, prelude::*, transform::TransformSystems};
 use renzora_editor_api::{EditorSelection, FieldDef, FieldType, FieldValue};
 use renzora_origins::{SourceMesh, preview::collision::BakedCollision};
@@ -93,37 +94,27 @@ pub(super) fn button<const ON: bool>() -> FieldDef {
 }
 
 pub(super) fn legend() -> FieldDef {
-    FieldDef {
-        name: "Shape colors",
-        field_type: FieldType::ReadOnly,
-        get_fn: |w, e| {
-            active(w, e)?.then(|| FieldValue::ReadOnly("Blue export · White simulated".into()))
-        },
-        set_fn: |_, _, _| {},
-    }
+    read_only("Shape colors", |w, e| {
+        active(w, e)?.then(|| FieldValue::ReadOnly("Blue export · White simulated".into()))
+    })
 }
 
 pub(super) fn nearby() -> FieldDef {
-    FieldDef {
-        name: "Amber bake",
-        field_type: FieldType::ReadOnly,
-        get_fn: |w, e| {
-            active(w, e)?.then(|| {
-                let text = match w
-                    .get_resource::<Nearby>()
-                    .and_then(|s| s.0)
-                    .filter(|v| v.0 == e)
-                {
-                    Some((_, _, true)) => "Nearby triangles (limited)".to_owned(),
-                    Some((_, 1, false)) => "1 nearby triangle".to_owned(),
-                    Some((_, count, false)) => format!("{count} nearby triangles"),
-                    None => "Waiting for map".to_owned(),
-                };
-                FieldValue::ReadOnly(text)
-            })
-        },
-        set_fn: |_, _, _| {},
-    }
+    read_only("Amber bake", |w, e| {
+        active(w, e)?.then(|| {
+            let text = match w
+                .get_resource::<Nearby>()
+                .and_then(|s| s.0)
+                .filter(|v| v.0 == e)
+            {
+                Some((_, _, true)) => "Nearby triangles (limited)".to_owned(),
+                Some((_, 1, false)) => "1 nearby triangle".to_owned(),
+                Some((_, count, false)) => format!("{count} nearby triangles"),
+                None => "Waiting for map".to_owned(),
+            };
+            FieldValue::ReadOnly(text)
+        })
+    })
 }
 
 #[cfg(test)]

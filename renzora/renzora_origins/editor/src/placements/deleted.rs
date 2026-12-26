@@ -1,35 +1,32 @@
 //! Keep browsing on the search widget. Alpha8 records declarative inspector
 //! field changes in scene history, even when they only select a list item.
-use super::{editing, label};
+use super::label;
+use crate::{
+    editing_scene,
+    inspector::{column, search_row, section, text},
+};
 use bevy::prelude::*;
-use renzora_editor_api::{AppEditorExt, EditorCommands, EditorSelection, InspectorEntry};
+use renzora_editor_api::{AppEditorExt, EditorCommands, EditorSelection};
 use renzora_origins::{LevelPreview, SourceMesh};
 use renzora_ui::{
     UiInteraction, UiInteractionReactions,
-    font::ui_font,
-    inspector::{fill_control, inspector_body},
+    inspector::inspector_body,
     reactive::bind_display,
-    theme::{rgb, value_text},
-    widgets::{EmberTextInput, HoverTooltip, icon_button, icon_label_button, search_input},
+    widgets::{EmberTextInput, HoverTooltip, icon_button, icon_label_button},
 };
 
 const ID: &str = "origins.restore_source";
 
 pub(super) fn install(app: &mut App) {
-    app.register_inspector(InspectorEntry {
-        type_id: ID,
-        display_name: "Deleted Meshes",
-        icon: "trash",
-        category: "Origins",
-        has_fn: |w, level| {
+    app.register_inspector(section(
+        ID,
+        "Deleted Meshes",
+        "trash",
+        |w, level| {
             w.get::<LevelPreview>(level).is_some() && !SourceMesh::deleted(w, level).is_empty()
         },
-        add_fn: None,
-        remove_fn: None,
-        is_enabled_fn: None,
-        set_enabled_fn: None,
-        fields: vec![],
-    })
+        Vec::new(),
+    ))
     .register_native_inspector_ui(ID, drawer)
     .add_systems(
         Update,
@@ -131,29 +128,10 @@ struct Caption(Entity);
 fn drawer(world: &mut World, level: Entity) -> Entity {
     let search = Search::new(world, level, "");
     inspector_body(world, |commands, fonts| {
-        let root = commands
-            .spawn(Node {
-                width: Val::Percent(100.),
-                min_width: Val::Px(0.),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(5.),
-                ..default()
-            })
-            .id();
-        let row = commands
-            .spawn(Node {
-                min_width: Val::Px(0.),
-                align_items: AlignItems::Center,
-                column_gap: Val::Px(4.),
-                ..default()
-            })
-            .id();
-        let input = search_input(commands, fonts, "Mesh name or index", "");
-        fill_control(commands, input);
+        let (row, input) = search_row(commands, fonts, "Mesh name or index");
         commands
             .entity(input)
             .insert((search, Name::new("Find deleted mesh")));
-        commands.entity(row).add_child(input);
         for (icon, tip, action) in [
             ("caret-left", "Previous match", Action::Previous(input)),
             ("caret-right", "Next match", Action::Next(input)),
@@ -162,18 +140,12 @@ fn drawer(world: &mut World, level: Entity) -> Entity {
             commands
                 .entity(button)
                 .insert((action, HoverTooltip::new(tip)));
-            bind_display(commands, button, move |w| {
+            renzora_ui::reactive::tracked::bind_display(commands, button, move |w| {
                 w.get::<Search>(input).is_some_and(|s| s.matches.len() > 1)
             });
             commands.entity(row).add_child(button);
         }
-        let status = commands
-            .spawn((
-                Text::new(""),
-                ui_font(&fonts.ui, 11.),
-                TextColor(rgb(value_text())),
-            ))
-            .id();
+        let status = text(commands, fonts, "");
         commands.entity(input).insert(Caption(status));
         let restore = icon_label_button(
             commands,
@@ -183,14 +155,13 @@ fn drawer(world: &mut World, level: Entity) -> Entity {
         );
         commands.entity(restore).insert(Action::Restore(input));
         bind_display(commands, restore, move |w| {
-            editing(w)
+            editing_scene(w)
                 && w.get::<Search>(input)
                     .and_then(Search::selected)
                     .and_then(|key| key.source_name(w, level))
                     .is_some()
         });
-        commands.entity(root).add_children(&[row, status, restore]);
-        root
+        column(commands, &[row, status, restore])
     })
 }
 
@@ -262,7 +233,7 @@ fn restore(world: &mut World, input: Entity, key: SourceMesh) {
         return;
     };
     let level = search.level;
-    if editing(world)
+    if editing_scene(world)
         && world.get::<LevelPreview>(level).is_some()
         && search.current(world, &field.value)
         && search.selected() == Some(key)

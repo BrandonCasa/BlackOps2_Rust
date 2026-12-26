@@ -3,6 +3,7 @@
 mod overlay;
 pub(super) use overlay::install;
 
+use crate::{editing_scene, history, inspector::read_only};
 use bevy::{picking::mesh_picking::ray_cast::SimplifiedMesh, prelude::*};
 use renzora_editor_api::{FieldDef, FieldType, FieldValue};
 use renzora_origins::SourceMesh;
@@ -13,41 +14,28 @@ use renzora_physics_api::physics::{
 
 pub(super) fn fields() -> Vec<FieldDef> {
     vec![
-        FieldDef {
-            name: "Baked collision",
-            field_type: FieldType::ReadOnly,
-            get_fn: |world, entity| {
-                (!is_copy(world.get::<SourceMesh>(entity)?))
-                    .then(|| FieldValue::ReadOnly("Stays at source".into()))
-            },
-            set_fn: |_, _, _| {},
-        },
-        FieldDef {
-            name: "Collider",
-            field_type: FieldType::ReadOnly,
-            get_fn: |world, entity| {
-                let Some(shape) = world.get::<CollisionShapeData>(entity) else {
-                    return Some(FieldValue::ReadOnly("No authored collision".into()));
-                };
-                let sensor = if shape.is_sensor { " sensor" } else { "" };
-                let state = if world.get::<ResolvedCollider>(entity).is_some() {
-                    "Resolved"
-                } else {
-                    "Pending"
-                };
-                Some(FieldValue::ReadOnly(format!(
-                    "{:?}{sensor} · {state}",
-                    shape.shape_type
-                )))
-            },
-            set_fn: |_, _, _| {},
-        },
-        FieldDef {
-            name: "Collision tip",
-            field_type: FieldType::ReadOnly,
-            get_fn: |world, entity| Some(FieldValue::ReadOnly(tip(world, entity)?.into())),
-            set_fn: |_, _, _| {},
-        },
+        read_only("Baked collision", |world, entity| {
+            (!is_copy(world.get::<SourceMesh>(entity)?))
+                .then(|| FieldValue::ReadOnly("Stays at source".into()))
+        }),
+        read_only("Collider", |world, entity| {
+            let Some(shape) = world.get::<CollisionShapeData>(entity) else {
+                return Some(FieldValue::ReadOnly("No authored collision".into()));
+            };
+            let sensor = if shape.is_sensor { " sensor" } else { "" };
+            let state = if world.get::<ResolvedCollider>(entity).is_some() {
+                "Resolved"
+            } else {
+                "Pending"
+            };
+            Some(FieldValue::ReadOnly(format!(
+                "{:?}{sensor} · {state}",
+                shape.shape_type
+            )))
+        }),
+        read_only("Collision tip", |world, entity| {
+            Some(FieldValue::ReadOnly(tip(world, entity)?.into()))
+        }),
         overlay::button::<true>(),
         overlay::button::<false>(),
         overlay::legend(),
@@ -66,13 +54,7 @@ pub(super) fn fields() -> Vec<FieldDef> {
                 // A shape without a body already behaves as static. A child
                 // shape belongs to its ancestor's body, including after redo.
                 world.entity_mut(entity).insert(CollisionShapeData::mesh());
-                renzora_undo::record_component_change::<CollisionShapeData>(
-                    world,
-                    entity,
-                    None,
-                    "Add mesh collider",
-                    None,
-                );
+                history::record::<CollisionShapeData>(world, entity, None, "Add mesh collider");
             },
         },
     ]
@@ -114,7 +96,7 @@ fn tip(world: &World, entity: Entity) -> Option<&'static str> {
 }
 
 fn can_add(world: &World, entity: Entity) -> bool {
-    if !super::placements::editing(world) {
+    if !editing_scene(world) {
         return false;
     }
     let Some(key) = world.get::<SourceMesh>(entity) else {
@@ -258,6 +240,14 @@ mod tests {
             },
             PlayModeState {
                 request_simulate: true,
+                ..default()
+            },
+            PlayModeState {
+                request_stop: true,
+                ..default()
+            },
+            PlayModeState {
+                request_pause: true,
                 ..default()
             },
             PlayModeState {

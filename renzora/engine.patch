@@ -206,7 +206,7 @@ index 7245104..679e066 100644
  }
  
 diff --git a/crates/renzora_gizmo/src/drag.rs b/crates/renzora_gizmo/src/drag.rs
-index ada5b36..105ef0e 100644
+index ada5b36..41ed93c 100644
 --- a/crates/renzora_gizmo/src/drag.rs
 +++ b/crates/renzora_gizmo/src/drag.rs
 @@ -49,6 +49,7 @@ fn release_drag_cursor(cursor_q: &mut Query<&mut CursorOptions, With<PrimaryWind
@@ -272,16 +272,30 @@ index ada5b36..105ef0e 100644
          if gizmo_state.active_axis.is_some() {
              release_drag_cursor(&mut cursor_options);
          }
-@@ -124,7 +157,7 @@ pub(crate) fn gizmo_drag(
+@@ -123,8 +156,10 @@ pub(crate) fn gizmo_drag(
+         return;
      }
  
-     let selected_entities = selection.get_all();
+-    let selected_entities = selection.get_all();
 -    if selected_entities.is_empty() {
++    // A borrowed handle edits only its target. A large, unrelated hierarchy
++    // selection need not be cloned or walked for pivots and drag snapshots.
++    let selected_entities = if borrowed { Vec::new() } else { selection.get_all() };
 +    if selected_entities.is_empty() && !borrowed {
          if gizmo_state.active_axis.is_some() {
              release_drag_cursor(&mut cursor_options);
          }
-@@ -221,6 +254,7 @@ pub(crate) fn gizmo_drag(
+@@ -152,7 +187,8 @@ pub(crate) fn gizmo_drag(
+     // what dragging an object around a scene means. It is the XZ plane
+     // handle's drag, grabbed where the button went down, so the object does
+     // not jump to catch up with the cursor.
+-    let body_move = gizmo_state.active_axis.is_none()
++    let body_move = !borrowed
++        && gizmo_state.active_axis.is_none()
+         && mode == GizmoMode::Translate
+         && geom.box_sel.active
+         && geom.box_sel.move_on_drag
+@@ -221,6 +257,7 @@ pub(crate) fn gizmo_drag(
              if let Some(t) = geom.target.as_deref_mut().filter(|t| t.engaged()) {
                  gizmo_state.drag_basis = gizmo_basis(*space, mode, t.basis);
                  gizmo_state.drag_pivot = t.pivot;
@@ -289,7 +303,7 @@ index ada5b36..105ef0e 100644
                  t.dragging = true;
                  t.drag_started = true;
                  t.translation = Vec3::ZERO;
-@@ -274,6 +308,7 @@ pub(crate) fn gizmo_drag(
+@@ -274,6 +311,7 @@ pub(crate) fn gizmo_drag(
              // records its own undo off this edge.
              t.dragging = false;
              t.drag_ended = true;
@@ -297,7 +311,22 @@ index ada5b36..105ef0e 100644
              gizmo_state.active_axis = None;
              gizmo_state.drag_starts.clear();
              release_drag_cursor(&mut cursor_options);
-@@ -356,7 +391,9 @@ pub(crate) fn gizmo_drag(
+@@ -301,13 +339,7 @@ pub(crate) fn gizmo_drag(
+         }
+         if !records.is_empty() {
+             commands.queue(move |world: &mut World| {
+-                for (entity, old, new) in records {
+-                    renzora_undo::record(
+-                        world,
+-                        renzora_undo::UndoContext::Scene,
+-                        Box::new(renzora_undo::TransformCmd { entity, old, new }),
+-                    );
+-                }
++                renzora_undo::record_transforms(world, "Transform", records);
+             });
+         }
+         gizmo_state.active_axis = None;
+@@ -356,7 +388,9 @@ pub(crate) fn gizmo_drag(
          let sum: Vec3 = gizmo_state.drag_starts.iter().map(|(_, t, _, _)| *t).sum();
          sum / gizmo_state.drag_starts.len() as f32
      };
@@ -308,7 +337,7 @@ index ada5b36..105ef0e 100644
          center
      } else {
          let mut sum = Vec3::ZERO;
-@@ -652,6 +689,26 @@ mod tests {
+@@ -652,6 +686,26 @@ mod tests {
      use bevy::camera::primitives::Aabb;
      use std::f32::consts::PI;
  
@@ -457,6 +486,51 @@ index 928a152..da1b967 100644
      let slot_space = |i: usize| -> GizmoSpace {
          let local = vp_space
              .as_ref()
+diff --git a/crates/renzora_gizmo/src/modal_transform.rs b/crates/renzora_gizmo/src/modal_transform.rs
+index fec4493..7da68fb 100644
+--- a/crates/renzora_gizmo/src/modal_transform.rs
++++ b/crates/renzora_gizmo/src/modal_transform.rs
+@@ -654,13 +654,7 @@ pub fn modal_transform_keyboard_system(
+         }
+         if !records.is_empty() {
+             commands.queue(move |world: &mut World| {
+-                for (entity, old, new) in records {
+-                    renzora_undo::record(
+-                        world,
+-                        renzora_undo::UndoContext::Scene,
+-                        Box::new(renzora_undo::TransformCmd { entity, old, new }),
+-                    );
+-                }
++                renzora_undo::record_transforms(world, "Transform", records);
+             });
+         }
+         modal.confirm();
+diff --git a/crates/renzora_gizmo/src/placement.rs b/crates/renzora_gizmo/src/placement.rs
+index c9f5699..9944e5b 100644
+--- a/crates/renzora_gizmo/src/placement.rs
++++ b/crates/renzora_gizmo/src/placement.rs
+@@ -247,20 +247,7 @@ fn subtree_entities(world: &World, roots: &[Entity]) -> HashSet<Entity> {
+ 
+ /// Records `moves` as one undo step; they have already been applied.
+ fn record(world: &mut World, label: &str, moves: Vec<Move>) {
+-    if moves.is_empty() {
+-        return;
+-    }
+-    let cmds = moves
+-        .into_iter()
+-        .map(|(entity, old, new)| {
+-            Box::new(renzora_undo::TransformCmd { entity, old, new }) as Box<dyn renzora_undo::UndoCommand>
+-        })
+-        .collect();
+-    renzora_undo::record(
+-        world,
+-        renzora_undo::UndoContext::Scene,
+-        Box::new(renzora_undo::CompoundCmd { label: label.to_string(), cmds }),
+-    );
++    renzora_undo::record_transforms(world, label, moves);
+ }
+ 
+ #[cfg(test)]
 diff --git a/crates/renzora_rmip/src/bake.rs b/crates/renzora_rmip/src/bake.rs
 index bc97e40..56e50e2 100644
 --- a/crates/renzora_rmip/src/bake.rs
@@ -485,7 +559,7 @@ index bc97e40..56e50e2 100644
      #[link_name = "_invalid_parameter_noinfo_noreturn"]
      fn invalid_parameter_noinfo_noreturn() -> !;
 diff --git a/crates/renzora_runtime/Cargo.toml b/crates/renzora_runtime/Cargo.toml
-index 0682ad9..6ead091 100644
+index 0682ad9..0aebc30 100644
 --- a/crates/renzora_runtime/Cargo.toml
 +++ b/crates/renzora_runtime/Cargo.toml
 @@ -392,7 +392,8 @@ renzora_scripting = { path = "../renzora_scripting", default-features = false, o
@@ -634,7 +708,7 @@ index 31d4153..d0dc5a0 100644
              // enough log traffic to stall the game.
              if !std::mem::replace(&mut *warned, true) {
 diff --git a/crates/renzora_runtime/src/lib.rs b/crates/renzora_runtime/src/lib.rs
-index 8c72584..e870cc5 100644
+index 8c72584..9490d67 100644
 --- a/crates/renzora_runtime/src/lib.rs
 +++ b/crates/renzora_runtime/src/lib.rs
 @@ -524,17 +524,22 @@ pub fn add_default_rendering(app: &mut App, is_editor: bool) {
@@ -665,9 +739,17 @@ index 8c72584..e870cc5 100644
                  ..default()
              })
              .set(ImagePlugin {
-@@ -1629,10 +1634,16 @@ pub fn add_engine_plugins(app: &mut App, is_editor: bool) {
-     // via `ViewportRenderTarget`, separate concern). The plugin is
-     // a no-op when `project.viewport.stretch_mode == Disabled`.
+@@ -1624,22 +1629,22 @@ pub fn add_engine_plugins(app: &mut App, is_editor: bool) {
+     // unless their render entity is released: see `idle_cameras`.
+     idle_cameras::register(app);
+ 
+-    // Viewport stretch: pixel-art game scaling. Only meaningful in
+-    // runtime builds (the editor renders to its own offscreen image
+-    // via `ViewportRenderTarget`, separate concern). The plugin is
+-    // a no-op when `project.viewport.stretch_mode == Disabled`.
++    // Runtime plugins decide which game, if any, owns the camera.
++    plugins::add_runtime_plugins(app);
++
      if !is_editor {
 -        info!("[runtime] foundation: ViewportStretchPlugin");
 -        app.add_plugins(viewport_stretch::ViewportStretchPlugin);
@@ -675,9 +757,7 @@ index 8c72584..e870cc5 100644
 -        app.add_plugins(render_scale::RenderScalePlugin);
 +        // Origins composes its 3D and film/UI cameras at the same physical
 +        // size. A logical-pixel blit of just the 3D view breaks this on HiDPI.
-+        let origins = app.world().get_resource::<renzora_project_api::CurrentProject>()
-+            .is_some_and(renzora_origins::is_game_scene);
-+        if !origins {
++        if !app.is_plugin_added::<renzora_origins::assets::GameAssetsPlugin>() {
 +            info!("[runtime] foundation: ViewportStretchPlugin");
 +            app.add_plugins(viewport_stretch::ViewportStretchPlugin);
 +            info!("[runtime] foundation: RenderScalePlugin");
@@ -686,6 +766,13 @@ index 8c72584..e870cc5 100644
          #[cfg(not(target_arch = "wasm32"))]
          app.add_systems(Last, fast_exit_on_app_exit);
      }
+ 
+-    // ── The rest of the engine (see `plugins.rs`) ──────────────────────
+-    plugins::add_runtime_plugins(app);
+-
+     // Node-graph materials on virtual geometry. Registered here, where both
+     // crates are linked, so neither has to depend on the other.
+     #[cfg(all(feature = "virtual_geometry", feature = "shader_graph"))]
 diff --git a/crates/renzora_scene/src/lib.rs b/crates/renzora_scene/src/lib.rs
 index fa0a654..78f36c7 100644
 --- a/crates/renzora_scene/src/lib.rs
@@ -868,7 +955,7 @@ index 29cdf04..6cf1972 100644
          DENOISER_SETTLE_FRAMES
      } else {
 diff --git a/crates/renzora_undo/src/duplicate.rs b/crates/renzora_undo/src/duplicate.rs
-index 2c755fb..9d724d2 100644
+index 2c755fb..ea65913 100644
 --- a/crates/renzora_undo/src/duplicate.rs
 +++ b/crates/renzora_undo/src/duplicate.rs
 @@ -8,6 +8,11 @@
@@ -895,6 +982,324 @@ index 2c755fb..9d724d2 100644
      let skip: Vec<bevy::ecs::component::ComponentId> =
          match world.get_resource::<renzora_physics_api::physics::PhysicsBackends>() {
              Some(backends) => {
+@@ -46,7 +56,7 @@ pub fn duplicate_entities_with_undo(world: &mut World, sources: &[Entity]) -> Ve
+         let new = src_mut.clone_and_spawn_with_opt_out(move |builder| {
+             builder.linked_cloning(true).deny_by_ids(skip);
+         });
+-        prune_hidden_descendants(world, new);
++        prepare_duplicate(world, new);
+         // Directly above the source in the Hierarchy, as an image editor puts a
+         // duplicated layer. The clone took the source's root order (a tie), or
+         // went to the end of the parent's children, both below the source; and
+@@ -67,12 +77,13 @@ pub fn duplicate_entities_with_undo(world: &mut World, sources: &[Entity]) -> Ve
+     new_ids
+ }
+ 
+-/// Despawn every `HideInHierarchy` entity under `root` (see
+-/// [`duplicate_entities_with_undo`]).
+-fn prune_hidden_descendants(world: &mut World, root: Entity) {
++/// Give each authored copy its own identity before the undo snapshot.
++/// Waiting for Save lets edits target the original after Undo and Redo.
++fn prepare_duplicate(world: &mut World, root: Entity) {
+     let mut stack = vec![root];
+     let mut doomed = Vec::new();
+     while let Some(e) = stack.pop() {
++        world.entity_mut(e).insert(renzora_scene_api::SceneEntityId::new_random());
+         let Some(children) = world.get::<Children>(e) else { continue };
+         for child in children.iter() {
+             if world.get::<renzora_scene_api::HideInHierarchy>(child).is_some() {
+@@ -88,3 +99,20 @@ fn prune_hidden_descendants(world: &mut World, root: Entity) {
+         }
+     }
+ }
++
++#[test]
++fn copies_get_distinct_ids_before_the_first_save() {
++    use renzora_scene_api::{HideInHierarchy, SceneEntityId};
++
++    let mut world = World::new();
++    let original = SceneEntityId(42);
++    let root = world.spawn(original).id();
++    let child = world.spawn(ChildOf(root)).id();
++    let helper = world.spawn((ChildOf(root), HideInHierarchy)).id();
++    prepare_duplicate(&mut world, root);
++    let root_id = world.get::<SceneEntityId>(root).unwrap();
++    let child_id = world.get::<SceneEntityId>(child).unwrap();
++    assert_ne!(*root_id, original);
++    assert_ne!(root_id, child_id);
++    assert!(world.get_entity(helper).is_err());
++}
+diff --git a/crates/renzora_undo/src/lib.rs b/crates/renzora_undo/src/lib.rs
+index 81d6a6b..f8e724e 100644
+--- a/crates/renzora_undo/src/lib.rs
++++ b/crates/renzora_undo/src/lib.rs
+@@ -10,7 +10,7 @@
+ use std::any::Any;
+ 
+ use bevy::prelude::*;
+-use renzora_scene_api::{EditorHidden, MeshColor, MeshPrimitive, ShapeRegistry};
++use renzora_scene_api::{SceneEntityId, EditorHidden, MeshColor, MeshPrimitive, ShapeRegistry};
+ use renzora_editor_framework::{EditorLocked, EditorSelection, FieldValue, InspectorRegistry, SpawnRegistry};
+ 
+ // ── Public API ─────────────────────────────────────────────────────────────
+@@ -811,24 +811,14 @@ pub fn delete_entities_with_undo(world: &mut World, entities: &[Entity]) {
+     if entities.is_empty() {
+         return;
+     }
+-    let Some(snapshot) = renzora_engine::scene_io::snapshot_entity_subtrees(world, &entities) else {
+-        for e in &entities {
+-            if let Ok(ent) = world.get_entity_mut(*e) {
+-                ent.despawn();
+-            }
++    let Some(cmd) = DeleteEntitiesCmd::capture(world, &entities) else {
++        for e in entities {
++            let _ = world.try_despawn(e);
+         }
+         return;
+     };
+     let ctx = active_context(world);
+-    execute(
+-        world,
+-        ctx.clone(),
+-        Box::new(DeleteEntitiesCmd {
+-            snapshot,
+-            orig_roots: entities.clone(),
+-            live_roots: entities,
+-        }),
+-    );
++    execute(world, ctx.clone(), Box::new(cmd));
+     seal(world, &ctx);
+ }
+ 
+@@ -890,48 +880,152 @@ pub fn delete_entities_with_undo_reselect(world: &mut World, entities: &[Entity]
+     }
+ }
+ 
+-/// Undo command for [`delete_entities_with_undo`]. `execute` (initial + redo)
+-/// despawns the live roots; `undo` respawns them from the snapshot and tracks the
+-/// new ids for the next redo (write-to-world assigns fresh ids each restore).
++/// Snapshot restores assign fresh Bevy handles. Follow the saved IDs only
++/// in the original scene, and never guess between two imported copies.
++pub struct SceneTargets {
++    tab: Option<(u64, Option<String>)>,
++    targets: Vec<(Entity, SceneEntityId)>,
++}
++
++fn scene_tab(world: &World) -> Option<(u64, Option<String>)> {
++    let tab = world.get_resource::<renzora_shell_api::DocumentTabState>()?.active_tab()?;
++    (tab.kind == renzora_shell_api::DocTabKind::Scene).then(|| (tab.id, tab.scene_path.clone()))
++}
++
++impl SceneTargets {
++    pub fn capture(world: &mut World, roots: &[Entity]) -> Self {
++        renzora_engine::scene_io::assign_scene_entity_ids(world, roots);
++        Self {
++            tab: scene_tab(world),
++            targets: roots.iter().filter_map(|&e| Some((e, *world.get::<SceneEntityId>(e)?))).collect(),
++        }
++    }
++
++    // Save As renames the live tab. A scene switch clears its undo stack.
++    fn same_tab(&self, current: &Option<(u64, Option<String>)>) -> bool {
++        self.tab.as_ref().map(|t| t.0) == current.as_ref().map(|t| t.0)
++    }
++
++    /// Resolve a whole selection together, scanning at most once per undo.
++    pub fn resolve(&mut self, world: &mut World) -> Option<Vec<Entity>> {
++        let tab = scene_tab(world);
++        if !self.same_tab(&tab) {
++            return None;
++        }
++        let mut replacements = std::collections::HashMap::new();
++        for &(entity, id) in &self.targets {
++            if world.get_entity(entity).is_err() {
++                replacements.insert(id, None);
++            } else if world.get::<SceneEntityId>(entity) != Some(&id) {
++                return None;
++            }
++        }
++        if !replacements.is_empty() {
++            if tab.is_none() || self.tab != tab {
++                return None;
++            }
++            for (entity, id) in world.query::<(Entity, &SceneEntityId)>().iter(world) {
++                if let Some(slot) = replacements.get_mut(id) {
++                    if slot.replace(entity).is_some() {
++                        return None;
++                    }
++                }
++            }
++            for (entity, id) in &mut self.targets {
++                if let Some(replacement) = replacements.get(id) {
++                    *entity = (*replacement)?;
++                }
++            }
++        }
++        self.tab = tab;
++        Some(self.targets.iter().map(|t| t.0).collect())
++    }
++}
++
++/// One gizmo gesture is one undo step, including a multi-selection.
++pub fn record_transforms(world: &mut World, label: &str, moves: Vec<(Entity, Transform, Transform)>) {
++    if moves.is_empty() {
++        return;
++    }
++    let roots: Vec<_> = moves.iter().map(|m| m.0).collect();
++    if roots.iter().any(|&e| world.get_entity(e).is_err()) {
++        return;
++    }
++    let cmd = TransformSelection {
++        label: label.into(),
++        targets: SceneTargets::capture(world, &roots),
++        poses: moves.into_iter().map(|(_, old, new)| (old, new)).collect(),
++    };
++    record(world, UndoContext::Scene, Box::new(cmd));
++}
++
++struct TransformSelection {
++    label: String,
++    targets: SceneTargets,
++    poses: Vec<(Transform, Transform)>,
++}
++
++impl TransformSelection {
++    fn apply(&mut self, world: &mut World, undo: bool) {
++        let Some(entities) = self.targets.resolve(world) else { return };
++        for (entity, &(old, new)) in entities.into_iter().zip(&self.poses) {
++            if let Some(mut pose) = world.get_mut::<Transform>(entity) {
++                *pose = if undo { old } else { new };
++            }
++        }
++    }
++}
++
++impl UndoCommand for TransformSelection {
++    fn label(&self) -> &str { &self.label }
++    fn execute(&mut self, world: &mut World) { self.apply(world, false); }
++    fn undo(&mut self, world: &mut World) { self.apply(world, true); }
++}
++
++/// Delete and spawn share a snapshot, with execute and undo reversed.
+ pub struct DeleteEntitiesCmd {
+     snapshot: String,
+-    /// Serialized (pre-delete) root ids — constant; they key the restore map.
+     orig_roots: Vec<Entity>,
+-    /// Current live roots to despawn on execute (refreshed on each restore).
+-    live_roots: Vec<Entity>,
++    live: SceneTargets,
+ }
+ 
+-impl UndoCommand for DeleteEntitiesCmd {
+-    fn label(&self) -> &str {
+-        "Delete"
++impl DeleteEntitiesCmd {
++    fn capture(world: &mut World, roots: &[Entity]) -> Option<Self> {
++        let live = SceneTargets::capture(world, roots);
++        let snapshot = renzora_engine::scene_io::snapshot_entity_subtrees(world, roots)?;
++        Some(Self { snapshot, orig_roots: roots.to_vec(), live })
+     }
++}
++
++impl UndoCommand for DeleteEntitiesCmd {
++    fn label(&self) -> &str { "Delete" }
++
+     fn execute(&mut self, world: &mut World) {
+-        for e in &self.live_roots {
+-            if let Ok(ent) = world.get_entity_mut(*e) {
+-                ent.despawn();
+-            }
++        if self.live.targets.is_empty() {
++            return;
++        }
++        let Some(roots) = self.live.resolve(world) else { return };
++        for e in roots {
++            let _ = world.try_despawn(e);
+         }
+-        // Drop any now-dead entries from the selection.
++        self.live.targets.clear();
+         if let Some(sel) = world.get_resource::<EditorSelection>() {
+-            let live: Vec<Entity> = sel
+-                .get_all()
+-                .into_iter()
+-                .filter(|e| world.get_entity(*e).is_ok())
+-                .collect();
++            let live = sel.get_all().into_iter().filter(|e| world.get_entity(*e).is_ok()).collect();
+             sel.set_multiple(live);
+         }
+     }
++
+     fn undo(&mut self, world: &mut World) {
++        // A skipped delete must never create an extra copy on Undo.
++        if !self.live.targets.is_empty() || !self.live.same_tab(&scene_tab(world)) {
++            return;
++        }
+         let map = renzora_engine::scene_io::spawn_entities_from_snapshot(world, &self.snapshot);
+-        let new_roots: Vec<Entity> = self
+-            .orig_roots
+-            .iter()
+-            .filter_map(|r| map.get(r).copied())
+-            .collect();
++        let roots: Vec<_> = self.orig_roots.iter().filter_map(|r| map.get(r).copied()).collect();
++        self.live = SceneTargets::capture(world, &roots);
+         if let Some(sel) = world.get_resource::<EditorSelection>() {
+-            sel.set_multiple(new_roots.clone());
++            sel.set_multiple(roots);
+         }
+-        self.live_roots = new_roots;
+     }
+ }
+ 
+@@ -1058,41 +1152,21 @@ pub fn spawned_cmd(world: &mut World, roots: &[Entity], label: &str) -> Option<S
+     if roots.is_empty() {
+         return None;
+     }
+-    let snapshot = renzora_engine::scene_io::snapshot_entity_subtrees(world, &roots)?;
+-    Some(SpawnedEntitiesCmd { label: label.to_string(), snapshot, orig_roots: roots.clone(), live_roots: roots })
++    Some(SpawnedEntitiesCmd {
++        label: label.into(),
++        delete: DeleteEntitiesCmd::capture(world, &roots)?,
++    })
+ }
+ 
+-/// Undo command for [`record_spawned`]: a [`DeleteEntitiesCmd`] run backwards.
+ pub struct SpawnedEntitiesCmd {
+     label: String,
+-    snapshot: String,
+-    orig_roots: Vec<Entity>,
+-    live_roots: Vec<Entity>,
++    delete: DeleteEntitiesCmd,
+ }
+ 
+ impl UndoCommand for SpawnedEntitiesCmd {
+-    fn label(&self) -> &str {
+-        &self.label
+-    }
+-    fn execute(&mut self, world: &mut World) {
+-        let map = renzora_engine::scene_io::spawn_entities_from_snapshot(world, &self.snapshot);
+-        let new_roots: Vec<Entity> = self.orig_roots.iter().filter_map(|r| map.get(r).copied()).collect();
+-        if let Some(sel) = world.get_resource::<EditorSelection>() {
+-            sel.set_multiple(new_roots.clone());
+-        }
+-        self.live_roots = new_roots;
+-    }
+-    fn undo(&mut self, world: &mut World) {
+-        for e in &self.live_roots {
+-            if let Ok(ent) = world.get_entity_mut(*e) {
+-                ent.despawn();
+-            }
+-        }
+-        if let Some(sel) = world.get_resource::<EditorSelection>() {
+-            let live: Vec<Entity> = sel.get_all().into_iter().filter(|e| world.get_entity(*e).is_ok()).collect();
+-            sel.set_multiple(live);
+-        }
+-    }
++    fn label(&self) -> &str { &self.label }
++    fn execute(&mut self, world: &mut World) { self.delete.undo(world); }
++    fn undo(&mut self, world: &mut World) { self.delete.execute(world); }
+ }
+ 
+ pub enum SpawnEntityKind {
 diff --git a/crates/renzora_viewport/src/external_runtime.rs b/crates/renzora_viewport/src/external_runtime.rs
 index 9754d16..17e2dc0 100644
 --- a/crates/renzora_viewport/src/external_runtime.rs

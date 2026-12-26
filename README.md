@@ -181,11 +181,10 @@ Use the loose project for now. Some of the game loaders and the cinematic
 player still need real files on disk, so packing everything in an rpak is
 unsupported.
 
-The smoke test takes about four minutes after compilation. It requires a
-working graphics device and the same local assets as play. Leave the game
-running until it exits. Check `target/origins-smoke-*/end.png` for the level,
-weapon and HUD. The command fails if the game never enters play or the
-profiler misses the capture. The runtime log and capture stay local.
+The smoke test takes about four minutes after compilation. Leave it running
+until the game exits. It checks that Origins enters gameplay, the profiler
+records frames and `target/origins-smoke-*/end.png` shows a visible image.
+Inspect the image for the level, weapon and HUD. The log and capture stay local.
 
 ### Developing the runtime
 
@@ -194,9 +193,9 @@ profiler misses the capture. The runtime log and capture stay local.
   directories are junctions back to this checkout. Edit the originals. The
   build tool runs `cargo renzora sync` and checks the generated plugin list and the Bevy dependency
   with `cargo renzora sync --check` and `cargo renzora check-bevy`.
-- `src/renzora.rs` selects the Origins project, prepares Vulkan and glTF
-  support before renderer creation and installs the same 60 Hz game systems
-  as the standalone host. The editor can load a scene without running a match.
+- Both hosts configure Vulkan and glTF in `src/lib.rs` before renderer creation.
+  `src/renzora.rs` selects the Origins project and installs the same 60 Hz game
+  systems as the standalone host. The editor can load a scene without running a match.
   The renderer attaches to the default scene camera in `renzora/scenes/origins.bsn`.
 - Give new gameplay entities a Bevy `Name`. Alpha8 removes unnamed transforms
   after two frames. The runtime labels late-loaded model roots and uses

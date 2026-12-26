@@ -1,5 +1,6 @@
 use super::*;
 use renzora_editor_api::ToolbarRegistry;
+use renzora_project_api::PlayModeState;
 use renzora_scene_api::SceneEntityId;
 use renzora_shell_api::DocumentTabState;
 use renzora_shell_api::undo::{UndoStacks, redo_once, undo_once};
@@ -134,7 +135,7 @@ fn native_delete_undo_then_path_undo_and_redo_follow_the_restored_map_only() {
             ZombiePaths::default(),
         ))
         .id();
-    history::record(world, level, None, "Edit zombie paths");
+    history::record::<ZombiePaths>(world, level, None, "Edit zombie paths");
     let map = *world.get::<SceneEntityId>(level).unwrap();
     renzora_undo::delete_entities_with_undo(world, &[level]);
     assert!(world.get_entity(level).is_err());
@@ -200,6 +201,7 @@ fn a_map_restored_in_the_same_tab_must_still_match_the_document_and_saved_paths(
 #[test]
 fn play_or_simulate_cannot_modify_saved_routes() {
     let mut world = World::new();
+    world.init_resource::<UndoStacks>();
     let level = world.spawn((LevelPreview, ZombiePaths::default())).id();
     let mut play = PlayModeState::default();
     play.request_simulate = true;

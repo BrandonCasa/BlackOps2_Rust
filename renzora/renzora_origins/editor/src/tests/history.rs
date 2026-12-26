@@ -6,13 +6,17 @@ use renzora_engine::scene_io;
 use renzora_origins::{LevelPreview, MapGroup, PlayerStart, SourceMesh};
 use renzora_project_api::CameraViewRequest;
 use renzora_scene_api::{DefaultCamera, SceneCamera, SceneEntityId, SiblingIndex};
-use renzora_shell_api::undo::{UndoStacks, redo_once, undo_once};
+use renzora_shell_api::{
+    DocumentTabState,
+    undo::{UndoContext, UndoStacks, redo_once, undo_once},
+};
 use renzora_undo::duplicate_entities_with_undo;
 
 fn editor() -> App {
     let mut app = App::new();
     app.init_resource::<EditorSelection>()
         .init_resource::<UndoStacks>()
+        .init_resource::<DocumentTabState>()
         .register_type::<Name>()
         .register_type::<Transform>()
         .register_type::<ChildOf>()
@@ -212,6 +216,102 @@ fn starter_history_restores_the_camera_and_the_saved_flag_still_navigates() {
 }
 
 #[test]
+fn redo_restores_the_edited_copy_without_moving_its_source() {
+    for saved in [false, true] {
+        let mut app = editor();
+        let world = app.world_mut();
+        let moved = Transform::from_xyz(3., 2., 1.);
+        let source = world
+            .spawn((Name::new("bench"), SourceMesh::ModelCopy(4), moved))
+            .id();
+        if saved {
+            scene_io::assign_scene_entity_ids(world, &[source]);
+        }
+        let copy = duplicate_entities_with_undo(world, &[source])[0];
+        let id = *world.get::<SceneEntityId>(copy).unwrap();
+        assert_ne!(world.get::<SceneEntityId>(source), Some(&id));
+        crate::placements::set_pose(world, copy, Transform::IDENTITY);
+        assert!(undo_once(world));
+        assert_eq!(world.get::<Transform>(copy), Some(&moved));
+        assert!(undo_once(world));
+        assert!(world.get_entity(copy).is_err());
+        assert!(redo_once(world));
+        let restored = world.resource::<EditorSelection>().get().unwrap();
+        assert_ne!(restored, copy);
+        assert_eq!(world.get::<SceneEntityId>(restored), Some(&id));
+        assert!(redo_once(world));
+        assert_eq!(world.get::<Transform>(restored), Some(&Transform::IDENTITY));
+        assert_eq!(world.get::<Transform>(source), Some(&moved));
+    }
+}
+
+#[test]
+fn undoing_a_delete_then_a_reset_rebinds_to_the_restored_mesh() {
+    let mut app = editor();
+    let world = app.world_mut();
+    let before = Transform::from_xyz(7., 8., 9.);
+    let entity = world
+        .spawn((Name::new("wall"), SourceMesh::Surface(17), before))
+        .id();
+    crate::placements::set_pose(world, entity, Transform::IDENTITY);
+    renzora_undo::delete_entities_with_undo(world, &[entity]);
+    assert!(undo_once(world));
+    let restored = single::<SourceMesh>(world);
+    assert_ne!(restored, entity);
+    assert!(undo_once(world));
+    assert_eq!(world.get::<Transform>(restored), Some(&before));
+    assert!(redo_once(world));
+    assert_eq!(world.get::<Transform>(restored), Some(&Transform::IDENTITY));
+    assert!(redo_once(world));
+    assert!(world.get_entity(restored).is_err());
+}
+
+#[test]
+fn a_queued_map_edit_cannot_write_an_asset_tabs_history() {
+    let mut app = editor();
+    let world = app.world_mut();
+    let entity = world
+        .spawn((SourceMesh::Model(4), Transform::IDENTITY))
+        .id();
+    world.resource_mut::<UndoStacks>().active = UndoContext::MaterialGraph("stone".into());
+    crate::placements::set_pose(world, entity, Transform::from_xyz(1., 0., 2.));
+    start_map(world);
+    assert_eq!(world.get::<Transform>(entity), Some(&Transform::IDENTITY));
+    assert!(world.query::<&LevelPreview>().iter(world).next().is_none());
+    assert!(!undo_once(world));
+    assert!(!world.resource::<UndoStacks>().can_undo(&UndoContext::Scene));
+
+    world.resource_mut::<UndoStacks>().active = UndoContext::Scene;
+    world.resource_mut::<DocumentTabState>().tabs[0].kind = renzora_shell_api::DocTabKind::Material;
+    crate::placements::set_pose(world, entity, Transform::from_xyz(1., 0., 2.));
+    assert_eq!(world.get::<Transform>(entity), Some(&Transform::IDENTITY));
+    assert!(!undo_once(world));
+}
+
+#[test]
+fn an_invalid_player_start_is_selectable_without_poisoning_the_camera() {
+    let mut app = editor();
+    let world = app.world_mut();
+    let flag = world
+        .spawn((
+            PlayerStart,
+            GlobalTransform::from(Transform::from_scale(Vec3::ZERO)),
+        ))
+        .id();
+    find_start(world);
+    assert!(
+        matches!(world.remove_resource::<CameraViewRequest>(), Some(CameraViewRequest::LookAt {eye, ..}) if eye.is_finite())
+    );
+    world
+        .entity_mut(flag)
+        .insert(GlobalTransform::from_translation(Vec3::splat(f32::NAN)));
+    world.resource::<EditorSelection>().clear();
+    find_start(world);
+    assert_eq!(world.resource::<EditorSelection>().get(), Some(flag));
+    assert!(!world.contains_resource::<CameraViewRequest>());
+}
+
+#[test]
 fn resetting_a_moved_mesh_is_one_undo_step_and_preserves_customization() {
     let mut app = editor();
     let world = app.world_mut();
@@ -243,4 +343,80 @@ fn resetting_a_moved_mesh_is_one_undo_step_and_preserves_customization() {
         world.get::<SourceMesh>(entity),
         Some(&SourceMesh::ModelCopy(3))
     );
+}
+
+#[test]
+fn deleting_in_an_untitled_scene_can_be_undone_after_its_first_save() {
+    let mut app = editor();
+    let world = app.world_mut();
+    let source = world
+        .spawn((Name::new("wall"), SourceMesh::Surface(17)))
+        .id();
+    renzora_undo::delete_entities_with_undo(world, &[source]);
+    world.resource_mut::<DocumentTabState>().tabs[0].scene_path = Some("scenes/new.bsn".into());
+    assert!(undo_once(world));
+    let restored = single::<SourceMesh>(world);
+    assert_eq!(
+        world.get::<SourceMesh>(restored),
+        Some(&SourceMesh::Surface(17))
+    );
+    assert!(redo_once(world));
+    assert!(world.get_entity(restored).is_err());
+}
+
+#[test]
+fn one_gizmo_drag_survives_delete_and_restore_of_part_of_the_selection() {
+    let mut app = editor();
+    let world = app.world_mut();
+    let moved = Transform::from_xyz(2., 1., 3.);
+    let a = world.spawn((Name::new("a"), moved)).id();
+    let b = world.spawn((Name::new("b"), moved)).id();
+    renzora_undo::record_transforms(
+        world,
+        "Transform",
+        vec![
+            (a, Transform::IDENTITY, moved),
+            (b, Transform::IDENTITY, moved),
+        ],
+    );
+    renzora_undo::delete_entities_with_undo(world, &[b]);
+    assert!(undo_once(world));
+    let restored = world.resource::<EditorSelection>().get().unwrap();
+    assert_ne!(restored, b);
+    assert!(undo_once(world));
+    for entity in [a, restored] {
+        assert_eq!(world.get::<Transform>(entity), Some(&Transform::IDENTITY));
+    }
+    assert!(redo_once(world));
+    for entity in [a, restored] {
+        assert_eq!(world.get::<Transform>(entity), Some(&moved));
+    }
+    assert!(redo_once(world));
+    assert!(world.get_entity(restored).is_err());
+}
+
+#[test]
+fn duplicate_then_delete_tracks_the_restored_copy_through_both_commands() {
+    let mut app = editor();
+    let world = app.world_mut();
+    let source = world.spawn((Name::new("bench"), SourceMesh::Model(4))).id();
+    let copy = duplicate_entities_with_undo(world, &[source])[0];
+    let id = *world.get::<SceneEntityId>(copy).unwrap();
+    renzora_undo::delete_entities_with_undo(world, &[copy]);
+
+    assert!(undo_once(world));
+    let restored = world.resource::<EditorSelection>().get().unwrap();
+    assert_ne!(restored, copy);
+    assert_eq!(world.get::<SceneEntityId>(restored), Some(&id));
+    assert!(undo_once(world));
+    assert_eq!(single::<SourceMesh>(world), source);
+    assert!(world.resource::<EditorSelection>().get_all().is_empty());
+
+    assert!(redo_once(world));
+    let recreated = world.resource::<EditorSelection>().get().unwrap();
+    assert_ne!(recreated, restored);
+    assert_eq!(world.get::<SceneEntityId>(recreated), Some(&id));
+    assert!(redo_once(world));
+    assert_eq!(single::<SourceMesh>(world), source);
+    assert!(world.resource::<EditorSelection>().get_all().is_empty());
 }

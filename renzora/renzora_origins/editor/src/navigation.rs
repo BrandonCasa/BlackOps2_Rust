@@ -1,11 +1,11 @@
 //! A native sub-object tool, like mesh vertex editing. The map owns one
 //! sparse component. Selecting a node never selects (or deletes) the map.
-mod history;
 mod inspector;
 mod overlay;
 #[cfg(test)]
 mod tests;
 
+use crate::{editing_scene, history};
 use bevy::prelude::*;
 use renzora_editor_api::{
     ActiveTool, AppEditorExt, EditorSelection, GizmoMode, GizmoTarget, ToolEntry, ToolSection,
@@ -15,7 +15,7 @@ use renzora_origins::{
     assets::GameDefinition,
     navigation::authoring::{Collision, Edit, Graph, Ground, LinkKind, ZombiePaths},
 };
-use renzora_project_api::{CameraViewRequest, PlayModeState};
+use renzora_project_api::CameraViewRequest;
 use renzora_shell_api::{
     RenzoraShellExt, ShellStatusAlign, ShellStatusItem, ShellStatusSegment, Toasts,
 };
@@ -232,11 +232,10 @@ fn restore(world: &mut World, level: Entity) {
 }
 
 fn available(world: &World) -> bool {
-    world.get_resource::<PlayModeState>().is_none_or(|p| {
-        p.is_editing() && !p.game_launched && !p.request_play && !p.request_simulate
-    }) && world
-        .get_resource::<ViewportSettings>()
-        .is_none_or(|s| s.viewport_view == ViewportView::Three)
+    editing_scene(world)
+        && world
+            .get_resource::<ViewportSettings>()
+            .is_none_or(|s| s.viewport_view == ViewportView::Three)
 }
 
 fn warn_user(world: &mut World, why: impl Into<String>) {
@@ -548,13 +547,16 @@ fn apply(world: &mut World, action: Edit) {
     let Some(from) = state.selected else { return };
     let level = state.level;
     let before = world.get::<ZombiePaths>(level);
-    let previous = state.graph().edits();
     let repairing = state.graph().repair_target().is_some();
-    if before.map_or_else(|| !previous.is_empty(), |v| v != previous) {
-        return warn_user(world, "Paths changed. Select the node again.");
-    }
-    let result = ground(world, state.collision)
-        .and_then(|g| state.base.propose(state.graph(), previous, g, from, action));
+    let result = ground(world, state.collision).and_then(|g| {
+        state.base.propose(
+            state.graph(),
+            before.unwrap_or(&ZombiePaths::default()),
+            g,
+            from,
+            action,
+        )
+    });
     let (edits, shown, selected) = match result {
         Ok(change) => change,
         Err(reason) if repairing => {
@@ -562,7 +564,7 @@ fn apply(world: &mut World, action: Edit) {
         }
         Err(reason) => return warn_user(world, reason),
     };
-    if &edits == previous {
+    if &edits == state.graph().edits() {
         return;
     }
     let label = match action {

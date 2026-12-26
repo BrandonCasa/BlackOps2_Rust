@@ -1,5 +1,7 @@
 //! Editor-only registrations for the Origins distribution.
 mod collision;
+mod history;
+mod inspector;
 mod navigation;
 mod placements;
 mod player_start;
@@ -13,12 +15,38 @@ use renzora_editor_api::{
 use renzora_origins::{
     LevelPreview, MapGroup, PlayerStart, SourceMesh, assets::GameDefinition, is_origins_project,
 };
-use renzora_project_api::{CameraViewRequest, CurrentProject};
+use renzora_project_api::{CameraViewRequest, CurrentProject, PlayModeState};
 use renzora_scene_api::{DefaultCamera, SceneCamera};
+use renzora_shell_api::{
+    DocTabKind, DocumentTabState,
+    undo::{UndoContext, UndoStacks},
+};
 use std::any::TypeId;
 
 #[derive(Default)]
 pub struct OriginsEditorPlugin;
+
+fn idle(play: &PlayModeState) -> bool {
+    play.is_editing()
+        && !play.game_launched
+        && !play.request_play
+        && !play.request_simulate
+        && !play.request_stop
+        && !play.request_pause
+}
+
+// Inspector actions run from a deferred queue. A document or Play transition
+// between drawing and clicking must not put a map edit on another tab's stack.
+fn editing_scene(world: &World) -> bool {
+    world.get_resource::<PlayModeState>().is_none_or(idle)
+        && world
+            .get_resource::<UndoStacks>()
+            .is_some_and(|s| s.active == UndoContext::Scene)
+        // A focused viewport can keep the Scene stack active in an asset tab.
+        && world.get_resource::<DocumentTabState>().is_none_or(|tabs| {
+            tabs.active_tab().is_some_and(|tab| tab.kind == DocTabKind::Scene)
+        })
+}
 
 impl Plugin for OriginsEditorPlugin {
     fn build(&self, app: &mut App) {
@@ -144,9 +172,14 @@ fn find_start(world: &mut World) {
         return;
     };
     let target = start.translation();
-    let yaw = start.rotation().to_euler(EulerRot::YXZ).0;
-    let offset = Quat::from_rotation_y(yaw) * Vec3::new(0., 1.5, 2.);
     world.resource::<EditorSelection>().set(Some(entity));
+    if !target.is_finite() {
+        return;
+    }
+    // A singular or sheared parent cannot be decomposed reliably. Match the
+    // game's forward axis and still let an invalid marker be selected for repair.
+    let yaw = renzora_origins::spawn::heading(start).unwrap_or_default();
+    let offset = Quat::from_rotation_y(yaw) * Vec3::new(0., 1.5, 2.);
     world.insert_resource(CameraViewRequest::LookAt {
         eye: target + offset,
         target,
@@ -154,6 +187,9 @@ fn find_start(world: &mut World) {
 }
 
 fn start_map(world: &mut World) {
+    if !editing_scene(world) {
+        return;
+    }
     if world
         .get_resource::<CurrentProject>()
         .is_some_and(|project| !is_origins_project(project))
@@ -210,6 +246,7 @@ mod tests {
     fn starter_builds_a_map_and_flag_navigates_without_moving_the_player() {
         let mut app = App::new();
         app.init_resource::<EditorSelection>()
+            .init_resource::<UndoStacks>()
             .add_plugins(OriginsEditorPlugin);
         app.update();
         let starter = |app: &App| {
