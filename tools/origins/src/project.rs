@@ -33,7 +33,69 @@ fn argument<'a>(args: &'a [OsString], flag: &str) -> Result<Option<&'a Path>> {
     Ok(Some(Path::new(value)))
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+enum Level {
+    #[default]
+    Origins,
+    TranZit,
+    DieRise,
+    Buried,
+}
+
+impl Level {
+    fn parse(args: &mut Vec<OsString>) -> Result<Self> {
+        let Some(index) = args.iter().position(|v| v == "--map") else {
+            return Ok(Self::Origins);
+        };
+        let name = argument(args, "--map")?
+            .unwrap()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        args.drain(index..=index + 1);
+        ensure!(
+            !args.iter().any(|v| v == "--map"),
+            "Choose one map per session"
+        );
+        ensure!(
+            argument(args, "--project")?.is_none() && argument(args, "--rpak")?.is_none(),
+            "Use --map with a managed export or pass your own project path"
+        );
+        match name.as_str() {
+            "origins" | "zm_tomb" => Ok(Self::Origins),
+            "tranzit" | "transit" | "zm_transit" => Ok(Self::TranZit),
+            "dierise" | "die rise" | "zm_highrise" => Ok(Self::DieRise),
+            "buried" | "zm_buried" => Ok(Self::Buried),
+            _ => bail!("Unknown map {name}. Choose origins, tranzit, dierise or buried"),
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Self::Origins => "origins",
+            Self::TranZit => "tranzit",
+            Self::DieRise => "dierise",
+            Self::Buried => "buried",
+        }
+    }
+    fn assets(self, root: &Path) -> std::path::PathBuf {
+        let library = root.join("target/assets");
+        if self == Self::Origins {
+            library
+        } else {
+            library.join("levels").join(self.key())
+        }
+    }
+}
+
+pub(super) fn stage_command(root: &Path, mut args: Vec<OsString>) -> Result<()> {
+    let level = Level::parse(&mut args)?;
+    ensure!(args.is_empty(), "Expected stage [--map <level>]");
+    stage_level(root, Mode::Stage, level)
+}
+
 pub(super) fn launch(root: &Path, dist: &Path, action: &str, args: &[OsString]) -> Result<Command> {
+    let mut rest = args.to_vec();
+    let level = Level::parse(&mut rest)?;
+    let args = rest.as_slice();
     let mut cmd = Command::new(dist.join("renzora.exe"));
     // Bevy would otherwise resolve fallback files under tools/origins.
     // Keep explicit BEVY_ASSET_ROOT and the caller's relative path arguments.
@@ -50,19 +112,52 @@ pub(super) fn launch(root: &Path, dist: &Path, action: &str, args: &[OsString]) 
     // Alpha8 reads the first --project. Never shadow an explicit project or
     // stage the checkout's settings and scenes into someone else's project.
     if argument(args, "--project")?.is_none() && argument(args, "--rpak")?.is_none() {
-        stage(root, mode)?;
-        cmd.arg("--project").arg(root.join("target/assets"));
+        stage_level(root, mode, level)?;
+        cmd.arg("--project").arg(level.assets(root));
     }
     cmd.args(args);
     Ok(cmd)
 }
 
-pub(super) fn stage(root: &Path, mode: Mode) -> Result<()> {
-    let assets = root.join("target/assets");
+#[cfg(test)]
+fn stage(root: &Path, mode: Mode) -> Result<()> {
+    stage_level(root, mode, Level::Origins)
+}
+
+fn stage_level(root: &Path, mode: Mode, level: Level) -> Result<()> {
+    let assets = level.assets(root);
+    if level != Level::Origins {
+        let id = assets.join("map.json");
+        let map: String = serde_json::from_slice(&fs::read(&id).with_context(|| {
+            format!(
+                "Export {} first with tools/export_assets.ps1 -Map {}",
+                level.key(),
+                level.key()
+            )
+        })?)?;
+        ensure!(
+            map == level.key(),
+            "The map at {} belongs to {map}",
+            assets.display()
+        );
+    }
     let template = root.join("renzora/project.toml");
     let config = assets.join("project.toml");
-    let stamp = root.join("target/origins-project.toml");
-    let tracked = fs::read(&template).with_context(|| format!("reading {}", template.display()))?;
+    let stamp = root.join(format!("target/{}-project.toml", level.key()));
+    let mut tracked =
+        fs::read(&template).with_context(|| format!("reading {}", template.display()))?;
+    if level != Level::Origins {
+        let name = match level {
+            Level::TranZit => "TranZit",
+            Level::DieRise => "Die Rise",
+            Level::Buried => "Buried",
+            _ => unreachable!(),
+        };
+        tracked = String::from_utf8(tracked)?
+            .replacen("Origins", name, 1)
+            .replace("scenes/origins.bsn", &format!("scenes/{}.bsn", level.key()))
+            .into_bytes();
+    }
     let current = match fs::read(&config) {
         Ok(data) => Some(data),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -88,7 +183,7 @@ pub(super) fn stage(root: &Path, mode: Mode) -> Result<()> {
         );
     }
     if !matches!(mode, Mode::Stage) {
-        check_start(root, &project, mode)?;
+        check_start(root, &project, mode, level)?;
     }
     fs::create_dir_all(&assets)?;
     link(&root.join("renzora/scenes"), &assets.join("scenes"))?;
@@ -96,7 +191,26 @@ pub(super) fn stage(root: &Path, mode: Mode) -> Result<()> {
         if current.as_ref() != Some(&tracked) {
             replace(&config, tracked.as_slice())?;
         }
-        copy(&template, &stamp)?;
+        replace(&stamp, tracked.as_slice())?;
+    }
+    if level != Level::Origins {
+        let ui = assets.join("ui");
+        fs::create_dir_all(&ui)?;
+        for family in ["origins", "maps", level.key()] {
+            let authored = root.join("gameplay").join(family).join("ui");
+            for entry in fs::read_dir(authored)? {
+                let source = entry?.path();
+                let dest = ui.join(source.file_name().unwrap());
+                if source.extension().is_none_or(|ext| ext != "svg")
+                    || (family == "origins" && !dest.is_file())
+                {
+                    continue;
+                }
+                copy(&source, &dest)?;
+                svg::stage_file(&source, &dest)?;
+            }
+        }
+        return Ok(());
     }
     let authored = root.join("gameplay/origins");
     for name in AUTHORED {
@@ -106,8 +220,8 @@ pub(super) fn stage(root: &Path, mode: Mode) -> Result<()> {
     svg::stage(&authored.join("ui"), &assets.join("ui"))
 }
 
-fn check_start(root: &Path, project: &toml::Table, mode: Mode) -> Result<()> {
-    let assets = root.join("target/assets");
+fn check_start(root: &Path, project: &toml::Table, mode: Mode, level: Level) -> Result<()> {
+    let assets = level.assets(root);
     let scene = match mode {
         Mode::Play(Some(path)) => path,
         _ => Path::new(project["main_scene"].as_str().unwrap()),
@@ -151,9 +265,9 @@ fn check_start(root: &Path, project: &toml::Table, mode: Mode) -> Result<()> {
         }
         bail!(message);
     }
-    check_export(root, matches!(mode, Mode::Play(None))).context(
-        "Incomplete Origins export. Run pwsh -File tools/export_assets.ps1 from the checkout root with -GameDir pointing to the English BO2 Zombies installation"
-    )
+    check_export(root, matches!(mode, Mode::Play(None)),level).with_context(|| format!(
+        "Incomplete {} export. Run pwsh -File tools/export_assets.ps1 -Map {} with -GameDir pointing to the English BO2 Zombies installation",level.key(),level.key()
+    ))
 }
 
 fn require(path: &Path) -> Result<()> {
@@ -186,10 +300,26 @@ const BOOT_FILES: &[&str] = &[
     "vision/zm_tomb.vision",
 ];
 
-fn check_export(root: &Path, intro: bool) -> Result<()> {
-    let assets = root.join("target/assets");
+fn check_export(root: &Path, intro: bool, level: Level) -> Result<()> {
+    let assets = level.assets(root);
     for name in BOOT_FILES {
-        require(&assets.join(name))?;
+        if level == Level::Origins || name.ends_with(".json") && !name.contains('/') {
+            require(&assets.join(name))?;
+        }
+    }
+    if level != Level::Origins {
+        for name in [
+            "game.json",
+            "fx_catalog.json",
+            "weapons.json",
+            "enemies.json",
+            "audio.json",
+            "stations.json",
+            "cinematics.json",
+            "pack_camos.json",
+        ] {
+            require(&assets.join(name))?;
+        }
     }
     let path = assets.join("collision-bevy.glb");
     let mut file = fs::File::open(&path).with_context(|| format!("opening {}", path.display()))?;
@@ -203,11 +333,18 @@ fn check_export(root: &Path, intro: bool) -> Result<()> {
         path.display()
     );
     if intro {
-        require(&root.join("target/tools/mpv/mpv.exe"))?;
-        let manifest = root.join("gameplay/origins/cinematics.json");
+        let manifest = if level == Level::Origins {
+            root.join("gameplay/origins/cinematics.json")
+        } else {
+            assets.join("cinematics.json")
+        };
         let movies: serde_json::Value = serde_json::from_slice(&fs::read(&manifest)?)
             .with_context(|| format!("reading {}", manifest.display()))?;
         let intro = &movies["intro"];
+        if intro.is_null() && level == Level::TranZit {
+            return Ok(());
+        }
+        require(&root.join("target/tools/mpv/mpv.exe"))?;
         require(
             &assets.join(
                 intro["video"]
@@ -245,6 +382,57 @@ mod tests {
             fs::write(root.join("gameplay/origins").join(name), "{}")?;
         }
         Ok(dir)
+    }
+
+    #[test]
+    fn selected_map_keeps_its_project_and_import_settings_isolated() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        let svg = r#"<svg width="32" height="16"/>"#;
+        for name in ["maps", "dierise", "buried", "origins"] {
+            let folder = root.join("gameplay").join(name).join("ui");
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join(format!("{name}.svg")), svg)?;
+        }
+        let assets = Level::DieRise.assets(root);
+        let ui = assets.join("ui");
+        fs::create_dir_all(&ui)?;
+        fs::write(ui.join("personal.svg"), "untouched")?;
+        fs::write(assets.join("map.json"), r#""tranzit""#)?;
+        assert!(stage_level(root, Mode::Stage, Level::DieRise).is_err());
+        assert!(!assets.join("project.toml").exists());
+        fs::write(assets.join("map.json"), r#""dierise""#)?;
+        stage_command(root, vec!["--map".into(), "zm_highrise".into()])?;
+        let project = fs::read_to_string(assets.join("project.toml"))?.parse::<toml::Table>()?;
+        assert_eq!(project["main_scene"].as_str(), Some("scenes/dierise.bsn"));
+        for family in ["dierise", "maps"] {
+            assert_eq!(fs::read_to_string(ui.join(format!("{family}.svg")))?, svg);
+            assert!(ui.join(format!("{family}.svg.toml")).is_file());
+        }
+        for family in ["origins", "buried"] {
+            assert!(!ui.join(format!("{family}.svg")).exists());
+        }
+        assert!(!ui.join("personal.svg.toml").exists());
+        assert!(!Level::Origins.assets(root).join("project.toml").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn map_argument_is_unambiguous_and_consumed_by_the_launcher() -> Result<()> {
+        for bad in [
+            vec!["--map"],
+            vec!["--map", "unavailable"],
+            vec!["--map", "buried", "--map", "tranzit"],
+            vec!["--project", "custom", "--map", "tranzit"],
+            vec!["--map", "dierise", "--rpak", "custom.rpak"],
+        ] {
+            assert!(Level::parse(&mut bad.into_iter().map(OsString::from).collect()).is_err());
+        }
+        let mut args = vec!["--map".into(), "TranZit".into(), "--fullscreen".into()];
+        assert_eq!(Level::parse(&mut args)?, Level::TranZit);
+        assert_eq!(args, [OsString::from("--fullscreen")]);
+        assert_eq!(Level::parse(&mut args)?, Level::Origins);
+        Ok(())
     }
 
     #[test]

@@ -118,7 +118,7 @@ fn main() -> Result<()> {
     let action = args.next().unwrap_or_else(|| "play".into());
     let action = action.to_str().context("invalid command name")?;
     match action {
-        "stage" => project::stage(root, project::Mode::Stage),
+        "stage" => project::stage_command(root, args.collect()),
         "prepare" => prepare(root, &engine),
         "dist" => distribute(root, &engine, &dist),
         "check" | "test" => {
