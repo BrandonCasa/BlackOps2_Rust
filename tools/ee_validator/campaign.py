@@ -20,7 +20,7 @@ VISITS = (
 
 def verify(visit, side, result, save):
     level, until, card, tables, swipes, count = visit
-    if (result["status"] != "passed" or result["exit_code"] or result.get("shutdown_error")
+    if (result["status"] != "passed" or result.get("exit_code") != 0 or result.get("shutdown_error")
             or result["map"] != level or result["side"] != side or result["skipped"]
             or result["start_at"] != "foundation" or result["requested_milestone"] != until
             or result.get("pauses")):
@@ -30,11 +30,16 @@ def verify(visit, side, result, save):
     if list(stages) != expected:
         raise ValueError(f"Unexpected {level} milestones {list(stages)}")
     previous = 0
+    interactions = 0
     for name, step in stages.items():
         if (step["session"] != result["session"] or step["start_tick"] < previous
-                or step["end_tick"] <= step["start_tick"] or not step["evidence"]):
+                or step["end_tick"] <= step["start_tick"] or not step["evidence"]
+                or step["interactions"] < interactions):
             raise ValueError(f"Interrupted {level} session during {name}")
         previous = step["end_tick"]
+        interactions = step["interactions"]
+    if not interactions:
+        raise ValueError(f"No accepted interactions in {level}")
     values = dict(card=card, tables=tables, swipes=swipes, towers=[side] * count + [None] * (3 - count))
     for name, value in values.items():
         if save[name] != value:
@@ -44,7 +49,7 @@ def verify(visit, side, result, save):
         if not end["linked"] or end["ending"]["activated"] != side or not end["ending"]["rewarded"]:
             raise ValueError(f"{side} final reward is missing")
     return dict(map=level, until=until, session=result["session"], ticks=previous,
-                interactions=stages[until]["interactions"], **values)
+                interactions=interactions, **values)
 
 
 def main():

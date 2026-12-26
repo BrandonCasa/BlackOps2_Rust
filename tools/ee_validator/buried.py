@@ -638,19 +638,33 @@ def _lantern(run):
     # Track the real model while cooking a frag. The Buried frag primes for
     # 0.55 s, then has 3.5 s on the fuse and a 0.12 s release delay.
     _gear(run, "lsat_upgraded")
-    for _ in range(4):
+    attempts, supplied = 0, 4
+    for attempt in range(36):
         state = run.wait(lambda s: "flight" in _quest(s)["lantern"], seconds=5)
         lamp = _quest(state)["lantern"]["flight"]
         if lamp["remaining"] is None:
-            future = _offset(lamp["position"], lamp["velocity"], 4.2)
-            near = [future[0], max(0, future[1] - 5), future[2]]
-            try:
-                _place(run, near, radius=2)
-            except ValidationFailure as error:
-                if not str(error).startswith("No supporting floor"):
-                    raise
-                run.stage([lamp["position"][0], 0.6, lamp["position"][2]])
+            if attempts >= 10:
+                break
+            # Four starting frags, then two per round. A Maxis teleport
+            # can dodge even a well-timed shot. Earn the next pair by
+            # finishing the wave instead of throwing with empty pockets.
+            if attempts == supplied:
+                _gather_wave(run, None)
+                supplied += 2
+                state = run.state()
+                lamp = _quest(state)["lantern"]["flight"]
+            future = _offset(lamp["position"], lamp["velocity"], 4.65)
+            x, y, z = future
+            points = [[x + r*math.cos(a*math.pi/4), h, z + r*math.sin(a*math.pi/4)]
+                      for r in (0, 2, 4, 6) for a in range(8 if r else 1)
+                      for h in (max(0, y-5), 0.6, 3.2, 5.3)]
+            aligned = next((f for f in _feet(run, points, future, clear=True)
+                            if _move(run, f)), None)
+            if not aligned:
+                run.client.input(65, label="Track the lantern until it clears the roof")
+                continue
             lamp_id = run.find(lambda s: s["prompt"] == "pick up the lantern")["entity"]
+            attempts += 1
             run.client.send([dict(op="input", ticks=ticks, held=buttons, aim_entity=lamp_id)
                              for ticks, buttons in ((220, ["lethal"]), (45, []))],
                             label="Cook a frag and lead the floating lantern")
@@ -658,7 +672,7 @@ def _lantern(run):
         if lamp["remaining"] is None:
             continue
         run.wait(lambda s: _quest(s)["lantern"]["flight"]["landed"], seconds=4)
-        run.capture("buried_fallen_lantern")
+        run.capture(f"buried_fallen_lantern_{attempt + 1}")
         site = run.find(lambda s: s["prompt"] == "pick up the lantern")
         drop = site["position"]
         for i, _ in enumerate(_ring(run, drop, drop, (0.32, 0.2, 0.43, 0.55, 0.8, 1.05), clear=False)):
@@ -666,7 +680,12 @@ def _lantern(run):
             if i >= 72 or not _quest(current)["lantern"]["flight"]["landed"]:
                 break
             if current["interaction"]["target"] == site["entity"]:
-                after = run.use(_tag(run, "pick up the lantern"), stage=False)
+                try:
+                    after = run.use(_tag(run, "pick up the lantern"), stage=False)
+                except ValidationFailure as error:
+                    if not str(error).startswith(("Lost focus", "Rejected interaction")):
+                        raise
+                    continue
                 run.check(_quest(after)["stage"] == "fuel", "Failed to take the lantern")
                 return _quest(after)["lantern"]
     raise ValidationFailure(f"Failed to ground the lantern: {_quest(run.state())['lantern']}")
@@ -685,7 +704,9 @@ def _fuel_maxis(run):
             break
         if _sloth(state)["phase"] != "Protect":
             _supply(run, "candy")
-            actor = _lead(run, arena)
+            # Offer it up the street. Candy near a speaker or turbine
+            # asks Sloth to fetch equipment instead of protecting us.
+            actor = _lead(run, [-15.4, 0.21, -13.5])
             _place(run, _offset(actor, [0, 0, 1], 1.32), radius=1)
             _give(run, "candy")
         _place(run, arena)
@@ -751,7 +772,7 @@ def _plant(run, future=False):
     run.check(saved["round"] == start["round"]["number"], "Stored the wrong round")
     if future:
         run.check(saved["marked"], f"Time Bomb outside the guillotine: {saved}")
-    run.capture("buried_time_bomb")
+    run.capture(f"buried_time_bomb_{run.state()['control']['tick']}")
     return saved
 
 
@@ -871,19 +892,29 @@ def _follow(run, point):
     return False
 
 
+def _ensure_reserve(run, state):
+    if not state["firing"]["magazine"] and not state["firing"]["reserve"]:
+        run.client.send(dict(op="assist", god=True, points=state["round"]["points"],
+                             ammo=True, doors=False), label="Refill the exhausted ammunition reserve")
+
+
 def _gather_wave(run, minimum):
-    # The wisp can empower a given zombie just once. If too few remain,
-    # finish the wave with normal gunfire and let the next group emerge.
+    # With a minimum, gather fresh zombies for the wisp. Otherwise finish
+    # exactly one round to earn another pair of frag grenades.
+    purpose = "replacement frags" if minimum is None else "the wisp"
     state = run.state()
     deadline = _clock(state) + 180
+    starting_round = state["round"]["number"]
     last_shot = None
     while _clock(state) < deadline:
         living = [e for e in state["enemies"] if e["life"] == "ActorAlive"
                   and e["definition"] != "enemy.ghost"]
-        if len(living) + state["round"]["pending"] >= minimum:
+        enough = (state["round"]["number"] > starting_round if minimum is None
+                  else len(living) + state["round"]["pending"] >= minimum)
+        if enough:
             return state["round"]["number"]
         if not living:
-            run.client.input(90, label="Wait for the next wave before releasing the wisp")
+            run.client.input(90, label=f"Wait for the next wave for {purpose}")
         else:
             eye = state["player"]["eye"]
             target = min(living, key=lambda e: (not e["visible"], math.dist(eye, e["position"])))
@@ -891,7 +922,8 @@ def _gather_wave(run, minimum):
             # burst, probe a new floor with a clear line to the hit volume.
             current = target["entity"], target["health"]
             if target["visible"] and current != last_shot and math.dist(eye, target["position"]) < 18:
-                shoot_at(run.client, target["entity"], shots=8, label="Finish the wave for the wisp")
+                _ensure_reserve(run, state)
+                shoot_at(run.client, target["entity"], shots=8, label=f"Finish the wave for {purpose}")
                 last_shot = current
             else:
                 point = target["position"]
@@ -899,7 +931,7 @@ def _gather_wave(run, minimum):
                     run.client.input(45, aim=point, label="Wait for a clear shot at the straggler")
                 last_shot = None
         state = run.state()
-    raise ValidationFailure(f"Could not gather {minimum} zombies for the wisp")
+    raise ValidationFailure(f"Could not finish round {starting_round} for {purpose}")
 
 
 def _escort(run):
@@ -907,26 +939,48 @@ def _escort(run):
         _gather_wave(run, 15)
         signs = _signs(run)
         state = run.state()
+        # A network round trip can cost several frames. Keep the authored
+        # 512-inch leash and each one-second charge test in reach under load.
+        speed = int(state["speed"])
+        if speed > 2:
+            run.client.send(dict(op="speed", value=2), label="Match the moving wisp at double speed")
         end = _clock(state) + 160
+        selected = None
         while _quest(state)["stage"] == "wisp" and _clock(state) < end:
             guide = _quest(state)["wisp"]
             target = guide["position"]
             player = state["player"]["feet"]
+            moved = False
             if math.dist(player, target) > 2.5:
-                _follow(run, guide["destination"] or target)
-            if state["round"]["pending"] and state["spawn_candidates"]:
-                site = min(state["spawn_candidates"], key=lambda c: math.dist(c["position"], target))
+                goal = guide["destination"] or target
+                distance = math.dist(target, goal)
+                if distance > 4.:
+                    goal = _offset(target, [a-b for a, b in zip(goal, target)], 4./distance)
+                moved = _follow(run, goal)
+            if (state["round"]["pending"] and state["spawn_candidates"]
+                    and state["spawning"]["attempts"] != selected):
+                selected = state["spawning"]["attempts"]
+                # Select an already eligible entrance just ahead of the
+                # vehicle, allowing for the time to climb out and emerge.
+                direction = [a - b for a, b in zip(guide["destination"] or target, target)]
+                scale = 6.0 / max(math.dist(target, guide["destination"] or target), 1.)
+                landing = _offset(target, direction, scale)
+                site = min(state["spawn_candidates"], key=lambda c: math.dist(c["position"], landing))
                 run.client.send(dict(op="spawn_choice", candidate=site["candidate"]),
                                 allow_rejection=True, label="Choose a valid spawn near the escort")
-            run.client.input(16, aim=target, label="Stay with the wisp while it charges the horde")
+            elif not moved:
+                run.client.input(12, aim=target, label="Stay with the wisp while it charges the horde")
             state = run.state()
+        if speed > 2:
+            run.client.send(dict(op="speed", value=speed), label="Restore the launch speed after escort")
         if _quest(state)["stage"] in ("time_bomb", "puzzle"):
             return dict(signs=signs, escort=_quest(state)["wisp"])
         run.check(_quest(state)["stage"] == "signs", "Escort took too long")
         # Thin out the sprinting group so fresh, uncharged zombies can emerge.
         for enemy in state["enemies"]:
             if enemy["life"] == "ActorAlive" and enemy["visible"]:
-                shoot_at(run.client, enemy["entity"], shots=10, label="Clear the empowered group")
+                _ensure_reserve(run, run.state())
+                shoot_at(run.client, enemy["entity"], shots=8, label="Clear the empowered group")
     raise ValidationFailure(f"Escort lost its energy: {_quest(run.state())['wisp']}")
 
 
@@ -944,6 +998,7 @@ def _maxis(run):
               "The original sign puzzle did not return with one charged tube")
     second = _escort(run)
     run.check(_quest(run.state())["tubes"] == 2, "Second vacuum tube not lit")
+    run.capture("buried_second_tube")
     return dict(first=first, restores=restores, second=second)
 
 
@@ -1004,7 +1059,7 @@ def _future(run):
         bodies = _quest(state)["search"]["bodies"]
         run.check(state["round"]["number"] == 115 and len(bodies) == 4,
                   "Future round did not load all four bodies")
-        run.capture("buried_round_115")
+        run.capture(f"buried_round_115_{_quest(state)['search']['trips']}")
         for body in bodies:
             after = run.use(run.find(lambda t: t["entity"] == body["entity"]))
             run.check(not next(b for b in _quest(after)["search"]["bodies"]
