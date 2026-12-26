@@ -11,7 +11,10 @@ use super::native_water::{
     LightDefinition, NativeWaterLights, NativeWaterMaterial, NativeWaterSurface,
     PrimaryLightDefinition, SunLightDefinition, WaterTechniqueDefinition,
 };
-use super::{material::MaterialDefinition, models::ReflectionProbe, native::*};
+use super::{
+    material::MaterialDefinition, models::ReflectionProbe, native::*,
+    native_model::ModelSourceObject,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -621,6 +624,7 @@ pub(crate) fn object_constants(
         &WorldSurfaceLighting,
         Option<&WorldSurfaceColor>,
         Option<&mut NativeWorldObject>,
+        Option<&mut ModelSourceObject>,
     )>,
     mut commands: Commands,
 ) {
@@ -630,15 +634,16 @@ pub(crate) fn object_constants(
     let inverse_frame = source_frame().inverse();
     let eye = inverse_frame.transform_point3(camera.translation());
     let to_eye = Mat4::from_translation(-eye) * inverse_frame;
-    for &entity in [
+    let model_class = std::any::TypeId::of::<super::native_model::NativeModelSurface>();
+    for (class, &entity) in [
         std::any::TypeId::of::<NativeWorldSurface>(),
-        std::any::TypeId::of::<super::native_model::NativeModelSurface>(),
+        model_class,
         std::any::TypeId::of::<NativeWaterSurface>(),
     ]
     .into_iter()
-    .flat_map(|class| visible.iter(class))
+    .flat_map(|class| visible.iter(class).map(move |entity| (class, entity)))
     {
-        let Ok((transform, lighting, color, object)) = surfaces.get_mut(entity) else {
+        let Ok((transform, lighting, color, object, model)) = surfaces.get_mut(entity) else {
             continue;
         };
         let matrix = to_eye * transform.to_matrix();
@@ -650,11 +655,58 @@ pub(crate) fn object_constants(
             color: color.map_or(Vec4::ONE, |color| color.0),
         };
         if let Some(mut object) = object {
-            if *object != constants {
-                *object = constants;
-            }
+            object.set_if_neq(constants);
+        } else if let Some(mut model) = model {
+            model.set_if_neq(ModelSourceObject(constants));
+        } else if class == model_class {
+            commands.entity(entity).insert(ModelSourceObject(constants));
         } else {
             commands.entity(entity).insert(constants);
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn model_draws_keep_camera_inputs_without_a_world_uniform() {
+    use bevy::camera::visibility::VisibleEntities;
+    use std::any::TypeId;
+
+    let mut app = App::new();
+    app.add_systems(Update, object_constants);
+    let mut visible = VisibleEntities::default();
+    let [world, water, model] = [
+        TypeId::of::<NativeWorldSurface>(),
+        TypeId::of::<NativeWaterSurface>(),
+        TypeId::of::<super::native_model::NativeModelSurface>(),
+    ]
+    .map(|class| {
+        let draw = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from_translation(Vec3::Y),
+                WorldSurfaceLighting([Vec4::X, Vec4::Y, Vec4::Z]),
+            ))
+            .id();
+        visible.push(draw, class);
+        draw
+    });
+    let camera = app
+        .world_mut()
+        .spawn((super::GameCamera, GlobalTransform::IDENTITY, visible))
+        .id();
+    let mut previous = None;
+    for position in [Vec3::ZERO, Vec3::X] {
+        app.world_mut()
+            .entity_mut(camera)
+            .insert(GlobalTransform::from_translation(position));
+        app.update();
+        let draws = app.world();
+        let constants = *draws.get::<NativeWorldObject>(world).unwrap();
+        assert!(draws.get::<NativeWorldObject>(water) == Some(&constants));
+        assert!(draws.get::<NativeWorldObject>(model).is_none());
+        assert!(draws.get::<ModelSourceObject>(model).unwrap().0 == constants);
+        assert!(previous != Some(constants));
+        previous = Some(constants);
     }
 }
