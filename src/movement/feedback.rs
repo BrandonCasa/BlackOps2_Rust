@@ -159,10 +159,14 @@ impl MotionFeedback {
             speed: player.velocity.xz().length() / UNIT,
         };
         let (view_bob, oscillation, footstep) = self.update_bob(gait, weapon, ads, dt);
-        let scoped = if weapon.scoped_ads { ads } else { 0. };
+        let scoped = if inventory.ads_overlay(definition).is_some() {
+            ads
+        } else {
+            0.
+        };
         self.recoil
             .advance(weapon, ads, stance, inventory.attachment(), dt);
-        self.update_sway(player, weapon, ads, dt);
+        self.update_sway(player, weapon, ads, scoped, dt);
         let factor = if stance == 0 || gait.diving {
             1.
         } else {
@@ -213,7 +217,7 @@ impl MotionFeedback {
         displacement.y += landing - self.step * (1. - self.step_age * 10.);
         displacement.y = displacement.y.max(8. * UNIT - player.eye_height);
         let rotation = rotate(weapon_angles);
-        self.aim_through_weapon = ads > 0. && !weapon.scoped_ads;
+        self.aim_through_weapon = ads > 0. && scoped == 0.;
         self.current = Frame {
             view,
             bob: displacement,
@@ -341,13 +345,20 @@ impl MotionFeedback {
             .lerp(angles, (dt * weapon.rotate_rate[rate]).min(1.));
     }
 
-    fn update_sway(&mut self, player: &Player, weapon: &WeaponViewMotion, ads: f32, dt: f32) {
+    fn update_sway(
+        &mut self,
+        player: &Player,
+        weapon: &WeaponViewMotion,
+        ads: f32,
+        scoped: f32,
+        dt: f32,
+    ) {
         let look = Vec2::new(-player.pitch.to_degrees(), player.yaw.to_degrees());
         let Some(previous) = self.look.replace(look) else {
             self.idle_factor = 1.;
             return;
         };
-        if weapon.scoped_ads && ads > 0. {
+        if scoped > 0. {
             return;
         }
         let sway: [f32; 6] = std::array::from_fn(|i| weapon.sway[i].lerp(weapon.ads_sway[i], ads));

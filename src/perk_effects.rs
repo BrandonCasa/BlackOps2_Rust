@@ -54,6 +54,10 @@ pub struct PerkEffectsPlugin;
 impl Plugin for PerkEffectsPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
+            crate::session::SessionTeardown,
+            crate::session::clear::<ReloadEvent>,
+        );
+        app.add_systems(
             FixedUpdate,
             land.in_set(GameStep::Combat)
                 .before(crate::equipment::resolve_blasts)

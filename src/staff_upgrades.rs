@@ -838,7 +838,7 @@ fn progress(
     }
 }
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     state: Res<StaffUpgrades>,
     targets: Query<(Entity, &Target, &Transform)>,

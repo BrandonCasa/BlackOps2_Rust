@@ -47,20 +47,24 @@ pub(super) fn quad(
     let mut vertices = Vec::with_capacity(128);
     let mut minimum = Vec3::splat(f32::INFINITY);
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
-    let minimum_u = (1. - trim[0]) * 0.5;
-    let top_minimum_u = (1. - trim[1]) * 0.5;
-    let maximum_u = (1. + trim[1]) * 0.5;
+    let [top, bottom] = trim;
     for (position, texcoord) in [
         (
-            Vec3::new(-trim[1] * 0.5, -0.5, 0.),
-            Vec2::new(top_minimum_u, 1.),
+            Vec3::new(-bottom * 0.5, -0.5, 0.),
+            Vec2::new((1. - bottom) * 0.5, 1.),
         ),
-        (Vec3::new(-trim[0] * 0.5, 0.5, 0.), Vec2::new(minimum_u, 0.)),
         (
-            Vec3::new(trim[0] * 0.5, 0.5, 0.),
-            Vec2::new((1. + trim[0]) * 0.5, 0.),
+            Vec3::new(-top * 0.5, 0.5, 0.),
+            Vec2::new((1. - top) * 0.5, 0.),
         ),
-        (Vec3::new(trim[1] * 0.5, -0.5, 0.), Vec2::new(maximum_u, 1.)),
+        (
+            Vec3::new(top * 0.5, 0.5, 0.),
+            Vec2::new((1. + top) * 0.5, 0.),
+        ),
+        (
+            Vec3::new(bottom * 0.5, -0.5, 0.),
+            Vec2::new((1. + bottom) * 0.5, 1.),
+        ),
     ] {
         // Visibility bounds must remain entity-local.
         minimum = minimum.min(position);
@@ -90,6 +94,56 @@ pub(super) fn quad(
         Aabb::from_min_max(minimum, maximum),
         6,
     )
+}
+
+#[test]
+fn spawn_lantern_tapers_at_the_lens_and_opens_away_from_it() {
+    let catalog: super::Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+    let ray = catalog.effects["maps/zombie_tomb/fx_tomb_light_md"]
+        .elements
+        .iter()
+        .find(|e| e.kind == 3)
+        .unwrap();
+    let trim = ray.billboard_trim.unwrap().widths();
+    // The red lamp by the spawn stairs is turned 303 degrees on the map.
+    let facing = super::map::rotation([0., 303., 0.]);
+    let velocity = facing * super::native(ray.velocity_samples[0].local.velocity.base);
+    let size = Vec2::from_array(ray.visual_samples[0].base.size);
+    let (geometry, _, _) = directional(
+        Vec3::ZERO,
+        Vec3::Y,
+        velocity,
+        size,
+        ray.initial_rotation.base,
+        [255; 4],
+        Affine2::IDENTITY,
+        trim,
+        Vec2::from_array(ray.billboard_pivot),
+    )
+    .unwrap();
+    let position = |i: usize| {
+        let p = &geometry.vertices[i * 32..];
+        Vec3::from_array(std::array::from_fn(|k| {
+            f32::from_le_bytes(p[k * 4..k * 4 + 4].try_into().unwrap())
+        }))
+    };
+    let lens = (position(0) + position(3)) * 0.5;
+    let end = (position(1) + position(2)) * 0.5;
+    let axis = crate::rendering::world::source_frame()
+        .transform_vector3(end - lens)
+        .normalize();
+    assert!(axis.dot(facing * Vec3::X) > 0.999);
+    assert!((position(0).distance(position(3)) - size.x * 0.2).abs() < 0.001);
+    assert!((position(1).distance(position(2)) - size.x * 2.).abs() < 0.001);
+    for (i, (u, v)) in [(0.45, 1.), (0., 0.), (1., 0.), (0.55, 1.)]
+        .into_iter()
+        .enumerate()
+    {
+        let uv = &geometry.vertices[i * 32 + 20..i * 32 + 24];
+        assert_eq!(uv[0..2], packed_half(u).to_le_bytes());
+        assert_eq!(uv[2..4], packed_half(v).to_le_bytes());
+    }
 }
 
 pub(super) fn directional(
