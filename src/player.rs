@@ -711,6 +711,7 @@ pub(crate) fn move_player(
             owner: entity,
             position: feet,
         });
+        sprint.on_takeoff();
         inventory.jump_spread();
         player.velocity.y = tuning.jump_speed;
         mobility.jump_recovery = m.jump_recovery;

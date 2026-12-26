@@ -17,6 +17,10 @@ impl SprintState {
         self.active_seconds
     }
 
+    pub(crate) fn on_takeoff(&mut self) {
+        self.restart_blocked = false;
+    }
+
     pub fn new(capacity: f32) -> Self {
         Self {
             remaining: capacity,
@@ -72,6 +76,30 @@ impl SprintState {
                 (self.recovery_age - recovery_delay).max(0.) - (before - recovery_delay).max(0.);
             self.remaining = (self.remaining + eligible_dt * recovery_rate).min(capacity);
         }
+    }
+}
+
+#[test]
+fn only_a_successful_jump_rearms_a_held_sprint_without_refunding_its_cost() {
+    for launched in [false, true] {
+        let mut sprint = SprintState::new(4.);
+        let step = |state: &mut SprintState, jump| {
+            state.update(1. / 60., true, true, jump, 4., 1., 1., 0., true);
+        };
+        step(&mut sprint, false);
+        assert!(sprint.sprinting);
+        step(&mut sprint, true);
+        assert!(!sprint.sprinting);
+        let remaining = sprint.remaining;
+        assert!((remaining - 2.4).abs() < 1e-5);
+        if launched {
+            sprint.on_takeoff();
+        }
+        assert_eq!(sprint.remaining, remaining);
+        step(&mut sprint, true);
+        assert!(!sprint.sprinting);
+        step(&mut sprint, false);
+        assert_eq!(sprint.sprinting, launched);
     }
 }
 
