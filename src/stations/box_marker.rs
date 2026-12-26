@@ -9,6 +9,12 @@ pub(super) enum Marker {
     Beam(Entity),
 }
 
+// Both marker effects travel along local +X. Point that axis up before
+// applying the station yaw, keeping the original roll.
+fn marker_rotation() -> Quat {
+    crate::staff_puzzles::native_rotation(-90., 0., -90.)
+}
+
 pub(super) fn present(
     mut commands: Commands,
     time: Res<Time>,
@@ -45,7 +51,8 @@ pub(super) fn present(
             native_fx::emit(
                 &mut commands,
                 "maps/zombie/fx_zmb_tranzit_marker_fl",
-                Transform::from_translation(pose.translation),
+                Transform::from_translation(pose.translation)
+                    .with_rotation(pose.rotation * marker_rotation()),
             );
             commands
                 .entity(model)
@@ -55,15 +62,11 @@ pub(super) fn present(
         if let Marker::Pending(start) = *marker
             && time.elapsed() >= start
         {
-            // The authored beam travels along local +X. Retain the box yaw
-            // and rotate that axis up, with the marker's original roll.
-            let offset =
-                Transform::from_rotation(crate::staff_puzzles::native_rotation(-90., 0., -90.));
             *marker = Marker::Beam(native_fx::attach(
                 &mut commands,
                 "maps/zombie_tomb/fx_tomb_marker",
                 site,
-                offset,
+                Transform::from_rotation(marker_rotation()),
             ));
         }
     }
@@ -81,9 +84,13 @@ mod tests {
             .init_resource::<PowerupEffects>()
             .add_systems(Update, present);
         let yaw = Quat::from_rotation_y(285_f32.to_radians());
+        let origin = Vec3::new(4., 5., 6.);
         let site = app
             .world_mut()
-            .spawn((Station::Box(0), Transform::from_rotation(yaw)))
+            .spawn((
+                Station::Box(0),
+                Transform::from_translation(origin).with_rotation(yaw),
+            ))
             .id();
         let model = app
             .world_mut()
@@ -101,6 +108,12 @@ mod tests {
             }
         };
         assert_eq!(tick(&mut app, BoxPose::Closed, 0), None);
+        let mut flashes = app
+            .world_mut()
+            .query_filtered::<&Transform, With<crate::gameplay::SessionEntity>>();
+        let flash = flashes.single(app.world()).unwrap();
+        assert_eq!(flash.translation, origin);
+        assert!((flash.rotation * Vec3::X).distance(Vec3::Y) < 0.00001);
         assert!(matches!(
             app.world().get::<Marker>(model),
             Some(Marker::Pending(_))
