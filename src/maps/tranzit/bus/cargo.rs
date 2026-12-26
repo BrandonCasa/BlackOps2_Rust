@@ -42,6 +42,7 @@ pub(super) fn carry(
             &mut Transform,
             Option<&mut Mount>,
             Has<Pickup>,
+            Has<assembly::Part>,
             Option<&Grenade>,
         ),
         (
@@ -50,16 +51,20 @@ pub(super) fn carry(
                 With<Mount>,
                 Added<Pickup>,
                 Added<PlantedMine>,
+                (Added<assembly::Part>, Without<jet::Loose>),
+                Added<jet::Landed>,
                 With<Grenade>,
             )>,
         ),
     >,
 ) {
     let Ok(bus) = buses.single() else { return };
-    for (id, mut pose, mount, is_drop, grenade) in &mut items {
+    for (id, mut pose, mount, is_drop, is_part, grenade) in &mut items {
         if let Some(mut mount) = mount {
-            // A Jet Gun can pull an attached powerup away from the deck.
-            if is_drop && pose.translation.distance_squared(mount.previous) > 0.000001 {
+            // A Jet Gun can pull a powerup away. Scattered parts also
+            // return to their original spawn after six minutes.
+            if (is_drop || is_part) && pose.translation.distance_squared(mount.previous) > 0.000001
+            {
                 commands.entity(id).remove::<Mount>();
                 continue;
             }

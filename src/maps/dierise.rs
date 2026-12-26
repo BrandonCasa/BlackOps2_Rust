@@ -16,6 +16,7 @@ use crate::{
 use avian3d::prelude::Collider;
 
 mod awards;
+mod hazards;
 mod leapers;
 mod sliquifier;
 mod tower;
@@ -28,6 +29,7 @@ impl bevy::app::Plugin for Plugin {
             return;
         }
         awards::install(app);
+        hazards::install(app);
         leapers::install(app);
         whos_who::install(app);
         app.add_plugins((sliquifier::Plugin, tower::Plugin));

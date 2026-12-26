@@ -1351,6 +1351,30 @@ impl WeaponInventory {
         );
         inventory
     }
+    pub(crate) fn recover_blade(&mut self, definition: &WeaponDefinition) -> bool {
+        let Some(slot) = self.slots.iter().position(|s| {
+            s.as_ref()
+                .is_some_and(|gun| gun.definition == definition.id)
+        }) else {
+            return false;
+        };
+        let gun = self.slots[slot].as_mut().unwrap();
+        let Some(pool) = self.ammunition.get_mut(&Self::group(definition)) else {
+            return false;
+        };
+        let total = pool.rounds + gun.magazine;
+        if total >= definition.reserve + 1
+            || (slot == self.active && gun.magazine == 0 && total != 0)
+        {
+            return false;
+        }
+        if slot != self.active && gun.magazine == 0 {
+            gun.magazine = 1;
+        } else {
+            pool.rounds += 1;
+        }
+        true
+    }
     pub fn total_ammunition(&self, definition: &WeaponDefinition) -> u32 {
         self.owned()
             .find(|(_, weapon)| weapon.definition == definition.id)

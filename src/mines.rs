@@ -67,13 +67,13 @@ impl MineInventory {
 pub struct PlantedMine {
     pub owner: Entity,
     pub definition: WeaponId,
-    profile: MineDefinition,
+    pub(crate) profile: MineDefinition,
     pub unsafe_plant: bool,
 }
 
 // A mine either watches its trigger volume or counts down to a blast.
 #[derive(Component)]
-struct MineSensor(Collider);
+pub(crate) struct MineSensor(Collider);
 
 #[derive(Component)]
 struct MineFuse(f32);

@@ -2,6 +2,7 @@ use crate::{
     GameState,
     assets::GameDefinition,
     gameplay::{GameStep, SessionEntity},
+    maps::MapId,
     player::Player,
 };
 use avian3d::prelude::*;
@@ -34,6 +35,7 @@ pub struct Secrets {
     latched: bool,
     playing: [bool; 6],
     song: Option<Song>,
+    map: MapId,
 }
 impl Secrets {
     pub(crate) fn logs_playing(&self, robot: usize) -> bool {
@@ -59,10 +61,15 @@ impl Secrets {
         match target {
             Target::Rock(i) => {
                 self.rocks[i] = true;
-                self.rocks
-                    .iter()
-                    .all(|used| *used)
-                    .then_some(("mus_zmb_secret_song", 310.))
+                self.rocks.iter().all(|used| *used).then_some((
+                    "mus_zmb_secret_song",
+                    match self.map {
+                        MapId::Origins => 310.,
+                        MapId::DieRise => 190.,
+                        MapId::Buried => 363.,
+                        MapId::TranZit => f32::INFINITY,
+                    },
+                ))
             }
             Target::Radio(i) => {
                 self.radios[i] = true;
@@ -81,6 +88,35 @@ impl Secrets {
                 self.playing[i] = true;
                 None
             }
+        }
+    }
+}
+#[cfg(feature = "dev-tools")]
+pub(crate) fn inspect_collectibles(world: &mut World, result: &mut serde_json::Value) {
+    use serde_json::json;
+    let mut objects = world.query::<(Entity, &Secret, &Transform)>();
+    let Some(state) = world.get_resource::<Secrets>() else {
+        return;
+    };
+    let count = state.rocks.iter().filter(|&&used| used).count();
+    let activated = state.song.as_ref().is_some_and(|song| song.started);
+    let name = if state.map == MapId::Buried {
+        "activate bottle"
+    } else {
+        "activate teddy bear"
+    };
+    result["collectibles"] = json!({"found":count,"activated":activated});
+    if state.map == MapId::TranZit {
+        result["tranzit"]["world"]["teddies"] = json!(count);
+        result["tranzit"]["world"]["activated"] = json!(activated);
+    }
+    for (entity, secret, pose) in objects.iter(world) {
+        if let Target::Rock(index) = secret.0
+            && !state.rocks[index]
+            && let Some(sites) = result["map_interactions"].as_array_mut()
+        {
+            sites.push(json!({"entity":entity.to_bits(),"part":null,"bench":null,"position":pose.translation.to_array(),
+                "reach":null,"seconds":0.,"prompt":name,"hint":false,"enabled":true}));
         }
     }
 }
@@ -114,7 +150,13 @@ impl Plugin for SecretPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (rock_loops, tick, bind_poster, poster.after(bind_poster))
+                (
+                    rock_loops,
+                    tick,
+                    (bind_poster, poster)
+                        .chain()
+                        .run_if(crate::maps::origins_only),
+                )
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
@@ -133,11 +175,43 @@ impl Plugin for SecretPlugin {
 }
 fn setup(
     mut commands: Commands,
+    map: Option<Res<MapId>>,
     mut state: ResMut<Secrets>,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
 ) {
-    *state = default();
+    *state = Secrets {
+        map: map.as_deref().copied().unwrap_or_default(),
+        ..default()
+    };
+    if state.map != MapId::Origins {
+        let origins = match state.map {
+            MapId::DieRise => [
+                (2724., 300., 1347.),
+                (2639., 1831., 1359.),
+                (1230., 1846., 3249.),
+            ],
+            MapId::Buried => [
+                (-1215.63, -499.975, 291.89),
+                (552.009, -342.824, 27.3921),
+                (2827.28, 306.468, 92.783),
+            ],
+            MapId::TranZit => [
+                (-7562., 4570., -19.),
+                (7914., -6557., 269.),
+                (1864., -7., -19.),
+            ],
+            MapId::Origins => unreachable!(),
+        };
+        for (i, (x, y, z)) in origins.into_iter().enumerate() {
+            commands.spawn((
+                SessionEntity,
+                Secret(Target::Rock(i)),
+                Transform::from_translation(Vec3::new(x, z, -y) * 0.0254),
+            ));
+        }
+        return;
+    }
     for (target, position) in [
         (Target::Log(4), [-162.840162, 4.0132, 167.189658]),
         (Target::Log(3), [-166.955724, 4.0005, 166.742872]),
@@ -362,7 +436,7 @@ fn interact(
         );
     }
     if let Some(looping) = looping {
-        commands.entity(looping.0).try_despawn();
+        crate::audio::fade_out(&mut commands, looping.0, 1.);
     }
     focus.accepted += 1;
     if let Some((alias, seconds)) = state.activate(target) {
@@ -487,6 +561,9 @@ fn tick(
         if music.0 == Some(song.owner) {
             music.0 = None;
         }
+    }
+    if state.map != MapId::Origins {
+        return;
     }
     let Ok((owner, player, pose, inventory)) = players.single() else {
         return;

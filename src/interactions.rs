@@ -493,6 +493,10 @@ fn solo_wall_discounts_keep_the_box_b23r_refill_price() {
     assert_eq!(sites, [3, 2]);
 }
 
+pub(crate) fn perk_use_point(transform: &Transform) -> Vec3 {
+    transform.translation + Vec3::Y + transform.rotation * Vec3::new(0., 0., 0.8)
+}
+
 fn select_interaction(
     search: Res<InteractionSearch>,
     definition: Res<GameDefinition>,
@@ -613,9 +617,7 @@ fn select_interaction(
                 }
                 crate::generators::use_point(transform.translation, origin, source.reach)
             }
-            InteractionAction::Perk { .. } => {
-                transform.translation + Vec3::Y + transform.rotation * Vec3::new(0., 0., 0.8)
-            }
+            InteractionAction::Perk { .. } => perk_use_point(transform),
             _ => transform.translation,
         };
         if let Some(score) = search.visible(&query, endpoint, source.reach, 0.85, 0.12) {

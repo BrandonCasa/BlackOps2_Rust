@@ -1,0 +1,178 @@
+use super::*;
+use crate::{
+    damage::{DamageApplied, DamageQueue, Impact, ImpactSource},
+    gameplay::Zombie,
+    life::{LifeState, Vitality},
+    movement::Mobility,
+    origins::content::DamageCategory,
+    solo_revive::{PerkInventory, SoloEpisode},
+    weapons::HitRegion,
+};
+
+pub(super) const SHAFT: &str = "dierise.instant_death";
+
+#[derive(Resource, Default)]
+struct Triggers(Vec<usize>);
+
+#[derive(Component)]
+struct ReturnToStart(f32);
+
+pub(super) fn install(app: &mut App) {
+    app.init_resource::<Triggers>()
+        .add_systems(
+            OnEnter(GameState::StartingSession),
+            setup.in_set(SessionSetup::World),
+        )
+        .add_systems(
+            FixedUpdate,
+            (
+                contact.in_set(GameStep::EnemyIntent),
+                (consequences, relocate).chain().in_set(GameStep::Rewards),
+            )
+                .run_if(in_state(GameState::Playing)),
+        );
+}
+
+fn setup(game: Res<GameDefinition>, mut traps: ResMut<Triggers>) {
+    traps.0.clear();
+    for (index, site) in game.sites.iter().enumerate() {
+        if site.named("instant_death") || site.named("instant_death_escape_pod_shaft") {
+            assert!(
+                site.collider.is_some(),
+                "Missing death-trigger hull for {}",
+                site.id
+            );
+            traps.0.push(index);
+        }
+    }
+}
+
+fn contact(
+    game: Res<GameDefinition>,
+    traps: Res<Triggers>,
+    shafts: Query<&Shaft>,
+    players: Query<(Entity, &Player, &PerkInventory)>,
+    actors: Query<
+        (Entity, &Transform, &Collider, &Vitality, Option<&Zombie>),
+        (
+            Or<(With<Zombie>, With<Player>)>,
+            Without<avian3d::prelude::ColliderDisabled>,
+        ),
+    >,
+    mut queue: ResMut<DamageQueue>,
+) {
+    let Ok((owner, player, perks)) = players.single() else {
+        return;
+    };
+    let falling = shafts
+        .iter()
+        .any(|s| s.freight() && s.state == State::Moving);
+    for (entity, pose, shape, life, zombie) in &actors {
+        if !matches!(life.state(), LifeState::Standing | LifeState::ActorAlive)
+            || zombie.is_some_and(|z| z.scripted_motion())
+        {
+            continue;
+        }
+        for &index in &traps.0 {
+            let site = &game.sites[index];
+            let shaft = site.named("instant_death_escape_pod_shaft");
+            if (shaft && falling)
+                || (!shaft && entity == owner && !player.grounded && !whos_who::has_whos_who(perks))
+            {
+                continue;
+            }
+            if avian3d::collision::collider::contact_query::intersection_test(
+                site.collider.as_ref().unwrap(),
+                site.pose.translation,
+                site.pose.rotation,
+                shape,
+                pose.translation,
+                pose.rotation,
+            )
+            .unwrap_or(false)
+            {
+                queue.0.push(Impact {
+                    attacker: owner,
+                    target: entity,
+                    point: Some(pose.translation),
+                    source: ImpactSource::Environment(SHAFT.into()),
+                    category: DamageCategory::Crush,
+                    region: HitRegion::Torso,
+                    amount: life
+                        .maximum()
+                        .saturating_add(if entity == owner { 1000 } else { 100 }),
+                });
+                break;
+            }
+        }
+    }
+}
+
+fn consequences(
+    mut commands: Commands,
+    mut hits: MessageReader<DamageApplied>,
+    mut hurt: MessageReader<crate::player_health::PlayerDamage>,
+    mut assembly: ResMut<Assembly>,
+    mut session: ResMut<Session>,
+    server: Res<AssetServer>,
+    game: Res<GameDefinition>,
+    zombies: Query<&Zombie>,
+    players: Query<(&Transform, Has<SoloEpisode>), With<Player>>,
+) {
+    for hit in hits
+        .read()
+        .filter(|hit| hit.lethal && hit.impact.source.id() == SHAFT)
+    {
+        let actor = hit.impact.target;
+        if let Ok(zombie) = zombies.get(actor)
+            && !zombie.known_damage
+        {
+            session.pending += 1;
+        }
+    }
+    for hit in hurt.read().filter(|hit| hit.impact.source.id() == SHAFT) {
+        let actor = hit.impact.target;
+        if let Ok((pose, revive)) = players.get(actor) {
+            for slot in &mut assembly.held {
+                if let Some(item) = slot.take() {
+                    assembly::return_to_spawn(&mut commands, &server, &game, item, *pose);
+                }
+            }
+            if revive {
+                commands.entity(actor).insert(ReturnToStart(0.75));
+            }
+        }
+    }
+}
+
+fn relocate(
+    mut commands: Commands,
+    game: Res<GameDefinition>,
+    time: Res<Time<Fixed>>,
+    mut players: Query<(
+        Entity,
+        &mut Player,
+        &mut Transform,
+        &mut Mobility,
+        &mut ReturnToStart,
+    )>,
+) {
+    for (entity, mut player, mut pose, mut mobility, mut timer) in &mut players {
+        timer.0 -= time.delta_secs();
+        if timer.0 > 0. {
+            continue;
+        }
+        let feet = Vec3::from_array(game.spawn) + Vec3::Y * (20. * INCH);
+        player.yaw = game.yaw;
+        player.pitch = 0.;
+        crate::portals::relocate(
+            &mut commands,
+            entity,
+            &mut player,
+            &mut pose,
+            &mut mobility,
+            feet,
+        );
+        commands.entity(entity).remove::<ReturnToStart>();
+    }
+}

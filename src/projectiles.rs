@@ -158,6 +158,9 @@ pub struct ProjectileImpact {
     pub owner: Entity,
     pub weapon: WeaponId,
     pub point: Vec3,
+    pub direction: Dir3,
+    pub normal: Vec3,
+    pub target: Option<(Entity, crate::weapons::HitRegion)>,
 }
 pub struct ProjectilePlugin;
 impl Plugin for ProjectilePlugin {
@@ -542,11 +545,6 @@ pub(crate) fn flight(
             commands.entity(entity).despawn();
             continue;
         }
-        impacts.write(ProjectileImpact {
-            owner: projectile.owner,
-            weapon: weapon.id.clone(),
-            point: center,
-        });
         let actor_impact = actor.is_some()
             && actor_distance <= solid_distance
             && actor_distance <= environment_distance;
@@ -562,6 +560,21 @@ pub(crate) fn flight(
         } else {
             solid.map_or(-*direction, |hit| hit.normal1)
         };
+        let target = if actor_impact {
+            actor.map(|hit| (hit.target, hit.hit.region))
+        } else if environment_distance <= solid_distance {
+            environment.map(|(entity, _)| (entity, crate::weapons::HitRegion::None))
+        } else {
+            solid.map(|hit| (hit.entity, crate::weapons::HitRegion::None))
+        };
+        impacts.write(ProjectileImpact {
+            owner: projectile.owner,
+            weapon: weapon.id.clone(),
+            point: center,
+            direction,
+            normal,
+            target,
+        });
         let surface = if actor_impact {
             if actor.is_some_and(|hit| {
                 armor

@@ -104,7 +104,7 @@ fn waves(
     access: Res<ZoneAccess>,
     mut paused: ResMut<SuspendRounds>,
     mut w: ResMut<Waves>,
-    leapers: Query<(&Transform, &Vitality), With<Leaper>>,
+    leapers: Query<(&Transform, &Vitality, &Zombie), With<Leaper>>,
     spatial: SpatialQuery,
     sensors: crate::environment::SceneSensors,
 ) {
@@ -156,9 +156,12 @@ fn waves(
         }
     }
     for death in deaths.read() {
-        let Ok((pose, _)) = leapers.get(death.0.impact.target) else {
+        let Ok((pose, _, zombie)) = leapers.get(death.0.impact.target) else {
             continue;
         };
+        if !zombie.known_damage && death.0.impact.source.id() == hazards::SHAFT {
+            continue;
+        }
         w.kills += 1;
         let point = pose.translation - offset;
         sound(&mut commands, "zmb_vocals_leaper_death", point);
@@ -204,7 +207,7 @@ fn waves(
     }
     let live = leapers
         .iter()
-        .filter(|(_, v)| v.state() == LifeState::ActorAlive)
+        .filter(|(_, v, _)| v.state() == LifeState::ActorAlive)
         .count();
     if live >= 2 {
         w.delay = 2.;
@@ -329,21 +332,6 @@ fn chase(
                 Transform::from_translation(feet),
             );
         }
-        if zombie.action == EnemyAnimation::Attack
-            || zombie.scripted_motion()
-            || zombie.stunned > 0.
-        {
-            leaper.cooldown = if zombie.action == EnemyAnimation::Attack {
-                1.5
-            } else {
-                0.5
-            };
-            leaper.step = 1.;
-            leaper.moved = 0.;
-            leaper.samples = 0;
-            leaper.position = pose.translation;
-            continue;
-        }
         leaper.step -= dt;
         if leaper.step <= 0. {
             leaper.step += 1.;
@@ -353,6 +341,9 @@ fn chase(
             leaper.samples += 1;
             if leaper.samples == 3 {
                 if leaper.moved < (24. * INCH).powi(2) {
+                    if let Some(trail) = leaper.trail.take() {
+                        native_fx::stop(&mut commands, trail);
+                    }
                     commands.entity(entity).despawn();
                     session.pending += 1;
                     continue;
@@ -360,6 +351,20 @@ fn chase(
                 leaper.samples = 0;
                 leaper.moved = 0.;
             }
+        }
+        if zombie.action == EnemyAnimation::Attack
+            || zombie.scripted_motion()
+            || zombie.stunned > 0.
+        {
+            leaper.cooldown = if zombie.action == EnemyAnimation::Attack {
+                1.5
+            } else {
+                0.5
+            };
+            if zombie.action == EnemyAnimation::Attack || zombie.stunned > 0. {
+                leaper.moved = (24. * INCH).powi(2);
+            }
+            continue;
         }
         leaper.cooldown -= dt;
         if leaper.cooldown > 0. {
@@ -394,14 +399,19 @@ fn chase(
                 continue;
             }
             let track = &enemy.traversals[key][0];
-            let Some(hit_time) = game
+            let hit_time = game
                 .content
                 .animations
                 .iter()
                 .find(|a| a.id == track.animation)
                 .and_then(|a| a.notifications.iter().find(|n| n.event == "wallhit"))
-                .map(|n| n.seconds)
-            else {
+                .map(|n| n.seconds);
+            let up = key == "zm_wall_up";
+            let mid_time = if up {
+                track.seconds * 0.488
+            } else if let Some(time) = hit_time {
+                time
+            } else {
                 continue;
             };
             let point = |p: &[f32; 4]| feet + pose.rotation * Vec3::new(p[1], p[2], p[3]);
@@ -409,19 +419,23 @@ fn chase(
                 track
                     .motion
                     .iter()
-                    .min_by(|a, b| (a[0] - hit_time).abs().total_cmp(&(b[0] - hit_time).abs()))
+                    .min_by(|a, b| (a[0] - mid_time).abs().total_cmp(&(b[0] - mid_time).abs()))
                     .unwrap(),
-            ) + Vec3::Y * 48. * INCH;
+            ) + Vec3::Y * if up { 6. } else { 48. } * INCH;
             let end = point(track.motion.last().unwrap());
             let Some(hit) = trace(feet, mid) else {
                 continue;
             };
-            if hit.distance / feet.distance(mid) < if key == "zm_wall_up" { 0.9 } else { 0.2 } {
+            let mut forward = feet.lerp(end, 0.5);
+            forward.y = mid.y;
+            if hit.distance / feet.distance(mid) < if up { 0.9 } else { 0.2 }
+                || (!up && trace(forward, mid).is_none())
+            {
                 continue;
             }
             let contact = feet + (mid - feet).normalize_or_zero() * (hit.distance - 0.01);
             if trace(contact, end).is_some()
-                || trace(end + Vec3::Y * 60. * INCH, end - Vec3::Y * 60. * INCH).is_none()
+                || trace(end + Vec3::Y * 24. * INCH, end - Vec3::Y * 60. * INCH).is_none()
             {
                 continue;
             }
@@ -438,7 +452,7 @@ fn chase(
             key,
             &enemy.traversals[key][0],
         );
-        leaper.impact = Some(hit_time);
+        leaper.impact = hit_time;
         leaper.trail = Some(native_fx::attach(
             &mut commands,
             "maps/zombie/fx_zmb_leaper_trail",

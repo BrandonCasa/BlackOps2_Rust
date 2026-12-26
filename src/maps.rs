@@ -9,6 +9,7 @@ mod dierise;
 mod exchange;
 mod power;
 mod profile;
+mod retrieval;
 pub(crate) use buried::BuriedVision;
 pub(crate) use dierise::whos_who::{WhosWhoTransition, WhosWhoVision, has_whos_who};
 pub(crate) use profile::{Profile, Side};
@@ -251,7 +252,7 @@ impl Plugin for ScenarioPlugin {
             .init_resource::<crate::quests::MainQuest>()
             .init_resource::<crate::tank::Tank>()
             .init_resource::<crate::panzer::PanzerWaves>()
-            .init_resource::<crate::side_secrets::Secrets>()
+            .add_plugins(crate::side_secrets::SecretPlugin)
             .add_plugins(crate::achievements::AchievementPlugin)
             .init_resource::<crate::portals::Portals>()
             .init_resource::<crate::robots::Robots>()
@@ -280,6 +281,7 @@ impl Plugin for ScenarioPlugin {
                 devices::Plugin,
                 power::Plugin,
                 profile::Plugin,
+                retrieval::Plugin,
                 dierise::Plugin,
                 buried::Plugin,
                 tranzit::Plugin,
@@ -353,7 +355,7 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
                         .is_some_and(|p| p.perk_online(perk, t.translation));
                 perks.push(
                     json!({"entity":e.to_bits(), "perk":perk, "position":t.translation,
-                    "reach":u.source.reach, "enabled":enabled}),
+                    "aim":crate::interactions::perk_use_point(t), "reach":u.source.reach, "enabled":enabled}),
                 );
             }
             InteractionAction::Weapon {
@@ -371,6 +373,7 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     result["perk_machines"] = json!(perks);
     result["wall_buys"] = json!(walls);
     profile::inspect(world, result);
+    retrieval::inspect(world, result);
     devices::inspect(world, result);
     result["assembly"] = json!(world.get_resource::<Assembly>());
     if let Some(power) = world.get_resource::<Power>() {
@@ -383,4 +386,5 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
             "prompt":s.prompt,"hint":s.hint,"enabled":s.enabled
         })).collect::<Vec<_>>();
     result["map_interactions"] = json!(sites);
+    crate::side_secrets::inspect_collectibles(world, result);
 }

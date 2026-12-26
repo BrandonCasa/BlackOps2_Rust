@@ -39,16 +39,13 @@ pub(crate) struct WorldState {
     falling: f32,
     player_flames: f32,
     player_damage: f32,
-    burning_audio: Option<Entity>,
+    player_fire: Option<(Entity, Entity)>,
     pub burns: u32,
     explosions: u32,
     release: f32,
     released: bool,
     rumble: f32,
     flush: f32,
-    bears: u8,
-    delay: Option<f32>,
-    surprise: bool,
     wires: Vec<(Vec3, f32)>,
 }
 
@@ -119,11 +116,6 @@ impl Pit {
     }
 }
 
-#[derive(Component)]
-struct Bear {
-    index: u8,
-    idle: Entity,
-}
 #[derive(Component)]
 struct Burning {
     left: f32,
@@ -235,38 +227,16 @@ fn setup(
             falling: 0.,
             player_flames: 0.,
             player_damage: 0.,
-            burning_audio: None,
+            player_fire: None,
             burns: 0,
             explosions: 0,
             release: 0.,
             released: false,
             rumble: 0.,
             flush: 0.,
-            bears: 0,
-            delay: None,
-            surprise: false,
         },
         Morse::new(),
     ));
-    for (index, point) in [
-        inches(-7562., 4570., -19.),
-        inches(7914., -6557., 269.),
-        inches(1864., -7., -19.),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let idle = audio::emit_loop(&mut commands, "zmb_meteor_loop", SoundSource::World(point));
-        commands.spawn((
-            SessionEntity,
-            Transform::from_translation(point),
-            UseSite::new("activate teddy bear"),
-            Bear {
-                index: index as u8,
-                idle,
-            },
-        ));
-    }
 }
 
 fn glass(
@@ -308,48 +278,14 @@ fn glass(
 
 fn interact(
     mut commands: Commands,
-    mut uses: MessageReader<Activated>,
     time: Res<Time<Fixed>>,
-    game: Res<GameDefinition>,
     mut states: Query<&mut WorldState>,
     players: Query<(&Player, &Transform)>,
-    bears: Query<(&Bear, &Transform)>,
 ) {
     let Ok(mut state) = states.single_mut() else {
         return;
     };
     let dt = time.delta_secs();
-    for event in uses.read() {
-        let Ok((bear, pose)) = bears.get(event.0) else {
-            continue;
-        };
-        let bit = 1u8 << bear.index;
-        if state.bears & bit != 0 {
-            continue;
-        }
-        state.bears |= bit;
-        audio::fade_out(&mut commands, bear.idle, 1.);
-        sound(&mut commands, "zmb_meteor_activate", pose.translation);
-        commands.entity(event.0).despawn();
-        if state.bears == 7 {
-            state.delay = Some(1.)
-        }
-    }
-    if let Some(delay) = state.delay {
-        if delay <= dt {
-            state.delay = None;
-            state.surprise = true;
-            if game.audio.aliases.contains_key("mus_zmb_secret_song") {
-                audio::emit(
-                    &mut commands,
-                    "mus_zmb_secret_song",
-                    SoundSource::World(Vec3::ZERO),
-                );
-            }
-        } else {
-            state.delay = Some(delay - dt);
-        }
-    }
     state.flush = (state.flush - dt).max(0.);
     if state.flush <= 0.
         && let Ok((player, pose)) = players.single()
@@ -483,25 +419,27 @@ fn lava(
         state.player_damage = 0.5;
         commands.entity(owner).insert(LavaBurn(scale.min(1.5)));
         state.burns += 1;
-        if fx && state.burning_audio.is_none() {
+        if fx && state.player_fire.is_none() {
             state.player_flames = 12.;
-            state.burning_audio = Some(audio::emit_loop(
+            let looping = audio::emit_loop(
                 &mut commands,
                 "evt_plr_fire_loop",
                 SoundSource::attached(owner),
-            ));
-            native_fx::attach(
+            );
+            let fx = native_fx::attach(
                 &mut commands,
                 "env/fire/fx_fire_zombie_md",
                 owner,
                 Transform::IDENTITY,
             );
+            state.player_fire = Some((looping, fx));
         }
     }
     if (state.player_flames <= 0. || life.state() != LifeState::Standing)
-        && let Some(looping) = state.burning_audio.take()
+        && let Some((looping, fx)) = state.player_fire.take()
     {
         audio::fade_out(&mut commands, looping, 0.25);
+        native_fx::stop(&mut commands, fx);
     }
     let mut burning = zombies.iter().filter(|(.., fire)| fire.is_some()).count();
     let eye = player.eye(pose);
@@ -942,7 +880,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         .map(|t| t.translation.to_array())
         .collect::<Vec<_>>();
     if let Ok((state, morse)) = world.query::<(&WorldState, &Morse)>().single(world) {
-        result["world"] = json!({"teddies":state.bears.count_ones(),"activated":state.surprise,
+        result["world"] = json!({
             "grenade_duds":duds,"unsafe_mines":unsafe_plants,"mines_detonated":detonated,"depot_crack":state.depot.cracked,"depot_center": state.depot.focus.to_array(),
             "lava_triggers":state.pits.len(),"lava_point":state.pits.first().map(|pit|pit.trigger.pose.translation.to_array()),
             "burns":state.burns,"burn_remaining":burn,"burning_deaths":state.explosions,

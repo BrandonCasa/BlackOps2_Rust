@@ -28,6 +28,7 @@ pub(crate) struct WhosWhoVision {
 pub(crate) struct WhosWhoTransition {
     token: SelfReviveToken,
     wait: f32,
+    leave_body: bool,
 }
 
 #[derive(Component)]
@@ -67,6 +68,7 @@ pub(super) fn install(app: &mut App) {
 fn begin(
     mut commands: Commands,
     mut downs: MessageReader<PlayerDowned>,
+    mut damage: MessageReader<crate::player_health::PlayerDamage>,
     game: Res<GameDefinition>,
     mut vision: ResMut<WhosWhoVision>,
     mut assembly: ResMut<Assembly>,
@@ -81,6 +83,9 @@ fn begin(
         &mut TacticalInventory,
     )>,
 ) {
+    let leave_body = !damage
+        .read()
+        .any(|hit| hit.impact.source.id() == hazards::SHAFT);
     for event in downs.read() {
         let Ok((
             player,
@@ -137,9 +142,14 @@ fn begin(
             pitch: player.pitch,
         };
         recovery.immunity = 4.;
-        commands
-            .entity(event.target)
-            .insert((WhosWhoTransition { token, wait: 4. }, backup));
+        commands.entity(event.target).insert((
+            WhosWhoTransition {
+                token,
+                wait: 4.,
+                leave_body,
+            },
+            backup,
+        ));
     }
 }
 
@@ -327,7 +337,7 @@ fn respawn(
             entity,
             origin,
         );
-        if let Some(point) = body {
+        if let Some(point) = body.filter(|_| transition.leave_body) {
             let character = game.map.characters()[session.character];
             let model = format!("c_zom_player_{character}_dlc1_fb");
             let actor = prop(

@@ -74,8 +74,12 @@ pub(crate) struct Jet {
 }
 
 #[derive(Component)]
-struct Loose {
+pub(super) struct Landed;
+
+#[derive(Component)]
+pub(super) struct Loose {
     velocity: Vec3,
+    fire: Option<Entity>,
     age: f32,
     hits: u8,
     settled: bool,
@@ -218,11 +222,7 @@ fn engine(
             let radians = (session.random() as f32 / u32::MAX as f32) * std::f32::consts::TAU;
             let height = 0.25 + 0.5 * session.random() as f32 / u32::MAX as f32;
             let velocity = inches(radians.sin(), radians.cos(), height) * 250.;
-            let rest = game
-                .sites
-                .iter()
-                .find(|s| s.id == part.source)
-                .map_or(*pose, |s| s.pose);
+            let rest = part.spawn_pose(&game).unwrap_or(*pose);
             let e = assembly::spawn_part(
                 &mut commands,
                 &server,
@@ -232,6 +232,7 @@ fn engine(
             );
             commands.entity(e).insert(Loose {
                 velocity,
+                fire: None,
                 age: 0.,
                 hits: 0,
                 settled: false,
@@ -666,19 +667,50 @@ fn loose_parts(
     time: Res<Time<Fixed>>,
     spatial: SpatialQuery,
     players: Query<Entity, With<Player>>,
-    mut pieces: Query<(Entity, &mut Loose, &mut Transform, &mut UseSite)>,
+    ground: Query<&world::WorldState>,
+    platforms: Query<(), With<crate::movement::platforms::MovingPlatform>>,
+    mut pieces: Query<(
+        Entity,
+        &mut Loose,
+        &mut Transform,
+        &mut UseSite,
+        &mut Visibility,
+        &assembly::Part,
+    )>,
 ) {
     let Ok(owner) = players.single() else { return };
     let dt = time.delta_secs();
-    for (entity, mut loose, mut pose, mut prompt) in &mut pieces {
+    for (entity, mut loose, mut pose, mut prompt, mut visibility, part) in &mut pieces {
         loose.age += dt;
-        if loose.age > 360. || !loose.settled && loose.age > 5. {
+        if loose.age > 360.15 || !loose.settled && loose.age > 5. {
             *pose = loose.rest;
             prompt.enabled = true;
-            commands.entity(entity).remove::<Loose>();
+            *visibility = Visibility::Inherited;
+            if let Some(fire) = loose.fire.take() {
+                native_fx::stop(&mut commands, fire);
+            }
+            commands.entity(entity).remove::<(Loose, Landed)>();
             continue;
         }
         if loose.settled {
+            // The six-minute return timer begins after the landing. Each
+            // piece burns after 150 ms and flashes during the last six seconds.
+            if loose.age >= 0.15 && loose.fire.is_none() {
+                loose.fire = Some(native_fx::attach(
+                    &mut commands,
+                    "env/fire/fx_fire_lava_player_torso",
+                    entity,
+                    Transform::IDENTITY,
+                ));
+            }
+            if loose.age >= 354.15 {
+                let hidden = (loose.age - 354.15) as u32 % 2 == 0;
+                visibility.set_if_neq(if hidden {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                });
+            }
             continue;
         }
         prompt.enabled = false;
@@ -697,7 +729,20 @@ fn loose_parts(
         ) {
             pose.translation += *direction * hit.distance + hit.normal * 2. * INCH;
             if hit.normal.y > 0.55 && (loose.hits > 0 || loose.velocity.y.abs() < 70. * INCH) {
-                loose.settled = true;
+                if ground.single().is_ok_and(|ground| {
+                    !ground.safe_drop(
+                        &part.model,
+                        pose.translation,
+                        platforms.contains(hit.entity),
+                    )
+                }) {
+                    *pose = loose.rest;
+                    commands.entity(entity).remove::<Loose>();
+                } else {
+                    loose.settled = true;
+                    loose.age = 0.;
+                    commands.entity(entity).insert(Landed);
+                }
                 prompt.enabled = true;
             } else {
                 loose.velocity = loose.velocity.reflect(hit.normal) * 0.35;

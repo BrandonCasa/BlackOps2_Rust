@@ -210,8 +210,10 @@ fn refresh(
     mut readers: Query<(&mut Reader, &mut UseSite), Without<Card>>,
 ) {
     for (mut card, mut site) in &mut cards {
-        card.delay -= time.delta_secs();
-        if card.delay <= 0. && !site.enabled {
+        if card.delay > 0. {
+            card.delay -= time.delta_secs();
+        }
+        if card.delay <= 0. && (!site.enabled || profile.is_changed()) {
             let action = if profile.card.is_none() {
                 "pick up"
             } else {
@@ -228,9 +230,11 @@ fn refresh(
         profile.tables[i] = true;
     }
     for (mut reader, mut site) in &mut readers {
-        reader.delay -= time.delta_secs();
         if reader.delay > 0. {
-            continue;
+            reader.delay -= time.delta_secs();
+            if reader.delay > 0. {
+                continue;
+            }
         }
         if profile.swipes[i] {
             site.enabled = false;
