@@ -338,7 +338,14 @@ impl Navigation {
                 }
                 let candidate = node.point.distance_squared(p);
                 if (candidate < distance || candidate == distance && best.is_none_or(|i| index < i))
-                    && (!active || node.accessible(access))
+                    // The church stairs have inbound-only nodes. A closed door
+                    // can also disable every exit from an otherwise active node.
+                    // Keep those as possible goals, never as route origins.
+                    && (!active
+                        || node.accessible(access)
+                            && self.edges[index]
+                                .iter()
+                                .any(|edge| self.allowed(index, edge, access)))
                 {
                     best = Some(index);
                     distance = candidate;
@@ -1046,4 +1053,46 @@ fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
         })
         .map(|(index, _)| index)
         .collect();
+}
+
+#[test]
+fn routes_can_leave_church_stairs_and_the_closed_bunker_door() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut world = World::new();
+    world.insert_resource(game);
+    world.init_resource::<Navigation>();
+    world.run_system_once(reset).unwrap();
+    let mut nav = world.resource_mut::<Navigation>();
+    let mut access = ZoneAccess::default();
+    access
+        .reachable
+        .extend(nav.nodes.iter().map(|n| n.zone.clone()));
+    access.open.extend(
+        nav.edges
+            .iter()
+            .flatten()
+            .flat_map(|e| e.blockers.iter().cloned()),
+    );
+
+    let downstairs = nav.nodes[1325].point;
+    for index in 1328..=1331 {
+        let feet = nav.nodes[index].point;
+        assert!(nav.edges[index].is_empty());
+        assert_eq!(nav.nearest(feet, &access, false), Some(index));
+        assert_ne!(nav.destination(feet, downstairs, &access), feet);
+    }
+
+    let door = ContentId("connection.activate_zone_bunker_1.zone_start_a.zone_bunker_1a".into());
+    assert!(access.open.remove(&door));
+    nav.invalidate();
+    let inside = Vec3::new(62.45, -7.8232, -110.1344);
+    assert_eq!(nav.nearest(inside, &access, false), Some(2472));
+    assert_eq!(nav.nearest(inside, &access, true), Some(2471));
+    assert!(!nav.direct_allowed(inside, nav.nodes[2140].point, &access));
+    access.open.insert(door);
+    nav.invalidate();
+    assert_eq!(nav.nearest(inside, &access, true), Some(2472));
 }
