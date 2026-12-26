@@ -425,7 +425,7 @@ pub(crate) fn pause_and_restart(
     mouse: Res<ButtonInput<MouseButton>>,
     state: Res<State<GameState>>,
     mut next: ResMut<NextState<GameState>>,
-    mut cursors: Query<(&Window, &mut CursorOptions)>,
+    mut cursors: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     settings: Res<ControlSettings>,
     menu: Res<menu::ControlMenu>,
     cheats: Option<Res<crate::cheats::Cheats>>,
@@ -482,4 +482,49 @@ pub(crate) fn pause_and_restart(
             cursor.visible = !capture;
         }
     }
+}
+
+#[test]
+fn only_the_game_window_controls_pause_and_cursor_lock() {
+    let mut app = App::new();
+    app.init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<ControlSettings>()
+        .init_resource::<menu::ControlMenu>()
+        .init_resource::<NextState<GameState>>()
+        .insert_resource(State::new(GameState::Playing))
+        .add_message::<RestartGame>()
+        .add_systems(Update, pause_and_restart);
+    let game = app
+        .world_mut()
+        .spawn((
+            PrimaryWindow,
+            Window {
+                focused: true,
+                ..default()
+            },
+        ))
+        .id();
+    let other = app
+        .world_mut()
+        .spawn(Window {
+            focused: false,
+            ..default()
+        })
+        .id();
+    app.update();
+    assert!(matches!(
+        app.world().resource::<NextState<GameState>>(),
+        NextState::Unchanged
+    ));
+    assert!(!app.world().get::<CursorOptions>(game).unwrap().visible);
+
+    app.world_mut().get_mut::<Window>(other).unwrap().focused = true;
+    app.world_mut().get_mut::<Window>(game).unwrap().focused = false;
+    app.update();
+    assert!(matches!(
+        app.world().resource::<NextState<GameState>>(),
+        NextState::Pending(GameState::Paused)
+    ));
+    assert!(app.world().get::<CursorOptions>(other).unwrap().visible);
 }
