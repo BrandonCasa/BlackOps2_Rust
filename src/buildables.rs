@@ -364,6 +364,55 @@ fn actions(
         }
     }
 }
+
+#[test]
+fn shield_targets_stay_stable_until_the_closest_shield_changes() {
+    use crate::enemies::{EnemyGoal, Zombie};
+    use crate::rounds::{Gait, PopulationKind};
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let zombie = world
+        .spawn((
+            Zombie::new(
+                Vec3::ZERO,
+                crate::origins::ContentId("zombie".into()),
+                Gait::Walk,
+            ),
+            Transform::IDENTITY,
+            PopulationKind::Ordinary,
+        ))
+        .id();
+    let shield = |x| {
+        (
+            DeployedShield {
+                owner: Entity::PLACEHOLDER,
+            },
+            Vitality::ordinary_actor(1, 1).unwrap(),
+            Transform::from_xyz(x, 0., 0.),
+        )
+    };
+    let far = world.spawn(shield(4.)).id();
+    world.run_system_once(shield_targets).unwrap();
+    assert_eq!(world.get::<ShieldAggro>(zombie).unwrap().0, far);
+    world.clear_trackers();
+    world.run_system_once(shield_targets).unwrap();
+    assert!(
+        !world
+            .entity(zombie)
+            .get_ref::<EnemyGoal>()
+            .unwrap()
+            .is_changed()
+    );
+    let near = world.spawn(shield(2.)).id();
+    world.run_system_once(shield_targets).unwrap();
+    assert_eq!(world.get::<ShieldAggro>(zombie).unwrap().0, near);
+    world.despawn(near);
+    world.despawn(far);
+    world.run_system_once(shield_targets).unwrap();
+    assert!(world.get::<EnemyGoal>(zombie).is_none());
+    assert!(world.get::<ShieldAggro>(zombie).is_none());
+}
+
 pub(crate) fn shield_targets(
     mut commands: Commands,
     shields: Query<(Entity, &Transform, &Vitality), With<DeployedShield>>,
@@ -373,13 +422,18 @@ pub(crate) fn shield_targets(
             &Transform,
             &crate::rounds::PopulationKind,
             Option<&crate::enemies::EnemyGoal>,
-            Has<ShieldAggro>,
+            Option<&ShieldAggro>,
         ),
-        (With<crate::enemies::Zombie>, Without<crate::tank::TankChase>),
+        (
+            With<crate::enemies::Zombie>,
+            Without<crate::tank::TankChase>,
+        ),
     >,
 ) {
     for (entity, pose, kind, goal, assigned) in &enemies {
-        if *kind != crate::rounds::PopulationKind::Ordinary || (goal.is_some() && !assigned) {
+        if *kind != crate::rounds::PopulationKind::Ordinary
+            || (goal.is_some() && assigned.is_none())
+        {
             continue;
         }
         let selected = shields
@@ -394,6 +448,11 @@ pub(crate) fn shield_targets(
                     .total_cmp(&b.translation.distance_squared(pose.translation))
             });
         if let Some((shield, position, _)) = selected {
+            if assigned.is_some_and(|current| current.0 == shield)
+                && goal.is_some_and(|goal| goal.position == position.translation)
+            {
+                continue;
+            }
             commands.entity(entity).insert((
                 ShieldAggro(shield),
                 crate::enemies::EnemyGoal {
@@ -402,7 +461,7 @@ pub(crate) fn shield_targets(
                     radius: 1.65,
                 },
             ));
-        } else if assigned {
+        } else if assigned.is_some() {
             commands
                 .entity(entity)
                 .remove::<(ShieldAggro, crate::enemies::EnemyGoal)>();
