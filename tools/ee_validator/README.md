@@ -92,7 +92,10 @@ at native resolution, use `--dlss dlaa --ray-reconstruction`. The route checks c
 weapon material passes when scaling, the ray scene when enabled, and denoiser
 selection. It holds the camera through idle, sight release and recovery on
 the M14, SVU, Paralyzer or DSR 50. For the two sniper rifles it also checks
-the scope mask and visible aperture while holding full aim. Inspect the PNGs
+the scope mask and visible aperture while holding full aim. On Die Rise and
+Buried it then equips the upgraded SVU, and on TranZit the upgraded Barrett.
+It switches magnification without releasing aim and checks both masks and
+the vertical fields of view corresponding to 15° and 35° at 4:3. Inspect the PNGs
 alongside the reported mean one-pixel luma gradients. Weapon sway and lighting
 affect those values.
 

@@ -571,15 +571,30 @@ def _resonate(run, target):
     point = target["position"]
     aim = _offset(point, [0, 1, 0], 48 * 0.0254)
     speaker = None
-    for radius in (4.25, 5.75, 7, 3):
-        speaker = _set_device(run, "subwoofer_zm", point, aim, [radius, radius+0.7])
+    for radius in (4.25, 3, 5.75, 7, 4.25):
+        try:
+            speaker = _set_device(run, "subwoofer_zm", point, aim, [radius, radius+0.7])
+        except ValidationFailure as error:
+            if not str(error).startswith("No suitable subwoofer_zm deployment"):
+                raise
+            continue
         if not any(math.dist(speaker["position"], p) < 8.0 for p in run.state()["power"]["turbines"]):
             p = speaker["position"]
             _set_device(run, "turbine", p, _offset(p, [0, 1, 0], 0.7), [3.5, 4.5, 5.5])
         state = run.wait(lambda s: any(d["entity"] == speaker["entity"] and d["activations"]
                                        for d in s["devices"]), seconds=6)
-        broken = next(a for a in _quest(state)["amplifiers"] if a["id"] == target["id"])["broken"]
-        _recover(run, speaker)
+        # The first pulse may hit a crossing zombie before the amplifier.
+        # Wait for the actual quest change while power and durability last.
+        end = _clock(state) + 8
+        while True:
+            broken = next(a for a in _quest(state)["amplifiers"] if a["id"] == target["id"])["broken"]
+            device = next((d for d in state["devices"] if d["entity"] == speaker["entity"]), None)
+            if broken or not device or not device["active"] or _clock(state) >= end:
+                break
+            run.client.input(45, label="Keep the speaker powered until the amplifier breaks")
+            state = run.state()
+        if device and device["recoverable"]:
+            _recover(run, speaker)
         if broken:
             return speaker["position"]
     raise ValidationFailure(f"Powered resonator failed at {point}, last placement {speaker}")
@@ -861,6 +876,7 @@ def _gather_wave(run, minimum):
     # finish the wave with normal gunfire and let the next group emerge.
     state = run.state()
     deadline = _clock(state) + 180
+    last_shot = None
     while _clock(state) < deadline:
         living = [e for e in state["enemies"] if e["life"] == "ActorAlive"
                   and e["definition"] != "enemy.ghost"]
@@ -871,12 +887,17 @@ def _gather_wave(run, minimum):
         else:
             eye = state["player"]["eye"]
             target = min(living, key=lambda e: (not e["visible"], math.dist(eye, e["position"])))
-            if target["visible"] and math.dist(eye, target["position"]) < 18:
+            # Visible actors can be in another room. After an unproductive
+            # burst, probe a new floor with a clear line to the hit volume.
+            current = target["entity"], target["health"]
+            if target["visible"] and current != last_shot and math.dist(eye, target["position"]) < 18:
                 shoot_at(run.client, target["entity"], shots=8, label="Finish the wave for the wisp")
+                last_shot = current
             else:
                 point = target["position"]
-                if not next(_ring(run, point, point, (3., 1.7, 4.2, 6.)), None):
+                if not next(_ring(run, point, target["aim"], (3., 1.7, 4.2, 6.)), None):
                     run.client.input(45, aim=point, label="Wait for a clear shot at the straggler")
+                last_shot = None
         state = run.state()
     raise ValidationFailure(f"Could not gather {minimum} zombies for the wisp")
 
@@ -1102,7 +1123,7 @@ def _shoot_lane(run, lane, index):
     # corresponding lane. The controller re-probes each live floor.
     positions = (
         ([-16, -0.37, -5], [-18, -0.37, -5], [-14, -0.58, -5]),
-        ([15, -0.54, -9], [17, -0.49, -9], [14.7, -0.51, -10.6]),
+        ([17, -0.49, -9], [15, -0.54, -9], [14.7, -0.51, -10.6]),
         ([21, 1.22, 47], [19, 1.07, 47], [19, 1.15, 45]),
         ([48, 0.06, -22], [46, 0.03, -22], [44, 0.03, -22]),
     )
@@ -1118,6 +1139,8 @@ def _shoot_lane(run, lane, index):
             if not crowd:
                 break
             target = min(crowd, key=lambda e: math.dist(e["position"], position))
+            if math.dist(run.state()["player"]["feet"], position) > 8:
+                next(_ring(run, position, target["aim"], (2., 3., 4.)), None)
             shoot_at(run.client, target["entity"], shots=6, label=f"Clear the {lane} firing line")
         start = _tag(run, f"start the {lane} shooting lane")
         now = run.use(start)
@@ -1170,7 +1193,10 @@ def _endgame(run, state):
               "Button gave the wrong faction ending")
     run.check(not any(after["profile"]["towers"]) and not any(after["profile"]["swipes"]),
               "The machine did not reset Victis progress")
-    final = run.wait(lambda s: _quest(s)["ending"]["rewarded"], seconds=240)
+    # The closing dialogue plays at real speed even on accelerated BRP.
+    # Its longest recording sequence lasts 74.685 seconds after a 14 s cue.
+    final = run.wait(lambda s: _quest(s)["ending"]["rewarded"],
+                     seconds=30 + 100 * after["speed"])
     run.check(not final["profile"]["linked_maxis"] and not final["profile"]["linked_richtofen"],
               "The linked save was not consumed")
     run.check(not any(_quest(final)["ending"]["lights"]), "Tower indicator lights did not reset")

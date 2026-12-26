@@ -64,18 +64,38 @@ def origins_pillar(client):
     return dict(box=box, frames=frames, counts=counts, pixels=pixels, threshold=12, feet=feet, aim=aim)
 
 
-def scope(client, gun, aim):
-    # A capture queued after the input completes sees the sight being lowered.
-    hold = client.send(dict(op="input", ticks=150, held=["aim"], aim=aim), wait=False)
-    client.wait(lambda s: s["firing"]["ads"] == 1, seconds=3)
+def scope_frame(client, gun):
     frame = capture(client, f"{gun}-scope")
-    client.wait(lambda _: client.receipt(hold["request"]["id"])["phase"] == "executed", seconds=5)
     # A loaded 480-line scope covers the sides with black and leaves a visible aperture.
     sides = ((120, 260, 285, 630), (1600, 260, 1750, 630))
     if any(max(ImageStat.Stat(region(frame, box)).mean) > 1 for box in sides):
         raise ValidationFailure(f"Missing scope mask in {frame['path']}")
     detail(frame, (784, 360, 1136, 720))
     return frame
+
+
+def check_scope(client, gun, aim, variable=False):
+    # A capture queued after the input completes sees the sight being lowered.
+    hold = dict(op="input", ticks=120, held=["aim"], aim=aim)
+    commands = [hold]
+    if variable:
+        commands.extend((dict(hold, ticks=1, held=["aim", "staff_secondary"]), hold))
+    receipt = client.send(commands, wait=False)
+    state = client.wait(lambda s: s["firing"]["ads"] == 1, seconds=3)
+    views = [scope_frame(client, gun)]
+    if variable:
+        narrow = state["firing"]["ads_fov"]
+        state = client.wait(lambda s: s["firing"]["ads_fov"] != narrow, seconds=5)
+        views.append(scope_frame(client, gun + "-wide"))
+        # vzoom specifies 15 and 35 degrees horizontally on the source 4:3 projection.
+        for actual, source in zip((narrow, state["firing"]["ads_fov"]), (15, 35)):
+            vertical = math.degrees(2 * math.atan(0.75 * math.tan(math.radians(source) / 2)))
+            if abs(actual - vertical) > 0.001:
+                raise ValidationFailure(f"Unexpected {gun} zoom: {actual} vs {vertical}")
+        for frame, fov in zip(views, (narrow, state["firing"]["ads_fov"])):
+            frame["ads_fov"] = fov
+    client.wait(lambda _: client.receipt(receipt["request"]["id"])["phase"] == "executed", seconds=5)
+    return views
 
 
 def rendering(client, dlss, reconstruction):
@@ -111,7 +131,7 @@ def rendering(client, dlss, reconstruction):
     if pillar:
         result["pillar"] = pillar
     if gun in ("svu", "dsr50"):
-        frames.append(scope(client, gun, aim))
+        frames.extend(check_scope(client, gun, aim))
     else:
         client.input(75, ("aim",), aim=aim)
     frames.append(capture(client, f"{gun}-release"))
@@ -135,4 +155,12 @@ def rendering(client, dlss, reconstruction):
         output = [frames[0]["width"], frames[0]["height"]]
         if (gpu["size"] != output) != scaled:
             raise ValidationFailure(f"Unexpected internal size for {dlss}: {gpu['size']} vs {output}")
+    if level != "origins":
+        rifle = "barretm82_upgraded" if level == "tranzit" else "svu_upgraded"
+        weapon = f"weapon.{rifle}_zm"
+        client.send(dict(op="loadout", active=weapon, attachment="vzoom"))
+        client.wait(lambda s: s["player"]["weapon"] == weapon and s["firing"]["ready"]
+                    and s["firing"]["attachment"] == "vzoom", seconds=10)
+        client.input(120, aim=aim, label="Settle the mounted variable optic")
+        result["zoom"] = check_scope(client, rifle, aim, variable=True)
     return result

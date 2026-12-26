@@ -52,6 +52,8 @@ class MapRun:
             outcomes = combat(self)
         else:
             outcomes = getattr(self.route, name)(self)
+            if name == "finale" and self.level in ("dierise", "buried"):
+                outcomes["collectibles"] = self.collectibles()
         state = self.state()
         self.check(isinstance(outcomes, dict) and outcomes and state["control"]["tick"] > before,
                    f"No gameplay evidence recorded for {name}")
@@ -66,12 +68,16 @@ class MapRun:
         for count, site in enumerate(sites, 1):
             self.stage(site["position"], entity=site["entity"])
             self.capture(f"{self.level}_secret_{count}")
+            before = self.state()["control"]["simulation_seconds"]
             after = self.use(site, stage=False)
             self.check(after["collectibles"]["found"] == count, f"Wrong counter after {name} {count}")
             self.check(all(other["entity"] != site["entity"] for other in after["map_interactions"]),
                        f"Could activate the same object twice after {name}")
-            self.check(not after["collectibles"]["activated"], "Secret activated too soon")
+            if count < len(sites):
+                self.check(not after["collectibles"]["activated"], "Secret activated too soon")
         final = self.wait(lambda s: s["collectibles"]["activated"], seconds=3)
+        elapsed = final["control"]["simulation_seconds"] - before
+        self.check(elapsed >= 1.0 - 1.0 / 60, "Missing delay after the third collectible")
         return dict(positions=[site["position"] for site in sites], **final["collectibles"])
 
     def find(self, predicate):

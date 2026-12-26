@@ -50,11 +50,15 @@ def _stock(run):
                     and not s["tactical"]["busy"], seconds=5)["tactical"]["count"]
 
 
-def _throw(run, label):
-    before = _stock(run)
-    feet = run.state()["player"]["feet"]
-    run.face(feet, label="Aim down at the floor")
-    run.client.send([dict(op="input", ticks=ticks, held=keys, aim=feet)
+def _throw(run, label, *, aimed=None, target=None):
+    if aimed is None:
+        before = _stock(run)
+        target = target or run.state()["player"]["feet"]
+        run.face(target, label="Aim the EMP throw")
+    else:
+        before = aimed["tactical"]["count"]
+        target = aimed["player"]["feet"]
+    run.client.send([dict(op="input", ticks=ticks, held=keys, aim=target)
                      for ticks, keys in ((17, ["tactical"]), (25, []))], label=label)
     state = run.state()
     run.check(state["tactical"]["count"] == before - 1, "Throw did not consume a real EMP")
@@ -622,7 +626,7 @@ def _safe_mine(run, origin):
     for i in range(8):
         target = [origin[0] + math.sin(i * math.pi / 4), origin[1], origin[2] + math.cos(i * math.pi / 4)]
         run.face(target, label="Aim Claymore along a flat part of the floor")
-        run.client.input(1, ["mine"], label="Plant a Claymore on dry ground")
+        run.client.input(18, ["mine"], aim=target, label="Plant a Claymore on dry ground")
         run.client.input(79)
         candidates = [s for s in run.state()["map_interactions"]
                       if s["enabled"] and s["prompt"] == "pick up Claymore"]
@@ -674,27 +678,36 @@ def _lava_equipment(run, *, stocked=False):
     run.wait(lambda s: s["tranzit"]["world"]["grenade_duds"] > before["grenade_duds"],
              seconds=4)
     run.wait(lambda s: s["firing"]["ready"], seconds=4)
-    # Avoid the lip of a raised rock or a nearby zombie deflecting the EMP
-    # over the lava trigger. Each attempt consumes a genuine tactical grenade.
-    for x, z in ((36.7, 10.0), (38.0, 9.1), (37.389, 10.135), (36.5, 12.0)):
+    # The floor over the fissure supports players but lets grenades drop
+    # through. Toss along the seam so a 250 ms poll catches the live EMP.
+    for x, z, dz in ((37.4, 6.25, 7.8), (36.4, 14.4, -7.8), (38., 6., 7.8)):
         try:
-            staged = _floor(run, [x, -1.55, z], radius=0.48)
+            staged = _floor(run, [x, -1.55, z], radius=0.73)
         except ValidationFailure as error:
             if not str(error).startswith("No supporting floor"):
                 raise
             continue
-        feet = staged["player"]["feet"]
-        _throw(run, "Drop an EMP grenade onto the burning ground")
+        eye = staged["player"]["eye"]
+        # Source projectileSpeed and projectileSpeedRelativeUp are both
+        # local to the throw. The release point is 25 cm in front of the eye.
+        time = 0.25
+        forward = 0.25 + time * 1200 * 0.0254
+        up = time * 180 * 0.0254
+        drop = 0.5 * 20.32 * time**2 - time * 2 * 0.0254
+        pitch = math.asin((-1.55 - eye[1] + drop) / math.hypot(forward, up)) - math.atan2(up, forward)
+        _throw(run, "Throw an EMP grenade across the burning ground",
+               target=[eye[0], eye[1] + abs(dz) * math.tan(pitch), eye[2] + dz])
         run.client.input(75, label="Wait through the grenade fuse")
         if run.state()["tranzit"]["world"]["grenade_duds"] >= before["grenade_duds"] + 2:
             break
     else:
-        raise ValidationFailure("No EMP came to rest inside a lava volume")
+        raise ValidationFailure("No thrown EMP was disabled by the lava")
     run.capture("tranzit_lava_dud")
+    feet = _floor(run, [37.389, -1.549, 10.135], radius=0.48)["player"]["feet"]
     for i in range(8):
         target = [feet[0] + math.sin(i * math.pi / 4), feet[1], feet[2] + math.cos(i * math.pi / 4)]
         run.face(target, label="Aim Claymore along the seam")
-        run.client.input(1, ["mine"], label="Plant the Claymore in lava")
+        run.client.input(18, ["mine"], aim=target, label="Plant the Claymore in lava")
         run.client.input(45)
         after = run.state()["tranzit"]["world"]
         if after["unsafe_mines"] > before["unsafe_mines"]:
@@ -1023,14 +1036,21 @@ def _lure(run):
         now = _time(state)
         actor = _avo(state)
         run.check(now < deadline, f"Avogadro could not approach the tower: {actor}")
-        if actor["in_tower"] and actor["state"] in ("chasing", "melee", "ranged"):
-            if _tower(state)["inside"]:
-                return state, state["evidence"]["kills"] - kills
-            _pylon(run)
-            continue
         if "attachment" in _fog(state):
             _remove_claws(run)
             continue
+        if state["player"]["pitch"] > -1.4:
+            run.face(state["player"]["feet"], label="Prepare the EMP before Avogadro gets close")
+            continue
+        if actor["in_tower"] and actor["state"] in ("chasing", "melee", "ranged"):
+            if not _tower(state)["inside"]:
+                _pylon(run)
+                continue
+            # The actor ignores an EMP while phasing. A sustained melee attack
+            # or a fresh phase cooldown leaves time for the grenade's fuse.
+            distance = math.dist(actor["position"], state["player"]["feet"])
+            if (actor["state"] == "melee" and distance < 66 * 0.0254) or actor["phase"] >= 1.8:
+                return state, state["evidence"]["kills"] - kills
         # A tight knot of zombies under the tower can close both gaps
         # between the turbines. Clear it with ordinary Ray Gun shots.
         guard = [e for e in _alive(state) if e["emerged"] and e["visible"] and e["aim"]
@@ -1058,13 +1078,26 @@ def _maxis(run):
     x, y, z = _avo(run.state())["position"]
     run.face([x, y + 1.3, z], label="Watch Avogadro approach")
     run.capture("tranzit_avogadro")
-    # EMP takes one second to detonate. Let him approach until his feet are in
-    # the actual pylon brush, then aim at the supporting floor.
-    close, cleared = _lure(run)
-    run.check(_tower(close)["inside"], "Player left the pylon while luring Avogadro")
-    _remove_claws(run)
-    _throw(run, "Stun Avogadro under the powered pylon")
-    trapped = run.wait(lambda s: _tower(s)["maxis"]["trapped"], seconds=4)
+    # The shot window can be shorter than a turn, especially at 4x speed.
+    # Commit straight from the observed aiming pose. A miss costs one EMP
+    # and requires waiting for the actual turbine outage to expire.
+    cleared = 0
+    for attempt in range(3):
+        _stock(run)
+        close, count = _lure(run)
+        cleared += count
+        _throw(run, "Stun Avogadro under the powered pylon", aimed=close)
+        trapped = run.wait(lambda s: _tower(s)["maxis"]["trapped"] or _time(s) - _time(close) > 4,
+                           seconds=7)
+        if _tower(trapped)["maxis"]["trapped"]:
+            break
+        run.check(_avo(trapped)["stuns"] == _avo(close)["stuns"],
+                  "Avogadro was stunned outside the pylon")
+        if attempt < 2:
+            run.wait(lambda s: _tower(s)["maxis"]["ready"], seconds=100)
+            _pylon(run)
+    else:
+        raise ValidationFailure("Avogadro evaded all three EMP throws")
     run.check(_avo(trapped)["stuns"] > 0, "No EMP defeat registered")
     run.capture("tranzit_maxis_trapped")
     chargers = [d for d in trapped["devices"] if d["recipe"] == "turbine"]

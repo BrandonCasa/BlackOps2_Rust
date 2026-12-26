@@ -124,6 +124,11 @@ def combat(run):
             continue
         targets = [e for e in alive if e["visible"] and (e["emerged"] or now - start > 5)]
         if targets:
+            if not state["firing"]["magazine"] and not state["firing"]["reserve"]:
+                run.client.send(dict(op="assist", god=True, ammo=True, doors=False,
+                                     points=state["round"]["points"]),
+                                label="Refill the exhausted ammunition reserve")
+                continue
             target = min(targets, key=lambda e: math.dist(eye, e["position"]))
             shoot_at(run.client, target["entity"], shots=2, label="Fire the upgraded Ray Gun at the nearest attacker")
         else:
