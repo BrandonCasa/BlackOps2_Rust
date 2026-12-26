@@ -160,6 +160,9 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             super::cancel_opportunities(world);
             let mut c = world.resource_mut::<Controller>();
             c.aborted = true;
+            c.step = None;
+            c.step_frame = false;
+            c.suspended = None;
             c.controls.clear();
             c.queue.clear();
             c.active = None;
@@ -436,6 +439,28 @@ fn loadout_is_atomic_and_uses_the_playable_weapon_and_attachment() {
     let inventory = world.get::<WeaponInventory>(owner).unwrap();
     assert_eq!(inventory.owned().count(), 1);
     assert_eq!(inventory.attachment(), "defaultattachment");
+}
+
+#[test]
+fn abort_disarms_pending_step() {
+    let mut world = World::new();
+    world.insert_resource(State::new(GameState::Paused));
+    let mut controller = Controller::new(0, default());
+    controller.paused = true;
+    controller.session = Some(1);
+    controller.step = Some((1, 1));
+    controller.step_frame = true;
+    world.insert_resource(controller);
+    let request = Request {
+        session: 1,
+        id: 2,
+        label: default(),
+        action: Command::Abort,
+    };
+    assert!(execute(&mut world, &request).unwrap());
+    let controller = world.resource::<Controller>();
+    assert!(!controller.stepping());
+    assert!(controller.step.is_none());
 }
 
 fn start_at(world: &mut World, name: &str) -> Result<(), String> {
