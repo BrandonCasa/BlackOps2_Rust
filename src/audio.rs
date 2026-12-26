@@ -847,12 +847,52 @@ pub struct SoundFade {
     pub out: bool,
 }
 pub(crate) fn fade_out(commands: &mut Commands, sound: Entity, duration: f32) {
+    // Read the fade at command application, including any fade queued this frame.
     // A loop can outlive its mixer voice.
-    commands.entity(sound).try_insert(SoundFade {
-        remaining: duration,
-        duration,
-        out: true,
+    commands
+        .entity(sound)
+        .queue_silenced(move |mut entity: EntityWorldMut| {
+            let current = entity.get::<SoundFade>();
+            let remaining = duration * current.map_or(1., SoundFade::level);
+            if current.is_some_and(|fade| fade.out && fade.remaining <= remaining) {
+                return;
+            }
+            entity.insert(SoundFade {
+                remaining,
+                duration,
+                out: true,
+            });
+        });
+}
+impl SoundFade {
+    fn level(&self) -> f32 {
+        let fraction = (self.remaining / self.duration.max(0.001)).clamp(0., 1.);
+        if self.out { fraction } else { 1. - fraction }
+    }
+}
+
+#[test]
+fn reversing_a_fade_keeps_its_current_level() {
+    let mut world = World::new();
+    let sound = world.spawn_empty().id();
+    world.commands().entity(sound).insert(SoundFade {
+        remaining: 0.375,
+        duration: 0.5,
+        out: false,
     });
+    fade_out(&mut world.commands(), sound, 1.);
+    world.flush();
+    let fade = world.get::<SoundFade>(sound).unwrap();
+    assert!(fade.out);
+    assert_eq!(fade.level(), 0.25);
+    assert_eq!(fade.remaining, 0.25);
+
+    // A repeat request cannot stretch the tail or turn the volume back up.
+    fade_out(&mut world.commands(), sound, 2.);
+    world.flush();
+    let fade = world.get::<SoundFade>(sound).unwrap();
+    assert_eq!(fade.level(), 0.25);
+    assert_eq!(fade.remaining, 0.25);
 }
 pub fn binding(commands: &mut Commands, game: &GameDefinition, key: &str, source: SoundSource) {
     if let Some(alias) = game.audio.bindings.get(key) {
@@ -1583,8 +1623,7 @@ fn maintain(
             if !paused {
                 fade.remaining = (fade.remaining - time.delta_secs()).max(0.);
             }
-            let fraction = (fade.remaining / fade.duration.max(0.001)).clamp(0., 1.);
-            gain *= (if fade.out { fraction } else { 1. - fraction }).powi(2);
+            gain *= fade.level().powi(2);
             if fade.remaining == 0. {
                 if fade.out {
                     commands.entity(entity).try_despawn();
