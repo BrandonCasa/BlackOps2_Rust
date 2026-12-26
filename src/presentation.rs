@@ -83,6 +83,25 @@ pub(crate) struct Rig {
     ads_weights: [crate::animation::GoalWeight; 2],
     ads_requested: Option<bool>,
 }
+fn owns_action_audio(arms: bool, left: bool, action: WeaponAnimation) -> bool {
+    // Split arms both play the one shared melee clip.
+    arms && !(left && action == WeaponAnimation::Melee)
+}
+
+#[test]
+fn dual_melee_plays_one_cue_while_independent_reloads_keep_both_timelines() {
+    let cue_count = |action| {
+        [(true, false), (true, true), (false, false), (false, true)]
+            .into_iter()
+            .filter(|&(arms, left)| owns_action_audio(arms, left, action))
+            .count()
+    };
+    assert_eq!(cue_count(WeaponAnimation::Melee), 1);
+    assert_eq!(cue_count(WeaponAnimation::Reload), 2);
+    assert_eq!(cue_count(WeaponAnimation::ReloadEmpty), 2);
+    assert!(owns_action_audio(true, false, WeaponAnimation::Melee));
+}
+
 impl Rig {
     fn hand_weapon<'a>(&self, game: &'a GameDefinition) -> Option<&'a WeaponDefinition> {
         let weapons = &game.content.weapons;
@@ -98,7 +117,10 @@ impl Rig {
         player: &AnimationPlayer,
     ) -> Option<(Entity, bool, &'a ContentId, u64, f32, bool)> {
         let action = self.playback?;
-        if !self.arms || self.knife || self.phase.is_none() && action.equip_event().is_some() {
+        if !owns_action_audio(self.arms, self.left, action)
+            || self.knife
+            || self.phase.is_none() && action.equip_event().is_some()
+        {
             return None;
         }
         let active = player.animation(self.main_node?)?;
@@ -1279,7 +1301,7 @@ fn animate(
                 .and_then(|id| definition.content.animations.iter().find(|a| a.id == *id))
                 .filter(|_| source_duration > 0.)
                 .map_or(1., |a| a.seconds / source_duration);
-            if rig.arms {
+            if owns_action_audio(rig.arms, rig.left, action) {
                 let event = match action {
                     WeaponAnimation::Prime => Some("prime"),
                     WeaponAnimation::Melee => Some("melee"),
