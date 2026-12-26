@@ -8,14 +8,14 @@ import sys
 from pathlib import Path
 
 
-SOURCE_ZONES = ("code_post_gfx_zm", "dlc4_load_zm", "common_zm", "patch_zm", "zm_tomb", "zm_tomb_patch")
+from zombie_maps import zones_for
 
 
 def source_walks(zone, current=None):
     from scripts.cod import backends
 
     zone = Path(zone)
-    for name in SOURCE_ZONES:
+    for name in zones_for(zone, images=True):
         path = zone.with_name(name + ".ff")
         walk = current if current is not None and path == zone else backends.for_fastfile(str(path)).walk(str(path))
         walk.check()
