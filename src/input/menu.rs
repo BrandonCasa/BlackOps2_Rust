@@ -689,7 +689,7 @@ fn pointer_activate(
 
 fn capture(
     state: Res<State<GameState>>,
-    held: Res<ButtonInput<KeyCode>>,
+    mut held: ResMut<ButtonInput<KeyCode>>,
     mut menu: ResMut<ControlMenu>,
     mut settings: ResMut<ControlSettings>,
     mut keys: MessageReader<KeyboardInput>,
@@ -727,6 +727,10 @@ fn capture(
         return;
     };
     menu.handled_input = key.is_some() || button.is_some() || scroll.is_some();
+    if let Some(key) = key {
+        // A rejected binding must not trigger its shortcut in Update.
+        held.clear_just_pressed(key);
+    }
     if key == Some(KeyCode::Escape) {
         menu.capturing = None;
         menu.notice = "Binding unchanged.".into();
@@ -748,6 +752,57 @@ fn capture(
         Err(error) => menu.notice = error,
     }
 }
+#[test]
+fn reserved_shortcuts_do_not_fire_during_binding_capture() {
+    use bevy::input::{ButtonState, keyboard::Key};
+
+    let mut app = App::new();
+    app.insert_resource(State::new(GameState::Paused))
+        .insert_resource(ControlMenu {
+            capturing: Some(Action::Jump),
+            ..default()
+        })
+        .init_resource::<ControlSettings>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .add_message::<KeyboardInput>()
+        .add_message::<MouseButtonInput>()
+        .add_message::<MouseWheel>()
+        .add_systems(PreUpdate, capture);
+    for key in [
+        KeyCode::F1,
+        KeyCode::F2,
+        KeyCode::F3,
+        KeyCode::F4,
+        KeyCode::F10,
+        KeyCode::F11,
+    ] {
+        let world = app.world_mut();
+        world.resource_mut::<ButtonInput<KeyCode>>().press(key);
+        world.write_message(KeyboardInput {
+            key_code: key,
+            logical_key: Key::F1,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(key)
+        );
+        assert_eq!(
+            app.world().resource::<ControlMenu>().capturing,
+            Some(Action::Jump)
+        );
+    }
+    assert_eq!(
+        app.world().resource::<ControlSettings>().bindings[&Action::Jump],
+        [Binding::Key(KeyCode::Space)]
+    );
+}
+
 fn labels(
     menu: Res<ControlMenu>,
     settings: Res<ControlSettings>,

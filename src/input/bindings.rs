@@ -286,7 +286,11 @@ impl ControlSettings {
             Binding::WheelUp | Binding::WheelDown => action.accepts_wheel(),
             Binding::Key(KeyCode::Escape) => action == Action::Pause,
             Binding::Key(
-                KeyCode::F6
+                KeyCode::F1
+                | KeyCode::F2
+                | KeyCode::F3
+                | KeyCode::F4
+                | KeyCode::F6
                 | KeyCode::F7
                 | KeyCode::F8
                 | KeyCode::F9
