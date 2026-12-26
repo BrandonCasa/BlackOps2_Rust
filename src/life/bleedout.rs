@@ -128,13 +128,54 @@ impl BleedoutClock {
     }
 
     pub fn expire(&mut self, target: Entity, vitality: &mut Vitality) -> ExpiryOutcome {
+        if self.retired || !self.timer.is_finished() || target != self.expiry.target() {
+            return ExpiryOutcome::Ignored;
+        }
+        // Revival can invalidate an expiry between the poll and its delivery.
         let outcome = vitality
             .expire_downed(target, self.expiry)
-            .expect("Bleedout belongs to the current downed episode");
+            .unwrap_or(ExpiryOutcome::Ignored);
         match outcome {
             ExpiryOutcome::Deferred(_) => self.timer = Timer::new(self.poll, TimerMode::Once),
             ExpiryOutcome::Terminated { .. } | ExpiryOutcome::Ignored => self.retire(),
         }
         outcome
     }
+}
+
+#[test]
+fn only_a_due_bleedout_can_end_the_current_downed_episode() {
+    use super::{ResolvedDamage, ReviveRestoration};
+    let target = Entity::PLACEHOLDER;
+    let mut health = Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloSelfRevive).unwrap();
+    health.apply(ResolvedDamage::new(100).unwrap()).unwrap();
+    let timing = BleedoutTiming::new(Duration::from_secs(10), Duration::from_millis(100)).unwrap();
+    let mut clock = BleedoutClock::new(target, health, timing).unwrap();
+    assert_eq!(clock.expire(target, &mut health), ExpiryOutcome::Ignored);
+    assert_eq!(
+        clock
+            .tick(target, Some(health), timing.countdown())
+            .unwrap(),
+        Some(clock.expiry())
+    );
+
+    let mut retired = clock.clone();
+    retired.retire();
+    assert_eq!(retired.expire(target, &mut health), ExpiryOutcome::Ignored);
+    let mut due_health = health;
+    assert!(matches!(
+        clock.clone().expire(target, &mut due_health),
+        ExpiryOutcome::Terminated { .. }
+    ));
+
+    let token = health
+        .begin_self_revive(target, clock.expiry().episode())
+        .unwrap();
+    health
+        .complete_self_revive(target, token, ReviveRestoration::new(100, 100).unwrap())
+        .unwrap();
+    let revived = health;
+    assert_eq!(clock.expire(target, &mut health), ExpiryOutcome::Ignored);
+    assert!(clock.is_retired());
+    assert_eq!(health, revived);
 }
