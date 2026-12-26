@@ -631,6 +631,20 @@ impl Default for NativeDucks {
         }
     }
 }
+#[test]
+fn duck_release_takes_the_same_time_at_30_and_120_frames_per_second() {
+    for fps in [30, 60, 120] {
+        let mut ducks = NativeDucks::default();
+        ducks.attenuation[0] = 0.;
+        ducks.filter[0] = 0.;
+        for _ in 0..fps / 10 {
+            ducks.update(&BTreeMap::new(), &[], Vec3::ZERO, 1. / fps as f32, false);
+        }
+        assert!((ducks.gain(0) - 1.).abs() < 1e-5);
+        assert!((ducks.filter[0] - 1.).abs() < 1e-5);
+    }
+}
+
 impl NativeDucks {
     fn update(
         &mut self,
@@ -716,7 +730,8 @@ impl NativeDucks {
                 *target = target.min(1. - instance.amount * (1. - value));
             }
         }
-        let step = (delta * 10.).min(0.1);
+        // Slew a full-scale change over 100 ms on any display refresh rate.
+        let step = (delta * 10.).clamp(0., 1.);
         for (current, target) in self.attenuation.iter_mut().zip(target) {
             *current += (target - *current).clamp(-step, step);
         }
