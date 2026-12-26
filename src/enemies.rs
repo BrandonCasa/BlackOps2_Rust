@@ -1460,11 +1460,25 @@ pub(crate) fn lifecycle(
             {
                 target
             } else {
-                navigation.walk_destination(
+                navigation.chase_destination(
                     feet,
                     target - Vec3::Y * target_center,
                     refresh.then_some(zombie.destination - Vec3::Y * half_height),
                     &access,
+                    |next| {
+                        let world = crate::environment::actor_solids(
+                            [entity, player_entity]
+                                .into_iter()
+                                .chain(positions.iter().map(|(e, _)| *e)),
+                        );
+                        crate::navigation::blocked_walk_turn(
+                            &query,
+                            transform.translation,
+                            next + Vec3::Y * half_height,
+                            enemy.physics.map_or(0.3, |physics| physics.radius),
+                            &world,
+                        )
+                    },
                 ) + Vec3::Y * half_height
             };
         }

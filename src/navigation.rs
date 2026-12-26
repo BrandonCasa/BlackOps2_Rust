@@ -600,6 +600,38 @@ impl Navigation {
             })
             .unwrap_or(position)
     }
+    pub(crate) fn chase_destination(
+        &mut self,
+        position: Vec3,
+        target: Vec3,
+        current: Option<Vec3>,
+        access: &ZoneAccess,
+        blocked: impl FnOnce(Vec3) -> bool,
+    ) -> Vec3 {
+        let next = self.walk_destination(position, target, current, access);
+        let Some(previous) = current else {
+            return next;
+        };
+        // Nearest-node selection can change halfway through a walk. Finish
+        // approaching that node if a shortcut to the next one would hit a rail.
+        if previous.distance_squared(next) > 0.001
+            && previous.xz().distance_squared(position.xz()) > 0.05_f32.powi(2)
+            && self.nearest(position, access, true).is_some_and(|start| {
+                self.nodes[start].point.distance_squared(previous) < 0.001
+                    && self.edges[start].iter().any(|edge| {
+                        matches!(edge.traversal, Traversal::Walk)
+                            && self.nodes[edge.to].point.distance_squared(next) < 0.001
+                            && self.allowed(start, edge, access)
+                    })
+            })
+            && blocked(next)
+        {
+            previous
+        } else {
+            next
+        }
+    }
+
     #[cfg(feature = "dev-tools")]
     pub(crate) fn spawn_candidates(&self) -> impl Iterator<Item = (usize, &Admission)> {
         self.admissions
@@ -900,6 +932,106 @@ fn reset(
         nav.spawns.len()
     );
 }
+pub(crate) fn blocked_walk_turn(
+    query: &SpatialQuery,
+    center: Vec3,
+    next: Vec3,
+    radius: f32,
+    filter: &SpatialQueryFilter,
+) -> bool {
+    let delta = next - center;
+    let Ok(direction) = Dir3::new(delta) else {
+        return false;
+    };
+    // Sweep torso width, leaving ordinary step-height changes to the motor.
+    query
+        .cast_shape(
+            &Collider::cuboid(radius * 2., radius, radius * 2.),
+            center,
+            Quat::IDENTITY,
+            direction,
+            &ShapeCastConfig {
+                ignore_origin_penetration: true,
+                ..ShapeCastConfig::from_max_distance(delta.length())
+            },
+            filter,
+        )
+        .is_some_and(|hit| hit.normal1.y < 0.65)
+}
+
+#[test]
+fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        PhysicsPlugins::new(PostUpdate),
+        bevy::asset::AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+    ))
+    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_secs_f32(1. / 64.),
+    ));
+    app.finish();
+    // End of the east monster clip at x 10.77, z -4.521.
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(0.61, 6.9, 3.962),
+        Transform::from_xyz(10.465, 11.17, -2.54),
+        CollisionLayers::new(crate::environment::MONSTER_CLIP_LAYER, LayerMask::ALL),
+    ));
+    app.update();
+    app.update();
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let world = app.world_mut();
+    world.insert_resource(game);
+    world.init_resource::<Navigation>();
+    world.run_system_once(reset).unwrap();
+    world
+        .run_system_once(|mut nav: ResMut<Navigation>, query: SpatialQuery| {
+            let mut access = ZoneAccess::default();
+            access
+                .reachable
+                .extend(nav.nodes.iter().map(|node| node.zone.clone()));
+            access.open.extend(
+                nav.edges
+                    .iter()
+                    .flatten()
+                    .flat_map(|edge| edge.blockers.iter().cloned()),
+            );
+            let feet = Vec3::new(11.844, 8.28675, -3.626);
+            let aim = nav.nodes[964].point.with_y(8.13435);
+            let turn = nav.nodes[330].point;
+            let next = nav.nodes[976].point;
+            let filter = crate::environment::actor_solids([]);
+            let obstructed = |from: Vec3, to: Vec3| {
+                blocked_walk_turn(&query, from + Vec3::Y * 0.9144, to + Vec3::Y * 0.9144, 0.381, &filter)
+            };
+            assert_eq!(nav.nearest(feet, &access, true), Some(330));
+            assert_eq!(nav.destination(feet, aim, &access), next);
+            assert!(obstructed(feet, next));
+            assert!(!obstructed(feet, turn));
+            assert_eq!(
+                nav.chase_destination(feet, aim, Some(turn), &access, |p| obstructed(feet, p)),
+                turn
+            );
+            assert_eq!(
+                nav.chase_destination(feet, aim, Some(turn), &access, |_| false),
+                next
+            );
+            let corner = turn.with_y(feet.y);
+            assert!(!obstructed(corner, next));
+            assert_eq!(
+                nav.chase_destination(corner, aim, Some(turn), &access, |p| obstructed(corner, p)),
+                next
+            );
+        })
+        .unwrap();
+}
+
 fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
     if !access.is_changed() {
         return;
