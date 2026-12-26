@@ -176,6 +176,9 @@ impl Network {
         }
     }
     fn sample(&mut self, input: [f32; 4]) -> [f32; 4] {
+        // Feedback can leave the room processing subnormal values for the
+        // entire pause menu. Flush inaudible filter tails before that point.
+        let decay = |value: f32| if value.abs() < 1e-20 { 0. } else { value };
         let parameters = self.parameters.0;
         let mask = self.ring[0].len() - 1;
         for output in 0..4 {
@@ -189,10 +192,12 @@ impl Network {
                 late += self.ring[channel][self.cursor.wrapping_sub(self.late_delay[index]) & mask]
                     * self.late_matrix[output][channel];
             }
-            self.early[output] =
-                self.early[output] * parameters[6] + early * (1. - parameters[6]) * parameters[1];
-            self.late[output] =
-                self.late[output] * parameters[9] + late * (1. - parameters[9]) * parameters[2];
+            self.early[output] = decay(
+                self.early[output] * parameters[6] + early * (1. - parameters[6]) * parameters[1],
+            );
+            self.late[output] = decay(
+                self.late[output] * parameters[9] + late * (1. - parameters[9]) * parameters[2],
+            );
         }
         let mix = std::f32::consts::FRAC_1_SQRT_2;
         let mixed = [
@@ -205,25 +210,44 @@ impl Network {
         let mut output = [0.; 4];
         for channel in 0..4 {
             self.input[channel] =
-                input[channel] * (1. - parameters[8]) + self.input[channel] * parameters[8];
+                decay(input[channel] * (1. - parameters[8]) + self.input[channel] * parameters[8]);
             self.damped[channel] =
-                mixed[channel] * (1. - parameters[7]) + self.damped[channel] * parameters[7];
-            self.highpass[0][channel] = (self.input[channel] * parameters[11]
-                + self.damped[channel]
-                + self.early[channel] * parameters[3])
-                * parameters[5]
-                * 3.
-                * (highpass - 1.)
-                - self.highpass[0][channel] * highpass;
-            self.highpass[1][channel] =
-                self.highpass[0][channel] * (highpass - 1.) - self.highpass[1][channel] * highpass;
-            self.ring[channel][self.cursor] = mixed[channel] + self.input[channel];
+                decay(mixed[channel] * (1. - parameters[7]) + self.damped[channel] * parameters[7]);
+            self.highpass[0][channel] = decay(
+                (self.input[channel] * parameters[11]
+                    + self.damped[channel]
+                    + self.early[channel] * parameters[3])
+                    * parameters[5]
+                    * 3.
+                    * (highpass - 1.)
+                    - self.highpass[0][channel] * highpass,
+            );
+            self.highpass[1][channel] = decay(
+                self.highpass[0][channel] * (highpass - 1.) - self.highpass[1][channel] * highpass,
+            );
+            self.ring[channel][self.cursor] = decay(mixed[channel] + self.input[channel]);
             output[channel] = self.highpass[1][channel];
         }
         self.cursor = (self.cursor + 1) & mask;
         output
     }
 }
+#[test]
+fn silent_room_stops_recirculating_inaudible_filter_residue() {
+    let mut room = Network::new(48000);
+    room.parameters.0[15] = 0.1;
+    room.parameters.0[8] = 0.5;
+    room.highpass = [[1e-28; 4]; 2];
+    room.input = [1e-30; 4];
+    room.early = [1e-29; 4];
+    room.late = [1e-28; 4];
+    assert_eq!(room.sample([0.; 4]), [0.; 4]);
+    assert_eq!(room.input, [0.; 4]);
+    assert!(room.ring.iter().all(|channel| channel[0] == 0.));
+    room.sample([1., 0., 0., 0.]);
+    assert_eq!(room.ring[0][1], 0.5);
+}
+
 pub(super) struct VoiceControl {
     pub(super) wet: AtomicU32,
     pub(super) filter: AtomicU32,
