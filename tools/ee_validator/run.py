@@ -122,8 +122,8 @@ def main():
         flags = subprocess.CREATE_NO_WINDOW if args.background and os.name == "nt" else 0
         process = subprocess.Popen([str(exe), "--asset-root", str(assets)], cwd=REPO, env=env,
                                    stdout=output, stderr=subprocess.STDOUT, creationflags=flags)
-        (report / "process.json").write_text(json.dumps({"pid": process.pid, "exe": str(exe), "port": args.port}), encoding="utf-8")
         client.process_id = process.pid
+        (report / "process.json").write_text(json.dumps({"pid": process.pid, "exe": str(exe), "port": args.port}), encoding="utf-8")
         client.beat_start()
         deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
