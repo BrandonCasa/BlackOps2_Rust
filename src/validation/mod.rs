@@ -67,6 +67,18 @@ impl Controller {
     pub(crate) fn owns_input(&self) -> bool {
         self.session.is_some()
     }
+    fn runner_expired(&mut self, state: GameState, now: Instant) -> bool {
+        // A new session invalidates the old runner heartbeat. BRP cannot service
+        // the new session while the main thread is loading the map and rigs.
+        if matches!(state, GameState::Loading | GameState::StartingSession) {
+            self.heartbeat = now;
+            return false;
+        }
+        self.owns_input()
+            && !self.aborted
+            && self.failure.is_none()
+            && now.duration_since(self.heartbeat) >= Duration::from_secs(5)
+    }
     pub(crate) fn stepping(&self) -> bool {
         self.step_frame
     }
@@ -412,18 +424,25 @@ fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, S
     Ok(None)
 }
 
+#[test]
+fn slow_load_does_not_use_up_the_gameplay_heartbeat_timeout() {
+    let mut controller = Controller::new(0, PathBuf::new());
+    controller.session = Some(1);
+    let initial = controller.heartbeat;
+    let ready = initial + Duration::from_secs(15);
+    assert!(!controller.runner_expired(GameState::Loading, initial + Duration::from_secs(6)));
+    assert!(!controller.runner_expired(GameState::StartingSession, ready));
+    assert!(!controller.runner_expired(GameState::Playing, ready + Duration::from_secs(4)));
+    assert!(controller.runner_expired(GameState::Playing, ready + Duration::from_secs(5)));
+    assert!(controller.runner_expired(GameState::Paused, ready + Duration::from_secs(5)));
+}
+
 fn control(world: &mut World) {
     if !owns_input(world) && world.resource::<Controller>().controls.is_empty() {
         return;
     }
-    let expired = {
-        let c = world.resource::<Controller>();
-        c.owns_input()
-            && !c.aborted
-            && c.failure.is_none()
-            && c.heartbeat.elapsed() >= Duration::from_secs(5)
-    };
-    if expired {
+    let state = *world.resource::<State<GameState>>().get();
+    if world.resource_mut::<Controller>().runner_expired(state, Instant::now()) {
         fail(world, "Runner heartbeat expired".into());
     }
     while let Some(request) = world.resource_mut::<Controller>().controls.pop_front() {
