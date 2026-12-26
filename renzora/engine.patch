@@ -17,6 +17,33 @@ index 2182830..5e675e6 100644
      "bevy",
      "vendor/bevy_oxr",
      "vendor/egui-wgpu",
+diff --git a/crates/renzora_rmip/src/bake.rs b/crates/renzora_rmip/src/bake.rs
+index bc97e40..56e50e2 100644
+--- a/crates/renzora_rmip/src/bake.rs
++++ b/crates/renzora_rmip/src/bake.rs
+@@ -74,6 +74,8 @@ unsafe extern "C" fn wassert(_message: *const u16, _file: *const u16, _line: cor
+     std::process::abort()
+ }
+ 
++// The shared Bevy image already gets this import slot from ucrt.lib.
++// Only the separately built companion needs the local definition.
+ /// The DLL C runtime's import slot for `_invalid_parameter_noinfo_noreturn`,
+ /// which the same ASTC object calls through it (the MSVC STL's bounds checks).
+ ///
+@@ -82,11 +84,11 @@ unsafe extern "C" fn wassert(_message: *const u16, _file: *const u16, _line: cor
+ /// every companion build (`LNK4217: locally defined symbol imported`). An
+ /// explicit slot is what the linker was synthesizing anyway, and it points at
+ /// the real function, so the behaviour is unchanged and the warning is gone.
+-#[cfg(all(windows, target_env = "msvc", not(target_arch = "wasm32")))]
++#[cfg(all(windows, target_env = "msvc", not(feature = "bevy")))]
+ #[export_name = "__imp__invalid_parameter_noinfo_noreturn"]
+ pub static INVALID_PARAMETER_IMPORT: unsafe extern "C" fn() -> ! = invalid_parameter_noinfo_noreturn;
+ 
+-#[cfg(all(windows, target_env = "msvc", not(target_arch = "wasm32")))]
++#[cfg(all(windows, target_env = "msvc", not(feature = "bevy")))]
+ unsafe extern "C" {
+     #[link_name = "_invalid_parameter_noinfo_noreturn"]
+     fn invalid_parameter_noinfo_noreturn() -> !;
 diff --git a/crates/renzora_runtime/Cargo.toml b/crates/renzora_runtime/Cargo.toml
 index 0682ad9..6ead091 100644
 --- a/crates/renzora_runtime/Cargo.toml
@@ -93,3 +120,27 @@ index ff888e5..e0be3a8 100644
      #[cfg(feature = "particles")]
      app.add_plugins(renzora_particles::ParticlesPlugin::default());
      #[cfg(feature = "planar_reflection")]
+diff --git a/crates/shared/renzora_dylib/Cargo.toml b/crates/shared/renzora_dylib/Cargo.toml
+index 828d28e..09af55e 100644
+--- a/crates/shared/renzora_dylib/Cargo.toml
++++ b/crates/shared/renzora_dylib/Cargo.toml
+@@ -29,6 +29,7 @@ render_3d = ["renzora_sdk/render_3d"]
+ editor_tools = ["renzora_sdk/editor_tools"]
+ 
+ [dependencies]
++renzora_rmip = { path = "../../renzora_rmip" }
+ # Everything a plugin can reach: every contract layer, through the facade.
+ renzora_sdk = { path = "../renzora_sdk" }
+ 
+diff --git a/crates/shared/renzora_dylib/src/lib.rs b/crates/shared/renzora_dylib/src/lib.rs
+index 12f8252..f435af8 100644
+--- a/crates/shared/renzora_dylib/src/lib.rs
++++ b/crates/shared/renzora_dylib/src/lib.rs
+@@ -41,3 +41,7 @@
+ 
+ pub use renzora_sdk::*;
+ 
++// Share the RMIP loader and baker across the editor and game. This keeps
++// the Intel encoder's dynamic-CRT objects and the RMIP compatibility symbols
++// out of the executable that links the static C++ runtime for NVIDIA NGX.
++pub use renzora_rmip;
