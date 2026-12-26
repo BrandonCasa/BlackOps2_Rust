@@ -115,7 +115,9 @@ struct BillboardTrim {
 }
 impl BillboardTrim {
     fn widths(self) -> [f32; 2] {
-        [self.bottom_width, self.top_width]
+        // Geometry indexes this pair by texture V. The top edge is V=0,
+        // independent of how the sprite is turned in the world.
+        [self.top_width, self.bottom_width]
     }
 }
 #[derive(Clone, Deserialize)]
@@ -158,6 +160,24 @@ struct Element {
     cloud_density: Option<Range>,
 }
 impl Element {
+    // A short one-shot can begin and end between samples. Show its first
+    // sample once, without replaying old map particles or loop backlogs.
+    fn sample_age(&self, age: f32, life: f32, delta: f32) -> Option<f32> {
+        if age < life
+            || self.kind > 9
+            || self.effect_on_impact.is_some()
+            || self.effect_on_death.is_some()
+            || self.effect_emitted.is_some()
+        {
+            return Some(age);
+        }
+        (age < delta
+            && life > 0.
+            && matches!(self.spawn, Spawn::Once { .. })
+            && matches!(self.kind, 0..=4 | 8))
+        .then_some(0.)
+    }
+
     fn follows_emitter(&self) -> bool {
         self.flags & 0xc0 == 0x80
     }
@@ -197,6 +217,16 @@ struct Emitter {
     trail_distance: Vec<f32>,
     loop_models: Vec<(usize, Entity)>,
 }
+impl Emitter {
+    fn advance(&mut self, delta: f32) {
+        // An event starts now. Only a scheduled map effect or a moving trail
+        // already has history on the frame it first reaches the renderer.
+        if self.start_ms.is_some() || self.previous.is_some() {
+            self.elapsed += delta;
+        }
+    }
+}
+
 #[derive(Component)]
 struct Owned(Entity);
 #[derive(Component)]
@@ -468,6 +498,7 @@ fn spawn(
                 .compute_transform(),
             _ => *local,
         };
+        emitter.advance(time.delta_secs());
         if emitter.next.is_empty() {
             let traced_beam = emitter.name == "maps/zombie_tomb/fx_tomb_light_md"
                 && fixtures.iter().any(|(pose, fixture)| {
@@ -503,7 +534,6 @@ fn spawn(
                 emitter.trail_distance.push(0.);
             }
         }
-        emitter.elapsed += time.delta_secs();
         let camera_distance =
             eye.map(|eye| eye.distance_squared(parent.translation) / (0.0254 * 0.0254));
         for (i, e) in effect.elements.iter().enumerate() {
@@ -545,14 +575,10 @@ fn spawn(
                     + (born * 1000.) as u64)
                     % 479;
                 let life = integer_range(e.life_ms, &catalog, particle_seed, 11) * 0.001;
-                if e.kind <= 9
-                    && emitter.elapsed - born >= life
-                    && e.effect_on_impact.is_none()
-                    && e.effect_on_death.is_none()
-                    && e.effect_emitted.is_none()
-                {
+                let Some(age) = e.sample_age(emitter.elapsed - born, life, time.delta_secs())
+                else {
                     continue;
-                }
+                };
                 let r = channel(&catalog, particle_seed, 17);
                 let mut pose = parent;
                 if e.kind == 5 {
@@ -669,7 +695,7 @@ fn spawn(
                     element: i,
                     initial: pose,
                     // Newly born particles also advance this frame.
-                    age: emitter.elapsed - born - time.delta_secs(),
+                    age: age - time.delta_secs(),
                     life,
                     random: r,
                     rotation: e
@@ -1600,5 +1626,78 @@ fn object_constants(
         } else {
             commands.entity(entity).insert(updated);
         }
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn the_first_sample_is_now_unless_the_effect_has_history() {
+        for delta in [1. / 120., 1. / 60., 1. / 30., 0.1] {
+            let mut shot = Emitter::default();
+            shot.advance(delta);
+            assert_eq!(shot.elapsed, 0.);
+            shot.start_ms = Some(0);
+            shot.advance(delta);
+            assert_eq!(shot.elapsed, delta);
+
+            let mut map = Emitter {
+                elapsed: -0.5,
+                start_ms: Some(500),
+                ..default()
+            };
+            map.advance(delta);
+            assert_eq!(map.elapsed, delta - 0.5);
+            let mut trail = Emitter {
+                previous: Some(Transform::IDENTITY),
+                ..default()
+            };
+            trail.advance(delta);
+            assert_eq!(trail.elapsed, delta);
+        }
+    }
+
+    #[test]
+    fn short_flashes_sample_once_when_a_frame_crosses_their_entire_lifetime() {
+        let catalog: Catalog =
+            crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+        let flash = &catalog.effects["weapon/muzzleflashes/fx_muz_lg_gas_flash_1p"];
+        for delta in [1. / 120., 1. / 60., 1. / 30., 0.1] {
+            for e in &flash.elements {
+                let life = e.life_ms.base * 0.001;
+                for delay in 0..=e.delay_ms.amplitude as u32 {
+                    let born = (e.delay_ms.base + delay as f32) * 0.001;
+                    let first = if born == 0. { 0. } else { delta };
+                    let age = e.sample_age(first - born, life, delta).unwrap();
+                    assert!((0. ..life).contains(&age));
+                    assert_eq!(e.sample_age(1., life, delta), None);
+                }
+            }
+        }
+        let trail = &catalog.effects["maps/zombie_tomb/fx_tomb_beacon_trail"];
+        let line = trail.elements.iter().find(|e| e.kind == 5).unwrap();
+        let mut emitter = Emitter {
+            previous: Some(Transform::IDENTITY),
+            next: vec![0.],
+            counts: vec![0],
+            trail_distance: vec![0.],
+            ..default()
+        };
+        emitter.advance(0.1);
+        assert_eq!(
+            schedule_element(
+                &mut emitter,
+                trail,
+                line,
+                0,
+                Transform::from_xyz(1., 0., 0.),
+                0.1,
+                &catalog,
+                true
+            ),
+            [0.1]
+        );
     }
 }

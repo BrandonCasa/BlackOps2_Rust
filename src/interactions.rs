@@ -24,11 +24,13 @@ pub struct InteractionFocus {
     pub prompt: String,
     pub rejection: Option<InteractionRejection>,
     latched: bool,
+    native_trigger: Option<Entity>,
     pub accepted: u32,
 }
 impl InteractionFocus {
     fn cancel(&mut self) {
         self.target = None;
+        self.native_trigger = None;
         self.progress = 0.;
         self.hold_seconds = 0.;
         self.prompt.clear();
@@ -55,22 +57,54 @@ pub(crate) struct InteractionSearch {
     pub eye: Vec3,
     pub forward: Vec3,
     locked: Option<Entity>,
-    best: Option<(bool, f32, Entity)>,
+    // Selection systems share the view and keep one winner per worker.
+    offers: bevy::utils::Parallel<Option<Offer>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Offer {
+    rank: (bool, f32, Entity),
     native_trigger: Option<Entity>,
 }
 
+impl Default for InteractionSearch {
+    fn default() -> Self {
+        Self {
+            owner: Entity::PLACEHOLDER,
+            eye: Vec3::ZERO,
+            forward: Vec3::ZERO,
+            locked: None,
+            offers: default(),
+        }
+    }
+}
+
 impl InteractionSearch {
-    pub fn offer(&mut self, entity: Entity, score: f32, fallback: bool) -> bool {
+    pub fn offer(&self, entity: Entity, score: f32, fallback: bool) {
+        self.submit(entity, score, fallback, None);
+    }
+
+    fn submit(&self, entity: Entity, score: f32, fallback: bool, native_trigger: Option<Entity>) {
         if self.locked.is_some_and(|locked| locked != entity) {
-            return false;
+            return;
         }
-        let candidate = (fallback, score, entity);
-        if self.best.is_none_or(|best| candidate < best) {
-            self.best = Some(candidate);
-            self.native_trigger = None;
-            return true;
-        }
-        false
+        let rank = (fallback, score, entity);
+        self.offers.scope(|best| {
+            if best.is_none_or(|best| rank < best.rank) {
+                *best = Some(Offer {
+                    rank,
+                    native_trigger,
+                });
+            }
+        });
+    }
+
+    fn take_best(&mut self) -> Option<Offer> {
+        self.offers.iter_mut().filter_map(Option::take).reduce(
+            |a, b| {
+                if b.rank < a.rank { b } else { a }
+            },
+        )
     }
 
     pub fn score(&self, point: Vec3) -> f32 {
@@ -124,8 +158,6 @@ fn begin_search(
         &crate::movement::MotionFeedback,
     )>,
 ) {
-    search.best = None;
-    search.native_trigger = None;
     search.owner = Entity::PLACEHOLDER;
     if !input.use_held {
         search.locked = None;
@@ -146,7 +178,9 @@ fn resolve_focus(
     mut focus: ResMut<InteractionFocus>,
     input: Res<GameInput>,
 ) {
-    let target = search.best.map(|(_, _, entity)| entity);
+    let winner = search.take_best();
+    focus.native_trigger = winner.and_then(|offer| offer.native_trigger);
+    let target = winner.map(|offer| offer.rank.2);
     let reset = target != focus.target || !input.use_held;
     if reset {
         focus.progress = 0.;
@@ -165,15 +199,12 @@ fn resolve_focus(
 pub struct InteractionPlugin;
 impl Plugin for InteractionPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            crate::session::reset::<InteractionFocus>,
+        );
         app.init_resource::<InteractionFocus>()
-            .insert_resource(InteractionSearch {
-                owner: Entity::PLACEHOLDER,
-                eye: Vec3::ZERO,
-                forward: Vec3::ZERO,
-                locked: None,
-                best: None,
-                native_trigger: None,
-            })
+            .init_resource::<InteractionSearch>()
             .configure_sets(
                 FixedUpdate,
                 SelectInteraction
@@ -389,7 +420,7 @@ fn assemble(
     }
 }
 fn select_interaction(
-    mut search: ResMut<InteractionSearch>,
+    search: Res<InteractionSearch>,
     definition: Res<GameDefinition>,
     query: SpatialQuery,
     targets: Query<(Entity, &Usable, &Transform), Without<Player>>,
@@ -471,9 +502,8 @@ fn select_interaction(
                     trigger, shape, pose, state, &query, excluded, mode.0, origin, forward,
                     matches!(source.action, InteractionAction::Generator { .. }),
                     definition.tuning.use_radius,
-                ) && search.offer(entity, score, source.hidden_prompt)
-                {
-                    search.native_trigger = Some(trigger);
+                ) {
+                    search.submit(entity, score, source.hidden_prompt, Some(trigger));
                 }
                 if source.source_trigger.is_some() {
                     break;
@@ -572,7 +602,7 @@ pub(crate) fn interact(
         return;
     };
     let origin = search.eye;
-    let native_trigger = search.native_trigger;
+    let native_trigger = focus.native_trigger;
     focus.hold_seconds = usable.source.hold_seconds;
     let busy = inventory.action != WeaponAction::Ready
         || grenades.busy()
@@ -950,4 +980,55 @@ fn native_door_connection(
                     .any(|link| link.flag == flag && link.connections.contains(connection))
             })
         })
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_offers_preserve_priority_ties_and_trigger_identity() {
+        let mut world = World::new();
+        let a = world.spawn_empty().id();
+        let b = world.spawn_empty().id();
+        let trigger = world.spawn_empty().id();
+        let mut search = InteractionSearch::default();
+        std::thread::scope(|scope| {
+            scope.spawn(|| search.offer(a.max(b), 10., false));
+            search.offer(b, 0., true);
+            search.submit(a.min(b), 10., false, Some(trigger));
+        });
+        let winner = search.take_best().unwrap();
+        assert_eq!(winner.rank.2, a.min(b));
+        assert_eq!(winner.native_trigger, Some(trigger));
+        assert_eq!(search.take_best(), None);
+    }
+
+    #[test]
+    fn held_target_cannot_be_stolen_and_missing_offers_cancel_progress() {
+        let mut app = App::new();
+        app.init_resource::<InteractionSearch>()
+            .init_resource::<InteractionFocus>()
+            .init_resource::<GameInput>()
+            .add_systems(Update, resolve_focus);
+        let first = app.world_mut().spawn_empty().id();
+        let next = app.world_mut().spawn_empty().id();
+        app.world_mut().resource_mut::<GameInput>().use_held = true;
+        app.world()
+            .resource::<InteractionSearch>()
+            .offer(first, 5., false);
+        app.update();
+        app.world_mut().resource_mut::<InteractionFocus>().progress = 0.5;
+        let search = app.world().resource::<InteractionSearch>();
+        search.offer(next, 1., false);
+        search.offer(first, 5., false);
+        app.update();
+        let focus = app.world().resource::<InteractionFocus>();
+        assert_eq!(focus.target, Some(first));
+        assert_eq!(focus.progress, 0.5);
+        app.update();
+        let focus = app.world().resource::<InteractionFocus>();
+        assert_eq!(focus.target, None);
+        assert_eq!(focus.progress, 0.);
+    }
 }

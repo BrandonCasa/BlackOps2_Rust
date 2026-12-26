@@ -19,6 +19,7 @@ pub(crate) mod camo;
 pub(crate) mod cues;
 pub(crate) mod locomotion;
 pub(crate) mod offhand;
+mod scope;
 mod source_units;
 pub struct PresentationPlugin;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -71,6 +72,7 @@ pub(crate) struct Rig {
     pub(crate) left: bool,
     dual: bool,
     part: Option<usize>,
+    part_root: Option<Box<str>>,
     playback: Option<WeaponAnimation>,
     main_node: Option<AnimationNodeIndex>,
     ads_action_node: Option<AnimationNodeIndex>,
@@ -82,7 +84,27 @@ pub(crate) struct Rig {
     selection_sequence: u64,
     ads_weights: [crate::animation::GoalWeight; 2],
     ads_requested: Option<bool>,
+    ads_nodes: [Option<AnimationNodeIndex>; 2],
 }
+fn owns_action_audio(arms: bool, left: bool, action: WeaponAnimation) -> bool {
+    // Split arms both play the one shared melee clip.
+    arms && !(left && action == WeaponAnimation::Melee)
+}
+
+#[test]
+fn dual_melee_plays_one_cue_while_independent_reloads_keep_both_timelines() {
+    let cue_count = |action| {
+        [(true, false), (true, true), (false, false), (false, true)]
+            .into_iter()
+            .filter(|&(arms, left)| owns_action_audio(arms, left, action))
+            .count()
+    };
+    assert_eq!(cue_count(WeaponAnimation::Melee), 1);
+    assert_eq!(cue_count(WeaponAnimation::Reload), 2);
+    assert_eq!(cue_count(WeaponAnimation::ReloadEmpty), 2);
+    assert!(owns_action_audio(true, false, WeaponAnimation::Melee));
+}
+
 impl Rig {
     fn hand_weapon<'a>(&self, game: &'a GameDefinition) -> Option<&'a WeaponDefinition> {
         let weapons = &game.content.weapons;
@@ -98,7 +120,10 @@ impl Rig {
         player: &AnimationPlayer,
     ) -> Option<(Entity, bool, &'a ContentId, u64, f32, bool)> {
         let action = self.playback?;
-        if !self.arms || self.knife || self.phase.is_none() && action.equip_event().is_some() {
+        if !owns_action_audio(self.arms, self.left, action)
+            || self.knife
+            || self.phase.is_none() && action.equip_event().is_some()
+        {
             return None;
         }
         let active = player.animation(self.main_node?)?;
@@ -120,6 +145,7 @@ impl Rig {
 impl Plugin for PresentationPlugin {
     fn build(&self, app: &mut App) {
         camo::install(app);
+        scope::install(app);
 
         source_units::install(app);
         locomotion::install(app);
@@ -351,6 +377,7 @@ fn spawn_viewmodels(
                             left: is_left,
                             dual: weapon.dual_weapon.is_some(),
                             part,
+                            part_root: None,
                             playback: None,
                             main_node: None,
                             ads_action_node: None,
@@ -362,6 +389,7 @@ fn spawn_viewmodels(
                             selection_sequence: 0,
                             ads_weights: default(),
                             ads_requested: None,
+                            ads_nodes: [None; 2],
                         },
                         Transform::default(),
                         if is_arms {
@@ -510,6 +538,34 @@ fn attach_weapon_parts(
         rig.attached = true;
     }
 }
+// Socket parts have their own scene roots outside the gun's descendant tree.
+fn hidden_part(weapon: &WeaponDefinition, attachment: &str, root: Option<&str>) -> bool {
+    weapon
+        .attachments
+        .get(attachment)
+        .is_some_and(|a| a.hide_tags.iter().any(|tag| Some(tag.as_str()) == root))
+}
+
+#[test]
+fn iron_sights_hide_the_separate_scope_but_keep_the_magazine() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let catalog: Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let dsr = catalog
+        .weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
+        .unwrap();
+    assert!(hidden_part(dsr, "is", Some("tag_scope")));
+    assert!(!hidden_part(dsr, "is", Some("tag_clip")));
+    for attachment in ["defaultattachment", "vzoom", "silencer"] {
+        assert!(!hidden_part(dsr, attachment, Some("tag_scope")));
+    }
+}
+
 fn attachment_visuals(
     mut commands: Commands,
     definition: Res<GameDefinition>,
@@ -729,7 +785,9 @@ fn rig_ready(
         .and_then(|skin| skin.joints.first())
         .and_then(|joint| nodes.get(joint))
         .or_else(|| source.nodes.first().and_then(|node| nodes.get(node)));
-    rig.bind_rotation = root.expect("Viewmodel bind root").transform.rotation;
+    let root = root.expect("Viewmodel bind root");
+    rig.bind_rotation = root.transform.rotation;
+    rig.part_root = rig.part.map(|_| root.name.as_str().into());
     commands
         .entity(event.entity)
         .insert(avian3d::prelude::CollisionLayers::new(
@@ -902,6 +960,57 @@ fn camera_pose(
         }
     }
 }
+fn sight_nodes(
+    weapon: &WeaponDefinition,
+    attachment: &str,
+    nodes: &BTreeMap<String, AnimationNodeIndex>,
+) -> [Option<AnimationNodeIndex>; 2] {
+    if let Some([up, down]) = weapon
+        .attachments
+        .get(attachment)
+        .and_then(|a| a.ads_animations.as_ref())
+        && let (Some(&enter), Some(&leave)) = (nodes.get(up), nodes.get(down))
+    {
+        return [Some(enter), Some(leave)];
+    }
+    [WeaponAnimation::AdsEnter, WeaponAnimation::AdsLeave].map(|action| {
+        let id = weapon.animation_actions.get(&action)?;
+        nodes.get(id.0.rsplit('.').next()?).copied()
+    })
+}
+
+#[test]
+fn sight_changes_use_a_complete_pose_pair_or_the_base_pair() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let catalog: Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let mut dsr = catalog
+        .weapons
+        .into_iter()
+        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
+        .unwrap();
+    dsr.animation_actions
+        .insert(WeaponAnimation::AdsEnter, ContentId("base.up".into()));
+    dsr.animation_actions
+        .insert(WeaponAnimation::AdsLeave, ContentId("base.down".into()));
+    let [up, down, iron_up, iron_down] = [1, 2, 3, 4].map(AnimationNodeIndex::new);
+    let mut nodes = BTreeMap::from([
+        ("up".into(), up),
+        ("down".into(), down),
+        ("viewmodel_dsr50_iron_sights_ads_up".into(), iron_up),
+    ]);
+    assert_eq!(sight_nodes(&dsr, "is", &nodes), [Some(up), Some(down)]);
+    nodes.insert("viewmodel_dsr50_iron_sights_ads_down".into(), iron_down);
+    assert_eq!(
+        sight_nodes(&dsr, "is", &nodes),
+        [Some(iron_up), Some(iron_down)]
+    );
+    assert_eq!(sight_nodes(&dsr, "vzoom", &nodes), [Some(up), Some(down)]);
+}
+
 fn build_graphs(
     mut rigs: Query<(
         &mut Rig,
@@ -929,8 +1038,19 @@ fn build_graphs(
                 arms && matches!(w.mechanics.delivery, crate::origins::WeaponDelivery::Melee)
             })
             .filter_map(|w| w.animation_actions.get(&WeaponAnimation::Melee));
-        for action in weapon.animation_actions.values().chain(melee) {
-            let name = action.0.rsplit('.').next().unwrap();
+        let actions = weapon
+            .animation_actions
+            .values()
+            .chain(melee)
+            .filter_map(|action| action.0.rsplit('.').next());
+        let sights = weapon
+            .attachments
+            .values()
+            .filter(|_| arms)
+            .filter_map(|a| a.ads_animations.as_ref())
+            .flatten()
+            .map(String::as_str);
+        for name in actions.chain(sights) {
             let Some(path) = crate::animation::clip_path(&definition, &rig.source, name) else {
                 continue;
             };
@@ -943,6 +1063,59 @@ fn build_graphs(
             }
         }
         rig.prefetched = complete;
+    }
+}
+
+// The primary movement clips key both arms and both weapon sockets. The
+// partner weapon only owns the independent hand actions and gun internals.
+fn movement_weapon<'a>(
+    arms: bool,
+    held: &WeaponId,
+    hand: &'a WeaponDefinition,
+    weapons: &'a [WeaponDefinition],
+) -> &'a WeaponDefinition {
+    if arms && *held != hand.id {
+        weapons.iter().find(|w| w.id == *held).unwrap_or(hand)
+    } else {
+        hand
+    }
+}
+
+#[test]
+fn both_dual_arms_share_movement_but_the_left_gun_keeps_its_own_tracks() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    for id in ["weapon.fivesevendw_zm", "weapon.fivesevendw_upgraded_zm"] {
+        let right = weapons.iter().find(|w| w.id.0 == id).unwrap();
+        let left = weapons
+            .iter()
+            .find(|w| Some(&w.id) == right.dual_weapon.as_ref())
+            .unwrap();
+        let arms = movement_weapon(true, &right.id, left, &weapons);
+        for phase in [
+            WeaponAnimation::SprintLoop,
+            WeaponAnimation::ProneEnter,
+            WeaponAnimation::ProneLoop,
+            WeaponAnimation::ProneBack,
+            WeaponAnimation::ProneLeft,
+            WeaponAnimation::ProneRight,
+            WeaponAnimation::ProneLeave,
+        ] {
+            assert_eq!(
+                arms.animation_actions[&phase],
+                right.animation_actions[&phase]
+            );
+        }
+        let gun = movement_weapon(false, &right.id, left, &weapons);
+        assert_eq!(gun.id, left.id);
+        assert_ne!(
+            gun.animation_actions[&WeaponAnimation::Fire],
+            right.animation_actions[&WeaponAnimation::Fire]
+        );
     }
 }
 
@@ -1026,6 +1199,35 @@ fn hand_action(
     };
     (action, None)
 }
+fn melee_hides_gun(left: bool, melee: Option<&WeaponDefinition>) -> bool {
+    // The knife replaces the left pistol. Its clip only animates the right
+    // gun socket and the knife socket, leaving tag_weapon1 at its bind pose.
+    melee.is_some_and(|attack| {
+        attack.id.0.starts_with("weapon.one_inch_punch") || left && attack.id.0 == "weapon.knife_zm"
+    })
+}
+
+#[test]
+fn knife_frees_the_left_hand_and_punch_frees_both_hands() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let find = |id: &str| weapons.iter().find(|weapon| weapon.id.0 == id).unwrap();
+    let knife = Some(find("weapon.knife_zm"));
+    assert!(!melee_hides_gun(false, knife));
+    assert!(melee_hides_gun(true, knife));
+    for left in [false, true] {
+        assert!(melee_hides_gun(
+            left,
+            Some(find("weapon.one_inch_punch_zm"))
+        ));
+        assert!(!melee_hides_gun(left, None));
+    }
+}
+
 fn animate(
     mut commands: Commands,
     time: Res<Time>,
@@ -1097,6 +1299,7 @@ fn animate(
             || hand_action(inventory, weapon, &definition, &rig, signal),
             |s| (s.action, None),
         );
+        let movement = movement_weapon(rig.arms, &rig.weapon, weapon, &definition.content.weapons);
         let locomotion = (selected.is_none()
             && (matches!(action, WeaponAnimation::Idle | WeaponAnimation::IdleEmpty)
                 || signal == WeaponSignal::Idle
@@ -1109,7 +1312,7 @@ fn animate(
                         w.magazine == 0
                     }
                 });
-                locomotions.get(rig.owner).ok()?.sample(weapon, empty)
+                locomotions.get(rig.owner).ok()?.sample(movement, empty)
             })
             .flatten();
         if let Some((phase, _, _, _)) = locomotion {
@@ -1122,7 +1325,11 @@ fn animate(
                 selected.is_none() && inventory.ads >= 0.99 && weapon.ads_presentation.is_some();
             let visible = if let Some(index) = rig.part {
                 let part = &weapon.model_parts[index];
-                if part.ads {
+                if selected.is_none()
+                    && hidden_part(weapon, inventory.attachment(), rig.part_root.as_deref())
+                {
+                    false
+                } else if part.ads {
                     inventory.ads >= 0.99 && selected.is_none()
                 } else {
                     !(source_ads && part.slot == 1 && inventory.ads >= 0.99 && selected.is_none())
@@ -1130,14 +1337,15 @@ fn animate(
             } else {
                 source_ads || ads == rig.ads
             };
-            let punching = melee.is_some_and(|w| w.id.0.starts_with("weapon.one_inch_punch"));
-            *visibility = if rig.attached && visible && !punching {
+            *visibility = if rig.attached && visible && !melee_hides_gun(rig.left, melee) {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
             };
         }
-        let animation_weapon = if action == WeaponAnimation::Melee && rig.arms {
+        let animation_weapon = if locomotion.is_some() {
+            movement
+        } else if action == WeaponAnimation::Melee && rig.arms {
             melee.unwrap_or(weapon)
         } else {
             weapon
@@ -1279,7 +1487,7 @@ fn animate(
                 .and_then(|id| definition.content.animations.iter().find(|a| a.id == *id))
                 .filter(|_| source_duration > 0.)
                 .map_or(1., |a| a.seconds / source_duration);
-            if rig.arms {
+            if owns_action_audio(rig.arms, rig.left, action) {
                 let event = match action {
                     WeaponAnimation::Prime => Some("prime"),
                     WeaponAnimation::Melee => Some("melee"),
@@ -1345,7 +1553,13 @@ fn animate(
         }
         if rig.arms && selected.is_none() && weapon.mechanics.native_ads_pitch.is_some() {
             let requested = inventory.native_ads_requested();
-            let actions = [WeaponAnimation::AdsEnter, WeaponAnimation::AdsLeave];
+            let nodes = sight_nodes(weapon, inventory.attachment(), &rig.nodes);
+            for old in rig.ads_nodes.into_iter().flatten() {
+                if !nodes.contains(&Some(old)) {
+                    player.stop(old);
+                }
+            }
+            rig.ads_nodes = nodes;
             if rig.ads_requested != Some(requested) {
                 for (index, weight) in rig.ads_weights.iter_mut().enumerate() {
                     weight.set(if requested == (index == 0) { 1. } else { 0. }, 0.1);
@@ -1357,18 +1571,9 @@ fn animate(
             } else {
                 0.
             };
-            for (index, action) in actions.iter().enumerate() {
+            for (index, node) in nodes.into_iter().enumerate() {
                 let weight = rig.ads_weights[index].advance(dt);
-                let Some(name) = weapon
-                    .animation_actions
-                    .get(action)
-                    .and_then(|id| id.0.rsplit('.').next())
-                else {
-                    continue;
-                };
-                let Some(&node) = rig.nodes.get(name) else {
-                    continue;
-                };
+                let Some(node) = node else { continue };
                 let Some(duration) = assets.duration(node, &graph) else {
                     continue;
                 };
