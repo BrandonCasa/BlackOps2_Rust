@@ -31,8 +31,6 @@ pub mod combat_effects;
 pub mod crafting;
 pub mod damage;
 pub mod economy;
-#[cfg(all(windows, feature = "renzora"))]
-mod embedded_play;
 pub mod enemies;
 pub mod environment;
 pub mod equipment;

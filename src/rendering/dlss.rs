@@ -59,14 +59,6 @@ pub(super) fn configure(
     device: &RenderDevice,
 ) -> GraphicsSupport {
     use crate::input::DlssMode;
-    // Alpha8's embedded game intermittently presents a corrupt world frame
-    // with reduced-resolution SR and RR. Use the native path for this camera
-    // only. Leave the user's saved DLSS mode and hybrid lighting untouched.
-    #[cfg(all(windows, feature = "renzora"))]
-    if crate::embedded_play::active() {
-        info!("Renzora embedded Play uses native resolution without DLSS to prevent scene flicker");
-        return GraphicsSupport::default();
-    }
     let support = GraphicsSupport {
         dlss: sr_supported,
         reconstruction: sr_supported

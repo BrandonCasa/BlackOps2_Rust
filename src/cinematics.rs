@@ -66,7 +66,7 @@ pub struct CinematicPlugin;
 impl Plugin for CinematicPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(all(windows, feature = "renzora"))]
-        if crate::embedded_play::active() {
+        if std::env::args_os().any(|arg| arg == "--embed-parent") {
             // The current-scene path skips mpv but may still take a while
             // to stream the map and warm the native renderer.
             app.add_systems(Startup, embedded::show).add_systems(
