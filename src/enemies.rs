@@ -729,6 +729,24 @@ impl Zombie {
 }
 
 #[test]
+fn blocked_entrance_timeout_resets_on_progress_and_attacks() {
+    let mut zombie = Zombie::new(
+        Vec3::ZERO,
+        ContentId("enemy.zombie".into()),
+        crate::rounds::Gait::Walk,
+    );
+    zombie.transition(EnemyAnimation::Traverse);
+    assert!(!zombie.completed_emerging());
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+    assert_eq!(zombie.stalled_seconds(Vec3::X * 0.05, 10.), 10.);
+    assert_eq!(zombie.stalled_seconds(Vec3::X, 10.), 0.);
+    assert_eq!(zombie.stalled_seconds(Vec3::X, 10.), 10.);
+    assert_eq!(zombie.stalled_seconds(Vec3::X, 10.), 20.);
+    zombie.transition(EnemyAnimation::Attack);
+    assert_eq!(zombie.stalled_seconds(Vec3::X, 10.), 0.);
+}
+
+#[test]
 fn blocked_zombies_repath_despite_small_crowd_shoves() {
     let mut zombie = Zombie::new(
         Vec3::ZERO,

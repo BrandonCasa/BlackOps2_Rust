@@ -277,6 +277,108 @@ fn swipe(
     }
 }
 
+#[test]
+fn card_ring_rejects_wrong_maps_and_refreshes_the_pickup_after_a_swipe() {
+    for (map, expected, wrong) in [
+        (MapId::DieRise, MapId::TranZit, MapId::Buried),
+        (MapId::Buried, MapId::DieRise, MapId::TranZit),
+        (MapId::TranZit, MapId::Buried, MapId::DieRise),
+    ] {
+        let mut app = App::new();
+        app.add_message::<Activated>()
+            .insert_resource(map)
+            .insert_resource(Profile {
+                card: Some(wrong),
+                ..default()
+            })
+            .init_resource::<Time<Fixed>>()
+            .init_resource::<Assembly>()
+            .add_systems(Update, (swipe, refresh).chain());
+        app.world_mut()
+            .resource_mut::<Assembly>()
+            .completed
+            .insert(Recipe::Table);
+        let reader = app
+            .world_mut()
+            .spawn((
+                Reader::default(),
+                Transform::default(),
+                UseSite::new("").disabled(),
+            ))
+            .id();
+        let pickup = app
+            .world_mut()
+            .spawn((
+                Card {
+                    origin: map,
+                    delay: 0.,
+                },
+                Transform::default(),
+                UseSite::new("").disabled(),
+            ))
+            .id();
+        app.update();
+        app.world_mut().write_message(Activated(reader));
+        app.update();
+        let profile = app.world().resource::<Profile>();
+        assert!(!profile.applied(map));
+        assert_eq!(profile.card, Some(wrong));
+        assert_eq!(
+            app.world().get::<UseSite>(reader).unwrap().prompt,
+            "Incorrect Navcard"
+        );
+        app.world_mut()
+            .resource_mut::<Time<Fixed>>()
+            .advance_by(std::time::Duration::from_secs(2));
+        app.update();
+        app.world_mut().resource_mut::<Profile>().card = Some(expected);
+        app.world_mut().write_message(Activated(reader));
+        app.update();
+        assert!(app.world().resource::<Profile>().applied(map));
+        assert_eq!(app.world().resource::<Profile>().card, None);
+        assert_eq!(
+            app.world().get::<UseSite>(pickup).unwrap().prompt,
+            format!("pick up {} Navcard", map.title())
+        );
+        app.world_mut().write_message(Activated(pickup));
+        app.update();
+        assert_eq!(app.world().resource::<Profile>().card, Some(map));
+        assert!(app.world().get_entity(pickup).is_err());
+    }
+}
+
+#[test]
+fn ending_requires_one_side_and_all_swipes_and_preserves_tables_and_savings() {
+    let mut profile = Profile {
+        tables: [true; 3],
+        balance: 7654,
+        ..default()
+    };
+    for side in [Side::Maxis, Side::Richtofen] {
+        let other = if side == Side::Maxis {
+            Side::Richtofen
+        } else {
+            Side::Maxis
+        };
+        for map in [MapId::TranZit, MapId::DieRise, MapId::Buried] {
+            profile.complete(map, side);
+            assert!(!profile.linked(side));
+            profile.swipes[map.index()] = true;
+            profile = serde_json::from_slice(&serde_json::to_vec(&profile).unwrap()).unwrap();
+        }
+        assert!(profile.linked(side));
+        assert!(!profile.linked(other));
+        profile.complete(MapId::Buried, other);
+        assert!(!profile.linked(side) && !profile.linked(other));
+        profile.complete(MapId::Buried, side);
+        profile.reset_towers();
+        assert_eq!(profile.swipes, [false; 3]);
+        assert_eq!(profile.towers, [None; 3]);
+        assert_eq!(profile.tables, [true; 3]);
+        assert_eq!(profile.balance, 7654);
+    }
+}
+
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &World, result: &mut serde_json::Value) {
     if let Some(profile) = world.get_resource::<Profile>() {
