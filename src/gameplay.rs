@@ -91,10 +91,6 @@ impl Plugin for GameplayPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(crate::projectiles::ProjectilePlugin);
         app.init_resource::<Session>()
-            .add_message::<crate::rounds::RoundStarted>()
-            .add_message::<crate::rounds::RoundEnding>()
-            .init_resource::<crate::rounds::Population>()
-            .init_resource::<crate::rounds::RoundEvidence>()
             .configure_sets(
                 FixedUpdate,
                 (
@@ -126,12 +122,6 @@ impl Plugin for GameplayPlugin {
                     combat
                         .in_set(GameStep::Combat)
                         .run_if(crate::cheats::weapon_equipped),
-                    crate::rounds::advance
-                        .in_set(GameStep::Rounds)
-                        .run_if(crate::cheats::rounds_active),
-                    crate::economy::record_downs
-                        .after(GameStep::PlayerLife)
-                        .before(GameStep::Rewards),
                 )
                     .run_if(in_state(GameState::Playing)),
             );
