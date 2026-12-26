@@ -11,6 +11,7 @@ use crate::assets::SOURCE_UNIT_METERS as INCH;
 struct Model {
     weapon: WeaponId,
     scene: Handle<WorldAsset>,
+    parts: Vec<(Handle<WorldAsset>, Vec3)>,
     dual: bool,
 }
 
@@ -53,12 +54,23 @@ impl Display {
                 .iter()
                 .find(|p| p.id == *pickup)
                 .and_then(|p| p.scene.as_ref())
+                .filter(|scene| !scene.trim().is_empty())
             else {
                 continue;
             };
             self.models.push(Model {
                 weapon: weapon.id.clone(),
                 scene: server.load(scene.clone()),
+                parts: weapon
+                    .pickup_parts
+                    .iter()
+                    .map(|part| {
+                        (
+                            server.load(part.scene.clone()),
+                            Vec3::from_array(part.translation),
+                        )
+                    })
+                    .collect(),
                 dual: weapon.mechanics.dual_wield,
             });
         }
@@ -187,6 +199,15 @@ pub(super) fn present(
                         Visibility::Inherited,
                     ))
                     .id();
+                // A part shares the gun's rotation, motion and removal on a switch.
+                for (part, translation) in &display.models[selection].parts {
+                    commands.spawn((
+                        ChildOf(entity),
+                        WorldAssetRoot(part.clone()),
+                        Transform::from_translation(*translation),
+                        Visibility::Inherited,
+                    ));
+                }
                 display.pieces.push(entity);
             }
             display.selected = Some(selection);
