@@ -314,13 +314,45 @@ impl Navigation {
             })
     }
     pub fn destination(&mut self, position: Vec3, target: Vec3, access: &ZoneAccess) -> Vec3 {
+        self.walk_destination(position, target, None, access)
+    }
+    pub(crate) fn walk_destination(
+        &mut self,
+        position: Vec3,
+        target: Vec3,
+        current: Option<Vec3>,
+        access: &ZoneAccess,
+    ) -> Vec3 {
         let Some((start, goal)) = self
             .nearest(position, access, true)
             .zip(self.nearest(target, access, false))
         else {
             return position;
         };
-        let point = self.route(start, goal, target, access).0;
+        let (point, fallback) = self.route(start, goal, target, access);
+        // A nearby one-way node can become nearest halfway down a valid walk.
+        // Do not turn around to reach a node whose next step is the very same
+        // waypoint we're already walking towards (e.g. 978 -> 331 at the dig).
+        if !fallback
+            && let Some(current) = current
+            && (current - position).xz().dot((point - position).xz()) < 0.
+            && let Some(back) = self.edges[start].iter().find_map(|edge| {
+                (matches!(edge.traversal, Traversal::Walk) && self.nodes[edge.to].point == point)
+                    .then_some(edge.to)
+            })
+            && self.edges[back].iter().any(|edge| {
+                matches!(edge.traversal, Traversal::Walk)
+                    && self.nodes[edge.to].point.distance_squared(current) < 0.0001
+                    && self.allowed(back, edge, access)
+            })
+            && self
+                .route(back, goal, target, access)
+                .0
+                .distance_squared(current)
+                < 0.0001
+        {
+            return current;
+        }
         self.approach(position, start, point)
     }
     fn approach(&self, position: Vec3, start: usize, point: Vec3) -> Vec3 {
@@ -626,6 +658,49 @@ impl Navigation {
         goals
     }
 }
+#[test]
+fn the_east_walkway_does_not_send_a_walker_back_to_the_previous_node() {
+    use bevy::ecs::system::RunSystemOnce;
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut world = World::new();
+    world.insert_resource(game);
+    world.init_resource::<Navigation>();
+    world.run_system_once(reset).unwrap();
+    let mut nav = world.resource_mut::<Navigation>();
+    let mut access = ZoneAccess::default();
+    access
+        .reachable
+        .extend(nav.nodes.iter().map(|n| n.zone.clone()));
+    access.open.extend(
+        nav.edges
+            .iter()
+            .flatten()
+            .flat_map(|edge| edge.blockers.iter().cloned()),
+    );
+    let [origin, next, goal] = [978, 331, 964].map(|i| nav.nodes[i].point);
+    let middle = Vec3::new(14.224, 8.12, -2.2352);
+    assert_eq!(nav.nearest(middle, &access, true), Some(977));
+    assert_eq!(nav.destination(origin, goal, &access), next);
+    assert_eq!(nav.walk_destination(middle, goal, None, &access), origin);
+    for x in [14.55, 14.224, 13.85, 13.4] {
+        assert_eq!(
+            nav.walk_destination(middle.with_x(x), goal, Some(next), &access),
+            next
+        );
+    }
+    assert_eq!(
+        nav.walk_destination(middle, origin, Some(next), &access),
+        origin
+    );
+    nav.chamber_blocked.insert((978, 331));
+    nav.invalidate();
+    assert_ne!(
+        nav.walk_destination(middle, goal, Some(next), &access),
+        next
+    );
+}
+
 pub struct NavigationPlugin;
 impl Plugin for NavigationPlugin {
     fn build(&self, app: &mut App) {

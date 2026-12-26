@@ -1447,6 +1447,7 @@ pub(crate) fn lifecycle(
             zombie.route_revision = navigation.revision;
             zombie.last_target = target;
         }
+        let refresh = zombie.navigation > 0.;
         zombie.navigation -= dt;
         if zombie.navigation <= 0. {
             zombie.navigation = 0.5;
@@ -1459,8 +1460,12 @@ pub(crate) fn lifecycle(
             {
                 target
             } else {
-                navigation.destination(feet, target - Vec3::Y * target_center, &access)
-                    + Vec3::Y * half_height
+                navigation.walk_destination(
+                    feet,
+                    target - Vec3::Y * target_center,
+                    refresh.then_some(zombie.destination - Vec3::Y * half_height),
+                    &access,
+                ) + Vec3::Y * half_height
             };
         }
         let step = if ignored || zombie.action == EnemyAnimation::Attack {
