@@ -614,6 +614,21 @@ fn replenish(
         }
     }
 }
+#[derive(bevy::ecs::query::QueryData)]
+pub(crate) struct EquipmentLocks {
+    reserved: Has<crate::actions::HandReservation>,
+    stomp: Has<crate::robots::StompReaction>,
+    transit: Has<crate::robots::RobotTransit>,
+    rescue: Has<crate::tank::TankRescue>,
+    equipment: &'static crate::crafting::BuildableInventory,
+}
+
+impl EquipmentLocksItem<'_, '_> {
+    pub(crate) fn active(&self) -> bool {
+        self.reserved || self.stomp || self.transit || self.rescue || self.equipment.shield_held
+    }
+}
+
 pub(crate) fn throw_input(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -630,10 +645,7 @@ pub(crate) fn throw_input(
         &crate::mines::MineInventory,
         &mut TacticalInventory,
         Has<crate::perks::PerkDrinking>,
-        Has<crate::actions::HandReservation>,
-        Has<crate::robots::StompReaction>,
-        Has<crate::robots::RobotTransit>,
-        Has<crate::tank::TankRescue>,
+        EquipmentLocks,
         &crate::movement::MotionFeedback,
     )>,
     mut evidence: ResMut<EquipmentEvidence>,
@@ -649,18 +661,17 @@ pub(crate) fn throw_input(
         mines,
         mut tactical,
         drinking,
-        reserved,
-        stomp,
-        robot_transit,
-        tank_rescue,
+        locks,
         feedback,
     ) in &mut players
     {
         let standing = health.state() == LifeState::Standing;
-        if reserved || stomp || robot_transit || tank_rescue {
+        if locks.active() {
             lethal.cancel();
+            lethal.held = input.grenade_held;
             if let Some(tactical) = tactical.0.as_mut() {
                 tactical.cancel();
+                tactical.held = input.tactical_held;
             }
             continue;
         }
