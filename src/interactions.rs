@@ -236,6 +236,35 @@ fn suppress_focus(
         focus.rejection = None;
     }
 }
+#[test]
+fn both_starting_exits_can_be_bought_with_the_solo_starting_points() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut exits = 0;
+    for site in &game.content.interactions {
+        let InteractionAction::Door { connection, price } = &site.action else {
+            continue;
+        };
+        if !connection.0.contains(".zone_start_") {
+            continue;
+        }
+        let mut session = Session {
+            points: 499,
+            ..default()
+        };
+        assert_eq!(
+            session.purchase(*price, || Ok(())),
+            Err(InteractionRejection::InsufficientPoints)
+        );
+        assert_eq!(session.points, 499);
+        session.points = 500;
+        session.purchase(*price, || Ok(())).unwrap();
+        assert_eq!((session.points, session.spent), (0, 500));
+        exits += 1;
+    }
+    assert_eq!(exits, 2);
+}
+
 fn assemble(
     mut commands: Commands,
     definition: Res<GameDefinition>,
@@ -637,7 +666,7 @@ pub(crate) fn interact(
         }
         return;
     }
-    if let InteractionAction::Door { connection, .. } = &usable.source.action {
+    if let InteractionAction::Door { connection, price } = &usable.source.action {
         let Some(native_trigger) = native_trigger else {
             return;
         };
@@ -656,11 +685,6 @@ pub(crate) fn interact(
             .source
             .get("targetname")
             .is_some_and(|name| name == "zombie_debris");
-        let price = source
-            .source
-            .get("zombie_cost")
-            .and_then(|cost| cost.parse::<u32>().ok())
-            .unwrap_or(1000);
         focus.hold_seconds = 0.;
         focus.prompt = if usable.source.hidden_prompt {
             String::new()
@@ -677,7 +701,7 @@ pub(crate) fn interact(
         focus.latched = true;
         focus.progress = 0.;
 
-        match session.purchase(price, || {
+        match session.purchase(*price, || {
             access
                 .unlock(&definition, connection)
                 .map_err(|()| InteractionRejection::Unavailable)
