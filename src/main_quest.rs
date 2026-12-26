@@ -259,7 +259,7 @@ fn progress(
     mut quest: ResMut<MainQuest>,
     mut strikes: MessageReader<crate::tablets::BeaconStrike>,
     mut deaths: MessageReader<crate::damage::EnemyDeath>,
-    mut drones: Query<(Entity, &mut crate::buildables::Drone, &Transform)>,
+    mut drones: Query<(Entity, &mut crate::buildables::Drone, &Transform, &Vitality)>,
     panzers: Query<(&crate::panzer::Panzer, &Vitality, &Transform)>,
     mut buildables: ResMut<crate::buildables::BuildableState>,
     game: Res<crate::assets::GameDefinition>,
@@ -401,7 +401,12 @@ fn progress(
             Vec3::new(-79.4512, 6.9088, -28.2448),
             Vec3::new(-79.4512, 0.2032, -28.2448),
         ];
-        for (entity, mut drone, pose) in &mut drones {
+        for (entity, mut drone, pose, health) in &mut drones {
+            if health.state() != LifeState::ActorAlive {
+                state.drone_step = None;
+                state.drone_pause = 0.;
+                continue;
+            }
             if state.drone_step.is_none()
                 && (pose.translation - path[0]).xz().length_squared() < 12.7_f32.powi(2)
             {
