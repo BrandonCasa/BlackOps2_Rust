@@ -58,7 +58,7 @@ def preparation(run):
     run.check(placed["direction"][2] < -0.98, "The Trample Steam didn't face the intended lane")
     def device(s):
         return next(d for d in s["devices"] if d["entity"] == placed["entity"])
-    run.wait(lambda s: device(s)["phase"] == "Ready", seconds=9)
+    run.wait(lambda s: device(s)["phase"] == "Ready" or device(s)["passenger_launch"] is not None, seconds=10)
     run.capture("spring_armed")
     for _ in range(4):
         state = run.state()
@@ -341,15 +341,28 @@ def _generators(run, stations):
 def _flings(run):
     start = progress = run.state()["control"]["simulation_seconds"]
     previous = 0
-    for visit in range(12):
+    for visit in range(24):
         state = run.state()
         if quest(state)["stage"] != "Launchers":
             break
-        station = _station(run, visit % 4)
+        targets = [e["position"] for e in state["enemies"] if e["life"] == "ActorAlive"]
+        stations = [s for s in quest(state)["stations"] if s["side"] == run.side]
+        def distance(site):
+            x, y, z = site["position"]
+            return min((math.dist((x, y + 0.9, z), t) for t in targets), default=0)
+        stations.sort(key=distance)
+        station = stations[visit % len(stations)] if visit % 3 else stations[0]
         x, y, z = station["position"]
         dx, _, dz = station["forward"]
-        for radius in (1.38, 1.75, -1.44, -1.87):
-            feet = [x + radius * dx, y + 0.19, z + radius * dz]
+        x, z = x - 0.381 * dx, z - 0.381 * dz
+        lanes = [(dx, dz), (-dx, -dz), (dz, -dx), (-dz, dx)]
+        if targets:
+            tx, _, tz = min(targets, key=lambda p: math.dist((x, y + 0.9, z), p))
+            length = math.hypot(x - tx, z - tz)
+            if length > 0.3:
+                lanes.insert(0, ((x - tx) / length, (z - tz) / length))
+        for a, b in lanes:
+            feet = [x + 1.43 * a, y + 0.19, z + 1.43 * b]
             if run.client.send(dict(op="teleport", feet=feet), allow_rejection=True,
                                label="Draw zombies across a launch lane")["phase"] == "executed":
                 break
@@ -365,7 +378,7 @@ def _flings(run):
                 break
             if q["launched"] != previous:
                 progress, previous = now, q["launched"]
-            if now - progress > 45 or now - start > 720:
+            if now - progress > 24 or now - start > 720:
                 break
             if q["positioned"] < 4:
                 for i in range(4):
@@ -415,6 +428,53 @@ def _tower(run):
                 achievements=finish["achievements"], fireworks=q["fireworks"])
 
 
+def _whos_who(run):
+    before = run.state()
+    owned = set(before["player"]["perks"])
+    run.check("perk.whos_who" in owned, "Missing Who's Who after the tower reward")
+    for _ in range(18):
+        alive = [e for e in before["enemies"] if e["emerged"] and e["life"] == "ActorAlive"]
+        if alive:
+            break
+        run.client.input(120, label="Wait for an attacker")
+        before = run.state()
+    run.check(alive, "No living zombie to test Who's Who")
+    # Draw a real melee attack on a supported floor where the body can be recovered.
+    for enemy in sorted(alive, key=lambda e: math.dist(before["player"]["feet"], e["position"])):
+        try:
+            run.stage(enemy["position"])
+        except ValidationFailure as exc:
+            if not str(exc).startswith("No reachable staging floor"):
+                raise
+            continue
+        break
+    else:
+        raise ValidationFailure("No supported floor near a zombie")
+    initial = run.state()
+    run.client.send(dict(op="assist", god=False, ammo=False, doors=False, points=initial["round"]["points"]),
+                    label="Allow a lethal attack")
+    down = run.wait(lambda s: s["player"]["life"] == "Downed", seconds=40)
+    run.client.send(dict(op="assist", god=True, ammo=False, doors=False, points=down["round"]["points"]),
+                    label="Protect the player during the recovery attempt")
+    ghost = run.wait(lambda s: s["whos_who"]["active"] and s["player"]["life"] == "Standing", seconds=7)
+    run.check(ghost["player"]["weapon"] == "weapon.m1911_zm" and not ghost["player"]["perks"],
+              "Wrong temporary Who's Who loadout")
+    run.check(ghost["whos_who"]["body"] is not None and ghost["whos_who"]["remaining"] > 0,
+              "Missing body or revive window")
+    run.capture("whos_who_waypoint")
+    body = run.find(lambda s: s["prompt"] == "revive yourself")
+    run.check(body["seconds"] == 3, "Wrong revive duration")
+    restored = run.use(body)
+    run.check(not restored["whos_who"]["active"] and restored["whos_who"]["body"] is None,
+              "Revive left the temporary body active")
+    run.check("ZM_DLC1_IM_MY_OWN_BEST_FRIEND" in restored["achievements"], "Self-revive did not register")
+    run.check(set(restored["player"]["perks"]) == owned - {"perk.whos_who"}, "Wrong restored perks")
+    run.check(restored["player"]["inventory"] == initial["player"]["inventory"], "Lost the original weapons")
+    run.capture("whos_who_revived")
+    return dict(body=body["position"], seconds=body["seconds"], perks=restored["player"]["perks"],
+                inventory=restored["player"]["inventory"], achievements=restored["achievements"])
+
+
 def finale(run):
     branch = _resurrection(run) if run.side == "maxis" else _spin(run)
     run.check(quest(run.state())["side"] == run.side, "Wrong branch after the dragon spheres")
@@ -422,4 +482,7 @@ def finale(run):
     run.check(quest(run.state())["positioned"] == len(set(stations)) == 4, "Missing Trample Steam")
     run.capture("four_trample_steams")
     launch = _generators(run, stations) if run.side == "maxis" else _flings(run)
-    return dict(branch=branch, stations=stations, launch=launch, tower=_tower(run))
+    evidence = dict(branch=branch, stations=stations, launch=launch, tower=_tower(run))
+    if run.side == "maxis":
+        evidence["whos_who"] = _whos_who(run)
+    return evidence

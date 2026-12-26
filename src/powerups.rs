@@ -452,7 +452,11 @@ fn drop_powerups(
     }
     for EnemyDeath(receipt) in deaths.read() {
         if enemies.get(receipt.impact.target).is_ok_and(|(_, kind)| {
-            kind.is_some_and(|kind| *kind == crate::rounds::PopulationKind::GeneratorDefender)
+            kind.is_some_and(|kind| {
+                *kind == crate::rounds::PopulationKind::GeneratorDefender
+                    || (*kind == crate::rounds::PopulationKind::Special
+                        && definition.map == crate::maps::MapId::DieRise)
+            })
         }) {
             continue;
         }

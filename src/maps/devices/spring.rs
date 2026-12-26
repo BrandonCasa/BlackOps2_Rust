@@ -33,8 +33,10 @@ pub(super) fn operate(
         &mut Transform,
         &mut Mobility,
         &Vitality,
+        &Collider,
     )>,
-    zombies: Query<(Entity, &Transform, &Vitality), (With<Zombie>, Without<Player>)>,
+    zombies: Query<(Entity, &Transform, &Vitality, &Collider), (With<Zombie>, Without<Player>)>,
+    mut trigger: Local<Option<Collider>>,
     mut damage: ResMut<DamageQueue>,
     mut launched: MessageWriter<Launched>,
     spatial: SpatialQuery,
@@ -64,22 +66,29 @@ pub(super) fn operate(
         if d.paired {
             continue;
         }
-        let touching = |point: Vec3, radius: f32| {
-            let delta = t.rotation.inverse() * (point - origin) / INCH;
-            delta.y >= -16.
-                && delta.y <= 32.
-                && (delta.xz().abs() - Vec2::splat(24.))
-                    .max(Vec2::ZERO)
-                    .length_squared()
-                    <= radius * radius
+        let shape =
+            trigger.get_or_insert_with(|| Collider::cuboid(48. * INCH, 32. * INCH, 48. * INCH));
+        let center = t.transform_point(Vec3::new(-15., 16., 0.) * INCH);
+        let touching = |pose: &Transform, actor: &Collider| {
+            avian3d::collision::collider::contact_query::intersection_test(
+                shape,
+                center,
+                t.rotation,
+                actor,
+                pose.translation,
+                pose.rotation,
+            )
+            .unwrap_or(false)
         };
         let forward = t.rotation * Vec3::X;
         let velocity = (forward * 0.5 + Vec3::Y * 60f32.to_radians().sin()) * 1024. * INCH;
         let mut passenger = false;
         let mut triggered = false;
-        for (actor, mut player, mut body, mut mobility, hp) in &mut players {
+        for (actor, mut player, mut body, mut mobility, hp, collider) in &mut players {
             let feet = body.translation - Vec3::Y * player.height * 0.5;
-            if !touching(feet, 15.) || hp.state() != LifeState::Standing || player.velocity.y > 0.5
+            if !touching(&body, collider)
+                || hp.state() != LifeState::Standing
+                || player.velocity.y > 0.5
             {
                 continue;
             }
@@ -116,8 +125,8 @@ pub(super) fn operate(
                 velocity,
             });
         }
-        for (actor, pose, hp) in &zombies {
-            if !touching(pose.translation, 15.) || hp.state() != LifeState::ActorAlive {
+        for (actor, pose, hp, collider) in &zombies {
+            if !touching(pose, collider) || hp.state() != LifeState::ActorAlive {
                 continue;
             }
             let amount = hp.current().unwrap_or_default().saturating_add(666);

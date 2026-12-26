@@ -527,6 +527,28 @@ impl Zombie {
         self.eye_spawn = eyes::EyeSpawn::Dug;
         self
     }
+    pub(crate) fn scripted_traverse(
+        &mut self,
+        origin: Vec3,
+        rotation: Quat,
+        alias: &str,
+        profile: &crate::origins::content::EnemyTraversalDefinition,
+    ) {
+        let [_, x, y, z] = *profile
+            .motion
+            .last()
+            .expect("scripted motion has a landing");
+        self.traversal = Some(TraversalMotion {
+            start: origin,
+            end: origin + rotation * Vec3::new(x, y, z),
+            alias: alias.into(),
+            rotation,
+            profile: 0,
+        });
+        self.traversal_clip = profile.animation.0.rsplit('.').next().map(str::to_owned);
+        self.transition(EnemyAnimation::Traverse);
+    }
+
     pub(crate) fn dug(mut self) -> Self {
         self.eye_spawn = eyes::EyeSpawn::Dug;
         self

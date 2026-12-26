@@ -111,7 +111,9 @@ def enemies(level):
                 catalog["animations"].append(dict(
                     id=anim, path=entry["animation_path"], skeleton=presentation["id"],
                     seconds=track["frames"] / track["fps"], looping=track.get("looped", False),
-                    notifications=[]))
+                    notifications=[dict(event=event, seconds=frame / track["fps"])
+                                   for event, frame in track["notetracks"]]
+                    if special == "leaper" else []))
         if special == "basic":
             roster = variants(level.zone, models)
         else:
@@ -143,6 +145,15 @@ def enemies(level):
                     continue
                 traversals[path] = [dict(animation=animation(n), seconds=lengths(tracks[n])["duration"],
                                          motion=motion(tracks[n])) for n in names if n in by_model[body]]
+            if special == "leaper":
+                entrances = {(state if alias is None else "leap_" + alias): clip
+                             for state, definition in states.items()
+                             if state.startswith(("zm_wall_", "zm_spawn_elevator_", "zm_building_leap"))
+                             for alias, clip in definition["clips"]}
+                for key, clip in entrances.items():
+                    track = tracks[clip]
+                    traversals[key] = [dict(animation=animation(clip),
+                                            seconds=lengths(track)["duration"], motion=motion(track))]
             actions = dict(idle=first("idle", "player_idle", "chamber_idle", "move_walk", "move_super_sprint"),
                            walk=first("move_walk", "move_super_sprint"),
                            run=first("move_run", "move_super_sprint"),
@@ -161,6 +172,9 @@ def enemies(level):
                          locomotion_states=locomotion, combat_states=combat, traversals=traversals,
                          animation_actions={k: v for k, v in actions.items() if v},
                          hit_regions=list(hit_regions(root, body, regions)))
+            if special == "leaper":
+                enemy.update(health=400, damage=30,
+                             physics=dict(radius=15 * INCH, height=24 * INCH, crawler_height=24 * INCH))
             if head:
                 enemy["parts"].append(dict(presentation="actor." + head,
                                            socket="j_spine4", root_joint="j_spine4"))

@@ -16,6 +16,7 @@ use crate::{
 use avian3d::prelude::Collider;
 
 mod awards;
+mod leapers;
 mod sliquifier;
 mod tower;
 pub(crate) mod whos_who;
@@ -27,6 +28,7 @@ impl bevy::app::Plugin for Plugin {
             return;
         }
         awards::install(app);
+        leapers::install(app);
         whos_who::install(app);
         app.add_plugins((sliquifier::Plugin, tower::Plugin));
         app.add_systems(
@@ -582,6 +584,7 @@ fn follow(
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     use serde_json::json;
     awards::inspect(world, result);
+    leapers::inspect(world, result);
     whos_who::inspect(world, result);
     sliquifier::inspect(world, result);
     tower::inspect(world, result);

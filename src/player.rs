@@ -162,6 +162,7 @@ fn spawn_player(
         ),
         Transform::from_translation(Vec3::from_array(spawn) + Vec3::Y * (height * 0.5)),
         PreviousEye(Vec3::from_array(spawn) + Vec3::Y * definition.tuning.eye_height),
+        Visibility::Inherited,
         Name::new("Player"),
     ));
 }

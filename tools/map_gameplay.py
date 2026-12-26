@@ -331,7 +331,8 @@ class Scenario:
             target = row.get("targetname", "")
             visual = target not in ("atd2_marker_lit", "elevator_dragon_lit", "sq_lantern_symbol")
             solid = (target not in doors and target not in ("elevator_delete", "elevator_mantle",
-                     "ghost_zone_door_clip", "reactor_core_stairs_blocker", "atd2_marker_lit")
+                     "ghost_zone_door_clip", "reactor_core_stairs_blocker", "atd2_marker_lit",
+                     "zombie_traversal_clip", "leaper_traversal_clip", "leaper_clip")
                      and row.get("script_noteworthy") != "atd2_marker_unlit"
                      and not target.startswith("elevator_"))
             if self.key == "tranzit" and target in (
