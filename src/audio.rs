@@ -1385,13 +1385,7 @@ fn play(
             continue;
         };
         if native.channel == Channel::Music && request.alias.starts_with("mus_zombie_") {
-            if music.0.is_some()
-                || generators.raid_active
-                    && !matches!(
-                        request.alias.as_str(),
-                        "mus_zombie_dog_start" | "mus_zombie_dog_end"
-                    )
-            {
+            if music.0.is_some() || generators.raid_active && !allowed_during_raid(&request.alias) {
                 commands.entity(entity).try_despawn();
                 events.write(PlaybackEvent {
                     entity,
@@ -1853,6 +1847,22 @@ pub(crate) fn stop(
     *ducks = NativeDucks::default();
     *subtitle = Subtitle::default();
 }
+// A generator raid can still be active when the player dies.
+fn allowed_during_raid(alias: &str) -> bool {
+    matches!(
+        alias,
+        "mus_zombie_dog_start" | "mus_zombie_dog_end" | "mus_zombie_game_over"
+    )
+}
+
+#[test]
+fn raids_suppress_round_cues_but_allow_game_over() {
+    assert!(allowed_during_raid("mus_zombie_game_over"));
+    assert!(allowed_during_raid("mus_zombie_dog_start"));
+    assert!(allowed_during_raid("mus_zombie_dog_end"));
+    assert!(!allowed_during_raid("mus_zombie_round_start"));
+}
+
 fn game_over(mut commands: Commands, game: Option<Res<GameDefinition>>) {
     if game.is_some_and(|g| g.audio.aliases.contains_key("mus_zombie_game_over")) {
         emit(
