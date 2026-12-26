@@ -15,7 +15,9 @@ use bevy::{prelude::*, world_serialization::WorldInstanceReady};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod eyes;
 mod gibs;
+mod leg_skins;
 pub(crate) mod ragdoll;
+pub(crate) use leg_skins::{ActorSkin, model_owner};
 pub(crate) use ragdoll::{RagdollBullet, RagdollCollisionHooks, RagdollExplosion};
 
 pub(crate) fn reset(world: &mut World) {
@@ -66,6 +68,120 @@ pub(crate) fn resolve_floor_overlap(
         .shape_intersections(shape, supported, Quat::IDENTITY, filter)
         .is_empty()
         .then_some(supported)
+}
+
+fn actor_grounded(
+    slide: &MoveAndSlide,
+    shape: &Collider,
+    center: Vec3,
+    half_height: f32,
+    filter: &SpatialQueryFilter,
+    tuning: &crate::origins::Tuning,
+) -> bool {
+    let feet = center - Vec3::Y * half_height;
+    let query = &slide.spatial_query;
+    if query
+        .cast_ray(feet + Vec3::Y * 0.1, Dir3::NEG_Y, 0.25, false, filter)
+        .is_some_and(|hit| hit.normal.y > 0.65)
+    {
+        return true;
+    }
+
+    // The front of the hull can rest on a short tread while the center
+    // ray still points at the lower floor. Keep step-up available there.
+    query
+        .cast_shape(
+            shape,
+            center,
+            Quat::IDENTITY,
+            Dir3::NEG_Y,
+            &ShapeCastConfig::from_max_distance(tuning.physics.ground_probe),
+            filter,
+        )
+        .and_then(|hit| {
+            crate::movement::physics::walkable_surface(
+                slide,
+                hit.entity,
+                hit.point1,
+                hit.normal1,
+                filter,
+                &tuning.physics,
+            )
+        })
+        .is_some_and(|(_, height)| {
+            height - feet.y <= tuning.step_height + tuning.physics.skin_width
+        })
+}
+
+#[test]
+fn ice_stairs_support_the_front_of_a_zombie_hull() {
+    use bevy::ecs::system::RunSystemOnce;
+    use std::time::Duration;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        PhysicsPlugins::new(PostUpdate),
+        bevy::asset::AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+    ))
+    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f32(1. / 64.),
+    ));
+    app.finish();
+
+    // Cross-section of the ice tunnel approach at node 1444. The first
+    // tread is 12 inches deep and both rises are 8 inches.
+    for (z, depth, top) in [(1., 2., 0.), (0.1524, 0.3048, 0.2032), (-1., 2., 0.4064)] {
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(4., 0.2032, depth),
+            Transform::from_xyz(0., top - 0.1016, z),
+        ));
+    }
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(|slide: MoveAndSlide, query: SpatialQuery| {
+            let tuning = crate::origins::Tuning::default();
+            let filter = crate::environment::actor_solids([]);
+            let shape = Collider::cuboid(0.762, 1.8288, 0.762);
+            let feet = Vec3::new(0., 0.2032 + tuning.physics.skin_width, 0.39);
+            let center = feet + Vec3::Y * 0.9144;
+            assert!(
+                query
+                    .cast_ray(feet + Vec3::Y * 0.1, Dir3::NEG_Y, 0.25, false, &filter)
+                    .is_none()
+            );
+            let grounded = actor_grounded(&slide, &shape, center, 0.9144, &filter, &tuning);
+            assert!(grounded);
+            assert!(!actor_grounded(
+                &slide,
+                &shape,
+                center + Vec3::Y,
+                0.9144,
+                &filter,
+                &tuning
+            ));
+            let moved = crate::player::slide_character(
+                &slide,
+                &query,
+                crate::player::MotionShape {
+                    collider: &shape,
+                    radius: 0.381,
+                    step_height: tuning.step_height,
+                    grounded,
+                },
+                center,
+                Vec3::new(0., -tuning.gravity / 64., -1.),
+                Duration::from_secs_f32(1. / 64.),
+                &filter,
+            );
+            assert!(moved.position.y > center.y + 0.15);
+            assert!(moved.position.z < center.z);
+        })
+        .unwrap();
 }
 
 fn melee_facing(rotation: Quat, delta: Vec3, continuing: bool) -> bool {
@@ -144,7 +260,8 @@ fn native_bounds(
     CustomPositionIntegration,
     crate::hit_regions::Hitboxes,
     crate::combat_effects::Wounds,
-    eyes::ActorEyes
+    eyes::ActorEyes,
+    crate::lures::LureTarget
 )]
 pub struct Zombie {
     pub definition: ContentId,
@@ -171,7 +288,7 @@ pub struct Zombie {
     lure: Option<Entity>,
     last_target: Vec3,
     route_revision: u32,
-    stuck: f32,
+    stuck: Option<(Vec2, f32)>,
     traversal: Option<TraversalMotion>,
     traversal_clip: Option<String>,
     landing: f32,
@@ -197,7 +314,7 @@ impl Zombie {
         self.tear = None;
         self.barrier_action = None;
         self.barrier_post = None;
-        self.stuck = 0.;
+        self.stuck = None;
         self.stunned = 0.;
         self.landing = 0.;
         self.barrier_wait = 0.;
@@ -235,7 +352,7 @@ impl Zombie {
             lure: None,
             last_target: position,
             route_revision: u32::MAX,
-            stuck: 0.,
+            stuck: None,
             traversal: None,
             traversal_clip: None,
             landing: 0.,
@@ -253,16 +370,19 @@ impl Zombie {
         self.traversal.is_some() || self.tear.is_some() || self.barrier_action.is_some()
     }
     pub(crate) fn needs_reroute(&mut self, before: Vec3, after: Vec3, dt: f32) -> bool {
-        self.stuck = if before.xz().distance_squared(after.xz()) < (0.05 * dt).powi(2) {
-            self.stuck + dt
-        } else {
-            0.
-        };
-        if self.stuck > 1. {
-            self.stuck = 0.;
-            return true;
+        // Measure net travel over the stall interval. A small shove from the
+        // crowd each frame can otherwise keep a blocked walker moving in place.
+        let (origin, elapsed) = self.stuck.get_or_insert((before.xz(), 0.));
+        if origin.distance_squared(after.xz()) >= 0.05_f32.powi(2) {
+            self.stuck = None;
+            return false;
         }
-        false
+        *elapsed += dt;
+        if *elapsed < 1. {
+            return false;
+        }
+        self.stuck = None;
+        true
     }
     pub fn completed_emerging(&self) -> bool {
         !self.scripted_motion()
@@ -549,6 +669,30 @@ impl Zombie {
         }
     }
 }
+
+#[test]
+fn blocked_zombies_repath_despite_small_crowd_shoves() {
+    let mut zombie = Zombie::new(
+        Vec3::ZERO,
+        ContentId("enemy.zombie".into()),
+        crate::rounds::Gait::Walk,
+    );
+    for i in 0..64 {
+        let a = Vec3::X * (i % 2) as f32 * 0.006;
+        let b = Vec3::X * ((i + 1) % 2) as f32 * 0.006;
+        assert_eq!(zombie.needs_reroute(a, b, 1. / 64.), i == 63);
+    }
+    let mut p = Vec3::ZERO;
+    for i in 0..256 {
+        // Slow root motion with pauses still makes real progress.
+        let next = if i % 2 == 0 { p + Vec3::Z * 0.004 } else { p };
+        assert!(!zombie.needs_reroute(p, next, 1. / 64.));
+        p = next;
+    }
+    zombie.resume_after_physics();
+    assert!(!zombie.needs_reroute(p, p, 0.99));
+}
+
 struct BoardTear {
     barrier: ContentId,
     board: usize,
@@ -603,6 +747,23 @@ struct TraversalMotion {
     profile: usize,
 }
 impl TraversalMotion {
+    fn ground_endpoints(
+        &mut self,
+        launch: Vec3,
+        half_height: f32,
+        clearance: f32,
+        sample_floor: impl FnOnce(Vec3) -> Option<f32>,
+    ) {
+        // Native negotiation markers are elevated. Start at the actor's
+        // actual pose and land on the floor under the destination marker.
+        // Keep the existing endpoint if a safe surface cannot be found.
+        self.start = launch;
+        let marker = self.end - Vec3::Y * half_height;
+        if let Some(distance) = sample_floor(marker) {
+            self.end.y += clearance - distance;
+        }
+    }
+
     fn position(
         &self,
         profile: &crate::origins::content::EnemyTraversalDefinition,
@@ -661,6 +822,43 @@ impl ActorRig {
             .flatten()
     }
 }
+
+#[test]
+fn scaffold_motion_starts_and_ends_at_the_supported_body_height() {
+    let half_height = 0.9144;
+    let skin = 0.00635;
+    let profile = crate::origins::content::EnemyTraversalDefinition {
+        animation: ContentId("scaffold".into()),
+        seconds: 1.,
+        motion: vec![[0.; 4], [0.5, 0.9, 1.3, 0.], [1., 1.7, 0.7, 0.2]],
+    };
+    // Native markers and sampled floors at Pack-a-Punch, east and west.
+    for (start_y, floor_y, end_y, landing_y) in [
+        (8.8392, 7.2644, 8.9408, 8.2804),
+        (8.55726, 7.3152, 8.8392, 8.2296),
+    ] {
+        let mut motion = TraversalMotion {
+            start: Vec3::Y * (start_y + half_height),
+            end: Vec3::new(0., end_y + half_height, -2.2352),
+            alias: "zm_scaffold_72".into(),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            profile: 0,
+        };
+        let launch = Vec3::new(0.1, floor_y + skin + half_height, 0.3);
+        motion.ground_endpoints(launch, half_height, skin, |marker| {
+            assert!(marker.abs_diff_eq(Vec3::new(0., end_y, -2.2352), 0.0001));
+            Some(marker.y - landing_y)
+        });
+        assert_eq!(motion.position(&profile, 0.), launch);
+        let landing = motion.position(&profile, 1.);
+        assert!(landing.abs_diff_eq(
+            Vec3::new(0., landing_y + skin + half_height, -2.2352),
+            0.0001
+        ));
+        assert!(motion.position(&profile, 0.5).y > landing.y);
+    }
+}
+
 #[derive(Component)]
 struct PartialRoot;
 #[derive(Component)]
@@ -678,8 +876,10 @@ pub(crate) struct EnemyAnimationPlayback;
 pub struct EnemyPlugin;
 impl Plugin for EnemyPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(crate::session::SessionTeardown, reset);
         ragdoll::plugin(app);
         gibs::plugin(app);
+        leg_skins::plugin(app);
         app.add_systems(Update, eyes::update.run_if(in_state(GameState::Playing)))
             .add_systems(
                 FixedUpdate,
@@ -861,7 +1061,6 @@ pub(crate) fn lifecycle(
     definition: Res<GameDefinition>,
     mut navigation: ResMut<Navigation>,
     access: Res<crate::access::ZoneAccess>,
-    attractions: Res<crate::lures::Attractions>,
     effects: (
         Res<crate::powerups::PowerupEffects>,
         ResMut<crate::gameplay::Session>,
@@ -876,6 +1075,7 @@ pub(crate) fn lifecycle(
             &Vitality,
             Has<ActorReady>,
             &mut crate::combat_effects::Wounds,
+            &crate::lures::LureTarget,
         ),
         (
             Without<Player>,
@@ -897,14 +1097,16 @@ pub(crate) fn lifecycle(
     let dt = time.delta_secs();
     let mut positions: Vec<_> = enemies
         .iter()
-        .filter(|(_, zombie, _, _, v, _, _)| {
+        .filter(|(_, zombie, _, _, v, ..)| {
             v.state() == LifeState::ActorAlive
                 && zombie.spawn_anchor.is_none()
                 && zombie.traversal.is_none()
         })
-        .map(|(e, _, t, _, _, _, _)| (e, t.translation))
+        .map(|(e, _, t, ..)| (e, t.translation))
         .collect();
-    for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds) in &mut enemies {
+    for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
+        &mut enemies
+    {
         let Some(enemy) = definition
             .content
             .enemies
@@ -1282,10 +1484,7 @@ pub(crate) fn lifecycle(
             continue;
         }
         let entrance = zombie.source_entrance.clone();
-        let lure = entrance
-            .is_none()
-            .then(|| attractions.0.get(&entity))
-            .flatten();
+        let lure = entrance.is_none().then_some(lure_target.0).flatten();
         if zombie.lure != lure.map(|l| l.bomb) {
             zombie.lure = lure.map(|l| l.bomb);
             zombie.navigation = 0.;
@@ -1447,6 +1646,7 @@ pub(crate) fn lifecycle(
             zombie.route_revision = navigation.revision;
             zombie.last_target = target;
         }
+        let refresh = zombie.navigation > 0.;
         zombie.navigation -= dt;
         if zombie.navigation <= 0. {
             zombie.navigation = 0.5;
@@ -1459,8 +1659,26 @@ pub(crate) fn lifecycle(
             {
                 target
             } else {
-                navigation.destination(feet, target - Vec3::Y * target_center, &access)
-                    + Vec3::Y * half_height
+                navigation.chase_destination(
+                    feet,
+                    target - Vec3::Y * target_center,
+                    refresh.then_some(zombie.destination - Vec3::Y * half_height),
+                    &access,
+                    |next| {
+                        let world = crate::environment::actor_solids(
+                            [entity, player_entity]
+                                .into_iter()
+                                .chain(positions.iter().map(|(e, _)| *e)),
+                        );
+                        crate::navigation::blocked_walk_turn(
+                            &query,
+                            transform.translation,
+                            next + Vec3::Y * half_height,
+                            enemy.physics.map_or(0.3, |physics| physics.radius),
+                            &world,
+                        )
+                    },
+                ) + Vec3::Y * half_height
             };
         }
         let step = if ignored || zombie.action == EnemyAnimation::Attack {
@@ -1643,13 +1861,36 @@ pub(crate) fn lifecycle(
                         % profiles.len();
                     let profile = &profiles[index];
                     let rotation = Quat::from_rotation_y(yaw);
-                    zombie.traversal = Some(TraversalMotion {
+                    let mut motion = TraversalMotion {
                         start: start + Vec3::Y * half_height,
                         end: end + Vec3::Y * half_height,
                         alias,
                         rotation,
                         profile: index,
-                    });
+                    };
+                    if zombie.source_entrance.is_none()
+                        && let Some(physics) = enemy.physics
+                    {
+                        let ground = crate::environment::actor_solids(
+                            [entity, player_entity]
+                                .into_iter()
+                                .chain(positions.iter().map(|(other, _)| *other)),
+                        );
+                        motion.ground_endpoints(
+                            transform.translation,
+                            half_height,
+                            definition.tuning.physics.skin_width,
+                            |marker| {
+                                query
+                                    .cast_ray(marker, Dir3::NEG_Y, physics.height, false, &ground)
+                                    .filter(|hit| {
+                                        hit.normal.y >= definition.tuning.physics.ground_normal_min
+                                    })
+                                    .map(|hit| hit.distance)
+                            },
+                        );
+                    }
+                    zombie.traversal = Some(motion);
                     zombie.traversal_clip =
                         profile.animation.0.rsplit('.').next().map(str::to_owned);
                     zombie.transition(EnemyAnimation::Traverse);
@@ -1748,8 +1989,14 @@ pub(crate) fn lifecycle(
             transform.rotation = Quat::from_rotation_y((-direction.z).atan2(direction.x));
         }
         let filter = crate::environment::actor_solids([entity]);
-        let support = query.cast_ray(feet + Vec3::Y * 0.1, Dir3::NEG_Y, 0.25, false, &filter);
-        let grounded = support.is_some_and(|h| h.normal.y > 0.65);
+        let grounded = actor_grounded(
+            &slide,
+            shape,
+            transform.translation,
+            half_height,
+            &filter,
+            &definition.tuning,
+        );
         let before = transform.translation;
         let result = crate::player::slide_character(
             &slide,
@@ -1790,7 +2037,7 @@ pub(crate) fn lifecycle(
                 zombie.navigation = 0.5;
             }
         } else {
-            zombie.stuck = 0.;
+            zombie.stuck = None;
             if zombie.action != EnemyAnimation::Attack {
                 zombie.transition(EnemyAnimation::Idle);
             }
@@ -1902,7 +2149,7 @@ fn corpses(
             .and_then(|pelvis| positions.get(pelvis).ok())
             .map_or(fallback, |p| p.0)
     };
-    for (entity, zombie, _, wounds, pose, _, _, corpse, physical, _) in enemies.iter() {
+    for (entity, zombie, _, _, pose, _, _, corpse, physical, _) in enemies.iter() {
         if let Some(corpse) = corpse
             && let Some(enemy) = definition
                 .content
@@ -1915,7 +2162,7 @@ fn corpses(
                 entity,
                 location(
                     physical,
-                    pose.translation - body_center(enemy, wounds.crawler),
+                    pose.translation - body_center(enemy, zombie.crawler),
                 ),
             ));
         }
@@ -2088,7 +2335,7 @@ fn corpses(
                 entity,
                 location(
                     physical,
-                    pose.translation - body_center(enemy, wounds.crawler),
+                    pose.translation - body_center(enemy, zombie.crawler),
                 ),
             ));
             commands
@@ -2649,6 +2896,77 @@ fn replace_distant(
     }
 }
 
+#[test]
+fn leg_wounds_keep_the_rig_at_the_existing_body_origin_until_crawler_conversion() {
+    use crate::combat_effects::{BodyGib, Wounds};
+    use std::path::Path;
+
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        enemies: Vec<EnemyDefinition>,
+    }
+    let mut game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
+    let catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/enemies.json"));
+    game.content.enemies = catalog.enemies;
+    let enemy = game
+        .content
+        .enemies
+        .iter()
+        .find(|e| e.id.0 == "enemy.zombie")
+        .unwrap();
+    let standing = body_center(enemy, false);
+    let crawling = body_center(enemy, true);
+    assert!(standing.y > crawling.y);
+    let mut app = App::new();
+    let owner = app
+        .world_mut()
+        .spawn(Zombie::new(
+            Vec3::ZERO,
+            enemy.id.clone(),
+            crate::rounds::Gait::Walk,
+        ))
+        .id();
+    let mut wounds = app.world_mut().get_mut::<Wounds>(owner).unwrap();
+    wounds.body_gib = Some(BodyGib::LeftLeg);
+    wounds.crawler = true;
+    let body = app
+        .world_mut()
+        .spawn((
+            ActorRig {
+                presentation: enemy.presentation.clone().unwrap(),
+                replacement: false,
+                primary: true,
+                owner,
+                source: default(),
+                socket: None,
+                socket_entity: None,
+                partial_root: None,
+                ready: true,
+                attached: true,
+                sockets: default(),
+            },
+            Transform::from_translation(-standing),
+            Visibility::Inherited,
+        ))
+        .id();
+    app.insert_resource(game)
+        .add_systems(Update, wounds_visibility);
+    // A lethal wound changes the death clip but never resizes the actor.
+    app.update();
+    assert_eq!(
+        app.world().get::<Transform>(body).unwrap().translation,
+        -standing
+    );
+
+    // A survivor's rig follows the smaller body once lifecycle lowers its center.
+    app.world_mut().get_mut::<Zombie>(owner).unwrap().crawler = true;
+    app.update();
+    assert_eq!(
+        app.world().get::<Transform>(body).unwrap().translation,
+        -crawling
+    );
+}
+
 fn wounds_visibility(
     game: Res<GameDefinition>,
     mut rigs: Query<(
@@ -2676,9 +2994,14 @@ fn wounds_visibility(
         }) {
             continue;
         }
+        let left = wounds.lost_leg(true);
+        let right = wounds.lost_leg(false);
         for (disabled, region) in [
             (wounds.headless, crate::weapons::HitRegion::Head),
-            (wounds.crawler, crate::weapons::HitRegion::Leg),
+            (left, crate::weapons::HitRegion::LeftLowerLeg),
+            (left, crate::weapons::HitRegion::LeftFoot),
+            (right, crate::weapons::HitRegion::RightLowerLeg),
+            (right, crate::weapons::HitRegion::RightFoot),
             (wounds.left_arm, crate::weapons::HitRegion::LeftArm),
             (wounds.right_arm, crate::weapons::HitRegion::RightArm),
         ] {
@@ -2747,22 +3070,17 @@ fn wounds_visibility(
                     hit_rig.active = *visibility != Visibility::Hidden;
                 }
             }
-            if wounds.crawler && rig.socket.is_none() {
-                pose.translation.y = zombie
-                    .and_then(|zombie| {
-                        game.content
-                            .enemies
-                            .iter()
-                            .find(|enemy| enemy.id == zombie.definition)
-                    })
-                    .map_or(-0.35, |enemy| -body_center(enemy, true).y);
+            // Body wounds also select a missing-leg death clip. Only lifecycle
+            // changes the actor's center, and it never converts a dead zombie.
+            if zombie.is_some_and(Zombie::crawler) && rig.socket.is_none() {
+                pose.translation.y = enemy.map_or(-0.35, |enemy| -body_center(enemy, true).y);
             }
         }
     }
 }
 fn wounded_joints(
     game: Res<GameDefinition>,
-    rigs: Query<&ActorRig>,
+    rigs: Query<&ActorRig, Without<leg_skins::Applied>>,
     actors: Query<(&crate::combat_effects::Wounds, Option<&Zombie>)>,
     mut joints: Query<&mut Transform>,
 ) {
@@ -2781,8 +3099,10 @@ fn wounded_joints(
         for (lost, name) in [
             (wounds.left_arm, "j_shoulder_le"),
             (wounds.right_arm, "j_shoulder_ri"),
-            (wounds.crawler, "j_hip_le"),
-            (wounds.crawler, "j_hip_ri"),
+            // The severed pieces begin at the knee. Keep the thigh and the
+            // intact side available to animation and the ragdoll handoff.
+            (wounds.lost_leg(true), "j_knee_le"),
+            (wounds.lost_leg(false), "j_knee_ri"),
         ] {
             if lost
                 && let Some(entity) = rig.sockets.get(name)
@@ -2790,6 +3110,88 @@ fn wounded_joints(
             {
                 pose.scale = Vec3::ZERO;
             }
+        }
+    }
+}
+
+#[test]
+fn fallback_gibs_remove_only_the_selected_lower_legs() {
+    use crate::combat_effects::{BodyGib, Wounds};
+    use crate::weapons::HitRegion::{
+        LeftFoot, LeftLowerLeg, LeftUpperLeg, Leg, RightFoot, RightLowerLeg, RightUpperLeg,
+    };
+
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut app = App::new();
+    app.insert_resource(game)
+        .add_systems(Update, (wounds_visibility, wounded_joints).chain());
+    for (gib, left, right) in [
+        (BodyGib::LeftLeg, true, false),
+        (BodyGib::RightLeg, false, true),
+        (BodyGib::NoLegs, true, true),
+        (BodyGib::Guts, false, false),
+    ] {
+        let owner = app
+            .world_mut()
+            .spawn(Zombie::new(
+                Vec3::ZERO,
+                ContentId("enemy.fallback".into()),
+                crate::rounds::Gait::Walk,
+            ))
+            .id();
+        let mut wounds = app.world_mut().get_mut::<Wounds>(owner).unwrap();
+        wounds.body_gib = Some(gib);
+        wounds.crawler = left || right;
+        let [hip_left, hip_right, knee_left, knee_right] =
+            std::array::from_fn(|_| app.world_mut().spawn(Transform::IDENTITY).id());
+        app.world_mut().spawn((
+            ActorRig {
+                presentation: ContentId("actor.fallback".into()),
+                replacement: false,
+                primary: true,
+                owner,
+                source: default(),
+                socket: None,
+                socket_entity: None,
+                partial_root: None,
+                ready: true,
+                attached: true,
+                sockets: HashMap::from([
+                    ("j_hip_le".into(), hip_left),
+                    ("j_hip_ri".into(), hip_right),
+                    ("j_knee_le".into(), knee_left),
+                    ("j_knee_ri".into(), knee_right),
+                ]),
+            },
+            Transform::IDENTITY,
+            Visibility::Inherited,
+        ));
+        app.update();
+        let disabled = &app
+            .world()
+            .get::<crate::hit_regions::Hitboxes>(owner)
+            .unwrap()
+            .disabled;
+        assert!(!disabled.contains(&Leg));
+        for (target, removed) in [
+            (LeftUpperLeg, false),
+            (RightUpperLeg, false),
+            (LeftLowerLeg, left),
+            (LeftFoot, left),
+            (RightLowerLeg, right),
+            (RightFoot, right),
+        ] {
+            assert_eq!(disabled.contains(&target), removed);
+        }
+        for (joint, removed) in [
+            (hip_left, false),
+            (hip_right, false),
+            (knee_left, left),
+            (knee_right, right),
+        ] {
+            let scale = app.world().get::<Transform>(joint).unwrap().scale;
+            assert_eq!(scale, if removed { Vec3::ZERO } else { Vec3::ONE });
         }
     }
 }

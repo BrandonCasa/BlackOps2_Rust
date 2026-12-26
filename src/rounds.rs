@@ -176,6 +176,50 @@ pub(crate) struct CharacterSelections {
     first_round_started: bool,
 }
 
+fn spawn_feet(marker: Vec3, rising: bool, floor_y: f32, clearance: f32) -> Vec3 {
+    if rising {
+        // Buried risers use their authored origin for the emergence animation.
+        marker
+    } else {
+        marker.with_y(floor_y + clearance)
+    }
+}
+
+#[test]
+fn ordinary_spawn_uses_floor_hit_while_riser_keeps_its_buried_origin() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let feet = |id: &str, floor_y: f32| {
+        let spawn = game.access.spawns.iter().find(|s| s.id == id).unwrap();
+        spawn_feet(
+            Vec3::from_array(spawn.position),
+            spawn.rising,
+            floor_y,
+            game.tuning.physics.ground_probe,
+        )
+    };
+    // This starting approach's marker is 28 inches above the solid floor.
+    let walked = feet("spawn.4e8480f5", -8.3312);
+    assert!(walked.abs_diff_eq(Vec3::new(76.4032, -8.3058, -105.664), 0.0001));
+    // Below Pack-a-Punch the marker-height hull hits the low ceiling.
+    // These are the floor and overhead collision planes at each marker.
+    let standing_height = 1.8288;
+    for (id, floor, ceiling) in [
+        ("spawn.bdce8215", 2.032, 4.3688),
+        ("spawn.577ba687", 2.032, 4.3688),
+        ("spawn.2f67c412", 4.572, 6.7056),
+        ("spawn.b4ef7dee", 4.572, 6.7056),
+        ("spawn.d6d631fe", 4.572, 6.604),
+    ] {
+        let marker = game.access.spawns.iter().find(|s| s.id == id).unwrap();
+        assert!(marker.position[1] + standing_height > ceiling);
+        let y = feet(id, floor).y;
+        assert!(y > floor && y + standing_height < ceiling, "{id}");
+    }
+    let buried = feet("spawn.35bb494d", -9.3917);
+    assert!(buried.abs_diff_eq(Vec3::new(69.9008, -9.5504, -144.6784), 0.0001));
+}
+
 pub(crate) fn advance(
     session_id: Res<crate::session::SessionId>,
     time: Res<Time<Fixed>>,
@@ -315,16 +359,17 @@ pub(crate) fn advance(
         evidence.last_rejection = "player";
         players.single().ok()?;
         evidence.last_rejection = "active spawn opportunity";
-        let admission = navigation.choose_spawn(&mut session)?.clone();
+        let mut admission = navigation.choose_spawn(&mut session)?.clone();
         let base = admission.position;
         evidence.last_rejection = "supporting floor";
         let lift = definition.tuning.step_height + definition.tuning.physics.ground_probe;
-        let floor = query.cast_ray(
+        let floor = query.cast_ray_predicate(
             base + Vec3::Y * lift,
             Dir3::NEG_Y,
             3.9 + lift,
             false,
             &crate::environment::actor_solids([]),
+            &|entity| admission.rising || (!players.contains(entity) && !enemies.contains(entity)),
         )?;
         if floor.normal.y < 0.5 {
             evidence.last_rejection = "floor slope";
@@ -333,7 +378,13 @@ pub(crate) fn advance(
 
         evidence.last_rejection = "ordinary enemy definitions";
         let source_enemy = variants.first()?;
-        let position = base + crate::enemies::body_center(source_enemy, false);
+        let feet = spawn_feet(
+            base,
+            admission.rising,
+            base.y + lift - floor.distance,
+            definition.tuning.physics.ground_probe,
+        );
+        let position = feet + crate::enemies::body_center(source_enemy, false);
         if enemies.iter().any(|(_, health, _, body, zombie)| {
             let delta = body.translation - position;
             health.state() == LifeState::ActorAlive
@@ -403,6 +454,8 @@ pub(crate) fn advance(
         } else {
             Some(navigation.choose_entrance(&admission, spawner, &access, &mut session)?)
         };
+        // Preserve the source marker for entrance selection, then animate to the grounded origin.
+        admission.position = feet;
         let gait = session
             .difficulty
             .gait(profile, session.round, session.random());

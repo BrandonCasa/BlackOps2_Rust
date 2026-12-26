@@ -55,6 +55,7 @@ pub mod perk_effects;
 pub mod perks;
 pub mod player;
 pub mod player_health;
+mod plugins;
 pub mod portals;
 pub mod powerups;
 pub mod presentation;
@@ -197,73 +198,9 @@ fn install_game(app: &mut App) {
     );
     app.init_state::<GameState>()
         .insert_resource(Time::<Fixed>::from_hz(60.0))
-        .add_plugins(animation::GameAnimationPlugin)
-        .add_plugins((
-            assets::GameAssetsPlugin,
-            input::GameInputPlugin,
-            rendering::GameRenderingPlugin,
-            player::PlayerPlugin,
-            gameplay::GameplayPlugin,
-            cheats::CheatPlugin,
-            damage::DamagePlugin,
-            (
-                (
-                    session::SessionPlugin,
-                    frontend::FrontendPlugin,
-                    combat_effects::CombatEffectsPlugin,
-                ),
-                (
-                    solo_revive::SoloRevivePlugin,
-                    perks::PerkPlugin,
-                    perk_effects::PerkEffectsPlugin,
-                    environment::EnvironmentPlugin,
-                    access::AccessPlugin,
-                    navigation::NavigationPlugin,
-                    barriers::BarrierPlugin,
-                    audio::GameAudioPlugin,
-                ),
-            ),
-            player_health::PlayerHealthPlugin,
-            enemies::EnemyPlugin,
-            hit_regions::HitRegionsPlugin,
-            equipment::EquipmentPlugin,
-            interactions::InteractionPlugin,
-            presentation::PresentationPlugin,
-            hud::HudPlugin,
-        ));
-    app.add_plugins((
-        native_fx::NativeFxPlugin,
-        actions::ActionPlugin,
-        generators::GeneratorPlugin,
-        powerups::PowerupPlugin,
-    ));
-    app.add_plugins((
-        quests::QuestPlugin,
-        stations::StationPlugin,
-        crafting::CraftingPlugin,
-        buildables::BuildablePlugin,
-        tank::TankPlugin,
-        panzer::PanzerPlugin,
-    ));
-    app.add_plugins((
-        side_rewards::SideRewardPlugin,
-        side_secrets::SecretPlugin,
-        achievements::AchievementPlugin,
-    ));
-    app.add_plugins((
-        portals::PortalPlugin,
-        robots::RobotPlugin,
-        rituals::RitualPlugin,
-        staff_fields::StaffFieldsPlugin,
-        chamber::ChamberPlugin,
-        staff_puzzles::StaffPuzzlePlugin,
-        staff_upgrades::StaffUpgradePlugin,
-        tablets::TabletPlugin,
-        main_quest::MainQuestPlugin,
-        quest_recovery::RecoveryPlugin,
-        finale::FinalePlugin,
-        cinematics::CinematicPlugin,
-    ));
+        .add_plugins(plugins::GamePlugins)
+        .add_plugins(plugins::ZombiesPlugins)
+        .add_plugins(plugins::OriginsPlugins);
 
     #[cfg(feature = "dev-tools")]
     validation::install(app);

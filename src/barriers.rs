@@ -181,7 +181,9 @@ pub struct Barriers {
     attack_spots: BTreeMap<ContentId, [Vec3; 3]>,
     repairers: BTreeMap<(ContentId, usize), (Entity, f32)>,
     repair_cooldowns: BTreeMap<ContentId, f32>,
-    audio: BTreeMap<(ContentId, usize), BoardAudioPlayback>,
+    // Audio and camera shake share a source RNG. Keep authored window order
+    // independent of the order in which Bevy stores the trigger entities.
+    feedback_order: Vec<(usize, Entity)>,
     audio_random: Option<u32>,
     quakes: RepairQuakes,
     round: u32,
@@ -355,10 +357,24 @@ enum BoardSoundSequence {
     RepairEffectSecond,
 }
 
+// Audio follows the logical window even when a board has no visual scene.
+// The repair sensor has exactly that lifetime, including session teardown.
+#[derive(Component)]
+struct WindowFeedback {
+    pose: Transform,
+    boards: Box<[BoardAudioPlayback]>,
+}
+
 #[derive(Default)]
 struct BoardAudioPlayback {
     previous: AudioBoardState,
     sequence: Option<BoardSoundSequence>,
+}
+
+#[derive(Default)]
+struct BoardCues<'a> {
+    hover: Option<&'a str>,
+    sequence: Option<&'a str>,
     effect_phase: Option<usize>,
 }
 
@@ -370,20 +386,19 @@ impl BoardAudioPlayback {
         board: &'a BoardAudioDefinition,
         now: u64,
         random: impl FnOnce() -> u32,
-    ) -> Vec<&'a str> {
-        self.effect_phase = None;
+    ) -> BoardCues<'a> {
         let state = match state {
             BoardState::Opening(_) => AudioBoardState::Opening,
             BoardState::Missing => AudioBoardState::Open,
             BoardState::Closing(_) => AudioBoardState::Closing,
             _ => AudioBoardState::Closed,
         };
-        let mut sounds = Vec::new();
+        let mut cues = BoardCues::default();
         if state != self.previous {
             match (state, self.previous) {
                 (AudioBoardState::Opening, _) => self.sequence = Some(BoardSoundSequence::Opening),
                 (AudioBoardState::Closing, AudioBoardState::Open) => {
-                    sounds.extend(board.hover.as_deref());
+                    cues.hover = board.hover.as_deref();
                 }
                 (AudioBoardState::Closed, AudioBoardState::Closing) => {
                     self.sequence = Some(BoardSoundSequence::Repair);
@@ -394,7 +409,7 @@ impl BoardAudioPlayback {
         }
         self.sequence = match self.sequence {
             Some(BoardSoundSequence::Opening) => {
-                sounds.extend(board.opening.as_deref());
+                cues.sequence = board.opening.as_deref();
                 board.repeat_pause.map(|_| BoardSoundSequence::Pause)
             }
             Some(BoardSoundSequence::Pause) => board.repeat_pause.map(|[min, max]| {
@@ -408,11 +423,11 @@ impl BoardAudioPlayback {
                 Some(BoardSoundSequence::Repeat)
             }
             Some(BoardSoundSequence::Repeat) => {
-                sounds.extend(board.opening.as_deref());
+                cues.sequence = board.opening.as_deref();
                 None
             }
             Some(BoardSoundSequence::Repair) => {
-                sounds.extend(general.repair[0].as_deref());
+                cues.sequence = general.repair[0].as_deref();
                 Some(
                     general
                         .repair_delay
@@ -425,8 +440,8 @@ impl BoardAudioPlayback {
                 Some(BoardSoundSequence::RepairSecond)
             }
             Some(BoardSoundSequence::RepairSecond) => {
-                sounds.extend(general.repair[1].as_deref());
-                self.effect_phase = Some(0);
+                cues.sequence = general.repair[1].as_deref();
+                cues.effect_phase = Some(0);
                 Some(BoardSoundSequence::RepairEffectPause)
             }
             Some(BoardSoundSequence::RepairEffectPause) => {
@@ -443,12 +458,12 @@ impl BoardAudioPlayback {
                 Some(BoardSoundSequence::RepairEffectSecond)
             }
             Some(BoardSoundSequence::RepairEffectSecond) => {
-                self.effect_phase = Some(1);
+                cues.effect_phase = Some(1);
                 None
             }
             waiting => waiting,
         };
-        sounds
+        cues
     }
 }
 
@@ -618,7 +633,9 @@ impl Plugin for BarrierPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                tick.in_set(GameStep::Interactions)
+                (tick, sync_blockers)
+                    .chain()
+                    .in_set(GameStep::Interactions)
                     .after(crate::interactions::interact)
                     .run_if(in_state(GameState::Playing)),
             )
@@ -720,15 +737,24 @@ fn assemble(
         };
         let repair_origin = repair_origin - Vec3::Y * floor.distance + Vec3::Y * (4. * 0.0254)
             - Quat::from_rotation_y(d.repair_yaw) * Vec3::NEG_Z * (11. * 0.0254);
-        commands.spawn((
-            SessionEntity,
-            BarrierRepairTrigger(d.id.clone()),
-            RigidBody::Static,
-            Sensor,
-            CollisionLayers::new(REPAIR_TRIGGER_LAYER, LayerMask::NONE),
-            Collider::cylinder(d.repair_radius, d.repair_height),
-            Transform::from_translation(repair_origin + Vec3::Y * (d.repair_height * 0.5)),
-        ));
+        let trigger = commands
+            .spawn((
+                SessionEntity,
+                BarrierRepairTrigger(d.id.clone()),
+                WindowFeedback {
+                    pose: Transform::from_translation(origin).with_rotation(rotation),
+                    boards: (0..d.boards.len())
+                        .map(|_| BoardAudioPlayback::default())
+                        .collect(),
+                },
+                RigidBody::Static,
+                Sensor,
+                CollisionLayers::new(REPAIR_TRIGGER_LAYER, LayerMask::NONE),
+                Collider::cylinder(d.repair_radius, d.repair_height),
+                Transform::from_translation(repair_origin + Vec3::Y * (d.repair_height * 0.5)),
+            ))
+            .id();
+        barriers.feedback_order.push((window, trigger));
         for (index, b) in d.boards.iter().enumerate() {
             for collision in &b.collision {
                 let Some(shape) =
@@ -819,7 +845,6 @@ fn tick(
     mut barriers: ResMut<Barriers>,
     mut session: ResMut<Session>,
     effects: Res<crate::powerups::PowerupEffects>,
-    blockers: Query<(Entity, &BarrierBlocker, Option<&ColliderDisabled>)>,
     enemies: Query<&crate::life::Vitality, With<crate::enemies::Zombie>>,
     players: Query<&crate::life::Vitality, With<Player>>,
     session_id: Res<crate::session::SessionId>,
@@ -855,7 +880,7 @@ fn tick(
         let Some(boards) = barriers.windows.get_mut(&d.id) else {
             continue;
         };
-        let mut repaired = Vec::new();
+        let mut repaired = 0;
         for (i, b) in boards.iter_mut().enumerate() {
             match *b {
                 BoardState::Reserved(owner)
@@ -879,7 +904,7 @@ fn tick(
                 BoardState::Closing(age) => {
                     let age = age + time.delta_secs();
                     *b = if age >= d.boards[i].repair_seconds {
-                        repaired.push(i);
+                        repaired += 1;
                         BoardState::Closed
                     } else {
                         BoardState::Closing(age)
@@ -888,7 +913,7 @@ fn tick(
                 _ => {}
             }
         }
-        barriers.repaired += repaired.len() as u32;
+        barriers.repaired += repaired;
         if !barriers.obstructed(&d.id) {
             barriers.owners.remove(&d.id);
         }
@@ -924,6 +949,12 @@ fn tick(
             }
         }
     }
+}
+fn sync_blockers(
+    mut commands: Commands,
+    barriers: Res<Barriers>,
+    blockers: Query<(Entity, &BarrierBlocker, Has<ColliderDisabled>)>,
+) {
     for (entity, blocker, disabled) in &blockers {
         let Some(boards) = barriers.windows.get(&blocker.0) else {
             continue;
@@ -932,9 +963,9 @@ fn tick(
             boards.get(blocker.1),
             Some(BoardState::Closed | BoardState::Reserved(_) | BoardState::Pulling(_, _))
         );
-        if obstructed && disabled.is_some() {
+        if obstructed && disabled {
             commands.entity(entity).remove::<ColliderDisabled>();
-        } else if !obstructed && disabled.is_none() {
+        } else if !obstructed && !disabled {
             commands.entity(entity).insert(ColliderDisabled);
         }
     }
@@ -946,41 +977,34 @@ fn audio(
     time: Res<Time<Virtual>>,
     definition: Res<GameDefinition>,
     mut barriers: ResMut<Barriers>,
+    mut windows: Query<&mut WindowFeedback>,
 ) {
     let barriers = &mut *barriers;
     let now = clock.milliseconds(&time);
-    for d in &definition.content.barriers {
-        let Some(states) = barriers.windows.get(&d.id).cloned() else {
+    for &(window, trigger) in &barriers.feedback_order {
+        let Ok(mut feedback) = windows.get_mut(trigger) else {
             continue;
         };
-        let Some(placement) = definition
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == d.placement)
-        else {
+        let d = &definition.content.barriers[window];
+        let Some(states) = barriers.windows.get(&d.id) else {
             continue;
         };
-        for (index, state) in states.into_iter().enumerate() {
-            let playback = barriers.audio.entry((d.id.clone(), index)).or_default();
-            let random = &mut barriers.audio_random;
-            let sounds =
+        let pose = feedback.pose;
+        for (index, (playback, &state)) in feedback.boards.iter_mut().zip(states).enumerate() {
+            let cues =
                 playback.advance(state, &d.audio, &d.boards[index].audio, now as u64, || {
-                    native_random(random)
+                    native_random(&mut barriers.audio_random)
                 });
-            let effect_phase = playback.effect_phase;
-            for alias in sounds {
+            for alias in [cues.hover, cues.sequence].into_iter().flatten() {
                 let sound = crate::audio::emit(
                     &mut commands,
                     alias,
-                    crate::audio::SoundSource::World(Vec3::from_array(placement.position)),
+                    crate::audio::SoundSource::World(pose.translation),
                 );
                 commands.entity(sound).insert(WoodAudio);
                 barriers.sounds += 1;
             }
-            if let Some(phase) = effect_phase {
-                let pose = Transform::from_translation(Vec3::from_array(placement.position))
-                    .with_rotation(Quat::from_rotation_y(placement.yaw));
+            if let Some(phase) = cues.effect_phase {
                 if phase == 0
                     && let Some(definition) = &d.repair_quake
                 {
@@ -1072,4 +1096,67 @@ fn animate(
                 .with_rotation(Quat::from_array(root.rotation_at(seconds))),
         );
     }
+}
+
+#[test]
+fn blocker_collision_tracks_logical_boards_without_visuals() {
+    let mut app = App::new();
+    app.init_resource::<Barriers>()
+        .add_systems(Update, sync_blockers);
+    let id = ContentId("test.window".into());
+    let blocker = app.world_mut().spawn(BarrierBlocker(id.clone(), 0)).id();
+    for (state, disabled) in [
+        (BoardState::Missing, true),
+        (BoardState::Closing(0.1), true),
+        (BoardState::Closed, false),
+        (BoardState::Reserved(blocker), false),
+        (BoardState::Pulling(blocker, 0.2), false),
+        (BoardState::Opening(0.), true),
+    ] {
+        app.world_mut()
+            .resource_mut::<Barriers>()
+            .windows
+            .insert(id.clone(), vec![state]);
+        app.update();
+        assert_eq!(
+            app.world().get::<ColliderDisabled>(blocker).is_some(),
+            disabled,
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn board_feedback_keeps_overlapping_cues_and_source_delays() {
+    let audio = BarrierAudioDefinition {
+        repair: [Some("start".into()), Some("end".into())],
+        repair_delay: None,
+    };
+    let board = BoardAudioDefinition {
+        opening: Some("pull".into()),
+        hover: Some("hover".into()),
+        repeat_pause: Some([0., 0.]),
+        effect_delay: [0., 0.],
+    };
+    let mut playback = BoardAudioPlayback::default();
+    let mut tick = |state, now| playback.advance(state, &audio, &board, now, || 0);
+    assert_eq!(tick(BoardState::Opening(0.), 0).sequence, Some("pull"));
+    tick(BoardState::Missing, 1);
+    assert!(tick(BoardState::Missing, 1).sequence.is_none());
+    assert!(tick(BoardState::Missing, 2).sequence.is_none());
+    let overlap = tick(BoardState::Closing(0.), 3);
+    assert_eq!(
+        (overlap.hover, overlap.sequence),
+        (Some("hover"), Some("pull"))
+    );
+    assert_eq!(tick(BoardState::Closed, 4).sequence, Some("start"));
+    let repaired = tick(BoardState::Closed, 5);
+    assert_eq!(
+        (repaired.sequence, repaired.effect_phase),
+        (Some("end"), Some(0))
+    );
+    assert!(tick(BoardState::Closed, 6).effect_phase.is_none());
+    assert!(tick(BoardState::Closed, 7).effect_phase.is_none());
+    assert_eq!(tick(BoardState::Closed, 8).effect_phase, Some(1));
+    assert!(tick(BoardState::Closed, 9).effect_phase.is_none());
 }

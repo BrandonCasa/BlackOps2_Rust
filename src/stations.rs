@@ -646,7 +646,7 @@ fn can_take(action: WeaponAction) -> bool {
     )
 }
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     stations: Res<Stations>,
     effects: Res<crate::powerups::PowerupEffects>,
     spatial: SpatialQuery,

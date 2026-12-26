@@ -1639,7 +1639,13 @@ fn extract_model_surfaces(
             )>,
         >,
     >,
-    instances: Extract<Query<(RenderEntity, Option<&crate::enemies::ActorRig>)>>,
+    instances: Extract<
+        Query<(
+            RenderEntity,
+            Option<&crate::enemies::ActorRig>,
+            Option<&crate::enemies::ActorSkin>,
+        )>,
+    >,
     mut previous_len: Local<usize>,
 ) {
     if surfaces.is_empty() {
@@ -1656,14 +1662,14 @@ fn extract_model_surfaces(
                 lod,
                 surface,
             } => {
-                let Ok((instance, rig)) = instances.get(*instance) else {
+                let Ok((instance, rig, skin)) = instances.get(*instance) else {
                     commands
                         .entity(entity)
                         .remove::<ExtractedNativeModelSurface>();
                     continue;
                 };
-                if let Some(rig) = rig {
-                    script_owner = rig.owner();
+                if let Some(owner) = crate::enemies::model_owner(rig, skin) {
+                    script_owner = owner;
                 }
                 ExtractedModelGeometry::Animated {
                     model: model.id(),

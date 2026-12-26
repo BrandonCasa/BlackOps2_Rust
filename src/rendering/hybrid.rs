@@ -279,8 +279,13 @@ impl FixedLights {
                     .filter_map(|(slot, &i)| {
                         let candidate = self.lights[i];
                         let d2 = candidate.position_radius.truncate().distance_squared(lens);
-                        (d2 < 1.0 && candidate.direction_outer.truncate().dot(axis) > 0.7)
-                            .then_some((slot, d2))
+                        // Some lanterns put the baked light ahead of the lens (up to
+                        // 1.32 m). Only pair a farther light if its cone faces the fixture's way.
+                        let alignment = candidate.direction_outer.truncate().dot(axis);
+                        let close = d2 < 1.0 && alignment > 0.7;
+                        let aligned = d2 < 1.5 * 1.5
+                            && alignment > candidate.direction_outer.w.max(0.9);
+                        (close || aligned).then_some((slot, d2))
                     })
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((slot, _)) = nearest {
@@ -792,4 +797,73 @@ pub(super) fn trace(
     pass.set_viewport(0., 0., size.x as f32, size.y as f32, 0., 1.);
     pass.draw(0..3, 0..1);
     out.rendered = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_fx::lighting::Source;
+    use crate::rendering::native_water::PrimaryLightDefinition;
+
+    #[test]
+    fn offset_spot_is_used_once_and_tracks_the_lantern_glass() {
+        let fixture = Fixture::for_model("p6_zm_tm_lantern_01_on").unwrap();
+        let pose = GlobalTransform::from(
+            Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
+                .with_scale(Vec3::splat(0.75)),
+        );
+        let lens = pose.transform_point(fixture.offset);
+        assert!(fixture.matches_beam(&pose, lens));
+        let spot = PrimaryLightDefinition {
+            kind: 2,
+            def_name: Some("white_light".into()),
+            // Source units, looking along +X at 21 degrees to the fixture.
+            origin: Vec3::X * (1.32 / SOURCE_UNIT_METERS + 7.2 * 0.75),
+            dir: Vec3::new(-0.934, -0.358, 0.),
+            radius: 400.,
+            diffuse_color: Vec4::new(8., 5., 2., 0.),
+            cos_half_fov_outer: 0.64,
+            cos_half_fov_inner: 0.78,
+            d_attenuation: 640000.,
+            use_cookie: 0,
+            roundness: 1.,
+            falloff: Vec4::ZERO,
+            angle: Vec4::ZERO,
+            a_ab_b: Vec4::ZERO,
+            cookie_control0: Vec4::ZERO,
+            cookie_control1: Vec4::ZERO,
+            cookie_control2: Vec4::ZERO,
+        };
+        let mut fixed = FixedLights::default();
+        let visible = InheritedVisibility::VISIBLE;
+        let source = Source {
+            primary: vec![
+                PrimaryLightDefinition {
+                    dir: Vec3::X,
+                    origin: Vec3::ZERO,
+                    ..spot.clone()
+                },
+                PrimaryLightDefinition {
+                    origin: Vec3::X * 80.,
+                    ..spot.clone()
+                },
+                PrimaryLightDefinition {
+                    cos_half_fov_outer: 0.97,
+                    ..spot.clone()
+                },
+                spot,
+            ],
+        };
+        fixed.rebuild(Some(&source), std::iter::once((&pose, &fixture, &visible)));
+        assert_eq!(fixed.lights.len(), 4);
+        assert!(fixed.lights[..3].iter().all(|v| v.beam_length == 0.));
+        let beam = fixed.lights[3];
+        assert_eq!(beam.position_radius, lens.extend(400. * SOURCE_UNIT_METERS));
+        assert!(
+            beam.direction_outer
+                .abs_diff_eq(Vec3::X.extend(0.64), 0.00001)
+        );
+        assert_eq!(beam.rgb_inner, Vec4::new(8., 5., 2., 0.78));
+        assert_eq!(beam.beam_length, fixture.radius);
+    }
 }
