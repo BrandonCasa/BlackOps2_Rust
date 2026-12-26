@@ -1,3 +1,5 @@
+mod box_prize;
+
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -172,6 +174,7 @@ pub(crate) struct BoxVisual {
     pose: BoxPose,
     elapsed: f32,
     open_seconds: Option<f32>,
+    prize: box_prize::Display,
 }
 impl BoxVisual {
     pub(crate) fn new(index: usize) -> Self {
@@ -180,6 +183,7 @@ impl BoxVisual {
             pose: BoxPose::Closed,
             elapsed: f32::MAX,
             open_seconds: None,
+            prize: default(),
         }
     }
 
@@ -469,6 +473,12 @@ fn attachments(id: &WeaponId) -> (&'static str, &'static [&'static str]) {
 pub struct StationPlugin;
 impl Plugin for StationPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            Update,
+            box_prize::present
+                .after(present_boxes)
+                .run_if(in_state(GameState::Playing)),
+        );
         app.init_resource::<Stations>()
             .add_systems(
                 Update,
