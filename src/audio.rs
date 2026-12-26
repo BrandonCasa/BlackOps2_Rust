@@ -677,23 +677,20 @@ impl NativeDucks {
         }
         self.active.retain(|entity, instance| {
             let profile = &profiles[&instance.profile];
-            if let Some(voice) = self.voice_indices.get(entity).map(|&index| &voices[index]) {
-                instance.position = voice.position;
-                if !voice.playing && instance.stopped.is_none() {
-                    instance.stopped = Some(instance.age);
-                }
-            } else if instance
-                .stopped
-                .is_none_or(|stopped| stopped > instance.age)
-            {
-                if paused || instance.amount < 1.52879e-05 {
-                    return false;
-                }
-                instance.stopped = Some(instance.age);
-            }
+            let voice = self.voice_indices.get(entity).map(|&index| &voices[index]);
             if paused && !profile.update_while_paused {
                 return true;
             }
+            let Some(voice) = voice.filter(|voice| voice.playing) else {
+                // A stolen or stopped voice can end during the attack. Release
+                // from its current amount instead of continuing to duck the mix.
+                if profile.fades[1] <= 0. {
+                    return false;
+                }
+                instance.amount -= delta / profile.fades[1];
+                return instance.amount > 0.;
+            };
+            instance.position = voice.position;
             instance.age += delta;
             let Some(amount) = profile.amount(
                 instance.age,
@@ -728,6 +725,38 @@ impl NativeDucks {
         self.attenuation[group as usize].powi(2)
     }
 }
+#[test]
+fn cutting_a_pistol_voice_mid_attack_cannot_duck_the_next_sound_more() {
+    let profile = DuckProfile {
+        name: "wpn_cmn_shot_plr".into(),
+        fades: [0.1, 1.],
+        delay: 0.,
+        distance: 0.,
+        length: 1.,
+        attenuation: [0.; 32],
+        filter: [1.; 32],
+        update_while_paused: false,
+    };
+    let id = Entity::from_raw_u32(1).unwrap();
+    let profiles = BTreeMap::from([(1, profile)]);
+    let shot = DuckVoice {
+        entity: id,
+        profile: 1,
+        position: Vec3::ZERO,
+        seconds: 0.95,
+        looping: false,
+        playing: true,
+        paused: false,
+    };
+    let mut ducks = NativeDucks::default();
+    ducks.update(&profiles, &[shot], Vec3::ZERO, 0.05, false);
+    assert_eq!(ducks.active[&id].amount, 0.5);
+    ducks.update(&profiles, &[], Vec3::ZERO, 0.05, false);
+    assert!((ducks.active[&id].amount - 0.45).abs() < 1e-6);
+    ducks.update(&profiles, &[], Vec3::ZERO, 0.5, false);
+    assert!(ducks.active.is_empty());
+}
+
 #[derive(Component, Default)]
 pub(crate) struct SemanticPlayback {
     pub(crate) accepted: bool,
