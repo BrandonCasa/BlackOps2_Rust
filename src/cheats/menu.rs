@@ -624,21 +624,21 @@ fn execute(world: &mut World, action: Action) {
         Action::ToolGun => {
             let mut c = world.resource_mut::<Cheats>();
             c.tool_granted = true;
-            c.gun = Gun::Tool;
+            c.equip(Gun::Tool);
         }
         Action::PhysicsGun => {
             let mut c = world.resource_mut::<Cheats>();
             c.physics_granted = true;
-            c.gun = Gun::Physics;
+            c.equip(Gun::Physics);
         }
-        Action::NormalGun => world.resource_mut::<Cheats>().gun = Gun::Weapon,
+        Action::NormalGun => world.resource_mut::<Cheats>().equip(Gun::Weapon),
         Action::Undo => tools::undo(world),
         Action::Spawn(selection) => {
             let mut c = world.resource_mut::<Cheats>();
+            c.tool_granted = true;
+            c.equip(Gun::Tool);
             c.notice = format!("Tool Gun: {}", selection.label());
             c.spawn = selection;
-            c.tool_granted = true;
-            c.gun = Gun::Tool;
         }
         Action::Weapon(id) => {
             world.resource_scope(|world, game: Mut<crate::assets::GameDefinition>| {
@@ -649,7 +649,7 @@ fn execute(world: &mut World, action: Action) {
                     inventory.equip_from_menu(weapon);
                 }
             });
-            world.resource_mut::<Cheats>().gun = Gun::Weapon;
+            world.resource_mut::<Cheats>().equip(Gun::Weapon);
         }
     }
     if world.resource::<Cheats>().gun != Gun::Physics {
