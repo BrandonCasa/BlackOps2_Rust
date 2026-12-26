@@ -71,6 +71,7 @@ pub(crate) struct Rig {
     pub(crate) left: bool,
     dual: bool,
     part: Option<usize>,
+    part_root: Option<Box<str>>,
     playback: Option<WeaponAnimation>,
     main_node: Option<AnimationNodeIndex>,
     ads_action_node: Option<AnimationNodeIndex>,
@@ -351,6 +352,7 @@ fn spawn_viewmodels(
                             left: is_left,
                             dual: weapon.dual_weapon.is_some(),
                             part,
+                            part_root: None,
                             playback: None,
                             main_node: None,
                             ads_action_node: None,
@@ -510,6 +512,34 @@ fn attach_weapon_parts(
         rig.attached = true;
     }
 }
+// Socket parts have their own scene roots outside the gun's descendant tree.
+fn hidden_part(weapon: &WeaponDefinition, attachment: &str, root: Option<&str>) -> bool {
+    weapon
+        .attachments
+        .get(attachment)
+        .is_some_and(|a| a.hide_tags.iter().any(|tag| Some(tag.as_str()) == root))
+}
+
+#[test]
+fn iron_sights_hide_the_separate_scope_but_keep_the_magazine() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let catalog: Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let dsr = catalog
+        .weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
+        .unwrap();
+    assert!(hidden_part(dsr, "is", Some("tag_scope")));
+    assert!(!hidden_part(dsr, "is", Some("tag_clip")));
+    for attachment in ["defaultattachment", "vzoom", "silencer"] {
+        assert!(!hidden_part(dsr, attachment, Some("tag_scope")));
+    }
+}
+
 fn attachment_visuals(
     mut commands: Commands,
     definition: Res<GameDefinition>,
@@ -729,7 +759,9 @@ fn rig_ready(
         .and_then(|skin| skin.joints.first())
         .and_then(|joint| nodes.get(joint))
         .or_else(|| source.nodes.first().and_then(|node| nodes.get(node)));
-    rig.bind_rotation = root.expect("Viewmodel bind root").transform.rotation;
+    let root = root.expect("Viewmodel bind root");
+    rig.bind_rotation = root.transform.rotation;
+    rig.part_root = rig.part.map(|_| root.name.as_str().into());
     commands
         .entity(event.entity)
         .insert(avian3d::prelude::CollisionLayers::new(
@@ -1122,7 +1154,11 @@ fn animate(
                 selected.is_none() && inventory.ads >= 0.99 && weapon.ads_presentation.is_some();
             let visible = if let Some(index) = rig.part {
                 let part = &weapon.model_parts[index];
-                if part.ads {
+                if selected.is_none()
+                    && hidden_part(weapon, inventory.attachment(), rig.part_root.as_deref())
+                {
+                    false
+                } else if part.ads {
                     inventory.ads >= 0.99 && selected.is_none()
                 } else {
                     !(source_ads && part.slot == 1 && inventory.ads >= 0.99 && selected.is_none())
