@@ -72,8 +72,8 @@ pub mod rounds;
 mod run_log;
 #[cfg(feature = "renzora")]
 pub use renzora::{
-    LevelPreview, MapGroup, OriginsPlugin, PlayerStart, SourceMesh, configure_renderer, has_export,
-    is_game_scene, is_origins, is_origins_project, preview, retain_authored, spawn,
+    LevelPreview, MapGroup, OriginsPlugin, PlayerStart, SourceMesh, has_export, is_origins,
+    is_origins_project, preview, retain_authored, spawn,
 };
 
 #[cfg(not(feature = "renzora"))]
@@ -94,7 +94,11 @@ pub mod tank;
 mod validation;
 pub mod weapons;
 
-use bevy::prelude::*;
+use bevy::{
+    app::PluginGroupBuilder,
+    prelude::*,
+    render::settings::{WgpuFeatures, WgpuSettings},
+};
 
 #[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GameState {
@@ -123,17 +127,16 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     });
     let mut app = App::new();
     app.insert_resource(log);
-    configure_dlss(&mut app);
-    let mut render_settings = bevy::render::settings::WgpuSettings {
+    let mut render_settings = WgpuSettings {
         backends: Some(bevy::render::settings::Backends::VULKAN),
         ..default()
     };
-    render_settings.features |= bevy::render::settings::WgpuFeatures::DEPTH32FLOAT_STENCIL8;
     app.insert_resource(cinematics)
         .insert_resource(bevy::winit::WinitSettings::game());
     let asset_root = options.asset_root.to_string_lossy().into_owned();
     app.insert_resource(options);
-    let default_plugins = DefaultPlugins.build();
+    let default_plugins =
+        configure_renderer(&mut app, &mut render_settings, DefaultPlugins.build());
     app.add_plugins(
         default_plugins
             .set(bevy::log::LogPlugin {
@@ -144,10 +147,6 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
                 file_path: asset_root,
                 ..default()
             })
-            .set(
-                bevy::gltf::GltfPlugin::default()
-                    .add_custom_vertex_attribute("SURFACE", assets::ATTRIBUTE_SURFACE),
-            )
             .set(bevy::render::RenderPlugin {
                 render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(
                     render_settings,
@@ -172,7 +171,14 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     app
 }
 
-fn configure_dlss(app: &mut App) {
+/// Both hosts need the same device features and surface attributes before
+/// DefaultPlugins creates the Vulkan device and registers the glTF loader.
+pub fn configure_renderer(
+    app: &mut App,
+    settings: &mut WgpuSettings,
+    plugins: PluginGroupBuilder,
+) -> PluginGroupBuilder {
+    settings.features |= WgpuFeatures::DEPTH32FLOAT_STENCIL8;
     app.insert_resource(crate::upscale::DlssProjectId(
         bevy::asset::uuid::Uuid::from_u128(0x8e091984_d832_4d03_9f7c_38a3fca674dc),
     ));
@@ -189,6 +195,13 @@ fn configure_dlss(app: &mut App) {
             crate::upscale::neural_rendering::DlssNeuralRenderingConfig { library_path },
         );
     }
+    // The standalone Bevy fork already registers DLSS in DefaultPlugins.
+    #[cfg(feature = "renzora")]
+    app.add_plugins(upscale::DlssInitPlugin);
+    plugins.set(
+        bevy::gltf::GltfPlugin::default()
+            .add_custom_vertex_attribute("SURFACE", assets::ATTRIBUTE_SURFACE),
+    )
 }
 
 fn install_game(app: &mut App) {

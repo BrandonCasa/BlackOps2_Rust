@@ -177,9 +177,7 @@ pub(super) fn install(app: &mut App) {
             .after(GameStep::Rounds)
             .run_if(in_state(GameState::Playing)),
     );
-    // Alpha8 runs AnimationApply before PostUpdate.
-    #[cfg(not(feature = "renzora"))]
-    let actions = actions.after(bevy::app::AnimationSystems);
+    // CameraPose runs after animation on both hosts.
     app.add_systems(
         PostUpdate,
         actions
@@ -525,7 +523,8 @@ fn actions(
             .is_ok_and(|(_, rig, player)| rig.action_sample(player).is_some())
     });
     for (entity, rig, player) in &rigs {
-        let Some((owner, left, clip, sequence, sampled, looping)) = rig.action_sample(player) else {
+        let Some((owner, left, clip, sequence, sampled, looping)) = rig.action_sample(player)
+        else {
             continue;
         };
         let animation_index = || {

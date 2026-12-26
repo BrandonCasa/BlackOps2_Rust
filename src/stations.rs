@@ -224,9 +224,14 @@ fn mystery_box_leaves_one_effect_at_the_departing_station() {
     let mut tick = |pose| {
         visual.set_pose(&mut world.commands(), old, pose);
         world.flush();
-        let count = world.get::<Children>(old).map_or(0, |children| children.len());
+        let count = world
+            .get::<Children>(old)
+            .map_or(0, |children| children.len());
         assert!(world.get::<Children>(new).is_none());
-        let sounds = world.query::<&crate::audio::SoundRequest>().iter(&world).count();
+        let sounds = world
+            .query::<&crate::audio::SoundRequest>()
+            .iter(&world)
+            .count();
         (count, sounds)
     };
     assert_eq!(tick(BoxPose::Open), (0, 0));
@@ -255,7 +260,8 @@ pub(crate) fn present_boxes(
         &ChildOf,
     )>,
 ) {
-    for (mut visual, source, mut visibility, mut clips, mut player, mut graph, parent) in &mut boxes {
+    for (mut visual, source, mut visibility, mut clips, mut player, mut graph, parent) in &mut boxes
+    {
         let Some(phase) = stations.boxes.get(visual.index) else {
             continue;
         };
@@ -604,7 +610,8 @@ fn mystery_box_runes_follow_only_their_generator_and_reset_on_power_loss() {
     use crate::presentation::cues::CueParameters;
 
     let mut app = App::new();
-    app.init_resource::<Generators>().add_systems(Update, box_runes);
+    app.init_resource::<Generators>()
+        .add_systems(Update, box_runes);
     let local = ContentId("generator.local".into());
     let other = ContentId("generator.other".into());
     let a = app.world_mut().spawn(BoxRunes(local.clone())).id();
@@ -612,7 +619,10 @@ fn mystery_box_runes_follow_only_their_generator_and_reset_on_power_loss() {
     let tick = |app: &mut App, state| {
         let mut site = Capture::default();
         site.state = state;
-        app.world_mut().resource_mut::<Generators>().sites.insert(local.clone(), site);
+        app.world_mut()
+            .resource_mut::<Generators>()
+            .sites
+            .insert(local.clone(), site);
         app.update();
         [a, b].map(|entity| {
             let inputs = app.world().get::<CueParameters>(entity).unwrap();
@@ -621,7 +631,10 @@ fn mystery_box_runes_follow_only_their_generator_and_reset_on_power_loss() {
         })
     };
     assert_eq!(tick(&mut app, GeneratorState::Capturing), [[0.; 4]; 2]);
-    assert_eq!(tick(&mut app, GeneratorState::Active), [[0., 1., 0., 0.], [0.; 4]]);
+    assert_eq!(
+        tick(&mut app, GeneratorState::Active),
+        [[0., 1., 0., 0.], [0.; 4]]
+    );
     assert_eq!(tick(&mut app, GeneratorState::Disabled), [[0.; 4]; 2]);
 }
 

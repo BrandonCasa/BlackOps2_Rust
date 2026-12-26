@@ -1,6 +1,6 @@
 //! Runtime half of the Origins distribution. The editor and other projects
 //! share this binary, so only an Origins game session installs the game.
-use bevy::{app::PluginGroupBuilder, prelude::*, render::settings::WgpuSettings};
+use bevy::prelude::*;
 use renzora_project_api::{CurrentProject, EditorSession, ProjectConfig};
 use renzora_scene_api::{HideInHierarchy, Persistent};
 
@@ -11,9 +11,6 @@ pub(crate) use physics::HeightfieldChild;
 pub mod preview;
 pub mod spawn;
 mod viewport;
-
-#[derive(Resource)]
-struct OriginsRenderer;
 
 fn uses_avian(config: &ProjectConfig) -> bool {
     config.physics.backend_3d.as_deref() == Some("avian3d")
@@ -47,23 +44,6 @@ pub fn has_export(root: &std::path::Path) -> bool {
     ]
     .iter()
     .all(|name| root.join(name).is_file())
-}
-
-/// Both Vulkan extension negotiation and the glTF attribute registry close
-/// during DefaultPlugins, before the engine installs Runtime plugins.
-pub fn configure_renderer(
-    app: &mut App,
-    settings: &mut WgpuSettings,
-    plugins: PluginGroupBuilder,
-) -> PluginGroupBuilder {
-    settings.features |= bevy::render::settings::WgpuFeatures::DEPTH32FLOAT_STENCIL8;
-    app.insert_resource(OriginsRenderer);
-    crate::configure_dlss(app);
-    app.add_plugins(origins_dlss::DlssInitPlugin);
-    plugins.set(
-        bevy::gltf::GltfPlugin::default()
-            .add_custom_vertex_attribute("SURFACE", crate::assets::ATTRIBUTE_SURFACE),
-    )
 }
 
 #[derive(Default)]
@@ -146,9 +126,7 @@ fn has_level(source: &str) -> bool {
         })
 }
 
-/// Called after alpha8 resolves the scene override, both when choosing
-/// viewport plugins and when deciding whether to boot the game.
-pub fn is_game_scene(project: &CurrentProject) -> bool {
+fn is_game_scene(project: &CurrentProject) -> bool {
     is_origins_project(project)
         && std::fs::read_to_string(project.main_scene_path()).is_ok_and(|source| has_level(&source))
 }
@@ -160,7 +138,7 @@ impl Plugin for OriginsPlugin {
         crate::navigation::authoring::register(app);
         if app.world().resource::<EditorSession>().is_editor() {
             app.add_plugins(physics::OriginsPhysicsPlugin::Scene);
-            if app.world().contains_resource::<OriginsRenderer>() {
+            if app.is_plugin_added::<origins_dlss::DlssInitPlugin>() {
                 preview::install(app);
                 viewport::install(app);
             }
@@ -179,16 +157,15 @@ impl Plugin for OriginsPlugin {
         if !uses_avian(&project.config) {
             return;
         }
-        let asset_root = project.path.clone();
-        let scene = project.main_scene_path();
         if !is_game_scene(project) {
-            app.add_plugins(physics::OriginsPhysicsPlugin::Scene);
             info!(
                 "No Origins level in {}, using the standard Renzora scene",
-                scene.display()
+                project.main_scene_path().display()
             );
+            app.add_plugins(physics::OriginsPhysicsPlugin::Scene);
             return;
         }
+        let asset_root = project.path.clone();
         app.add_plugins(physics::OriginsPhysicsPlugin::Gameplay);
         info!("Origins runtime loading {}", asset_root.display());
         app.insert_resource(crate::cinematics::Cinematics::load(&asset_root))
@@ -198,12 +175,9 @@ impl Plugin for OriginsPlugin {
         crate::install_game(app);
         map::install_game(app);
         crate::navigation::authoring::install_game(app);
-        // Alpha8's Play Current Scene sets --scene. Jump straight into
-        // the level for iteration, keeping Play Game's normal intro.
+        // Alpha8 sets --scene for Play Current Scene, but not Play Game.
         if std::env::args_os().any(|arg| arg == "--scene") {
-            app.world_mut()
-                .resource_mut::<crate::cinematics::LoadingPlayback>()
-                .done = true;
+            crate::cinematics::skip_scene_intro(app);
         }
         app.add_systems(PostUpdate, track_game_entities);
         // The Renzora diagnostics log distinguishes a loaded scene from a

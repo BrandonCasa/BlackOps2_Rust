@@ -1082,8 +1082,7 @@ impl Plugin for GameAudioPlugin {
             .init_asset_loader::<bevy::audio::AudioLoader>()
             .add_systems(Last, output::submit);
         #[cfg(not(feature = "renzora"))]
-        app.add_audio_source::<reverb::RoomBus>()
-            .configure_sets(PostUpdate, AudioPlayback.after(bevy::app::AnimationSystems));
+        app.add_audio_source::<reverb::RoomBus>();
         app.init_resource::<AudioSettings>()
             .init_resource::<Subtitle>()
             .init_resource::<Mixer>()

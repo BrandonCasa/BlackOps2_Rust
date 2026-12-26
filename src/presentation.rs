@@ -171,23 +171,12 @@ impl Plugin for PresentationPlugin {
         )
         .add_systems(
             PostUpdate,
-            hide_attachment_joints
-                .in_set(crate::animation::AnimationPoseModifiers)
-                .before(bevy::transform::TransformSystems::Propagate),
-        )
-        .add_systems(
-            PostUpdate,
-            camera_pose
-                .in_set(crate::animation::AnimationPoseModifiers)
-                .in_set(CameraPose)
-                .before(bevy::transform::TransformSystems::Propagate),
-        )
-        .add_systems(
-            PostUpdate,
-            follow_sockets
-                .in_set(crate::animation::AnimationPoseModifiers)
-                .after(camera_pose)
-                .before(bevy::transform::TransformSystems::Propagate),
+            (
+                hide_attachment_joints,
+                camera_pose.in_set(CameraPose),
+                follow_sockets.after(camera_pose),
+            )
+                .in_set(crate::animation::AnimationPoseModifiers),
         )
         .add_observer(rig_ready);
         app.add_observer(attachment_ready);

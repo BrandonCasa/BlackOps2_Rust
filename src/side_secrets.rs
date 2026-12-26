@@ -118,7 +118,10 @@ impl Plugin for SecretPlugin {
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 interact
@@ -251,16 +254,26 @@ fn select_interaction(
         let score = match secret.0 {
             Target::Rock(_) | Target::Floor(_) => {
                 if offset.length_squared() >= 1.6256_f32.powi(2)
-                    || search.forward.xz().normalize_or_zero().dot((-offset).xz().normalize_or_zero()) <= 0.9
+                    || search
+                        .forward
+                        .xz()
+                        .normalize_or_zero()
+                        .dot((-offset).xz().normalize_or_zero())
+                        <= 0.9
                 {
                     continue;
                 }
                 search.score(point)
             }
             Target::Radio(_) | Target::Log(_) => {
-                let radius: f32 = if matches!(secret.0, Target::Radio(_)) { 50. } else { 36. };
+                let radius: f32 = if matches!(secret.0, Target::Radio(_)) {
+                    50.
+                } else {
+                    36.
+                };
                 if offset.xz().length_squared() >= (radius * 0.0254).powi(2)
-                    || offset.y >= 1.6256 || offset.y + player.height <= 0.
+                    || offset.y >= 1.6256
+                    || offset.y + player.height <= 0.
                 {
                     continue;
                 }
@@ -303,7 +316,8 @@ fn interact(
     if health.state() != crate::life::LifeState::Standing {
         return;
     }
-    let Some((entity, secret, location, _, looping)) = focus.target.and_then(|e| sites.get(e).ok()) else {
+    let Some((entity, secret, location, _, looping)) = focus.target.and_then(|e| sites.get(e).ok())
+    else {
         return;
     };
     let target = secret.0;
