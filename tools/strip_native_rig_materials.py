@@ -37,8 +37,13 @@ def strip_materials(document):
     document.get("extensions", {}).pop("KHR_materials_variants", None)
     for key in ("extensionsUsed", "extensionsRequired"):
         if key in document:
-            document[key] = [name for name in document[key]
-                             if not name.startswith("KHR_materials_")]
+            remaining = [name for name in document[key]
+                         if not name.startswith(("KHR_materials_", "KHR_texture_"))
+                         and name not in ("EXT_texture_webp", "EXT_texture_avif", "MSFT_texture_dds")]
+            if remaining:
+                document[key] = remaining
+            else:
+                del document[key]
 
 
 def main():
