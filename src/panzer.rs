@@ -320,12 +320,18 @@ pub struct PanzerDestroyed {
 pub struct PanzerNuke {
     remaining: f32,
     attacker: Entity,
+    target: Entity,
 }
 pub fn queue_nuke(commands: &mut Commands, target: Entity, attacker: Entity, delay: f32) {
-    commands.entity(target).insert(PanzerNuke {
-        remaining: delay,
-        attacker,
-    });
+    // Multiple waves can reach the same Panzer before the first hit resolves.
+    commands.spawn((
+        SessionEntity,
+        PanzerNuke {
+            remaining: delay,
+            attacker,
+            target,
+        },
+    ));
 }
 #[derive(Component)]
 struct FlameIgnited {
@@ -854,13 +860,17 @@ fn strike(
 fn nukes(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    mut targets: Query<(Entity, &Vitality, &mut PanzerNuke)>,
+    mut pending: Query<(Entity, &mut PanzerNuke)>,
+    targets: Query<&Vitality>,
     mut damage: ResMut<DamageQueue>,
 ) {
-    for (target, health, mut nuke) in &mut targets {
+    for (entity, mut nuke) in &mut pending {
         nuke.remaining -= time.delta_secs();
         if nuke.remaining <= 0. {
-            if health.state() == LifeState::ActorAlive {
+            let target = nuke.target;
+            if let Ok(health) = targets.get(target)
+                && health.state() == LifeState::ActorAlive
+            {
                 damage.0.push(Impact {
                     point: None,
                     attacker: nuke.attacker,
@@ -871,10 +881,40 @@ fn nukes(
                     amount: (health.current().unwrap_or(0) as f32 * 0.25).round() as u32,
                 });
             }
-            commands.entity(target).remove::<PanzerNuke>();
+            commands.entity(entity).despawn();
         }
     }
 }
+
+#[test]
+fn a_second_nuke_does_not_replace_a_pending_panzer_hit() {
+    let mut app = App::new();
+    let mut time = Time::<Fixed>::default();
+    time.advance_by(std::time::Duration::from_millis(125));
+    app.insert_resource(time)
+        .init_resource::<DamageQueue>()
+        .add_systems(Update, nukes);
+    let world = app.world_mut();
+    let target = world
+        .spawn(Vitality::ordinary_actor(5000, 5000).unwrap())
+        .id();
+    let first = world.spawn_empty().id();
+    let second = world.spawn_empty().id();
+    queue_nuke(&mut world.commands(), target, first, 0.125);
+    queue_nuke(&mut world.commands(), target, second, 0.375);
+    world.flush();
+    for expected in [1, 1, 2, 2] {
+        app.update();
+        assert_eq!(app.world().resource::<DamageQueue>().0.len(), expected);
+    }
+    let hits = &app.world().resource::<DamageQueue>().0;
+    assert_eq!([hits[0].attacker, hits[1].attacker], [first, second]);
+    assert!(
+        hits.iter()
+            .all(|hit| hit.target == target && hit.amount == 1250)
+    );
+}
+
 fn release(entity: Entity, panzer: &mut Panzer, captured: &mut CapturedByPanzer) {
     if captured.0 == Some(entity) {
         captured.0 = None;
