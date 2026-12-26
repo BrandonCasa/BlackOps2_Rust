@@ -283,7 +283,8 @@ def export_static_model(model_asset):
                 "baseVertIndex": surface["baseVertIndex"], "flags": surface["flags"],
                 "material": source_material.name.lstrip(","),
                 "materialFile": "materials/" + material_file_stem(source_material.name.lstrip(",")) + ".json",
-                "materialDrawSurf": source_material.record["info.drawSurf.packed"],
+                "materialDrawSurf": (None if source_material.name.startswith(",")
+                                     else source_material.record["info.drawSurf.packed"]),
             })
             vertices.extend(vertex_bytes)
             triangles.extend(index_bytes)
@@ -376,7 +377,8 @@ for model in data["modelGeometry"].values():
         for surface in lod["surfaces"]:
             name = surface["material"]
             model_materials.add(name)
-            surface["materialDrawSurf"] = draw_surfaces[name]
+            if surface["materialDrawSurf"] is None:
+                surface["materialDrawSurf"] = draw_surfaces[name]
 
 required_materials = fx_materials | model_materials | {
     surface["material"].lstrip(",") for surface in data["surfaces"]
