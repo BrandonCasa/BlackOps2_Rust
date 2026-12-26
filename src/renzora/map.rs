@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Component, Reflect, Serialize, Deserialize, Debug, Clone, Copy, Hash, Eq, PartialEq)]
 #[reflect(Component, Serialize, Deserialize)]
 #[type_path = "origins"]
-enum SourceMesh {
+pub enum SourceMesh {
     Model(u32),
     Surface(u32),
 }
@@ -36,7 +36,7 @@ enum SourceMesh {
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Copy, Hash, Eq, PartialEq)]
 #[reflect(Component, Serialize, Deserialize)]
 #[type_path = "origins"]
-struct MapGroup {
+pub struct MapGroup {
     models: bool,
     block: Option<u32>,
 }
@@ -50,7 +50,7 @@ struct DeletedMeshes(Vec<SourceMesh>);
 #[derive(Component, Reflect, Serialize, Deserialize, Clone, Default)]
 #[reflect(Component, Default, Serialize, Deserialize)]
 #[type_path = "origins"]
-struct PlayerStart;
+pub struct PlayerStart;
 
 pub(super) fn register(app: &mut App) {
     app.register_type::<SourceMesh>()
@@ -147,7 +147,7 @@ fn apply_scene(
     starts: Query<&GlobalTransform, With<PlayerStart>>,
     deleted: Query<&DeletedMeshes, With<LevelPreview>>,
     edits: Query<(&SourceMesh, &GlobalTransform, &InheritedVisibility)>,
-    models: Query<(Entity, &StaticModelInstance, &Transform)>,
+    models: Query<(Entity, &StaticModelInstance)>,
     surfaces: Query<(Entity, &BspSurface, &Aabb)>,
 ) {
     if let Ok(start) = starts.single() {
@@ -173,10 +173,10 @@ fn apply_scene(
             draw.apply(&mut commands, pose, hidden);
         }
     };
-    for (entity, model, pose) in &models {
+    for (entity, model) in &models {
         apply(
             SourceMesh::Model(model.source_index),
-            Draw::model(entity, *pose),
+            Draw::model(entity, model.source_pose),
         );
     }
     for (entity, surface, bounds) in &surfaces {
@@ -206,6 +206,18 @@ struct Catalog {
     bindings: HashMap<Entity, SourceMesh>,
 }
 
+impl Catalog {
+    // Deleted items have no authoring entity, so the binding pass will never
+    // see them. Restore their native visibility before the first render.
+    fn hide_deleted(&self, commands: &mut Commands, deleted: &DeletedMeshes) {
+        for key in &deleted.0 {
+            if let Some(item) = self.items.get(key) {
+                item.draw.apply(commands, item.draw.original, true);
+            }
+        }
+    }
+}
+
 #[derive(Component)]
 struct Bound;
 
@@ -214,7 +226,7 @@ fn populate(
     level: Query<(Entity, Option<&DeletedMeshes>), (With<LevelPreview>, Without<Catalog>)>,
     definition: Option<Res<GameDefinition>>,
     starts: Query<(), With<PlayerStart>>,
-    models: Query<(Entity, &StaticModelInstance, &Name, &Transform)>,
+    models: Query<(Entity, &StaticModelInstance, &Name)>,
     surfaces: Query<(
         Entity,
         &BspSurface,
@@ -294,7 +306,10 @@ fn populate(
         // Generated children are owned by the level and removed with it.
         // Like other out-of-scene objects they are omitted from BSN until edited.
         commands.spawn((
-            Name::new(format!("{}_{index:05}", name.as_str())),
+            Name::new(renzora_scene_api::sanitize_id(&format!(
+                "{}_{index:05}",
+                name.as_str()
+            ))),
             key,
             draw.original,
             Visibility::Inherited,
@@ -303,7 +318,7 @@ fn populate(
         ));
     };
     let mut shared = HashMap::<&str, (Handle<Mesh>, Aabb)>::default();
-    for (entity, model, name, pose) in &models {
+    for (entity, model, name) in &models {
         let (mesh, bounds) = shared.entry(name.as_str()).or_insert_with(|| {
             let mesh = picking::mesh_for_model(model, &geometry);
             let bounds = mesh.get_aabb().unwrap_or_default();
@@ -311,7 +326,7 @@ fn populate(
         });
         add(
             SourceMesh::Model(model.source_index),
-            Draw::model(entity, *pose),
+            Draw::model(entity, model.source_pose),
             name,
             mesh.clone(),
             *bounds,
@@ -334,6 +349,9 @@ fn populate(
         surfaces.iter().len(),
         shared.len()
     );
+    if let Some(removed) = removed {
+        catalog.hide_deleted(&mut commands, removed);
+    }
     commands
         .entity(root)
         .insert(catalog)
@@ -387,7 +405,7 @@ fn update_draws(
             Ref<Transform>,
             Ref<Visibility>,
             Ref<Name>,
-            Ref<ChildOf>,
+            Option<Ref<ChildOf>>,
             Has<Persistent>,
         ),
         (
@@ -403,7 +421,13 @@ fn update_draws(
             )>,
         ),
     >,
-    parents: Query<(&Transform, &Visibility, &ChildOf, Has<Persistent>), With<MapGroup>>,
+    parents: Query<(
+        Option<&Transform>,
+        Option<&Visibility>,
+        Option<&ChildOf>,
+        Has<MapGroup>,
+        Has<Persistent>,
+    )>,
 ) {
     let Ok((catalog, visible)) = level.single() else {
         return;
@@ -412,33 +436,53 @@ fn update_draws(
         return;
     }
     for (entity, key, transform, visibility, name, parent, generated) in &items {
-        let mut pose = *transform;
-        let mut hidden = *visibility == Visibility::Hidden;
-        let mut cursor = parent.parent();
-        let mut ancestors = [None; 2];
-        while let Ok((group, vis, next, transient)) = parents.get(cursor) {
-            if *group != Transform::IDENTITY {
-                pose = *group * pose;
+        // Follow all parents before transform propagation, so native draws
+        // and picking meshes share a pose in the same frame. Preserve the
+        // exact source transform when there are no transformed ancestors.
+        let mut world = None;
+        let mut inherited = *visibility;
+        let mut next = parent.as_ref().map(|p| p.parent());
+        while let Some(cursor) = next {
+            let Ok((local, vis, ancestor, _, _)) = parents.get(cursor) else {
+                break;
+            };
+            if let Some(local) = local.filter(|t| **t != Transform::IDENTITY) {
+                world = Some(
+                    GlobalTransform::from(*local)
+                        * world.unwrap_or(GlobalTransform::from(*transform)),
+                );
             }
-            hidden |= *vis == Visibility::Hidden;
-            if transient {
-                ancestors[usize::from(ancestors[0].is_some())] = Some(cursor);
+            if inherited == Visibility::Inherited {
+                inherited = vis.copied().unwrap_or_default();
             }
-            cursor = next.parent();
+            next = ancestor.map(ChildOf::parent);
         }
+        let pose = world.map_or(*transform, |global| global.compute_transform());
+        let hidden = inherited == Visibility::Hidden;
         let draw = catalog.items[key].draw;
+        let reparented = parent
+            .as_ref()
+            .is_none_or(|p| p.is_changed() && !p.is_added());
         if generated
             && pose == draw.original
             && !hidden
-            && !(name.is_changed() && !name.is_added() || parent.is_changed() && !parent.is_added())
+            && !reparented
+            && !(name.is_changed() && !name.is_added())
         {
             continue;
         }
         if generated {
             commands.entity(entity).remove::<Persistent>();
-            for ancestor in ancestors.into_iter().flatten() {
-                commands.entity(ancestor).remove::<Persistent>();
+        }
+        next = parent.map(|p| p.parent());
+        while let Some(cursor) = next {
+            let Ok((_, _, ancestor, group, transient)) = parents.get(cursor) else {
+                break;
+            };
+            if group && transient {
+                commands.entity(cursor).remove::<Persistent>();
             }
+            next = ancestor.map(ChildOf::parent);
         }
         draw.apply(&mut commands, pose, hidden);
     }
@@ -548,6 +592,93 @@ mod tests {
         app.update();
         assert!(app.world().get::<DeletedMeshes>(root).unwrap().0.is_empty());
         assert!(app.world().get::<EditedPlacement>(target).is_none());
+        assert_eq!(
+            app.world().get::<Visibility>(target),
+            Some(&Visibility::Inherited)
+        );
+    }
+
+    #[test]
+    fn saved_deletions_hide_draws_without_a_proxy() {
+        let mut world = World::new();
+        let target = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let key = SourceMesh::Surface(7);
+        let mut catalog = Catalog::default();
+        catalog.items.insert(
+            key,
+            Item {
+                draw: Draw::surface(target, &Aabb::default()),
+                bounds: default(),
+                picking: default(),
+            },
+        );
+        catalog.hide_deleted(&mut world.commands(), &DeletedMeshes(vec![key]));
+        world.flush();
+        assert_eq!(world.get::<Visibility>(target), Some(&Visibility::Hidden));
+        assert!(world.get::<EditedPlacement>(target).is_some());
+    }
+
+    #[test]
+    fn ordinary_parents_drive_placement_and_visibility_even_after_detaching() {
+        let mut app = App::new();
+        app.add_systems(Update, (bind_items, update_draws).chain());
+        let world = app.world_mut();
+        let key = SourceMesh::Model(4);
+        let target = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let mut catalog = Catalog::default();
+        catalog.items.insert(
+            key,
+            Item {
+                draw: Draw::model(target, Transform::IDENTITY),
+                bounds: default(),
+                picking: default(),
+            },
+        );
+        world.spawn((
+            LevelPreview,
+            catalog,
+            DeletedMeshes::default(),
+            Visibility::Inherited,
+        ));
+        let outer = world
+            .spawn((Transform::from_xyz(4., 0., 1.), Visibility::Hidden))
+            .id();
+        let parent = world
+            .spawn((
+                Transform::from_scale(Vec3::splat(2.)),
+                Visibility::Inherited,
+                ChildOf(outer),
+            ))
+            .id();
+        let local = Transform::from_xyz(1., 3., -2.);
+        let item = world
+            .spawn((
+                key,
+                Name::new("lamp"),
+                local,
+                Visibility::Inherited,
+                ChildOf(parent),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(target).unwrap().translation,
+            Vec3::new(6., 6., -3.)
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(target),
+            Some(&Visibility::Hidden)
+        );
+        app.world_mut()
+            .entity_mut(item)
+            .remove::<ChildOf>()
+            .insert(local);
+        app.update();
+        assert_eq!(app.world().get::<Transform>(target), Some(&local));
         assert_eq!(
             app.world().get::<Visibility>(target),
             Some(&Visibility::Inherited)

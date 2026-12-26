@@ -5,6 +5,7 @@ use renzora_project_api::{CurrentProject, EditorSession, ProjectConfig};
 use renzora_scene_api::{HideInHierarchy, Persistent};
 
 mod map;
+pub use map::{MapGroup, PlayerStart, SourceMesh};
 mod physics;
 mod viewport;
 
@@ -39,7 +40,7 @@ pub struct OriginsPlugin;
 #[derive(Component, Clone, Debug, Reflect, serde::Serialize, serde::Deserialize)]
 #[reflect(Component, Serialize, Deserialize)]
 #[type_path = "origins"]
-struct LevelPreview;
+pub struct LevelPreview;
 
 // Alpha8's Last schedule removes unnamed scene entities after two frames.
 // A glTF can spawn well after the session starts. Keep its authored names

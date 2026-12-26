@@ -64,6 +64,7 @@ fn level_changed(
     mut commands: Commands,
     project: Option<Res<CurrentProject>>,
     levels: Query<Entity, With<LevelPreview>>,
+    mut owner: Local<Option<Entity>>,
     cameras: Query<
         (Entity, Option<&Projection>),
         (
@@ -82,11 +83,15 @@ fn level_changed(
     >,
     mut state: ResMut<NextState<GameState>>,
 ) {
-    let project = project.filter(|project| is_origins(&project.config) && !levels.is_empty());
+    // Two scenes in the same project may override different placements.
+    // A tab switch can replace the marker without an empty frame in between.
+    let current = levels.single().ok();
+    let project = project.filter(|project| is_origins(&project.config) && current.is_some());
     if let Some(loaded) = loaded {
-        if project.is_some_and(|p| p.path == loaded.asset_root) {
+        if current == *owner && project.is_some_and(|p| p.path == loaded.asset_root) {
             return;
         }
+        *owner = None;
         for root in &roots {
             commands.entity(root).try_despawn();
         }
@@ -110,6 +115,7 @@ fn level_changed(
                     ));
                 }
             }
+            *owner = current;
             info!("Origins editor loading {}", asset_root.display());
             commands.insert_resource(LaunchOptions { asset_root });
         }

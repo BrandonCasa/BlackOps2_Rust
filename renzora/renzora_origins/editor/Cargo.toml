@@ -1,0 +1,20 @@
+[package]
+name = "renzora_origins_editor"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[[package.metadata.renzora.plugin]]
+type = "OriginsEditorPlugin"
+scope = "Editor"
+
+[dependencies]
+bevy = { workspace = true }
+renzora_origins = { path = ".." }
+renzora_editor_api = { path = "../../api/renzora_editor_api" }
+renzora_project_api = { path = "../../api/renzora_project_api" }
+renzora_scene_api = { path = "../../api/renzora_scene_api" }
+
+[lints]
+workspace = true

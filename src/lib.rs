@@ -70,7 +70,9 @@ pub mod rounds;
 #[cfg(not(feature = "renzora"))]
 mod run_log;
 #[cfg(feature = "renzora")]
-pub use renzora::{OriginsPlugin, configure_renderer, is_origins};
+pub use renzora::{
+    LevelPreview, MapGroup, OriginsPlugin, PlayerStart, SourceMesh, configure_renderer, is_origins,
+};
 
 #[cfg(not(feature = "renzora"))]
 use bevy::anti_alias::dlss as upscale;

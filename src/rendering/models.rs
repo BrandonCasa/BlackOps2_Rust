@@ -323,6 +323,8 @@ struct ModelDraws {
 #[derive(Component)]
 pub(crate) struct StaticModelInstance {
     pub(crate) source_index: u32,
+    #[cfg(feature = "renzora")]
+    pub(crate) source_pose: Transform,
     primary_light_index: u8,
     vertex_lighting: Handle<ModelVertexLighting>,
     lighting_ranges: [VertexLightingRange; 4],
@@ -617,6 +619,8 @@ impl LoadedModels {
             }
             let mut instance = StaticModelInstance {
                 source_index: source_index as u32,
+                #[cfg(feature = "renzora")]
+                source_pose: pose,
                 primary_light_index: placement.primary_light_index,
                 vertex_lighting: vertex_lighting.clone(),
                 lighting_ranges: placement.vertex_lighting,
@@ -770,6 +774,8 @@ mod tests {
         app.world_mut().spawn(NativeModelsRoot { images: vec![] });
         let instance = StaticModelInstance {
             source_index: 0,
+            #[cfg(feature = "renzora")]
+            source_pose: Transform::IDENTITY,
             primary_light_index: 0,
             vertex_lighting: default(),
             lighting_ranges: [VertexLightingRange {
