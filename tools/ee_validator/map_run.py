@@ -45,13 +45,28 @@ class MapRun:
 
     def milestone(self, name):
         before = self.state()["control"]["tick"]
-        outcomes = getattr(self.route, name)(self)
+        outcomes = self.collectibles() if name == "collectibles" else getattr(self.route, name)(self)
         state = self.state()
         self.check(isinstance(outcomes, dict) and outcomes and state["control"]["tick"] > before,
                    f"No gameplay evidence recorded for {name}")
         return dict(start_tick=before, end_tick=state["control"]["tick"], session=self.session,
                     evidence=outcomes, interactions=state["interaction"]["accepted"],
                     screenshot=self.capture(f"{self.level}_{name}"))
+
+    def collectibles(self):
+        name = "activate bottle" if self.level == "buried" else "activate teddy bear"
+        sites = [s for s in self.state()["map_interactions"] if s["enabled"] and s["prompt"] == name]
+        self.check(len(sites) == 3, f"Expected three distinct objects for {name}")
+        for count, site in enumerate(sites, 1):
+            self.stage(site["position"], entity=site["entity"])
+            self.capture(f"{self.level}_secret_{count}")
+            after = self.use(site, stage=False)
+            self.check(after["collectibles"]["found"] == count, f"Wrong counter after {name} {count}")
+            self.check(all(other["entity"] != site["entity"] for other in after["map_interactions"]),
+                       f"Could activate the same object twice after {name}")
+            self.check(not after["collectibles"]["activated"], "Secret activated too soon")
+        final = self.wait(lambda s: s["collectibles"]["activated"], seconds=3)
+        return dict(positions=[site["position"] for site in sites], **final["collectibles"])
 
     def find(self, predicate):
         sites = self.state()["map_interactions"]

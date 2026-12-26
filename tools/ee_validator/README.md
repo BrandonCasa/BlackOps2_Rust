@@ -28,6 +28,74 @@ interval in simulation ticks, with no network round trip between shots.
 The development-only bridge uses the normal input owner and physics. A normal
 launch does not install it; builds without `dev-tools` exclude it.
 
+### Play the linked Victis quests
+
+With a dev-tools build and the three maps exported, run one campaign per side.
+
+```powershell
+python tools/ee_validator/campaign.py --side maxis --background
+python tools/ee_validator/campaign.py --side richtofen --background
+```
+
+Each campaign starts with a new, isolated profile. The script plays TranZit, Die
+Rise and Buried through their respective finales. It then returns to TranZit to
+insert the Buried Navcard and to Buried for the red button, faction reward and
+reset. Every visit starts a fresh game. Within a map the script checks the session
+and tick sequence across all milestones. It passes the exact save written by
+one game to the next, keeping the original files and per-visit evidence next to
+`campaign.json`. A failed check stops the campaign.
+
+For individual assisted matches use the following commands.
+
+```powershell
+python tools/ee_validator/run.py --map tranzit --side maxis --until finale --background --quit
+python tools/ee_validator/run.py --map dierise --side richtofen --until finale --background --quit
+python tools/ee_validator/run.py --map buried --side maxis --until finale --background --quit
+python tools/ee_validator/run.py --map dierise --until combat --background --quit
+python tools/ee_validator/run.py --map dierise --until stations --background --quit
+```
+
+The Die Rise combat run leaves power off until round ten and checks the perfect
+Jumping Jack reward. The stations run buys all six perks across a Quick Revive
+and upgrades a weapon on a moving Pack-a-Punch machine. These routes use
+assisted travel, points, ammunition, loadouts and invulnerability. They disable
+protection for down and revive checks. They also select eligible spawns.
+They do not measure ordinary route finding, balance or unassisted play.
+
+### Check weapon rendering and ray noise
+
+Use the asset exporter's Python environment for its existing Pillow installation.
+These isolated matches save their graphics settings, profile, PNGs and measurements
+inside the report directory. Each command launches one game and waits for shutdown.
+
+```powershell
+$python = "target/tools/python-3.13.9/tools/python.exe"
+$options = @("tools/ee_validator/run.py", "--until", "rendering", "--speed", "1", "--background", "--quit")
+foreach ($map in "tranzit", "dierise", "buried", "origins") {
+    & $python @options --map $map --renderer balanced
+    if ($LASTEXITCODE -ne 0) { throw "Native RT check failed on $map" }
+    & $python @options --map $map --renderer balanced --dlss ultra_performance --ray-reconstruction
+    if ($LASTEXITCODE -ne 0) { throw "Ray Reconstruction check failed on $map" }
+}
+```
+
+Use `--renderer original` for raster or `--renderer balanced --dlss quality`
+for Super Resolution without Ray Reconstruction. To check Ray Reconstruction
+at native resolution, use `--dlss dlaa --ray-reconstruction`. The route checks completed
+weapon material passes when scaling, the ray scene when enabled, and denoiser
+selection. It holds the camera through idle, sight release and recovery on
+the M14, SVU, Paralyzer or DSR 50. Inspect the PNGs alongside the reported
+mean one-pixel luma gradients. Weapon sway and lighting affect those values.
+
+TranZit also captures the Diner door six times. The check fails if more than
+5% of the sampled strip changes by 20 or more counts in any RGB channel
+between consecutive frames. The strip spans x=380–869 and y=300–408 at
+1920 × 1080. Origins checks six frames of the gray pillar near the spawn
+lantern. It flags warm speckles if more than 0.5% of that area, on average,
+exceeds the surrounding red-minus-blue signal by 12 counts. The test uses
+a 13 × 13 neighborhood at 1920 × 1080. These checks run independently of
+quest progress.
+
 ### Reproduce a weapon setup
 
 During an owned, playing validation session, send a `loadout` action through

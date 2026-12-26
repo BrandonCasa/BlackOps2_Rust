@@ -231,6 +231,13 @@ def _jail(run):
 
 
 def foundation(run):
+    # A return visit finishes the campaign after TranZit has accepted the
+    # last Navcard. No tower or card flags are injected by the controller.
+    state = run.state()
+    if state["profile"]["linked_" + run.side]:
+        run.check(_quest(state)["ending"]["available"] == run.side,
+                  "The endgame machine did not recognize all three towers")
+        return dict(profile=state["profile"], endgame=_endgame(run, state))
     return dict(opening=_opening(run), power_seconds=run.power(), gazebo=_gazebo(run),
                 bank=_exchange(run),
                 jailbreak=_jail(run), town=_town(run), chalk=_assemble_chalk(run))
@@ -267,14 +274,20 @@ def _charge(run, barrier):
     for attempt, spacing in enumerate((2.45, 4, 1.65, 3.4)):
         _supply(run, "booze")
         approach = _offset(point, axis, -spacing)
+        if name == "juggernaut_alley" and attempt == 0:
+            # Walk through the jail exit before turning behind the lintel.
+            _lead(run, [-14.22, 0.22, -14.74])
         if name == "stables_alley":
             # The stable ramp rises into an overhang. Approach from its base,
             # leading him down first on retries instead of charging uphill.
-            if attempt:
-                _lead(run, [-16.55, -0.65, 15.90])
-            approach = _offset(point, axis, -(2.10, 2.45, 2.15, 2.3)[attempt])
-            approach[2] += (2.40, 2.52, 2.20, 2.47)[attempt]
-        actor = _lead(run, approach)
+            for x, z in ((-18.92, 23.15), (-19.25, 23.29), (-18.55, 23.31)):
+                if attempt or x != -18.92:
+                    _lead(run, [-18.20, -0.68, 16.10])
+                actor = _lead(run, [x, 0.18, z])
+                if actor[0] < -17.48 and 20.35 < actor[2] < 21.57:
+                    break
+        else:
+            actor = _lead(run, approach)
         # A charge runs away from the player. Line up behind the giant.
         dx = point[0] - actor[0]
         dz = point[2] - actor[2]
@@ -460,7 +473,8 @@ def _table(run):
         run.use(_tag(run, "insert Navcard"))
         run.wait(lambda s: s["profile"]["applied"])
     if not run.state()["profile"]["card"]:
-        run.use(_tag(run, "pick up Buried Navcard"))
+        run.use(run.find(lambda site: site["enabled"] and not site["hint"] and
+                         site["prompt"].lower().endswith("buried navcard")))
     card = run.state()["profile"]["card"]
     run.check(card, "Failed to take or retain a Navcard")
     return dict(parts=parts, card=card)
@@ -653,9 +667,9 @@ def _fuel_maxis(run):
 
 def _fuel_richtofen(run):
     _gear(run, "lsat_upgraded")
-    rooms = sorted(_game(run.state())["bookcases"], key=lambda c: c["point"][1])
-    # The lower passage allows a clear line of fire as each resident
-    # approaches. Move to another room if an adjoining wall blocks a spawn.
+    rooms = sorted(_game(run.state())["bookcases"], key=lambda c: c["point"][2])
+    # Start in the long upstairs hall. It keeps the resident in view during
+    # her approach. Try another room if an adjoining wall blocks a spawn.
     for case in rooms * 2:
         if not _bookcase(run, case):
             continue
@@ -869,6 +883,9 @@ def _hunt(run):
     _gear(run, "lsat_upgraded")
     signs = _signs(run)
     state = run.wait(lambda s: _quest(s)["wisp"]["active"] == "hunt", seconds=8)
+    # The first checkpoint lies alongside the last struck sign. It can
+    # register immediately on release, before the next BRP state sample.
+    released = _quest(state)["wisp"]["step"]
     visited = []
     while _quest(state)["wisp"]["active"] == "hunt":
         guide = _quest(state)["wisp"]
@@ -877,7 +894,9 @@ def _hunt(run):
         _place(run, point, radius=1.25)
         state = run.wait(lambda s: _quest(s)["wisp"]["step"] > start, seconds=3)
         visited.append(point)
-    run.check(len(visited) == _quest(state)["wisp"]["steps"], "Lost the last wisp checkpoint")
+    guide = _quest(state)["wisp"]
+    run.check(guide["step"] == guide["steps"] == len(visited) + released,
+              "Lost a wisp checkpoint")
     run.capture("buried_guillotine")
     end = _clock(state) + 160
     while _quest(state)["stage"] == "wisp" and _clock(state) < end:
@@ -894,7 +913,7 @@ def _hunt(run):
         state = run.state()
     run.check(_quest(state)["stage"] == "time_bomb" and _quest(state)["wisp"]["orbs"] == 5,
               f"Guillotine is missing spirit orbs: {_quest(state)['wisp']}")
-    return dict(signs=signs, path=visited, spirits=_quest(state)["wisp"]["orbs"])
+    return dict(signs=signs, on_release=released, path=visited, spirits=_quest(state)["wisp"]["orbs"])
 
 
 def _future(run):
@@ -1063,7 +1082,11 @@ def _endgame(run, state):
     run.check(not any(after["profile"]["towers"]) and not any(after["profile"]["swipes"]),
               "The machine did not reset Victis progress")
     final = run.wait(lambda s: _quest(s)["ending"]["rewarded"], seconds=240)
-    return dict(linked=True, ending=_quest(final)["ending"])
+    run.check(not final["profile"]["linked_maxis"] and not final["profile"]["linked_richtofen"],
+              "The linked save was not consumed")
+    run.check(not any(_quest(final)["ending"]["lights"]), "Tower indicator lights did not reset")
+    run.capture("buried_" + run.side + "_ending")
+    return dict(linked=True, ending=_quest(final)["ending"], profile=final["profile"])
 
 
 def finale(run):

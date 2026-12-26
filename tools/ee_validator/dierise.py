@@ -2,7 +2,7 @@
 import math
 
 from client import ValidationFailure
-from routes import shoot_at
+from routes import shoot_at, target_of, use_target
 
 
 def quest(state):
@@ -360,7 +360,7 @@ def _generators(run, stations):
 def _flings(run):
     start = progress = run.state()["control"]["simulation_seconds"]
     previous = 0
-    for visit in range(24):
+    for visit in range(54):
         state = run.state()
         if quest(state)["stage"] != "Launchers":
             break
@@ -397,7 +397,9 @@ def _flings(run):
                 break
             if q["launched"] != previous:
                 progress, previous = now, q["launched"]
-            if now - progress > 24 or now - start > 720:
+            if now - start > 1500:
+                raise ValidationFailure(f"Launch lanes stalled at {previous} hits")
+            if now - progress > 24:
                 break
             if q["positioned"] < 4:
                 for i in range(4):
@@ -505,3 +507,146 @@ def finale(run):
     if run.side == "maxis":
         evidence["whos_who"] = _whos_who(run)
     return evidence
+
+def combat(run):
+    """A no-power survival match, including the actual scheduled leaper round."""
+    state = run.state()
+    run.check(not state["power"]["on"], "Power must be off")
+    _equip(run, "weapon.slipgun_zm")
+    wall = next(s for s in state["wall_buys"] if s["weapon"] == "weapon.tazer_knuckles_zm" and s["enabled"])
+    run.stage(wall["position"], entity=wall["entity"], reach=wall["reach"])
+    run.client.input(5, ("interact",), aim=wall["position"], label="Buy Galvaknuckles for the perfect wave")
+    run.wait(lambda s: s["melee"] == wall["weapon"] and s["firing"]["ready"], seconds=6)
+    room = quest(state)["room"]
+    run.stage(room)
+    home = run.state()["player"]["feet"]
+    rounds = []
+    wave = None
+    previous = None
+    last_attempt = None
+    last_action = -1
+    previous_round = 0
+    abandoned = 0
+    while True:
+        s = run.state()
+        stats = s["leapers"]
+        now = s["control"]["simulation_seconds"]
+        current = s["round"]["number"]
+        if current != previous_round:
+            rounds.append(dict(round=current, tick=s["control"]["tick"], leapers=stats["active"]))
+            previous_round = current
+            run.check(not s["power"]["on"], "Power changed during the survival run")
+            if current == 10:
+                break
+        alive = [e for e in s["enemies"] if e["life"] == "ActorAlive"]
+        nearby = sorted([e for e in alive if e["visible"] and e["emerged"]],
+                        key=lambda e: math.dist(e["position"], s["player"]["position"]))
+        progress = (current, stats["kills"], s["sliquifier"]["kills"], s["round"]["pending"])
+        if progress != previous:
+            previous, last_action, abandoned = progress, now, 0
+        if now - last_action > 60:
+            abandoned += 1
+            run.check(abandoned < 6, f"Survival stalled at {progress}")
+            # Change levels and let stragglers travel or re-enter through a fresh lane.
+            run.stage([53.94325, 80.3, -18.712688])
+            run.client.input(720, label="Wait for zombies from the lower floors")
+            run.stage(room)
+            last_action = run.state()["control"]["simulation_seconds"]
+            continue
+        if stats["active"]:
+            if stats["wave"] != wave:
+                wave = stats["wave"]
+                run.capture(f"leapers_round_{current}")
+            if stats["ending"] > 0:
+                run.check(stats["kills"] == 6 and stats["perfect"] == wave,
+                          f"Missed the perfect leaper reward: {stats}")
+                run.capture(f"perfect_leaper_wave_{wave}")
+                run.client.input(510, label="Let the leaper round finish")
+            elif nearby and math.dist(nearby[0]["position"], s["player"]["position"]) < 2.05:
+                target = nearby[0]["entity"]
+                run.client.send([dict(op="input", aim_entity=target, ticks=n, held=held)
+                                 for n, held in ((16, []), (2, ["melee"]), (28, []))],
+                                label="Strike a leaper without firing")
+            else:
+                run.client.input(27, label="Track the leapers")
+            continue
+        if last_attempt != s["spawning"]["attempts"]:
+            _spawn_near(run, s, home, entrance="spawn.native.3018")
+            last_attempt = s["spawning"]["attempts"]
+        ready = [e for e in nearby if e["head"] and math.dist(e["position"], s["player"]["position"]) < 5]
+        if ready and not s["sliquifier"]["marked"]:
+            _ammo(run)
+            shoot_at(run.client, ready[0]["entity"], shots=1, label="Fire one Sliquifier projectile into the group")
+        else:
+            run.client.input(42, label="Wait for the next attack or chain reaction")
+    run.check("ZM_DLC1_MAD_WITHOUT_POWER" in s["achievements"], "No Mad Without Power award")
+    run.check(wave and stats["perfect"] == wave, "Did not clear a leaper wave with perfect accuracy")
+    return dict(rounds=rounds, leapers=stats, achievements=s["achievements"], sliquifier=s["sliquifier"])
+
+
+def _machine(run, name):
+    """Approach an open lift door and track the actual machine, even on shuffled shafts."""
+    start = run.state()["control"]["simulation_seconds"]
+    while True:
+        state = run.state()
+        if state["control"]["simulation_seconds"] - start > 240:
+            raise ValidationFailure(f"Could not reach {name} at a stop")
+        if name == "pack":
+            car = next(s for s in state["elevators"] if s["machine"] == "pap")
+            machine = target_of(state, "pack_a_punch") if car["state"] == "Idle" else None
+        else:
+            machine = next((p for p in state["perk_machines"] if p["perk"] == name and p["enabled"]), None)
+        if machine is None:
+            run.client.input(60, label=f"Wait for {name} to arrive")
+            continue
+        aim = machine.get("aim", machine["position"])
+        try:
+            run.stage(machine["position"], aim=aim, entity=machine["entity"], reach=machine.get("reach"))
+        except ValidationFailure as exc:
+            if not str(exc).startswith("No reachable staging floor"):
+                raise
+            run.client.input(90, label=f"Try the next landing of {name}")
+            continue
+        return machine
+
+
+def _drink(run, name):
+    machine = _machine(run, name)
+    run.use(dict(machine, seconds=0, position=machine["aim"], prompt=f"Purchase {name}"), stage=False)
+    state = run.wait(lambda s: name in s["player"]["perks"] and s["firing"]["ready"], seconds=10)
+    run.check(name in state["dierise_awards"]["purchased"], f"Unrecorded perk purchase {name}")
+
+
+def stations(run):
+    # Four perk slots. Quick Revive clears them before the second set of purchases.
+    for perk in ("quick_revive", "double_tap", "mule_kick", "speed_cola"):
+        _drink(run, "perk." + perk)
+    run.capture("first_four_perks")
+    before = run.state()
+    live = [e for e in before["enemies"] if e["life"] == "ActorAlive" and e["emerged"]]
+    if not live:
+        before = run.wait(lambda s: any(e["life"] == "ActorAlive" and e["emerged"] for e in s["enemies"]), seconds=60)
+        live = [e for e in before["enemies"] if e["life"] == "ActorAlive" and e["emerged"]]
+    attacker = min(live, key=lambda e: math.dist(e["position"], before["player"]["feet"]))
+    run.stage(attacker["position"])
+    run.client.send(dict(op="assist", god=False, ammo=False, doors=False, points=before["round"]["points"]),
+                    label="Allow a real down after four purchases")
+    down = run.wait(lambda s: s["player"]["life"] == "Downed", seconds=45)
+    run.client.send(dict(op="assist", god=True, ammo=False, doors=False, points=down["round"]["points"]),
+                    label="Protect the player during Quick Revive")
+    run.wait(lambda s: s["player"]["life"] == "Standing" and not s["player"]["perks"]
+             and s["firing"]["ready"], seconds=30)
+    for perk in ("juggernog", "whos_who"):
+        _drink(run, "perk." + perk)
+    machine = _machine(run, "pack")
+    before = run.state()
+    paid = use_target(run.client, machine, "Pack the starter pistol on the moving platform")
+    run.check(before["round"]["points"] - paid["round"]["points"] == 5000, "Wrong Pack price")
+    run.wait(lambda s: s["interaction"]["target"] == machine["entity"]
+             and "collect" in s["interaction"]["prompt"].lower(), seconds=12)
+    run.capture("upgrade_in_elevator")
+    use_target(run.client, machine, "Collect the upgraded M1911")
+    complete = run.wait(lambda s: "ZM_DLC1_SHAFTED" in s["achievements"], seconds=6)
+    progress = complete["dierise_awards"]
+    run.check(len(progress["purchased"]) == 6 and progress["packed"], "Not all seven machines registered")
+    return dict(purchases=progress, achievements=complete["achievements"], inventory=complete["player"]["inventory"])

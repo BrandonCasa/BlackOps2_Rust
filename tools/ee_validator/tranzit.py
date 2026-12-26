@@ -104,7 +104,21 @@ def _fit_bus(run, recipe, label, key):
     _recover(run, device)
     run.check(any(p and p["source"] == part["part"]["source"]
                   for p in state["assembly"]["held"]), f"Failed to collect {recipe}")
-    state = run.use(_site(run, label))
+    install = _site(run, label)
+    if key == "diner_hatch":
+        # The ceiling site can be seen from the counter or the lower floor.
+        # Include both levels without letting the probe land on the roof.
+        x, y, z = install["position"]
+        for dx, dy in ((-1.25, -1.6), (0, -2.65), (1, -2.65)):
+            try:
+                view = _floor(run, [x + dx, y + dy, z], radius=0.73, aim=install["position"])
+            except ValidationFailure as error:
+                if not str(error).startswith("No supporting floor"):
+                    raise
+                continue
+            if view["interaction"]["target"] == install["entity"]:
+                break
+    state = run.use(install)
     run.check(_bus(state)[key] and recipe in state["assembly"]["completed"],
               f"The moving vehicle failed to retain {recipe}")
     if key != "diner_hatch" and _bus(state)["emp"] < 30:
@@ -259,6 +273,30 @@ def _repair_window(run, arrival):
     raise ValidationFailure(f"No damaged window in reach inside the bus: {windows}")
 
 
+def _blade(run):
+    _loadout(run, "weapon.knife_ballistic_zm", "weapon.m14_zm")
+    ready = run.wait(lambda s: s["firing"]["ready"] and
+                     s["player"]["weapon"] == "weapon.knife_ballistic_zm", seconds=5)
+    aim = ready["player"]["feet"]
+    run.face(aim, label="Look down at the bus deck")
+    before = run.state()
+    run.client.input(2, ["fire"], aim=aim, label="Embed one ballistic knife in the bus")
+    fired = run.wait(lambda s: s["retrieval"]["embedded"] > before["retrieval"]["embedded"],
+                     seconds=4)
+    run.check(fired["retrieval"]["mounted"] > before["retrieval"]["mounted"],
+              "The deck impact did not anchor to the bus")
+    run.capture("tranzit_ballistic_knife")
+    if fired["retrieval"]["retrieved"] == before["retrieval"]["retrieved"]:
+        run.client.input(1, ["reload"], aim=aim, label="Reload to recover the fired blade")
+    recovered = run.wait(lambda s: s["retrieval"]["retrieved"] > before["retrieval"]["retrieved"]
+                         and s["firing"]["ready"], seconds=6)
+    run.check(recovered["firing"]["reserve"] == before["firing"]["reserve"]
+              and recovered["firing"]["magazine"] == 1 and not recovered["retrieval"]["blades"],
+              "Fired blade was not returned to inventory")
+    return dict(embedded=fired["retrieval"]["mounted"], recovered=recovered["retrieval"]["retrieved"],
+                reserve=recovered["firing"]["reserve"])
+
+
 def _passenger(run):
     bus = _bus(run.state())
     boarded = _floor(run, bus["deck"], radius=1, aim=bus["driver"])
@@ -275,6 +313,7 @@ def _passenger(run):
     run.check(before["round"]["points"] - bought["round"]["points"] == 1000,
               "Incorrect price for the B23R")
     run.wait(lambda s: s["player"]["weapon"] == pistol["weapon"], seconds=5)
+    blade = _blade(run)
     _loadout(run, "weapon.ray_gun_upgraded_zm", "weapon.m14_zm")
     departure = _defend_bus(run, lambda b: b["mph"] > 5, 140)
     run.check(_bus(departure)["passenger"], "Lost platform support while departing the depot")
@@ -286,7 +325,7 @@ def _passenger(run):
     return {"distance_m": final["metres"] - bus["metres"],
             "seconds_aboard": final["ride_seconds"] - bus["ride_seconds"],
             "stops": final["visits"], "scrapes": final["scrapes"],
-            "pistol": pistol["weapon"], "before_departure": windows,
+            "pistol": pistol["weapon"], "blade": blade, "before_departure": windows,
             "windows": final["windows"], "repaired": _repair_window(run, arrival),
             "kills": arrival["evidence"]["kills"] - boarded["evidence"]["kills"]}
 
@@ -309,7 +348,30 @@ def _diner_roof(run):
     return dict(hatch=hatch, roof=top["player"]["feet"], melee=after["melee"])
 
 
+def _final_swipe(run, state):
+    """Return visit after completing a three-map campaign on one side."""
+    before = state["profile"]
+    run.check(before["towers"] == [run.side] * 3, "Towers must belong to the selected side")
+    run.check("sq_common" in state["assembly"]["completed"] and all(before["tables"]),
+              "Returning player has no persistent Navcard Table")
+    run.check(not before[f"linked_{run.side}"], "Campaign was linked before the last swipe")
+    site = _site(run, "insert Navcard")
+    read = _at_table(run, site)
+    after = read["profile"]
+    run.check(after["applied"] and after["card"] is None and all(after["swipes"]),
+              "Final reader did not consume the Buried Navcard")
+    run.check(after[f"linked_{run.side}"] and after["towers"] == before["towers"],
+              "Last swipe failed to link all three matching towers")
+    run.capture(f"tranzit_linked_{run.side}")
+    return dict(visit="return_to_reader", before=before, after=after, point=site["position"])
+
+
 def foundation(run):
+    start = run.state()
+    profile = start["profile"]
+    if (profile["card"] == "buried" and profile["swipes"] == [False, True, True]
+            and all(profile["towers"])):
+        return _final_swipe(run, start)
     state = _at_depot(run)
     run.check(_bus(state)["visits"][0] == 1, "Missed the opening arrival")
     run.check(_avo(state)["state"] == "chamber", "Reactor inmate already released")
@@ -556,6 +618,38 @@ def preparation(run):
                 hazards=_hazards(run))
 
 
+def _lava_equipment(run):
+    # Check both script paths. Hand-thrown offhands and launcher grenades
+    # become duds. An unsafe Claymore takes its short fuse instead.
+    wall = next(w for w in run.state()["wall_buys"] if w["weapon"] == "weapon.claymore_zm")
+    run.use(dict(wall, prompt="Buy Claymores at the Farm"))
+    _loadout(run, "weapon.m32_zm", "weapon.m14_zm")
+    _stock(run)
+    staged = _floor(run, [37.389, -1.549, 10.135], radius=0.48)
+    before = staged["tranzit"]["world"]
+    feet = staged["player"]["feet"]
+    run.face(feet, label="Aim War Machine at the lava seam")
+    run.client.input(2, ["fire"], aim=feet, label="Shoot one launcher grenade into lava")
+    run.wait(lambda s: s["tranzit"]["world"]["grenade_duds"] > before["grenade_duds"],
+             seconds=4)
+    run.wait(lambda s: s["firing"]["ready"], seconds=4)
+    _throw(run, "Drop an EMP grenade onto the burning ground")
+    run.wait(lambda s: s["tranzit"]["world"]["grenade_duds"] >= before["grenade_duds"] + 2,
+             seconds=4)
+    run.client.input(45, label="Wait for the throw to finish")
+    for i in range(8):
+        target = [feet[0] + math.sin(i * math.pi / 4), feet[1], feet[2] + math.cos(i * math.pi / 4)]
+        run.face(target, label="Aim Claymore along the seam")
+        run.client.input(1, ["mine"], label="Plant the Claymore in lava")
+        run.client.input(30)
+        after = run.state()["tranzit"]["world"]
+        if after["unsafe_mines"] > before["unsafe_mines"]:
+            run.check(after["mines_detonated"] > before["mines_detonated"], "Unsafe mine did not blow")
+            return dict(duds=after["grenade_duds"] - before["grenade_duds"],
+                        unsafe_mines=after["unsafe_mines"] - before["unsafe_mines"])
+    raise ValidationFailure("Could not plant a Claymore on the Town seam")
+
+
 def _hazards(run):
     _loadout(run, "weapon.ak74u_zm", "weapon.m14_zm")
     run.client.input(55, label="Prepare a rifle for the Town windows")
@@ -585,6 +679,8 @@ def _hazards(run):
     # Probe positions at ground level, away from off-map kill triggers.
     for point in ([37.389, -1.549, 10.135], [33.96, -1.727, -4.724],
                   [-170.13, -2.413, -121.184], [-46.355, -1.016, 155.144]):
+        start = run.state()
+        baseline = start["tranzit"]["world"]["burns"]
         try:
             _floor(run, point, radius=1.5, aim=[point[0] + 1.4, point[1], point[2]])
         except ValidationFailure as error:
@@ -593,10 +689,11 @@ def _hazards(run):
             continue
         run.client.input(75, label="Stand in the lava for two burn ticks")
         observed = run.state()["tranzit"]["world"]
-        if observed["burns"] >= world["burns"] + 2:
+        if observed["burns"] >= baseline + 2 and observed["burn_remaining"] > 0:
             run.capture("tranzit_lava")
-            return dict(glass=broken, lava=point, burns=observed["burns"] - world["burns"],
-                        morse=observed["morse_pulses"])
+            extra = _lava_equipment(run) if start["profile"]["applied"] else None
+            return dict(glass=broken, lava=point, burns=observed["burns"] - baseline,
+                        equipment=extra, morse=observed["morse_pulses"])
     raise ValidationFailure("No repeated damage from lava contacts")
 
 
@@ -616,11 +713,13 @@ def _shield(run):
 
 
 def _remove_claws(run):
-    for _ in range(16):
+    # Queue the presses on adjacent input ticks. Returning to the BRP
+    # client between each swing adds an entire render frame at high speed.
+    for _ in range(5):
         if "attachment" not in _fog(run.state()):
             return
         run.client.send([dict(op="input", ticks=ticks, held=buttons)
-                         for ticks, buttons in ((1, ["melee"]), (20, []))],
+                         for _ in range(5) for ticks, buttons in ((1, ["melee"]), (11, []))],
                         label="Strike the attached Denizen")
     run.check("attachment" not in _fog(run.state()), "A Denizen is still attached")
 
@@ -634,7 +733,8 @@ def _denizens(run):
     encounter = [248.844, -5.456, 27.711]
     _floor(run, encounter, aim=[240, -3.84, 25])
     run.wait(lambda s: _fog(s)["in_fog"], seconds=3)
-    for index in range(4):
+    captured = False
+    for _ in range(4):
         entered = run.wait(lambda s: "attachment" in _fog(s), seconds=24)
         if not _fog(entered)["near_miss"]:
             run.capture("tranzit_denizen_hint")
@@ -642,9 +742,10 @@ def _denizens(run):
             # The next one stays attached until defeated with melee.
             run.wait(lambda s: _fog(s)["near_miss"], seconds=3)
             continue
-        if index <= 1:
-            run.client.input(40, label="Let the Denizen finish grabbing the player")
+        if not captured:
+            run.client.input(22, label="Let the Denizen finish grabbing the player")
             run.capture("tranzit_denizen")
+            captured = True
         if _fog(entered)["escaped"] == before["escaped"]:
             _remove_claws(run)
         if _fog(run.state())["escaped"] > before["escaped"]:
@@ -785,11 +886,11 @@ def _supply(run, state):
             run.client.input(155, ["reload"], label="Reload the launcher")
 
 
-def _storm(run):
+def _storm(run, captured):
     """Finish the round during a cornfield storm. This is the normal cloud RNG."""
     ready = run.wait(lambda s: _avo(s)["state"] != "cloud" or (
         _avo(s)["region"] == "cornfield" and _avo(s)["weather_seconds"] > 20), seconds=1800)
-    if _avo(ready)["state"] == "cloud":
+    if not captured and _avo(ready)["state"] == "cloud":
         run.capture("tranzit_cornfield_storm")
 
 
@@ -801,6 +902,7 @@ def _waves(run, maxis):
     last_progress = last_kill = _time(start)
     previous = (_tower(start)["richtofen"]["kills"], start["round"]["number"])
     deadline = last_progress + 2400
+    captured_storm = False
     while True:
         state = run.state()
         now = _time(state)
@@ -832,7 +934,8 @@ def _waves(run, maxis):
         if (maxis and actor["state"] == "cloud" and state["round"]["number"] + 1 == actor["return_round"]
                 and state["round"]["pending"] == 0 and len(alive) <= 3
                 and (actor["region"] != "cornfield" or actor["weather_seconds"] < 9)):
-            _storm(run)
+            _storm(run, captured_storm)
+            captured_storm = True
             duration = _time(run.state()) - now
             deadline += duration
             last_progress += duration
@@ -950,6 +1053,23 @@ def _richtofen(run):
                 lamps=result["disabled"], seconds_remaining=result["seconds_left"])
 
 
+def _depot_crack(run):
+    start = run.state()
+    world = start["tranzit"]["world"]
+    if start["round"]["number"] < 3:
+        run.check(not world["depot_crack"], "The depot cracked before round three")
+        return False
+    x, y, z = world["depot_center"]
+    # The check uses a vector from the player's feet. Aim horizontally
+    # into the volume from a supported position inside the terminal.
+    aim = [x, y + 1.55, z]
+    _floor(run, [x - 6.5, y, z], radius=1.5, aim=aim)
+    run.wait(lambda s: s["tranzit"]["world"]["depot_crack"], seconds=5)
+    run.face([x, y, z], label="Inspect the cracked depot floor")
+    run.capture("tranzit_depot_crack")
+    return True
+
+
 def finale(run):
     branch = _maxis(run) if run.side == "maxis" else _richtofen(run)
     done = run.wait(lambda s: _tower(s)["complete"] == run.side and
@@ -963,4 +1083,5 @@ def finale(run):
     earned = after["tranzit"]["achievements"]
     run.check("ZM_TRANSIT_SIDEQUEST" in earned, "Tower of Babble achievement missing")
     return dict(branch=branch, tower=_tower(after), profile=after["profile"], achievements=earned,
+                depot_cracked=_depot_crack(run),
                 final_round=after["round"]["number"], total_kills=after["evidence"]["kills"])

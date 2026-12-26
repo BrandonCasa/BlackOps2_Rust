@@ -90,6 +90,8 @@ Choose `maxis` or `richtofen`. Add `--renderer original`, `balanced`, `quality` 
 carry Navcards and tower progress between test sessions. Otherwise each run
 gets a separate save. The route uses assisted travel, loadouts, points and
 invulnerability and reports the completed interactions and milestones.
+See the [BRP guide](tools/ee_validator/README.md) for the five-visit linked
+campaign, moving machines, survival rounds and renderer checks.
 
 ### HUD artwork
 
