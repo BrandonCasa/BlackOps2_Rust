@@ -412,12 +412,13 @@ impl Plugin for StationPlugin {
         app.init_resource::<Stations>()
             .add_systems(
                 Update,
-                (present_boxes, present_pack, box_runes).run_if(in_state(GameState::Playing)),
+                (present_boxes, present_pack).run_if(in_state(GameState::Playing)),
             )
             .add_systems(
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
             )
+            .add_systems(Update, box_runes.run_if(in_state(GameState::Playing)))
             .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
