@@ -1059,17 +1059,28 @@ def _future(run):
         bodies = _quest(state)["search"]["bodies"]
         run.check(state["round"]["number"] == 115 and len(bodies) == 4,
                   "Future round did not load all four bodies")
+        speed = int(state["speed"])
+        if speed > 2:
+            run.client.send(dict(op="speed", value=2), label="Aim at the bodies during the timed search")
         run.capture(f"buried_round_115_{_quest(state)['search']['trips']}")
+        # Floor poses can be just below the reach of a standing player beside debris.
+        # Crouch after planting so the rewind restores the original stance.
+        if not state["player"]["crouched"]:
+            run.client.input(24, ("crouch",), label="Crouch to search low bodies")
         for body in bodies:
             after = run.use(run.find(lambda t: t["entity"] == body["entity"]))
             run.check(not next(b for b in _quest(after)["search"]["bodies"]
                                if b["entity"] == body["entity"])["available"], "Body still searchable")
-        found = _quest(after)["search"]["found"]
+        searched = _quest(after)["search"]
+        run.check(searched["searched"] == 4, "Expected four completed body searches")
+        found = searched["found"]
+        if speed > 2:
+            run.client.send(dict(op="speed", value=speed), label="Restore speed after the search")
         restores = _rewind(run, saved)
         if found:
             _install(run)
             return dict(trips=_quest(after)["search"]["trips"], restores=restores,
-                        sites=[b["site"] for b in bodies], found=found)
+                        sites=[b["site"] for b in bodies], searched=searched["searched"], found=found)
     raise ValidationFailure("Failed three rounds of searching the bodies")
 
 
@@ -1091,17 +1102,30 @@ def _install(run):
 
 
 def _bells(run):
-    run.use(_tag(run, "start the bell puzzle"))
-    sequence = []
-    for expected in range(1, 10):
-        now = run.wait(lambda s: _quest(s)["bells"]["light"], seconds=4)
-        panel = _quest(now)["bells"]
-        button = next(b for b in panel["buttons"] if b["light"] == panel["light"])
-        after = run.use(run.find(lambda t: t["entity"] == button["entity"]))
-        run.check(_quest(after)["bells"]["correct"] == expected, f"Bell {expected} did not light")
-        sequence.append(button["light"])
-    run.check(sorted(sequence) == list(range(1, 10)), "Bell board did not use all nine bulbs")
-    return sequence
+    # Each bulb has a live ten-second deadline. A bell behind a railing
+    # can require several floor probes before the interaction is in focus.
+    speed = int(run.state()["speed"])
+    if speed != 1:
+        run.client.send(dict(op="speed", value=1), label="Follow the bell board in real time")
+    for _ in range(3):
+        run.use(_tag(run, "start the bell puzzle"))
+        sequence = []
+        for expected in range(1, 10):
+            now = run.wait(lambda s: _quest(s)["bells"]["light"], seconds=4)
+            panel = _quest(now)["bells"]
+            button = next(b for b in panel["buttons"] if b["light"] == panel["light"])
+            after = run.use(run.find(lambda t: t["entity"] == button["entity"]))
+            result = _quest(after)["bells"]
+            if result["timeouts"] > panel["timeouts"]:
+                break
+            run.check(result["correct"] == expected, f"Bell {expected} did not light")
+            sequence.append(button["light"])
+        else:
+            run.check(sorted(sequence) == list(range(1, 10)), "Bell board did not use all nine bulbs")
+            if speed != 1:
+                run.client.send(dict(op="speed", value=speed), label="Restore speed after the bells")
+            return sequence
+    raise ValidationFailure("The bell board timed out three times")
 
 
 def _levers(run):

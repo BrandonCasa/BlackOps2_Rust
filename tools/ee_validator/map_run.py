@@ -98,7 +98,9 @@ class MapRun:
             probes = self.client.rpc("origins/validator/jump_probes", [
                 dict(feet=p, aim=p, velocity=[0, 0, 0], view=aim, include_tank=True)
                 for p in points], timeout=15)["results"]
-            origins = self.state()["player"]["feet"]
+            player = self.state()["player"]
+            origins = player["feet"]
+            eye_height = player["eye"][1] - origins[1]
             seen = set()
             for p in sorted(probes, key=lambda p: (not p["view_clear"], math.dist(p["feet"], origins))):
                 if p["landed"] is None or not p["clear"] or not p["playable"]:
@@ -106,7 +108,7 @@ class MapRun:
                 feet = p["staging_feet"]
                 if not -0.4 <= y - feet[1] <= 2.25:
                     continue
-                if reach and math.dist([feet[0], p["feet"][1] + 1.62, feet[2]], aim) > reach + 0.08:
+                if reach and math.dist([feet[0], p["feet"][1] + eye_height, feet[2]], aim) > reach + 0.08:
                     continue
                 key = tuple(round(v, 2) for v in feet)
                 if key not in seen:
