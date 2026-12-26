@@ -10,8 +10,6 @@ pub struct Achievements {
     retry_seconds: f32,
     progress: MatchProgress,
     pending: std::collections::VecDeque<String>,
-    ride_start: Option<usize>,
-    ride_departed: bool,
     pub(crate) path: Option<std::path::PathBuf>,
 }
 #[derive(Default)]
@@ -21,8 +19,29 @@ struct MatchProgress {
     revives: [bool; 4],
     blood_revives: u32,
     blood_capture: bool,
+    first_trip: Option<u32>,
+    tank_moving: bool,
 }
 impl MatchProgress {
+    fn rode_round_trip(&mut self, tank: &crate::tank::Tank, aboard: bool) -> bool {
+        use crate::tank::TankPhase;
+        let moving = matches!(tank.phase, TankPhase::Moving | TankPhase::Departing);
+        // Interactions start the engine after platform tracking. On the departure
+        // tick a newly grounded rider has boarded before the tank travels.
+        let at_station = !moving || !self.tank_moving;
+        self.tank_moving = moving;
+        if !aboard {
+            self.first_trip = None;
+        } else if at_station {
+            let first = self.first_trip.get_or_insert(tank.trips);
+            if tank.trips.saturating_sub(*first) == 2 {
+                *first = tank.trips;
+                return true;
+            }
+        }
+        false
+    }
+
     fn release_claw(&mut self, player: Entity, captive: Entity) -> bool {
         self.claw_releases[usize::from(player != captive)] = true;
         self.claw_releases.iter().all(|released| *released)
@@ -85,8 +104,6 @@ fn load(mut state: ResMut<Achievements>) {
 fn reset(mut state: ResMut<Achievements>) {
     state.progress = default();
     state.pending.clear();
-    state.ride_start = None;
-    state.ride_departed = false;
     state.notification.clear();
     state.notification_seconds = 0.;
 }
@@ -192,7 +209,16 @@ fn observe(
             state.notification_seconds = 6.;
         }
     }
-    let Ok((player, weapons, support, health)) = players.single() else {
+    let player = players.single().ok();
+    let aboard = player.is_some_and(|(_, _, support, health)| {
+        tank.entity.is_some()
+            && support.entity == tank.entity
+            && health.state() == crate::life::LifeState::Standing
+    });
+    if state.progress.rode_round_trip(&tank, aboard) {
+        earn(&mut state, "ZM_DLC4_IM_ON_A_TANK", "I'm on a Tank!");
+    }
+    let Some((player, weapons, _, health)) = player else {
         return;
     };
     for release in releases.read() {
@@ -273,28 +299,39 @@ fn observe(
     if state.progress.staffs.iter().all(|staff| *staff) {
         earn(&mut state, "ZM_DLC4_MASTER_WIZARD", "Master Wizard");
     }
-    let moving = matches!(
-        tank.phase,
-        crate::tank::TankPhase::Moving | crate::tank::TankPhase::Departing
-    );
-    let aboard = tank.entity.is_some()
-        && support.entity == tank.entity
-        && health.state() == crate::life::LifeState::Standing;
-    if !aboard {
-        state.ride_start = None;
-        state.ride_departed = false;
-    } else if let Some(start) = state.ride_start {
-        if moving {
-            state.ride_departed = true;
-        } else if state.ride_departed && tank.station == start {
-            earn(&mut state, "ZM_DLC4_IM_ON_A_TANK", "I'm on a Tank!");
-            state.ride_departed = false;
-        }
-    } else if !moving {
-        state.ride_start = Some(tank.station);
-        state.ride_departed = false;
-    }
 }
+
+#[test]
+fn tank_ride_includes_boarding_on_departure_but_not_partway_through_a_trip() {
+    use crate::tank::{Tank, TankPhase};
+    let mut tank = Tank::default();
+    let mut at_departure = MatchProgress::default();
+    let mut late = MatchProgress::default();
+    let mut interrupted = MatchProgress::default();
+    tank.phase = TankPhase::Moving;
+    assert!(!at_departure.rode_round_trip(&tank, true));
+    assert!(!late.rode_round_trip(&tank, false));
+    assert!(!interrupted.rode_round_trip(&tank, true));
+    assert!(!late.rode_round_trip(&tank, true));
+    assert!(!interrupted.rode_round_trip(&tank, false));
+
+    tank.trips = 1;
+    tank.phase = TankPhase::Cooling;
+    for rider in [&mut at_departure, &mut late, &mut interrupted] {
+        assert!(!rider.rode_round_trip(&tank, true));
+    }
+    tank.phase = TankPhase::Moving;
+    for rider in [&mut at_departure, &mut late, &mut interrupted] {
+        assert!(!rider.rode_round_trip(&tank, true));
+    }
+    tank.trips = 2;
+    tank.phase = TankPhase::Cooling;
+    assert!(at_departure.rode_round_trip(&tank, true));
+    assert!(!at_departure.rode_round_trip(&tank, true));
+    assert!(!late.rode_round_trip(&tank, true));
+    assert!(!interrupted.rode_round_trip(&tank, true));
+}
+
 #[derive(Component)]
 struct Toast;
 fn notification(
