@@ -47,6 +47,7 @@ class Client:
     def wait(self, predicate, *, seconds=30, allow_failure=False, realtime=False):
         remaining = seconds
         previous = time.monotonic()
+        last_progress = previous
         previous_sim = None
         previous_session = None
         last = None
@@ -58,13 +59,17 @@ class Client:
             else:
                 simulation = last["control"]["simulation_seconds"]
                 if previous_session == last["session"] and previous_sim is not None:
-                    remaining -= max(0, simulation - previous_sim)
+                    if simulation > previous_sim:
+                        last_progress = now
+                        remaining -= simulation - previous_sim
                 previous_sim, previous_session = simulation, last["session"]
             previous = now
             if not allow_failure and (last["control"]["failure"] or last["control"]["aborted"]):
                 raise ValidationFailure(last["control"]["failure"] or "Run aborted")
             if predicate(last):
                 return last
+            if not realtime and now - last_progress >= 60:
+                raise ValidationFailure(f"Simulation stalled for 60s at tick {last['control']['tick']}")
             time.sleep(0.015)
         control = last["control"]
         feet = (last.get("player") or {}).get("feet")
