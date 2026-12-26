@@ -965,6 +965,15 @@ pub(crate) fn fade_out(commands: &mut Commands, sound: Entity, duration: f32) {
     commands
         .entity(sound)
         .queue_silenced(move |mut entity: EntityWorldMut| {
+            // Distant loops can wait indefinitely for a listener. There is
+            // no voice to fade yet, and maintain only ticks playing sounds.
+            if entity
+                .get::<SoundRequest>()
+                .is_some_and(|request| request.looping)
+            {
+                entity.despawn();
+                return;
+            }
             let current = entity.get::<SoundFade>();
             let remaining = duration * current.map_or(1., SoundFade::level);
             if current.is_some_and(|fade| fade.out && fade.remaining <= remaining) {
@@ -982,6 +991,19 @@ impl SoundFade {
         let fraction = (self.remaining / self.duration.max(0.001)).clamp(0., 1.);
         if self.out { fraction } else { 1. - fraction }
     }
+}
+
+#[test]
+fn fading_a_loop_before_it_starts_cancels_the_request() {
+    let mut world = World::new();
+    let sound = emit_loop(
+        &mut world.commands(),
+        "distant",
+        SoundSource::World(Vec3::X * 100.),
+    );
+    fade_out(&mut world.commands(), sound, 1.);
+    world.flush();
+    assert!(world.get_entity(sound).is_err());
 }
 
 #[test]
