@@ -656,7 +656,13 @@ fn detonate(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut waves: Query<(Entity, &mut Nuke)>,
-    enemies: Query<(Entity, &Transform, &Vitality), With<Zombie>>,
+    enemies: Query<
+        (Entity, &Transform, &Vitality),
+        (
+            With<Zombie>,
+            Without<crate::quest_recovery::BloodRestricted>,
+        ),
+    >,
     panzers: Query<(), With<crate::panzer::Panzer>>,
     mut queue: ResMut<DamageQueue>,
     mut session: ResMut<Session>,
@@ -739,6 +745,46 @@ fn detonate(
         session.award(400 * effects.multiplier());
         commands.entity(entity).despawn();
     }
+}
+
+#[test]
+fn nuke_does_not_claim_the_zombie_blood_pilot() {
+    let mut app = App::new();
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    app.insert_resource(game)
+        .init_resource::<Time<Fixed>>()
+        .init_resource::<Session>()
+        .init_resource::<PowerupEffects>()
+        .init_resource::<DamageQueue>()
+        .add_systems(Update, detonate);
+    let spawn = |world: &mut World| {
+        world
+            .spawn((
+                Zombie::new(
+                    Vec3::ZERO,
+                    crate::origins::ContentId("test".into()),
+                    crate::rounds::Gait::Walk,
+                ),
+                Transform::IDENTITY,
+                Vitality::ordinary_actor(100, 100).unwrap(),
+            ))
+            .id()
+    };
+    let pilot = spawn(app.world_mut());
+    app.world_mut()
+        .entity_mut(pilot)
+        .insert(crate::quest_recovery::BloodRestricted);
+    let ordinary = spawn(app.world_mut());
+    app.world_mut().spawn(Nuke {
+        owner: Entity::PLACEHOLDER,
+        origin: Vec3::ZERO,
+        remaining: 0.,
+        targets: None,
+    });
+    app.update();
+    assert!(app.world().get::<NukeTarget>(pilot).is_none());
+    assert!(app.world().get::<NukeTarget>(ordinary).is_some());
 }
 
 #[test]
