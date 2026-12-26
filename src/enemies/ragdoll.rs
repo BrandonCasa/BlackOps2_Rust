@@ -230,6 +230,31 @@ impl PhysicalRagdoll {
     pub(crate) fn bodies(&self) -> impl Iterator<Item = Entity> + '_ {
         self.bodies.iter().flatten().copied()
     }
+
+    #[cfg(feature = "dev-tools")]
+    pub(crate) fn bone_bodies(&self) -> impl Iterator<Item = (usize, Entity)> + '_ {
+        self.bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(index, body)| Some((index, (*body)?)))
+    }
+}
+
+#[cfg(all(test, feature = "dev-tools"))]
+#[test]
+fn missing_limbs_keep_their_profile_slots_in_diagnostics() {
+    let mut world = World::new();
+    let pelvis = world.spawn_empty().id();
+    let knee = world.spawn_empty().id();
+    let body = PhysicalRagdoll {
+        bodies: vec![Some(pelvis), None, None, Some(knee), None],
+        seconds: 0.,
+        active_seconds: 0.,
+    };
+    assert_eq!(
+        body.bone_bodies().collect::<Vec<_>>(),
+        [(0, pelvis), (3, knee)]
+    );
 }
 
 pub(crate) fn remove_living(world: &mut World, owner: Entity) {
