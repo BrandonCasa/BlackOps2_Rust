@@ -394,6 +394,16 @@ def weapons(level):
         key = "weapon." + name
         weapon = copy.deepcopy(templates.get(name, {}))
         bind_attachments(weapon, source)
+        # The shared catalogs reference the Origins-specific actor IDs.
+        # A deployed Claymore has a different mesh from its stowed pickup.
+        if weapon.get("mine"):
+            planted = "actor." + info["projectileModel"].lstrip(",")
+            if planted not in level.presentations:
+                raise ValueError(f"Missing deployed {name} model {planted}")
+            weapon["mine"]["presentation"] = planted
+        if any(part.get("ads") for part in source.get("parts", [])):
+            # The native slot-8 optic switches in place on the weapon rig.
+            weapon.pop("ads_presentation", None)
         label = info.get("displayName", "")
         gun = "actor.weapon_" + name
         model = info.get("worldModel", "").lstrip(",")

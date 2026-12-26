@@ -265,9 +265,10 @@ fn check_start(root: &Path, project: &toml::Table, mode: Mode, level: Level) -> 
         }
         bail!(message);
     }
-    check_export(root, matches!(mode, Mode::Play(None)),level).with_context(|| format!(
-        "Incomplete {} export. Run pwsh -File tools/export_assets.ps1 -Map {} with -GameDir pointing to the English BO2 Zombies installation",level.key(),level.key()
-    ))
+    check_export(root, matches!(mode, Mode::Play(None)), level).with_context(|| {
+        let key = level.key();
+        format!("Incomplete {key} export. Run pwsh -File tools/export_assets.ps1 -Map {key} with -GameDir pointing to the English BO2 Zombies installation")
+    })
 }
 
 fn require(path: &Path) -> Result<()> {
@@ -281,7 +282,7 @@ fn require(path: &Path) -> Result<()> {
 
 // Boot dependencies only. The exporter owns the full scan of textures,
 // recordings and animation bindings.
-const BOOT_FILES: &[&str] = &[
+const COMMON_BOOT: &[&str] = &[
     "world.json",
     "native_models.json",
     "world_visibility.json",
@@ -295,31 +296,33 @@ const BOOT_FILES: &[&str] = &[
     "source-hands.json",
     "source-weapons.json",
     "source-attachments.json",
+];
+const ORIGINS_BOOT: &[&str] = &[
     "model_export/veh_t6_dlc_mkiv_tank.collision.json",
     "images/zm_tomb_lut_win.ktx2",
     "vision/zm_tomb.vision",
 ];
 
+const VICTIS_BOOT: &[&str] = &[
+    "game.json",
+    "fx_catalog.json",
+    "weapons.json",
+    "enemies.json",
+    "audio.json",
+    "stations.json",
+    "cinematics.json",
+    "pack_camos.json",
+];
+
 fn check_export(root: &Path, intro: bool, level: Level) -> Result<()> {
     let assets = level.assets(root);
-    for name in BOOT_FILES {
-        if level == Level::Origins || name.ends_with(".json") && !name.contains('/') {
-            require(&assets.join(name))?;
-        }
-    }
-    if level != Level::Origins {
-        for name in [
-            "game.json",
-            "fx_catalog.json",
-            "weapons.json",
-            "enemies.json",
-            "audio.json",
-            "stations.json",
-            "cinematics.json",
-            "pack_camos.json",
-        ] {
-            require(&assets.join(name))?;
-        }
+    let specific = if level == Level::Origins {
+        ORIGINS_BOOT
+    } else {
+        VICTIS_BOOT
+    };
+    for name in COMMON_BOOT.iter().chain(specific) {
+        require(&assets.join(name))?;
     }
     let path = assets.join("collision-bevy.glb");
     let mut file = fs::File::open(&path).with_context(|| format!("opening {}", path.display()))?;
@@ -535,11 +538,38 @@ mod tests {
     }
 
     #[test]
+    fn selected_maps_require_their_own_valid_collision_and_intro() -> Result<()> {
+        let dir = fixture()?;
+        let root = dir.path();
+        for level in [Level::TranZit, Level::DieRise, Level::Buried] {
+            let assets = level.assets(root);
+            fs::create_dir_all(&assets)?;
+            for name in COMMON_BOOT.iter().chain(VICTIS_BOOT) {
+                fs::write(assets.join(name), "{}")?;
+            }
+            let collision = assets.join("collision-bevy.glb");
+            let glb = b"glTF\x02\0\0\0\x18\0\0\0\x04\0\0\0JSON{}  ";
+            fs::write(&collision, &glb[..glb.len() - 1])?;
+            assert!(check_export(root, false, level).is_err());
+            fs::write(&collision, glb)?;
+            check_export(root, false, level)?;
+            // Only TranZit boots without a cinematic.
+            assert_eq!(
+                check_export(root, true, level).is_ok(),
+                level == Level::TranZit
+            );
+            fs::write(assets.join("weapons.json"), "")?;
+            assert!(check_export(root, false, level).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn truncated_collision_is_rejected_and_scene_play_does_not_need_the_intro() -> Result<()> {
         let dir = fixture()?;
         let root = dir.path();
         let assets = root.join("target/assets");
-        for name in BOOT_FILES {
+        for name in COMMON_BOOT.iter().chain(ORIGINS_BOOT) {
             let file = assets.join(name);
             fs::create_dir_all(file.parent().unwrap())?;
             fs::write(file, "fixture")?;
@@ -555,7 +585,7 @@ mod tests {
             let mut invalid = *glb;
             invalid[offset] = byte;
             fs::write(&collision, invalid)?;
-            assert!(check_export(root, false).is_err());
+            assert!(check_export(root, false, Level::Origins).is_err());
         }
         fs::write(collision, glb)?;
         stage(root, Mode::Play(Some(scene)))?;

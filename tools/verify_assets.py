@@ -117,15 +117,31 @@ def verify(assets, reports, mpv):
     sources = read(assets / "source-weapons.json")
     ui_ids = {image["id"] for image in weapons["ui_assets"]}
     presentations = {p["id"] for p in game["content"]["presentations"]}
+    presentations.update(p["id"] for p in weapons.get("presentations", ()))
     weapon_ids = {w["id"] for w in weapons["weapons"]}
     for weapon in weapons["weapons"]:
-        if weapon.get("presentation") and weapon["id"].removeprefix("weapon.") not in sources:
+        source = sources.get(weapon["id"].removeprefix("weapon."))
+        if weapon.get("presentation") and not source:
             raise ValueError(f"Missing first-person weapon binding: {weapon['id']}")
         if key != "origins":
-            for binding in weapon.get("attachments", {}).values():
+            for model in (weapon.get("presentation"), weapon.get("pickup"), weapon.get("ads_presentation"),
+                          weapon.get("mine", {}).get("presentation")):
+                if model and model not in presentations:
+                    raise ValueError(f"Unbound weapon model on {weapon['id']}: {model}")
+        if key != "origins" and source:
+            mounted = weapon.get("attachments", {})
+            for name, expected in source.get("attachments", {}).items():
+                if name not in mounted or not expected.items() <= mounted[name].items():
+                    raise ValueError(f"Missing native {name} binding for {weapon['id']}")
+            for binding in mounted.values():
                 for field in ("presentation", "ads_presentation"):
-                    if binding.get(field) and binding[field] not in presentations:
-                        raise ValueError(f"Missing attachment model: {binding[field]}")
+                    if model := binding.get(field):
+                        if model not in presentations:
+                            raise ValueError(f"Missing attachment model: {model}")
+                        require("model_export/" + model.removeprefix("actor.") + ".native_model")
+                for clip in binding.get("ads_animations", []):
+                    if not all(clip in hands[character] for character in characters):
+                        raise ValueError(f"Missing attachment aim animation: {clip}")
                 if binding.get("alternate") and binding["alternate"] not in weapon_ids:
                     raise ValueError(f"Missing attachment alternate: {binding['alternate']}")
                 if binding.get("ads_overlay") and binding["ads_overlay"] not in ui_ids:
