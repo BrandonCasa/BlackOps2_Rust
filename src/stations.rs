@@ -170,7 +170,7 @@ enum BoxPose {
 }
 
 #[derive(Component)]
-#[require(crate::animation::SceneClips)]
+#[require(crate::animation::SceneClips, box_power::Ambience)]
 pub(crate) struct BoxVisual {
     index: usize,
     pose: BoxPose,
@@ -346,6 +346,8 @@ const BOX_WEAPONS: &[&str] = &[
     "ray_gun_zm",
     "raygun_mark2_zm",
 ];
+mod box_power;
+
 #[derive(Component, Clone, Copy)]
 pub(crate) enum Station {
     Box(usize),
@@ -489,6 +491,12 @@ impl Plugin for StationPlugin {
             .add_systems(
                 Update,
                 (present_boxes, present_pack).run_if(in_state(GameState::Playing)),
+            )
+            .add_systems(
+                Update,
+                box_power::present
+                    .after(present_boxes)
+                    .run_if(in_state(GameState::Playing)),
             )
             .add_systems(
                 OnEnter(GameState::StartingSession),
@@ -879,21 +887,7 @@ pub(crate) fn interact(
             let phase = stations.boxes[index].clone();
             match phase {
                 BoxPhase::Idle => {
-                    let powered = index >= 6
-                        || definition
-                            .content
-                            .generators
-                            .iter()
-                            .find(|g| {
-                                BOX_GENERATORS
-                                    .get(index)
-                                    .is_some_and(|number| g.number as u32 == *number)
-                            })
-                            .and_then(|g| generators.sites.get(&g.id))
-                            .is_some_and(|site| {
-                                site.state == crate::generators::GeneratorState::Active
-                            });
-                    if !powered {
+                    if !box_power::powered(index, &definition, &generators) {
                         focus.prompt = "Mystery Box requires its local generator".into();
                         focus.rejection = Some(InteractionRejection::NoPower);
                         return;
