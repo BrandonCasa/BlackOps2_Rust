@@ -1,3 +1,4 @@
+use super::content::WeaponPickupPart;
 use super::{
     AnimationDefinition, AnimationNotification, ContentId, GameDefinition, LocalizedString,
     PresentationDefinition, UiAsset, WeaponAnimation, WeaponDefinition,
@@ -21,6 +22,47 @@ struct SourceWeapon {
     #[serde(default)]
     parts: Vec<super::WeaponModelPart>,
 }
+
+// World magazines and scopes with no socket use offsets from the pickup root.
+// The tagged staff components follow their existing bone attachments instead.
+fn pickup_parts<'a>(
+    info: &BTreeMap<String, String>,
+    body: &str,
+    scene_for: impl Fn(&str) -> Option<&'a str>,
+) -> Vec<WeaponPickupPart> {
+    let mut parts = Vec::<WeaponPickupPart>::new();
+    let value = |key: &str| info.get(key).map(|s| s.trim()).filter(|s| !s.is_empty());
+    for slot in 1..=8 {
+        let Some(model) = value(&format!("attachWorldModel{slot}")) else {
+            continue;
+        };
+        if value(&format!("attachWorldModelTag{slot}")).is_some() {
+            continue;
+        }
+        let Some(scene) = scene_for(model).map(str::trim) else {
+            continue;
+        };
+        if scene.is_empty() || scene == body || parts.iter().any(|part| part.scene == scene) {
+            continue;
+        }
+        let offset = |axis: char| {
+            value(&format!("attachWorldModelOffset{axis}{slot}"))
+                .unwrap_or("0")
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+        };
+        let (Some(x), Some(y), Some(z)) = (offset('X'), offset('Y'), offset('Z')) else {
+            continue;
+        };
+        parts.push(WeaponPickupPart {
+            scene: scene.to_owned(),
+            translation: [x, z, -y].map(|v| v * crate::assets::SOURCE_UNIT_METERS),
+        });
+    }
+    parts
+}
+
 #[derive(Deserialize)]
 struct SourceClip {
     frames: u32,
@@ -191,6 +233,16 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                     weapon.world_parts.push((tag.into(), model.into()));
                 }
             }
+        } else if let Some(pickup) = &weapon.pickup
+            && let Some(body) = catalog
+                .presentations
+                .iter()
+                .find(|p| p.id == *pickup)
+                .and_then(|p| p.scene.as_deref())
+        {
+            weapon.pickup_parts = pickup_parts(&source.info, body, |model| {
+                crate::assets::native_scene(game, model).map(String::as_str)
+            });
         }
         if let Some(shader) = text("adsOverlayShader") {
             weapon
@@ -564,4 +616,53 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         .extend(catalog.localized_strings);
     game.content.definitions.extend(catalog.definitions);
     Ok(())
+}
+
+#[test]
+fn pickup_parts_preserve_the_dsr_scope_and_magazine_in_weapon_space() {
+    let info = BTreeMap::from([
+        ("attachWorldModel1".into(), "scope".into()),
+        ("attachWorldModelOffsetX1".into(), "-6.337".into()),
+        ("attachWorldModelOffsetZ1".into(), "0.609".into()),
+        ("attachWorldModel2".into(), "body".into()),
+        ("attachWorldModel3".into(), "alias".into()),
+        ("attachWorldModel4".into(), "empty".into()),
+        ("attachWorldModel5".into(), "tagged".into()),
+        ("attachWorldModelTag5".into(), "socket".into()),
+        ("attachWorldModel6".into(), "missing".into()),
+        ("attachWorldModel7".into(), "magazine".into()),
+        ("attachWorldModelTag7".into(), String::new()),
+        ("attachWorldModelOffsetX7".into(), "-16.437".into()),
+        ("attachWorldModelOffsetZ7".into(), "-2.213".into()),
+    ]);
+    let parts = pickup_parts(&info, "body.glb", |name| match name {
+        "scope" | "alias" => Some("scope.glb"),
+        "body" => Some("body.glb"),
+        "magazine" => Some("magazine.glb"),
+        "tagged" => Some("tagged.glb"),
+        "empty" => Some("  "),
+        _ => None,
+    });
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].scene, "scope.glb");
+    assert_eq!(parts[1].scene, "magazine.glb");
+    let unit = crate::assets::SOURCE_UNIT_METERS;
+    assert_eq!(parts[0].translation, [-6.337 * unit, 0.609 * unit, 0.]);
+    assert_eq!(parts[1].translation, [-16.437 * unit, -2.213 * unit, 0.]);
+}
+
+#[test]
+fn pickup_offsets_convert_the_side_axis_and_ignore_invalid_parts() {
+    let info = BTreeMap::from([
+        ("attachWorldModel1".into(), "invalid".into()),
+        ("attachWorldModelOffsetY1".into(), "NaN".into()),
+        ("attachWorldModel7".into(), "magazine".into()),
+        ("attachWorldModelOffsetY7".into(), "0.015".into()),
+    ]);
+    let parts = pickup_parts(&info, "body.glb", |_| Some("magazine.glb"));
+    assert_eq!(parts.len(), 1);
+    assert_eq!(
+        parts[0].translation,
+        [0., 0., -0.015 * crate::assets::SOURCE_UNIT_METERS]
+    );
 }
