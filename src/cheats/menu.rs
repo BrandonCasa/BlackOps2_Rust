@@ -574,6 +574,9 @@ fn execute(world: &mut World, action: Action) {
                 access
                     .activated
                     .extend(game.content.zones.iter().map(|z| z.id.clone()));
+                for link in &game.access.flag_links {
+                    access.set_flag(&game.content, &game.access, &link.flag);
+                }
                 access.refresh(&game.content);
             });
         }
@@ -651,6 +654,40 @@ fn execute(world: &mut World, action: Action) {
     }
     if world.resource::<Cheats>().gun != Gun::Physics {
         physics::release(world);
+    }
+}
+
+#[test]
+fn unlocking_every_zone_also_activates_the_village_plane_trigger() {
+    let mut game: crate::assets::GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    game.access = crate::origins::read(std::path::Path::new("gameplay/origins/zones.json"));
+    let mut world = World::new();
+    world.init_resource::<crate::access::ZoneAccess>();
+    world.init_resource::<Cheats>();
+    world.init_resource::<physics::PhysicsGun>();
+    world.insert_resource(game);
+    world.spawn(Player {
+        yaw: 0.,
+        pitch: 0.,
+        velocity: Vec3::ZERO,
+        height: 1.8,
+        grounded: true,
+        crouched: false,
+        prone: false,
+        eye_height: 1.6,
+    });
+    execute(&mut world, Action::Zones);
+    execute(&mut world, Action::Zones);
+    let access = world.resource::<crate::access::ZoneAccess>();
+    assert!(access.flags.contains("activate_zone_village_0"));
+    assert_eq!(access.purchases, 0);
+    for link in &world
+        .resource::<crate::assets::GameDefinition>()
+        .access
+        .flag_links
+    {
+        assert!(link.connections.iter().all(|id| access.opened(id)));
     }
 }
 
