@@ -67,6 +67,120 @@ pub(crate) fn resolve_floor_overlap(
         .then_some(supported)
 }
 
+fn actor_grounded(
+    slide: &MoveAndSlide,
+    shape: &Collider,
+    center: Vec3,
+    half_height: f32,
+    filter: &SpatialQueryFilter,
+    tuning: &crate::origins::Tuning,
+) -> bool {
+    let feet = center - Vec3::Y * half_height;
+    let query = &slide.spatial_query;
+    if query
+        .cast_ray(feet + Vec3::Y * 0.1, Dir3::NEG_Y, 0.25, false, filter)
+        .is_some_and(|hit| hit.normal.y > 0.65)
+    {
+        return true;
+    }
+
+    // The front of the hull can rest on a short tread while the center
+    // ray still points at the lower floor. Keep step-up available there.
+    query
+        .cast_shape(
+            shape,
+            center,
+            Quat::IDENTITY,
+            Dir3::NEG_Y,
+            &ShapeCastConfig::from_max_distance(tuning.physics.ground_probe),
+            filter,
+        )
+        .and_then(|hit| {
+            crate::movement::physics::walkable_surface(
+                slide,
+                hit.entity,
+                hit.point1,
+                hit.normal1,
+                filter,
+                &tuning.physics,
+            )
+        })
+        .is_some_and(|(_, height)| {
+            height - feet.y <= tuning.step_height + tuning.physics.skin_width
+        })
+}
+
+#[test]
+fn ice_stairs_support_the_front_of_a_zombie_hull() {
+    use bevy::ecs::system::RunSystemOnce;
+    use std::time::Duration;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        PhysicsPlugins::new(PostUpdate),
+        bevy::asset::AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+    ))
+    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f32(1. / 64.),
+    ));
+    app.finish();
+
+    // Cross-section of the ice tunnel approach at node 1444. The first
+    // tread is 12 inches deep and both rises are 8 inches.
+    for (z, depth, top) in [(1., 2., 0.), (0.1524, 0.3048, 0.2032), (-1., 2., 0.4064)] {
+        app.world_mut().spawn((
+            RigidBody::Static,
+            Collider::cuboid(4., 0.2032, depth),
+            Transform::from_xyz(0., top - 0.1016, z),
+        ));
+    }
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(|slide: MoveAndSlide, query: SpatialQuery| {
+            let tuning = crate::origins::Tuning::default();
+            let filter = crate::environment::actor_solids([]);
+            let shape = Collider::cuboid(0.762, 1.8288, 0.762);
+            let feet = Vec3::new(0., 0.2032 + tuning.physics.skin_width, 0.39);
+            let center = feet + Vec3::Y * 0.9144;
+            assert!(
+                query
+                    .cast_ray(feet + Vec3::Y * 0.1, Dir3::NEG_Y, 0.25, false, &filter)
+                    .is_none()
+            );
+            let grounded = actor_grounded(&slide, &shape, center, 0.9144, &filter, &tuning);
+            assert!(grounded);
+            assert!(!actor_grounded(
+                &slide,
+                &shape,
+                center + Vec3::Y,
+                0.9144,
+                &filter,
+                &tuning
+            ));
+            let moved = crate::player::slide_character(
+                &slide,
+                &query,
+                crate::player::MotionShape {
+                    collider: &shape,
+                    radius: 0.381,
+                    step_height: tuning.step_height,
+                    grounded,
+                },
+                center,
+                Vec3::new(0., -tuning.gravity / 64., -1.),
+                Duration::from_secs_f32(1. / 64.),
+                &filter,
+            );
+            assert!(moved.position.y > center.y + 0.15);
+            assert!(moved.position.z < center.z);
+        })
+        .unwrap();
+}
+
 fn melee_facing(rotation: Quat, delta: Vec3, continuing: bool) -> bool {
     let direction = delta.with_y(0.).normalize_or_zero();
     direction == Vec3::ZERO
@@ -1844,8 +1958,14 @@ pub(crate) fn lifecycle(
             transform.rotation = Quat::from_rotation_y((-direction.z).atan2(direction.x));
         }
         let filter = crate::environment::actor_solids([entity]);
-        let support = query.cast_ray(feet + Vec3::Y * 0.1, Dir3::NEG_Y, 0.25, false, &filter);
-        let grounded = support.is_some_and(|h| h.normal.y > 0.65);
+        let grounded = actor_grounded(
+            &slide,
+            shape,
+            transform.translation,
+            half_height,
+            &filter,
+            &definition.tuning,
+        );
         let before = transform.translation;
         let result = crate::player::slide_character(
             &slide,
