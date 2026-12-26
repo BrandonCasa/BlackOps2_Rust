@@ -46,7 +46,10 @@ pub(crate) type SceneSensors<'w, 's> = Query<
     'w,
     's,
     Entity,
-    (With<Sensor>, With<renzora_physics_api::physics::RuntimePhysics>),
+    (
+        With<Sensor>,
+        With<renzora_physics_api::physics::RuntimePhysics>,
+    ),
 >;
 
 pub fn solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQueryFilter {

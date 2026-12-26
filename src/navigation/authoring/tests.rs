@@ -185,7 +185,10 @@ fn sparse_paths_round_trip_through_the_alpha8_scene_serializer() {
     restored
         .write_to_world(world, &mut Default::default())
         .unwrap();
-    let loaded = world.query_filtered::<&ZombiePaths, With<LevelPreview>>().single(world).unwrap();
+    let loaded = world
+        .query_filtered::<&ZombiePaths, With<LevelPreview>>()
+        .single(world)
+        .unwrap();
     assert_eq!(loaded, &edit);
     assert_eq!(source.edited(loaded, &ground).unwrap().points.len(), 4);
 }
@@ -230,13 +233,20 @@ fn loaded_edits_are_atomic_across_bad_ids_zones_and_orphan_custom_nodes() {
 fn invalid_routes_can_be_inspected_without_trusting_unbounded_scene_coordinates() {
     let base = graph();
     let ground = Ground::fixture("zone.start");
-    let (mut paths, shown, i) = base.propose(&base, &default(), &ground, 1, Edit::Extend(Vec3::Z)).unwrap();
+    let (mut paths, shown, i) = base
+        .propose(&base, &default(), &ground, 1, Edit::Extend(Vec3::Z))
+        .unwrap();
     let id = &shown.points[i].id;
-    paths.moved.insert(base.points[1].id.clone(), shown.points[i].position);
+    paths
+        .moved
+        .insert(base.points[1].id.clone(), shown.points[i].position);
     let error = base.edited(&paths, &ground).unwrap_err();
     assert!(error.contains(id) && error.contains(&base.points[1].id));
     for target in [id, &base.points[1].id] {
-        assert_eq!(base.inspection_point(&paths, target, &ground), Some(shown.points[i].position));
+        assert_eq!(
+            base.inspection_point(&paths, target, &ground),
+            Some(shown.points[i].position)
+        );
     }
     assert_eq!(base.inspection_point(&paths, "node.missing", &ground), None);
     for invalid in [Vec3::NAN, Vec3::INFINITY, Vec3::splat(1e25)] {
@@ -249,8 +259,12 @@ fn invalid_routes_can_be_inspected_without_trusting_unbounded_scene_coordinates(
 fn targeted_repair_preserves_sibling_routes_and_never_bypasses_validation() {
     let base = graph();
     let ground = Ground::fixture("zone.start");
-    let (one, g, first) = base.propose(&base, &default(), &ground, 1, Edit::Extend(Vec3::Z)).unwrap();
-    let (good, g, second) = base.propose(&g, &one, &ground, 1, Edit::Extend(Vec3::NEG_Z)).unwrap();
+    let (one, g, first) = base
+        .propose(&base, &default(), &ground, 1, Edit::Extend(Vec3::Z))
+        .unwrap();
+    let (good, g, second) = base
+        .propose(&g, &one, &ground, 1, Edit::Extend(Vec3::NEG_Z))
+        .unwrap();
     let id = &g.points[first].id;
     let other = &g.points[second].id;
     let mut bad = good.clone();
@@ -259,16 +273,27 @@ fn targeted_repair_preserves_sibling_routes_and_never_bypasses_validation() {
     assert!(base.edited(&bad, &ground).unwrap_err().contains(id));
     let review = base.repair_view(&bad, &ground, id).unwrap();
     assert_eq!(review.repair_target(), Some(first));
-    assert!(base.propose(&review, &bad, &ground, second, Edit::Remove).is_err());
-    for action in [Edit::Connect(0), Edit::Extend(Vec3::Z * 2.), Edit::Disconnect(1)] {
+    assert!(
+        base.propose(&review, &bad, &ground, second, Edit::Remove)
+            .is_err()
+    );
+    for action in [
+        Edit::Connect(0),
+        Edit::Extend(Vec3::Z * 2.),
+        Edit::Disconnect(1),
+    ] {
         assert!(base.propose(&review, &bad, &ground, first, action).is_err());
     }
-    let (repaired, checked, selected) = base.propose(&review, &bad, &ground, first, Edit::Move(Vec3::Z)).unwrap();
+    let (repaired, checked, selected) = base
+        .propose(&review, &bad, &ground, first, Edit::Move(Vec3::Z))
+        .unwrap();
     assert_eq!(repaired, good);
     assert_eq!(selected, first);
     assert_eq!(checked.repair_target(), None);
     assert!(base.edited(&repaired, &ground).is_ok());
-    let (trimmed, _, _) = base.propose(&review, &bad, &ground, first, Edit::Remove).unwrap();
+    let (trimmed, _, _) = base
+        .propose(&review, &bad, &ground, first, Edit::Remove)
+        .unwrap();
     assert_eq!(trimmed.added.len(), 1);
     assert_eq!(trimmed.added[other], good.added[other]);
     assert_eq!(trimmed.linked.len(), 2);
@@ -278,7 +303,9 @@ fn targeted_repair_preserves_sibling_routes_and_never_bypasses_validation() {
     bad.added.get_mut(other).unwrap().position = ground.snap(Vec3::new(4., 0., 0.7)).unwrap();
     let review = base.repair_view(&bad, &ground, id).unwrap();
     for action in [Edit::Move(Vec3::Z), Edit::Remove] {
-        let error = base.propose(&review, &bad, &ground, first, action).unwrap_err();
+        let error = base
+            .propose(&review, &bad, &ground, first, action)
+            .unwrap_err();
         assert!(error.contains(other), "{error}");
         assert_eq!(review.edits(), &bad);
     }
@@ -290,10 +317,14 @@ fn recovery_can_reset_a_native_movement_or_cut_only_a_custom_link() {
     let ground = Ground::fixture("zone.start");
     let mut saved = ZombiePaths::default();
     let id = base.points[0].id.clone();
-    saved.moved.insert(id.clone(), ground.snap(Vec3::X * 4.).unwrap());
+    saved
+        .moved
+        .insert(id.clone(), ground.snap(Vec3::X * 4.).unwrap());
     assert!(base.edited(&saved, &ground).is_err());
     let review = base.repair_view(&saved, &ground, &id).unwrap();
-    let (reset, _, _) = base.propose(&review, &saved, &ground, 0, Edit::ResetPosition).unwrap();
+    let (reset, _, _) = base
+        .propose(&review, &saved, &ground, 0, Edit::ResetPosition)
+        .unwrap();
     assert!(reset.is_empty());
     // An added direct walk now intersects a door. Its native neighbours
     // remain protected while the author is repairing this route.
@@ -302,9 +333,13 @@ fn recovery_can_reset_a_native_movement_or_cut_only_a_custom_link() {
     saved.linked.insert((id.clone(), base.points[2].id.clone()));
     assert!(base.edited(&saved, &ground).is_err());
     let review = base.repair_view(&saved, &ground, &id).unwrap();
-    let error = base.propose(&review, &saved, &ground, 0, Edit::Disconnect(1)).unwrap_err();
+    let error = base
+        .propose(&review, &saved, &ground, 0, Edit::Disconnect(1))
+        .unwrap_err();
     assert!(error.contains("custom outgoing"));
-    let (reset, _, _) = base.propose(&review, &saved, &ground, 0, Edit::Disconnect(2)).unwrap();
+    let (reset, _, _) = base
+        .propose(&review, &saved, &ground, 0, Edit::Disconnect(2))
+        .unwrap();
     assert!(reset.is_empty());
     base.outgoing[1][1].kind = LinkKind::Gated;
     assert!(base.repair_view(&saved, &ground, &id).is_err());
@@ -314,7 +349,9 @@ fn recovery_can_reset_a_native_movement_or_cut_only_a_custom_link() {
 fn the_repair_view_rejects_unsafe_coordinates_or_corrupted_topology() {
     let mut base = graph();
     let ground = Ground::fixture("zone.start");
-    let (saved, g, i) = base.propose(&base, &default(), &ground, 0, Edit::Extend(Vec3::Z)).unwrap();
+    let (saved, g, i) = base
+        .propose(&base, &default(), &ground, 0, Edit::Extend(Vec3::Z))
+        .unwrap();
     let node = &g.points[i].id;
     for value in [Vec3::NAN, Vec3::splat(1e25)] {
         let mut bad = saved.clone();
@@ -464,7 +501,12 @@ fn walk_groups_match_directed_search_even_with_one_way_gates() {
 }
 
 fn spawn_room_play(mut game: GameDefinition, floor: Vec3) -> App {
-    use crate::{access::{SpawnDefinition, ZoneVolumeDefinition}, assets::{WorldCollider, WorldContents}, environment::VolumeDefinition, session::SessionSetup};
+    use crate::{
+        access::{SpawnDefinition, ZoneVolumeDefinition},
+        assets::{WorldCollider, WorldContents},
+        environment::VolumeDefinition,
+        session::SessionSetup,
+    };
     use avian3d::prelude::Collider;
     // In the game these fields come from the exported actor, zone and
     // collision assets. Use a level test floor with a single walkable zone.
@@ -472,7 +514,8 @@ fn spawn_room_play(mut game: GameDefinition, floor: Vec3) -> App {
     game.content.enemies = serde_json::from_value(serde_json::json!([{
         "id": "enemy.zombie", "health": 100, "damage": 50, "presentation": null,
         "physics": { "radius": 0.381, "height": 1.8288, "crawler_height": 0.75 }
-    }])).unwrap();
+    }]))
+    .unwrap();
     let mut vertices = Vec::new();
     for x in [-10., 10.] {
         for y in [-2., 2.] {
@@ -485,21 +528,33 @@ fn spawn_room_play(mut game: GameDefinition, floor: Vec3) -> App {
     game.access.volumes = vec![ZoneVolumeDefinition {
         zone: zone.clone(),
         volume: VolumeDefinition {
-            id: "start".into(), position: floor.into(), vertices,
-            contents: 0, surface_flags: Vec::new(),
+            id: "start".into(),
+            position: floor.into(),
+            vertices,
+            contents: 0,
+            surface_flags: Vec::new(),
         },
     }];
     game.access.spawns = vec![SpawnDefinition {
-        id: "test.spawn".into(), zone, position: floor.into(),
-        rising: false, find_flesh: false, yaw: 0., desired_origin: None,
+        id: "test.spawn".into(),
+        zone,
+        position: floor.into(),
+        rising: false,
+        find_flesh: false,
+        yaw: 0.,
+        desired_origin: None,
     }];
     let mut app = App::new();
     app.insert_resource(game)
         .add_plugins(super::super::NavigationPlugin)
-        .configure_sets(OnEnter(GameState::StartingSession), (SessionSetup::Initialize, SessionSetup::World).chain());
+        .configure_sets(
+            OnEnter(GameState::StartingSession),
+            (SessionSetup::Initialize, SessionSetup::World).chain(),
+        );
     install_game(&mut app);
     app.world_mut().spawn((
-        WorldCollider, WorldContents(1),
+        WorldCollider,
+        WorldContents(1),
         GlobalTransform::from_translation(floor - 0.5 * Vec3::Y),
         Collider::cuboid(24., 1., 24.),
     ));
@@ -568,14 +623,21 @@ fn origins_spawn_room_accepts_edits_and_routes_zombies_through_the_detour() {
     let probe = move |collision: MapCollision, game: Res<GameDefinition>| {
         collision.validate_player_start(&game, middle + Vec3::Y * 0.35)
     };
-    let clip = world.spawn((
-        crate::assets::WorldCollider,
-        crate::assets::WorldContents(0x20000),
-        GlobalTransform::from_translation(middle + Vec3::Y),
-        avian3d::prelude::Collider::cuboid(1., 2., 1.),
-    )).id();
-    assert_eq!(world.run_system_once(probe).unwrap().unwrap(), middle + Vec3::Y * 0.35);
-    world.entity_mut(clip).insert(crate::assets::WorldContents(0x10000));
+    let clip = world
+        .spawn((
+            crate::assets::WorldCollider,
+            crate::assets::WorldContents(0x20000),
+            GlobalTransform::from_translation(middle + Vec3::Y),
+            avian3d::prelude::Collider::cuboid(1., 2., 1.),
+        ))
+        .id();
+    assert_eq!(
+        world.run_system_once(probe).unwrap().unwrap(),
+        middle + Vec3::Y * 0.35
+    );
+    world
+        .entity_mut(clip)
+        .insert(crate::assets::WorldContents(0x10000));
     assert!(world.run_system_once(probe).unwrap().is_err());
     // Keep the player-only blocker in place while validating the zombie route.
     let level = world.spawn(LevelPreview).id();
@@ -600,7 +662,14 @@ fn origins_spawn_room_accepts_edits_and_routes_zombies_through_the_detour() {
     for _ in 0..2 {
         // Both the first launch and a match restart run the real systems.
         world.run_schedule(OnEnter(GameState::StartingSession));
-        assert_eq!(world.resource::<GameDefinition>().content.navigation_nodes.len(), base.points.len() + 1);
+        assert_eq!(
+            world
+                .resource::<GameDefinition>()
+                .content
+                .navigation_nodes
+                .len(),
+            base.points.len() + 1
+        );
         assert!(world.resource::<Navigation>().admissions.is_empty());
         world.resource_mut::<ZoneAccess>().set_changed();
         world.run_system_once(super::super::refresh).unwrap();
@@ -616,12 +685,18 @@ fn origins_spawn_room_accepts_edits_and_routes_zombies_through_the_detour() {
             assert_eq!(nav.nodes.len(), base.points.len() + 1);
             // The cut shifts native slots. Both blocker state and cached
             // routes must now point at the final authored adjacency lists.
-            let slot = nav.edges[from].iter().position(|edge| edge.to == i).unwrap();
+            let slot = nav.edges[from]
+                .iter()
+                .position(|edge| edge.to == i)
+                .unwrap();
             assert!(nav.edges[from][slot].same_zone);
             assert!(nav.nodes[i].disconnectable(waypoint, 1.));
             assert!(nav.perk_paths.is_empty());
             assert!(nav.direct_allowed(a, waypoint, access));
-            assert_eq!(nav.direct_allowed(a, waypoint, &ZoneAccess::default()), nav.nodes[from].exterior && nav.nodes[i].exterior);
+            assert_eq!(
+                nav.direct_allowed(a, waypoint, &ZoneAccess::default()),
+                nav.nodes[from].exterior && nav.nodes[i].exterior
+            );
             nav.replace_perk_paths(perk, Some(vec![(from, slot)]));
             assert!(!nav.direct_allowed(a, waypoint, access));
             assert!(nav.direct_allowed(waypoint, a, access));
@@ -636,11 +711,20 @@ fn origins_spawn_room_accepts_edits_and_routes_zombies_through_the_detour() {
                     .any(|e| e.to == 1940 && e.traversal != Traversal::Walk)
             );
             let mut reachable = ZoneAccess::default();
-            reachable.reachable.extend(nav.nodes.iter().map(|node| node.zone.clone()));
+            reachable
+                .reachable
+                .extend(nav.nodes.iter().map(|node| node.zone.clone()));
             let feet = nav.nodes[624].point.with_y(7.2644);
             let landing = nav.nodes[625].point;
-            assert_eq!(nav.traversal(feet, landing, &reachable).unwrap().alias, "zm_scaffold_72");
-            nav.edges[624].iter_mut().find(|edge| edge.to == 625).unwrap().chamber_blocked = true;
+            assert_eq!(
+                nav.traversal(feet, landing, &reachable).unwrap().alias,
+                "zm_scaffold_72"
+            );
+            nav.edges[624]
+                .iter_mut()
+                .find(|edge| edge.to == 625)
+                .unwrap()
+                .chamber_blocked = true;
             assert!(nav.traversal(feet, landing, &reachable).is_none());
         });
     }

@@ -99,7 +99,9 @@ fn apply_paths(
         }
         return;
     };
-    let Some(paths) = active.filter(|p| !p.is_empty()) else { return };
+    let Some(paths) = active.filter(|p| !p.is_empty()) else {
+        return;
+    };
     let checked = Ground::new(&game, &collision)
         .and_then(|ground| Graph::from_game(&game)?.edited(paths, &ground));
     match checked {
@@ -290,7 +292,11 @@ impl Graph {
     /// waypoint. Permit framing its location without adopting the bad graph.
     pub fn inspection_point(&self, paths: &ZombiePaths, id: &str, ground: &Ground) -> Option<Vec3> {
         let point = if let Some(i) = self.find(id) {
-            paths.moved.get(id).copied().unwrap_or(self.points[i].position)
+            paths
+                .moved
+                .get(id)
+                .copied()
+                .unwrap_or(self.points[i].position)
         } else {
             paths.added.get(id)?.position
         };
@@ -327,10 +333,15 @@ impl Graph {
         let node = shown.editable(selected)?;
         if let Some(target) = shown.repair_target() {
             if target != selected || matches!(action, Edit::Connect(_) | Edit::Extend(_)) {
-                return Err(format!("Repair {} before editing other paths.", shown.points[target].id));
+                return Err(format!(
+                    "Repair {} before editing other paths.",
+                    shown.points[target].id
+                ));
             }
             if let Edit::Disconnect(to) = action
-                && !shown.outgoing[selected].iter().any(|link| link.to == to && link.kind == LinkKind::Authored)
+                && !shown.outgoing[selected]
+                    .iter()
+                    .any(|link| link.to == to && link.kind == LinkKind::Authored)
             {
                 return Err("Repair can only cut a custom outgoing walk.".into());
             }
@@ -527,7 +538,12 @@ impl Graph {
 
     /// Explicit recovery after a collision failure. Reconstruct only a
     /// sound, bounded topology. The next edit must validate the whole map.
-    pub fn repair_view(&self, paths: &ZombiePaths, ground: &Ground, target: &str) -> Result<Self, String> {
+    pub fn repair_view(
+        &self,
+        paths: &ZombiePaths,
+        ground: &Ground,
+        target: &str,
+    ) -> Result<Self, String> {
         self.resolve(paths, ground, Check::Repair(target))
     }
 
@@ -629,10 +645,13 @@ impl Graph {
             {
                 return Err(format!("Invalid or duplicate link {a} to {b}"));
             }
-            let new_route = matches!(check, Check::All | Check::Repair(_) | Check::Link(..)) && check.segment(a, b);
+            let new_route = matches!(check, Check::All | Check::Repair(_) | Check::Link(..))
+                && check.segment(a, b);
             if start.zone != end.zone || (new_route && !self.walk_reaches(start.anchor, end.anchor))
             {
-                return Err(format!("{a} to {b} would cross a zone, door or one-way obstacle. Choose nodes in the same walking area."));
+                return Err(format!(
+                    "{a} to {b} would cross a zone, door or one-way obstacle. Choose nodes in the same walking area."
+                ));
             }
             graph.outgoing[from].push(Link {
                 to,

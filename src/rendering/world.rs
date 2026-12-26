@@ -252,7 +252,12 @@ pub(crate) struct ScaledParent(pub(crate) GlobalTransform);
 #[cfg(feature = "renzora")]
 pub(crate) fn apply_scaled_parents(
     mut owners: Query<
-        (&ScaledParent, &Transform, &mut GlobalTransform, Option<&Children>),
+        (
+            &ScaledParent,
+            &Transform,
+            &mut GlobalTransform,
+            Option<&Children>,
+        ),
         Or<(Changed<ScaledParent>, Changed<GlobalTransform>)>,
     >,
     mut surfaces: Query<

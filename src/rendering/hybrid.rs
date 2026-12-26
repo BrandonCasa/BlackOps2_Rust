@@ -1003,7 +1003,9 @@ mod tests {
         assert!(fixed.lights[0] == unrelated);
         assert_eq!(
             fixed.lights[1].position_radius,
-            moved.transform_point(fixture.offset).extend(original.position_radius.w)
+            moved
+                .transform_point(fixture.offset)
+                .extend(original.position_radius.w)
         );
         fixed.rebuild(
             Some(&source),

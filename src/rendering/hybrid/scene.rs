@@ -865,7 +865,11 @@ mod tests {
         assert!(scene.meshes.is_empty());
         assert!(scene.instances.is_empty());
 
-        hidden.push(SurfaceEdit { slot: 37, pose: Some(moved), copy: true });
+        hidden.push(SurfaceEdit {
+            slot: 37,
+            pose: Some(moved),
+            copy: true,
+        });
         scene.append(&geometry, Some(original), &mut hidden);
         assert_eq!(scene.meshes.len(), 1);
         assert_eq!(scene.instances, [(geometry.0.id(&(37..38)), moved)]);
@@ -876,7 +880,11 @@ mod tests {
         restored.append(
             &geometry,
             Some(original),
-            &mut [SurfaceEdit { slot: 37, pose: None, copy: true }],
+            &mut [SurfaceEdit {
+                slot: 37,
+                pose: None,
+                copy: true,
+            }],
         );
         assert_eq!(restored.meshes.len(), 1);
         assert_eq!(restored.instances, [(geometry.0.id(&(0..128)), original)]);

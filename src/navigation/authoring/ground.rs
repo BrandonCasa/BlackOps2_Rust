@@ -58,7 +58,12 @@ struct AuthoredSurfaces<'w, 's> {
         ),
         Without<RuntimePhysics2d>,
     >,
-    fields: Query<'w, 's, (Ref<'static, GlobalTransform>, Ref<'static, Collider>), Without<ResolvedCollider>>,
+    fields: Query<
+        'w,
+        's,
+        (Ref<'static, GlobalTransform>, Ref<'static, Collider>),
+        Without<ResolvedCollider>,
+    >,
     parents: Query<'w, 's, &'static ChildOf>,
     bodies: Query<'w, 's, &'static RigidBody>,
     pending: Query<
@@ -95,22 +100,33 @@ impl AuthoredSurfaces<'_, '_> {
     // The heightfield's origin and physical shape live on its generated
     // Avian child. Validate and watch the very same part for changes.
     fn parts(&self, layers: Layers) -> impl Iterator<Item = Result<Part<'_>, &'static str>> {
-        self.shapes.iter().filter_map(move |(entity, shape, pose, collider, field)| {
-            if !self.is_static(entity, shape.sensor, shape.layers.memberships, layers) {
-                return None;
-            }
-            let (entity, pose, collider) = if let Some(collider) = collider {
-                (entity, pose, collider)
-            } else if matches!(shape.shape, ResolvedShape::Heightfield(_)) {
-                let Some(part) = field.and_then(|field| self.fields.get(field.0).ok().map(|(p, c)| (field.0, p, c))) else {
-                    return Some(Err("The terrain collider is not ready"));
+        self.shapes
+            .iter()
+            .filter_map(move |(entity, shape, pose, collider, field)| {
+                if !self.is_static(entity, shape.sensor, shape.layers.memberships, layers) {
+                    return None;
+                }
+                let (entity, pose, collider) = if let Some(collider) = collider {
+                    (entity, pose, collider)
+                } else if matches!(shape.shape, ResolvedShape::Heightfield(_)) {
+                    let Some(part) = field.and_then(|field| {
+                        self.fields.get(field.0).ok().map(|(p, c)| (field.0, p, c))
+                    }) else {
+                        return Some(Err("The terrain collider is not ready"));
+                    };
+                    part
+                } else {
+                    return Some(Err(
+                        "A static map collider is not ready. Check the physics setup.",
+                    ));
                 };
-                part
-            } else {
-                return Some(Err("A static map collider is not ready. Check the physics setup."));
-            };
-            Some(Ok(Part { entity, shape, pose, collider }))
-        })
+                Some(Ok(Part {
+                    entity,
+                    shape,
+                    pose,
+                    collider,
+                }))
+            })
     }
 
     fn append_to(&self, ground: &mut Ground, layers: Layers) -> Result<(), String> {
@@ -162,8 +178,14 @@ impl MapCollision<'_, '_> {
     }
 
     pub fn validate_player_start(&self, game: &GameDefinition, feet: Vec3) -> Result<Vec3, String> {
-        Ground::build(game, self, PLAYER, game.tuning.radius, game.tuning.standing_height)?
-            .player_start(feet)
+        Ground::build(
+            game,
+            self,
+            PLAYER,
+            game.tuning.radius,
+            game.tuning.standing_height,
+        )?
+        .player_start(feet)
     }
 
     fn changed(&self, layers: Layers, watch: &mut CollisionWatch) -> bool {
@@ -185,13 +207,19 @@ impl MapCollision<'_, '_> {
         };
         for (entity, pose, contents, shape) in &self.baked {
             if contents.0 & layers.baked != 0 {
-                visit(entity, pose.is_changed() || contents.is_changed() || shape.is_changed());
+                visit(
+                    entity,
+                    pose.is_changed() || contents.is_changed() || shape.is_changed(),
+                );
             }
         }
         let mut pending = self.authored.unresolved(layers);
         for part in self.authored.parts(layers) {
             match part {
-                Ok(part) => visit(part.entity, part.shape.is_changed() || part.pose.is_changed() || part.collider.is_changed()),
+                Ok(part) => visit(
+                    part.entity,
+                    part.shape.is_changed() || part.pose.is_changed() || part.collider.is_changed(),
+                ),
                 Err(_) => pending = true,
             }
         }
@@ -209,7 +237,9 @@ pub struct PreparePathCollision;
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         PostUpdate,
-        prepare.in_set(PreparePathCollision).after(bevy::transform::TransformSystems::Propagate),
+        prepare
+            .in_set(PreparePathCollision)
+            .after(bevy::transform::TransformSystems::Propagate),
     );
 }
 
@@ -227,7 +257,10 @@ impl Collision {
             .query_filtered::<Entity, With<MapRoot>>()
             .single(world)
             .map_err(|_| "Wait for the map collision to load")?;
-        world.entity_mut(root).remove::<Collision>().insert(Preview::default());
+        world
+            .entity_mut(root)
+            .remove::<Collision>()
+            .insert(Preview::default());
         Ok(root)
     }
 
@@ -328,11 +361,23 @@ impl Ground {
         Ok(result)
     }
 
-    fn build(game: &GameDefinition, scene: &MapCollision, layers: Layers, radius: f32, height: f32) -> Result<Self, String> {
+    fn build(
+        game: &GameDefinition,
+        scene: &MapCollision,
+        layers: Layers,
+        radius: f32,
+        height: f32,
+    ) -> Result<Self, String> {
         let mut result = Self::empty(&game.tuning, radius, height);
-        result.world.extend(scene.baked.iter()
-            .filter(|(_, _, contents, _)| contents.0 & layers.baked != 0)
-            .map(|(_, pose, _, shape)| Solid::new((*shape).clone(), pose.translation(), pose.rotation())));
+        result.world.extend(
+            scene
+                .baked
+                .iter()
+                .filter(|(_, _, contents, _)| contents.0 & layers.baked != 0)
+                .map(|(_, pose, _, shape)| {
+                    Solid::new((*shape).clone(), pose.translation(), pose.rotation())
+                }),
+        );
         if result.world.is_empty() {
             return Err("Wait for the map collision to load".into());
         }
@@ -415,9 +460,11 @@ impl Ground {
 
     pub(super) fn near_map(&self, point: Vec3) -> bool {
         let margin = Vec3::splat(self.height);
-        point.is_finite() && self.world.iter().any(|part| {
-            point.cmpge(part.bounds.min - margin).all() && point.cmple(part.bounds.max + margin).all()
-        })
+        point.is_finite()
+            && self.world.iter().any(|part| {
+                point.cmpge(part.bounds.min - margin).all()
+                    && point.cmple(part.bounds.max + margin).all()
+            })
     }
 
     /// The first surface hit wins, including walls. A click on a wall never
@@ -521,12 +568,25 @@ impl Ground {
         let mut support = floor.y;
         for part in self.world.iter().filter(|s| s.bounds.intersects(&bounds)) {
             let Some(hit) = contact_query::time_of_impact(
-                &sole, high, Quat::IDENTITY, Vec3::NEG_Y,
-                &part.shape, part.position, part.rotation, Vec3::ZERO, high.y - floor.y,
-            ).map_err(|_| "Unsupported floor collider")? else { continue };
+                &sole,
+                high,
+                Quat::IDENTITY,
+                Vec3::NEG_Y,
+                &part.shape,
+                part.position,
+                part.rotation,
+                Vec3::ZERO,
+                high.y - floor.y,
+            )
+            .map_err(|_| "Unsupported floor collider")?
+            else {
+                continue;
+            };
             let at = high.y - hit.time_of_impact;
-            if at > support + self.skin && (hit.time_of_impact <= self.skin
-                || (part.rotation * hit.normal2).y < self.min_normal) {
+            if at > support + self.skin
+                && (hit.time_of_impact <= self.skin
+                    || (part.rotation * hit.normal2).y < self.min_normal)
+            {
                 return Err("Move Player Start clear of a wall or steep edge".into());
             }
             support = support.max(at);
@@ -538,17 +598,30 @@ impl Ground {
         let center = start.with_y(support + height * 0.5);
         self.clear_shape(
             &Collider::cuboid(width, height, width),
-            center, Vec3::ZERO, "Player Start is blocked by a wall, ceiling or closed door",
+            center,
+            Vec3::ZERO,
+            "Player Start is blocked by a wall, ceiling or closed door",
         )?;
         Ok(start)
     }
 
     fn clear(&self, a: Vec3, b: Vec3) -> Result<(), String> {
         let start = a + Vec3::Y * ((self.height + self.step) * 0.5);
-        self.clear_shape(&self.torso, start, b - a, "A solid or a closed door blocks a standing zombie")
+        self.clear_shape(
+            &self.torso,
+            start,
+            b - a,
+            "A solid or a closed door blocks a standing zombie",
+        )
     }
 
-    fn clear_shape(&self, shape: &Collider, start: Vec3, delta: Vec3, reason: &str) -> Result<(), String> {
+    fn clear_shape(
+        &self,
+        shape: &Collider,
+        start: Vec3,
+        delta: Vec3,
+        reason: &str,
+    ) -> Result<(), String> {
         let bounds = shape.swept_aabb(start, Quat::IDENTITY, start + delta, Quat::IDENTITY, 0.);
         for part in self
             .world
@@ -665,12 +738,16 @@ mod tests {
         assert!(ground.player_start(Vec3::X * 4.).is_err(), "closed door");
         // The centre ray is clear, but the edge of the player box clips.
         ground.world.push(Solid::new(
-            Collider::cuboid(0.1, 2., 2.), Vec3::new(ground.radius, 1., 0.), Quat::IDENTITY,
+            Collider::cuboid(0.1, 2., 2.),
+            Vec3::new(ground.radius, 1., 0.),
+            Quat::IDENTITY,
         ));
         assert!(ground.player_start(Vec3::ZERO).is_err());
         ground.world.pop();
         ground.world.push(Solid::new(
-            Collider::cuboid(2., 0.1, 2.), Vec3::Y * 2.05, Quat::IDENTITY,
+            Collider::cuboid(2., 0.1, 2.),
+            Vec3::Y * 2.05,
+            Quat::IDENTITY,
         ));
         assert!(ground.player_start(Vec3::ZERO).is_ok());
         assert!(ground.player_start(raised).is_err());
@@ -698,15 +775,30 @@ mod tests {
     #[test]
     fn player_and_zombie_colliders_use_their_own_static_masks() {
         let mut world = World::new();
-        let mut shape = ResolvedCollider::new(ResolvedShape::Cuboid { half_extents: Vec3::ONE });
+        let mut shape = ResolvedCollider::new(ResolvedShape::Cuboid {
+            half_extents: Vec3::ONE,
+        });
         shape.layers.memberships = crate::environment::PLAYER_INGRESS_LAYER;
-        let wall = world.spawn((
-            GlobalTransform::from_translation(Vec3::Y), Collider::cuboid(2., 2., 2.), shape,
-        )).id();
-        let blocked = |world: &mut World, layers| snapshot_for(world, layers).unwrap().player_start(Vec3::ZERO).is_err();
+        let wall = world
+            .spawn((
+                GlobalTransform::from_translation(Vec3::Y),
+                Collider::cuboid(2., 2., 2.),
+                shape,
+            ))
+            .id();
+        let blocked = |world: &mut World, layers| {
+            snapshot_for(world, layers)
+                .unwrap()
+                .player_start(Vec3::ZERO)
+                .is_err()
+        };
         assert!(blocked(&mut world, PLAYER));
         assert!(!blocked(&mut world, ZOMBIE));
-        world.get_mut::<ResolvedCollider>(wall).unwrap().layers.memberships = crate::environment::MONSTER_CLIP_LAYER;
+        world
+            .get_mut::<ResolvedCollider>(wall)
+            .unwrap()
+            .layers
+            .memberships = crate::environment::MONSTER_CLIP_LAYER;
         assert!(!blocked(&mut world, PLAYER));
         assert!(blocked(&mut world, ZOMBIE));
     }
@@ -752,57 +844,93 @@ mod tests {
             player_changed: bool,
         }
         let mut app = App::new();
-        app.init_resource::<Probe>().add_systems(Update, |scene: MapCollision, mut probe: ResMut<Probe>, mut watch: Local<CollisionWatch>, mut player: Local<PlayerStartWatch>| {
-            probe.current = !scene.changed(ZOMBIE, &mut watch);
-            probe.player_changed = scene.player_start_changed(&mut player);
-        });
+        app.init_resource::<Probe>().add_systems(
+            Update,
+            |scene: MapCollision,
+             mut probe: ResMut<Probe>,
+             mut watch: Local<CollisionWatch>,
+             mut player: Local<PlayerStartWatch>| {
+                probe.current = !scene.changed(ZOMBIE, &mut watch);
+                probe.player_changed = scene.player_start_changed(&mut player);
+            },
+        );
         let current = |app: &mut App| {
             app.update();
             app.world().resource::<Probe>().current
         };
         let shape = ResolvedCollider::new(ResolvedShape::Sphere { radius: 1. });
         let parent = app.world_mut().spawn(RigidBody::Dynamic).id();
-        let part = app.world_mut().spawn((
-            GlobalTransform::IDENTITY, Collider::sphere(1.), shape, ChildOf(parent),
-        )).id();
+        let part = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::IDENTITY,
+                Collider::sphere(1.),
+                shape,
+                ChildOf(parent),
+            ))
+            .id();
         assert!(!current(&mut app));
         assert!(current(&mut app));
         app.world_mut().entity_mut(parent).remove::<RigidBody>();
         assert!(!current(&mut app));
         assert!(current(&mut app));
-        app.world_mut().entity_mut(part).insert(Collider::sphere(2.));
+        app.world_mut()
+            .entity_mut(part)
+            .insert(Collider::sphere(2.));
         assert!(!current(&mut app));
         assert!(current(&mut app));
 
         let pending = app.world_mut().spawn(CollisionShapeData::default()).id();
         assert!(!current(&mut app));
-        app.world_mut().entity_mut(pending).insert(RigidBody::Dynamic);
+        app.world_mut()
+            .entity_mut(pending)
+            .insert(RigidBody::Dynamic);
         assert!(!current(&mut app));
         assert!(current(&mut app));
         app.world_mut().despawn(pending);
 
-        let terrain = app.world_mut().spawn((
-            GlobalTransform::IDENTITY, ResolvedCollider::new(ResolvedShape::Heightfield(default())),
-        )).id();
-        let child = |app: &mut App| app.world_mut().spawn((
-            GlobalTransform::IDENTITY, Collider::cuboid(1., 1., 1.), ChildOf(terrain),
-        )).id();
+        let terrain = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::IDENTITY,
+                ResolvedCollider::new(ResolvedShape::Heightfield(default())),
+            ))
+            .id();
+        let child = |app: &mut App| {
+            app.world_mut()
+                .spawn((
+                    GlobalTransform::IDENTITY,
+                    Collider::cuboid(1., 1., 1.),
+                    ChildOf(terrain),
+                ))
+                .id()
+        };
         let _unrelated = child(&mut app);
         assert!(snapshot(app.world_mut()).is_err());
         let original = child(&mut app);
-        app.world_mut().entity_mut(terrain).insert(HeightfieldChild(original));
+        app.world_mut()
+            .entity_mut(terrain)
+            .insert(HeightfieldChild(original));
         assert!(!current(&mut app));
         assert!(current(&mut app));
         app.world_mut().despawn(original);
         let replacement = child(&mut app);
-        app.world_mut().entity_mut(terrain).insert(HeightfieldChild(replacement));
+        app.world_mut()
+            .entity_mut(terrain)
+            .insert(HeightfieldChild(replacement));
         assert_ne!(original, replacement);
         assert!(!current(&mut app));
         assert!(current(&mut app));
         assert!(!app.world().resource::<Probe>().player_changed);
-        let player_only = app.world_mut().spawn((
-            WorldCollider, WorldContents(0x10000), GlobalTransform::IDENTITY, Collider::sphere(1.),
-        )).id();
+        let player_only = app
+            .world_mut()
+            .spawn((
+                WorldCollider,
+                WorldContents(0x10000),
+                GlobalTransform::IDENTITY,
+                Collider::sphere(1.),
+            ))
+            .id();
         assert!(current(&mut app));
         assert!(app.world().resource::<Probe>().player_changed);
         app.world_mut().despawn(player_only);
@@ -864,7 +992,9 @@ mod tests {
         let mut graph = super::super::tests::graph();
         graph.points[1].position = Vec3::X;
         let move_left = super::super::Edit::Move(Vec3::NEG_X);
-        let error = graph.propose(&graph, &default(), &ground, 0, move_left).unwrap_err();
+        let error = graph
+            .propose(&graph, &default(), &ground, 0, move_left)
+            .unwrap_err();
         assert!(error.contains("leaves zone.start"), "{error}");
     }
 
