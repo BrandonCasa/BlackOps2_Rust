@@ -50,13 +50,18 @@ pub(super) fn input(
     mut cheats: ResMut<Cheats>,
     state: Res<State<GameState>>,
     keys: Res<ButtonInput<KeyCode>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut game: ResMut<crate::input::GameInput>,
     mut controls: ResMut<crate::input::Actions>,
     mut trigger: ResMut<GunInput>,
     mut wheel: MessageReader<MouseWheel>,
 ) {
     let scroll = wheel.read().map(|event| event.y).sum::<f32>();
-    if **state != GameState::Playing || cheats.menu_open {
+    // Focus loss requests pause in Update, after the next fixed tick may already run.
+    if **state != GameState::Playing
+        || cheats.menu_open
+        || !windows.single().is_ok_and(|window| window.focused)
+    {
         *trigger = default();
         return;
     }
@@ -93,10 +98,10 @@ pub(super) fn input(
     game.staff_secondary = false;
 }
 
-#[test]
-fn one_tool_press_across_two_frames_undoes_once_and_does_not_aim_the_weapon() {
+#[cfg(test)]
+fn gun_input_app() -> (App, Entity) {
     use crate::input::{Actions, ControlSettings, GameInput, PressMode, collect};
-    use bevy::input::{ButtonState, InputPlugin, mouse::MouseButtonInput};
+    use bevy::input::InputPlugin;
     use bevy::window::PrimaryWindow;
 
     let mut app = App::new();
@@ -129,10 +134,40 @@ fn one_tool_press_across_two_frames_undoes_once_and_does_not_aim_the_weapon() {
             },
         ))
         .id();
+    world.run_schedule(PreUpdate);
+    (app, window)
+}
+
+#[test]
+fn losing_focus_before_the_fixed_tick_cancels_a_physics_gun_press() {
+    use bevy::input::{ButtonState, mouse::MouseButtonInput};
+
+    let (mut app, window) = gun_input_app();
+    let world = app.world_mut();
+    world.resource_mut::<Cheats>().gun = Gun::Physics;
+    world.write_message(MouseButtonInput {
+        button: MouseButton::Left,
+        state: ButtonState::Pressed,
+        window,
+    });
+    world.run_schedule(PreUpdate);
+    assert!(world.resource::<GunInput>().fire);
+    world.get_mut::<Window>(window).unwrap().focused = false;
+    world.run_schedule(PreUpdate);
+    let input = world.resource::<GunInput>();
+    assert!(!input.fire && !input.held);
+}
+
+#[test]
+fn one_tool_press_across_two_frames_undoes_once_and_does_not_aim_the_weapon() {
+    use crate::input::GameInput;
+    use bevy::input::{ButtonState, mouse::MouseButtonInput};
+
+    let (mut app, window) = gun_input_app();
+    let world = app.world_mut();
     let first = world.spawn_empty().id();
     let last = world.spawn_empty().id();
     world.insert_resource(SpawnHistory(vec![first, last]));
-    world.run_schedule(PreUpdate);
     for state in [ButtonState::Pressed, ButtonState::Released] {
         world.write_message(MouseButtonInput {
             button: MouseButton::Right,
