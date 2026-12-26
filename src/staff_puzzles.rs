@@ -560,7 +560,7 @@ fn piano(
     }
 }
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     puzzles: Res<StaffPuzzles>,
     targets: Query<(Entity, &Transform, &RelayState), With<Relay>>,

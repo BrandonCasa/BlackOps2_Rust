@@ -595,7 +595,7 @@ fn portal(
 }
 
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     finale: Res<Finale>,
     targets: Query<(Entity, &Transform), With<FinalPortal>>,
     players: Query<&Transform, With<crate::player::Player>>,
