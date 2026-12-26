@@ -90,7 +90,10 @@ impl Default for SoulBoxGlow {
 }
 impl SoulBoxGlow {
     fn queue(&mut self, delay: f32, active: bool) {
-        self.pending.push((self.elapsed + delay, active));
+        // A stomp or completion supersedes any delayed first-soul glow.
+        let when = self.elapsed + delay;
+        self.pending.retain(|(time, _)| *time < when);
+        self.pending.push((when, active));
     }
 
     fn advance(
@@ -100,7 +103,6 @@ impl SoulBoxGlow {
     ) -> Vec<bool> {
         self.ramps.retain_mut(|ramp| ramp.tick(dt, inputs));
         self.elapsed += dt;
-        self.pending.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut changed = Vec::new();
         while self
             .pending
@@ -120,6 +122,25 @@ impl SoulBoxGlow {
         changed
     }
 }
+#[test]
+fn a_reset_during_the_first_soul_delay_keeps_the_chest_dark() {
+    let mut glow = SoulBoxGlow::default();
+    let mut inputs = default();
+    assert_eq!(glow.advance(2., &mut inputs), [true, false]);
+
+    glow.queue(1., true);
+    glow.advance(0.25, &mut inputs);
+    glow.queue(0., false);
+    assert!(glow.advance(1., &mut inputs).is_empty());
+    assert!(!glow.active);
+
+    glow.queue(1., true);
+    assert_eq!(glow.advance(1., &mut inputs), [true]);
+    glow.queue(0., false);
+    glow.queue(1., true);
+    assert_eq!(glow.advance(1., &mut inputs), [false, true]);
+}
+
 pub struct RitualPlugin;
 impl Plugin for RitualPlugin {
     fn build(&self, app: &mut App) {
