@@ -249,8 +249,7 @@ impl RenderAsset for PreparedSonarMaterial {
         let mut bindings = Vec::new();
         for (index, (image, sampler)) in gpu.iter().zip(&samplers).enumerate() {
             assert!(
-                image.texture_descriptor.format
-                    == image.texture_descriptor.format.remove_srgb_suffix(),
+                !super::is_srgb(image.texture_descriptor.format),
                 "MMS thermal source textures require original UNORM samples"
             );
             bindings.push(BindGroupEntry {
@@ -745,11 +744,17 @@ fn prepare_sonar_views(
         };
         let extent = target.main_texture().size();
         let size = UVec2::new((extent.width >> 1).max(1), (extent.height >> 1).max(1));
-        let mut replacement;
-        let prepared = if let Some(prepared) = prepared.filter(|p| p.size == size) {
+        let mut scene = *scene;
+        scene.view_projection_rows[0] *= 2.;
+        scene.view_projection_rows[1] *= 2.;
+        let mut replacement = None;
+        let prepared = if let Some(mut prepared) = prepared.filter(|p| p.size == size) {
+            prepared.scene.set(scene);
+            prepared.scene.write_buffer(&device, &queue);
+            prepared.viewport = view.viewport;
             prepared.into_inner()
         } else {
-            let color = device.create_texture(&TextureDescriptor {
+            let descriptor = TextureDescriptor {
                 label: Some("T6 $sonar RT039 RGBA8"),
                 size: Extent3d {
                     width: size.x,
@@ -764,35 +769,21 @@ fn prepare_sonar_views(
                 #[cfg(feature = "renzora")]
                 texture_binding_view_dimension: None,
                 view_formats: &[],
-            });
+            };
+            let color = device.create_texture(&descriptor);
             let depth = device.create_texture(&TextureDescriptor {
                 label: Some("T6 $sonar_depth RT039 depth alias"),
                 format: NATIVE_DEPTH_FORMAT,
-                ..TextureDescriptor {
-                    label: None,
-                    size: Extent3d {
-                        width: size.x,
-                        height: size.y,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: TextureDimension::D2,
-                    format: NATIVE_DEPTH_FORMAT,
-                    usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                    #[cfg(feature = "renzora")]
-                    texture_binding_view_dimension: None,
-                    view_formats: &[],
-                }
+                ..descriptor
             });
-            let mut uniform = UniformBuffer::from(*scene);
+            let mut uniform = UniformBuffer::from(scene);
             uniform.write_buffer(&device, &queue);
             let group = device.create_bind_group(
                 "MMS scene",
                 &cache.get_bind_group_layout(&pipeline.scene),
                 &BindGroupEntries::single(uniform.binding().unwrap()),
             );
-            replacement = Some(PreparedSonarView {
+            replacement.insert(PreparedSonarView {
                 color: color.create_view(&default()),
                 depth: depth.create_view(&TextureViewDescriptor {
                     aspect: TextureAspect::DepthOnly,
@@ -819,29 +810,12 @@ fn prepare_sonar_views(
                     device.limits().min_uniform_buffer_offset_alignment,
                 )),
                 draw_group: None,
-            });
-            let prepared = replacement.as_mut().unwrap();
-            prepare_draws(
-                prepared,
-                entity,
-                view,
-                scene,
-                &request,
-                &materials,
-                &device,
-                &queue,
-                &cache,
-                &pipeline,
-                &mut specialized,
-            );
-            commands.entity(entity).insert(replacement.take().unwrap());
-            continue;
+            })
         };
         prepare_draws(
             prepared,
             entity,
             view,
-            scene,
             &request,
             &materials,
             &device,
@@ -850,13 +824,15 @@ fn prepare_sonar_views(
             &pipeline,
             &mut specialized,
         );
+        if let Some(replacement) = replacement {
+            commands.entity(entity).insert(replacement);
+        }
     }
 }
 fn prepare_draws(
     prepared: &mut PreparedSonarView,
     entity: Entity,
     view: &NativeSonarView,
-    scene: &NativeWorldScene,
     request: &SonarRequest,
     materials: &RenderAssets<PreparedSonarMaterial>,
     device: &RenderDevice,
@@ -865,12 +841,6 @@ fn prepare_draws(
     pipeline: &SonarPipeline,
     specialized: &mut SpecializedRenderPipelines<SonarPipeline>,
 ) {
-    let mut scene = *scene;
-    scene.view_projection_rows[0] *= 2.;
-    scene.view_projection_rows[1] *= 2.;
-    prepared.scene.set(scene);
-    prepared.scene.write_buffer(device, queue);
-    prepared.viewport = view.viewport;
     prepared.draws.clear();
     prepared.draw_uniforms.clear();
     for draw in &request.draws {

@@ -37,6 +37,18 @@ pub(crate) const BASE_FOV_DEGREES: f32 = 55.;
 #[derive(Component)]
 pub struct GameCamera;
 pub(crate) mod animated_models;
+
+// wgpu 30 and 31 expose this check under different names.
+fn is_srgb(format: wgpu::TextureFormat) -> bool {
+    format != format.remove_srgb_suffix()
+}
+
+#[cfg(feature = "renzora")]
+pub(crate) fn release_preview(commands: &mut Commands) {
+    commands.remove_resource::<native_sky::NativeSky>();
+    commands.remove_resource::<native_vision::NativeVision>();
+}
+
 // KTX2 infers D1 for single-row lookup strips, but native materials sample them as 2D.
 fn prepare_single_row_textures(
     mut events: MessageReader<AssetEvent<Image>>,
@@ -309,6 +321,9 @@ fn source_camera_constants(
     let mut sun = world.initial_sun_light();
     sun.diffuse_color = weather.sun_diffuse();
     for (entity, camera, transform, frustum, mut fog, resolved_scene, water) in &mut cameras {
+        if !camera.is_active {
+            continue;
+        }
         let (_, rotation, eye) = transform.to_scale_rotation_translation();
         let eye_native = Vec3::new(eye.x, -eye.z, eye.y) / crate::assets::SOURCE_UNIT_METERS;
         let mut submissions = native_light::OmniSubmissions::default();

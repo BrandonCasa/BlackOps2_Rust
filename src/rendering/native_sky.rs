@@ -300,12 +300,8 @@ struct SkyPipeline {
     layout: BindGroupLayoutDescriptor,
 }
 impl SpecializedRenderPipeline for SkyPipeline {
-    type Key = (TextureFormat, u32);
-    fn specialize(&self, (format, samples): Self::Key) -> RenderPipelineDescriptor {
-        assert!(
-            format == format.remove_srgb_suffix(),
-            "Source sky writes gamma2-encoded scene RGB"
-        );
+    type Key = u32;
+    fn specialize(&self, samples: Self::Key) -> RenderPipelineDescriptor {
         RenderPipelineDescriptor {
             label: Some("T6 skycubemaphdr2306aa25".into()),
             layout: vec![self.layout.clone()],
@@ -327,7 +323,7 @@ impl SpecializedRenderPipeline for SkyPipeline {
                 shader: self.shader.clone(),
                 entry_point: Some("fragment".into()),
                 targets: vec![Some(ColorTargetState {
-                    format,
+                    format: super::frame::NATIVE_COLOR_FORMAT,
                     blend: None,
                     write_mask: ColorWrites::ALL,
                 })],
@@ -397,15 +393,29 @@ fn prepare_sky(
         Option<&mut PreparedSky>,
     )>,
 ) {
-    let Some(sky) = sky else {
+    let Some((sky, image)) = sky.as_deref().and_then(|sky| {
+        geometries.get(sky.geometry.id())?;
+        Some((sky, images.get(sky.image.id())?))
+    }) else {
+        for (entity, _, _, _, prepared) in &mut views {
+            if prepared.is_some() {
+                commands.entity(entity).remove::<PreparedSky>();
+            }
+        }
         return;
     };
-    let Some(image) = images.get(sky.image.id()) else {
-        return;
+    let create_group = |uniform: &UniformBuffer<SkyUniform>| {
+        let sampler = device.create_sampler(&sky_sampler());
+        device.create_bind_group(
+            "T6 sky cube",
+            &cache.get_bind_group_layout(&pipeline.layout),
+            &BindGroupEntries::sequential((
+                uniform.binding().unwrap(),
+                &image.texture_view,
+                &sampler,
+            )),
+        )
     };
-    if geometries.get(sky.geometry.id()).is_none() {
-        return;
-    }
     for (entity, scene, _target, msaa, prepared) in &mut views {
         let constants = SkyUniform {
             scene: *scene,
@@ -413,26 +423,13 @@ fn prepare_sky(
             rotation_size: sky.rotation_size,
             color_parms: sky.color_parms,
         };
-        let id = variants.specialize(
-            &cache,
-            &pipeline,
-            (super::frame::NATIVE_COLOR_FORMAT, msaa.samples()),
-        );
+        let id = variants.specialize(&cache, &pipeline, msaa.samples());
         let mut prepared = match prepared {
             Some(prepared) => prepared,
             None => {
                 let mut uniform = UniformBuffer::from(constants);
                 uniform.write_buffer(&device, &queue);
-                let sampler = device.create_sampler(&sky_sampler());
-                let group = device.create_bind_group(
-                    "T6 sky cube",
-                    &cache.get_bind_group_layout(&pipeline.layout),
-                    &BindGroupEntries::sequential((
-                        uniform.binding().unwrap(),
-                        &image.texture_view,
-                        &sampler,
-                    )),
-                );
+                let group = create_group(&uniform);
                 commands.entity(entity).insert(PreparedSky {
                     buffer_id: uniform.buffer().unwrap().id(),
                     uniform,
@@ -448,16 +445,7 @@ fn prepare_sky(
         prepared.pipeline = id;
         let buffer_id = prepared.uniform.buffer().unwrap().id();
         if prepared.buffer_id != buffer_id || prepared.image_view != image.texture_view.id() {
-            let sampler = device.create_sampler(&sky_sampler());
-            prepared.group = device.create_bind_group(
-                "T6 sky cube",
-                &cache.get_bind_group_layout(&pipeline.layout),
-                &BindGroupEntries::sequential((
-                    prepared.uniform.binding().unwrap(),
-                    &image.texture_view,
-                    &sampler,
-                )),
-            );
+            prepared.group = create_group(&prepared.uniform);
             prepared.buffer_id = buffer_id;
             prepared.image_view = image.texture_view.id();
         }

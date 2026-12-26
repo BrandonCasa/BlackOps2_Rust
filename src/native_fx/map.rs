@@ -62,7 +62,8 @@ pub(super) fn activate(
     game: Res<GameDefinition>,
     mut exploders: Query<&mut Exploder>,
 ) {
-    if !generators.is_changed() && !portals.is_changed() {
+    // Reopening a preview replaces the map but keeps the gameplay resources.
+    if !catalog.is_added() && !generators.is_changed() && !portals.is_changed() {
         return;
     }
     for mut state in &mut exploders {
@@ -88,5 +89,34 @@ pub(super) fn activate(
         } else if !active && let Some(entity) = state.emitter.take() {
             stop(&mut commands, entity);
         }
+    }
+}
+
+#[test]
+fn reloading_a_map_reactivates_generator_effects() {
+    use bevy::ecs::system::RunSystemOnce;
+    use std::path::Path;
+
+    let game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
+    let mut catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/fx_catalog.json"));
+    catalog.map_effects.retain(|fx| fx.exploder == Some(5001));
+
+    let mut app = App::new();
+    app.insert_resource(game)
+        .init_resource::<crate::generators::Generators>()
+        .init_resource::<crate::portals::Portals>()
+        .add_systems(Update, activate);
+    for _ in 0..2 {
+        app.insert_resource(catalog);
+        app.world_mut().run_system_once(spawn).unwrap();
+        app.update();
+
+        let world = app.world_mut();
+        let (trigger, exploder) = world.query::<(Entity, &Exploder)>().single(world).unwrap();
+        let emitter = exploder.emitter.expect("unpowered generator should emit");
+        assert!(world.get::<Emitter>(emitter).is_some());
+        world.despawn(trigger);
+        world.despawn(emitter);
+        catalog = world.remove_resource::<Catalog>().unwrap();
     }
 }

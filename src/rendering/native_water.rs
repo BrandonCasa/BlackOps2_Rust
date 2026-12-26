@@ -627,7 +627,6 @@ impl WaterPipeline {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WaterPipelineKey {
-    target: TextureFormat,
     samples: u32,
     state: NativeWorldState,
     light: WaterLightKind,
@@ -636,13 +635,6 @@ pub(crate) struct WaterPipelineKey {
 impl SpecializedRenderPipeline for WaterPipeline {
     type Key = WaterPipelineKey;
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        assert!(
-            matches!(
-                key.target,
-                TextureFormat::Rgba8Unorm | TextureFormat::Rgba16Float
-            ),
-            "Original water requires the encoded non-sRGB scene"
-        );
         let mut layout = vec![
             self.scene_layout.clone(),
             self.object_layout.clone(),
@@ -688,7 +680,7 @@ impl SpecializedRenderPipeline for WaterPipeline {
                 &self.shader,
                 key.light.entry(),
                 ColorTargetState {
-                    format: key.target,
+                    format: super::frame::NATIVE_COLOR_FORMAT,
                     blend: None,
                     write_mask: key.state.color_write,
                 },
@@ -744,8 +736,8 @@ impl RenderAsset for PreparedWaterMaterial {
             return Err(PrepareAssetError::RetryNextUpdate(source));
         };
         assert!(
-            gpu.iter().all(|image| image.texture_descriptor.format
-                == image.texture_descriptor.format.remove_srgb_suffix()),
+            gpu.iter()
+                .all(|image| !super::is_srgb(image.texture_descriptor.format)),
             "Water requires original UNORM normal/lightmap/probe reads"
         );
         let samplers = [
@@ -925,40 +917,10 @@ fn prepare_water(
             depth.texture_descriptor.size, scene.texture_descriptor.size,
             "Water depth and refraction must match source render-target size"
         );
-        let mut owned = None;
-        let prepared = if let Some(previous) = previous {
-            previous.into_inner()
-        } else {
+        let create_group = || {
             let depth_sampler = device.create_sampler(&view.depth_sampler);
             let scene_sampler = device.create_sampler(&source_scene_sampler());
-            owned = Some(PreparedWaterView {
-                frame_buffer: scene_buffer.id(),
-                float_z: depth.texture_view.id(),
-                resolved_post_sun: scene.texture_view.id(),
-                group: device.create_bind_group(
-                    "T6 water frame",
-                    &cache.get_bind_group_layout(&pipeline.scene_layout),
-                    &BindGroupEntries::sequential((
-                        scene_binding.clone(),
-                        &depth.texture_view,
-                        &depth_sampler,
-                        &scene.texture_view,
-                        &scene_sampler,
-                    )),
-                ),
-                lights: (0..view.lights.lights.len()).map(|_| None).collect(),
-                draws: Vec::new(),
-                light_source: view.lights.clone(),
-            });
-            owned.as_mut().expect("new water view")
-        };
-        if prepared.frame_buffer != scene_buffer.id()
-            || prepared.float_z != depth.texture_view.id()
-            || prepared.resolved_post_sun != scene.texture_view.id()
-        {
-            let depth_sampler = device.create_sampler(&view.depth_sampler);
-            let scene_sampler = device.create_sampler(&source_scene_sampler());
-            prepared.group = device.create_bind_group(
+            device.create_bind_group(
                 "T6 water frame",
                 &cache.get_bind_group_layout(&pipeline.scene_layout),
                 &BindGroupEntries::sequential((
@@ -968,11 +930,32 @@ fn prepare_water(
                     &scene.texture_view,
                     &scene_sampler,
                 )),
-            );
-            prepared.frame_buffer = scene_buffer.id();
-            prepared.float_z = depth.texture_view.id();
-            prepared.resolved_post_sun = scene.texture_view.id();
-        }
+            )
+        };
+        let mut owned = None;
+        let prepared = if let Some(previous) = previous {
+            let prepared = previous.into_inner();
+            if prepared.frame_buffer != scene_buffer.id()
+                || prepared.float_z != depth.texture_view.id()
+                || prepared.resolved_post_sun != scene.texture_view.id()
+            {
+                prepared.group = create_group();
+                prepared.frame_buffer = scene_buffer.id();
+                prepared.float_z = depth.texture_view.id();
+                prepared.resolved_post_sun = scene.texture_view.id();
+            }
+            prepared
+        } else {
+            owned.insert(PreparedWaterView {
+                frame_buffer: scene_buffer.id(),
+                float_z: depth.texture_view.id(),
+                resolved_post_sun: scene.texture_view.id(),
+                group: create_group(),
+                lights: (0..view.lights.lights.len()).map(|_| None).collect(),
+                draws: Vec::new(),
+                light_source: view.lights.clone(),
+            })
+        };
         if !Arc::ptr_eq(&prepared.light_source, &view.lights) {
             prepared.lights = (0..view.lights.lights.len()).map(|_| None).collect();
             prepared.light_source = view.lights.clone();
@@ -1067,7 +1050,6 @@ fn prepare_water(
                     &cache,
                     &pipeline,
                     WaterPipelineKey {
-                        target: super::frame::NATIVE_COLOR_FORMAT,
                         samples: msaa.samples(),
                         state: surface.state,
                         light: light.kind,

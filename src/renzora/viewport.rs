@@ -106,6 +106,7 @@ fn level_changed(
         }
         super::map::release_bindings(&mut commands);
         crate::assets::release_world(&mut commands);
+        rendering::release_preview(&mut commands);
         crate::native_fx::release_preview(&mut commands);
         commands.remove_resource::<LaunchOptions>();
         commands.remove_resource::<crate::assets::GameDefinition>();

@@ -297,12 +297,16 @@ fn install_map_effects(app: &mut App, active: GameState) {
         OnEnter(GameState::StartingSession),
         map::spawn.in_set(crate::session::SessionSetup::World),
     );
-    app.add_systems(
-        Update,
-        (map::activate, spawn, animate, decal::fade)
-            .chain()
-            .run_if(in_state(active)),
-    );
+    let effects = (map::activate, spawn, animate, decal::fade)
+        .chain()
+        .run_if(in_state(active));
+    #[cfg(feature = "renzora")]
+    let effects = if active == GameState::StartingSession {
+        effects.run_if(preview_camera_ready)
+    } else {
+        effects
+    };
+    app.add_systems(Update, effects);
     app.add_systems(
         PostUpdate,
         object_constants
@@ -310,6 +314,32 @@ fn install_map_effects(app: &mut App, active: GameState) {
             .after(bevy::camera::CameraUpdateSystems),
     );
 }
+
+// The editor can open a hidden map or an orthographic tab. Directional
+// sprites need the native camera constants, first written in PostUpdate.
+#[cfg(feature = "renzora")]
+fn preview_camera_ready(
+    cameras: Query<
+        &Camera,
+        (
+            With<crate::rendering::GameCamera>,
+            With<crate::rendering::native::NativeWorldScene>,
+        ),
+    >,
+) -> bool {
+    cameras.iter().any(|camera| camera.is_active)
+}
+
+#[cfg(all(test, feature = "renzora"))]
+#[test]
+fn preview_waits_for_native_camera_constants() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    world.spawn((Camera3d::default(), crate::rendering::GameCamera));
+    assert!(!world.run_system_once(preview_camera_ready).unwrap());
+}
+
 fn load_catalog(
     mut commands: Commands,
     options: Res<crate::assets::LaunchOptions>,
@@ -434,17 +464,18 @@ fn integer_range(range: Range, catalog: &Catalog, seed: u64, offset: i32) -> f32
 fn spawn(
     mut commands: Commands,
     time: Res<Time>,
-    catalog: Option<Res<Catalog>>,
+    catalog: Res<Catalog>,
+    mixer: Option<Res<crate::audio::Mixer>>,
     server: Res<AssetServer>,
-    materials: Res<material::Materials>,
-    native_materials: Res<Assets<NativeEffectMaterial>>,
+    (materials, native_materials): (Res<material::Materials>, Res<Assets<NativeEffectMaterial>>),
     cloud_geometry: Res<cloud::Geometry>,
     outdoor: Option<Res<NativeOutdoorMap>>,
-    lighting: (
+    (models, lighting, weather, cameras, fixtures): (
         Res<crate::rendering::model_lighting::ModelLightingSource>,
         Res<lighting::Source>,
         Res<crate::environment::weather::Weather>,
         Query<&GlobalTransform, With<crate::rendering::GameCamera>>,
+        Query<(&GlobalTransform, &crate::rendering::hybrid::Fixture)>,
     ),
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
     mut decals: (
@@ -466,14 +497,12 @@ fn spawn(
     transforms: (bevy::transform::helper::TransformHelper, Query<&Transform>),
     particles: Query<&Owned>,
     mut occupied: Local<EntityHashSet>,
-    fixtures: Query<(&GlobalTransform, &crate::rendering::hybrid::Fixture)>,
 ) {
-    let Some(catalog) = catalog else {
-        return;
-    };
+    // Preview has no game mixer to consume sound requests from looping FX.
+    let audio = mixer.is_some();
     occupied.clear();
     occupied.extend(particles.iter().map(|owner| owner.0));
-    let eye = lighting.3.iter().next().map(GlobalTransform::translation);
+    let eye = cameras.iter().next().map(GlobalTransform::translation);
     for (entity, mut emitter, local, parented, stopped, source, viewmodel) in &mut emitters {
         if stopped {
             if !occupied.contains(&entity) {
@@ -527,9 +556,7 @@ fn spawn(
                     .iter()
                     .any(|(pose, fixture)| fixture.matches_beam(pose, parent.translation));
             if effect.flags & 1 != 0 {
-                emitter.lighting = lighting
-                    .1
-                    .sample(&lighting.0, &lighting.2, parent.translation);
+                emitter.lighting = lighting.sample(&models, &weather, parent.translation);
             }
             let start_ms = *emitter
                 .start_ms
@@ -662,7 +689,7 @@ fn spawn(
                 } else {
                     Quat::from_euler(EulerRot::YXZ, -angles[1], angles[0], -angles[2])
                 };
-                if let Some(alias) = &e.spawn_sound {
+                if audio && let Some(alias) = &e.spawn_sound {
                     crate::audio::emit(
                         &mut commands,
                         alias.trim_start_matches(','),
@@ -701,7 +728,7 @@ fn spawn(
                     continue;
                 }
                 if e.kind == 10 {
-                    if let Some(alias) = visual.and_then(|v| v.sound.as_ref()) {
+                    if audio && let Some(alias) = visual.and_then(|v| v.sound.as_ref()) {
                         crate::audio::emit(
                             &mut commands,
                             alias.trim_start_matches(','),

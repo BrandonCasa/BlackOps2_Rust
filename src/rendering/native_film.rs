@@ -266,15 +266,28 @@ struct FilmConstants {
     color_matrix: [Vec4; 3],
 }
 
-/// The bloom pyramid uses a fixed 720p reference.
-pub(crate) fn bloom_extents(scene: UVec2) -> [UVec2; 3] {
+/// Bloom starts at quarter resolution relative to a 720p reference. During
+/// a panel resize even a valid view can yield an empty mip or exceed the GPU
+/// texture limit. Clamp the top level while preserving the halving ratio.
+fn bloom_extents(scene: UVec2, max_width: u32) -> [UVec2; 3] {
     assert!(scene.x > 0 && scene.y > 0);
-    let width = ((scene.x as f32 / scene.y as f32) * 720.0) as u32;
-    [
-        UVec2::new(width >> 2, 180),
-        UVec2::new(width >> 3, 90),
-        UVec2::new(width >> 4, 45),
-    ]
+    let width = ((scene.x as f32 / scene.y as f32) * 180.0) as u32;
+    let high = UVec2::new(width.clamp(4, max_width), 180);
+    [high, high / 2, high / 4]
+}
+
+#[test]
+fn resizing_editor_panels_keeps_bloom_mips_within_device_limits() {
+    assert_eq!(
+        bloom_extents(UVec2::new(1920, 1080), 8192),
+        [
+            UVec2::new(320, 180),
+            UVec2::new(160, 90),
+            UVec2::new(80, 45)
+        ]
+    );
+    assert_eq!(bloom_extents(UVec2::new(32, 2160), 8192)[2].x, 1);
+    assert_eq!(bloom_extents(UVec2::new(3840, 32), 8192)[0].x, 8192);
 }
 
 pub(crate) struct NativeFilmPlugin;
@@ -453,7 +466,7 @@ impl NativeFilmView {
         settings: NativeFilmSettings,
     ) -> Result<Self, String> {
         validate_inputs(scene_extent, authored, settings)?;
-        let sizes = bloom_extents(scene_extent);
+        let sizes = bloom_extents(scene_extent, device.limits().max_texture_dimension_2d);
         let bloom = std::array::from_fn(|i| {
             let size = sizes[match i {
                 0 => 0,
@@ -530,7 +543,10 @@ impl NativeFilmView {
         {
             validate_inputs(scene_extent, authored, settings)?;
         }
-        if bloom_extents(scene_extent) != bloom_extents(self.scene_extent) {
+        if scene_extent != self.scene_extent
+            && bloom_extents(scene_extent, device.limits().max_texture_dimension_2d)[0].x
+                != self.bloom[0].texture().width()
+        {
             *self = Self::new(
                 device,
                 queue,
@@ -630,8 +646,8 @@ fn validate_inputs(
     authored: &GpuImage,
     settings: NativeFilmSettings,
 ) -> Result<(), String> {
-    if scene.x == 0 || scene.y == 0 || bloom_extents(scene)[2].x == 0 {
-        return Err("native film requires a nonempty source view and bloom extent".into());
+    if scene.min_element() == 0 {
+        return Err("native film requires a nonempty source view".into());
     }
     let d = &authored.texture_descriptor;
     if d.size

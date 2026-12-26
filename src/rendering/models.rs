@@ -730,7 +730,10 @@ pub(crate) fn select_lods(
     let Ok((camera, camera_transform)) = cameras.single() else {
         return;
     };
-    if roots.is_empty() {
+    if !camera.is_active || roots.is_empty() {
+        // Edits can be made in a hidden or orthographic tab. Re-evaluate
+        // their detail levels when the perspective viewport resumes.
+        previous.eye = None;
         return;
     }
     let eye = source_frame()
@@ -796,12 +799,15 @@ pub(crate) fn select_lods(
     }
 }
 
+#[cfg(all(test, feature = "renzora"))]
+pub(crate) use tests::test_instance;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rendering::{GameCamera, culling::SourceVisibility};
 
-    fn test_instance() -> StaticModelInstance {
+    pub(crate) fn test_instance() -> StaticModelInstance {
         StaticModelInstance {
             source_index: 0,
             #[cfg(feature = "renzora")]
@@ -911,8 +917,10 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<SourceVisibility>()
             .add_systems(Update, select_lods);
-        app.world_mut()
-            .spawn((GameCamera, Camera::default(), GlobalTransform::IDENTITY));
+        let camera = app
+            .world_mut()
+            .spawn((GameCamera, Camera::default(), GlobalTransform::IDENTITY))
+            .id();
         app.world_mut().spawn(NativeModelsRoot { images: vec![] });
         let instance = test_instance();
         let owner = app
@@ -950,5 +958,15 @@ mod tests {
             .insert(GlobalTransform::IDENTITY);
         app.update();
         assert_eq!(selected(&app), Some(0));
+
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
+        app.world_mut()
+            .entity_mut(owner)
+            .insert((EditedPlacement, distant));
+        app.update();
+        assert_eq!(selected(&app), Some(0));
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = true;
+        app.update();
+        assert_eq!(selected(&app), None);
     }
 }

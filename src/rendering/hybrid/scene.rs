@@ -335,6 +335,21 @@ fn rows(matrix: Mat4) -> [f32; 12] {
     std::array::from_fn(|i| matrix[i])
 }
 
+fn instance(blas: &Blas, pose: [f32; 12], material: u32, mask: u8) -> TlasInstance {
+    // wgpu 31 adds a pipeline intersection group and per-instance flags.
+    // Ray queries use the default group for both rigid and skinned geometry.
+    TlasInstance::new(
+        blas,
+        pose,
+        material,
+        mask,
+        #[cfg(feature = "renzora")]
+        0,
+        #[cfg(feature = "renzora")]
+        wgpu::AccelerationStructureInstanceFlags::empty(),
+    )
+}
+
 struct SurfaceEdit {
     slot: usize,
     pose: Option<[f32; 12]>,
@@ -706,15 +721,11 @@ pub(super) fn build(
     if rigid.dirty || recreate {
         for (i, (id, transform)) in rigid.instances.iter().enumerate() {
             let (blas, material) = &scene.meshes[id];
-            tlas[i] = Some(TlasInstance::new(
+            tlas[i] = Some(instance(
                 blas,
                 *transform,
                 *material,
                 rigid.meshes[id].mask(),
-                #[cfg(feature = "renzora")]
-                0,
-                #[cfg(feature = "renzora")]
-                wgpu::AccelerationStructureInstanceFlags::empty(),
             ));
         }
         rigid.dirty = false;
@@ -722,16 +733,7 @@ pub(super) fn build(
     for (i, (blas, transform, materials, _)) in animated.instances.iter().enumerate() {
         let offset = scene.materials.len() as u32;
         scene.materials.extend_from_slice(materials);
-        tlas[rigid.instances.len() + i] = Some(TlasInstance::new(
-            blas,
-            rows(*transform),
-            offset,
-            1,
-            #[cfg(feature = "renzora")]
-            0,
-            #[cfg(feature = "renzora")]
-            wgpu::AccelerationStructureInstanceFlags::empty(),
-        ));
+        tlas[rigid.instances.len() + i] = Some(instance(blas, rows(*transform), offset, 1));
     }
     if !recreate && scene.instance_count > count {
         tlas[count..scene.instance_count].fill(None);

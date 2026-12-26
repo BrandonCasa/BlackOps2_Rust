@@ -86,6 +86,12 @@ impl SyncComponent<RenderApp> for NativeRenderView {
         NativeDepthAttachment,
         NativeSceneColor,
         PreparedNativeFrame,
+        super::native_sky::PreparedSky,
+        super::native_sonar::PreparedSonarView,
+        super::hybrid::HybridOutput,
+        super::dlss::DlssInputs,
+        crate::upscale::DlssBiasCurrentColor,
+        crate::upscale::ViewDlssRayReconstructionTextures,
     );
 }
 

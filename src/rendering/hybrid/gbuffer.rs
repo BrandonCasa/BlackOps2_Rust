@@ -79,7 +79,7 @@ impl NativeSceneColor {
 
 pub(crate) fn fragment(
     shader: &Handle<Shader>,
-    entry: &str,
+    entry: &'static str,
     color: ColorTargetState,
     hybrid: bool,
     write_guides: bool,
@@ -100,7 +100,7 @@ pub(crate) fn fragment(
     }
     FragmentState {
         shader: shader.clone(),
-        entry_point: Some(entry.to_owned().into()),
+        entry_point: Some(entry.into()),
         targets,
         shader_defs: if hybrid && write_guides {
             vec![ShaderDefVal::Bool("HYBRID".into(), true)]

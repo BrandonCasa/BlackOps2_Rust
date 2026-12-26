@@ -207,21 +207,21 @@ fn save_edits(
 
 // HybridPlugin checks ORIGINS_RENDERER first. Keep a developer launch
 // override authoritative for both the editor and its child process.
-pub(crate) fn requested(world: &World, game: Mode) -> Mode {
-    world
-        .get_resource::<RendererPreview>()
-        .and_then(|preview| preview.current.renderer)
-        .unwrap_or(game)
+pub(crate) fn requested(preview: Option<&RendererPreview>, game: Mode) -> Mode {
+    preview.and_then(|p| p.current.renderer).unwrap_or(game)
 }
 
 /// Resolve "Follow game" in the inspector so the next preview can be
-/// compared with the current viewport before starting another process.
-pub fn scene_preset(world: &World) -> &'static str {
-    let game = world
-        .get_resource::<crate::input::ControlSettings>()
+/// compared with the current viewport. Accept both resources explicitly so
+/// alpha8 can track changes to either in a reactive binding.
+pub fn scene_preset(
+    preview: Option<&RendererPreview>,
+    settings: Option<&crate::input::ControlSettings>,
+) -> &'static str {
+    let game = settings
         .map(|settings| settings.graphics.renderer)
         .unwrap_or_default();
-    label(Some(requested(world, game)))
+    label(Some(requested(preview, game)))
 }
 
 pub fn active_preset() -> &'static str {
@@ -361,11 +361,14 @@ mod tests {
     fn preview_presets_override_only_the_renderer_request() {
         let mut world = preview_world();
         let mut game = crate::input::ControlSettings::default();
-        world.insert_resource(game.clone());
-        assert_eq!(scene_preset(&world), "Off");
+        assert_eq!(scene_preset(None, None), "Off");
+        assert_eq!(scene_preset(world.get_resource(), Some(&game)), "Off");
         game.graphics.renderer = Mode::Ultra;
         world.insert_resource(game.clone());
-        assert_eq!(scene_preset(&world), "Ultra");
+        assert_eq!(
+            scene_preset(world.get_resource(), world.get_resource()),
+            "Ultra"
+        );
         for (&preset, expected) in PRESETS.iter().zip([
             Mode::Ultra,
             Mode::Original,
@@ -375,11 +378,17 @@ mod tests {
         ]) {
             set_preset(&mut world, preset);
             assert_eq!(world.resource::<RendererPreview>().preset(), preset);
-            assert_eq!(requested(&world, Mode::Ultra), expected);
-            assert_eq!(scene_preset(&world), label(Some(expected)));
+            assert_eq!(requested(world.get_resource(), Mode::Ultra), expected);
+            assert_eq!(
+                scene_preset(world.get_resource(), world.get_resource()),
+                label(Some(expected))
+            );
         }
         reset(&mut world);
-        assert_eq!(requested(&world, Mode::Balanced), Mode::Balanced);
+        assert_eq!(
+            requested(world.get_resource(), Mode::Balanced),
+            Mode::Balanced
+        );
         assert_eq!(world.resource::<crate::input::ControlSettings>(), &game);
         assert!(
             world.resource::<RendererPreview>().current

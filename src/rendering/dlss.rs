@@ -330,7 +330,7 @@ struct Reprojection {
 }
 
 #[derive(Component)]
-pub(super) struct DlssInputs {
+pub(crate) struct DlssInputs {
     pipeline: CachedRenderPipelineId,
     source_ids: [Option<TextureViewId>; 7],
     group: [BindGroup; 2],

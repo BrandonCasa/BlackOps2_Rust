@@ -3,20 +3,18 @@
 
 use super::{
     GameCamera,
-    display::PreparedDisplay,
-    dlss::{DlssInputs, RayReconstruction},
+    dlss::RayReconstruction,
     frame::{NativeRenderView, NativeSceneImage, maintain_float_z},
     hybrid::{self, HybridOutput},
-    native_effect::NativeEffectView,
+    model_lighting::ModelLightingSource,
+    native_effect::{NativeEffectView, NativeOutdoorMap},
+    native_sky::NativeSky,
     native_water::NativeWaterView,
     world::EditedPlacement,
 };
-use crate::upscale::{
-    Dlss, DlssBiasCurrentColor, ViewDlssRayReconstructionTextures,
-    neural_rendering::DlssNeuralRendering,
-};
+use crate::upscale::{Dlss, neural_rendering::DlssNeuralRendering};
 use bevy::{
-    camera::{CameraUpdateSystems, RenderTarget},
+    camera::{CameraUpdateSystems, RenderTarget, visibility::VisibleEntities},
     prelude::*,
     render::{Extract, ExtractSchedule, RenderApp},
     transform::TransformSystems,
@@ -31,7 +29,27 @@ pub(super) fn install(app: &mut App) {
             .before(maintain_float_z),
     );
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
-        render.add_systems(ExtractSchedule, extract);
+        render.add_systems(
+            ExtractSchedule,
+            (
+                reset_lighting,
+                release_unloaded::<ModelLightingSource>,
+                release_unloaded::<NativeOutdoorMap>,
+                release_unloaded::<NativeSky>,
+            ),
+        );
+    }
+}
+
+// Bevy's ExtractResourcePlugin mirrors additions and changes, but retains
+// the last value when a tab unloads. Drop its handles and shared streams.
+fn release_unloaded<R: Resource>(
+    mut commands: Commands,
+    source: Extract<Option<Res<R>>>,
+    cached: Option<Res<R>>,
+) {
+    if source.is_none() && cached.is_some() {
+        commands.remove_resource::<R>();
     }
 }
 
@@ -82,6 +100,7 @@ fn watch(
             &RenderTarget,
             &Transform,
             &Projection,
+            &mut VisibleEntities,
             Has<NativeRenderView>,
             Option<&mut Dlss>,
             Option<&mut RayReconstruction>,
@@ -92,7 +111,8 @@ fn watch(
     edits: Query<(), Changed<EditedPlacement>>,
     mut removed: RemovedComponents<EditedPlacement>,
 ) {
-    let Ok((entity, camera, target, pose, projection, native, sr, rr, nr)) = cameras.single_mut()
+    let Ok((entity, camera, target, pose, projection, mut visible, native, sr, rr, nr)) =
+        cameras.single_mut()
     else {
         return;
     };
@@ -100,6 +120,9 @@ fn watch(
         (camera.is_active, target.as_image(), projection)
     else {
         if native {
+            // Bevy skips inactive cameras before clearing their visibility
+            // lists. Do not visit the previous tab's draws every frame.
+            visible.clear_all();
             // NativeRenderView's SyncComponent drops the colour, depth and
             // frame groups. The water view also holds the resolved image.
             commands.entity(entity).remove::<(
@@ -107,6 +130,7 @@ fn watch(
                 NativeSceneImage,
                 NativeEffectView,
                 NativeWaterView,
+                super::native::NativeWorldScene,
             )>();
         }
         if history.previous.is_some() {
@@ -118,7 +142,8 @@ fn watch(
         commands.entity(entity).insert(NativeRenderView);
     }
     let temporal = sr.is_some() || rr.is_some() || nr.is_some() || hybrid::enabled();
-    let removed = temporal && removed.read().count() != 0;
+    let editing = temporal && (!removed.is_empty() || !edits.is_empty());
+    removed.clear();
     history.advance(
         Shot {
             target: target.id(),
@@ -126,7 +151,7 @@ fn watch(
             pose: *pose,
             fov: lens.fov,
         },
-        temporal && (removed || !edits.is_empty()),
+        editing,
     );
     if history.reset {
         if let Some(mut dlss) = sr {
@@ -141,31 +166,10 @@ fn watch(
     }
 }
 
-fn extract(
-    history: Extract<Res<History>>,
-    mut commands: Commands,
-    mut views: Query<
-        (Entity, Option<&mut HybridOutput>),
-        Or<(With<HybridOutput>, With<DlssInputs>, With<PreparedDisplay>)>,
-    >,
-) {
-    if history.previous.is_some() && !history.reset {
-        return;
-    }
-    for (entity, hybrid) in &mut views {
-        if history.previous.is_none() {
-            // The cameras stay alive between tabs. Release the output and
-            // every guide/bind group that could hold a reference to it.
-            commands.entity(entity).try_remove::<(
-                HybridOutput,
-                DlssInputs,
-                DlssBiasCurrentColor,
-                ViewDlssRayReconstructionTextures,
-                PreparedDisplay,
-            )>();
-        } else if let Some(mut output) = hybrid {
-            // Invalidate both temporal lighting and the world radiance cache
-            // even with DLSS disabled. Keep the same-sized buffers allocated.
+fn reset_lighting(history: Extract<Res<History>>, mut views: Query<&mut HybridOutput>) {
+    if history.reset {
+        // Invalidate lighting even without DLSS. Reuse same-sized buffers.
+        for mut output in &mut views {
             output.rendered = false;
         }
     }
@@ -174,6 +178,35 @@ fn extract(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unloading_a_level_drops_the_extracted_outdoor_map() {
+        use bevy::render::{MainWorld, extract_resource::extract_resource};
+
+        let mut render = World::new();
+        let mut main = MainWorld::default();
+        let mut extract = Schedule::new(ExtractSchedule);
+        extract.add_systems((
+            extract_resource::<NativeOutdoorMap, RenderApp, ()>,
+            release_unloaded::<NativeOutdoorMap>,
+        ));
+        let mut images = Assets::<Image>::default();
+        let image = images.add(Image::default());
+        main.insert_resource(NativeOutdoorMap {
+            image: image.clone(),
+            lookup_rows: [Vec4::ZERO; 4],
+            sampler: default(),
+        });
+        render.insert_resource(main);
+        extract.run(&mut render);
+        extract.run(&mut render);
+        assert_eq!(render.resource::<NativeOutdoorMap>().image, image);
+        render
+            .resource_mut::<MainWorld>()
+            .remove_resource::<NativeOutdoorMap>();
+        extract.run(&mut render);
+        assert!(!render.contains_resource::<NativeOutdoorMap>());
+    }
 
     #[test]
     fn a_same_size_viewport_switch_or_camera_jump_discards_history_once() {
@@ -233,8 +266,19 @@ mod tests {
         app.update();
         app.update();
         assert!(!app.world().resource::<History>().reset);
+        let class = std::any::TypeId::of::<crate::rendering::native::NativeWorldSurface>();
+        app.world_mut()
+            .get_mut::<VisibleEntities>(camera)
+            .unwrap()
+            .push(camera, class);
         app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
         app.update();
+        assert!(
+            app.world()
+                .get::<VisibleEntities>(camera)
+                .unwrap()
+                .is_empty(class)
+        );
         assert!(app.world().get::<NativeRenderView>(camera).is_none());
         assert!(app.world().get::<NativeSceneImage>(camera).is_none());
         assert!(app.world().resource::<History>().previous.is_none());

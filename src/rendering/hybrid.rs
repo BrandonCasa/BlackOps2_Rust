@@ -80,7 +80,7 @@ impl Plugin for HybridPlugin {
                     .graphics
                     .renderer;
                 #[cfg(feature = "renzora")]
-                let game = crate::renzora::preview::requested(app.world(), game);
+                let game = crate::renzora::preview::requested(app.world().get_resource(), game);
                 game
             }
         };
@@ -581,7 +581,7 @@ fn create_pipelines(mut commands: Commands, device: Res<RenderDevice>) {
 }
 
 #[derive(Component)]
-pub(super) struct HybridOutput {
+pub(crate) struct HybridOutput {
     pub hdr: CachedTexture,
     pub rendered: bool,
     size: UVec2,
