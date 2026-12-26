@@ -11,6 +11,43 @@ use std::{
 
 pub(crate) const SCENE: &str = "scenes/origins.bsn";
 
+// The switcher only shows a file stem. Alpha8 persists the actual scene
+// used by SaveCurrentScene under the unmodified editor_state project path.
+fn saved_scene_is_lab(settings: &str, project: &str) -> bool {
+    // Never include settings contents (or parser diagnostics) in test logs.
+    let Ok(settings) = settings.parse::<toml::Table>() else {
+        return false;
+    };
+    let Some(lab) = settings.get("projects").and_then(|p| p.get(project)) else {
+        return false;
+    };
+    let expected = Path::new(SCENE);
+    if lab
+        .get("last_scene")
+        .and_then(|v| v.as_str())
+        .map(Path::new)
+        != Some(expected)
+    {
+        return false;
+    }
+    // An active tab with the same stem as the lab but a different path
+    // would be indistinguishable in ui_find. Reject ambiguous sessions.
+    lab.get("open_tabs").is_none_or(|tabs| {
+        tabs.as_array().is_some_and(|tabs| {
+            tabs.iter().all(|tab| {
+                let Some(path) = tab.get("path").and_then(|v| v.as_str()).map(Path::new) else {
+                    return false;
+                };
+                path == expected
+                    || !path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case("origins"))
+            })
+        })
+    })
+}
+
 fn isolated_project() -> Result<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -42,7 +79,11 @@ fn isolated_project() -> Result<PathBuf> {
     Ok(lab)
 }
 
-pub(crate) fn wait_for(what: &str, seconds: u64, mut ready: impl FnMut() -> Result<bool>) -> Result<()> {
+pub(crate) fn wait_for(
+    what: &str,
+    seconds: u64,
+    mut ready: impl FnMut() -> Result<bool>,
+) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while !ready()? {
         ensure!(Instant::now() < deadline, "timed out waiting for {what}");
@@ -81,6 +122,14 @@ impl Lab {
             "wrong editor or scene\n{state}"
         );
         if state.lines().any(|s| s == "mode: editing") {
+            let home = env::var_os("HOME")
+                .or_else(|| env::var_os("USERPROFILE"))
+                .context("cannot locate Renzora's per-user settings")?;
+            let settings = fs::read_to_string(PathBuf::from(home).join(".renzora/settings.toml"))?;
+            ensure!(
+                saved_scene_is_lab(&settings, path),
+                "close any other origins tabs and select {SCENE} in the lab's scene switcher"
+            );
             return Ok(false);
         }
         ensure!(
@@ -109,13 +158,14 @@ impl Lab {
         let ui = self
             .mcp
             .text("ui_find", json!({"contains":"scene-switcher"}))?;
-        Ok(ui.lines().any(|line| {
-            line.split_whitespace().nth(1) == Some("scene-switcher")
-                && line
-                    .split('"')
-                    .nth(1)
-                    .is_some_and(|label| label.eq_ignore_ascii_case("origins"))
-        }))
+        let mut switches = ui
+            .lines()
+            .filter(|s| s.split_whitespace().nth(1) == Some("scene-switcher"));
+        Ok(switches
+            .next()
+            .and_then(|s| s.split('"').nth(1))
+            .is_some_and(|s| s.eq_ignore_ascii_case("origins"))
+            && switches.next().is_none())
     }
 
     pub(crate) fn workspace(&mut self) -> Result<(String, usize)> {
@@ -143,8 +193,12 @@ impl Lab {
         let project = isolated_project()?;
         let bsn = fs::read_to_string(project.join(SCENE))?;
         ensure!(
-            bsn.contains("origins::LevelPreview:") && !bsn.contains("origins::SourceMesh:"),
-            "start with a clean Origins lab scene"
+            bsn.contains("origins::LevelPreview:")
+                && !bsn.contains("origins::SourceMesh:")
+                && !bsn.contains("origins::ZombiePaths:")
+                // Ctrl+S also writes nested scenes back to their source files.
+                && !bsn.contains("::SceneInstance"),
+            "start with a clean Origins lab scene without nested scenes"
         );
         let evidence = if env::var("ORIGINS_MCP_EVIDENCE").as_deref() == Ok("1") {
             let stamp = SystemTime::now()
@@ -163,6 +217,28 @@ impl Lab {
             mcp: Mcp::connect()?,
         };
         ensure!(!lab.playing()?, "already playing");
+        ensure!(
+            lab.origins_active()?,
+            "show the origins document in the top bar"
+        );
         Ok(lab)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn destination_requires_the_lab_path_and_an_unambiguous_tab() {
+        let settings = "[projects.lab]\nlast_scene='scenes/origins.bsn'\n";
+        assert!(saved_scene_is_lab(settings, "lab"));
+        assert!(!saved_scene_is_lab(settings, "another-project"));
+        assert!(!saved_scene_is_lab(
+            &settings.replace("scenes/", "../"),
+            "lab"
+        ));
+        let tabs = format!("{settings}[[projects.lab.open_tabs]]\npath='other/Origins.bsn'");
+        assert!(!saved_scene_is_lab(&tabs, "lab"));
     }
 }

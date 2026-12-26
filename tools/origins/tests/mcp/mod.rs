@@ -1,6 +1,8 @@
 //! The alpha8 MCP plugin replies to each POST with a length-delimited JSON
 //! response. Keep one connection so a restarted editor cannot inherit a test.
+mod frame;
 pub mod lab;
+mod play;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -34,8 +36,10 @@ impl Mcp {
             }),
         )?;
         ensure!(
-            ready["serverInfo"]["name"] == "renzora",
-            "unexpected server {ready}"
+            ready["serverInfo"]["name"] == "renzora"
+                && ready["protocolVersion"] == "2025-06-18"
+                && ready["capabilities"]["tools"].is_object(),
+            "expected Renzora MCP Server with the 2025-06-18 tools protocol"
         );
         client.request("notifications/initialized", json!({}))?;
         Ok(client)
@@ -82,7 +86,7 @@ impl Mcp {
         }
         let mut reply: Value = serde_json::from_slice(&bytes)?;
         ensure!(
-            reply["id"] == self.id && reply["error"].is_null(),
+            reply["jsonrpc"] == "2.0" && reply["id"] == self.id && reply["error"].is_null(),
             "{method}: {}",
             reply["error"]
         );

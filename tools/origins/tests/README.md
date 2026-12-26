@@ -51,8 +51,9 @@ used here, install the [official 1.9.0 source folder](https://github.com/renzora
 through **File > Install Plugin**. Follow the
 [alpha8 native plugin instructions](https://renzora.com/docs/r1-alpha8/extending/native-plugins)
 for trust and restart. The editor builds the plugin with its SDK.
-The plugin allows local clients to control the open editor. Check that the
-status bar says **MCP 47800** and no other editor owns the port.
+The plugin listens on loopback without a login. Local clients can control
+the open editor. Check that the status bar says **MCP 47800** and no other
+editor owns the port.
 
 Open only **scenes/origins.bsn** in the lab and wait for the map to load.
 Use the English UI, leave the **origins** document name visible in the
@@ -64,9 +65,13 @@ they stay hidden. Keep the editor visible and idle.
 ## Run the Play test
 
 In another PowerShell window at the repository root, set the lab path to
-confirm that these scene files can be edited. The test checks the project
-path, main scene, scene switcher title and absence of shared scene or
-settings files before editing. Keep other scene tabs closed throughout.
+confirm that these scene files can be edited. The tests check the project
+path, boot scene, switcher title and lab scene path before editing. They
+read the lab's entry in `~/.renzora/settings.toml` because the switcher
+only shows a file name. If the path check fails on first launch, select
+**scenes/origins.bsn** in the scene switcher so alpha8 records that path.
+Keep other scene tabs closed and avoid nested scenes, since saving a host
+scene can also write its instances back to their source files.
 
 ```powershell
 $env:ORIGINS_MCP_LAB = (Resolve-Path -LiteralPath target/editor-lab).Path
@@ -76,8 +81,9 @@ cargo test --locked --manifest-path tools/origins/Cargo.toml --test renzora_edit
 
 ## Read the Play result
 
-Each run needs fresh console acknowledgements and two consecutive visible
-frames from **game_screenshot**. Only the game's Live Link image is requested.
+Each run needs fresh console acknowledgements, the embedded session's Stop
+and Restart controls, and two consecutive visible frames from
+**game_screenshot**. Only the game's Live Link image is requested.
 Up to four samples 750 ms apart allow for presentation to catch up. The
 test samples 2,400 points away from the HUD. On a 0–255 luma scale it
 requires a median of at least 8, a 90th percentile of at least 32, and a
@@ -91,6 +97,22 @@ Omit `ORIGINS_MCP_EVIDENCE` to keep captures in memory only. The thresholds
 flag blank, flat and very dark images. Inspect the PNGs to assess lighting,
 HUD placement and geometry. The editor stays open after the test.
 
+## Check the opening movie visually
+
+In the lab, press the main **Play** button to start **Play Game**. The
+automated test uses **Play Current Scene**, which skips the movie. Live
+Link captures the game's render target and cannot show mpv's child window
+or confirm that the game window appeared on the desktop.
+
+1. Watch the Game panel during startup. Check for the opening movie with
+   synchronized sound inside the panel. **Loading Origins…** may appear
+   briefly behind it.
+2. When the skip prompt appears, press **Space**. Confirm that Round 1
+   appears, the loading label is gone and game controls respond.
+3. Click **Stop**. Check that the movie and game audio stop and the original
+   workspace returns. Start **Play Game** again and stop during the movie
+   to check early cancellation.
+
 ## Test zombie path editing separately
 
 Use the same disposable project and environment variables. Run one test at
@@ -103,7 +125,9 @@ cargo test --locked --manifest-path tools/origins/Cargo.toml --test renzora_navi
 
 The test opens the tool, selects native node 2206 and clicks the floor to
 extend its path both ways. It checks the saved waypoint, anchor and both
-directed links through Undo, Redo and a final Undo. It leaves the lab camera
+directed links through Undo and Redo. It then starts **Play Current Scene**,
+requires the game to report one new node and two directed links, samples
+two visible frames and stops. A final Undo restores the graph. It leaves the lab camera
 pointed at the floor. With evidence enabled, compare `paths-extended.bsn`
 and `paths-redone.bsn` with `paths-undone.bsn` and `paths-restored.bsn`.
 Only the first pair should contain `origins::ZombiePaths`.
