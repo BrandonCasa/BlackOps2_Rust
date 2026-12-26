@@ -553,9 +553,7 @@ fn select_interaction(
                     continue;
                 };
                 if *perk == definition.solo_revive.perk {
-                    if perks.solo_charges > 0
-                        || perks.solo_purchases >= definition.solo_revive.maximum_purchases
-                    {
+                    if perks.can_buy_solo(&definition.solo_revive).is_err() {
                         continue;
                     }
                 } else if !profile.has_supported_effect() || perks.owned.contains(perk) {
