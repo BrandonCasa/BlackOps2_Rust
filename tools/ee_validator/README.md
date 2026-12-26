@@ -14,8 +14,10 @@ or select any whole-number speed from 1 through 10. Use `--speed 1` for normal s
 Single stepping still advances one 1/60-second tick, including native client
 physics, and the ending movie always plays at 1x.
 Validator launches skip the loading intro movie. Use `--background` for a hidden
-game window that can still render screenshots without taking focus. The runner
-heartbeat stays active. Use `python tools/ee_validator/control.py abort` to stop
+game window that can still render screenshots without taking focus.
+Background runs silence desktop audio after mixing so combat checks still measure
+weapon peaks. The runner heartbeat stays active.
+Use `python tools/ee_validator/control.py abort` to stop
 a hidden run and `python tools/ee_validator/control.py quit` to close its paused
 game after inspection. A normal visible run also supports F12 to abort.
 Walking holds forward continuously and steers toward each waypoint until arrival.

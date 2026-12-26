@@ -223,6 +223,7 @@ fn install_controller(app: &mut App, controller: Controller) {
     let background = std::env::var_os("ORIGINS_VALIDATOR_BACKGROUND").is_some();
     if background {
         configure_background_window(app.world_mut());
+        app.insert_resource(crate::audio::SilentOutput);
     }
     app.insert_resource(controller)
         .add_systems(First, control.before(bevy::time::TimeSystems))
