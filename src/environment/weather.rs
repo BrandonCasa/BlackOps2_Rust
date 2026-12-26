@@ -284,6 +284,56 @@ fn round_weather(
     }
 }
 
+fn ambience(
+    package: Option<&super::triggers::TriggerDefinition>,
+    weather: WeatherKind,
+) -> (&str, &'static str) {
+    let room = package
+        .and_then(|p| p.source.get("script_ambientroom"))
+        .map_or("tomb_outdoor", String::as_str);
+    let indoor = package
+        .and_then(|p| p.source.get("script_noteworthy"))
+        .is_some_and(|tag| tag == "indoor");
+    let alias = match room {
+        "tomb_cave" => "amb_cave_wind_2d",
+        "tomb_spiral_staircase_bot" => "amb_spiral_rm_air_2d",
+        "tomb_robot_head" => "amb_robot_head_2d",
+        "tomb_large_chamber" => "",
+        _ => match (weather, indoor) {
+            (WeatherKind::Clear, true) => "amb_weather_2d_default_indoor",
+            (WeatherKind::Clear, false) => "amb_weather_2d_default_outdoor",
+            (WeatherKind::Rain, true) => "amb_weather_2d_rain_indoor",
+            (WeatherKind::Rain, false) => "amb_weather_2d_rain_outdoor",
+            (WeatherKind::Snow, true) => "amb_weather_2d_snow_indoor",
+            (WeatherKind::Snow, false) => "amb_weather_2d_snow_outdoor",
+        },
+    };
+    (room, alias)
+}
+
+#[test]
+fn tunnels_and_overhangs_use_the_authored_weather_mix() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    for (room, alias) in [
+        ("tomb_tunnel", "amb_weather_2d_rain_indoor"),
+        ("tomb_overhang", "amb_weather_2d_rain_indoor"),
+        ("tomb_overhang_prtl", "amb_weather_2d_rain_outdoor"),
+        ("tomb_cave", "amb_cave_wind_2d"),
+    ] {
+        let package = game.environment.triggers.iter().find(|t| {
+            t.source
+                .get("script_ambientroom")
+                .is_some_and(|r| r == room)
+        });
+        assert_eq!(ambience(package, WeatherKind::Rain), (room, alias));
+    }
+    assert_eq!(
+        ambience(None, WeatherKind::Snow).1,
+        "amb_weather_2d_snow_outdoor"
+    );
+}
+
 pub(crate) fn tick(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -313,7 +363,7 @@ pub(crate) fn tick(
         }
         weather.ambient_alias.clear();
     }
-    let room = spatial
+    let package = spatial
         .shape_intersections(
             collider,
             pose.translation,
@@ -333,36 +383,9 @@ pub(crate) fn tick(
                 .get("script_ambientpriority")
                 .and_then(|n| n.parse::<u32>().ok())
                 .unwrap_or(99)
-        })
-        .and_then(|d| d.source.get("script_ambientroom"))
-        .map_or("tomb_outdoor", String::as_str);
-    let suffix = match room {
-        "tomb_cave" => "amb_cave_wind_2d".to_owned(),
-        "tomb_spiral_staircase_bot" => "amb_spiral_rm_air_2d".to_owned(),
-        "tomb_robot_head" => "amb_robot_head_2d".to_owned(),
-        "tomb_large_chamber" => String::new(),
-        _ => format!(
-            "amb_weather_2d_{}_{}",
-            match weather.presented {
-                WeatherKind::Clear => "default",
-                WeatherKind::Rain => "rain",
-                WeatherKind::Snow => "snow",
-            },
-            if matches!(
-                room,
-                "tomb_bunker_sml"
-                    | "tomb_bunker_med"
-                    | "tomb_bunker_lrg"
-                    | "tomb_spiral_staircase"
-                    | "tomb_church"
-            ) {
-                "indoor"
-            } else {
-                "outdoor"
-            }
-        ),
-    };
-    weather.ambient_room = room.into();
+        });
+    let (room, suffix) = ambience(package, weather.presented);
+    room.clone_into(&mut weather.ambient_room);
     if weather.audio.is_some_and(|e| !exists.contains(e)) {
         weather.audio = None;
         weather.ambient_alias.clear();
@@ -371,8 +394,8 @@ pub(crate) fn tick(
         if let Some(entity) = weather.audio.take() {
             crate::audio::fade_out(&mut commands, entity, 0.5);
         }
-        weather.ambient_alias = suffix.clone();
-        if game.audio.aliases.contains_key(&suffix) {
+        suffix.clone_into(&mut weather.ambient_alias);
+        if game.audio.aliases.contains_key(suffix) {
             let entity = crate::audio::emit_loop(
                 &mut commands,
                 suffix,
