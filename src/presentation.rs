@@ -1066,6 +1066,59 @@ fn build_graphs(
     }
 }
 
+// The primary movement clips key both arms and both weapon sockets. The
+// partner weapon only owns the independent hand actions and gun internals.
+fn movement_weapon<'a>(
+    arms: bool,
+    held: &WeaponId,
+    hand: &'a WeaponDefinition,
+    weapons: &'a [WeaponDefinition],
+) -> &'a WeaponDefinition {
+    if arms && *held != hand.id {
+        weapons.iter().find(|w| w.id == *held).unwrap_or(hand)
+    } else {
+        hand
+    }
+}
+
+#[test]
+fn both_dual_arms_share_movement_but_the_left_gun_keeps_its_own_tracks() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    for id in ["weapon.fivesevendw_zm", "weapon.fivesevendw_upgraded_zm"] {
+        let right = weapons.iter().find(|w| w.id.0 == id).unwrap();
+        let left = weapons
+            .iter()
+            .find(|w| Some(&w.id) == right.dual_weapon.as_ref())
+            .unwrap();
+        let arms = movement_weapon(true, &right.id, left, &weapons);
+        for phase in [
+            WeaponAnimation::SprintLoop,
+            WeaponAnimation::ProneEnter,
+            WeaponAnimation::ProneLoop,
+            WeaponAnimation::ProneBack,
+            WeaponAnimation::ProneLeft,
+            WeaponAnimation::ProneRight,
+            WeaponAnimation::ProneLeave,
+        ] {
+            assert_eq!(
+                arms.animation_actions[&phase],
+                right.animation_actions[&phase]
+            );
+        }
+        let gun = movement_weapon(false, &right.id, left, &weapons);
+        assert_eq!(gun.id, left.id);
+        assert_ne!(
+            gun.animation_actions[&WeaponAnimation::Fire],
+            right.animation_actions[&WeaponAnimation::Fire]
+        );
+    }
+}
+
 fn shot_animation(action: WeaponAnimation) -> bool {
     matches!(
         action,
@@ -1246,6 +1299,7 @@ fn animate(
             || hand_action(inventory, weapon, &definition, &rig, signal),
             |s| (s.action, None),
         );
+        let movement = movement_weapon(rig.arms, &rig.weapon, weapon, &definition.content.weapons);
         let locomotion = (selected.is_none()
             && (matches!(action, WeaponAnimation::Idle | WeaponAnimation::IdleEmpty)
                 || signal == WeaponSignal::Idle
@@ -1258,7 +1312,7 @@ fn animate(
                         w.magazine == 0
                     }
                 });
-                locomotions.get(rig.owner).ok()?.sample(weapon, empty)
+                locomotions.get(rig.owner).ok()?.sample(movement, empty)
             })
             .flatten();
         if let Some((phase, _, _, _)) = locomotion {
@@ -1289,7 +1343,9 @@ fn animate(
                 Visibility::Hidden
             };
         }
-        let animation_weapon = if action == WeaponAnimation::Melee && rig.arms {
+        let animation_weapon = if locomotion.is_some() {
+            movement
+        } else if action == WeaponAnimation::Melee && rig.arms {
             melee.unwrap_or(weapon)
         } else {
             weapon
