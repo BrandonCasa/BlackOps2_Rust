@@ -36,10 +36,29 @@ def foundation(run):
     run.check("ZM_DLC1_FACING_THE_DRAGON" in facing["achievements"],
               "Dragon sightline did not register")
     run.capture("facing_the_dragon")
+    keys = [s for s in run.state()["map_interactions"] if s["prompt"] == "pick up Key" and s["enabled"]]
+    for key in sorted(keys, key=lambda k: math.dist(k["position"], arrival["player"]["feet"])):
+        try:
+            run.use(key)
+        except ValidationFailure as exc:
+            if not str(exc).startswith("No reachable staging floor"):
+                raise
+        else:
+            break
+    else:
+        raise ValidationFailure("No reachable freight keys")
+    reset = run.find(lambda s: s["prompt"] == "reset freight elevator" and s["enabled"])
+    invoked = run.use(reset)
+    run.check(freight(invoked)["state"] == "Reset", "Key failed to initiate the freight reset")
+    returned = run.wait(lambda s: freight(s)["state"] == "Idle" and freight(s)["floor"] == 0, seconds=12)
+    ride = freight(returned)
+    run.check(math.dist(ride["position"], car["position"]) < 0.02, "Freight did not return to its origin")
+    run.capture("freight_reset")
     power = run.power()
     lifts = run.wait(lambda s: any(c["state"] == "Moving" and c["machine"] not in ("revive","freight")
                                    for c in s["elevators"]), seconds=4)
-    return dict(freight_drop=drop, power_seconds=power, facing_dragon=facing["player"]["feet"],
+    return dict(freight_drop=drop, key=key["position"], freight_return=ride["position"],
+                power_seconds=power, facing_dragon=facing["player"]["feet"],
                 shafts={c["shaft"]: c["machine"] for c in lifts["elevators"]})
 
 

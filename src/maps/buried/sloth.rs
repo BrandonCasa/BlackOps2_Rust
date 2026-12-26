@@ -5,7 +5,7 @@ use crate::{
     audio::{self, SoundFade, SoundSource, SurfaceSound},
     damage::{DamageQueue, Impact, ImpactSource},
     gameplay::{Navigation, Zombie},
-    interactions::InteractionFocus,
+    interactions::{InteractionFocus, InteractionSearch},
     life::{LifeState, Vitality},
     origins::{AnimationDefinition, DamageCategory},
     player::MotionShape,
@@ -32,6 +32,7 @@ impl bevy::app::Plugin for Plugin {
                     prompts
                         .before(crate::interactions::SelectInteraction)
                         .after(GameStep::Movement),
+                    offer_gift.in_set(crate::interactions::SelectInteraction),
                     (gifts, rewind).chain().in_set(UseMap),
                     (surroundings, decide, jobs::work, travel, animate)
                         .chain()
@@ -510,6 +511,45 @@ fn prompts(
         }
     } else if gift.enabled {
         gift.enabled = false;
+    }
+}
+
+// The moving gift trigger uses the mutual horizontal facing check above.
+// Zombies passing through its 96-inch radius do not cancel the 750 ms hold.
+// Still check solid world geometry so the gift cannot pass through a wall.
+fn offer_gift(
+    search: Res<InteractionSearch>,
+    spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
+    zombies: Query<Entity, With<Zombie>>,
+    actors: Query<(Entity, &Transform, &UseSite), With<Sloth>>,
+) {
+    let Ok((entity, pose, gift)) = actors.single() else {
+        return;
+    };
+    if !gift.enabled {
+        return;
+    }
+    let point = pose.transform_point(gift.offset);
+    let delta = point - search.eye;
+    let distance = delta.length();
+    if distance > gift.reach {
+        return;
+    }
+    let Ok(direction) = Dir3::new(delta) else {
+        return;
+    };
+    let filter = crate::environment::solids(
+        [search.owner, entity]
+            .into_iter()
+            .chain(&sensors)
+            .chain(&zombies),
+    );
+    if spatial
+        .cast_ray(search.eye, direction, distance, true, &filter)
+        .is_none()
+    {
+        search.offer(entity, search.score(point), false);
     }
 }
 

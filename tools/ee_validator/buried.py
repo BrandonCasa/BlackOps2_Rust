@@ -268,8 +268,12 @@ def _charge(run, barrier):
         _supply(run, "booze")
         approach = _offset(point, axis, -spacing)
         if name == "stables_alley":
-            # Clear the step down from the street before turning into the stable.
-            approach[2] += 2.6 + 0.35 * attempt
+            # The stable ramp rises into an overhang. Approach from its base,
+            # leading him down first on retries instead of charging uphill.
+            if attempt:
+                _lead(run, [-16.55, -0.65, 15.90])
+            approach = _offset(point, axis, -(2.10, 2.45, 2.15, 2.3)[attempt])
+            approach[2] += (2.40, 2.52, 2.20, 2.47)[attempt]
         actor = _lead(run, approach)
         # A charge runs away from the player. Line up behind the giant.
         dx = point[0] - actor[0]
@@ -649,19 +653,27 @@ def _fuel_maxis(run):
 
 def _fuel_richtofen(run):
     _gear(run, "lsat_upgraded")
-    rooms = _game(run.state())["bookcases"]
-    for case in rooms:
+    rooms = sorted(_game(run.state())["bookcases"], key=lambda c: c["point"][1])
+    # The lower passage allows a clear line of fire as each resident
+    # approaches. Move to another room if an adjoining wall blocks a spawn.
+    for case in rooms * 2:
         if not _bookcase(run, case):
             continue
-        for _ in range(25):
+        state = run.state()
+        energy = _quest(state)["lantern"]["fuel"]
+        last = _clock(state)
+        while _clock(state) - last < 28:
             state = run.state()
             if _quest(state)["lantern"]["fuel"] == 10:
                 return
+            if energy != _quest(state)["lantern"]["fuel"]:
+                energy = _quest(state)["lantern"]["fuel"]
+                last = _clock(state)
             target = next((e for e in state["enemies"] if e["definition"] == "enemy.ghost"
                            and e["life"] == "ActorAlive" and e["visible"]
                            and math.dist(e["position"], state["player"]["position"]) < 6), None)
             if target is not None:
-                shoot_at(run.client, target["entity"], shots=10, label="Feed a spirit to the lantern")
+                shoot_at(run.client, target["entity"], shots=12, label="Feed a spirit to the lantern")
             else:
                 run.client.input(55, label="Wait for a spirit in the mansion")
 
@@ -724,7 +736,54 @@ def _vulture(run):
     after = run.wait(lambda s: _game(s)["vulture"]["active"] and
                      _game(s)["vulture"]["glows"] >= 8, seconds=5)
     run.capture("buried_vulture_aid")
-    return _game(after)["vulture"]
+    # Follow actual perk carriers. Never set a carrier flag or insert a drop.
+    _gear(run, "lsat_upgraded")
+    street = [-16.66, 0.23, -17.35]
+    _place(run, street)
+    state = run.state()
+    deadline = _clock(state) + 100
+    observed = None
+    while _clock(state) < deadline:
+        aid = _game(state)["vulture"]
+        if aid["disease"]:
+            observed = aid
+            break
+        if aid["stink"]:
+            cloud = max(aid["stink"], key=lambda c: c["left"])
+            if cloud["left"] > 1.5:
+                try:
+                    _place(run, cloud["position"], radius=1.25)
+                except ValidationFailure as error:
+                    if not str(error).startswith("No supporting floor"):
+                        raise
+                run.client.input(34, label="Step inside the green Vulture Aid cloud")
+                state = run.state()
+                continue
+        targets = [e for e in state["enemies"] if e["life"] == "ActorAlive"
+                   and e["definition"] != "enemy.ghost"]
+        if targets:
+            target = min(targets, key=lambda e: (e["entity"] not in aid["marked"],
+                         not e["visible"], math.dist(e["position"], state["player"]["eye"])))
+            distance = math.dist(target["position"], state["player"]["eye"])
+            if target["visible"] and distance < 9:
+                shoot_at(run.client, target["entity"], shots=9, label="Hunt a Vulture Aid carrier")
+            elif distance > 9:
+                # Match the floor and sightline of a remote straggler. In
+                # particular a final first-round zombie can be in the mansion.
+                next(_ring(run, target["position"], target["position"], (3., 1.7, 4.2)), None)
+                run.client.input(15, aim=target["position"], label="Watch the carrier emerge")
+            else:
+                run.client.input(48, aim=target["position"], label="Watch the approaching carrier")
+        else:
+            run.client.input(90, label="Wait for the horde to emerge")
+        state = run.state()
+    run.check(observed, f"No Vulture Aid cloud entered: {_game(state)['vulture']}")
+    run.capture("buried_vulture_stink")
+    _place(run, [39., 0., -13.])
+    cleared = run.wait(lambda s: _game(s)["vulture"]["disease"] == 0, seconds=9)
+    return dict(glows=observed["glows"], exposures=observed["escapes"],
+                meter=observed["disease"], cleared=_game(cleared)["vulture"]["disease"],
+                spawned=observed["spawned"], money=observed["money"], ammo=observed["ammo"])
 
 
 def _signs(run):
