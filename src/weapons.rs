@@ -96,6 +96,39 @@ pub enum ShellPhase {
     Loop,
     End,
 }
+
+#[test]
+fn holding_fire_through_the_first_shell_does_not_reopen_the_reload() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    for id in ["weapon.870mcs_zm", "weapon.ksg_zm"] {
+        let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(gun).unwrap();
+        inventory.slots[0].as_mut().unwrap().magazine = 0;
+        let reserve = inventory.reserve(gun);
+        inventory.tick(0., default(), &weapons);
+        assert_eq!(inventory.signal, WeaponSignal::ReloadStart);
+
+        let trigger = WeaponIntent {
+            held: true,
+            ..default()
+        };
+        inventory.tick(gun.mechanics.reload_start_insert, trigger, &weapons);
+        assert_eq!(inventory.active().unwrap().magazine, 1);
+        assert_eq!(inventory.signal, WeaponSignal::ReloadEnd);
+        inventory.tick(gun.mechanics.reload_end_seconds, trigger, &weapons);
+        let fired = inventory.tick(0.001, trigger, &weapons);
+        assert!(matches!(fired.as_slice(), [WeaponEmission::Shot(weapon)] if weapon == &gun.id));
+        assert_eq!(inventory.active().unwrap().magazine, 0);
+        assert_eq!(inventory.reserve(gun), reserve - 1);
+    }
+}
+
 #[derive(Clone, Default)]
 struct AmmoPool {
     rounds: u32,
@@ -1899,8 +1932,14 @@ impl WeaponInventory {
                     || ((intent.pressed || intent.held)
                         && self.active().is_some_and(|w| w.magazine > 0));
                 if phase != ShellPhase::End && interrupt {
-                    self.pending = intent;
-                    self.pending.pressed |= intent.held;
+                    // Auto-reload was computed before this tick inserted the first shell.
+                    // Only carry the action that interrupted the reload through the close.
+                    self.pending = WeaponIntent {
+                        pressed: intent.pressed || intent.held,
+                        melee: intent.melee,
+                        slot: intent.slot,
+                        ..default()
+                    };
                     self.action = WeaponAction::ShellReload {
                         remaining: definition.mechanics.reload_end_seconds,
                         phase: ShellPhase::End,
