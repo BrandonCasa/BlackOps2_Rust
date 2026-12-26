@@ -14,8 +14,10 @@ visible viewport panels.
 
 Follow the [Windows prerequisites and asset export](../../../README.md).
 Run these commands from the repository root in PowerShell 7. The lab shares
-the exported asset data to keep disk use low. It has its own settings, cache
-and scene files. **Never point the test at `target/assets`**. Its `scenes`
+the exported asset data to keep disk use low. The commands give it separate
+editor settings, player saves and scene files. Use fresh shells for these
+tests and close them afterwards to drop the environment overrides.
+**Never point the test at `target/assets`**. Its `scenes`
 directory links back to your working tree.
 
 ```powershell
@@ -39,6 +41,11 @@ foreach ($item in Get-ChildItem -LiteralPath $assets) {
     }
 }
 
+# Play Game uses the current player profile. Keep it inside the lab.
+$env:HOME = Join-Path $PWD 'target/editor-lab-home'
+$env:LOCALAPPDATA = Join-Path $env:HOME 'AppData/Local'
+$env:APPDATA = Join-Path $env:HOME 'AppData/Roaming'
+New-Item -ItemType Directory -Force -Path $env:LOCALAPPDATA, $env:APPDATA | Out-Null
 $env:RUST_LOG = 'warn,renzora_origins=info'
 & .\target\renzora\dist\windows-x64\renzora.exe --project $lab
 ```
@@ -74,6 +81,8 @@ Keep other scene tabs closed and avoid nested scenes, since saving a host
 scene can also write its instances back to their source files.
 
 ```powershell
+# The editor and tests must read the same per-user settings.
+$env:HOME = (Resolve-Path -LiteralPath target/editor-lab-home).Path
 $env:ORIGINS_MCP_LAB = (Resolve-Path -LiteralPath target/editor-lab).Path
 $env:ORIGINS_MCP_EVIDENCE = '1'
 cargo test --locked --manifest-path tools/origins/Cargo.toml --test renzora_editor -- --ignored --nocapture

@@ -2,7 +2,10 @@
 //! the native component command, but rebind it to the restored map only.
 use super::*;
 use renzora_scene_api::SceneEntityId;
-use renzora_shell_api::{DocTabKind, DocumentTabState, undo::{self, UndoCommand, UndoContext}};
+use renzora_shell_api::{
+    DocTabKind, DocumentTabState,
+    undo::{self, UndoCommand, UndoContext},
+};
 use renzora_undo::ComponentChangeCmd;
 
 struct Change {
@@ -59,11 +62,21 @@ impl Change {
 
     fn replay(&mut self, world: &mut World, undoing: bool) {
         let Some(level) = self.target(world) else {
-            return warn_user(world, "The original map is unavailable. Left zombie paths unchanged.");
+            return warn_user(
+                world,
+                "The original map is unavailable. Left zombie paths unchanged.",
+            );
         };
-        let expected = if undoing { &self.command.after } else { &self.command.before };
+        let expected = if undoing {
+            &self.command.after
+        } else {
+            &self.command.before
+        };
         if world.get::<ZombiePaths>(level) != expected.as_ref() {
-            return warn_user(world, "Zombie paths changed outside this edit. Kept the current paths.");
+            return warn_user(
+                world,
+                "Zombie paths changed outside this edit. Kept the current paths.",
+            );
         }
         self.command.entity = level;
         if undoing {
@@ -75,7 +88,13 @@ impl Change {
 }
 
 impl UndoCommand for Change {
-    fn label(&self) -> &str { &self.command.label }
-    fn execute(&mut self, world: &mut World) { self.replay(world, false) }
-    fn undo(&mut self, world: &mut World) { self.replay(world, true) }
+    fn label(&self) -> &str {
+        &self.command.label
+    }
+    fn execute(&mut self, world: &mut World) {
+        self.replay(world, false)
+    }
+    fn undo(&mut self, world: &mut World) {
+        self.replay(world, true)
+    }
 }

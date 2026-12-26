@@ -62,10 +62,14 @@ impl Editing {
             return false;
         }
         let graph = self.graph();
-        let Some(target) = graph.repair_target() else { return true };
+        let Some(target) = graph.repair_target() else {
+            return true;
+        };
         match mode {
             Mode::Move => true,
-            Mode::Disconnect => graph.outgoing[target].iter().any(|e| e.kind == LinkKind::Authored),
+            Mode::Disconnect => graph.outgoing[target]
+                .iter()
+                .any(|e| e.kind == LinkKind::Authored),
             Mode::Extend | Mode::Connect => false,
         }
     }
@@ -376,7 +380,10 @@ fn set_mode(world: &mut World, mode: Mode) {
         return;
     };
     if !state.allows(mode) {
-        return warn_user(world, "Finish checking the current paths before editing other routes.");
+        return warn_user(
+            world,
+            "Finish checking the current paths before editing other routes.",
+        );
     }
     if mode != Mode::Move {
         let Some(i) = state.selected else {
@@ -443,20 +450,33 @@ fn sync(world: &mut World) {
     // Recovery is opt-in through a node lookup. Keep that same target
     // across geometry refreshes, but never open an unsafe graph by default.
     let repair_id = state.requested.as_deref().or_else(|| {
-        state.graph().repair_target().map(|i| state.graph().points[i].id.as_str())
+        state
+            .graph()
+            .repair_target()
+            .map(|i| state.graph().points[i].id.as_str())
     });
     let mut notice = None;
     let shown = ground(world, state.collision).and_then(|g| {
-        let Some(paths) = paths.filter(|p| !p.is_empty()) else { return Ok(None) };
+        let Some(paths) = paths.filter(|p| !p.is_empty()) else {
+            return Ok(None);
+        };
         match state.base.edited(paths, g) {
             Ok(graph) => Ok(Some(graph)),
             Err(reason) => {
-                let Some(id) = repair_id else { return Err(reason) };
+                let Some(id) = repair_id else {
+                    return Err(reason);
+                };
                 let graph = state.base.repair_view(paths, g, id).map_err(|why| {
-                    if reason == why { reason.clone() } else { format!("{reason} {why}") }
+                    if reason == why {
+                        reason.clone()
+                    } else {
+                        format!("{reason} {why}")
+                    }
                 })?;
                 if state.requested.is_some() {
-                    notice = Some(format!("Repair {id}. {reason} Changes apply only when all paths pass."));
+                    notice = Some(format!(
+                        "Repair {id}. {reason} Changes apply only when all paths pass."
+                    ));
                 }
                 Ok(Some(graph))
             }
@@ -483,7 +503,9 @@ fn sync(world: &mut World) {
                 }
                 return warn_user(
                     world,
-                    format!("{reason} Find an edited node by ID to repair it, or correct the map geometry."),
+                    format!(
+                        "{reason} Find an edited node by ID to repair it, or correct the map geometry."
+                    ),
                 );
             }
             return warn_user(world, reason);
@@ -535,7 +557,9 @@ fn apply(world: &mut World, action: Edit) {
         .and_then(|g| state.base.propose(state.graph(), previous, g, from, action));
     let (edits, shown, selected) = match result {
         Ok(change) => change,
-        Err(reason) if repairing => return warn_user(world, format!("Repair left paths unchanged. {reason}")),
+        Err(reason) if repairing => {
+            return warn_user(world, format!("Repair left paths unchanged. {reason}"));
+        }
         Err(reason) => return warn_user(world, reason),
     };
     if &edits == previous {
@@ -569,7 +593,9 @@ fn apply(world: &mut World, action: Edit) {
         state.mode = Mode::Extend;
     }
     if repairing {
-        world.get_resource_or_insert_with(Toasts::default).info("All zombie paths passed validation. Undo to restore the previous edits.");
+        world
+            .get_resource_or_insert_with(Toasts::default)
+            .info("All zombie paths passed validation. Undo to restore the previous edits.");
     }
     world.resource_mut::<ViewportOverlayChanged>().set_changed();
 }

@@ -127,13 +127,22 @@ fn native_delete_undo_then_path_undo_and_redo_follow_the_restored_map_only() {
         .register_type::<LevelPreview>()
         .register_type::<ZombiePaths>();
     let world = app.world_mut();
-    let level = world.spawn((Name::new("origins_level"), LevelPreview, ZombiePaths::default())).id();
+    let level = world
+        .spawn((
+            Name::new("origins_level"),
+            LevelPreview,
+            ZombiePaths::default(),
+        ))
+        .id();
     history::record(world, level, None, "Edit zombie paths");
     let map = *world.get::<SceneEntityId>(level).unwrap();
     renzora_undo::delete_entities_with_undo(world, &[level]);
     assert!(world.get_entity(level).is_err());
     assert!(undo_once(world));
-    let restored = world.query_filtered::<Entity, With<LevelPreview>>().single(world).unwrap();
+    let restored = world
+        .query_filtered::<Entity, With<LevelPreview>>()
+        .single(world)
+        .unwrap();
     assert_ne!(restored, level);
     assert_eq!(world.get::<SceneEntityId>(restored), Some(&map));
     assert!(world.get::<ZombiePaths>(restored).is_some());
@@ -147,9 +156,14 @@ fn native_delete_undo_then_path_undo_and_redo_follow_the_restored_map_only() {
 
     // The reopened copy may have both the same SceneEntityId and the
     // same paths. A different tab must never inherit the old command.
-    let again = world.query_filtered::<Entity, With<LevelPreview>>().single(world).unwrap();
+    let again = world
+        .query_filtered::<Entity, With<LevelPreview>>()
+        .single(world)
+        .unwrap();
     world.despawn(again);
-    let copy = world.spawn((LevelPreview, map, ZombiePaths::default())).id();
+    let copy = world
+        .spawn((LevelPreview, map, ZombiePaths::default()))
+        .id();
     let mut tabs = world.resource_mut::<DocumentTabState>();
     let index = tabs.add_tab("Copy".into(), Some("scenes/copy.bsn".into()));
     tabs.active_tab = index;
@@ -169,7 +183,8 @@ fn a_map_restored_in_the_same_tab_must_still_match_the_document_and_saved_paths(
         world.despawn(level);
         let restored = world.spawn((LevelPreview, id)).id();
         if changed_file {
-            world.resource_mut::<DocumentTabState>().tabs[0].scene_path = Some("scenes/copy.bsn".into());
+            world.resource_mut::<DocumentTabState>().tabs[0].scene_path =
+                Some("scenes/copy.bsn".into());
             assert!(undo_once(&mut world));
             assert!(world.get::<ZombiePaths>(restored).is_none());
         } else {

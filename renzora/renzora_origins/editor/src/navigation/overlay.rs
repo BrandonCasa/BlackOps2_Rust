@@ -11,6 +11,16 @@ use renzora_viewport_api::ViewportState;
 #[reflect(Default)]
 struct PathOverlay;
 
+// The MCP server installs its pointer in First and restores the user's
+// pointer in PostUpdate. Sample alongside the gizmo, before either order
+// of the restore and collision systems can change the point we pick.
+#[derive(Resource, Default)]
+struct FrameCursor(Option<Vec2>);
+
+fn sample_cursor(windows: Query<&Window, With<PrimaryWindow>>, mut cursor: ResMut<FrameCursor>) {
+    cursor.0 = windows.single().ok().and_then(Window::cursor_position);
+}
+
 pub(super) fn install(app: &mut App) {
     // Headless scene starter tests do not install a render app.
     if !app.world().contains_resource::<GizmoConfigStore>() {
@@ -28,6 +38,8 @@ pub(super) fn install(app: &mut App) {
             ..default()
         },
     )
+    .init_resource::<FrameCursor>()
+    .add_systems(Update, sample_cursor.run_if(resource_exists::<Editing>))
     .add_systems(
         PostUpdate,
         (sync, interact)
@@ -49,11 +61,11 @@ fn nearby(node: &Point, eye: Vec3, selected: bool) -> bool {
     selected || node.position.distance_squared(eye) <= NEARBY * NEARBY
 }
 
-fn local_cursor(window: &Window, viewport: &ViewportState) -> Option<Vec2> {
+fn local_cursor(cursor: Option<Vec2>, viewport: &ViewportState) -> Option<Vec2> {
     if !viewport.hovered || !viewport.docked {
         return None;
     }
-    let p = window.cursor_position()? - viewport.screen_position;
+    let p = cursor? - viewport.screen_position;
     (p.cmpge(Vec2::ZERO).all() && p.cmplt(viewport.screen_size).all()).then_some(p)
 }
 
@@ -212,6 +224,7 @@ fn interact(
     viewport: Res<ViewportState>,
     cameras: Query<(&GlobalTransform, &Camera, &Projection), With<EditorCamera>>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    frame_cursor: Res<FrameCursor>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     input: Res<InputFocusState>,
@@ -246,21 +259,25 @@ fn interact(
         overlay.focused_on_grab = window.focused;
     }
     let scale = viewport.current_size.as_vec2() / viewport.screen_size;
-    let cursor = local_cursor(window, &viewport).filter(|_| {
+    let cursor = local_cursor(frame_cursor.0, &viewport).filter(|_| {
         !input.pointer_over_ui
             && !mouse.pressed(MouseButton::Right)
             && !mouse.pressed(MouseButton::Middle)
             && !target.dragging
     });
     let repair = state.graph().repair_target();
-    let hovered = project(&state, cursor, camera, cam, &viewport, &mut overlay.visible)
-        .filter(|&i| repair.is_none_or(|target| {
-            if state.mode == Mode::Disconnect {
-                state.graph().outgoing[target].iter().any(|e| e.to == i && e.kind == LinkKind::Authored)
-            } else {
-                i == target
-            }
-        }));
+    let hovered =
+        project(&state, cursor, camera, cam, &viewport, &mut overlay.visible).filter(|&i| {
+            repair.is_none_or(|target| {
+                if state.mode == Mode::Disconnect {
+                    state.graph().outgoing[target]
+                        .iter()
+                        .any(|e| e.to == i && e.kind == LinkKind::Authored)
+                } else {
+                    i == target
+                }
+            })
+        });
     if state.is_changed() {
         // Includes scene changes, undo, edited geometry and selection.
         overlay.landing = None;
