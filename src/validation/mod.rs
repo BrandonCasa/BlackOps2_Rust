@@ -390,6 +390,7 @@ fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, S
             request.action,
             Command::Input { .. }
                 | Command::StartAt { .. }
+                | Command::Loadout { .. }
                 | Command::Assist { .. }
                 | Command::Teleport { .. }
                 | Command::SpawnChoice { .. }
@@ -443,7 +444,8 @@ fn control(world: &mut World) {
                 if owns_input(world)
                     && !matches!(
                         request.action,
-                        Command::Teleport { .. }
+                        Command::Loadout { .. }
+                            | Command::Teleport { .. }
                             | Command::SpawnChoice { .. }
                             | Command::RobotChoice { .. }
                             | Command::WeatherChoice { .. }
