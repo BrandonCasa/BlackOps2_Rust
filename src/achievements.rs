@@ -7,6 +7,7 @@ pub struct Achievements {
     pub notification: String,
     pub persistence_error: Option<String>,
     notification_seconds: f32,
+    retry_seconds: f32,
     progress: MatchProgress,
     pending: std::collections::VecDeque<String>,
     ride_start: Option<usize>,
@@ -90,29 +91,75 @@ fn reset(mut state: ResMut<Achievements>) {
     state.notification_seconds = 0.;
 }
 fn earn(state: &mut Achievements, id: &str, name: &str) {
-    if !state.earned.insert(id.into()) {
+    if state.earned.contains(id) {
         return;
     }
+    state.earned.insert(id.into());
     state
         .pending
         .push_back(format!("Achievement earned: {name}"));
-    if let Some(path) = &state.path {
-        let result = (|| {
-            let parent = path
-                .parent()
-                .ok_or_else(|| "Missing achievement directory".to_owned())?;
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let bytes = serde_json::to_vec_pretty(&state.earned).map_err(|e| e.to_string())?;
-            let temp = path.with_extension("tmp");
-            std::fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-            std::fs::rename(temp, path).map_err(|e| e.to_string())
-        })();
-        if let Err(error) = result {
+    save(state);
+}
+
+fn save(state: &mut Achievements) {
+    let Some(path) = &state.path else {
+        return;
+    };
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&temp, serde_json::to_vec_pretty(&state.earned)?)?;
+        std::fs::rename(&temp, path)
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(temp);
+        if state.persistence_error.is_none() {
             warn!("Achievements: {error}");
-            state.persistence_error = Some(error);
+        }
+        state.persistence_error = Some(error.to_string());
+        state.retry_seconds = 5.;
+    } else {
+        state.persistence_error = None;
+        state.retry_seconds = 0.;
+    }
+}
+
+fn retry_save(state: &mut Achievements, dt: f32) {
+    if state.retry_seconds > 0. {
+        state.retry_seconds = (state.retry_seconds - dt).max(0.);
+        if state.retry_seconds == 0. {
+            save(state);
         }
     }
 }
+
+#[test]
+fn transient_save_errors_retry_without_repeating_achievement_toasts() {
+    let root = std::env::temp_dir().join(format!("origins-achievements-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("earned.json");
+    std::fs::create_dir(&path).unwrap(); // Block the initial rename.
+    let mut state = Achievements {
+        path: Some(path.clone()),
+        ..default()
+    };
+    earn(&mut state, "test", "Test");
+    assert!(state.persistence_error.is_some());
+    std::fs::remove_dir(&path).unwrap();
+    earn(&mut state, "test", "Test");
+    retry_save(&mut state, 4.);
+    assert!(!path.exists());
+    retry_save(&mut state, 1.);
+    let persisted: BTreeSet<String> = crate::origins::read(&path);
+    assert_eq!(persisted, state.earned);
+    assert!(state.persistence_error.is_none());
+    assert_eq!(state.pending.len(), 1);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(root).unwrap();
+}
+
 fn observe(
     time: Res<Time<Fixed>>,
     mut state: ResMut<Achievements>,
@@ -137,6 +184,7 @@ fn observe(
         With<Player>,
     >,
 ) {
+    retry_save(&mut state, time.delta_secs());
     state.notification_seconds = (state.notification_seconds - time.delta_secs()).max(0.);
     if state.notification_seconds == 0. {
         state.notification = state.pending.pop_front().unwrap_or_default();
