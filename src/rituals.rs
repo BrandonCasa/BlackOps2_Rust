@@ -354,6 +354,7 @@ pub(crate) fn claim(
             &crate::solo_revive::PerkInventory,
             &mut IronFists,
             Has<crate::perks::PerkDrinking>,
+            Has<crate::actions::HandReservation>,
         ),
         With<Player>,
     >,
@@ -361,7 +362,7 @@ pub(crate) fn claim(
     if !input.use_held {
         rituals.latched = false;
     }
-    let Ok((owner, player, pose, health, mut inventory, perks, mut fists, drinking)) =
+    let Ok((owner, player, pose, health, mut inventory, perks, mut fists, drinking, reserved)) =
         players.single_mut()
     else {
         return;
@@ -396,7 +397,7 @@ pub(crate) fn claim(
         return;
     }
     rituals.latched = true;
-    if inventory.action != WeaponAction::Ready || drinking {
+    if inventory.action != WeaponAction::Ready || drinking || reserved {
         focus.rejection = Some(InteractionRejection::Busy);
         return;
     }
@@ -456,6 +457,62 @@ pub(crate) fn claim(
         focus.rejection = Some(InteractionRejection::Unavailable);
     }
 }
+
+#[test]
+fn claiming_a_reward_cannot_interrupt_a_station_animation() {
+    use crate::actions::{HandAction, HandReservation};
+    use crate::life::PlayerLethalPolicy;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(crate::origins::read::<GameDefinition>(
+            std::path::Path::new("gameplay/origins/game.json"),
+        ))
+        .init_resource::<Session>()
+        .init_resource::<crate::input::ControlSettings>()
+        .init_resource::<InteractionFocus>()
+        .init_resource::<GameInput>()
+        .insert_resource(Rituals {
+            chests: 4,
+            ..default()
+        })
+        .add_systems(Update, claim);
+    let world = app.world_mut();
+    let chest = world.spawn((ChallengeBox, Transform::IDENTITY)).id();
+    world.resource_mut::<InteractionFocus>().target = Some(chest);
+    world.resource_mut::<GameInput>().use_held = true;
+    let owner = world
+        .spawn((
+            Player {
+                yaw: 0.,
+                pitch: 0.,
+                velocity: Vec3::ZERO,
+                height: 2.,
+                grounded: true,
+                crouched: false,
+                prone: false,
+                eye_height: 1.,
+            },
+            Transform::IDENTITY,
+            Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
+            WeaponInventory::default(),
+            IronFists::default(),
+            HandReservation::timed(HandAction::Station, 1.),
+        ))
+        .id();
+    app.update();
+    let world = app.world();
+    assert_eq!(
+        world.resource::<InteractionFocus>().rejection,
+        Some(InteractionRejection::Busy)
+    );
+    assert!(!world.resource::<Rituals>().claimed[3]);
+    assert_eq!(
+        world.get::<HandReservation>(owner).unwrap().action,
+        HandAction::Station
+    );
+}
+
 fn punches(
     mut rituals: ResMut<Rituals>,
     mut players: Query<(&Vitality, &mut WeaponInventory, &mut IronFists)>,
