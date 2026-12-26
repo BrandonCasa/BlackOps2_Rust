@@ -369,6 +369,7 @@ fn setup(
 
 fn update(
     state: Res<State<GameState>>,
+    preview: Res<PreviewState>,
     input: Res<crate::input::GameInput>,
     session: Res<crate::gameplay::Session>,
     (crafting, parts): (
@@ -396,11 +397,17 @@ fn update(
 ) {
     let show = **state == GameState::GameOver || **state == GameState::Playing && input.scoreboard;
     for mut visible in &mut roots {
-        *visible = if show {
+        visible.set_if_neq(if show {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
+    }
+    // Pickup previews share the scoreboard's inventory icons.
+    let preview_visible =
+        **state == GameState::Playing && preview.remaining.iter().any(|&t| t > 0.);
+    if !show && !preview_visible {
+        return;
     }
     for (field, mut text) in &mut labels {
         let value = match field {
@@ -818,4 +825,50 @@ fn preview(
             Visibility::Hidden
         };
     }
+}
+
+#[test]
+fn hidden_scoreboard_defers_updates_until_a_preview_or_scoreboard_is_visible() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(game)
+        .insert_resource(State::new(GameState::Playing))
+        .init_resource::<crate::input::GameInput>()
+        .init_resource::<crate::gameplay::Session>()
+        .init_resource::<crate::crafting::Crafting>()
+        .init_resource::<crate::environment::parts::Parts>()
+        .init_resource::<crate::staff_upgrades::StaffUpgrades>()
+        .init_resource::<crate::generators::Generators>()
+        .init_resource::<PreviewState>()
+        .add_systems(Update, update);
+    let icon = app
+        .world_mut()
+        .spawn((QuestElement(0), ImageNode::default()))
+        .id();
+    app.update();
+    assert_eq!(
+        app.world().get::<ImageNode>(icon).unwrap().color.alpha(),
+        1.
+    );
+    app.world_mut().resource_mut::<PreviewState>().remaining[1] = 6.;
+    app.update();
+    assert_eq!(
+        app.world().get::<ImageNode>(icon).unwrap().color.alpha(),
+        0.
+    );
+    app.world_mut().resource_mut::<PreviewState>().remaining[1] = 0.;
+    app.world_mut()
+        .resource_mut::<crate::crafting::Crafting>()
+        .crafted
+        .insert("elemental_staff_fire".into());
+    app.world_mut()
+        .resource_mut::<crate::input::GameInput>()
+        .scoreboard = true;
+    app.update();
+    assert_eq!(
+        app.world().get::<ImageNode>(icon).unwrap().color.alpha(),
+        1.
+    );
 }
