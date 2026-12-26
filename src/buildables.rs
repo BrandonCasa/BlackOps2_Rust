@@ -118,6 +118,20 @@ fn visual(
             .insert(WorldAssetRoot(server.load(scene.clone())));
     }
 }
+
+fn shield_reachable(
+    spatial: &SpatialQuery,
+    eye: Vec3,
+    position: Vec3,
+    filter: &SpatialQueryFilter,
+) -> bool {
+    Dir3::new_and_length(position - eye).is_ok_and(|(direction, distance)| {
+        spatial
+            .cast_ray(eye, direction, distance, true, filter)
+            .is_none()
+    })
+}
+
 fn actions(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -152,6 +166,7 @@ fn actions(
     reserved: Query<(), With<crate::actions::HandReservation>>,
     mut damage: ResMut<DamageQueue>,
     query: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
 ) {
     let dt = time.delta_secs();
     state.melee_cooldown = (state.melee_cooldown - dt).max(0.);
@@ -227,13 +242,8 @@ fn actions(
             let facing = forward.with_y(0.).normalize_or_zero();
             let feet = pose.translation - Vec3::Y * player.height * 0.5;
             let start = feet + facing * 1.2 + Vec3::Y * 1.5;
-            let ground = query.cast_ray(
-                start,
-                Dir3::NEG_Y,
-                2.,
-                true,
-                &crate::environment::player_solids([owner]),
-            );
+            let filter = crate::environment::player_solids(std::iter::once(owner).chain(&sensors));
+            let ground = query.cast_ray(start, Dir3::NEG_Y, 2., true, &filter);
             if player.grounded
                 && let Some(hit) = ground
                 && hit.normal.y >= 0.7
@@ -244,13 +254,9 @@ fn actions(
                 if shields
                     .iter()
                     .all(|(_, p)| p.translation.distance_squared(position) >= 2.54_f32.powi(2))
+                    && shield_reachable(&query, player.eye(pose), position, &filter)
                     && query
-                        .shape_intersections(
-                            &shape,
-                            position,
-                            rotation,
-                            &crate::environment::player_solids([owner]),
-                        )
+                        .shape_intersections(&shape, position, rotation, &filter)
                         .is_empty()
                 {
                     if let Some(previous) = equipment.deployed_shield.take() {
@@ -655,6 +661,8 @@ fn drone_fire(
 }
 fn select_interaction(
     search: Res<crate::interactions::InteractionSearch>,
+    spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     shields: Query<(Entity, &Transform, &Vitality, &DeployedShield)>,
     players: Query<(&Player, &Transform, &BuildableInventory)>,
 ) {
@@ -667,8 +675,18 @@ fn select_interaction(
     let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
     for (entity, pose, health, shield) in &shields {
         let delta = pose.translation - body.translation;
-        if shield.owner == search.owner && health.state() == LifeState::ActorAlive
-            && delta.length_squared() <= 4. && delta.normalize_or_zero().dot(forward) >= 0.85
+        if shield.owner == search.owner
+            && health.state() == LifeState::ActorAlive
+            && delta.length_squared() <= 4.
+            && delta.normalize_or_zero().dot(forward) >= 0.85
+            && shield_reachable(
+                &spatial,
+                search.eye,
+                pose.translation,
+                &crate::environment::player_solids(
+                    [search.owner, entity].into_iter().chain(&sensors),
+                ),
+            )
         {
             let score = search.score(pose.translation);
             search.offer(entity, score, false);
@@ -723,4 +741,49 @@ fn cleanup(mut commands: Commands, shields: Query<(Entity, &Vitality), With<Depl
             commands.entity(entity).despawn();
         }
     }
+}
+
+#[test]
+fn shield_use_cannot_cross_a_thin_wall() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ));
+    app.finish();
+    let position = Vec3::NEG_Z * 1.2;
+    let shield = app
+        .world_mut()
+        .spawn((
+            RigidBody::Static,
+            Collider::cuboid(0.75, 1.2, 0.2),
+            Transform::from_translation(position),
+        ))
+        .id();
+    let reachable = |app: &mut App| {
+        app.update();
+        app.world_mut()
+            .run_system_once(move |query: SpatialQuery| {
+                shield_reachable(
+                    &query,
+                    Vec3::ZERO,
+                    position,
+                    &crate::environment::player_solids([shield]),
+                )
+            })
+            .unwrap()
+    };
+    app.update();
+    assert!(reachable(&mut app));
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(2., 2., 0.05),
+        Transform::from_xyz(0., 0., -0.6),
+    ));
+    assert!(!reachable(&mut app));
 }
