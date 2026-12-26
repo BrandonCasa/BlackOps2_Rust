@@ -133,6 +133,10 @@ pub(crate) fn reset(world: &mut World) {
 pub struct SoloRevivePlugin;
 impl Plugin for SoloRevivePlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (reset, crate::session::clear::<PlayerDowned>),
+        );
         app.add_message::<PlayerDowned>()
             .add_message::<RemoteRevive>()
             .add_message::<PlayerRevived>()

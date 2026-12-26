@@ -58,10 +58,16 @@ impl Equalizer {
     fn sample(&mut self, input: f32, channel: usize) -> f32 {
         let [b0, b1, b2, a1, a2] = self.coefficients;
         let [x1, x2, y1, y2] = self.memory[channel];
-        let output = b0 * input + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+        let output = flush(b0 * input + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2);
         self.memory[channel] = [input, x1, output, y1];
         output
     }
+}
+
+// Flush inaudible filter tails before they enter the subnormal range, where
+// floating-point operations can become much slower during silence.
+fn flush(value: f32) -> f32 {
+    if value.abs() < 1e-20 { 0. } else { value }
 }
 
 struct Dynamics {
@@ -70,10 +76,11 @@ struct Dynamics {
     release: f32,
     exponent: f32,
     makeup: f32,
-    detector: [f32; 2],
-    gain: [f32; 2],
+    detector: f32,
+    gain: f32,
     highpass: [[f32; 2]; 2],
 }
+
 impl Dynamics {
     fn new(definition: &DynamicsDefinition) -> Self {
         let coefficient = |seconds: f32| {
@@ -86,40 +93,78 @@ impl Dynamics {
         } else {
             0.
         };
-        let threshold_db = 20. * definition.threshold.max(1.52879e-05).log10();
-        let makeup = 10_f64.powf((threshold_db * exponent * 0.05) as f64) as f32;
         Self {
             definition: definition.clone(),
             attack: coefficient(definition.attack),
             release: coefficient(definition.release),
             exponent,
-            makeup,
-            detector: [0.; 2],
-            gain: [makeup; 2],
+            makeup: definition.threshold.max(1.52879e-05).powf(exponent),
+            detector: 0.,
+            gain: 1.,
             highpass: [[0.; 2]; 2],
         }
     }
-    fn sample(&mut self, input: f32, channel: usize, frame: usize) -> f32 {
+
+    fn sample(&mut self, mut input: [f32; 2]) -> [f32; 2] {
         let definition = &self.definition;
         if !definition.enabled {
             return input;
         }
-        let input = input * definition.pre_gain;
-        let filtered = input - self.highpass[channel][0] + self.highpass[channel][1] * 0.995;
-        self.highpass[channel] = [input, filtered];
-        let peak = if frame < 4 { filtered } else { filtered.abs() };
-        let previous = self.detector[channel];
-        let envelope = (peak - previous).max(0.) * self.attack + previous - previous * self.release
-            + 2.3283064e-10;
-        if frame & 31 == 0 || previous + 1.52879e-05 < envelope {
-            self.gain[channel] = if envelope < definition.threshold {
-                self.makeup
-            } else {
-                (envelope * definition.threshold).powf(self.exponent) / self.makeup
-            };
+        for (sample, history) in input.iter_mut().zip(&mut self.highpass) {
+            let level = *sample * definition.pre_gain;
+            *sample = flush(level - history[0] + history[1] * 0.995);
+            *history = [level, *sample];
         }
-        self.detector[channel] = envelope;
-        filtered * self.gain[channel] * definition.post_gain * 0.5
+        // Link the detectors so loud sounds stay on the side they came from.
+        let peak = input[0].abs().max(input[1].abs());
+        self.detector += (peak - self.detector).max(0.) * self.attack
+            - self.detector * self.release
+            + 2.3283064e-10;
+        self.gain = if self.detector <= definition.threshold {
+            self.makeup
+        } else {
+            self.detector.powf(self.exponent)
+        } * definition.post_gain
+            * 0.5;
+        input.map(|sample| sample * self.gain)
+    }
+}
+
+// The authored limiter has a slow attack. Catch peaks it leaves above -1 dBFS
+// without buffering the mix or boosting quiet passages.
+struct PeakGuard {
+    max_gain: f32,
+    hold: u16,
+}
+
+impl PeakGuard {
+    const CEILING: f32 = 0.89125094;
+
+    fn new() -> Self {
+        Self {
+            max_gain: f32::INFINITY,
+            hold: 0,
+        }
+    }
+
+    fn sample(&mut self, input: [f32; 2], gain: f32) -> [f32; 2] {
+        let peak = input[0].abs().max(input[1].abs());
+        if peak > Self::CEILING {
+            self.max_gain = self.max_gain.min(gain * Self::CEILING / peak);
+            self.hold = 1200; // One half-cycle at 20 Hz.
+        } else if self.hold > 0 {
+            self.hold -= 1;
+        } else {
+            // 0.5 dB per ms at 48 kHz.
+            self.max_gain *= 1.0012;
+        }
+        // Cap the combined dynamics gain so we don't apply a second reduction
+        // on top of the compressor when it catches up to the transient.
+        if gain > self.max_gain {
+            input.map(|sample| sample * (self.max_gain / gain))
+        } else {
+            input
+        }
     }
 }
 
@@ -128,7 +173,9 @@ pub(super) struct Master {
     equalizers: [Equalizer; 4],
     compressor: Dynamics,
     limiter: Dynamics,
+    guard: PeakGuard,
 }
+
 impl Master {
     pub(super) fn new(definition: &MasterDefinition) -> Self {
         Self {
@@ -138,17 +185,80 @@ impl Master {
             }),
             compressor: Dynamics::new(&definition.compressor),
             limiter: Dynamics::new(&definition.limiter),
+            guard: PeakGuard::new(),
         }
     }
-    pub(super) fn sample(&mut self, mut input: [f32; 2], frame: usize) -> [f32; 2] {
-        for (channel, sample) in input.iter_mut().enumerate() {
-            *sample = self.compressor.sample(*sample, channel, frame);
+
+    pub(super) fn sample(&mut self, input: [f32; 2]) -> [f32; 2] {
+        let mut mix = self.compressor.sample(input);
+        for (channel, sample) in mix.iter_mut().enumerate() {
             *sample *= self.gain;
             for equalizer in &mut self.equalizers {
                 *sample = equalizer.sample(*sample, channel);
             }
-            *sample = self.limiter.sample(*sample, channel, frame);
         }
-        input
+        let output = self.limiter.sample(mix);
+        self.guard
+            .sample(output, self.compressor.gain * self.limiter.gain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamics_keep_direction_and_treat_both_waveform_halves_equally() {
+        let profile = DynamicsDefinition {
+            enabled: true,
+            pre_gain: 1.,
+            post_gain: 1.,
+            threshold: 0.015,
+            ratio: 20.,
+            attack: 0.01,
+            release: 0.2,
+        };
+        let mut regular = Dynamics::new(&profile);
+        let mut inverted = Dynamics::new(&profile);
+        for i in 0..2048 {
+            let x = if i % 256 < 4 { -2. } else { 0.05 };
+            let [left, right] = regular.sample([x, x * 0.25]);
+            let [other, opposite] = inverted.sample([-x * 0.25, -x]);
+            assert_eq!(left, -opposite);
+            assert_eq!(right, -other);
+            assert!((left - right * 4.).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn peak_guard_catches_both_channels_without_compressing_twice() {
+        let mut guard = PeakGuard::new();
+        assert_eq!(guard.sample([0.2, -0.3], 8.), [0.2, -0.3]);
+        let [left, right] = guard.sample([1., -4.], 8.);
+        assert!((right + PeakGuard::CEILING).abs() < 1e-6);
+        assert_eq!(left * 4., -right);
+        // Once the authored compressor catches up its own gain wins.
+        assert_eq!(guard.sample([0.125, -0.5], 1.), [0.125, -0.5]);
+    }
+
+    #[test]
+    fn sustained_bass_does_not_modulate_the_guard_at_each_zero_crossing() {
+        let mut guard = PeakGuard::new();
+        for index in 0..4800 {
+            let x = (std::f32::consts::TAU * index as f32 / 960.).sin();
+            let [sample, muted] = guard.sample([x * 2., 0.], 1.);
+            assert!(sample.abs() <= PeakGuard::CEILING + 1e-6);
+            assert_eq!(muted, 0.);
+            if index >= 240 {
+                assert!((sample - x * PeakGuard::CEILING).abs() < 1e-6);
+            }
+        }
+        let mut previous = 0.;
+        for _ in 0..2400 {
+            let [sample, _] = guard.sample([0.5, 0.], 1.);
+            assert!((previous..=0.5).contains(&sample));
+            previous = sample;
+        }
+        assert_eq!(previous, 0.5);
     }
 }

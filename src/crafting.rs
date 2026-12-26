@@ -293,7 +293,7 @@ impl Crafting {
 }
 
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     targets: Query<(Entity, &CraftTarget, &Transform)>,
     players: Query<(&WeaponInventory, &BuildableInventory)>,

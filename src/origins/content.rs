@@ -145,6 +145,7 @@ pub struct AttachmentDefinition {
     pub native_selectors: Option<[u8; 3]>,
     pub alternate: Option<WeaponId>,
     pub ads_fov: Vec<f32>,
+    pub ads_overlay: Option<ContentId>,
     pub ads_sight: Option<AdsSight>,
     pub ads_presentation: Option<ContentId>,
     pub presentation: Option<ContentId>,
@@ -152,6 +153,7 @@ pub struct AttachmentDefinition {
     pub rotation: [f32; 3],
     pub hide_tags: Vec<String>,
     pub ads_zoom_fraction: Option<[f32; 2]>,
+    pub ads_animations: Option<[String; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -421,7 +423,6 @@ pub struct WeaponViewMotion {
     pub move_rate: [f32; 2],
     pub rotate_rate: [f32; 2],
     pub explosion_shake: [f32; 3],
-    pub scoped_ads: bool,
     pub sway: [f32; 6],
     pub ads_sway: [f32; 6],
     pub idle_amount: [f32; 2],

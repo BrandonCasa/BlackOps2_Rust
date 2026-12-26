@@ -89,12 +89,20 @@ pub(crate) use crate::navigation::Navigation;
 pub struct GameplayPlugin;
 impl Plugin for GameplayPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (
+                crate::session::clear::<crate::rounds::RoundStarted>,
+                crate::session::clear::<crate::rounds::RoundEnding>,
+            ),
+        );
+        app.add_systems(
+            OnEnter(crate::GameState::StartingSession),
+            crate::session::reset::<crate::rounds::Population>
+                .in_set(crate::session::SessionSetup::Prepare),
+        );
         app.add_plugins(crate::projectiles::ProjectilePlugin);
         app.init_resource::<Session>()
-            .add_message::<crate::rounds::RoundStarted>()
-            .add_message::<crate::rounds::RoundEnding>()
-            .init_resource::<crate::rounds::Population>()
-            .init_resource::<crate::rounds::RoundEvidence>()
             .configure_sets(
                 FixedUpdate,
                 (
@@ -126,12 +134,6 @@ impl Plugin for GameplayPlugin {
                     combat
                         .in_set(GameStep::Combat)
                         .run_if(crate::cheats::weapon_equipped),
-                    crate::rounds::advance
-                        .in_set(GameStep::Rounds)
-                        .run_if(crate::cheats::rounds_active),
-                    crate::economy::record_downs
-                        .after(GameStep::PlayerLife)
-                        .before(GameStep::Rewards),
                 )
                     .run_if(in_state(GameState::Playing)),
             );

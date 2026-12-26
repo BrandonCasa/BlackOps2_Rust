@@ -384,6 +384,16 @@ fn locate(
 pub struct AccessPlugin;
 impl Plugin for AccessPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (
+                crate::session::reset::<CurrentZone>,
+                crate::session::reset::<PlayerZoneContacts>,
+                crate::session::reset::<ZoneScan>,
+                crate::session::clear::<NewZoneActive>,
+                crate::session::clear::<ZoneFlagSet>,
+            ),
+        );
         app.init_resource::<ZoneAccess>()
             .register_required_components::<Player, TriggerClientMode>()
             .add_message::<ZoneFlagSet>()
