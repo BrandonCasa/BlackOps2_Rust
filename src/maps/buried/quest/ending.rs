@@ -159,6 +159,10 @@ pub(super) fn machine(
         assembly.held[2] = None;
     }
     sound(&mut commands, "zmb_endgame_mach_button", pose.translation);
+    // On a return visit the tower quest is still at its opening stage.
+    // Passing an unvisited workbench must not replace the ending dialogue.
+    voices.town = true;
+    voices.met = [true; 2];
     voices.queue.clear();
     if let Some(e) = voices.current.take() {
         audio::fade_out(&mut commands, e, 0.2);
