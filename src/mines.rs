@@ -67,9 +67,28 @@ impl MineInventory {
 pub struct PlantedMine {
     pub owner: Entity,
     pub definition: WeaponId,
-    pub countdown: Option<f32>,
+    profile: MineDefinition,
     pub unsafe_plant: bool,
 }
+
+// A mine either watches its trigger volume or counts down to a blast.
+#[derive(Component)]
+struct MineSensor(Collider);
+
+#[derive(Component)]
+struct MineFuse(f32);
+
+fn arm(mine: &mut EntityCommands, profile: &MineDefinition, unsafe_plant: bool) {
+    if unsafe_plant {
+        mine.insert(MineFuse(profile.unsafe_seconds));
+    } else {
+        mine.insert(MineSensor(Collider::cylinder(
+            profile.trigger_radius,
+            4.8768,
+        )));
+    }
+}
+
 #[derive(Resource, Default)]
 pub struct MineEvidence {
     pub placed: u32,
@@ -92,7 +111,8 @@ pub fn install(app: &mut App) {
     app.init_resource::<MineEvidence>()
         .add_systems(
             FixedUpdate,
-            (place, detect)
+            // Unsafe plants tick immediately. A sensor hit starts its fuse next tick.
+            (place, tick_fuses, detect)
                 .chain()
                 .in_set(GameStep::Combat)
                 .after(crate::equipment::throw_input)
@@ -172,8 +192,7 @@ fn place(
             continue;
         };
         if vitality.state() != LifeState::Standing || drinking || reserved.contains(owner) {
-            inventory.placing = false;
-            inventory.remaining = 0.;
+            inventory.cancel();
             continue;
         }
         if inventory.remaining > 0. {
@@ -222,7 +241,7 @@ fn place(
                         owner,
                         definition: id.clone(),
                         unsafe_plant,
-                        countdown: unsafe_plant.then_some(profile.unsafe_seconds),
+                        profile: profile.clone(),
                     },
                     Transform::from_translation(position)
                         .with_rotation(Quat::from_rotation_y(player.yaw)),
@@ -230,6 +249,7 @@ fn place(
                     Name::new("Claymore"),
                 ))
                 .id();
+            arm(&mut commands.entity(entity), profile, unsafe_plant);
             commands.entity(entity).with_children(|children| {
                 children.spawn((
                     WorldAssetRoot(server.load(scene.scene.clone().expect("validated mine scene"))),
@@ -255,52 +275,51 @@ fn place(
         }
     }
 }
-fn detect(
+fn tick_fuses(
     mut commands: Commands,
     session: Res<crate::session::SessionId>,
     time: Res<Time<Fixed>>,
-    definition: Res<GameDefinition>,
-    query: SpatialQuery,
-    mut mines: Query<(Entity, &mut PlantedMine, &Transform)>,
-    targets: Query<(Entity, &Vitality, &Transform, &Collider), Without<PlantedMine>>,
+    mut mines: Query<(Entity, &PlantedMine, &Transform, &mut MineFuse)>,
     mut blasts: ResMut<crate::equipment::BlastQueue>,
     mut evidence: ResMut<MineEvidence>,
 ) {
-    for (entity, mut mine, pose) in &mut mines {
-        let Some(profile) = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == mine.definition)
-            .and_then(|w| w.mine.as_ref())
-        else {
-            continue;
-        };
-        let forward = pose.rotation * Vec3::NEG_Z;
-        if let Some(remaining) = &mut mine.countdown {
-            *remaining -= time.delta_secs();
-            if *remaining <= 0. {
-                blasts.0.push(crate::equipment::BlastRequest {
-                    session: *session,
-                    owner: mine.owner,
-                    definition: mine.definition.clone(),
-                    center: pose.translation,
-                    radius: profile.radius,
-                    inner_radius: 0.,
-                    inner_damage: profile.inner_damage,
-                    outer_damage: profile.outer_damage,
-                    direction: Some((forward, profile.blast_cos)),
-                    category: None,
-                    player_damage: None,
-                    source: None,
-                });
-                evidence.detonated += 1;
-                evidence.record(serde_json::json!({"event":"detonate","unsafe":mine.unsafe_plant}));
-                commands.entity(entity).despawn();
-            }
+    for (entity, mine, pose, mut fuse) in &mut mines {
+        fuse.0 -= time.delta_secs();
+        if fuse.0 > 0. {
             continue;
         }
-        let trigger = Collider::cylinder(profile.trigger_radius, 4.8768);
+        let profile = &mine.profile;
+        let forward = pose.rotation * Vec3::NEG_Z;
+        blasts.0.push(crate::equipment::BlastRequest {
+            session: *session,
+            owner: mine.owner,
+            definition: mine.definition.clone(),
+            center: pose.translation,
+            radius: profile.radius,
+            inner_radius: 0.,
+            inner_damage: profile.inner_damage,
+            outer_damage: profile.outer_damage,
+            direction: Some((forward, profile.blast_cos)),
+            category: None,
+            player_damage: None,
+            source: None,
+        });
+        evidence.detonated += 1;
+        evidence.record(serde_json::json!({"event":"detonate","unsafe":mine.unsafe_plant}));
+        commands.entity(entity).despawn();
+    }
+}
+
+fn detect(
+    mut commands: Commands,
+    query: SpatialQuery,
+    mines: Query<(Entity, &PlantedMine, &Transform, &MineSensor)>,
+    targets: Query<(Entity, &Vitality, &Transform, &Collider), Without<PlantedMine>>,
+    mut evidence: ResMut<MineEvidence>,
+) {
+    for (entity, mine, pose, sensor) in &mines {
+        let profile = &mine.profile;
+        let forward = pose.rotation * Vec3::NEG_Z;
         for (target, life, target_pose, collider) in &targets {
             if life.state() != LifeState::ActorAlive || target == mine.owner {
                 continue;
@@ -316,7 +335,7 @@ fn detect(
                 continue;
             }
             if !avian3d::collision::collider::contact_query::intersection_test(
-                &trigger,
+                &sensor.0,
                 pose.translation,
                 Quat::IDENTITY,
                 collider,
@@ -340,10 +359,92 @@ fn detect(
             {
                 continue;
             }
-            mine.countdown = Some(profile.alert_seconds);
+            commands
+                .entity(entity)
+                .remove::<MineSensor>()
+                .insert(MineFuse(profile.alert_seconds));
             evidence.triggered += 1;
             evidence.record(serde_json::json!({"event":"trigger","target":target.to_bits(),"delay":profile.alert_seconds,"distance":delta.length()}));
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> MineDefinition {
+        MineDefinition {
+            stock: 2,
+            limit: 2,
+            place_seconds: 1.,
+            recovery_seconds: 1.,
+            trigger_radius: 3.,
+            trigger_cos: 0.5,
+            minimum_forward: 0.1,
+            alert_seconds: 0.25,
+            unsafe_seconds: 0.5,
+            radius: 4.,
+            inner_damage: 150,
+            outer_damage: 30,
+            blast_cos: 0.4,
+            presentation: ContentId("test".into()),
+        }
+    }
+
+    #[test]
+    fn only_over_limit_plants_start_with_a_fuse() {
+        let mut world = World::new();
+        for unsafe_plant in [false, true] {
+            let mut commands = world.commands();
+            let mut mine = commands.spawn_empty();
+            arm(&mut mine, &profile(), unsafe_plant);
+            let id = mine.id();
+            world.flush();
+            assert_eq!(world.get::<MineSensor>(id).is_some(), !unsafe_plant);
+            assert_eq!(
+                world.get::<MineFuse>(id).map(|f| f.0),
+                unsafe_plant.then_some(0.5)
+            );
+        }
+    }
+
+    #[test]
+    fn fuse_queues_one_directional_blast_in_the_current_session() {
+        let mut app = App::new();
+        let mut time = Time::<Fixed>::default();
+        time.advance_by(std::time::Duration::from_millis(125));
+        app.insert_resource(time)
+            .insert_resource(crate::session::SessionId(42))
+            .init_resource::<MineEvidence>()
+            .init_resource::<crate::equipment::BlastQueue>()
+            .add_systems(Update, tick_fuses);
+        let owner = app.world_mut().spawn_empty().id();
+        let entity = app
+            .world_mut()
+            .spawn((
+                PlantedMine {
+                    owner,
+                    definition: WeaponId("mine".into()),
+                    profile: profile(),
+                    unsafe_plant: false,
+                },
+                Transform::from_translation(Vec3::X),
+                MineFuse(0.25),
+            ))
+            .id();
+        app.update();
+        assert!(app.world().get_entity(entity).is_ok());
+        app.update();
+        app.update();
+        assert!(app.world().get_entity(entity).is_err());
+        let queue = &app.world().resource::<crate::equipment::BlastQueue>().0;
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].owner, owner);
+        assert_eq!(queue[0].session.0, 42);
+        assert_eq!(queue[0].center, Vec3::X);
+        assert_eq!(queue[0].direction, Some((Vec3::NEG_Z, 0.4)));
+        assert_eq!(queue[0].inner_damage, 150);
     }
 }

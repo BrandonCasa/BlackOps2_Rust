@@ -168,6 +168,10 @@ pub struct GameInputPlugin;
 pub struct RestartGame;
 impl Plugin for GameInputPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (reset, crate::session::clear::<RestartGame>),
+        );
         let path = settings::local_path();
         let (settings, store) = settings::SettingsStore::load(path);
         if let Some(error) = &store.error {

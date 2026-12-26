@@ -14,7 +14,9 @@ use bevy::{prelude::*, world_serialization::WorldInstanceReady};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 mod eyes;
 mod gibs;
+mod leg_skins;
 pub(crate) mod ragdoll;
+pub(crate) use leg_skins::{ActorSkin, model_owner};
 pub(crate) use ragdoll::{RagdollBullet, RagdollCollisionHooks, RagdollExplosion};
 
 pub(crate) fn reset(world: &mut World) {
@@ -257,7 +259,8 @@ fn native_bounds(
     CustomPositionIntegration,
     crate::hit_regions::Hitboxes,
     crate::combat_effects::Wounds,
-    eyes::ActorEyes
+    eyes::ActorEyes,
+    crate::lures::LureTarget
 )]
 pub struct Zombie {
     pub definition: ContentId,
@@ -872,8 +875,10 @@ pub(crate) struct EnemyAnimationPlayback;
 pub struct EnemyPlugin;
 impl Plugin for EnemyPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(crate::session::SessionTeardown, reset);
         ragdoll::plugin(app);
         gibs::plugin(app);
+        leg_skins::plugin(app);
         app.add_systems(Update, eyes::update.run_if(in_state(GameState::Playing)))
             .add_systems(
                 FixedUpdate,
@@ -1056,7 +1061,6 @@ pub(crate) fn lifecycle(
     definition: Res<GameDefinition>,
     mut navigation: ResMut<Navigation>,
     access: Res<crate::access::ZoneAccess>,
-    attractions: Res<crate::lures::Attractions>,
     effects: (
         Res<crate::powerups::PowerupEffects>,
         ResMut<crate::gameplay::Session>,
@@ -1071,6 +1075,7 @@ pub(crate) fn lifecycle(
             &Vitality,
             Has<ActorReady>,
             &mut crate::combat_effects::Wounds,
+            &crate::lures::LureTarget,
         ),
         (
             Without<Player>,
@@ -1092,14 +1097,16 @@ pub(crate) fn lifecycle(
     let dt = time.delta_secs();
     let mut positions: Vec<_> = enemies
         .iter()
-        .filter(|(_, zombie, _, _, v, _, _)| {
+        .filter(|(_, zombie, _, _, v, ..)| {
             v.state() == LifeState::ActorAlive
                 && zombie.spawn_anchor.is_none()
                 && zombie.traversal.is_none()
         })
-        .map(|(e, _, t, _, _, _, _)| (e, t.translation))
+        .map(|(e, _, t, ..)| (e, t.translation))
         .collect();
-    for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds) in &mut enemies {
+    for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
+        &mut enemies
+    {
         let Some(enemy) = definition
             .content
             .enemies
@@ -1477,10 +1484,7 @@ pub(crate) fn lifecycle(
             continue;
         }
         let entrance = zombie.source_entrance.clone();
-        let lure = entrance
-            .is_none()
-            .then(|| attractions.0.get(&entity))
-            .flatten();
+        let lure = entrance.is_none().then_some(lure_target.0).flatten();
         if zombie.lure != lure.map(|l| l.bomb) {
             zombie.lure = lure.map(|l| l.bomb);
             zombie.navigation = 0.;
@@ -3076,7 +3080,7 @@ fn wounds_visibility(
 }
 fn wounded_joints(
     game: Res<GameDefinition>,
-    rigs: Query<&ActorRig>,
+    rigs: Query<&ActorRig, Without<leg_skins::Applied>>,
     actors: Query<(&crate::combat_effects::Wounds, Option<&Zombie>)>,
     mut joints: Query<&mut Transform>,
 ) {
