@@ -1091,6 +1091,7 @@ pub(crate) fn lifecycle(
     mut barriers: ResMut<crate::barriers::Barriers>,
     goals: Query<(&EnemyGoal, Option<&crate::buildables::ShieldAggro>)>,
 ) {
+    let mut pending_landings = PendingLandings::default();
     let (effects, mut session) = effects;
     let (player_entity, player_transform, health, player_state) = player.into_inner();
     let targetable = health.state() == LifeState::Standing && effects.zombie_blood <= 0.;
@@ -1104,7 +1105,6 @@ pub(crate) fn lifecycle(
         })
         .map(|(e, _, t, ..)| (e, t.translation))
         .collect();
-    let mut pending_landings = PendingLandings::default();
     for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
         &mut enemies
     {
@@ -2154,6 +2154,8 @@ fn simultaneous_landings_respect_the_full_zombie_hull() {
     pending.reserve(&body, Vec3::ZERO);
 
     // Both nearby-landing rings can still intersect a 30-inch square body.
+    // The neighboring village exits overlap on both horizontal axes.
+    assert!(pending.overlaps(&body, Vec3::new(0.4064, -0.10998, 0.6096)));
     assert!(pending.overlaps(&body, Vec3::X * 0.75));
     assert!(pending.overlaps(&body, (Vec3::X + Vec3::Z).normalize()));
     assert!(pending.overlaps(&body, Vec3::Y * 1.4));
