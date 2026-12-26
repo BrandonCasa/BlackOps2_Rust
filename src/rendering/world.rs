@@ -225,7 +225,7 @@ impl NativeWorldRoot {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 pub(crate) struct WorldSurfaceLighting(pub(crate) [Vec4; 3]);
 
 #[derive(Component)]
@@ -235,6 +235,75 @@ pub(crate) struct WorldSurfaceColor(pub(crate) Vec4);
 /// Keep this on the render entity only while an authored override is applied.
 #[derive(Component, Clone, Copy)]
 pub(crate) struct EditedPlacement;
+
+/// An extra visual instance. Copies do not participate in source indexing
+/// or drive the gameplay systems attached to an original map prop.
+#[derive(Component)]
+pub(crate) struct NativeCopy;
+
+#[cfg(feature = "renzora")]
+pub(super) fn copy_draw_layers(world: &mut World, source: Entity, target: Entity) {
+    use bevy::camera::visibility::RenderLayers;
+    use renzora_scene_api::{EditorLocked, HideInHierarchy};
+
+    let layers = world.get::<RenderLayers>(source).cloned();
+    let mut target = world.entity_mut(target);
+    target.insert((HideInHierarchy, EditorLocked));
+    if let Some(layers) = layers {
+        target.insert(layers);
+    }
+}
+
+/// Reserve a draw immediately so the caller can queue its transform and
+/// visibility in the same command buffer. Only copy rendering data: the
+/// authored proxy owns identity, hierarchy, physics and serialization.
+#[cfg(feature = "renzora")]
+pub(crate) fn duplicate_draw(commands: &mut Commands, source: Entity) -> Entity {
+    use super::hybrid::scene::{BspRaySurface, RayGeometry};
+    use super::models::StaticModelInstance;
+
+    let copy = commands.spawn((NativeCopy, EditedPlacement)).id();
+    commands.queue(move |world: &mut World| {
+        let Some(parent) = world.get::<ChildOf>(source).map(ChildOf::parent) else {
+            // The level was unloaded before the queued copy could run.
+            world.entity_mut(copy).despawn();
+            return;
+        };
+        let pose = *world
+            .get::<Transform>(source)
+            .expect("native draw transform");
+        world
+            .entity_mut(copy)
+            .insert((ChildOf(parent), pose, Visibility::Inherited));
+        copy_draw_layers(world, source, copy);
+        if let Some(mut instance) = world.get::<StaticModelInstance>(source).cloned() {
+            instance.duplicate_surfaces(world, copy);
+            world.entity_mut(copy).insert(instance);
+            if let Some(ray) = world.get::<RayGeometry>(source).cloned() {
+                world.entity_mut(copy).insert(ray);
+            }
+        } else {
+            let bounds = *world.get::<Aabb>(source).expect("BSP surface bounds");
+            let lighting = *world
+                .get::<WorldSurfaceLighting>(source)
+                .expect("BSP lighting");
+            world.entity_mut(copy).insert((bounds, lighting));
+            if let Some(draw) = world.get::<NativeWorldSurface>(source).cloned() {
+                world.entity_mut(copy).insert(draw);
+            } else {
+                let water = world
+                    .get::<NativeWaterSurface>(source)
+                    .expect("water surface")
+                    .clone();
+                world.entity_mut(copy).insert(water);
+            }
+            if let Some(ray) = world.get::<BspRaySurface>(source).copied() {
+                world.entity_mut(copy).insert(ray);
+            }
+        }
+    });
+    copy
+}
 
 #[derive(Resource)]
 pub(crate) struct WorldWaterLighting(pub(crate) Arc<NativeWaterLights>);

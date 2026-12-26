@@ -40,6 +40,8 @@ use renzora_physics_api::physics::{
 };
 use renzora_project_api::EditorSession;
 
+mod meshes;
+
 #[derive(Component)]
 struct CommandForce;
 
@@ -116,7 +118,12 @@ impl PhysicsBackend for Avian3dBackend {
     }
 }
 
-pub(super) struct OriginsPhysicsPlugin;
+pub(super) enum OriginsPhysicsPlugin {
+    /// Simulate and ordinary scenes both use the engine's fixed step.
+    Scene,
+    /// Only install_game registers the session clock that advances Avian.
+    Gameplay,
+}
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct AvianStep;
@@ -124,7 +131,10 @@ struct AvianStep;
 impl Plugin for OriginsPhysicsPlugin {
     fn build(&self, app: &mut App) {
         let active = physics_backend_selected(NAME, PhysicsDim::D3);
-        if app.world().resource::<EditorSession>().is_editor() {
+        if matches!(self, Self::Scene) {
+            if app.world().resource::<EditorSession>().is_editor() {
+                meshes::install_editor(app);
+            }
             app.add_plugins(PhysicsPlugins::default())
                 .configure_sets(FixedPostUpdate, AvianStep.run_if(active.clone()))
                 .configure_sets(FixedPostUpdate, avian_steps())
@@ -140,6 +150,7 @@ impl Plugin for OriginsPhysicsPlugin {
                         .run_if(active.clone()),
                 );
         } else {
+            meshes::install_game(app);
             // client_clock advances the solver and selects substeps in PhysicsSystems::First.
             // An automatic fixed step or a settings refresh would advance the player twice.
             app.add_plugins(
@@ -221,13 +232,24 @@ fn apply_settings(
     settings: Res<PhysicsSettings>,
     mut time: ResMut<Time<Physics>>,
     mut substeps: ResMut<SubstepCount>,
+    state: Option<Res<State<crate::GameState>>>,
+    levels: Query<(), With<super::LevelPreview>>,
+    solids: Query<(), With<crate::assets::WorldCollider>>,
+    mut was_loading: Local<bool>,
 ) {
-    if !settings.is_changed() {
+    // Renzora can unpause Simulate while the native level is still loading.
+    // Hold only this map's clock, preserving the editor's requested pause.
+    let loading = state.is_some_and(|state| {
+        !levels.is_empty()
+            && (*state.get() != crate::GameState::StartingSession || solids.is_empty())
+    });
+    if !settings.is_changed() && loading == *was_loading {
         return;
     }
+    *was_loading = loading;
     time.set_relative_speed(settings.time_scale.max(0.));
     substeps.0 = settings.substeps.max(1);
-    if !settings.is_running() {
+    if loading || !settings.is_running() {
         time.pause();
         // Avian treats a nonzero paused delta as a manual single step.
         time.advance_by(std::time::Duration::ZERO);
@@ -665,9 +687,9 @@ fn sync_colliders(
             continue;
         };
         let mut e = commands.entity(entity);
+        // Avian owns ColliderTransform, including the scale of a child collider.
+        // Replacing its shape must preserve that relationship to the body.
         e.try_insert((collider, surface));
-        // Left over from before offsets were baked into the collider.
-        e.try_remove::<ColliderTransform>();
         if resolved.sensor {
             e.try_insert(Sensor);
         } else {
@@ -1125,10 +1147,9 @@ mod tests {
     use super::*;
     use renzora_physics_api::physics::{Cast, HeightfieldData, Overlap, PhysicsBackends};
 
-    #[test]
-    fn renzora_queries_see_authored_and_game_colliders_in_the_same_world() {
+    fn scene_app(editor: bool) -> App {
         let mut app = App::new();
-        app.insert_resource(EditorSession(true))
+        app.insert_resource(EditorSession(editor))
             .init_resource::<PhysicsSettings>()
             .init_resource::<PhysicsCommands>()
             .add_plugins((
@@ -1136,13 +1157,85 @@ mod tests {
                 TransformPlugin,
                 AssetPlugin::default(),
                 bevy::mesh::MeshPlugin,
-                OriginsPhysicsPlugin,
+                OriginsPhysicsPlugin::Scene,
             ))
             .configure_sets(Update, (PhysicsSet::Sync, PhysicsSet::Writeback).chain())
             .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_millis(20),
             ));
         app.finish();
+        app
+    }
+
+    #[test]
+    fn ordinary_scene_runs_without_an_origins_session_clock() {
+        let mut app = scene_app(false);
+        app.insert_resource(PhysicsSettings {
+            loading: false,
+            paused: false,
+            gravity: Vec3::NEG_Y * 10.,
+            ..default()
+        });
+        let body = app
+            .world_mut()
+            .spawn((
+                Transform::IDENTITY,
+                RuntimePhysics,
+                PhysicsBodyData {
+                    body_type: PhysicsBodyType::RigidBody,
+                    ..default()
+                },
+                ResolvedCollider::new(ResolvedShape::Sphere { radius: 1.0 }),
+            ))
+            .id();
+        for _ in 0..5 {
+            app.update();
+        }
+        assert!(app.world().get::<LinearVelocity>(body).unwrap().0.y < 0.);
+        app.world_mut().resource_mut::<PhysicsSettings>().paused = true;
+        app.update();
+        assert!(app.world().resource::<Time<Physics>>().is_paused());
+    }
+
+    #[test]
+    fn editing_a_child_shape_keeps_its_scale_in_physics_queries() {
+        let mut app = scene_app(true);
+        let parent = app
+            .world_mut()
+            .spawn((
+                Transform::IDENTITY,
+                RuntimePhysics,
+                PhysicsBodyData::static_body(),
+            ))
+            .id();
+        let child = app
+            .world_mut()
+            .spawn((
+                ChildOf(parent),
+                Transform::from_scale(Vec3::splat(2.0)),
+                RuntimePhysics,
+                ResolvedCollider::new(ResolvedShape::Sphere { radius: 1.0 }),
+            ))
+            .id();
+        for _ in 0..3 {
+            app.update();
+        }
+        app.world_mut()
+            .get_mut::<ResolvedCollider>(child)
+            .unwrap()
+            .friction = 0.9;
+        for _ in 0..2 {
+            app.update();
+        }
+        assert!(app.world().get::<ColliderTransform>(child).is_some());
+        let ray = Cast::ray(PhysicsDim::D3, Vec3::Y * 5.0, Vec3::NEG_Y, 10.0);
+        let hit = PhysicsBackends::cast_one(app.world(), ray).unwrap();
+        assert!((hit.distance - 3.0).abs() < 1e-4, "{hit:?}");
+    }
+
+    #[test]
+    fn renzora_queries_see_authored_and_game_colliders_in_the_same_world() {
+        let mut app = scene_app(true);
         let scene = app
             .world_mut()
             .spawn((
@@ -1193,6 +1286,48 @@ mod tests {
     }
 
     #[test]
+    fn authored_trigger_is_queryable_but_never_a_floor_for_gameplay() {
+        use crate::environment::{SceneSensors, actor_solids, player_solids, solids};
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = scene_app(true);
+        let mut shape = ResolvedCollider::new(ResolvedShape::Sphere { radius: 1.0 });
+        shape.sensor = true;
+        let trigger = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(0., 3., 0.),
+                RuntimePhysics,
+                PhysicsBodyData::static_body(),
+                shape,
+            ))
+            .id();
+        let floor = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, RigidBody::Static, Collider::sphere(1.0)))
+            .id();
+        for _ in 0..3 {
+            app.update();
+        }
+        let from = Vec3::Y * 6.;
+        let mut ray = Cast::ray(PhysicsDim::D3, from, Vec3::NEG_Y, 10.);
+        ray.include_sensors = true;
+        assert_eq!(PhysicsBackends::cast_one(app.world(), ray).unwrap().entity, trigger);
+        app.world_mut()
+            .run_system_once(move |sensors: SceneSensors, spatial: SpatialQuery| {
+                for filter in [
+                    player_solids(&sensors),
+                    actor_solids(&sensors),
+                    solids(&sensors),
+                ] {
+                    let hit = spatial.cast_ray(from, Dir3::NEG_Y, 10., false, &filter).unwrap();
+                    assert_eq!(hit.entity, floor);
+                }
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn backend_owns_only_the_3d_world_and_its_runtime_components() {
         let mut app = App::new();
         app.add_physics_backend(Avian3dBackend);
@@ -1201,6 +1336,32 @@ mod tests {
         assert!(backends.selected(PhysicsDim::D2).is_none());
         assert!(backends.is_runtime_type(std::any::type_name::<RigidBody>()));
         assert!(!backends.is_runtime_type(std::any::type_name::<PhysicsBodyData>()));
+    }
+
+    #[test]
+    fn simulate_waits_for_baked_collision_even_when_unpaused_early() {
+        let mut app = App::new();
+        app.init_resource::<Time<Physics>>()
+            .init_resource::<SubstepCount>()
+            .insert_resource(PhysicsSettings {
+                loading: false,
+                paused: false,
+                ..default()
+            })
+            .insert_resource(State::new(crate::GameState::Loading))
+            .add_systems(PreUpdate, apply_settings);
+        app.world_mut().spawn(crate::renzora::LevelPreview);
+        app.update();
+        assert!(app.world().resource::<Time<Physics>>().is_paused());
+        app.insert_resource(State::new(crate::GameState::StartingSession));
+        app.update();
+        assert!(app.world().resource::<Time<Physics>>().is_paused());
+        let floor = app.world_mut().spawn(crate::assets::WorldCollider).id();
+        app.update();
+        assert!(!app.world().resource::<Time<Physics>>().is_paused());
+        app.world_mut().despawn(floor);
+        app.update();
+        assert!(app.world().resource::<Time<Physics>>().is_paused());
     }
 
     #[test]

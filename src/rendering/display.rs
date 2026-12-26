@@ -201,7 +201,7 @@ impl SpecializedRenderPipeline for DisplayPipeline {
 }
 
 #[derive(Component)]
-struct PreparedDisplay {
+pub(super) struct PreparedDisplay {
     film: NativeFilmView,
     output_pipeline: CachedRenderPipelineId,
     output_groups: [(TextureViewId, BindGroup); 2],

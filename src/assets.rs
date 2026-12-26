@@ -213,7 +213,7 @@ impl Plugin for GameAssetsPlugin {
             .add_systems(Update, asset_failures)
             .add_systems(
                 Update,
-                (poll_definition::<true>, finish_load::<true>)
+                (poll_definition, finish_load)
                     .chain()
                     .run_if(in_state(GameState::Loading)),
             );
@@ -222,12 +222,13 @@ impl Plugin for GameAssetsPlugin {
 
 #[cfg(feature = "renzora")]
 pub(crate) fn install_preview(app: &mut App) {
-    app.add_systems(
+    // Simulate and path validation share the same hidden terrain as Play.
+    app.add_observer(scene_ready).add_systems(
         Update,
         (
             begin_load.run_if(resource_added::<LaunchOptions>),
-            poll_definition::<false>,
-            finish_load::<false>,
+            poll_definition,
+            finish_load,
         )
             .chain()
             .run_if(resource_exists::<LaunchOptions>)
@@ -245,6 +246,19 @@ struct DefinitionTask(
         crate::rendering::model_lighting::ModelLightingSource,
     )>,
 );
+
+/// Drop map-owned buffers and in-flight work even when the next tab is empty.
+pub(crate) fn release_world(commands: &mut Commands) {
+    commands.remove_resource::<crate::rendering::reflection::ReflectionWorld>();
+    commands.remove_resource::<crate::rendering::fog::WorldFogDefinition>();
+    commands.remove_resource::<crate::rendering::model_lighting::ModelLightingSource>();
+    commands.remove_resource::<crate::rendering::world::WorldWaterLighting>();
+    commands.remove_resource::<crate::rendering::native_effect::NativeOutdoorMap>();
+    commands.remove_resource::<DefinitionTask>();
+    commands.remove_resource::<crate::rendering::culling::VisibilityWorld>();
+    commands.remove_resource::<crate::native_fx::decal::World>();
+    commands.remove_resource::<crate::native_fx::lighting::Source>();
+}
 
 pub(crate) fn begin_load(
     mut commands: Commands,
@@ -264,12 +278,7 @@ pub(crate) fn begin_load(
     for root in &roots {
         commands.entity(root).despawn();
     }
-    commands.remove_resource::<crate::rendering::reflection::ReflectionWorld>();
-    commands.remove_resource::<crate::rendering::fog::WorldFogDefinition>();
-    commands.remove_resource::<crate::rendering::model_lighting::ModelLightingSource>();
-    commands.remove_resource::<crate::rendering::world::WorldWaterLighting>();
-    commands.remove_resource::<crate::rendering::native_effect::NativeOutdoorMap>();
-    commands.remove_resource::<DefinitionTask>();
+    release_world(&mut commands);
     let root = options.asset_root.clone();
     let task = bevy::tasks::IoTaskPool::get().spawn(async move {
         info!("Origins asset root: {}", root.display());
@@ -308,7 +317,7 @@ pub(crate) fn begin_load(
     commands.insert_resource(DefinitionTask(task));
 }
 
-fn poll_definition<const COLLISION: bool>(
+fn poll_definition(
     mut commands: Commands,
     pending: Option<ResMut<DefinitionTask>>,
     server: Res<AssetServer>,
@@ -338,22 +347,7 @@ fn poll_definition<const COLLISION: bool>(
         &sun,
         &definition,
     );
-    if COLLISION {
-        let handle: Handle<WorldAsset> = server
-            .load_builder()
-            .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                settings.load_animations = false;
-                settings.load_meshes = bevy::asset::RenderAssetUsages::MAIN_WORLD;
-                settings.load_materials = bevy::asset::RenderAssetUsages::empty();
-            })
-            .load(definition.collision_scene.clone());
-        commands.spawn((
-            Name::new("Origins map collision"),
-            WorldAssetRoot(handle),
-            MapRoot,
-            Visibility::Hidden,
-        ));
-    }
+    spawn_collision(&mut commands, &server, &definition);
     models.spawn(
         &mut commands,
         &server,
@@ -371,6 +365,23 @@ pub(crate) fn native_scene<'a>(game: &'a GameDefinition, model: &str) -> Option<
         .iter()
         .find(|presentation| presentation.id.0 == actor)
         .and_then(|presentation| presentation.scene.as_ref())
+}
+
+fn spawn_collision(commands: &mut Commands, server: &AssetServer, definition: &GameDefinition) {
+    let handle: Handle<WorldAsset> = server
+        .load_builder()
+        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
+            settings.load_animations = false;
+            settings.load_meshes = bevy::asset::RenderAssetUsages::MAIN_WORLD;
+            settings.load_materials = bevy::asset::RenderAssetUsages::empty();
+        })
+        .load(definition.collision_scene.clone());
+    commands.spawn((
+        Name::new("Origins map collision"),
+        WorldAssetRoot(handle),
+        MapRoot,
+        Visibility::Hidden,
+    ));
 }
 
 fn scene_ready(
@@ -508,16 +519,18 @@ fn asset_failures(mut failures: MessageReader<bevy::asset::UntypedAssetLoadFaile
     }
 }
 
-fn finish_load<const COLLISION: bool>(
+fn finish_load(
     mut commands: Commands,
     roots: Query<(&WorldAssetRoot, Option<&WorldInstance>), With<MapRoot>>,
+    solids: Query<(), With<WorldCollider>>,
     spawner: Res<WorldInstanceSpawner>,
     server: Res<AssetServer>,
     native_worlds: Query<(Entity, &crate::rendering::world::NativeWorldRoot)>,
     native_models: Query<(Entity, &crate::rendering::models::NativeModelsRoot)>,
     mut next: ResMut<NextState<GameState>>,
 ) {
-    if (COLLISION && roots.is_empty())
+    if roots.is_empty()
+        || solids.is_empty()
         || native_worlds.is_empty()
         || native_models.is_empty()
         || native_worlds

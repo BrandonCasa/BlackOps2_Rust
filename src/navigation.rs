@@ -1,3 +1,6 @@
+#[cfg(feature = "renzora")]
+pub mod authoring;
+
 use crate::{
     GameState,
     access::ZoneAccess,

@@ -15,6 +15,11 @@ renzora_origins = { path = ".." }
 renzora_editor_api = { path = "../../api/renzora_editor_api" }
 renzora_project_api = { path = "../../api/renzora_project_api" }
 renzora_scene_api = { path = "../../api/renzora_scene_api" }
+renzora_engine = { path = "../../renzora_engine" }
+renzora_undo = { path = "../../renzora_undo" }
+renzora_shell_api = { path = "../../api/renzora_shell_api" }
+renzora_log_api = { path = "../../api/renzora_log_api" }
+renzora_viewport_api = { path = "../../api/renzora_viewport_api" }
 
 [lints]
 workspace = true

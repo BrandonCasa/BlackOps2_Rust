@@ -262,6 +262,7 @@ pub(crate) fn move_player(
     mut landings: MessageWriter<crate::movement::Landing>,
     #[cfg(feature = "dev-tools")] mut jumps: MessageWriter<crate::movement::Jump>,
     surfaces: Query<&crate::movement::physics::SurfaceFlags>,
+    #[cfg(feature = "renzora")] sensors: crate::environment::SceneSensors,
 ) {
     let prone_edge = std::mem::take(&mut input.prone);
     let (mut jump, fire, melee, reload) = input.take_edges();
@@ -335,7 +336,10 @@ pub(crate) fn move_player(
     let mut collider = collider.clone();
     let tuning = &definition.tuning;
     let dt = time.delta_secs();
-    let filter = crate::environment::player_solids([entity]);
+    let excluded = [entity].into_iter();
+    #[cfg(feature = "renzora")]
+    let excluded = excluded.chain(&sensors);
+    let filter = crate::environment::player_solids(excluded);
     let m = &tuning.mobility;
     mobility.recovery = (mobility.recovery - dt).max(0.);
     mobility.jump_recovery = (mobility.jump_recovery - dt).max(0.);

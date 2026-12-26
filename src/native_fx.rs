@@ -284,6 +284,14 @@ pub(crate) fn install_preview(app: &mut App) {
     install_map_effects(app, GameState::StartingSession);
 }
 
+#[cfg(feature = "renzora")]
+pub(crate) fn release_preview(commands: &mut Commands) {
+    commands.remove_resource::<Catalog>();
+    commands.remove_resource::<decal::Materials>();
+    commands.remove_resource::<material::Materials>();
+    commands.remove_resource::<cloud::Geometry>();
+}
+
 fn install_map_effects(app: &mut App, active: GameState) {
     app.add_systems(
         OnEnter(GameState::StartingSession),
@@ -346,7 +354,10 @@ fn emit_child(
     parent: Entity,
 ) -> Entity {
     commands
-        .spawn((emitter_bundle(name.into(), pose, None), EffectParent(parent)))
+        .spawn((
+            emitter_bundle(name.into(), pose, None),
+            EffectParent(parent),
+        ))
         .id()
 }
 
@@ -474,9 +485,7 @@ fn spawn(
             emitter.elapsed += time.delta_secs();
             if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
                 commands.entity(entity).despawn();
-            } else if viewmodel
-                && let Ok(pose) = transforms.0.compute_global_transform(entity)
-            {
+            } else if viewmodel && let Ok(pose) = transforms.0.compute_global_transform(entity) {
                 emitter.previous = Some(pose.compute_transform());
             }
             continue;
@@ -514,9 +523,9 @@ fn spawn(
         emitter.advance(time.delta_secs());
         if emitter.next.is_empty() {
             let traced_beam = emitter.name == "maps/zombie_tomb/fx_tomb_light_md"
-                && fixtures.iter().any(|(pose, fixture)| {
-                    fixture.matches_beam(pose, parent.translation)
-                });
+                && fixtures
+                    .iter()
+                    .any(|(pose, fixture)| fixture.matches_beam(pose, parent.translation));
             if effect.flags & 1 != 0 {
                 emitter.lighting = lighting
                     .1
@@ -532,9 +541,14 @@ fn spawn(
             for e in &effect.elements {
                 let delay = integer_range(e.delay_ms, &catalog, emitter.seed, 12) * 0.001;
                 let limit = match e.spawn {
-                    _ if traced_beam && e.visuals.iter().flatten().any(|v| {
-                        v.material.as_deref() == Some("gfx_fxt_light_ray_spot")
-                    }) => 0,
+                    _ if traced_beam
+                        && e.visuals
+                            .iter()
+                            .flatten()
+                            .any(|v| v.material.as_deref() == Some("gfx_fxt_light_ray_spot")) =>
+                    {
+                        0
+                    }
                     Spawn::Loop { count, .. } => count,
                     Spawn::Once { count } => {
                         integer_range(count, &catalog, emitter.seed, 13).max(0.) as u32
@@ -551,10 +565,14 @@ fn spawn(
             eye.map(|eye| eye.distance_squared(parent.translation) / (0.0254 * 0.0254));
         for (i, e) in effect.elements.iter().enumerate() {
             // Near-camera refraction can sample outside the scene texture.
-            if emitter.name.starts_with("maps/zombie_tomb/fx_tomb_perk_one_inch_punch")
+            if emitter
+                .name
+                .starts_with("maps/zombie_tomb/fx_tomb_perk_one_inch_punch")
                 && camera_distance.is_some_and(|d| d < 64. * 64.)
                 && e.visuals.iter().flatten().any(|v| {
-                    v.material.as_deref().is_some_and(|name| name.contains("fx_distortion"))
+                    v.material
+                        .as_deref()
+                        .is_some_and(|name| name.contains("fx_distortion"))
                 })
             {
                 emitter.counts[i] = emitter.limits[i];
@@ -1261,11 +1279,12 @@ fn animate(
         }
         let mut pose = *transform;
         let previous_position = pose.translation;
-        pose.translation = p.initial.translation + if e.follows_emitter() {
-            displacement * p.initial.scale + emitter.previous.unwrap().translation
-        } else {
-            displacement
-        };
+        pose.translation = p.initial.translation
+            + if e.follows_emitter() {
+                displacement * p.initial.scale + emitter.previous.unwrap().translation
+            } else {
+                displacement
+            };
         let gravity = e.gravity.sample(channel(&catalog, p.seed, 9)) * 20.32;
         pose.translation.y -= gravity * p.age * p.age * 0.5;
         let uncollided_position = pose.translation;

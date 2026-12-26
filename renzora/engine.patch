@@ -45,6 +45,206 @@ index 6c5e133..9929544 100644
  /// Tracks the last selection processed for auto-view-switching, so the 2D-flip
  /// fires on selection *change* only — same pattern the UI auto-switch uses, but
  /// kept independent so the two systems don't fight over a shared tracker.
+diff --git a/crates/renzora_engine/src/scene_io.rs b/crates/renzora_engine/src/scene_io.rs
+index 624a5f7..3178b4e 100644
+--- a/crates/renzora_engine/src/scene_io.rs
++++ b/crates/renzora_engine/src/scene_io.rs
+@@ -51,7 +51,7 @@ pub use load::{load_current_scene, load_scene, load_scene_from_string};
+ pub use meshes::MeshInstanceLoadFailed;
+ pub use save::{
+     assign_scene_entity_ids, extract_authored, saveable_entities, save_current_scene, save_scene,
+-    serialize_scene_to_string,
++    serialize_scene_to_string, SceneSaveFilters,
+ };
+ pub use snapshot::{snapshot_entity_subtrees, spawn_entities_from_snapshot};
+ 
+diff --git a/crates/renzora_engine/src/scene_io/save.rs b/crates/renzora_engine/src/scene_io/save.rs
+index 9c9e969..bd49423 100644
+--- a/crates/renzora_engine/src/scene_io/save.rs
++++ b/crates/renzora_engine/src/scene_io/save.rs
+@@ -216,6 +216,20 @@ pub(crate) fn is_engine_managed(type_path: &str) -> bool {
+         || type_path == "bevy_render::camera::MipBias"
+ }
+ 
++/// Filters for entities rebuilt from project assets. Apply the same decision to
++/// files, tab snapshots and Simulate, without making generated entities global.
++/// Deletion undo deliberately keeps the complete selected subtree.
++#[derive(Resource, Default)]
++pub struct SceneSaveFilters(pub Vec<fn(&World, &mut Vec<Entity>)>);
++
++fn filter_generated(world: &World, entities: &mut Vec<Entity>) {
++    if let Some(filters) = world.get_resource::<SceneSaveFilters>() {
++        for filter in &filters.0 {
++            filter(world, entities);
++        }
++    }
++}
++
+ /// The entities a save of this world would write: named, and not editor
+ /// chrome, an autoload's, or the generated insides of a model or a nested
+ /// scene.
+@@ -271,6 +285,7 @@ pub fn saveable_entities(world: &mut World) -> Vec<Entity> {
+             true
+         });
+     }
++    filter_generated(world, &mut entities);
+     entities
+ }
+ 
+@@ -366,6 +381,7 @@ pub fn serialize_scene_to_string(world: &mut World) -> Result<String, Box<dyn st
+         }
+     }
+ 
++    filter_generated(world, &mut entities);
+     if entities.is_empty() {
+         return Ok("(entities: {}, resources: {})".to_string());
+     }
+diff --git a/crates/renzora_gizmo/src/drag.rs b/crates/renzora_gizmo/src/drag.rs
+index ada5b36..1eb1107 100644
+--- a/crates/renzora_gizmo/src/drag.rs
++++ b/crates/renzora_gizmo/src/drag.rs
+@@ -124,7 +124,7 @@ pub(crate) fn gizmo_drag(
+     }
+ 
+     let selected_entities = selection.get_all();
+-    if selected_entities.is_empty() {
++    if selected_entities.is_empty() && !borrowed {
+         if gizmo_state.active_axis.is_some() {
+             release_drag_cursor(&mut cursor_options);
+         }
+@@ -356,7 +356,9 @@ pub(crate) fn gizmo_drag(
+         let sum: Vec3 = gizmo_state.drag_starts.iter().map(|(_, t, _, _)| *t).sum();
+         sum / gizmo_state.drag_starts.len() as f32
+     };
+-    let world_center = if selected_entities.is_empty() {
++    let world_center = if borrowed {
++        gizmo_state.drag_pivot
++    } else if selected_entities.is_empty() {
+         center
+     } else {
+         let mut sum = Vec3::ZERO;
+diff --git a/crates/renzora_gizmo/src/hover.rs b/crates/renzora_gizmo/src/hover.rs
+index ed97727..4e750ac 100644
+--- a/crates/renzora_gizmo/src/hover.rs
++++ b/crates/renzora_gizmo/src/hover.rs
+@@ -24,8 +24,12 @@ use crate::{GIZMO_PLANE_SIZE, GIZMO_SIZE};
+ /// [`gizmo_hover_detect`]'s trigger: something is selected, or a handle is
+ /// still marked hovered. With neither, every path through it leaves the
+ /// hovered handle at `None`, where it already is.
+-pub(crate) fn hover_may_change(gizmo_state: Res<GizmoState>, selection: Res<EditorSelection>) -> bool {
+-    gizmo_state.hovered_axis.is_some() || selection.get().is_some()
++pub(crate) fn hover_may_change(
++    gizmo_state: Res<GizmoState>,
++    selection: Res<EditorSelection>,
++    target: Option<Res<renzora_editor_api::GizmoTarget>>,
++) -> bool {
++    gizmo_state.hovered_axis.is_some() || selection.get().is_some() || target.is_some_and(|t| t.engaged())
+ }
+ 
+ pub(crate) fn gizmo_hover_detect(
+@@ -44,11 +48,16 @@ pub(crate) fn gizmo_hover_detect(
+     // The hit-test has to anchor exactly where the handles are drawn, or the
+     // grab area sits somewhere the user cannot see.
+     viewport_settings: Option<Res<ViewportSettings>>,
++    target: Option<Res<renzora_editor_api::GizmoTarget>>,
+ ) {
+     if modal.active {
+         gizmo_state.hovered_axis = None;
+         return;
+     }
++    // Borrowers disable entity picking. Use the same handles as transforms
++    // and drag, even when the selection is empty or somewhere else.
++    let borrowed = target.as_deref().filter(|t| t.engaged());
++    let mode = borrowed.map_or(&*mode, |t| &t.mode);
+     if matches!(*mode, GizmoMode::Select | GizmoMode::None) {
+         gizmo_state.hovered_axis = None;
+         return;
+@@ -58,9 +67,6 @@ pub(crate) fn gizmo_hover_detect(
+     }
+     gizmo_state.hovered_axis = None;
+ 
+-    let Some(selected) = selection.get() else {
+-        return;
+-    };
+     let Some(viewport) = viewport.as_ref() else {
+         return;
+     };
+@@ -74,9 +80,6 @@ pub(crate) fn gizmo_hover_detect(
+     let Ok((cam_gt, projection)) = camera_q.single() else {
+         return;
+     };
+-    let Ok(entity_gt) = transform_q.get(selected) else {
+-        return;
+-    };
+     let Ok(window) = window_q.single() else {
+         return;
+     };
+@@ -88,12 +91,18 @@ pub(crate) fn gizmo_hover_detect(
+         .as_ref()
+         .map(|s| s.gizmo_pivot_bottom)
+         .unwrap_or(true);
+-    let entity_pos = compute_gizmo_pivot(selected, &aabbs, &children_q, entity_gt, pivot_bottom);
++    let (entity_pos, rotation) = if let Some(t) = borrowed {
++        (t.pivot, t.basis)
++    } else {
++        let Some(selected) = selection.get() else { return };
++        let Ok(gt) = transform_q.get(selected) else { return };
++        (compute_gizmo_pivot(selected, &aabbs, &children_q, gt, pivot_bottom), gt.rotation())
++    };
+     let gs = gizmo_state.gizmo_scale.max(0.01);
+     let gizmo_size = GIZMO_SIZE * gs;
+     let threshold = pick_threshold(cam_gt, entity_pos, projection, viewport.screen_size.y);
+     // Same orientation the handles are drawn with, so picking matches visuals.
+-    let basis = gizmo_basis(*space, *mode, entity_gt.rotation());
++    let basis = gizmo_basis(*space, *mode, rotation);
+ 
+     let mut best: Option<(GizmoAxis, f32)> = None;
+ 
+diff --git a/crates/renzora_gizmo/src/lines.rs b/crates/renzora_gizmo/src/lines.rs
+index 928a152..da1b967 100644
+--- a/crates/renzora_gizmo/src/lines.rs
++++ b/crates/renzora_gizmo/src/lines.rs
+@@ -134,6 +134,7 @@ pub(crate) fn draw_line_gizmos(
+     camera_q: Query<&GlobalTransform, With<EditorCamera>>,
+     viewport_settings: Option<Res<ViewportSettings>>,
+     viewports: Option<Res<renzora_viewport_api::Viewports>>,
++    target: Option<Res<renzora_editor_api::GizmoTarget>>,
+ ) {
+     // Modal transforms (G/R/S) take over input — hide the tool-mode handles so
+     // they don't sit under the modal HUD while dragging. The modal *scale* HUD
+@@ -146,17 +147,17 @@ pub(crate) fn draw_line_gizmos(
+         return;
+     }
+ 
+-    let Some(selected) = selection.get() else {
+-        return;
+-    };
+-    let Ok(sel_gt) = transform_q.get(selected) else {
+-        return;
+-    };
+     let pivot_bottom = viewport_settings
+         .as_ref()
+         .map(|s| s.gizmo_pivot_bottom)
+         .unwrap_or(true);
+-    let pos = compute_gizmo_pivot(selected, &aabbs, &children_q, sel_gt, pivot_bottom);
++    let (mode, pos, sel_rot) = if let Some(t) = target.as_deref().filter(|t| t.engaged()) {
++        (&t.mode, t.pivot, t.basis)
++    } else {
++        let Some(selected) = selection.get() else { return };
++        let Ok(gt) = transform_q.get(selected) else { return };
++        (&*mode, compute_gizmo_pivot(selected, &aabbs, &children_q, gt, pivot_bottom), gt.rotation())
++    };
+ 
+     if matches!(*mode, GizmoMode::Select | GizmoMode::None) {
+         return;
+@@ -164,7 +165,6 @@ pub(crate) fn draw_line_gizmos(
+ 
+     // The handle basis is resolved per slot below (each viewport can be in a
+     // different Local/World space); keep the object's world rotation here.
+-    let sel_rot = sel_gt.rotation();
+     let slot_space = |i: usize| -> GizmoSpace {
+         let local = vp_space
+             .as_ref()
 diff --git a/crates/renzora_rmip/src/bake.rs b/crates/renzora_rmip/src/bake.rs
 index bc97e40..56e50e2 100644
 --- a/crates/renzora_rmip/src/bake.rs
@@ -347,7 +547,7 @@ index 4d5dfc6..97bc91f 100644
      let (rect, shown) = match surface {
          Some((node, transform, _)) if tab_shown => {
 diff --git a/crates/renzora_viewport/src/play_mode.rs b/crates/renzora_viewport/src/play_mode.rs
-index bb3b8ee..c5a2135 100644
+index bb3b8ee..fa6c698 100644
 --- a/crates/renzora_viewport/src/play_mode.rs
 +++ b/crates/renzora_viewport/src/play_mode.rs
 @@ -139,6 +139,9 @@ pub fn handle_play_mode_transitions(world: &mut World) {
@@ -369,6 +569,74 @@ index bb3b8ee..c5a2135 100644
                  runtime.add_companions(server);
              }
              if embed_parent.is_some() {
+@@ -252,8 +255,8 @@ fn stop_simulate(world: &mut World) {
+     renzora_log_api::console_info("PlayMode", "Simulation stopped; scene restored");
+ }
+ 
+-/// Bring the Game panel to the front, adding it beside the viewport when the
+-/// layout doesn't have one, so the game is on screen when it starts.
++/// Hosts without the editor shell bring Game to the front themselves, adding
++/// it beside the viewport when the layout doesn't have one.
+ ///
+ /// Adding the tab must also arm [`DockDirty`](renzora_ui::dock::DockDirty).
+ /// Without it the tree said the Game tab was the active one while the UI was
+@@ -264,6 +267,14 @@ fn show_game_panel(world: &mut World) {
+     use crate::game_panel::GAME_PANEL_ID;
+     use renzora_ui::dock::{Dock, DockDirty, FixedDock, FocusPanelRequest};
+ 
++    // The shell owns the workspaces. Its play_focus system sets the original
++    // layout aside, shows Game alone through restarts, then restores it on
++    // Stop or child exit. Selecting or inserting Game here races that snapshot
++    // and can leave Game selected in the saved editing layout.
++    if world.contains_resource::<renzora_ui::workspace::WorkspaceSwitch>() {
++        return;
++    }
++
+     let present = world
+         .get_resource::<Dock>()
+         .is_some_and(|d| d.tree.contains_panel(GAME_PANEL_ID))
+@@ -335,8 +346,40 @@ impl PlaySession {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::PlaySession;
++    use super::{show_game_panel, PlaySession};
++    use bevy::prelude::World;
+     use renzora_project_api::{NetworkProjectConfig, PlayNetworkMode};
++    use renzora_ui::dock::{Dock, DockDirty, DockTree, FocusPanelRequest};
++    use renzora_ui::workspace::WorkspaceSwitch;
++
++    #[test]
++    fn embedded_play_leaves_the_shells_editing_layout_intact() {
++        let mut world = World::new();
++        world.init_resource::<WorkspaceSwitch>();
++        world.init_resource::<DockDirty>();
++        world.init_resource::<FocusPanelRequest>();
++        for tree in [
++            DockTree::tabs(&["viewport", "game"]),
++            DockTree::tabs(&["code_editor", "viewport", "game"]),
++            DockTree::leaf("viewport"),
++            DockTree::leaf("game"),
++        ] {
++            world.insert_resource(Dock { tree: tree.clone() });
++            show_game_panel(&mut world);
++            assert_eq!(world.resource::<Dock>().tree, tree);
++            assert!(world.resource::<FocusPanelRequest>().0.is_none());
++            assert!(!world.resource::<DockDirty>().0);
++        }
++    }
++
++    #[test]
++    fn embedded_play_without_workspaces_still_requests_the_game_tab() {
++        let mut world = World::new();
++        world.init_resource::<FocusPanelRequest>();
++        world.insert_resource(Dock { tree: DockTree::tabs(&["viewport", "game"]) });
++        show_game_panel(&mut world);
++        assert_eq!(world.resource::<FocusPanelRequest>().0.as_deref(), Some("game"));
++    }
+ 
+     #[test]
+     fn play_sessions() {
 diff --git a/crates/shared/renzora_dylib/Cargo.toml b/crates/shared/renzora_dylib/Cargo.toml
 index 828d28e..09af55e 100644
 --- a/crates/shared/renzora_dylib/Cargo.toml

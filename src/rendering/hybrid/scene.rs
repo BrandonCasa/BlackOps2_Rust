@@ -19,7 +19,7 @@ use super::{
 use crate::rendering::{
     native::{NativeWorldGeometry, PreparedNativeGeometry},
     native_model::NativeModelMaterial,
-    world::{EditedPlacement, source_frame},
+    world::{EditedPlacement, NativeCopy, source_frame},
 };
 
 pub(super) fn install(render: &mut SubApp) {
@@ -40,7 +40,7 @@ pub(super) fn install(render: &mut SubApp) {
 // same first index in a shorter BLAS after an edit.
 type MeshId = (AssetId<NativeWorldGeometry>, u32, usize, usize);
 
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 pub(in crate::rendering) struct BspRaySurface {
     owner: Entity,
     slot: usize,
@@ -335,7 +335,11 @@ fn rows(matrix: Mat4) -> [f32; 12] {
     std::array::from_fn(|i| matrix[i])
 }
 
-type SurfaceEdit = (usize, Option<[f32; 12]>);
+struct SurfaceEdit {
+    slot: usize,
+    pose: Option<[f32; 12]>,
+    copy: bool,
+}
 
 impl RigidScene {
     /// Split only at edited surfaces. A hidden surface keeps its BLAS cached
@@ -360,11 +364,19 @@ impl RigidScene {
                 self.instances.push((key, rows));
             }
         };
-        edits.sort_unstable_by_key(|(slot, _)| *slot);
+        edits.sort_unstable_by_key(|edit| edit.slot);
         let mut start = 0;
-        for &(slot, pose) in edits.iter() {
+        for group in edits.chunk_by(|a, b| a.slot == b.slot) {
+            let slot = group[0].slot;
             batch(start..slot, transform);
-            batch(slot..slot + 1, pose);
+            // A copy adds a new instance of the same BLAS. Only an explicit
+            // override of the source replaces the original ray instance.
+            if group.iter().all(|edit| edit.copy) {
+                batch(slot..slot + 1, transform);
+            }
+            for edit in group {
+                batch(slot..slot + 1, edit.pose);
+            }
             start = slot + 1;
         }
         batch(start..geometry.0.surfaces.len(), transform);
@@ -379,6 +391,7 @@ fn extract(
             Ref<GlobalTransform>,
             Ref<InheritedVisibility>,
             Ref<EditedPlacement>,
+            Has<NativeCopy>,
         )>,
     >,
     changed: Extract<
@@ -399,7 +412,7 @@ fn extract(
     if rigid.owners == owners.iter().len()
         && rigid.edits == edits.iter().len()
         && changed.is_empty()
-        && !edits.iter().any(|(_, pose, visible, marker)| {
+        && !edits.iter().any(|(_, pose, visible, marker, _)| {
             pose.is_changed() || visible.is_changed() || marker.is_added()
         })
     {
@@ -410,7 +423,7 @@ fn extract(
     rigid.meshes.clear();
     rigid.instances.clear();
     let mut overrides = HashMap::<Entity, Vec<SurfaceEdit>>::default();
-    for (surface, transform, visibility, _) in &edits {
+    for (surface, transform, visibility, _, copy) in &edits {
         // Unlike the parent, a BSP surface's transform already includes the
         // source coordinate frame.
         let pose = (visibility.get() && transform.affine().matrix3.determinant() != 0.0)
@@ -418,7 +431,11 @@ fn extract(
         overrides
             .entry(surface.owner)
             .or_default()
-            .push((surface.slot, pose));
+            .push(SurfaceEdit {
+                slot: surface.slot,
+                pose,
+                copy,
+            });
     }
     let frame = source_frame();
     for (entity, geometry, transform, visibility) in &owners {
@@ -760,6 +777,14 @@ pub(super) fn build(
 mod tests {
     use super::*;
 
+    fn source(slot: usize, pose: Option<[f32; 12]>) -> SurfaceEdit {
+        SurfaceEdit {
+            slot,
+            pose,
+            copy: false,
+        }
+    }
+
     #[test]
     fn bsp_edits_split_only_the_selected_instances_and_reuse_their_geometry() {
         let mut mesh = Mesh::new(default());
@@ -786,7 +811,7 @@ mod tests {
         edited.append(
             &geometry,
             Some(original),
-            &mut [(2, None), (0, Some(moved))],
+            &mut [source(2, None), source(0, Some(moved))],
         );
         assert_eq!(edited.meshes.len(), 4);
         assert!(!edited.meshes.contains_key(&clean.instances[0].0));
@@ -805,7 +830,7 @@ mod tests {
         revealed.append(
             &geometry,
             Some(original),
-            &mut [(0, Some(original)), (2, Some(moved))],
+            &mut [source(0, Some(original)), source(2, Some(moved))],
         );
         assert_eq!(revealed.instances.len(), 4);
         assert!(
@@ -814,5 +839,36 @@ mod tests {
                 .keys()
                 .all(|key| edited.meshes.contains_key(key))
         );
+    }
+
+    #[test]
+    fn bsp_copies_share_a_single_blas_and_hide_independently_of_the_source() {
+        let mut mesh = Mesh::new(default());
+        mesh.world_surface(&[0; 108], &[0, 0, 1, 0, 2, 0], 0, 0, 3, None);
+        let geometry = mesh.finish().unwrap();
+        let original = rows(source_frame());
+        let moved = rows(Mat4::from_translation(Vec3::X) * source_frame());
+        let copy = |pose| SurfaceEdit {
+            slot: 0,
+            pose,
+            copy: true,
+        };
+        let mut scene = RigidScene::default();
+        scene.append(
+            &geometry,
+            Some(original),
+            &mut [copy(Some(moved)), copy(None)],
+        );
+        assert_eq!(scene.meshes.len(), 1);
+        let key = scene.instances[0].0;
+        assert_eq!(scene.instances, [(key, original), (key, moved)]);
+
+        let mut scene = RigidScene::default();
+        scene.append(
+            &geometry,
+            Some(original),
+            &mut [copy(Some(moved)), source(0, None)],
+        );
+        assert_eq!(scene.instances, [(key, moved)]);
     }
 }

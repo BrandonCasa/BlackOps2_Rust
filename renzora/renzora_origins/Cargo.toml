@@ -36,8 +36,9 @@ log = "0.4"
 tracing = "0.1"
 interprocess = { version = "2.4", optional = true }
 
-[dev-dependencies]
 renzora_bsn = { path = "../renzora_bsn" }
+
+[dev-dependencies]
 renzora_svg = { path = "../renzora_svg" }
 
 [lints]

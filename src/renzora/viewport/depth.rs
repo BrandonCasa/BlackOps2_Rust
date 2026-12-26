@@ -9,7 +9,7 @@ use bevy::{
     core_pipeline::{Core3dSystems, FullscreenShader, schedule::Core3d},
     prelude::*,
     render::{
-        RenderApp, RenderStartup,
+        Render, RenderApp, RenderStartup, RenderSystems,
         camera::ExtractedCamera,
         extract_component::ExtractComponentPlugin,
         render_resource::{
@@ -26,6 +26,8 @@ pub(super) fn install(app: &mut App) {
     let shader = load_embedded_asset!(app, "depth.wesl");
     app.add_plugins(ExtractComponentPlugin::<SavedOutput>::default())
         .sub_app_mut(RenderApp)
+        .init_resource::<Inputs>()
+        .add_systems(Render, release_depth.in_set(RenderSystems::PrepareViews))
         .add_systems(
             RenderStartup,
             move |mut commands: Commands,
@@ -73,10 +75,21 @@ struct DepthPipeline {
     pipeline: CachedRenderPipelineId,
 }
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 struct Inputs {
     mapping: UniformBuffer<Vec4>,
     group: Option<(TextureViewId, BindGroup)>,
+}
+
+// A bind group owns its texture even after the native camera has gone idle.
+// The per-view transfer pass is skipped in that case, so clean up separately.
+fn release_depth(
+    level: Query<(), (With<NativeRenderView>, With<ExtractedCamera>)>,
+    mut inputs: ResMut<Inputs>,
+) {
+    if inputs.group.is_some() && level.is_empty() {
+        inputs.group = None;
+    }
 }
 
 fn transfer(
@@ -93,7 +106,7 @@ fn transfer(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut inputs: Local<Inputs>,
+    mut inputs: ResMut<Inputs>,
     mut context: RenderContext,
 ) {
     let (destination, dst_view, msaa) = editor.into_inner();

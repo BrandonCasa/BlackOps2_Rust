@@ -1,5 +1,5 @@
-//! CPU triangles for the editor's SimplifiedMesh ray casts. Rendering continues
-//! to use the native packed geometry and draw ranges.
+//! CPU triangles for editor picking and authored mesh colliders. Rendering
+//! continues to use the native packed geometry and draw ranges.
 use super::{
     models::{NativeModelsRoot, StaticModelInstance},
     native::{NativeWorldGeometry, NativeWorldSurface},
@@ -17,6 +17,33 @@ use bevy::{
 #[derive(Resource, Default)]
 pub(crate) struct PickingGeometry(HashMap<AssetId<NativeWorldGeometry>, NativeWorldGeometry>);
 
+impl PickingGeometry {
+    /// Share the packed streams until the requested meshes have been decoded.
+    /// Neither the vertex bytes nor the indices are copied here.
+    pub(crate) fn capture(&mut self, geometries: &Assets<NativeWorldGeometry>) {
+        self.0.retain(|id, _| geometries.contains(*id));
+        for (id, geometry) in geometries.iter() {
+            if !geometry.primary.is_empty() {
+                self.0.insert(
+                    id,
+                    NativeWorldGeometry {
+                        primary: geometry.primary.clone(),
+                        indices: geometry.indices.clone(),
+                        vertex_stride: geometry.vertex_stride,
+                        auxiliary: Vec::new(),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Once every proxy has a CPU mesh, the catalog owns those handles
+    /// through individual edits and undo. Drop our temporary stream references.
+    pub(crate) fn release(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// Native extraction takes the streams out of Assets after the first frame.
 /// Retain shared references to the two streams needed by the editor only.
 pub(crate) fn retain_geometry(
@@ -27,27 +54,14 @@ pub(crate) fn retain_geometry(
 ) {
     if worlds.is_empty() && models.is_empty() {
         if !cache.0.is_empty() {
-            cache.0.clear();
+            cache.release();
         }
         return;
     }
     if !worlds.iter().any(|root| root.is_added()) && !models.iter().any(|root| root.is_added()) {
         return;
     }
-    cache.0.retain(|id, _| geometries.contains(*id));
-    for (id, geometry) in geometries.iter() {
-        if !geometry.primary.is_empty() {
-            cache.0.insert(
-                id,
-                NativeWorldGeometry {
-                    primary: geometry.primary.clone(),
-                    indices: geometry.indices.clone(),
-                    vertex_stride: geometry.vertex_stride,
-                    auxiliary: Vec::new(),
-                },
-            );
-        }
-    }
+    cache.capture(&geometries);
 }
 
 /// The caller can share this mesh between all placements of a model.
@@ -157,6 +171,19 @@ mod tests {
         assert_eq!(positions[3], [0., crate::assets::SOURCE_UNIT_METERS, 0.]);
         let indices: Vec<_> = mesh.indices().unwrap().iter().collect();
         assert_eq!(indices, [0, 1, 2, 2, 1, 0, 3, 4, 5]);
+    }
+
+    #[test]
+    fn releasing_the_staging_cache_keeps_only_the_decoded_pick_mesh() {
+        let id = AssetId::default();
+        let source = geometry(32, 0);
+        let weak = std::sync::Arc::downgrade(&source.primary);
+        let mut staging = PickingGeometry::default();
+        staging.0.insert(id, source);
+        let mesh = triangles(&staging.0[&id], [(0, 0, 3)], Vec3::ZERO);
+        staging.release();
+        assert!(weak.upgrade().is_none());
+        assert_eq!(mesh.count_vertices(), 3);
     }
 
     #[test]

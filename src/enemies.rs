@@ -1090,7 +1090,12 @@ pub(crate) fn lifecycle(
     mut impacts: ResMut<crate::damage::DamageQueue>,
     mut barriers: ResMut<crate::barriers::Barriers>,
     goals: Query<(&EnemyGoal, Option<&crate::buildables::ShieldAggro>)>,
+    #[cfg(feature = "renzora")] sensors: crate::environment::SceneSensors,
 ) {
+    #[cfg(feature = "renzora")]
+    let triggers = || sensors.iter();
+    #[cfg(not(feature = "renzora"))]
+    let triggers = std::iter::empty::<Entity>;
     let (effects, mut session) = effects;
     let (player_entity, player_transform, health, player_state) = player.into_inner();
     let targetable = health.state() == LifeState::Standing && effects.zombie_blood <= 0.;
@@ -1123,7 +1128,7 @@ pub(crate) fn lifecycle(
             continue;
         }
         let landing_position = |shape: &Collider, end: Vec3, half_height: f32, wait: f32| {
-            let filter = crate::environment::actor_solids([entity]);
+            let filter = crate::environment::actor_solids([entity].into_iter().chain(triggers()));
             let occupied = |p: Vec3| {
                 positions.iter().any(|(_, point)| {
                     (point - p).xz().length_squared() < 0.49 && (point.y - p.y).abs() < 1.
@@ -1142,7 +1147,9 @@ pub(crate) fn lifecycle(
                 end,
                 half_height,
                 &filter,
-                &crate::environment::actor_solids([entity, player_entity]),
+                &crate::environment::actor_solids(
+                    [entity, player_entity].into_iter().chain(triggers()),
+                ),
                 &navigation,
                 &access,
                 &occupied,
@@ -1510,8 +1517,9 @@ pub(crate) fn lifecycle(
                 |l| l.position,
             )
         };
-        let filter =
-            crate::environment::solids([entity, player_entity].into_iter().chain(shield_target));
+        let filter = crate::environment::solids(
+            [entity, player_entity].into_iter().chain(shield_target).chain(triggers()),
+        );
         let visible = |from: Vec3, to: Vec3| {
             let delta = to - from;
             Dir3::new(delta).ok().is_some_and(|d| {
@@ -1668,7 +1676,8 @@ pub(crate) fn lifecycle(
                         let world = crate::environment::actor_solids(
                             [entity, player_entity]
                                 .into_iter()
-                                .chain(positions.iter().map(|(e, _)| *e)),
+                                .chain(positions.iter().map(|(e, _)| *e))
+                                .chain(triggers()),
                         );
                         crate::navigation::blocked_walk_turn(
                             &query,
@@ -1874,7 +1883,8 @@ pub(crate) fn lifecycle(
                         let ground = crate::environment::actor_solids(
                             [entity, player_entity]
                                 .into_iter()
-                                .chain(positions.iter().map(|(other, _)| *other)),
+                                .chain(positions.iter().map(|(other, _)| *other))
+                                .chain(triggers()),
                         );
                         motion.ground_endpoints(
                             transform.translation,
@@ -1988,7 +1998,7 @@ pub(crate) fn lifecycle(
         } else if moving && direction != Vec3::ZERO {
             transform.rotation = Quat::from_rotation_y((-direction.z).atan2(direction.x));
         }
-        let filter = crate::environment::actor_solids([entity]);
+        let filter = crate::environment::actor_solids([entity].into_iter().chain(triggers()));
         let grounded = actor_grounded(
             &slide,
             shape,

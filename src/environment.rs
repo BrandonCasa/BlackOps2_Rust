@@ -38,6 +38,17 @@ pub struct VolumeDefinition {
     #[serde(default)]
     pub surface_flags: Vec<u32>,
 }
+/// Avian spatial casts include sensors even when their physical response is
+/// disabled. Ignore authored triggers for movement and sight only, preserving
+/// their collision masks for Renzora overlap queries and contact events.
+#[cfg(feature = "renzora")]
+pub(crate) type SceneSensors<'w, 's> = Query<
+    'w,
+    's,
+    Entity,
+    (With<Sensor>, With<renzora_physics_api::physics::RuntimePhysics>),
+>;
+
 pub fn solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQueryFilter {
     SpatialQueryFilter::from_mask(LayerMask::DEFAULT).with_excluded_entities(excluded)
 }

@@ -73,6 +73,7 @@ mod run_log;
 #[cfg(feature = "renzora")]
 pub use renzora::{
     LevelPreview, MapGroup, OriginsPlugin, PlayerStart, SourceMesh, configure_renderer, is_origins,
+    preview, retain_authored,
 };
 
 #[cfg(not(feature = "renzora"))]

@@ -321,6 +321,7 @@ struct ModelDraws {
 }
 
 #[derive(Component)]
+#[cfg_attr(feature = "renzora", derive(Clone))]
 pub(crate) struct StaticModelInstance {
     pub(crate) source_index: u32,
     #[cfg(feature = "renzora")]
@@ -339,6 +340,35 @@ pub(crate) struct StaticModelInstance {
 }
 
 impl StaticModelInstance {
+    /// The model, geometry, materials and vertex lighting are immutable. Only
+    /// the draw entities and their current LOD belong to the new placement.
+    #[cfg(feature = "renzora")]
+    pub(super) fn duplicate_surfaces(&mut self, world: &mut World, owner: Entity) {
+        let frame = Transform::from_matrix(source_frame());
+        for entity in &mut self.surfaces {
+            let mut draw = world
+                .get::<NativeModelSurface>(*entity)
+                .expect("model draw")
+                .clone();
+            draw.placement = owner;
+            let lighting = *world
+                .get::<WorldSurfaceLighting>(*entity)
+                .expect("model lighting");
+            let copy = world
+                .spawn((
+                    ChildOf(owner),
+                    frame,
+                    Visibility::Inherited,
+                    self.model.bounds,
+                    lighting,
+                    draw,
+                ))
+                .id();
+            super::world::copy_draw_layers(world, *entity, copy);
+            *entity = copy;
+        }
+    }
+
     /// In the same local source coordinates as the child draw surfaces.
     pub(crate) fn bounds(&self) -> Aabb {
         self.model.bounds
@@ -600,7 +630,7 @@ impl LoadedModels {
             let model = models[placement.model.as_str()][&placement.reflection_probe_index].clone();
             let pose = placement.transform();
             let fixture = super::hybrid::enabled()
-                .then(|| super::hybrid::Fixture::for_model(&placement.model))
+                .then(|| super::hybrid::Fixture::for_model(&placement.model, pose))
                 .flatten();
             let owner = commands
                 .spawn((
@@ -764,15 +794,8 @@ mod tests {
     use super::*;
     use crate::rendering::{GameCamera, culling::SourceVisibility};
 
-    #[test]
-    fn stationary_camera_updates_prop_lod_on_placement_drag_and_undo() {
-        let mut app = App::new();
-        app.init_resource::<SourceVisibility>()
-            .add_systems(Update, select_lods);
-        app.world_mut()
-            .spawn((GameCamera, Camera::default(), GlobalTransform::IDENTITY));
-        app.world_mut().spawn(NativeModelsRoot { images: vec![] });
-        let instance = StaticModelInstance {
+    fn test_instance() -> StaticModelInstance {
+        StaticModelInstance {
             source_index: 0,
             #[cfg(feature = "renzora")]
             source_pose: Transform::IDENTITY,
@@ -798,7 +821,93 @@ mod tests {
             visibility: 0,
             surfaces: vec![],
             selected: None,
+        }
+    }
+
+    #[cfg(feature = "renzora")]
+    #[test]
+    fn duplicate_uses_shared_geometry_but_owns_its_draw_and_lod() {
+        use crate::rendering::world::{NativeCopy, duplicate_draw};
+        let mut world = World::new();
+        let root = world.spawn(Transform::IDENTITY).id();
+        let source = world
+            .spawn((
+                ChildOf(root),
+                Transform::IDENTITY,
+                crate::assets::StaticPropRoot,
+            ))
+            .id();
+        let mut instance = test_instance();
+        instance.selected = Some(0);
+        let surface = BoundSurface {
+            pass: NativeWorldPass::Opaque,
+            material_draw_surf: 0,
+            base_vert_index: 0,
+            material: default(),
+            state: NativeWorldState {
+                blend: None,
+                alpha_cutoff: 0,
+                depth_compare: wgpu::CompareFunction::Always,
+                depth_write: true,
+                polygon_offset: 0,
+                cull_mode: None,
+                front_face: wgpu::FrontFace::Ccw,
+                color_write: wgpu::ColorWrites::ALL,
+            },
+            vertex_byte_offset: 0,
+            first_index: 0,
+            index_count: 3,
         };
+        let draw = world
+            .spawn((
+                ChildOf(source),
+                instance.surface(source, 0, &surface),
+                WorldSurfaceLighting([Vec4::ONE; 3]),
+            ))
+            .id();
+        instance.surfaces.push(draw);
+        world.entity_mut(source).insert(instance);
+        let copy = duplicate_draw(&mut world.commands(), source);
+        let pose = Transform::from_xyz(2., 3., 4.);
+        world.commands().entity(copy).insert(pose);
+        world.flush();
+        let original = world.get::<StaticModelInstance>(source).unwrap();
+        let duplicate = world.get::<StaticModelInstance>(copy).unwrap();
+        assert!(Arc::ptr_eq(&original.model, &duplicate.model));
+        assert!(world.get::<NativeCopy>(copy).is_some());
+        assert!(world.get::<EditedPlacement>(copy).is_some());
+        assert!(world.get::<crate::assets::StaticPropRoot>(copy).is_none());
+        assert_eq!(world.get::<ChildOf>(copy).unwrap().parent(), root);
+        assert_eq!(world.get::<Transform>(copy), Some(&pose));
+        let child = duplicate.surfaces[0];
+        assert_ne!(child, draw);
+        assert_eq!(world.get::<ChildOf>(child).unwrap().parent(), copy);
+        assert_eq!(
+            world.get::<NativeModelSurface>(child).unwrap().placement,
+            copy
+        );
+        world.get_mut::<StaticModelInstance>(copy).unwrap().selected = None;
+        assert_eq!(
+            world.get::<StaticModelInstance>(source).unwrap().selected,
+            Some(0)
+        );
+        world.entity_mut(copy).despawn();
+        assert!(world.get_entity(child).is_err());
+        assert_eq!(
+            world.get::<NativeModelSurface>(draw).unwrap().placement,
+            source
+        );
+    }
+
+    #[test]
+    fn stationary_camera_updates_prop_lod_on_placement_drag_and_undo() {
+        let mut app = App::new();
+        app.init_resource::<SourceVisibility>()
+            .add_systems(Update, select_lods);
+        app.world_mut()
+            .spawn((GameCamera, Camera::default(), GlobalTransform::IDENTITY));
+        app.world_mut().spawn(NativeModelsRoot { images: vec![] });
+        let instance = test_instance();
         let owner = app
             .world_mut()
             .spawn((instance, GlobalTransform::IDENTITY))

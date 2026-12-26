@@ -6,6 +6,8 @@ mod dlss;
 pub(crate) use dlss::{GraphicsSupport, reset_history};
 pub(crate) mod fog;
 pub(crate) mod frame;
+#[cfg(feature = "renzora")]
+mod history;
 pub(crate) mod hybrid;
 pub(crate) mod light_grid;
 pub(crate) mod lighting;
@@ -79,6 +81,7 @@ impl Plugin for WorldRenderingPlugin {
             .resource::<renzora_project_api::EditorSession>()
             .is_editor()
         {
+            history::install(app);
             app.init_resource::<picking::PickingGeometry>()
                 .add_systems(PostUpdate, picking::retain_geometry);
         }

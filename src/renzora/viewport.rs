@@ -42,6 +42,7 @@ pub(super) fn install(app: &mut App) {
         .init_asset::<rendering::animated_models::AnimatedModel>()
         .add_plugins((origins_dlss::DlssPlugin, rendering::WorldRenderingPlugin))
         .init_resource::<ViewportRedrawDemand>()
+        .add_observer(isolate_collision_scene)
         .add_systems(PreUpdate, (level_changed, redraw_level))
         .add_systems(
             PostUpdate,
@@ -60,11 +61,15 @@ pub(super) fn install(app: &mut App) {
     crate::native_fx::install_preview(app);
 }
 
+// The editor can replace the active scene in Update, after level_changed
+// and before mesh binding. Only populate the root that owns these draws.
+#[derive(Component)]
+pub(super) struct PreviewOwner;
+
 fn level_changed(
     mut commands: Commands,
     project: Option<Res<CurrentProject>>,
-    levels: Query<Entity, With<LevelPreview>>,
-    mut owner: Local<Option<Entity>>,
+    levels: Query<(Entity, Has<PreviewOwner>), With<LevelPreview>>,
     cameras: Query<
         (Entity, Option<&Projection>),
         (
@@ -76,6 +81,7 @@ fn level_changed(
     roots: Query<
         Entity,
         Or<(
+            With<crate::assets::MapRoot>,
             With<NativeModelsRoot>,
             With<NativeWorldRoot>,
             With<SessionEntity>,
@@ -88,17 +94,23 @@ fn level_changed(
     let current = levels.single().ok();
     let project = project.filter(|project| is_origins(&project.config) && current.is_some());
     if let Some(loaded) = loaded {
-        if current == *owner && project.is_some_and(|p| p.path == loaded.asset_root) {
+        if matches!(current, Some((_, true)))
+            && project.is_some_and(|p| p.path == loaded.asset_root)
+        {
             return;
         }
-        *owner = None;
+        for (root, _) in &levels {
+            commands.entity(root).remove::<PreviewOwner>();
+        }
         for root in &roots {
             commands.entity(root).try_despawn();
         }
+        crate::assets::release_world(&mut commands);
+        crate::native_fx::release_preview(&mut commands);
         commands.remove_resource::<LaunchOptions>();
         commands.remove_resource::<crate::assets::GameDefinition>();
         state.set(GameState::Loading);
-    } else if let Some(project) = project {
+    } else if let (Some(project), Some((root, _))) = (project, current) {
         let asset_root = project.path.clone();
         if asset_root.join("game.json").is_file() && asset_root.join("world.json").is_file() {
             // Alpha8 mirrors the default scene camera's lens onto its viewport
@@ -115,9 +127,26 @@ fn level_changed(
                     ));
                 }
             }
-            *owner = current;
+            commands.entity(root).insert(PreviewOwner);
             info!("Origins editor loading {}", asset_root.display());
             commands.insert_resource(LaunchOptions { asset_root });
+        }
+    }
+}
+
+// The collision glTF arrives after MapRoot. Its CPU meshes are used for
+// path validation and must never compete with authored meshes for picking.
+fn isolate_collision_scene(
+    event: On<bevy::world_serialization::WorldInstanceReady>,
+    roots: Query<(), With<crate::assets::MapRoot>>,
+    children: Query<&Children>,
+    mut commands: Commands,
+) {
+    if roots.contains(event.entity) {
+        for entity in children.iter_descendants(event.entity) {
+            commands
+                .entity(entity)
+                .try_insert((HideInHierarchy, EditorLocked, LEVEL_LAYER));
         }
     }
 }
@@ -128,6 +157,8 @@ fn isolate_level(
     roots: Query<
         Entity,
         Or<(
+            Added<crate::assets::MapRoot>,
+            Added<crate::assets::WorldCollider>,
             Added<NativeWorldRoot>,
             Added<NativeModelsRoot>,
             Added<SessionEntity>,
@@ -169,7 +200,8 @@ struct SavedOutput(ClearColorConfig, CameraOutputMode);
 fn sync_viewport(
     mut commands: Commands,
     state: Res<State<GameState>>,
-    levels: Query<&Visibility, With<LevelPreview>>,
+    // A new tab can already have a level marker before it owns any draws.
+    levels: Query<&Visibility, (With<LevelPreview>, With<PreviewOwner>)>,
     images: Res<Assets<Image>>,
     mut slots: Query<
         (
@@ -243,6 +275,10 @@ fn sync_viewport(
             camera.is_active = source.is_some();
         }
         let Some((transform, fov, image, size)) = source else {
+            // Both cameras persist between tabs. Let old viewport images drop.
+            if target.as_image().is_some() {
+                *target = RenderTarget::None { size: UVec2::ONE };
+            }
             continue;
         };
         // Alpha8's camera_system watches projection and image events, but
@@ -284,7 +320,9 @@ mod tests {
                 (sync_viewport, bevy::render::camera::camera_system).chain(),
             );
         let world = app.world_mut();
-        let level = world.spawn((LevelPreview, Visibility::Inherited)).id();
+        let level = world
+            .spawn((LevelPreview, PreviewOwner, Visibility::Inherited))
+            .id();
         let scene = world.spawn((Camera3d::default(), GameCamera)).id();
         let film = world.spawn((Camera2d, GameUiCamera)).id();
         let mut slots = Vec::new();
@@ -335,7 +373,20 @@ mod tests {
         app.update();
         for entity in [film, scene] {
             assert!(!app.world().get::<Camera>(entity).unwrap().is_active);
+            assert!(
+                app.world()
+                    .get::<RenderTarget>(entity)
+                    .unwrap()
+                    .as_image()
+                    .is_none()
+            );
         }
+        app.world_mut()
+            .entity_mut(level)
+            .remove::<PreviewOwner>()
+            .insert(Visibility::Inherited);
+        app.update();
+        assert!(!app.world().get::<Camera>(scene).unwrap().is_active);
         for (slot, _, _) in slots {
             assert!(app.world().get::<SavedOutput>(slot).is_none());
             assert!(matches!(

@@ -74,10 +74,14 @@ impl Plugin for HybridPlugin {
                 Mode::Original
             }),
             Err(_) => {
-                app.world()
+                let game = app
+                    .world()
                     .resource::<crate::input::ControlSettings>()
                     .graphics
-                    .renderer
+                    .renderer;
+                #[cfg(feature = "renzora")]
+                let game = crate::renzora::preview::requested(app.world(), game);
+                game
             }
         };
         if mode == Mode::Original {
@@ -110,24 +114,7 @@ impl Plugin for HybridPlugin {
         };
         let device = world.resource::<RenderDevice>();
         let adapter = world.resource::<RenderAdapterInfo>();
-        let required =
-            WgpuFeatures::EXPERIMENTAL_RAY_QUERY | WgpuFeatures::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN;
-        let limits = device.limits();
-        if adapter.backend != wgpu::Backend::Vulkan
-            || !device.features().contains(required)
-            || limits.max_acceleration_structures_per_shader_stage == 0
-            || limits.max_blas_geometry_count == 0
-            || limits.max_blas_primitive_count == 0
-            || limits.max_tlas_instance_count == 0
-            || limits.max_bindings_per_bind_group < 14
-            || limits.max_storage_buffers_per_shader_stage < 6
-            || limits.max_sampled_textures_per_shader_stage < 6
-            || limits.max_storage_textures_per_shader_stage < 1
-            || limits.max_color_attachments < 3
-            || limits.max_color_attachment_bytes_per_sample < 24
-            || limits.max_texture_dimension_2d < 4096
-            || storage_limit(&limits) < CACHE_BYTES
-        {
+        if !supported(device, adapter) {
             warn!(
                 "Required Vulkan ray features or resource limits unavailable on {}. Using original rendering.",
                 adapter.name
@@ -141,6 +128,27 @@ impl Plugin for HybridPlugin {
             device.limits().max_tlas_instance_count
         );
     }
+}
+
+/// The inspector reports the same hardware constraints that gate the renderer.
+pub(crate) fn supported(device: &RenderDevice, adapter: &RenderAdapterInfo) -> bool {
+    let required =
+        WgpuFeatures::EXPERIMENTAL_RAY_QUERY | WgpuFeatures::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN;
+    let limits = device.limits();
+    adapter.backend == wgpu::Backend::Vulkan
+        && device.features().contains(required)
+        && limits.max_acceleration_structures_per_shader_stage > 0
+        && limits.max_blas_geometry_count > 0
+        && limits.max_blas_primitive_count > 0
+        && limits.max_tlas_instance_count > 0
+        && limits.max_bindings_per_bind_group >= 14
+        && limits.max_storage_buffers_per_shader_stage >= 6
+        && limits.max_sampled_textures_per_shader_stage >= 6
+        && limits.max_storage_textures_per_shader_stage >= 1
+        && limits.max_color_attachments >= 3
+        && limits.max_color_attachment_bytes_per_sample >= 24
+        && limits.max_texture_dimension_2d >= 4096
+        && storage_limit(&limits) >= CACHE_BYTES
 }
 
 const CACHE_BYTES: u64 = 8 * 1024 * 1024;
@@ -157,12 +165,14 @@ struct RequestedMode(Mode);
 #[derive(Component)]
 pub(crate) struct Fixture {
     offset: Vec3,
+    source_lens: Vec3,
+    source_axis: Vec3,
     radius: f32,
     spotlight: bool,
 }
 
 impl Fixture {
-    pub(super) fn for_model(name: &str) -> Option<Self> {
+    pub(super) fn for_model(name: &str, pose: Transform) -> Option<Self> {
         let (offset, radius) = match name {
             "p6_zm_tm_portable_lantern_on" => (Vec3::Z * 7.2, 2.6),
             "p6_zm_tm_lantern_01_on" => (Vec3::NEG_Y * 7.2, 4.0),
@@ -171,15 +181,20 @@ impl Fixture {
             "p6_zm_tm_hanging_light_fixture_on" => (Vec3::NEG_Z * 10.8, 3.5),
             _ => return None,
         };
+        let offset = super::world::source_frame().transform_point3(offset);
         Some(Self {
-            offset: super::world::source_frame().transform_point3(offset),
+            offset,
+            source_lens: pose.transform_point(offset),
+            source_axis: pose.rotation * Vec3::Z,
             radius,
             spotlight: name == "p6_zm_tm_lantern_01_on",
         })
     }
 
     pub(crate) fn matches_beam(&self, pose: &GlobalTransform, origin: Vec3) -> bool {
-        self.spotlight && pose.transform_point(self.offset).distance_squared(origin) < 0.15 * 0.15
+        self.spotlight
+            && (self.source_lens.distance_squared(origin) < 0.15 * 0.15
+                || pose.transform_point(self.offset).distance_squared(origin) < 0.15 * 0.15)
     }
 }
 
@@ -261,7 +276,8 @@ impl FixedLights {
             }
         }
         for (transform, fixture, visible) in fixtures {
-            if !visible.get() || transform.affine().matrix3.determinant() == 0. {
+            let active = visible.get() && transform.affine().matrix3.determinant() != 0.;
+            if !active && !fixture.spotlight {
                 continue;
             }
             let lens = transform.transform_point(fixture.offset);
@@ -272,24 +288,38 @@ impl FixedLights {
                 ..default()
             };
             if fixture.spotlight {
-                let axis = (transform.affine().matrix3 * Vec3::Z).normalize();
+                // Pair using the exported position, even after the editor moves
+                // or hides a lantern. A moved light must not leave a second
+                // light behind or take a neighbouring lantern's spot.
+                let axis = (transform.affine().matrix3 * Vec3::Z).normalize_or_zero();
                 let nearest = spots
                     .iter()
                     .enumerate()
                     .filter_map(|(slot, &i)| {
                         let candidate = self.lights[i];
-                        let d2 = candidate.position_radius.truncate().distance_squared(lens);
+                        let d2 = candidate
+                            .position_radius
+                            .truncate()
+                            .distance_squared(fixture.source_lens);
                         // Some lanterns put the baked light ahead of the lens (up to
                         // 1.32 m). Only pair a farther light if its cone faces the fixture's way.
-                        let alignment = candidate.direction_outer.truncate().dot(axis);
+                        let alignment = candidate
+                            .direction_outer
+                            .truncate()
+                            .dot(fixture.source_axis);
                         let close = d2 < 1.0 && alignment > 0.7;
-                        let aligned = d2 < 1.5 * 1.5
-                            && alignment > candidate.direction_outer.w.max(0.9);
+                        let aligned =
+                            d2 < 1.5 * 1.5 && alignment > candidate.direction_outer.w.max(0.9);
                         (close || aligned).then_some((slot, d2))
                     })
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((slot, _)) = nearest {
                     let spot = &mut self.lights[spots.swap_remove(slot)];
+                    if !active {
+                        // Spot indices stay valid until every fixture has matched.
+                        spot.position_radius.w = 0.;
+                        continue;
+                    }
                     spot.position_radius = lens.extend(spot.position_radius.w);
                     spot.direction_outer = axis.extend(spot.direction_outer.w);
                     spot.shell = 0.01;
@@ -302,8 +332,11 @@ impl FixedLights {
                 light.inv_falloff_sq = 1.;
                 light.beam_length = fixture.radius;
             }
-            self.lights.push(light);
+            if active {
+                self.lights.push(light);
+            }
         }
+        self.lights.retain(|light| light.position_radius.w > 0.);
     }
 }
 
@@ -807,11 +840,10 @@ mod tests {
 
     #[test]
     fn offset_spot_is_used_once_and_tracks_the_lantern_glass() {
-        let fixture = Fixture::for_model("p6_zm_tm_lantern_01_on").unwrap();
-        let pose = GlobalTransform::from(
-            Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
-                .with_scale(Vec3::splat(0.75)),
-        );
+        let original = Transform::from_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
+            .with_scale(Vec3::splat(0.75));
+        let fixture = Fixture::for_model("p6_zm_tm_lantern_01_on", original).unwrap();
+        let pose = GlobalTransform::from(original);
         let lens = pose.transform_point(fixture.offset);
         assert!(fixture.matches_beam(&pose, lens));
         let spot = PrimaryLightDefinition {
@@ -865,5 +897,21 @@ mod tests {
         );
         assert_eq!(beam.rgb_inner, Vec4::new(8., 5., 2., 0.78));
         assert_eq!(beam.beam_length, fixture.radius);
+
+        let moved = GlobalTransform::from_translation(Vec3::Z * 10.);
+        assert!(fixture.matches_beam(&moved, lens));
+        fixed.rebuild(Some(&source), std::iter::once((&moved, &fixture, &visible)));
+        assert_eq!(fixed.lights.len(), 4);
+        assert_eq!(
+            fixed.lights[3].position_radius.truncate(),
+            moved.transform_point(fixture.offset)
+        );
+        assert_eq!(fixed.lights[3].direction_outer.truncate(), Vec3::Z);
+        fixed.rebuild(
+            Some(&source),
+            std::iter::once((&moved, &fixture, &InheritedVisibility::HIDDEN)),
+        );
+        assert_eq!(fixed.lights.len(), 3);
+        assert!(fixed.lights.iter().all(|v| v.beam_length == 0.));
     }
 }

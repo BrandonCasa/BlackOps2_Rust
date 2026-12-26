@@ -5,8 +5,9 @@ use renzora_project_api::{CurrentProject, EditorSession, ProjectConfig};
 use renzora_scene_api::{HideInHierarchy, Persistent};
 
 mod map;
-pub use map::{MapGroup, PlayerStart, SourceMesh};
+pub use map::{MapGroup, PlayerStart, SourceMesh, retain_authored};
 mod physics;
+pub mod preview;
 mod viewport;
 
 #[derive(Resource)]
@@ -40,6 +41,7 @@ pub struct OriginsPlugin;
 #[derive(Component, Clone, Debug, Reflect, serde::Serialize, serde::Deserialize)]
 #[reflect(Component, Serialize, Deserialize)]
 #[type_path = "origins"]
+#[component(clone_behavior = Ignore)]
 pub struct LevelPreview;
 
 // Alpha8's Last schedule removes unnamed scene entities after two frames.
@@ -84,13 +86,34 @@ fn track_game_entities(
     }
 }
 
+// Renzora resolves --scene into the project's main scene before building
+// runtime plugins. Only a scene containing the level marker is a Zombies
+// session. This also lets ordinary scene prototypes use Play Current Scene.
+fn has_level(source: &str) -> bool {
+    use renzora_bsn::bsn::{BsnSerializer, SceneSerializer};
+    let mut registry = bevy::reflect::TypeRegistry::empty();
+    registry.register::<LevelPreview>();
+    BsnSerializer
+        .deserialize_lossy(source, &registry)
+        .is_ok_and(|(scene, _)| {
+            scene.entities.iter().any(|entity| {
+                entity
+                    .components
+                    .iter()
+                    .any(|c| c.represents::<LevelPreview>())
+            })
+        })
+}
+
 impl Plugin for OriginsPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<LevelPreview>();
         map::register(app);
+        crate::navigation::authoring::register(app);
         if app.world().resource::<EditorSession>().is_editor() {
-            app.add_plugins(physics::OriginsPhysicsPlugin);
+            app.add_plugins(physics::OriginsPhysicsPlugin::Scene);
             if app.world().contains_resource::<OriginsRenderer>() {
+                preview::install(app);
                 viewport::install(app);
             }
             return;
@@ -108,19 +131,25 @@ impl Plugin for OriginsPlugin {
         if !is_origins(&project.config) {
             return;
         }
-        assert_eq!(
-            project.config.physics.backend_3d.as_deref(),
-            Some("avian3d"),
-            "Origins requires the avian3d backend for its ragdoll solver. Select it in Project Settings > Physics."
-        );
         let asset_root = project.path.clone();
+        let scene = project.main_scene_path();
+        if !std::fs::read_to_string(&scene).is_ok_and(|source| has_level(&source)) {
+            app.add_plugins(physics::OriginsPhysicsPlugin::Scene);
+            info!(
+                "No Origins level in {}, using the standard Renzora scene",
+                scene.display()
+            );
+            return;
+        }
+        app.add_plugins(physics::OriginsPhysicsPlugin::Gameplay);
         info!("Origins runtime loading {}", asset_root.display());
-        app.add_plugins(physics::OriginsPhysicsPlugin)
-            .insert_resource(crate::cinematics::Cinematics::load(&asset_root))
+        app.insert_resource(crate::cinematics::Cinematics::load(&asset_root))
             .insert_resource(crate::assets::LaunchOptions { asset_root })
             .add_plugins(origins_dlss::DlssPlugin);
+        preview::install(app);
         crate::install_game(app);
         map::install_game(app);
+        crate::navigation::authoring::install_game(app);
         // Alpha8's Play Current Scene sets --scene. Jump straight into
         // the level for iteration, keeping Play Game's normal intro.
         if std::env::args_os().any(|arg| arg == "--scene") {
@@ -158,6 +187,8 @@ mod tests {
             Some("avian3d")
         );
         let source = std::fs::read_to_string(project.main_scene_path()).unwrap();
+        assert!(has_level(&source));
+        assert!(!has_level("// origins::LevelPreview: (),\nentity 1 {}"));
         let mut app = App::new();
         app.register_type::<Transform>()
             .register_type::<Name>()
@@ -167,6 +198,7 @@ mod tests {
             .register_type::<renzora_scene_api::SceneCameraOrbit>()
             .register_type::<DefaultCamera>();
         map::register(&mut app);
+        crate::navigation::authoring::register(&mut app);
         let world = app.world_mut();
         let registry = world.resource::<AppTypeRegistry>().clone();
         // A saved project also contains inspector and renderer components
