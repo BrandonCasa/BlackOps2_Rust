@@ -24,7 +24,10 @@ pub(super) fn present(
             && (visual.index == stations.normal_box
                 || visual.index >= BOX_POSITIONS.len()
                 || effects.fire_sale > 0.
-                || visual.pose == BoxPose::Open);
+                || stations
+                    .boxes
+                    .get(visual.index)
+                    .is_some_and(|phase| !matches!(phase, super::BoxPhase::Idle)));
         let site = parent.parent();
         if !here {
             if let Some(marker) = marker {
@@ -115,7 +118,11 @@ mod tests {
         app.world_mut().resource_mut::<PowerupEffects>().fire_sale = 1.;
         assert_eq!(tick(&mut app, BoxPose::Closed, 100), None);
         app.world_mut().resource_mut::<PowerupEffects>().fire_sale = 0.;
-        assert_eq!(tick(&mut app, BoxPose::Closed, 1200), None);
+        app.world_mut().resource_mut::<Stations>().boxes[0] =
+            super::super::BoxPhase::Relocating { remaining: 9. };
+        assert!(tick(&mut app, BoxPose::Open, 1200).is_some());
+        app.world_mut().resource_mut::<Stations>().boxes[0] = super::super::BoxPhase::Idle;
+        assert_eq!(tick(&mut app, BoxPose::Closed, 0), None);
         assert!(app.world().get::<Marker>(model).is_none());
     }
 }
