@@ -1090,18 +1090,24 @@ fn travel(
             actor.next = 0.2;
             let target_delta = target - here;
             let line = target_delta.with_y(0.);
-            let clear = line.length() < 6.
-                && target_delta.y.abs() < 1.
-                && Dir3::new(line).is_ok_and(|dir| {
-                    spatial
-                        .cast_ray(here + Vec3::Y * HALF, dir, line.length(), true, &filter)
-                        .is_none()
-                });
+            let blocked = |next, filter: &avian3d::prelude::SpatialQueryFilter| {
+                crate::navigation::blocked_walk_turn(
+                    &spatial,
+                    here + Vec3::Y * HALF,
+                    next + Vec3::Y * HALF,
+                    RADIUS,
+                    filter,
+                )
+            };
+            let clear =
+                line.length() < 6. && target_delta.y.abs() < 1. && !blocked(target, &filter);
             let previous = actor.waypoint;
             actor.waypoint = if clear {
                 target
             } else {
-                nav.walk_destination(here, target, Some(previous), &access)
+                nav.chase_destination(here, target, Some(previous), &access, |point| {
+                    blocked(point, &filter)
+                })
             };
             if !clear
                 && let Some(step) = traverse::link(&mut nav, &access, here, actor.waypoint, target)
@@ -1119,7 +1125,34 @@ fn travel(
             // Recover from a crowd or an unusable raised path marker. Keep
             // the alternate long enough to actually leave the blocked edge.
             if actor.stuck > 0.7 || actor.crowd >= 1.49 {
-                actor.waypoint = nav.alternate(here, target, previous, &access);
+                let alternate = nav.alternate(here, target, previous, &access);
+                actor.waypoint = alternate;
+                // Both edges can point into the same jamb at the jail exit.
+                // Sweep the actor's actual width and walk around the corner.
+                let toward = (alternate - here).with_y(0.).normalize_or_zero();
+                let step = (48. * INCH) * toward;
+                if blocked(here + step, &filter) {
+                    for degrees in [35f32, -35., 70., -70., 100., -100., 135., -135.] {
+                        let end = here + Quat::from_rotation_y(degrees.to_radians()) * step;
+                        if !blocked(end, &filter)
+                            && nav.direct_allowed(here, end, &access)
+                            && spatial
+                                .cast_ray(
+                                    end + Vec3::Y * HALF,
+                                    Dir3::NEG_Y,
+                                    2. * HALF,
+                                    false,
+                                    &filter,
+                                )
+                                .is_some_and(|hit| {
+                                    hit.normal.y >= game.tuning.physics.ground_normal_min
+                                })
+                        {
+                            actor.waypoint = end;
+                            break;
+                        }
+                    }
+                }
                 actor.next = 0.8;
                 actor.stuck = 0.;
             }

@@ -253,7 +253,7 @@ fn random(session: &mut Session) -> f32 {
 
 fn stop_burst(commands: &mut Commands, id: Entity, d: &mut Device, origin: Vec3) {
     d.anim = Phase::Idle;
-    sound(commands, "wpn_zmb_turret_fire_loop_ring_npc", origin);
+    sound(commands, "wpn_z_turret_fire_loop_ring_npc", origin);
     d.play(commands, "wpn_zmb_turret_loop", id);
 }
 

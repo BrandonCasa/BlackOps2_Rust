@@ -346,6 +346,7 @@ type Candidates<'w, 's> = Query<
 fn choose(
     commands: &mut Commands,
     spatial: &SpatialQuery,
+    sensors: &crate::environment::SceneSensors,
     actors: &mut Candidates,
     session: &mut Session,
     point: Vec3,
@@ -365,12 +366,13 @@ fn choose(
         let delta = pose.translation - point;
         if let Ok(direction) = Dir3::new(delta)
             && spatial
-                .cast_ray(
+                .cast_ray_predicate(
                     point,
                     direction,
                     delta.length(),
                     false,
                     &crate::environment::solids([e, owner]),
+                    &|hit| !sensors.contains(hit),
                 )
                 .is_some()
         {
@@ -411,6 +413,7 @@ pub(super) fn follow(
     targets: Query<(&Transform, &Vitality), (With<Zombie>, With<Powered>)>,
     transforms: Query<&Transform>,
     spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     mut machine: ResMut<TimeMachine>,
     children: Query<&Children>,
     joints: Query<(&Name, &GlobalTransform)>,
@@ -476,6 +479,7 @@ pub(super) fn follow(
                 if choose(
                     &mut commands,
                     &spatial,
+                    &sensors,
                     &mut actors,
                     &mut session,
                     state.origin,
@@ -530,6 +534,7 @@ pub(super) fn follow(
                 if let Some(e) = choose(
                     &mut commands,
                     &spatial,
+                    &sensors,
                     &mut actors,
                     &mut session,
                     state.origin,

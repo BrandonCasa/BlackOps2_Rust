@@ -215,6 +215,7 @@ fn fire(
     mut impacts: ResMut<DamageQueue>,
     effects: Res<PowerupEffects>,
     spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     mut shots: MessageWriter<Shot>,
     mut crystal: MessageWriter<Amplified>,
     mut vision: ResMut<BuriedVision>,
@@ -347,12 +348,13 @@ fn fire(
             let diff = target - origin;
             if let Ok(dir) = Dir3::new(diff)
                 && spatial
-                    .cast_ray(
+                    .cast_ray_predicate(
                         origin,
                         dir,
                         diff.length(),
                         true,
                         &crate::environment::solids([owner, e]),
+                        &|hit| !sensors.contains(hit),
                     )
                     .is_some()
             {

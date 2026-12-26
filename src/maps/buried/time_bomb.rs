@@ -521,7 +521,9 @@ fn trajectory(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     actors: Query<Entity, Or<(With<Player>, With<Zombie>)>>,
+    surfaces: Query<&crate::audio::SurfaceSound>,
     mut devices: Query<(Entity, &mut Transform, &mut Device)>,
 ) {
     let dt = time.delta_secs();
@@ -531,17 +533,25 @@ fn trajectory(
             let travel = device.velocity * dt - Vec3::Y * game.tuning.gravity * dt * dt * 0.5;
             device.velocity.y -= game.tuning.gravity * dt;
             let dir = Dir3::new(travel).unwrap_or(Dir3::NEG_Y);
-            if let Some(hit) = spatial.cast_ray(
+            if let Some(hit) = spatial.cast_ray_predicate(
                 pose.translation,
                 dir,
                 travel.length(),
                 true,
                 &crate::environment::solids(&actors),
+                &|hit| !sensors.contains(hit),
             ) {
                 pose.translation += *dir * hit.distance + hit.normal * (1.5 * INCH);
                 pose.rotation = Quat::from_rotation_arc(Vec3::Y, hit.normal) * pose.rotation;
                 device.stuck = true;
-                sound(&mut commands, "wpn_satchel_plant", pose.translation);
+                let alias = surfaces
+                    .get(hit.entity)
+                    .ok()
+                    .and_then(|s| {
+                        crate::audio::resolve_alias(&game, &format!("wpn_satchel_plant_{}", s.0))
+                    })
+                    .unwrap_or("wpn_satchel_plant_default");
+                sound(&mut commands, alias, pose.translation);
             } else {
                 pose.translation += travel;
             }

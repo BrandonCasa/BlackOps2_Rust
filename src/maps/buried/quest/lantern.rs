@@ -134,6 +134,7 @@ pub(super) fn flight(
     mut shots: MessageReader<EnvironmentalHit>,
     mut uses: MessageReader<Activated>,
     spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     players: Query<(&Player, &Transform), Without<Lamp>>,
     mut lamps: Query<(Entity, &mut Lamp, &mut Transform, &mut UseSite)>,
 ) {
@@ -235,12 +236,13 @@ pub(super) fn flight(
         let movement = lamp.velocity * dt - Vec3::Y * gravity * dt * dt * 0.5;
         lamp.velocity.y -= gravity * dt;
         let dir = Dir3::new(movement).unwrap_or(Dir3::NEG_Y);
-        if let Some(hit) = spatial.cast_ray(
+        if let Some(hit) = spatial.cast_ray_predicate(
             pose.translation,
             dir,
             movement.length(),
             false,
             &crate::environment::solids([e]),
+            &|hit| !sensors.contains(hit),
         ) {
             pose.translation += *dir * hit.distance + hit.normal * 0.1 * INCH;
             if hit.normal.y > 0.4 {

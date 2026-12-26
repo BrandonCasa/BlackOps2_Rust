@@ -65,6 +65,7 @@ pub(super) fn search(
     players: Query<(Entity, &Player, &Transform)>,
     mut uses: MessageReader<Activated>,
     spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     vision: Res<BuriedVision>,
 ) {
     if quest.stage != Stage::TimeBomb || quest.maxis() {
@@ -87,12 +88,13 @@ pub(super) fn search(
         for (spot, model) in locations.into_iter().zip(models) {
             let mut location = spot.pose;
             let start = location.translation + Vec3::Y * 10. * INCH;
-            if let Some(hit) = spatial.cast_ray(
+            if let Some(hit) = spatial.cast_ray_predicate(
                 start,
                 Dir3::NEG_Y,
                 310. * INCH,
                 false,
                 &crate::environment::solids([owner]),
+                &|hit| !sensors.contains(hit),
             ) {
                 location.translation = start - Vec3::Y * hit.distance;
             }

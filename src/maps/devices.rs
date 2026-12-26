@@ -270,7 +270,7 @@ fn deploy(
             if has_shield {
                 assembly.equipment = None;
                 assembly.durability = 0.;
-                sound(&mut commands, "wpn_riotshield_break", body.translation);
+                sound(&mut commands, "wpn_riotshield_zm_destroy", body.translation);
             }
         }
     }
