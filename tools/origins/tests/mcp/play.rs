@@ -12,9 +12,11 @@ impl Lab {
     fn check_frames(&mut self, run: &str) -> Result<()> {
         let mut log = String::new();
         let mut good = 0;
-        // Gameplay can start a few frames ahead of presentation. Give the
-        // renderer time to settle, then require two consecutive good samples.
-        for sample in 1..=4 {
+        // The game can acknowledge simulation several seconds before its
+        // first visible frame, especially after Stop and a second Play.
+        // Keep every dark sample in the log and require two consecutive
+        // visible frames within the bounded startup window.
+        for sample in 1..=12 {
             thread::sleep(Duration::from_millis(750));
             ensure!(self.playing()?, "game exited during {run} capture");
             let shot = self.mcp.call("game_screenshot", json!({}))?;

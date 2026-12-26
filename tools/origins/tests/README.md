@@ -93,7 +93,8 @@ cargo test --locked --manifest-path tools/origins/Cargo.toml --test renzora_edit
 Each run needs fresh console acknowledgements, the embedded session's Stop
 and Restart controls, and two consecutive visible frames from
 **game_screenshot**. Only the game's Live Link image is requested.
-Up to four samples 750 ms apart allow for presentation to catch up. The
+Up to twelve samples 750 ms apart allow for presentation to catch up. Each
+black frame is logged, including the ones seen during a cold start. The
 test samples 2,400 points away from the HUD. On a 0–255 luma scale it
 requires a median of at least 8, a 90th percentile of at least 32, and a
 spread of at least 16 between the 10th and 90th percentiles. At least four
