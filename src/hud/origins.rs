@@ -898,7 +898,13 @@ fn combat_feedback(
     cameras: Query<&Projection, With<crate::rendering::GameCamera>>,
     mut weapon_labels: Query<(&Field, &mut NativeText), Without<PointChange>>,
     mut changes: Query<
-        (Entity, &mut PointChange, &mut NativeText, &mut Node),
+        (
+            Entity,
+            &mut PointChange,
+            &mut NativeText,
+            &mut Node,
+            &mut SafeAnchor,
+        ),
         Without<CrosshairArm>,
     >,
 ) {
@@ -1027,21 +1033,47 @@ fn combat_feedback(
                     } else {
                         Color::linear_rgb(0.21, 0., 0.)
                     }),
+                    SafeAnchor::right(1102.),
                     rect(1102., 550., 120., 30.),
                 ));
             });
         }
     }
     cache.points = Some(session.points);
-    for (entity, mut change, mut text, mut node) in &mut changes {
+    for (entity, mut change, mut text, mut node, mut anchor) in &mut changes {
         change.remaining -= time.delta_secs();
-        node.left = px(1102. + change.motion.x * (1. - change.remaining / 0.9));
+        anchor.x = 1102. + change.motion.x * (1. - change.remaining / 0.9);
         node.top = px(550. + change.motion.y * (1. - change.remaining / 0.9));
         text.color.set_alpha((change.remaining / 0.3).clamp(0., 1.));
         if change.remaining <= 0. || **state != GameState::Playing {
             commands.entity(entity).despawn();
         }
     }
+}
+
+#[test]
+fn floating_point_changes_follow_the_right_aligned_score() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(State::new(GameState::Playing))
+        .insert_resource(Session {
+            points: 500,
+            ..default()
+        })
+        .insert_resource(HudCache {
+            points: Some(450),
+            ..default()
+        })
+        .add_message::<crate::damage::DamageApplied>()
+        .add_systems(Update, combat_feedback);
+    app.world_mut().spawn(HudRoot);
+    app.update();
+    let world = app.world_mut();
+    let anchor = world
+        .query_filtered::<&SafeAnchor, With<PointChange>>()
+        .single(world)
+        .unwrap();
+    assert_eq!((anchor.x, anchor.side), (1102., 1.));
 }
 
 fn powerup_notices(
