@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path, process::Command};
 
+mod patches;
 mod svg;
 
 const ENGINE_TAG: &str = "r1-alpha8";
@@ -93,24 +94,6 @@ fn vendor(root: &Path, engine: &Path) -> Result<()> {
         .arg(root.join("renzora/vendor.patch")))
 }
 
-fn apply(engine: &Path, patch: &Path) -> Result<()> {
-    let git = || {
-        let mut cmd = Command::new("git");
-        cmd.current_dir(engine).arg("apply");
-        cmd
-    };
-    if !git()
-        .args(["--reverse", "--check"])
-        .arg(patch)
-        .output()?
-        .status
-        .success()
-    {
-        run(git().arg(patch))?;
-    }
-    Ok(())
-}
-
 fn cargo(engine: &Path) -> Command {
     let mut cmd = Command::new("cargo");
     // Let rustup select the engine's own toolchain. Origins installs its
@@ -182,7 +165,7 @@ fn prepare(root: &Path, engine: &Path) -> Result<()> {
         fs::write(stamp, expected)?;
     }
     for patch in ["engine.patch", "lock.patch"] {
-        apply(engine, &inputs.join(patch))?;
+        patches::sync(root, engine, patch)?;
     }
     run(cargo(engine).args(["renzora", "sync"]))?;
     run(cargo(engine).args(["renzora", "sync", "--check"]))?;
@@ -304,6 +287,8 @@ fn main() -> Result<()> {
                 "--locked",
                 "-p",
                 "renzora_origins",
+                "-p",
+                "renzora_origins_editor",
                 "--lib",
             ]);
             if action == "check" {
