@@ -53,6 +53,7 @@ python tools/ee_validator/run.py --map dierise --side richtofen --until finale -
 python tools/ee_validator/run.py --map buried --side maxis --until finale --background --quit
 python tools/ee_validator/run.py --map dierise --until combat --background --quit
 python tools/ee_validator/run.py --map dierise --until stations --background --quit
+python tools/ee_validator/run.py --map dierise --until ejection --speed 1 --background --quit
 python tools/ee_validator/run.py --map buried --until combat --background --quit
 python tools/ee_validator/run.py --map tranzit --until equipment --background --quit
 python tools/ee_validator/run.py --map buried --until collectibles --background --quit
@@ -60,7 +61,10 @@ python tools/ee_validator/run.py --map buried --until collectibles --background 
 
 The Die Rise combat run leaves power off until round ten and checks the perfect
 Jumping Jack reward. The stations run buys all six perks across a Quick Revive
-and upgrades a weapon on a moving Pack-a-Punch machine. The Buried combat
+and upgrades a weapon on a moving Pack-a-Punch machine. The ejection run
+checks the three patched collision volumes, samples each exit before the
+player falls and reenters the roof recess twice. The third ejection from
+that recess must leave only the starting pistol. The Buried combat
 route uses a powered Subsurface Resonator and plays through round 20 in the
 maze. The TranZit equipment route covers ballistic blades, mines and lava.
 Use `--until collectibles` on any of the three maps to test the three hidden

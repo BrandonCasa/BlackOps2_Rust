@@ -63,7 +63,7 @@ def main():
     parser.add_argument("--side", choices=("maxis", "richtofen"), help="Story branch for the three Victis maps")
     parser.add_argument("--start-at", choices=STARTS, default="foundation")
     parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
-    parser.add_argument("--until", choices=(*ROUTE, "rendering", "stations", "collectibles", "equipment"))
+    parser.add_argument("--until", choices=(*ROUTE, "rendering", "stations", "collectibles", "equipment", "ejection"))
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xB02)
     parser.add_argument("--speed", type=int, choices=range(1, 11), default=2, help="Gameplay speed from 1x through 10x; ending playback remains at 1x")
     parser.add_argument("--port", type=int, default=15702)
@@ -112,6 +112,10 @@ def main():
         if args.map == "origins":
             parser.error("Origins side secrets are part of the original route")
         steps = ("collectibles",)
+    elif until == "ejection":
+        if args.map != "dierise":
+            parser.error("Ejection checks require Die Rise")
+        steps = ("ejection",)
     elif until == "stations":
         if args.map != "dierise":
             parser.error("Moving-machine checks require Die Rise")

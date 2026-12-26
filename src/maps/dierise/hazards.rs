@@ -1,13 +1,15 @@
 use super::*;
 use crate::{
     damage::{DamageApplied, DamageQueue, Impact, ImpactSource},
+    equipment::{GrenadeInventory, TacticalInventory},
     gameplay::Zombie,
     life::{LifeState, Vitality},
+    mines::MineInventory,
     movement::Mobility,
     origins::content::DamageCategory,
     rounds::{Population, PopulationKind, ReplacementHealth, RoundEvidence},
     solo_revive::{PerkInventory, SoloEpisode},
-    weapons::HitRegion,
+    weapons::{HitRegion, WeaponInventory},
 };
 
 pub(super) const SHAFT: &str = "dierise.instant_death";
@@ -42,13 +44,18 @@ pub(super) fn install(app: &mut App) {
             FixedUpdate,
             (
                 contact.in_set(GameStep::EnemyIntent),
-                (consequences, relocate).chain().in_set(GameStep::Rewards),
+                (consequences, relocate, eject)
+                    .chain()
+                    .in_set(GameStep::Rewards),
             )
                 .run_if(in_state(GameState::Playing)),
         );
 }
 
-fn setup(game: Res<GameDefinition>, mut traps: ResMut<Triggers>) {
+fn setup(mut commands: Commands, game: Res<GameDefinition>, mut traps: ResMut<Triggers>) {
+    for ejector in ejectors() {
+        commands.spawn((SessionEntity, ejector));
+    }
     traps.0.clear();
     for site in &game.sites {
         let kind = match site.get("targetname") {
@@ -237,5 +244,179 @@ fn relocate(
             feet,
         );
         commands.entity(entity).remove::<ReturnToStart>();
+    }
+}
+
+#[derive(Component)]
+struct Ejector {
+    center: Vec3,
+    shape: Collider,
+    exit: Vec3,
+    next: Option<f64>,
+    ejections: u8,
+}
+
+// zm_highrise_ffotd. Boxes use their center, trigger_radius starts at its base.
+fn ejectors() -> [Ejector; 3] {
+    let wall = Collider::cuboid(64. * INCH, 64. * INCH, 10. * INCH);
+    [
+        (
+            Vec3::new(3172., 1296.09, -1679.),
+            wall.clone(),
+            Vec3::new(3266., 1325., -1703.5),
+        ),
+        (
+            Vec3::new(3225.5, 1346.48, -1153.),
+            wall,
+            Vec3::new(3074., 1282.26, -1137.5),
+        ),
+        (
+            Vec3::new(3583., 2751.95 + 32., -1964.),
+            Collider::cylinder(30. * INCH, 64. * INCH),
+            Vec3::new(3590.2, 2720.34, -2068.),
+        ),
+    ]
+    .map(|(center, shape, exit)| Ejector {
+        center: center * INCH,
+        shape,
+        exit: exit * INCH,
+        next: None,
+        ejections: 0,
+    })
+}
+
+impl Ejector {
+    fn due(&mut self, now: f64, touching: bool) -> bool {
+        if !touching {
+            self.next = None;
+            return false;
+        }
+        // The script takes its first of six samples immediately on entry.
+        let next = self.next.get_or_insert(now + 5.);
+        if now < *next {
+            return false;
+        }
+        *next = now + 1.;
+        true
+    }
+}
+
+fn eject(
+    mut commands: Commands,
+    game: Res<GameDefinition>,
+    time: Res<Time<Fixed>>,
+    mut ejectors: Query<&mut Ejector>,
+    mut players: Query<(
+        Entity,
+        &mut Player,
+        &mut Transform,
+        &Collider,
+        &Vitality,
+        &mut Mobility,
+    )>,
+    actors: Query<
+        (&Transform, &Collider, &Vitality),
+        (
+            With<Zombie>,
+            Without<Player>,
+            Without<avian3d::prelude::ColliderDisabled>,
+        ),
+    >,
+    mut gear: Query<(
+        &mut WeaponInventory,
+        &mut GrenadeInventory,
+        &mut TacticalInventory,
+        &mut MineInventory,
+    )>,
+) {
+    use avian3d::collision::collider::contact_query::intersection_test;
+    let Ok((entity, mut player, mut pose, shape, life, mut mobility)) = players.single_mut() else {
+        return;
+    };
+    for mut site in &mut ejectors {
+        let touching = life.state() == LifeState::Standing
+            && intersection_test(
+                &site.shape,
+                site.center,
+                Quat::IDENTITY,
+                shape,
+                pose.translation,
+                pose.rotation,
+            )
+            .unwrap_or(false);
+        if !site.due(time.elapsed_secs_f64(), touching) {
+            continue;
+        }
+        let destination = site.exit + Vec3::Y * (player.height * 0.5);
+        if actors.iter().any(|(actor, bounds, health)| {
+            health.state() == LifeState::ActorAlive
+                && intersection_test(
+                    shape,
+                    destination,
+                    pose.rotation,
+                    bounds,
+                    actor.translation,
+                    actor.rotation,
+                )
+                .unwrap_or(false)
+        }) {
+            continue;
+        }
+        crate::portals::relocate(
+            &mut commands,
+            entity,
+            &mut player,
+            &mut pose,
+            &mut mobility,
+            site.exit,
+        );
+        audio::emit(
+            &mut commands,
+            "zmb_laugh_richtofen",
+            SoundSource::attached(entity),
+        );
+        commands.write_message(crate::actions::Rumble {
+            origin: site.exit,
+            radius: 100. * INCH,
+            seconds: 0.5,
+            strength: 0.5,
+        });
+        site.next = None;
+        site.ejections = site.ejections.saturating_add(1);
+        if site.ejections >= 3 {
+            let (mut weapons, mut lethal, mut tactical, mut mines) = gear.get_mut(entity).unwrap();
+            let mut starter = crate::player::starting_weapons(&game);
+            starter.set_third_slot(weapons.capacity() == 3, &game.content.weapons);
+            *weapons = starter;
+            lethal.cancel();
+            lethal.count = 0;
+            tactical.0 = None;
+            *mines = MineInventory::default();
+        }
+    }
+}
+
+#[test]
+fn ejection_restarts_on_exit_and_retries_a_blocked_landing_at_one_second() {
+    let [mut first, mut second, roof] = ejectors();
+    assert!(!first.due(4., true));
+    assert!(!first.due(8.99, true));
+    assert!(!first.due(9., false));
+    assert!(!first.due(10., true));
+    assert!(!second.due(14., true));
+    assert!(first.due(15., true));
+    assert!(!first.due(15.99, true));
+    assert!(first.due(16., true));
+    assert!(!second.due(16., true));
+    let base = Vec3::new(3583., 2751.95, -1964.) * INCH;
+    for (height, inside) in [(-1., false), (1., true), (63., true), (65., false)] {
+        assert_eq!(
+            roof.shape.contains_point(
+                roof.center,
+                Quat::IDENTITY,
+                base + Vec3::Y * (height * INCH)
+            ),
+            inside
+        );
     }
 }

@@ -101,16 +101,7 @@ impl Plugin for PlayerPlugin {
     }
 }
 
-fn spawn_player(
-    mut commands: Commands,
-    definition: Res<GameDefinition>,
-    players: Query<(), With<Player>>,
-) {
-    if !players.is_empty() {
-        return;
-    }
-    let (spawn, yaw, pitch) = (definition.spawn, definition.yaw, 0.);
-    let height = definition.tuning.standing_height;
+pub(crate) fn starting_weapons(definition: &GameDefinition) -> crate::weapons::WeaponInventory {
     let mut inventory = crate::weapons::WeaponInventory::default();
     let starter = if definition.map == crate::maps::MapId::Origins {
         "weapon.c96_zm"
@@ -126,6 +117,20 @@ fn spawn_player(
         let _ = inventory.grant(weapon);
         inventory.equip_new(weapon);
     }
+    inventory
+}
+
+fn spawn_player(
+    mut commands: Commands,
+    definition: Res<GameDefinition>,
+    players: Query<(), With<Player>>,
+) {
+    if !players.is_empty() {
+        return;
+    }
+    let (spawn, yaw, pitch) = (definition.spawn, definition.yaw, 0.);
+    let height = definition.tuning.standing_height;
+    let inventory = starting_weapons(&definition);
     let Ok(vitality) = Vitality::human(
         definition.player_health.maximum,
         definition.player_health.maximum,

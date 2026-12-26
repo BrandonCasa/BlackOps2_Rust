@@ -508,6 +508,77 @@ def finale(run):
         evidence["whos_who"] = _whos_who(run)
     return evidence
 
+def ejection(run):
+    """Wait in the patched collision volumes and verify each supported landing."""
+    _equip(run, "weapon.svu_zm", "weapon.slipgun_zm")
+    run.client.send(dict(op="speed", value=1), label="Observe the exit before the player falls")
+    checks = []
+    for x, y, z, exit_x, exit_y, exit_z in (
+        (3172, 1679, 1296.09, 3266, 1703.5, 1325),
+        (3225.5, 1153, 1346.48, 3074, 1137.5, 1282.26),
+        (3583, 1964, 2751.95, 3590.2, 2068, 2720.34),
+    ):
+        point = [x * .0254, z * .0254, -y * .0254]
+        exit_point = [exit_x * .0254, exit_z * .0254, -exit_y * .0254]
+        points = [[point[0] + dx, point[1] + dy, point[2] + dz]
+                  for dx in (0., .3, -.3, .6, -.6)
+                  for dz in (0., .25, -.25)
+                  for dy in (.1, -.65, -1.2, .65)]
+        results = run.client.rpc("origins/validator/jump_probes", [
+            dict(feet=p, aim=p, velocity=[0, 0, 0], view=point, include_tank=True)
+            for p in points], timeout=15)["results"]
+        feet = []
+        for p in results:
+            if p["landed"] is None or not p["clear"] or not p["playable"]:
+                continue
+            foot = p["staging_feet"]
+            if abs(foot[1] - point[1]) < 1.75 and foot not in feet:
+                feet.append(foot)
+        completed = False
+        for start in feet[:8]:
+            receipt = run.client.send(dict(op="teleport", feet=start), allow_rejection=True,
+                                      label="Stage in a patched Die Rise recess")
+            if receipt["phase"] != "executed":
+                continue
+            run.client.input(205, label="Check the initial contact grace period")
+            player = run.state()["player"]
+            if math.dist(player["feet"], start) > 1.:
+                continue
+            # The third exit is in the air. Sample the displacement before gravity
+            # carries the player down to the lower walkway.
+            first = receipt["executed_tick"]
+            result = run.wait(lambda s: math.dist(s["player"]["feet"], exit_point) < .55
+                              or s["control"]["tick"] > first + 405, seconds=6)
+            elapsed = result["control"]["tick"] - first
+            landed = result["player"]["feet"]
+            if math.dist(landed, exit_point) < .55:
+                run.check(elapsed >= 299, "Player ejected before the sixth contact sample")
+                checks.append(dict(point=point, initial=start, destination=exit_point,
+                                   landed=landed, ticks=elapsed))
+                run.capture(f"ejected_{len(checks)}")
+                completed = True
+                break
+        run.check(completed, f"Missing ejection from {point} to {exit_point}")
+    weapons = [w["id"] for w in run.state()["player"]["inventory"]]
+    run.check(len(weapons) == 2, "Ejection counts leaked across different triggers")
+    for count in (2, 3):
+        site = checks[-1]
+        # A zombie may occupy the last approach. Only accept another tested floor.
+        for start in [site["initial"], *feet]:
+            entry = run.client.send(dict(op="teleport", feet=start), allow_rejection=True,
+                                    label=f"Reenter the roof recess {count}")
+            if entry["phase"] == "executed":
+                break
+        else:
+            raise ValidationFailure("No free approach to the roof recess")
+        result = run.wait(lambda s: math.dist(s["player"]["feet"], site["destination"]) < .55, seconds=8)
+        active = [w["id"] for w in result["player"]["inventory"]]
+        run.check(active == (weapons if count == 2 else ["weapon.m1911_zm"]),
+                  f"Unexpected weapons after ejection {count}: {active}")
+        run.client.input(75, label="Land on the walkway")
+    return dict(landings=checks, before=weapons, after=active)
+
+
 def combat(run):
     """A no-power survival match, including the actual scheduled leaper round."""
     state = run.state()
