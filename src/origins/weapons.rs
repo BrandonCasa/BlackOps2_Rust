@@ -192,6 +192,13 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 }
             }
         }
+        if let Some(shader) = text("adsOverlayShader") {
+            weapon
+                .attachments
+                .entry("defaultattachment".into())
+                .or_default()
+                .ads_overlay = Some(ContentId(format!("ui.{shader}")));
+        }
         if let Some(tags) = text("hideTags") {
             weapon
                 .attachments
@@ -323,7 +330,6 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 motion_number("explosionCameraShakeDuration")? * 0.001,
                 motion_number("explosionCameraShakeRadius")? * crate::assets::SOURCE_UNIT_METERS,
             ],
-            scoped_ads: text("adsOverlayReticle").is_some_and(|value| value != "none"),
             sway: sway("sway")?,
             ads_sway: sway("adsSway")?,
             idle_amount: [

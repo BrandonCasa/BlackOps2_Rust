@@ -101,6 +101,76 @@ fn direction(input: Vec2) -> (WeaponAnimation, usize) {
     }
 }
 
+fn interrupts_movement(
+    actions: &TickActions,
+    sprinting: bool,
+    inventory: &WeaponInventory,
+    weapon: &WeaponDefinition,
+) -> bool {
+    let switching = (actions.cycle_weapon || actions.weapon_slot.is_some())
+        && inventory.owned().any(|(slot, _)| {
+            slot != inventory.active_slot()
+                && actions.weapon_slot.is_none_or(|selected| selected == slot)
+        });
+    let reloading = actions.reload
+        && !sprinting
+        && inventory.reserve(weapon) > 0
+        && inventory.active().is_some_and(|gun| {
+            gun.magazine < weapon.magazine
+                || gun.left_magazine.is_some_and(|left| left < weapon.magazine)
+        });
+    actions.melee || switching || reloading
+}
+
+#[test]
+fn ignored_weapon_inputs_keep_the_sprint_and_crawl_exit_delay() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let dual = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.fivesevendw_zm")
+        .unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(dual).unwrap();
+    let interrupts = |actions: &TickActions, inventory: &WeaponInventory| {
+        interrupts_movement(actions, false, inventory, dual)
+    };
+    let mut input = TickActions {
+        fire: true,
+        cycle_weapon: true,
+        ..default()
+    };
+    assert!(!interrupts(&input, &inventory));
+    for slot in 0..3 {
+        input.weapon_slot = Some(slot);
+        assert!(!interrupts(&input, &inventory));
+    }
+    inventory
+        .grant(
+            weapons
+                .iter()
+                .find(|w| w.id.0 == "weapon.ak74u_zm")
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(!interrupts(&input, &inventory));
+    input.weapon_slot = None;
+    assert!(interrupts(&input, &inventory));
+    input.cycle_weapon = false;
+    input.reload = true;
+    assert!(!interrupts(&input, &inventory));
+    let shot = crate::weapons::WeaponIntent {
+        secondary_pressed: true,
+        ..default()
+    };
+    inventory.tick(0., shot, &weapons);
+    assert!(interrupts(&input, &inventory));
+}
+
 fn update(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
@@ -148,10 +218,7 @@ fn update(
         || mines.busy()
         || drinking.is_some()
         || reserved
-        || actions.reload && !sprint.sprinting
-        || actions.melee
-        || actions.cycle_weapon
-        || actions.weapon_slot.is_some()
+        || interrupts_movement(&actions, sprint.sprinting, inventory, weapon)
     {
         *state = default();
         return;

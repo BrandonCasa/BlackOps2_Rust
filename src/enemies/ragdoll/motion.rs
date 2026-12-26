@@ -75,7 +75,7 @@ impl JointDrive {
 }
 
 impl Axis {
-    fn delta_speed(&self, angle: f32, speed: f32, dt: f32, spring: f32) -> f32 {
+    fn delta_speed(&self, angle: f32, speed: f32, dt: f32, spring: f32, settling: f32) -> f32 {
         let gap = if speed > 0. {
             self.max - angle
         } else {
@@ -83,7 +83,7 @@ impl Axis {
         };
         let gap = gap - speed.abs() * dt.min(0.05) * 0.5;
         let edge = (1. - gap * self.inv_width).clamp(0., 1.);
-        let damping = self.damping + 48. * edge * edge * (3. - 2. * edge);
+        let damping = self.damping + 12. * settling + 48. * edge * edge * (3. - 2. * edge);
         let change = (spring * (self.neutral - angle) - (damping + spring * dt) * speed) * dt
             / (1. + dt * (damping + spring * dt));
         let nearest = angle.clamp(self.min, self.max);
@@ -91,6 +91,44 @@ impl Axis {
         let min_speed = (self.min - nearest) / dt + recovery;
         let max_speed = (self.max - nearest) / dt + recovery;
         (speed + change).clamp(min_speed, max_speed) - speed
+    }
+}
+
+// Consume support from the last solve. Check every limb before applying any joint
+// impulses so a shove to one limb releases the whole pose on the same step.
+pub(super) fn settle(
+    clock: Res<ClientPhysicsClock>,
+    mut actors: Query<(
+        &mut PhysicalRagdoll,
+        Has<Stumble>,
+        Has<crate::staff_fields::VortexVictim>,
+    )>,
+    bodies: Query<(&LinearVelocity, &AngularVelocity, &super::Limb), Without<Sleeping>>,
+) {
+    let dt = clock.delta.as_secs_f32();
+    if dt <= 0. {
+        return;
+    }
+    for (mut actor, stumbling, held) in &mut actors {
+        if !actor.supported && actor.quiet_seconds == 0. {
+            continue;
+        }
+        // A higher exit speed avoids toggling on solver noise.
+        let limit_squared = if actor.quiet_seconds > 0. {
+            super::RELEASE_SPEED_SQUARED
+        } else {
+            0.12 * 0.12
+        };
+        let quiet = std::mem::take(&mut actor.supported)
+            && actor.active_seconds >= RAGDOLL_ACTIVE_SECONDS
+            && !stumbling
+            && !held
+            && actor.bodies().all(|entity| {
+                bodies.get(entity).is_ok_and(|(v, w, limb)| {
+                    limb.motion_squared(v.0, w.0) < limit_squared
+                })
+            });
+        actor.quiet_seconds = if quiet { actor.quiet_seconds + dt } else { 0. };
     }
 }
 
@@ -115,7 +153,11 @@ pub(super) fn resist(
         let Ok(actor) = actors.get(owner.0) else {
             continue;
         };
-        let spring = 2. + 9. * (1. - actor.seconds / RAGDOLL_ACTIVE_SECONDS).max(0.);
+        // Stop pulling a supported pose back toward the bind pose. Limit
+        // recovery still applies, even when the neutral spring is fully relaxed.
+        let settling = actor.settling();
+        let spring =
+            2. * (1. - settling) + 9. * (1. - actor.seconds / RAGDOLL_ACTIVE_SECONDS).max(0.);
         let frame = a.0 * joint.basis;
         let mut relative = frame.inverse() * b.0;
         if relative.w < 0. {
@@ -137,7 +179,7 @@ pub(super) fn resist(
             let direction = frame * gradient;
             let angle = 2. * projected.atan2(w);
             let speed = (child.0 - parent.0).dot(direction);
-            let change = axis.delta_speed(angle, speed, dt, spring);
+            let change = axis.delta_speed(angle, speed, dt, spring, settling);
             let response_a = inv_a * direction;
             let response_b = inv_b * direction;
             let inverse = direction.dot(response_a + response_b);
@@ -379,3 +421,6 @@ pub(super) fn step(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
