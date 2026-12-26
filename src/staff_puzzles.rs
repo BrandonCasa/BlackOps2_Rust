@@ -951,6 +951,7 @@ fn ice(
         if puzzles.first[1]
             && !puzzles.second[1]
             && let Ok((_, stone, _, _, _, mut inputs)) = stones.get_mut(hit.target)
+            && !puzzles.broken_stones[stone.index]
         {
             let index = stone.index;
             if !puzzles.frozen_stones[index] && water {
@@ -998,6 +999,60 @@ fn ice(
             }
         }
     }
+}
+
+#[test]
+fn simultaneous_bullets_shatter_a_frozen_stone_only_once() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let mut game: crate::assets::GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    game.content.weapons = weapons;
+    let mut app = App::new();
+    app.init_resource::<Time<Fixed>>()
+        .init_resource::<StaffPuzzles>()
+        .init_resource::<crate::gameplay::Session>()
+        .init_resource::<crate::environment::weather::Weather>()
+        .insert_resource(game)
+        .add_message::<EnvironmentalHit>()
+        .add_systems(Update, ice);
+    let world = app.world_mut();
+    let mut puzzles = world.resource_mut::<StaffPuzzles>();
+    puzzles.first[1] = true;
+    puzzles.frozen_stones[0] = true;
+    let target = world
+        .spawn((
+            IceStone {
+                index: 0,
+                base: Vec3::ZERO,
+                rise: 1.,
+            },
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            ShootableEnvironment,
+            crate::presentation::cues::CueParameters::default(),
+        ))
+        .id();
+    for _ in 0..2 {
+        world.write_message(EnvironmentalHit {
+            target,
+            attacker: Entity::PLACEHOLDER,
+            weapon: crate::origins::WeaponId("weapon.c96_zm".into()),
+            category: crate::origins::DamageCategory::Bullet,
+            native_mod: None,
+            amount: 1,
+            point: Vec3::ZERO,
+            direction: Vec3::Z,
+        });
+    }
+    app.update();
+    let world = app.world_mut();
+    assert!(world.resource::<StaffPuzzles>().broken_stones[0]);
+    assert_eq!(world.query::<&PuzzleProgress>().iter(world).count(), 1);
 }
 
 #[derive(Component)]
