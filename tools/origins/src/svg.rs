@@ -27,12 +27,17 @@ pub(super) fn stage(authored: &Path, dest: &Path) -> Result<()> {
         if svg.extension().is_none_or(|ext| ext != "svg") {
             continue;
         }
-        let sidecar = dest.join(entry.file_name()).with_extension("svg.toml");
-        let settings = settings(&fs::read_to_string(&svg)?)
-            .with_context(|| format!("reading HUD dimensions from {}", svg.display()))?;
-        if fs::read_to_string(&sidecar).ok().as_ref() != Some(&settings) {
-            super::files::replace(&sidecar, settings.as_bytes())?;
-        }
+        stage_file(&svg, &dest.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+pub(super) fn stage_file(svg: &Path, dest: &Path) -> Result<()> {
+    let sidecar = dest.with_extension("svg.toml");
+    let settings = settings(&fs::read_to_string(svg)?)
+        .with_context(|| format!("reading HUD dimensions from {}", svg.display()))?;
+    if fs::read_to_string(&sidecar).ok().as_ref() != Some(&settings) {
+        super::files::replace(&sidecar, settings.as_bytes())?;
     }
     Ok(())
 }
