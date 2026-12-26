@@ -77,8 +77,21 @@ def verify(assets, reports, mpv):
 
     world = read(assets / "world.json")
     for field in ("vertexFile", "vertexDataFile0", "vertexDataFile1", "indexFile",
-                  "modelVertexLightingFile", "lightGridCoefficientsFile"):
+                  "modelVertexLightingFile"):
         require(world[field])
+    grid = world["lightGrid"]
+    axis = grid["rowAxis"]
+    if grid["coeffCount"] <= 0 or grid["colorCount"] != 0:
+        raise ValueError("Expected a coefficient-based Origins light grid")
+    rows = grid["maxs"][axis] - grid["mins"][axis] + 1
+    for field, size in (("rowDataStartFile", rows * 2),
+                        ("rawRowDataFile", grid["rawRowDataSize"]),
+                        ("entriesFile", grid["entryCount"] * 4),
+                        ("skyGridVolumesFile", grid["skyGridVolumeCount"] * 40),
+                        ("coefficientsFile", grid["coeffCount"] * 54)):
+        path = assets / grid[field]
+        if not path.is_file() or path.stat().st_size != size:
+            raise ValueError(f"Expected {size} bytes of light-grid data at {path}")
     require(f"model_export/{world['sky']['model']}.native_model")
     materials = {surface["materialFile"] for surface in world["surfaces"]}
     for model in world["modelGeometry"].values():
