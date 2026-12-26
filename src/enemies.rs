@@ -378,6 +378,9 @@ impl Zombie {
             eye_spawn: eyes::EyeSpawn::Ordinary,
         }
     }
+    pub(crate) fn traversal_start(&self) -> Option<Vec3> {
+        self.traversal.as_ref().map(|motion| motion.start)
+    }
     pub(crate) fn scripted_motion(&self) -> bool {
         self.traversal.is_some() || self.tear.is_some() || self.barrier_action.is_some()
     }

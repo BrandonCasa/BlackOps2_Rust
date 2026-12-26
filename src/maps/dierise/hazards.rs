@@ -14,7 +14,20 @@ pub(super) const SHAFT: &str = "dierise.instant_death";
 const LEDGE: &str = "dierise.zombie_fell_off";
 
 #[derive(Resource, Default)]
-struct Triggers(Vec<usize>);
+struct Triggers(Vec<Trap>);
+
+struct Trap {
+    pose: Transform,
+    shape: Collider,
+    kind: TrapKind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TrapKind {
+    Kill,
+    Pod,
+    Ledge,
+}
 
 #[derive(Component)]
 struct ReturnToStart(f32);
@@ -37,23 +50,46 @@ pub(super) fn install(app: &mut App) {
 
 fn setup(game: Res<GameDefinition>, mut traps: ResMut<Triggers>) {
     traps.0.clear();
-    for (index, site) in game.sites.iter().enumerate() {
-        if site.named("instant_death")
-            || site.named("instant_death_escape_pod_shaft")
-            || site.named("zombie_fell_off")
-        {
-            assert!(
-                site.collider.is_some(),
-                "Missing death-trigger hull for {}",
-                site.id
-            );
-            traps.0.push(index);
-        }
+    for site in &game.sites {
+        let kind = match site.get("targetname") {
+            "instant_death" => TrapKind::Kill,
+            "instant_death_escape_pod_shaft" => TrapKind::Pod,
+            "zombie_fell_off" => TrapKind::Ledge,
+            _ => continue,
+        };
+        traps.0.push(Trap {
+            pose: site.pose,
+            shape: site
+                .collider
+                .clone()
+                .unwrap_or_else(|| panic!("Missing death-trigger hull for {}", site.id)),
+            kind,
+        });
+    }
+    // zm_highrise_utility spawns these two trigger_box volumes after the map loads.
+    for (origin, size, yaw) in [
+        (
+            Vec3::new(3328., 1480., -160.),
+            Vec3::new(96., 128., 200.),
+            150_f32,
+        ),
+        (
+            Vec3::new(2512., 1488., -1824.),
+            Vec3::new(140., 128., 140.),
+            0.,
+        ),
+    ] {
+        let size = size * INCH;
+        traps.0.push(Trap {
+            pose: Transform::from_translation(origin * INCH)
+                .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
+            shape: Collider::cuboid(size.x, size.y, size.z),
+            kind: TrapKind::Kill,
+        });
     }
 }
 
 fn contact(
-    game: Res<GameDefinition>,
     traps: Res<Triggers>,
     shafts: Query<&Shaft>,
     players: Query<(Entity, &Player, &PerkInventory)>,
@@ -78,10 +114,9 @@ fn contact(
         {
             continue;
         }
-        for &index in &traps.0 {
-            let site = &game.sites[index];
-            let shaft = site.named("instant_death_escape_pod_shaft");
-            let ledge = site.named("zombie_fell_off");
+        for trap in &traps.0 {
+            let shaft = trap.kind == TrapKind::Pod;
+            let ledge = trap.kind == TrapKind::Ledge;
             if (ledge && zombie.is_none_or(|z| z.definition.0 == "enemy.leaper"))
                 || (shaft && falling)
                 || (!shaft && entity == owner && !player.grounded && !whos_who::has_whos_who(perks))
@@ -89,9 +124,9 @@ fn contact(
                 continue;
             }
             if avian3d::collision::collider::contact_query::intersection_test(
-                site.collider.as_ref().unwrap(),
-                site.pose.translation,
-                site.pose.rotation,
+                &trap.shape,
+                trap.pose.translation,
+                trap.pose.rotation,
                 shape,
                 pose.translation,
                 pose.rotation,

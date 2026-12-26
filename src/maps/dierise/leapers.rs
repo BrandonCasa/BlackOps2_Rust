@@ -1,4 +1,5 @@
 use super::*;
+use crate::access::{ZONE_SENSOR_LAYER, ZoneSensor};
 use crate::{
     damage::{DamageApplied, EnemyDeath},
     enemies::{body_center, body_shape},
@@ -9,7 +10,7 @@ use crate::{
     powerups::spawn_named,
     rounds::{Gait, PopulationKind, RoundStarted, SpawnZone},
 };
-use avian3d::prelude::SpatialQuery;
+use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
 
 struct Spawn {
     zone: ZoneId,
@@ -24,6 +25,7 @@ struct Waves {
     wave: u32,
     active: bool,
     sites: Vec<Spawn>,
+    no_jump: Vec<usize>,
     delay: f32,
     start_shots: u32,
     hits: u32,
@@ -41,6 +43,12 @@ struct Leaper {
     position: Vec3,
     moved: f32,
     samples: u32,
+    zone_check: f32,
+    in_zone: bool,
+    in_bounds: bool,
+    chase_time: f32,
+    outside: f32,
+    shaft: f32,
     cooldown: f32,
     trail: Option<Entity>,
     impact: Option<f32>,
@@ -89,7 +97,17 @@ fn setup(game: Res<GameDefinition>, mut waves: ResMut<Waves>) {
             })
         })
         .collect();
-    *waves = Waves { sites, ..default() };
+    let no_jump = game
+        .sites
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.named("leaper_no_jump_trigger").then_some(i))
+        .collect();
+    *waves = Waves {
+        sites,
+        no_jump,
+        ..default()
+    };
 }
 
 fn waves(
@@ -262,6 +280,12 @@ fn waves(
             position,
             moved: 0.,
             samples: 0,
+            zone_check: 0.,
+            in_zone: false,
+            in_bounds: false,
+            chase_time: 0.,
+            outside: 0.,
+            shaft: 0.,
             cooldown: 0.5,
             trail: None,
             impact: None,
@@ -289,15 +313,26 @@ fn chase(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     mut w: ResMut<Waves>,
-    mut actors: Query<(Entity, &mut Zombie, &Transform, &Vitality, &mut Leaper)>,
-    player: Query<&Transform, With<Player>>,
+    mut actors: Query<(
+        Entity,
+        &mut Zombie,
+        &mut Transform,
+        &Collider,
+        &Vitality,
+        &mut Leaper,
+    )>,
+    player: Query<(Entity, &Transform), (With<Player>, Without<Leaper>)>,
+    access: Res<ZoneAccess>,
+    zones: Query<&ZoneSensor>,
     spatial: SpatialQuery,
     sensors: crate::environment::SceneSensors,
 ) {
     if !w.active {
         return;
     }
-    let Ok(player) = player.single() else { return };
+    let Ok((player_id, player)) = player.single() else {
+        return;
+    };
     let enemy = game
         .content
         .enemies
@@ -306,7 +341,8 @@ fn chase(
         .unwrap();
     let dt = time.delta_secs();
     let mut filter = crate::environment::solids(&sensors);
-    for (entity, mut zombie, pose, life, mut leaper) in &mut actors {
+    let zone_filter = SpatialQueryFilter::from_mask(ZONE_SENSOR_LAYER);
+    for (entity, mut zombie, mut pose, shape, life, mut leaper) in &mut actors {
         let feet = pose.translation - body_center(enemy, false);
         if zombie.action != EnemyAnimation::Traverse || life.state() != LifeState::ActorAlive {
             if let Some(trail) = leaper.trail.take() {
@@ -332,9 +368,55 @@ fn chase(
                 Transform::from_translation(feet),
             );
         }
+        // Entry animations can start on another building, outside any playable volume.
+        if leaper.chase_time > 0. || !zombie.scripted_motion() {
+            leaper.chase_time += dt;
+        }
+        leaper.zone_check -= dt;
+        if leaper.zone_check <= 0. {
+            leaper.zone_check += 0.2;
+            leaper.in_zone = false;
+            leaper.in_bounds = false;
+            let mut shaft = false;
+            for id in
+                spatial.shape_intersections(shape, pose.translation, pose.rotation, &zone_filter)
+            {
+                let Ok(sensor) = zones.get(id) else { continue };
+                leaper.in_bounds = true;
+                leaper.in_zone |= access.occupied.contains(&sensor.zone);
+                shaft |= sensor.zone.0 == "zone.orange_elevator_shaft_bottom";
+            }
+            if shaft
+                && zombie
+                    .traversal_start()
+                    .is_some_and(|start| start.y - pose.translation.y > 300. * INCH)
+            {
+                if leaper.shaft >= 3. {
+                    zombie.resume_after_physics();
+                    pose.translation =
+                        Vec3::new(3780., 1887., -1750.) * INCH + body_center(enemy, false);
+                    leaper.shaft = 0.;
+                    leaper.outside = 0.;
+                    continue;
+                }
+                leaper.shaft += 0.2;
+            } else {
+                leaper.shaft = 0.;
+            }
+        }
         leaper.step -= dt;
         if leaper.step <= 0. {
             leaper.step += 1.;
+            if leaper.in_bounds || leaper.chase_time == 0. {
+                leaper.outside = 0.;
+            } else if leaper.outside > 2. && leaper.chase_time > 3. && !zombie.scripted_motion() {
+                sound(&mut commands, "zmb_vocals_leaper_fall", feet);
+                commands.entity(entity).despawn();
+                session.pending += 1;
+                continue;
+            } else {
+                leaper.outside += 1.;
+            }
             let delta = leaper.position.distance_squared(pose.translation);
             leaper.moved += delta;
             leaper.position = pose.translation;
@@ -371,11 +453,11 @@ fn chase(
             continue;
         }
         leaper.cooldown = 0.1;
-        if game.sites.iter().any(|s| {
-            s.named("leaper_no_jump_trigger")
-                && s.collider.as_ref().is_some_and(|c| {
-                    c.contains_point(s.pose.translation, s.pose.rotation, pose.translation)
-                })
+        if w.no_jump.iter().any(|&index| {
+            let s = &game.sites[index];
+            s.collider.as_ref().is_some_and(|c| {
+                c.contains_point(s.pose.translation, s.pose.rotation, pose.translation)
+            })
         }) {
             continue;
         }
@@ -384,6 +466,13 @@ fn chase(
             let d = b - a;
             spatial.cast_ray(a, Dir3::new(d).ok()?, d.length(), false, &filter)
         };
+        if !leaper.in_zone
+            && trace(pose.translation, player.translation)
+                .is_some_and(|hit| hit.entity != player_id)
+        {
+            filter.excluded_entities.remove(&entity);
+            continue;
+        }
         let mut options = Vec::new();
         for key in [
             "zm_wall_up",
@@ -428,7 +517,8 @@ fn chase(
             };
             let mut forward = feet.lerp(end, 0.5);
             forward.y = mid.y;
-            if hit.distance / feet.distance(mid) < if up { 0.9 } else { 0.2 }
+            if hit.entity == player_id
+                || hit.distance / feet.distance(mid) < if up { 0.9 } else { 0.2 }
                 || (!up && trace(forward, mid).is_none())
             {
                 continue;

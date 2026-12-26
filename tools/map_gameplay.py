@@ -238,6 +238,9 @@ class Scenario:
             if zone not in zones:
                 zone = self.nearest(at(row))
             mode = row.get("script_string")
+            # zm_highrise_ffotd changes this blue-building entry to a ground rise.
+            if self.key == "dierise" and row.get("guid") == "C94D6720":
+                kinds = {"riser_location"}
             self.access["spawns"].append(dict(
                 id=f'spawn.native.{row["id"]}', position=at(row), zone=zone, yaw=yaw(row),
                 rising="riser_location" in kinds, falling="faller_location" in kinds,

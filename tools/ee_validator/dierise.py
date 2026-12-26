@@ -520,6 +520,8 @@ def combat(run):
     room = quest(state)["room"]
     run.stage(room)
     home = run.state()["player"]["feet"]
+    # The unobstructed dragon roof has its own entry set for a leaper wave.
+    rooftop = [53.94325, 80.3, -18.712688]
     rounds = []
     wave = None
     previous = None
@@ -540,8 +542,12 @@ def combat(run):
             run.check(not s["power"]["on"], "Power changed during the survival run")
             if current == 10:
                 break
+            if stats["active"]:
+                run.stage(rooftop)
+                away = True
+                continue
         alive = [e for e in s["enemies"] if e["life"] == "ActorAlive"]
-        nearby = sorted([e for e in alive if e["visible"] and e["emerged"]],
+        nearby = sorted([e for e in alive if e["visible"] and (stats["active"] or e["emerged"])],
                         key=lambda e: math.dist(e["position"], s["player"]["position"]))
         progress = (current, stats["kills"], s["evidence"]["kills"])
         if progress != previous:
@@ -555,9 +561,9 @@ def combat(run):
             abandoned += 1
             run.check(abandoned < 6, f"Survival stalled at {progress}")
             # Change levels and let stragglers travel or re-enter through a fresh lane.
-            run.stage([53.94325, 80.3, -18.712688])
+            run.stage(room if stats["active"] else rooftop)
             run.client.input(720, label="Wait for zombies from the lower floors")
-            run.stage(room)
+            run.stage(rooftop if stats["active"] else room)
             last_action = run.state()["control"]["simulation_seconds"]
             next_hunt = last_action + 14
             away = False
@@ -565,7 +571,7 @@ def combat(run):
         # A lone walker can be on a different floor. Approach it using a
         # supported collision probe, retaining the same enemy and round.
         if now > next_hunt and not stats["ending"]:
-            next_hunt = now + 10
+            next_hunt = now + (4 if stats["active"] else 10)
             visible = [e for e in alive if e["visible"]]
             if visible:
                 enemy = min(visible, key=lambda e: math.dist(e["position"], s["player"]["feet"]))
@@ -588,13 +594,16 @@ def combat(run):
                           f"Missed the perfect leaper reward: {stats}")
                 run.capture(f"perfect_leaper_wave_{wave}")
                 run.client.input(510, label="Let the leaper round finish")
-            elif nearby and math.dist(nearby[0]["position"], s["player"]["position"]) < 2.05:
+            elif nearby:
                 target = nearby[0]["entity"]
-                run.client.send([dict(op="input", aim_entity=target, ticks=n, held=held)
-                                 for n, held in ((16, []), (2, ["melee"]), (28, []))],
-                                label="Strike a leaper without firing")
+                if math.dist(nearby[0]["position"], s["player"]["position"]) < 2.7:
+                    run.client.send([dict(op="input", aim_entity=target, ticks=n, held=held)
+                                     for n, held in ((6, []), (2, ["melee"]), (19, []))],
+                                    label="Strike a leaper without firing")
+                else:
+                    run.client.input(15, aim_entity=target, label="Track the approaching leaper")
             else:
-                run.client.input(27, label="Track the leapers")
+                run.client.input(27, label="Wait for a visible leaper")
             continue
         if last_attempt != s["spawning"]["attempts"]:
             _spawn_near(run, s, home, entrance="spawn.native.3018")
