@@ -170,7 +170,7 @@ pub struct Zombie {
     lure: Option<Entity>,
     last_target: Vec3,
     route_revision: u32,
-    stuck: f32,
+    stuck: Option<(Vec2, f32)>,
     traversal: Option<TraversalMotion>,
     traversal_clip: Option<String>,
     landing: f32,
@@ -196,7 +196,7 @@ impl Zombie {
         self.tear = None;
         self.barrier_action = None;
         self.barrier_post = None;
-        self.stuck = 0.;
+        self.stuck = None;
         self.stunned = 0.;
         self.landing = 0.;
         self.barrier_wait = 0.;
@@ -234,7 +234,7 @@ impl Zombie {
             lure: None,
             last_target: position,
             route_revision: u32::MAX,
-            stuck: 0.,
+            stuck: None,
             traversal: None,
             traversal_clip: None,
             landing: 0.,
@@ -252,16 +252,19 @@ impl Zombie {
         self.traversal.is_some() || self.tear.is_some() || self.barrier_action.is_some()
     }
     pub(crate) fn needs_reroute(&mut self, before: Vec3, after: Vec3, dt: f32) -> bool {
-        self.stuck = if before.xz().distance_squared(after.xz()) < (0.05 * dt).powi(2) {
-            self.stuck + dt
-        } else {
-            0.
-        };
-        if self.stuck > 1. {
-            self.stuck = 0.;
-            return true;
+        // Measure net travel over the stall interval. A small shove from the
+        // crowd each frame can otherwise keep a blocked walker moving in place.
+        let (origin, elapsed) = self.stuck.get_or_insert((before.xz(), 0.));
+        if origin.distance_squared(after.xz()) >= 0.05_f32.powi(2) {
+            self.stuck = None;
+            return false;
         }
-        false
+        *elapsed += dt;
+        if *elapsed < 1. {
+            return false;
+        }
+        self.stuck = None;
+        true
     }
     pub fn completed_emerging(&self) -> bool {
         !self.scripted_motion()
@@ -548,6 +551,30 @@ impl Zombie {
         }
     }
 }
+
+#[test]
+fn blocked_zombies_repath_despite_small_crowd_shoves() {
+    let mut zombie = Zombie::new(
+        Vec3::ZERO,
+        ContentId("enemy.zombie".into()),
+        crate::rounds::Gait::Walk,
+    );
+    for i in 0..64 {
+        let a = Vec3::X * (i % 2) as f32 * 0.006;
+        let b = Vec3::X * ((i + 1) % 2) as f32 * 0.006;
+        assert_eq!(zombie.needs_reroute(a, b, 1. / 64.), i == 63);
+    }
+    let mut p = Vec3::ZERO;
+    for i in 0..256 {
+        // Slow root motion with pauses still makes real progress.
+        let next = if i % 2 == 0 { p + Vec3::Z * 0.004 } else { p };
+        assert!(!zombie.needs_reroute(p, next, 1. / 64.));
+        p = next;
+    }
+    zombie.resume_after_physics();
+    assert!(!zombie.needs_reroute(p, p, 0.99));
+}
+
 struct BoardTear {
     barrier: ContentId,
     board: usize,
@@ -1790,7 +1817,7 @@ pub(crate) fn lifecycle(
                 zombie.navigation = 0.5;
             }
         } else {
-            zombie.stuck = 0.;
+            zombie.stuck = None;
             if zombie.action != EnemyAnimation::Attack {
                 zombie.transition(EnemyAnimation::Idle);
             }
