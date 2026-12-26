@@ -342,7 +342,9 @@ pub fn cast(
 ) -> Option<ActorHit> {
     let hit = targets
         .iter()
-        .filter(|(_, health, _, _)| health.state() == LifeState::ActorAlive)
+        .filter(|(target, health, _, _)| {
+            *target != shooter && health.state() == LifeState::ActorAlive
+        })
         .filter_map(|(target, _, transform, hitboxes)| {
             hitboxes
                 .cast(transform, origin, direction, range)
@@ -363,6 +365,53 @@ pub fn cast(
         Some(hit)
     }
 }
+
+#[test]
+fn drone_shots_can_leave_the_shooters_own_hitboxes() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ));
+    app.finish();
+    let [shooter, target] = [Vec3::ZERO, Vec3::NEG_Z * 5.].map(|position| {
+        app.world_mut()
+            .spawn((
+                Vitality::ordinary_actor(200, 200).unwrap(),
+                Hitboxes::humanoid(0.8, 0.4),
+                Collider::sphere(0.4),
+                Transform::from_translation(position),
+            ))
+            .id()
+    });
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(
+            move |actors: RayTargets, surfaces: PenetrationSurfaces, query: SpatialQuery| {
+                let hit = cast(&actors, &query, shooter, Vec3::ZERO, Dir3::NEG_Z, 9.7536).unwrap();
+                assert_eq!(hit.target, target);
+                let trace = penetrating(
+                    &actors,
+                    &surfaces,
+                    &query,
+                    shooter,
+                    Vec3::ZERO,
+                    Dir3::NEG_Z,
+                    9.7536,
+                    None,
+                );
+                assert_eq!(trace.hits[0].0.target, target);
+            },
+        )
+        .unwrap();
+}
+
 pub fn melee(
     targets: &RayTargets,
     world: &SpatialQuery,
@@ -432,7 +481,9 @@ pub fn penetrating(
 ) -> BulletTrace {
     let mut actors: Vec<_> = targets
         .iter()
-        .filter(|(_, health, _, _)| health.state() == LifeState::ActorAlive)
+        .filter(|(target, health, _, _)| {
+            *target != shooter && health.state() == LifeState::ActorAlive
+        })
         .filter_map(|(target, _, pose, boxes)| {
             boxes
                 .cast(pose, origin, direction, range)
