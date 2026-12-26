@@ -38,6 +38,7 @@ struct BloodSpurt {
     seconds: f64,
 }
 #[derive(Component)]
+#[require(Visibility)]
 struct GibBody {
     slot: usize,
     bullet_force_scale: f32,
@@ -612,4 +613,16 @@ fn head_spurt(
         }
         commands.entity(entity).despawn();
     }
+}
+
+#[test]
+fn detached_pieces_propagate_visibility_to_the_model_and_trail() {
+    let mut world = World::new();
+    let body = world.spawn(GibBody {
+        slot: 0,
+        bullet_force_scale: 1.,
+        explosive_force_scale: 1.,
+    });
+    assert_eq!(body.get::<Visibility>(), Some(&Visibility::Inherited));
+    assert!(body.contains::<InheritedVisibility>());
 }
