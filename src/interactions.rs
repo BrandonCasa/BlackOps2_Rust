@@ -868,17 +868,7 @@ pub(crate) fn interact(
         .then_some(candidate)
     });
     let owned = owned_variant.is_some();
-    let upgraded =
-        owned_variant.is_some_and(|candidate| weapon.upgraded.as_ref() == Some(&candidate.id));
-    let cost = if weapon.throwable.is_some() {
-        *price
-    } else if upgraded {
-        4500
-    } else if owned {
-        ammo_price.unwrap_or((price / 2).div_ceil(10) * 10)
-    } else {
-        *price
-    };
+    let cost = wall_cost(*price, *ammo_price, weapon.throwable.is_some(), owned_variant);
     focus.prompt = if usable.source.hidden_prompt {
         String::new()
     } else {
@@ -965,6 +955,21 @@ pub(crate) fn interact(
     };
 }
 
+fn wall_cost(
+    price: u32,
+    ammo_price: Option<u32>,
+    throwable: bool,
+    owned: Option<&crate::origins::WeaponDefinition>,
+) -> u32 {
+    match owned {
+        None => price,
+        Some(_) if throwable => price,
+        // Box attachments use the same ammo but have their own Pack-a-Punch ID.
+        Some(w) if w.id.0.ends_with("_upgraded_zm") => 4500,
+        Some(_) => ammo_price.unwrap_or((price / 2).div_ceil(10) * 10),
+    }
+}
+
 fn native_door_connection(
     source: &std::collections::BTreeMap<String, String>,
     links: &[crate::access::ZoneFlagLinkDefinition],
@@ -1030,5 +1035,26 @@ mod selection_tests {
         let focus = app.world().resource::<InteractionFocus>();
         assert_eq!(focus.target, None);
         assert_eq!(focus.progress, 0.);
+    }
+}
+
+#[test]
+fn shared_box_attachments_pay_the_upgraded_ammo_price_only_after_packing() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let lookup = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    for (name, normal) in [
+        ("beretta93r_extclip", 500),
+        ("mp40_stalker", 650),
+        ("ak74u_extclip", 600),
+    ] {
+        let base = lookup(&format!("weapon.{name}_zm"));
+        let upgraded = lookup(&base.upgraded.as_ref().unwrap().0);
+        assert_eq!(wall_cost(0, Some(normal), false, Some(base)), normal);
+        assert_eq!(wall_cost(0, Some(normal), false, Some(upgraded)), 4500);
     }
 }
