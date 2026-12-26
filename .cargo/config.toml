@@ -1,3 +1,6 @@
+[alias]
+origins = "run --quiet --locked --manifest-path tools/origins/Cargo.toml --"
+
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld.exe"
 

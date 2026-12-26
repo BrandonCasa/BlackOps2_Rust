@@ -1,9 +1,22 @@
 use crate::assets::GameDefinition;
+#[cfg(not(feature = "renzora"))]
+pub(crate) use bevy::animation::graph::{
+    AnimationGraphHandle as BlendGraphHandle, AnimationNodeIndex as BlendNodeIndex,
+};
+#[cfg(feature = "renzora")]
+pub(crate) use bevy::animation::graph::{BlendGraphHandle, BlendNodeIndex};
+#[cfg(not(feature = "renzora"))]
+use bevy::animation::{
+    animation_curves::AnimatableProperty,
+    graph::{AnimationGraph as BlendGraph, AnimationNodeType as BlendNodeType},
+};
+#[cfg(feature = "renzora")]
+use bevy::animation::{
+    animation_curves::BlendableProperty,
+    graph::{BlendGraph, BlendNodeType},
+};
 use bevy::{
-    animation::{
-        AnimatedBy, AnimationTargetId, animated_field, animation_curves::AnimatableProperty,
-        graph::AnimationNodeType,
-    },
+    animation::{AnimatedBy, AnimationTargetId, animated_field},
     ecs::system::SystemParam,
     mesh::skinning::SkinnedMesh,
     prelude::*,
@@ -15,7 +28,7 @@ mod transition;
 pub(crate) use transition::{ClipBlend, GoalWeight};
 
 struct SceneLayer {
-    node: AnimationNodeIndex,
+    node: BlendNodeIndex,
     seconds: f32,
     duration: f32,
     looping: bool,
@@ -34,11 +47,11 @@ impl SceneLayer {
 }
 
 #[derive(Component, Default)]
-#[require(AnimationPlayer, AnimationGraphHandle)]
+#[require(AnimationPlayer, BlendGraphHandle)]
 pub(crate) struct SceneClips {
-    nodes: BTreeMap<String, AnimationNodeIndex>,
-    main: Option<AnimationNodeIndex>,
-    rest_node: Option<AnimationNodeIndex>,
+    nodes: BTreeMap<String, BlendNodeIndex>,
+    main: Option<BlendNodeIndex>,
+    rest_node: Option<BlendNodeIndex>,
     layers: Vec<SceneLayer>,
     pub ready: bool,
 }
@@ -47,11 +60,11 @@ pub(crate) struct SceneClips {
 pub(crate) struct ClipAssets<'w> {
     pub server: Res<'w, AssetServer>,
     pub clips: Res<'w, Assets<AnimationClip>>,
-    pub graphs: ResMut<'w, Assets<AnimationGraph>>,
+    pub graphs: ResMut<'w, Assets<BlendGraph>>,
 }
 impl ClipAssets<'_> {
-    pub fn duration(&self, node: AnimationNodeIndex, graph: &AnimationGraphHandle) -> Option<f32> {
-        let AnimationNodeType::Clip(clip) = &self.graphs.get(&graph.0)?[node].node_type else {
+    pub fn duration(&self, node: BlendNodeIndex, graph: &BlendGraphHandle) -> Option<f32> {
+        let BlendNodeType::Clip(clip) = &self.graphs.get(&graph.0)?[node].node_type else {
             return None;
         };
         Some(self.clips.get(clip)?.duration())
@@ -99,14 +112,14 @@ impl SceneClips {
     pub fn node(
         &mut self,
         path: &str,
-        graph: &mut AnimationGraphHandle,
+        graph: &mut BlendGraphHandle,
         assets: &mut ClipAssets,
-    ) -> Option<(AnimationNodeIndex, f32)> {
+    ) -> Option<(BlendNodeIndex, f32)> {
         if let Some(&node) = self.nodes.get(path) {
             return Some((node, assets.duration(node, graph)?));
         }
         if !assets.graphs.contains(&graph.0) {
-            graph.0 = assets.graphs.add(AnimationGraph::new());
+            graph.0 = assets.graphs.add(BlendGraph::new());
         }
         let mut owned = assets.graphs.get_mut(&graph.0).unwrap();
         let rest_node = self.rest_node;
@@ -115,23 +128,23 @@ impl SceneClips {
             let empty = owned.nodes().find(|&node| {
                 node != owned.root
                     && Some(node) != rest_node
-                    && matches!(owned[node].node_type, AnimationNodeType::Blend)
+                    && matches!(owned[node].node_type, BlendNodeType::Blend)
             });
             if let Some(node) = empty {
-                owned[node].node_type = AnimationNodeType::Clip(clip);
+                owned[node].node_type = BlendNodeType::Clip(clip);
                 node
             } else {
                 let root = owned.root;
                 owned.add_clip(clip, 1., root)
             }
         });
-        let AnimationNodeType::Clip(clip) = &owned[node].node_type else {
+        let BlendNodeType::Clip(clip) = &owned[node].node_type else {
             unreachable!()
         };
         Some((node, assets.clips.get(clip)?.duration()))
     }
 
-    fn retire_unused(&mut self, graph: &AnimationGraphHandle, assets: &mut ClipAssets) {
+    fn retire_unused(&mut self, graph: &BlendGraphHandle, assets: &mut ClipAssets) {
         let Some(mut owned) = assets.graphs.get_mut(&graph.0) else {
             return;
         };
@@ -139,7 +152,7 @@ impl SceneClips {
             if self.layers.iter().any(|layer| layer.node == *node) {
                 return true;
             }
-            owned[*node].node_type = AnimationNodeType::Blend;
+            owned[*node].node_type = BlendNodeType::Blend;
             false
         });
     }
@@ -150,7 +163,7 @@ impl SceneClips {
         seconds: f32,
         looping: bool,
         player: &mut AnimationPlayer,
-        graph: &mut AnimationGraphHandle,
+        graph: &mut BlendGraphHandle,
         assets: &mut ClipAssets,
     ) -> bool {
         self.sample_transition(
@@ -176,7 +189,7 @@ impl SceneClips {
         rate: f32,
         dt: f32,
         player: &mut AnimationPlayer,
-        graph: &mut AnimationGraphHandle,
+        graph: &mut BlendGraphHandle,
         assets: &mut ClipAssets,
     ) -> bool {
         let (node, duration) = if let Some(path) = path {
@@ -188,7 +201,7 @@ impl SceneClips {
             (node, 0.)
         } else {
             if !assets.graphs.contains(&graph.0) {
-                graph.0 = assets.graphs.add(AnimationGraph::new());
+                graph.0 = assets.graphs.add(BlendGraph::new());
             }
             let mut owned = assets.graphs.get_mut(&graph.0).unwrap();
             let root = owned.root;
@@ -309,23 +322,28 @@ pub(crate) struct AnimationPoseModifiers;
 pub(crate) struct GameAnimationPlugin;
 impl Plugin for GameAnimationPlugin {
     fn build(&self, app: &mut App) {
-        app.add_observer(bind_scene)
-            .configure_sets(
-                PostUpdate,
-                AnimationPoseModifiers
-                    .after(bevy::app::AnimationSystems)
-                    .before(bevy::transform::TransformSystems::Propagate),
-            )
-            .add_systems(
-                PostUpdate,
+        app.add_observer(bind_scene).configure_sets(
+            PostUpdate,
+            AnimationPoseModifiers.before(bevy::transform::TransformSystems::Propagate),
+        );
+        #[cfg(feature = "renzora")]
+        app.add_systems(
+            AnimationApply,
+            (
+                restore_rest_pose.before(AnimationApplySystems::Apply),
+                blend_scene_rest.after(AnimationApplySystems::Apply),
+            ),
+        );
+        #[cfg(not(feature = "renzora"))]
+        app.add_systems(
+            PostUpdate,
+            (
                 restore_rest_pose.before(bevy::app::AnimationSystems),
-            )
-            .add_systems(
-                PostUpdate,
                 blend_scene_rest
                     .after(bevy::app::AnimationSystems)
                     .before(AnimationPoseModifiers),
-            );
+            ),
+        );
     }
 }
 fn bind_scene(
@@ -347,8 +365,8 @@ fn restore_rest_pose(mut targets: Query<(&RestPose, &mut Transform)>) {
 
 // Bevy normalizes only keyed curves. Missing channels still need their share of the rest pose.
 fn blend_scene_rest(
-    owners: Query<(&SceneClips, &AnimationGraphHandle)>,
-    graphs: Res<Assets<AnimationGraph>>,
+    owners: Query<(&SceneClips, &BlendGraphHandle)>,
+    graphs: Res<Assets<BlendGraph>>,
     clips: Res<Assets<AnimationClip>>,
     mut targets: Query<
         (&RestPose, &AnimatedBy, &AnimationTargetId, &mut Transform),
@@ -377,7 +395,7 @@ fn blend_scene_rest(
         let total: f32 = owner.layers.iter().map(|layer| layer.goal.weight).sum();
         let mut weights = [0.; 3];
         for layer in &owner.layers {
-            let AnimationNodeType::Clip(clip) = &graph[layer.node].node_type else {
+            let BlendNodeType::Clip(clip) = &graph[layer.node].node_type else {
                 continue;
             };
             let Some(curves) = clips

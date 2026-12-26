@@ -1,3 +1,4 @@
+use crate::animation::{BlendGraphHandle, BlendNodeIndex};
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -242,7 +243,7 @@ impl Generators {
 pub struct GeneratorVisual {
     id: ContentId,
     source: Handle<Gltf>,
-    nodes: Option<[Option<AnimationNodeIndex>; 8]>,
+    nodes: Option<[Option<BlendNodeIndex>; 8]>,
     fluid_joints: Vec<(Entity, Vec3)>,
     weights: [crate::animation::GoalWeight; 8],
     sound_state: Option<GeneratorState>,
@@ -322,7 +323,10 @@ impl Plugin for GeneratorPlugin {
                 .run_if(in_state(GameState::Playing)),
         )
         .add_systems(Update, presentation.run_if(in_state(GameState::Playing)))
-        .add_systems(PostUpdate, audio_evidence.after(crate::audio::AudioPlayback));
+        .add_systems(
+            PostUpdate,
+            audio_evidence.after(crate::audio::AudioPlayback),
+        );
         app.add_systems(
             FixedUpdate,
             raids::attack_state
@@ -950,7 +954,7 @@ fn presentation(
         &mut GeneratorVisual,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
     audio: Query<(Entity, &GeneratorAudio)>,
     mut voice_events: MessageReader<crate::audio::PlaybackEvent>,

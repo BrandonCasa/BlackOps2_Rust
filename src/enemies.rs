@@ -1,3 +1,4 @@
+use crate::animation::BlendGraphHandle;
 use crate::hit_regions::SkeletalReady as ActorReady;
 use crate::{
     GameState,
@@ -726,7 +727,6 @@ impl Plugin for EnemyPlugin {
                 )
                     .chain()
                     .in_set(crate::animation::AnimationPoseModifiers)
-                    .after(bevy::app::AnimationSystems)
                     .before(bevy::transform::TransformSystems::Propagate),
             )
             .add_observer(ready);
@@ -834,7 +834,7 @@ fn clone_animation(
         &ActorRig,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
 ) {
     for mut clone in &mut clones {
@@ -2385,7 +2385,7 @@ fn animate(
         &ActorRig,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
 ) {
     let Some(definition) = definition else { return };

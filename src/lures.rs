@@ -1,3 +1,4 @@
+use crate::animation::BlendGraphHandle;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -198,7 +199,7 @@ fn animate(
         &LureRig,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
     grenades: Query<&Grenade>,
     mut assets: crate::animation::ClipAssets,

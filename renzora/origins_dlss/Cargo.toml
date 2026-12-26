@@ -1,0 +1,27 @@
+[package]
+name = "origins_dlss"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+path = "src/mod.rs"
+
+[features]
+default = ["dlss_neural_rendering"]
+dlss_neural_rendering = ["dlss_wgpu/neural_rendering"]
+
+[dependencies]
+bevy_anti_alias = { path = "../../bevy/crates/bevy_anti_alias" }
+bevy_app = { path = "../../bevy/crates/bevy_app" }
+bevy_camera = { path = "../../bevy/crates/bevy_camera" }
+bevy_core_pipeline = { path = "../../bevy/crates/bevy_core_pipeline" }
+bevy_diagnostic = { path = "../../bevy/crates/bevy_diagnostic" }
+bevy_ecs = { path = "../../bevy/crates/bevy_ecs" }
+bevy_math = { path = "../../bevy/crates/bevy_math" }
+bevy_reflect = { path = "../../bevy/crates/bevy_reflect" }
+bevy_render = { path = "../../bevy/crates/bevy_render", features = ["raw_vulkan_init"] }
+dlss_wgpu = { path = "../dlss_wgpu" }
+tracing = "0.1"
+uuid = "1"

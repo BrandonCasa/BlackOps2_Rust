@@ -581,6 +581,10 @@ pub(super) fn build(
                 *transform,
                 *material,
                 rigid.meshes[id].mask(),
+                #[cfg(feature = "renzora")]
+                0,
+                #[cfg(feature = "renzora")]
+                wgpu::AccelerationStructureInstanceFlags::empty(),
             ));
         }
         rigid.dirty = false;
@@ -588,8 +592,16 @@ pub(super) fn build(
     for (i, (blas, transform, materials, _)) in animated.instances.iter().enumerate() {
         let offset = scene.materials.len() as u32;
         scene.materials.extend_from_slice(materials);
-        tlas[rigid.instances.len() + i] =
-            Some(TlasInstance::new(blas, rows(*transform), offset, 1));
+        tlas[rigid.instances.len() + i] = Some(TlasInstance::new(
+            blas,
+            rows(*transform),
+            offset,
+            1,
+            #[cfg(feature = "renzora")]
+            0,
+            #[cfg(feature = "renzora")]
+            wgpu::AccelerationStructureInstanceFlags::empty(),
+        ));
     }
     if !recreate && scene.instance_count > count {
         tlas[count..scene.instance_count].fill(None);

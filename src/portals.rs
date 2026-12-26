@@ -1,3 +1,4 @@
+use crate::animation::BlendGraphHandle;
 use crate::{
     GameState,
     access::ZoneAccess,
@@ -84,7 +85,10 @@ impl Plugin for PortalPlugin {
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 (tick, interact, travel, crystals, presentation)
@@ -277,7 +281,8 @@ fn tick(
     }
     let unlocked = access.is_changed()
         && game.access.flag_links.iter().any(|link| {
-            link.flag == "activate_zone_crypt" && link.connections.iter().any(|id| access.opened(id))
+            link.flag == "activate_zone_crypt"
+                && link.connections.iter().any(|id| access.opened(id))
         });
     let opening = portals.opening_stairs > 0.;
     if opening {
@@ -392,8 +397,10 @@ fn select_interaction(
             Target::Entrance => continue,
             Target::Return(i) if !portals.return_unlocked[*i] => continue,
             Target::Return(_) => false,
-            Target::Gramophone(i) => portals.gramophone != Some(*i)
-                && (!crafting.gramophone || !crafting.records.contains(RECORDS[*i])),
+            Target::Gramophone(i) => {
+                portals.gramophone != Some(*i)
+                    && (!crafting.gramophone || !crafting.records.contains(RECORDS[*i]))
+            }
         };
         if let Some(score) = search.visible(&spatial, pose.translation, 2.54, 0.7, 0.15) {
             search.offer(entity, score, fallback);
@@ -427,8 +434,7 @@ pub(crate) fn interact(
     if !input.use_held {
         portals.latched = false;
     }
-    let Ok((owner, _, _, health, inventory, mobility, drinking)) = players.single_mut()
-    else {
+    let Ok((owner, _, _, health, inventory, mobility, drinking)) = players.single_mut() else {
         return;
     };
     if health.state() != LifeState::Standing {
@@ -762,7 +768,7 @@ fn presentation(
         &mut PortalFrame,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
 ) {
     for (entity, mut frame, mut clips, mut player, mut graph) in &mut frames {

@@ -1,3 +1,4 @@
+use crate::animation::{BlendGraphHandle, BlendNodeIndex};
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -57,7 +58,7 @@ pub(crate) struct Rig {
     pub(crate) weapon: WeaponId,
     phase: Option<WeaponAnimation>,
     source: Handle<Gltf>,
-    nodes: BTreeMap<String, AnimationNodeIndex>,
+    nodes: BTreeMap<String, BlendNodeIndex>,
     prefetched: bool,
     sockets: [Option<Entity>; 3],
     camera_chain: Vec<Entity>,
@@ -72,8 +73,8 @@ pub(crate) struct Rig {
     dual: bool,
     part: Option<usize>,
     playback: Option<WeaponAnimation>,
-    main_node: Option<AnimationNodeIndex>,
-    ads_action_node: Option<AnimationNodeIndex>,
+    main_node: Option<BlendNodeIndex>,
+    ads_action_node: Option<BlendNodeIndex>,
     selected_clip: Option<ContentId>,
     audio_clip: Option<ContentId>,
     pose_scale: f32,
@@ -87,7 +88,9 @@ impl Rig {
     fn hand_weapon<'a>(&self, game: &'a GameDefinition) -> Option<&'a WeaponDefinition> {
         let weapons = &game.content.weapons;
         let held = weapons.iter().find(|w| w.id == self.weapon)?;
-        if self.left && let Some(id) = &held.dual_weapon {
+        if self.left
+            && let Some(id) = &held.dual_weapon
+        {
             return weapons.iter().find(|w| w.id == *id);
         }
         Some(held)
@@ -141,7 +144,6 @@ impl Plugin for PresentationPlugin {
             PostUpdate,
             hide_attachment_joints
                 .in_set(crate::animation::AnimationPoseModifiers)
-                .after(bevy::app::AnimationSystems)
                 .before(bevy::transform::TransformSystems::Propagate),
         )
         .add_systems(
@@ -149,7 +151,6 @@ impl Plugin for PresentationPlugin {
             camera_pose
                 .in_set(crate::animation::AnimationPoseModifiers)
                 .in_set(CameraPose)
-                .after(bevy::app::AnimationSystems)
                 .before(bevy::transform::TransformSystems::Propagate),
         )
         .add_systems(
@@ -472,7 +473,9 @@ fn attach_weapon_parts(
             .expect("Weapon piece owner");
         let part = &weapon.model_parts[index];
         if part.tag == "tag_crystal" && weapon.id.0.starts_with("weapon.staff_") {
-            commands.entity(entity).insert(cues::CueParameters::default());
+            commands
+                .entity(entity)
+                .insert(cues::CueParameters::default());
         }
         let socket = children
             .iter_descendants(*gun)
@@ -709,8 +712,8 @@ fn rig_ready(
     meshes: Query<(), With<Mesh3d>>,
     names: Query<&Name>,
     gltfs: Res<Assets<Gltf>>,
-    skins: Res<Assets<bevy::gltf::GltfSkin>>,
-    nodes: Res<Assets<bevy::gltf::GltfNode>>,
+    #[cfg(not(feature = "renzora"))] skins: Res<Assets<bevy::gltf::GltfSkin>>,
+    #[cfg(not(feature = "renzora"))] nodes: Res<Assets<bevy::gltf::GltfNode>>,
 ) {
     let Ok((mut rig, mut clips)) = rigs.get_mut(event.entity) else {
         return;
@@ -722,6 +725,14 @@ fn rig_ready(
     rig.sockets = [None; 3];
     rig.camera_chain.clear();
     let source = gltfs.get(&rig.source).expect("Ready viewmodel glTF");
+    #[cfg(feature = "renzora")]
+    let root = source
+        .skins
+        .first()
+        .and_then(|skin| skin.joints.first())
+        .and_then(|&joint| source.nodes.get(joint))
+        .or_else(|| source.nodes.first());
+    #[cfg(not(feature = "renzora"))]
     let root = source
         .skins
         .first()
@@ -906,7 +917,7 @@ fn build_graphs(
     mut rigs: Query<(
         &mut Rig,
         &mut crate::animation::SceneClips,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
     mut assets: crate::animation::ClipAssets,
     definition: Option<Res<GameDefinition>>,
@@ -998,7 +1009,11 @@ fn hand_action(
             };
             if weapon.mechanics.rechamber.is_some() {
                 return (
-                    if signal == WeaponSignal::Fire { fire } else { idle },
+                    if signal == WeaponSignal::Fire {
+                        fire
+                    } else {
+                        idle
+                    },
                     None,
                 );
             }
@@ -1015,7 +1030,9 @@ fn hand_action(
         }
         WeaponSignal::Prime => WeaponAnimation::Prime,
         WeaponSignal::Rechamber => WeaponAnimation::Rechamber,
-        WeaponSignal::ReloadEmpty if has(WeaponAnimation::ReloadEmpty) => WeaponAnimation::ReloadEmpty,
+        WeaponSignal::ReloadEmpty if has(WeaponAnimation::ReloadEmpty) => {
+            WeaponAnimation::ReloadEmpty
+        }
         WeaponSignal::Reload | WeaponSignal::ReloadEmpty | WeaponSignal::ShellInsert => {
             WeaponAnimation::Reload
         }
@@ -1038,7 +1055,7 @@ fn animate(
         &mut Visibility,
         &mut AnimationPlayer,
         &mut crate::animation::SceneClips,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
         Option<&mut cues::CueParameters>,
     )>,
     mut assets: crate::animation::ClipAssets,
@@ -1233,8 +1250,8 @@ fn animate(
                 None
             }
         })();
-        let firing = selected.is_none()
-            && (shot_animation(action) || action == WeaponAnimation::Rechamber);
+        let firing =
+            selected.is_none() && (shot_animation(action) || action == WeaponAnimation::Rechamber);
         let source_sample = if firing && !changed {
             source_sample.map(|now| now.max(rig.source_sample.unwrap_or_default()))
         } else {
@@ -1247,11 +1264,15 @@ fn animate(
         let ads_clip = (selected.is_none())
             .then(|| match action {
                 WeaponAnimation::FireIntro
-                    if weapon.animation_actions.contains_key(&WeaponAnimation::AdsFireIntro) =>
+                    if weapon
+                        .animation_actions
+                        .contains_key(&WeaponAnimation::AdsFireIntro) =>
                 {
                     Some(WeaponAnimation::AdsFireIntro)
                 }
-                WeaponAnimation::Fire | WeaponAnimation::FireIntro => Some(WeaponAnimation::AdsFire),
+                WeaponAnimation::Fire | WeaponAnimation::FireIntro => {
+                    Some(WeaponAnimation::AdsFire)
+                }
                 WeaponAnimation::LastShot => Some(WeaponAnimation::AdsLastShot),
                 WeaponAnimation::Rechamber => Some(WeaponAnimation::AdsRechamber),
                 _ => None,

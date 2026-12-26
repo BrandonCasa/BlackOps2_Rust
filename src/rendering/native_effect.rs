@@ -575,7 +575,7 @@ impl SpecializedRenderPipeline for EffectPipeline {
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
         assert!(
-            !key.target.is_srgb(),
+            key.target == key.target.remove_srgb_suffix(),
             "native zfeather requires encoded RGB blending in a non-sRGB main attachment"
         );
         let stencil = key
@@ -804,7 +804,7 @@ impl RenderAsset for PreparedEffectMaterial {
             return Err(PrepareAssetError::RetryNextUpdate(source));
         };
         assert!(
-            !image.texture_descriptor.format.is_srgb(),
+            image.texture_descriptor.format == image.texture_descriptor.format.remove_srgb_suffix(),
             "native zfeather color input must preserve original encoded texture reads"
         );
         assert!(
@@ -944,7 +944,8 @@ fn prepare_effect_groups(
             .and_then(|outdoor| images.get(outdoor.image.id()).map(|image| (outdoor, image)))
         {
             assert!(
-                !image.texture_descriptor.format.is_srgb(),
+                image.texture_descriptor.format
+                    == image.texture_descriptor.format.remove_srgb_suffix(),
                 "original outdoor height requires UNORM numeric reads"
             );
             if !prepared_cloud.is_some_and(|prepared| {
@@ -979,7 +980,7 @@ fn prepare_effect_groups(
             "native zfeather requires the resolved single-sample floatZ image"
         );
         assert!(
-            !image.texture_descriptor.format.is_srgb(),
+            image.texture_descriptor.format == image.texture_descriptor.format.remove_srgb_suffix(),
             "native floatZ must preserve original numeric depth reads"
         );
         let sample_type = image

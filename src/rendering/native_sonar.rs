@@ -249,7 +249,8 @@ impl RenderAsset for PreparedSonarMaterial {
         let mut bindings = Vec::new();
         for (index, (image, sampler)) in gpu.iter().zip(&samplers).enumerate() {
             assert!(
-                !image.texture_descriptor.format.is_srgb(),
+                image.texture_descriptor.format
+                    == image.texture_descriptor.format.remove_srgb_suffix(),
                 "MMS thermal source textures require original UNORM samples"
             );
             bindings.push(BindGroupEntry {
@@ -760,6 +761,8 @@ fn prepare_sonar_views(
                 dimension: TextureDimension::D2,
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                #[cfg(feature = "renzora")]
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             });
             let depth = device.create_texture(&TextureDescriptor {
@@ -777,6 +780,8 @@ fn prepare_sonar_views(
                     dimension: TextureDimension::D2,
                     format: NATIVE_DEPTH_FORMAT,
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    #[cfg(feature = "renzora")]
+                    texture_binding_view_dimension: None,
                     view_formats: &[],
                 }
             });

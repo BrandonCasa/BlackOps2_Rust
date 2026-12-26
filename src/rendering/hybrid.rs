@@ -1,3 +1,4 @@
+use crate::upscale::Dlss;
 pub(super) mod animation;
 pub(super) mod gbuffer;
 pub(super) mod materials;
@@ -14,7 +15,6 @@ use crate::{
     environment::weather::{Weather, WeatherKind},
 };
 use bevy::{
-    anti_alias::dlss::Dlss,
     camera::MainPassResolutionOverride,
     prelude::*,
     render::{
@@ -310,7 +310,11 @@ fn extract_lights(
             (),
             (
                 With<Fixture>,
-                Or<(Changed<GlobalTransform>, Changed<InheritedVisibility>, Changed<Fixture>)>,
+                Or<(
+                    Changed<GlobalTransform>,
+                    Changed<InheritedVisibility>,
+                    Changed<Fixture>,
+                )>,
             ),
         >,
     >,
@@ -439,7 +443,9 @@ impl TraceView {
             }
             self.beams[count] = *light;
             let tile = |p: Vec2| {
-                ((p + 1.) * Vec2::new(8., 4.)).as_uvec2().min(UVec2::new(15, 7))
+                ((p + 1.) * Vec2::new(8., 4.))
+                    .as_uvec2()
+                    .min(UVec2::new(15, 7))
             };
             let lo = tile(min);
             let hi = tile(max);
@@ -549,6 +555,8 @@ fn allocate(
             usage: TextureUsages::STORAGE_BINDING
                 | TextureUsages::TEXTURE_BINDING
                 | TextureUsages::RENDER_ATTACHMENT,
+            #[cfg(feature = "renzora")]
+            texture_binding_view_dimension: None,
             view_formats: &[],
         },
     );

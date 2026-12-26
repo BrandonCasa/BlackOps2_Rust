@@ -303,7 +303,7 @@ impl SpecializedRenderPipeline for SkyPipeline {
     type Key = (TextureFormat, u32);
     fn specialize(&self, (format, samples): Self::Key) -> RenderPipelineDescriptor {
         assert!(
-            !format.is_srgb(),
+            format == format.remove_srgb_suffix(),
             "Source sky writes gamma2-encoded scene RGB"
         );
         RenderPipelineDescriptor {

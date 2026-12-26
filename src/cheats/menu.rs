@@ -11,8 +11,7 @@ use bevy::{
     text::{EditableText, TextCursorStyle},
     ui::Pressed,
     ui_widgets::{
-        Activate, Button, ControlOrientation, ScrollArea, ScrollIntoView, Scrollbar,
-        ScrollbarThumb, TextInput,
+        Activate, Button, ControlOrientation, ScrollArea, Scrollbar, ScrollbarThumb, TextInput,
     },
 };
 
@@ -119,6 +118,7 @@ pub(super) fn install(app: &mut App) {
                 filter,
                 refresh,
                 styles,
+                #[cfg(not(feature = "renzora"))]
                 reveal_focus,
             )
                 .chain()
@@ -864,11 +864,13 @@ fn styles(
         }
     }
 }
+// Alpha8's UiPlugin already scrolls rows into view on FocusCause::Navigated.
+#[cfg(not(feature = "renzora"))]
 fn reveal_focus(mut commands: Commands, focus: Res<InputFocus>, rows: Query<(), With<Row>>) {
     if focus.is_changed()
         && let Some(entity) = focus.get()
         && rows.contains(entity)
     {
-        commands.trigger(ScrollIntoView { entity });
+        commands.trigger(bevy::ui_widgets::ScrollIntoView { entity });
     }
 }

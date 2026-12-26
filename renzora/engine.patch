@@ -1,0 +1,64 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 2182830..5e675e6 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -42,6 +42,14 @@ members = [
+ # linted or tested as Renzora code, and so a subtree pull never has to touch a
+ # workspace list.
+ exclude = [
++    "vendor/avian3d",
++    "vendor/bevy_heavy",
++    "vendor/bevy_transform_interpolation",
++    "vendor/dlss_wgpu",
++    "vendor/glam_matrix_extras",
++    "vendor/glamx",
++    "vendor/origins_dlss",
++    "vendor/parry3d",
+     "bevy",
+     "vendor/bevy_oxr",
+     "vendor/egui-wgpu",
+diff --git a/crates/renzora_runtime/Cargo.toml b/crates/renzora_runtime/Cargo.toml
+index 0682ad9..b1594ae 100644
+--- a/crates/renzora_runtime/Cargo.toml
++++ b/crates/renzora_runtime/Cargo.toml
+@@ -486,6 +486,7 @@ renzora_terrain_graph = { path = "../renzora_terrain_graph", optional = true }
+ # entry here pointing at a directory that no longer exists stops cargo
+ # loading the workspace, including to run the generator that would fix
+ # it. If you hit that, delete the offending line below.
++renzora_origins = { path = "../renzora_origins" }
+ renzora_rust_script = { path = "../renzora_rust_script" }
+ # ── end generated ──
+ 
+diff --git a/crates/renzora_runtime/src/lib.rs b/crates/renzora_runtime/src/lib.rs
+index 8c72584..c11919f 100644
+--- a/crates/renzora_runtime/src/lib.rs
++++ b/crates/renzora_runtime/src/lib.rs
+@@ -532,9 +532,14 @@ pub fn add_default_rendering(app: &mut App, is_editor: bool) {
+     use renzora_diagnostics_api::bench::{BenchArgs, OFFSCREEN as BENCH_AT, SIZE as BENCH_SIZE};
+     #[cfg(not(target_arch = "wasm32"))]
+     let bench = BenchArgs::active();
+-    let plugins = DefaultPlugins
++    let mut settings = platform_wgpu_settings();
++    let mut plugins = DefaultPlugins.build().disable::<bevy::audio::AudioPlugin>();
++    if !is_editor && early_project::early_project_config().is_some_and(renzora_origins::is_origins) {
++        plugins = renzora_origins::configure_renderer(app, &mut settings, plugins);
++    }
++    let plugins = plugins
+             .set(RenderPlugin {
+-                render_creation: RenderCreation::Automatic(Box::new(platform_wgpu_settings())),
++                render_creation: RenderCreation::Automatic(Box::new(settings)),
+                 ..default()
+             })
+             .set(ImagePlugin {
+diff --git a/crates/renzora_runtime/src/plugins.rs b/crates/renzora_runtime/src/plugins.rs
+index ff888e5..e0be3a8 100644
+--- a/crates/renzora_runtime/src/plugins.rs
++++ b/crates/renzora_runtime/src/plugins.rs
+@@ -62,6 +62,7 @@ pub(crate) fn add_runtime_plugins(app: &mut App) {
+     app.add_plugins(renzora_network::NetworkPlugin::default());
+     #[cfg(feature = "oit")]
+     app.add_plugins(renzora_oit::OitPlugin::default());
++    app.add_plugins(renzora_origins::OriginsPlugin::default());
+     #[cfg(feature = "particles")]
+     app.add_plugins(renzora_particles::ParticlesPlugin::default());
+     #[cfg(feature = "planar_reflection")]

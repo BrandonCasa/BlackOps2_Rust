@@ -50,6 +50,11 @@ fn prepare_single_row_textures(
 pub struct GameRenderingPlugin;
 impl Plugin for GameRenderingPlugin {
     fn build(&self, app: &mut App) {
+        // The runtime deserializes the project's camera during Startup.
+        #[cfg(feature = "renzora")]
+        app.add_systems(PostStartup, setup);
+        #[cfg(not(feature = "renzora"))]
+        app.add_systems(Startup, setup);
         app.add_plugins((
             dlss::NativeDlssPlugin,
             frame::NativeFramePlugin,
@@ -72,7 +77,6 @@ impl Plugin for GameRenderingPlugin {
             display::NativeDisplayPlugin,
         ))
         .init_resource::<culling::SourceVisibility>()
-        .add_systems(Startup, setup)
         .add_systems(Last, prepare_single_row_textures)
         .add_systems(
             PostUpdate,
@@ -113,18 +117,31 @@ impl Plugin for GameRenderingPlugin {
     }
 }
 pub(crate) fn setup(
+    #[cfg(feature = "renzora")] scene_camera: Query<
+        Entity,
+        (
+            With<renzora_scene_api::DefaultCamera>,
+            With<renzora_scene_api::SceneCamera>,
+        ),
+    >,
     mut commands: Commands,
     settings: Res<crate::input::ControlSettings>,
     device: Res<bevy::render::renderer::RenderDevice>,
     gpu: Res<bevy::render::renderer::RenderAdapter>,
-    dlss_supported: Option<Res<bevy::anti_alias::dlss::DlssSuperResolutionSupported>>,
-    reconstruction_supported: Option<Res<bevy::anti_alias::dlss::DlssRayReconstructionSupported>>,
+    dlss_supported: Option<Res<crate::upscale::DlssSuperResolutionSupported>>,
+    reconstruction_supported: Option<Res<crate::upscale::DlssRayReconstructionSupported>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
-    neural_rendering: Option<
-        Res<bevy::anti_alias::dlss::neural_rendering::DlssNeuralRenderingStatus>,
-    >,
+    neural_rendering: Option<Res<crate::upscale::neural_rendering::DlssNeuralRenderingStatus>>,
 ) {
-    let mut camera = commands.spawn((
+    #[cfg(feature = "renzora")]
+    let mut camera = commands.entity(
+        scene_camera
+            .single()
+            .expect("Origins needs exactly one default 3D camera in the main scene"),
+    );
+    #[cfg(not(feature = "renzora"))]
+    let mut camera = commands.spawn_empty();
+    camera.insert((
         Camera3d {
             depth_load_op: bevy::camera::Camera3dDepthLoadOp::Clear(0.),
             ..default()
@@ -160,9 +177,7 @@ pub(crate) fn setup(
         adapter.as_deref(),
         &device,
     );
-    use bevy::anti_alias::dlss::neural_rendering::{
-        DlssNeuralRendering, DlssNeuralRenderingStatus,
-    };
+    use crate::upscale::neural_rendering::{DlssNeuralRendering, DlssNeuralRenderingStatus};
     if matches!(
         neural_rendering.as_deref(),
         Some(DlssNeuralRenderingStatus::Ready)

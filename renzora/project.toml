@@ -1,0 +1,18 @@
+name = "Origins"
+version = "0.1.0"
+created_with = "r1-alpha8"
+main_scene = "scenes/origins.bsn"
+
+[window]
+width = 1920
+height = 1080
+mode = "Borderless"
+vsync = true
+
+[rendering]
+mode = "forward"
+backend = "vulkan"
+virtual_geometry = false
+
+[physics]
+backend_3d = "avian3d"

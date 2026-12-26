@@ -1,3 +1,4 @@
+use crate::animation::{BlendGraphHandle, BlendNodeIndex};
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -29,7 +30,7 @@ pub(crate) const PACK_TRAY: Vec3 = Vec3::new(0., 34. * 0.0254, 24. * 0.0254);
 #[require(crate::animation::SceneClips)]
 struct PackVisual {
     assembled: usize,
-    parts: [Option<AnimationNodeIndex>; 6],
+    parts: [Option<BlendNodeIndex>; 6],
     glow: Option<Entity>,
     pickup: Option<Entity>,
 }
@@ -47,7 +48,7 @@ fn present_pack(
         &WorldAssetRoot,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
 ) {
     let Ok((entity, mut visual, source, mut clips, mut player, mut graph)) = machine.single_mut()
@@ -188,7 +189,7 @@ pub(crate) fn present_boxes(
         &mut Visibility,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
 ) {
     for (mut visual, source, mut visibility, mut clips, mut player, mut graph) in &mut boxes {
@@ -418,7 +419,10 @@ impl Plugin for StationPlugin {
                 OnEnter(GameState::StartingSession),
                 setup.in_set(crate::session::SessionSetup::World),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 (tick, interact)
@@ -652,7 +656,9 @@ fn select_interaction(
         let point = match station {
             Station::PackAPunch => transform.transform_point(PACK_TRAY),
             Station::Box(index) => {
-                if *index < 6 && *index != stations.normal_box && effects.fire_sale <= 0.
+                if *index < 6
+                    && *index != stations.normal_box
+                    && effects.fire_sale <= 0.
                     && matches!(stations.boxes[*index], BoxPhase::Idle)
                 {
                     continue;
@@ -697,17 +703,8 @@ pub(crate) fn interact(
     if !input.use_held {
         stations.latched = false;
     }
-    let Ok((
-        player_entity,
-        _,
-        _,
-        vitality,
-        mut inventory,
-        mut tactical,
-        grenades,
-        mines,
-        drinking,
-    )) = players.single_mut()
+    let Ok((player_entity, _, _, vitality, mut inventory, mut tactical, grenades, mines, drinking)) =
+        players.single_mut()
     else {
         return;
     };

@@ -1,9 +1,7 @@
 use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity, origins::ContentId};
-use bevy::{
-    audio::{AddAudioSource, AudioSinkPlayback, Volume},
-    prelude::*,
-    transform::helper::TransformHelper,
-};
+#[cfg(not(feature = "renzora"))]
+use bevy::audio::{AddAudioSource, AudioSinkPlayback, Volume};
+use bevy::{prelude::*, transform::helper::TransformHelper};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
@@ -14,7 +12,13 @@ mod gameplay;
 mod master;
 mod narrative;
 mod obstruction;
+#[cfg(feature = "renzora")]
+mod output;
 mod reverb;
+#[cfg(feature = "renzora")]
+use output::RoomOutput;
+#[cfg(not(feature = "renzora"))]
+type RoomOutput = AudioPlayer<reverb::RoomBus>;
 pub(crate) use dialogue::voice;
 pub(crate) use narrative::{NarrativeEvent, NarrativeProgress, RobotPurgeReady, samantha};
 
@@ -892,6 +896,13 @@ pub struct GameAudioPlugin;
 pub(crate) struct AudioPlayback;
 impl Plugin for GameAudioPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(feature = "renzora")]
+        app.init_asset::<AudioSource>()
+            .init_asset_loader::<bevy::audio::AudioLoader>()
+            .add_systems(Last, output::submit);
+        #[cfg(not(feature = "renzora"))]
+        app.add_audio_source::<reverb::RoomBus>()
+            .configure_sets(PostUpdate, AudioPlayback.after(bevy::app::AnimationSystems));
         app.init_resource::<AudioSettings>()
             .init_resource::<Subtitle>()
             .init_resource::<Mixer>()
@@ -901,7 +912,6 @@ impl Plugin for GameAudioPlugin {
             .init_resource::<NativeDucks>()
             .init_resource::<reverb::ListenerRoom>()
             .add_message::<PlaybackEvent>()
-            .add_audio_source::<reverb::RoomBus>()
             .add_systems(
                 Update,
                 (settings, reverb::update)
@@ -912,7 +922,6 @@ impl Plugin for GameAudioPlugin {
                 PostUpdate,
                 (play, route, lifecycle, subtitles, maintain)
                     .chain()
-                    .after(bevy::app::AnimationSystems)
                     .after(crate::presentation::CameraPose)
                     .before(bevy::transform::TransformSystems::Propagate)
                     .in_set(AudioPlayback),
@@ -1577,7 +1586,7 @@ pub(crate) fn stop(
     mut music: ResMut<MusicOverride>,
     mut ducks: ResMut<NativeDucks>,
     mut room: ResMut<reverb::ListenerRoom>,
-    buses: Query<Entity, With<AudioPlayer<reverb::RoomBus>>>,
+    buses: Query<Entity, With<RoomOutput>>,
     mut lifetimes: ResMut<Lifetimes>,
     mut events: ResMut<Messages<PlaybackEvent>>,
     mut narrative: ResMut<Messages<NarrativeProgress>>,
@@ -1623,17 +1632,19 @@ fn route(
     server: Res<AssetServer>,
     streams: Res<Assets<AudioSource>>,
     mut room: ResMut<reverb::ListenerRoom>,
-    mut buses: ResMut<Assets<reverb::RoomBus>>,
-    settings: Res<AudioSettings>,
-    mut output: Query<
+    #[cfg(not(feature = "renzora"))] mut buses: ResMut<Assets<reverb::RoomBus>>,
+    #[cfg(not(feature = "renzora"))] settings: Res<AudioSettings>,
+    #[cfg(not(feature = "renzora"))] mut output: Query<
         (&mut PlaybackSettings, Option<&mut AudioSink>),
-        With<AudioPlayer<reverb::RoomBus>>,
+        With<RoomOutput>,
     >,
     mut pending: Query<(Entity, &PendingRoom, &mut SemanticPlayback, &PlayingSound)>,
     game: Option<Res<GameDefinition>>,
 ) {
     let Some(game) = game else { return };
+    #[cfg(not(feature = "renzora"))]
     let master = Volume::Linear(settings.master);
+    #[cfg(not(feature = "renzora"))]
     if settings.is_changed() {
         for (mut playback, sink) in &mut output {
             playback.volume = master;
@@ -1656,10 +1667,13 @@ fn route(
             let voice = Arc::new(reverb::VoiceControl::new(native));
             room.enqueue(input, sound.looping, voice.clone());
             if !room.started {
-                let bus = buses.add(room.start_bus(game.audio.master.as_ref()));
+                let bus = room.start_bus(game.audio.master.as_ref());
+                #[cfg(feature = "renzora")]
+                commands.spawn((SessionEntity, RoomOutput::new(bus.decoder())));
+                #[cfg(not(feature = "renzora"))]
                 commands.spawn((
                     SessionEntity,
-                    AudioPlayer::<reverb::RoomBus>(bus),
+                    AudioPlayer::<reverb::RoomBus>(buses.add(bus)),
                     PlaybackSettings::ONCE.with_volume(master),
                 ));
             }

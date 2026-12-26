@@ -743,8 +743,8 @@ impl RenderAsset for PreparedWaterMaterial {
             return Err(PrepareAssetError::RetryNextUpdate(source));
         };
         assert!(
-            gpu.iter()
-                .all(|image| !image.texture_descriptor.format.is_srgb()),
+            gpu.iter().all(|image| image.texture_descriptor.format
+                == image.texture_descriptor.format.remove_srgb_suffix()),
             "Water requires original UNORM normal/lightmap/probe reads"
         );
         let samplers = [

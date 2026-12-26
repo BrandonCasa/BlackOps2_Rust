@@ -4,7 +4,10 @@ use bevy::prelude::*;
 pub(crate) mod native;
 mod origins;
 mod scoreboard;
+#[cfg(any(not(feature = "renzora"), test))]
 mod svg;
+#[cfg(all(feature = "renzora", test))]
+mod svg_profile;
 mod widgets;
 
 #[derive(Component)]

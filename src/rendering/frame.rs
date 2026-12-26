@@ -391,6 +391,8 @@ fn prepare_source_color(
         usage: TextureUsages::RENDER_ATTACHMENT
             | TextureUsages::TEXTURE_BINDING
             | TextureUsages::COPY_SRC,
+        #[cfg(feature = "renzora")]
+        texture_binding_view_dimension: None,
         view_formats: &[],
     };
     let image = if let Some(previous) = previous {
@@ -609,6 +611,8 @@ fn prepare_source_depth(
                 dimension: TextureDimension::D2,
                 format: NATIVE_DEPTH_FORMAT,
                 usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                #[cfg(feature = "renzora")]
+                texture_binding_view_dimension: None,
                 view_formats: &[],
             },
         );

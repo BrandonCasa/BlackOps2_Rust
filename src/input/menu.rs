@@ -306,7 +306,7 @@ fn rebuild(
     mut built: Local<Option<u64>>,
     cheats: Option<Res<crate::cheats::Cheats>>,
     nr: Query<
-        &bevy::anti_alias::dlss::neural_rendering::DlssNeuralRendering,
+        &crate::upscale::neural_rendering::DlssNeuralRendering,
         With<crate::rendering::GameCamera>,
     >,
 ) {
@@ -549,7 +549,7 @@ pub(crate) fn navigate(
     mut frontend: MessageWriter<crate::frontend::FrontendAction>,
     mut audio: ResMut<crate::audio::AudioSettings>,
     cheats: Option<Res<crate::cheats::Cheats>>,
-    nr_panel: Query<&bevy::ui::RelativeCursorPosition, With<neural_rendering::Panel>>,
+    nr_panel: Query<&Hovered, With<neural_rendering::Panel>>,
     #[cfg(feature = "dev-tools")] validator: Option<Res<crate::validation::Controller>>,
 ) {
     if cheats.is_some_and(|c| c.menu_open) {
@@ -576,7 +576,7 @@ pub(crate) fn navigate(
             return;
         }
     }
-    if nr_panel.iter().any(|cursor| cursor.cursor_over()) {
+    if nr_panel.iter().any(Hovered::get) {
         return;
     }
     let choices = choices(&menu);

@@ -1,3 +1,4 @@
+use crate::animation::BlendGraphHandle;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -175,7 +176,10 @@ impl Plugin for CaptureRewardsPlugin {
                     .after(super::tick)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 collect
@@ -280,7 +284,7 @@ fn tick(
         &mut crate::presentation::cues::CueParameters,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
     mut visuals: Query<(&Reward, &mut Transform)>,
     mut parts: ResMut<crate::environment::parts::Parts>,
@@ -524,8 +528,17 @@ fn select_interaction(
                 continue;
             };
             crate::environment::support::use_candidate(
-                e, shape, pose, state, &spatial, [owner], mode.0,
-                eye, search.forward, false, game.tuning.use_radius,
+                e,
+                shape,
+                pose,
+                state,
+                &spatial,
+                [owner],
+                mode.0,
+                eye,
+                search.forward,
+                false,
+                game.tuning.use_radius,
             )
         } else {
             let point = church_use_point(eye);
@@ -544,7 +557,7 @@ fn select_interaction(
                         )
                         .is_none()
                 }))
-                .then(|| search.score(point))
+            .then(|| search.score(point))
         };
         if let Some(score) = score {
             search.offer(reward, score, false);

@@ -72,8 +72,10 @@ struct FontAtlas {
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.init_asset_loader::<super::svg::SvgLoader>()
-        .init_resource::<FadeCache>()
+    // Renzora owns .svg loading and reads the staged .svg.toml settings.
+    #[cfg(not(feature = "renzora"))]
+    app.init_asset_loader::<super::svg::SvgLoader>();
+    app.init_resource::<FadeCache>()
         .add_systems(
             PostUpdate,
             (resize, render, fade)

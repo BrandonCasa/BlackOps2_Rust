@@ -62,10 +62,20 @@ pub mod projectiles;
 pub mod quest_recovery;
 pub mod quests;
 pub mod rendering;
+#[cfg(feature = "renzora")]
+mod renzora;
 pub mod rituals;
 pub mod robots;
 pub mod rounds;
+#[cfg(not(feature = "renzora"))]
 mod run_log;
+#[cfg(feature = "renzora")]
+pub use renzora::{OriginsPlugin, configure_renderer, is_origins};
+
+#[cfg(not(feature = "renzora"))]
+use bevy::anti_alias::dlss as upscale;
+#[cfg(feature = "renzora")]
+use origins_dlss as upscale;
 mod session;
 pub mod side_rewards;
 pub mod side_secrets;
@@ -94,6 +104,7 @@ pub enum GameState {
     Ending,
 }
 
+#[cfg(not(feature = "renzora"))]
 pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     let log = run_log::RunLog::open().expect("Create the game run log");
     let options = assets::LaunchOptions::parse(arguments);
@@ -108,22 +119,7 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     });
     let mut app = App::new();
     app.insert_resource(log);
-    app.insert_resource(bevy::anti_alias::dlss::DlssProjectId(
-        bevy::asset::uuid::Uuid::from_u128(0x8e091984_d832_4d03_9f7c_38a3fca674dc),
-    ));
-    let neural_rendering_dll = std::env::var_os("ORIGINS_DLSS_NR_DLL")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::current_exe().ok().and_then(|exe| {
-                let dll = exe.parent()?.join("nvngx_dlssnr.dll");
-                dll.is_file().then_some(dll)
-            })
-        });
-    if let Some(library_path) = neural_rendering_dll {
-        app.insert_resource(
-            bevy::anti_alias::dlss::neural_rendering::DlssNeuralRenderingConfig { library_path },
-        );
-    }
+    configure_dlss(&mut app);
     let mut render_settings = bevy::render::settings::WgpuSettings {
         backends: Some(bevy::render::settings::Backends::VULKAN),
         ..default()
@@ -167,47 +163,72 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
                 }),
                 ..default()
             }),
-    )
-    .add_plugins(
+    );
+    install_game(&mut app);
+    app
+}
+
+fn configure_dlss(app: &mut App) {
+    app.insert_resource(crate::upscale::DlssProjectId(
+        bevy::asset::uuid::Uuid::from_u128(0x8e091984_d832_4d03_9f7c_38a3fca674dc),
+    ));
+    let neural_rendering_dll = std::env::var_os("ORIGINS_DLSS_NR_DLL")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::current_exe().ok().and_then(|exe| {
+                let dll = exe.parent()?.join("nvngx_dlssnr.dll");
+                dll.is_file().then_some(dll)
+            })
+        });
+    if let Some(library_path) = neural_rendering_dll {
+        app.insert_resource(
+            crate::upscale::neural_rendering::DlssNeuralRenderingConfig { library_path },
+        );
+    }
+}
+
+fn install_game(app: &mut App) {
+    #[cfg(not(feature = "renzora"))]
+    app.add_plugins(
         avian3d::prelude::PhysicsPlugins::new(PostUpdate)
             .with_collision_hooks::<crate::enemies::RagdollCollisionHooks>(),
-    )
-    .init_state::<GameState>()
-    .insert_resource(Time::<Fixed>::from_hz(60.0))
-    .add_plugins(animation::GameAnimationPlugin)
-    .add_plugins((
-        assets::GameAssetsPlugin,
-        input::GameInputPlugin,
-        rendering::GameRenderingPlugin,
-        player::PlayerPlugin,
-        gameplay::GameplayPlugin,
-        cheats::CheatPlugin,
-        damage::DamagePlugin,
-        (
+    );
+    app.init_state::<GameState>()
+        .insert_resource(Time::<Fixed>::from_hz(60.0))
+        .add_plugins(animation::GameAnimationPlugin)
+        .add_plugins((
+            assets::GameAssetsPlugin,
+            input::GameInputPlugin,
+            rendering::GameRenderingPlugin,
+            player::PlayerPlugin,
+            gameplay::GameplayPlugin,
+            cheats::CheatPlugin,
+            damage::DamagePlugin,
             (
-                session::SessionPlugin,
-                frontend::FrontendPlugin,
-                combat_effects::CombatEffectsPlugin,
+                (
+                    session::SessionPlugin,
+                    frontend::FrontendPlugin,
+                    combat_effects::CombatEffectsPlugin,
+                ),
+                (
+                    solo_revive::SoloRevivePlugin,
+                    perks::PerkPlugin,
+                    perk_effects::PerkEffectsPlugin,
+                    environment::EnvironmentPlugin,
+                    access::AccessPlugin,
+                    navigation::NavigationPlugin,
+                    barriers::BarrierPlugin,
+                    audio::GameAudioPlugin,
+                ),
             ),
-            (
-                solo_revive::SoloRevivePlugin,
-                perks::PerkPlugin,
-                perk_effects::PerkEffectsPlugin,
-                environment::EnvironmentPlugin,
-                access::AccessPlugin,
-                navigation::NavigationPlugin,
-                barriers::BarrierPlugin,
-                audio::GameAudioPlugin,
-            ),
-        ),
-        player_health::PlayerHealthPlugin,
-        enemies::EnemyPlugin,
-        hit_regions::HitRegionsPlugin,
-        equipment::EquipmentPlugin,
-        interactions::InteractionPlugin,
-        presentation::PresentationPlugin,
-        hud::HudPlugin,
-    ));
+            player_health::PlayerHealthPlugin,
+            enemies::EnemyPlugin,
+            hit_regions::HitRegionsPlugin,
+            equipment::EquipmentPlugin,
+            interactions::InteractionPlugin,
+            presentation::PresentationPlugin,
+            hud::HudPlugin,
+        ));
     app.add_plugins((
         native_fx::NativeFxPlugin,
         actions::ActionPlugin,
@@ -243,6 +264,5 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     ));
 
     #[cfg(feature = "dev-tools")]
-    validation::install(&mut app);
-    app
+    validation::install(app);
 }

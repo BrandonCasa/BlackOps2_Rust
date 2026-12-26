@@ -1,13 +1,9 @@
 # Origins
 
-A Rust recreation of **Black Ops II Zombies: Origins** using Bevy and Avian.
-Windows x64 / Vulkan. Active development; full visual parity is complete.
-Most gameplay systems are complete. Easter egg is fully playable end to end.
-
-**How it works:** export your BO2 installation into `target/assets`, then run the
-Rust game. Bevy handles the app, assets, and rendering; Avian handles physics;
-gameplay plugins reproduce Origins mechanics on a 60 Hz fixed schedule.
-The repository pins its Bevy fork in `vendor/bevy` and dependencies in `Cargo.lock`.
+A Rust recreation of **Black Ops II Zombies: Origins** for Windows x64 / Vulkan.
+The development target is **Renzora r1-alpha8**. The Origins Runtime plugin
+runs the game systems in Renzora's app, on its Bevy fork. The old standalone
+host remains available for comparisons during the migration.
 
 ## Features
 
@@ -22,7 +18,8 @@ See [validation progress](tools/ee_validator/README.md) for tested gameplay chec
 ## Setup
 
 Install Git, PowerShell 7, Rust via rustup, and Visual Studio's C++ build tools
-with the Windows SDK. `rust-toolchain.toml` pins Rust **1.99.0**.
+with the Windows SDK. The repository pins Rust **1.99.0** for the build tool
+and standalone host. Renzora's workspace selects **1.100.0** through rustup.
 
 The build also needs **DLSS SDK 310.9.1**, **Vulkan SDK**, and **LLVM/Clang**.
 Set their locations in your Visual Studio Developer PowerShell:
@@ -73,7 +70,54 @@ grid. Run `cargo test --locked --features dev-tools --lib hud::svg` to render an
 check the set. For a custom asset root, copy `ui/`, `game.json` and `weapons.json`
 together from `target/assets/` after building.
 
-## Build and run
+## Build and run with Renzora
+
+After exporting the game, run `cargo origins play` at the repository root.
+Use `cargo origins editor` to open the same project in the editor. Play starts
+the game in a separate Renzora process. The scene in the editor contains the
+default camera. The custom world, materials, collision and gameplay load at
+runtime from the local export.
+
+| Command | Purpose |
+| --- | --- |
+| `cargo origins prepare` | Fetch the pinned alpha8 source in `target/renzora`, register the plugin and check workspace wiring. |
+| `cargo origins check` | Type-check the Rust game and its tests against Renzora. |
+| `cargo origins test` | Run the plugin's Rust tests. Append a test name to filter. |
+| `cargo origins stage` | Refresh authored data and link the scene directory into `target/assets`. |
+| `cargo origins dist` | Build the editor and game host with `cargo renzora dist` and stage the DLSS libraries. |
+| `cargo origins play` or `cargo origins editor` | Prepare, stage, build and launch. Additional arguments go to Renzora. |
+
+The first build needs internet access, Git, Windows' curl and tar, and space
+for a full engine build. The plugin is compiled into this distribution.
+To reuse it after a build and stage, run
+`target\renzora\dist\windows-x64\renzora.exe --no-editor --project target\assets`.
+Use the loose project for now. Some of the game loaders and the cinematic
+player still need real files on disk, so packing everything in an rpak is
+unsupported.
+
+### Developing the runtime
+
+- Follow Renzora's [workspace plugin guide](https://renzora.com/docs/r1-alpha8/extending/plugins).
+  The manifest is `renzora/renzora_origins/Cargo.toml`. Its `src` and `gameplay`
+  directories are junctions back to this checkout. Edit the originals. The
+  build tool checks the generated plugin list and the single Bevy dependency
+  with `cargo renzora sync --check` and `cargo renzora check-bevy`.
+- `src/renzora.rs` selects the Origins project, prepares Vulkan and glTF
+  support before renderer creation and installs the same 60 Hz game systems
+  as the standalone host. The editor can load a scene without running a match.
+  The renderer attaches to the default scene camera in `renzora/scenes/origins.bsn`.
+- Renzora owns the audio device. The room mixer submits stereo samples through
+  its feed API. Keep `physics.backend_3d = "avian3d"` in the Origins project.
+  Renzora's [backend interface](https://renzora.com/docs/r1-alpha8/extending/physics-backends)
+  connects editor bodies, queries and commands to the game's simulation.
+  The ragdoll solver needs to adjust impulses between substeps and restitution.
+- `renzora/engine.patch` contains host setup and the generated registration.
+  `vendor.patch` adapts the locked Avian dependencies and the project's Vulkan
+  DLSS code to alpha8. `lock.patch` pins the resulting engine dependency graph.
+  The build tool checks the engine revision and crate checksums. Changes made
+  only in the generated engine checkout won't travel with a pull request.
+
+## Standalone reference build
 
 Run these from the repository root after configuring the SDK paths:
 
@@ -95,6 +139,8 @@ Cinematics need `<asset-root>/../tools/mpv/mpv.exe`, staged by the exporter.
 
 | Path | Purpose |
 | --- | --- |
+| `renzora/`, `src/renzora.rs`, `src/renzora/` | Renzora project, runtime and physics integration. |
+| `tools/origins/` | Rust implementation of `cargo origins`. |
 | `src/lib.rs`, `src/gameplay.rs` | Plugins, states, gameplay scheduling. |
 | `gameplay/origins/` | Authored definitions and source values. |
 | `src/origins/`, `src/assets.rs` | Source bindings, loading, collision. |

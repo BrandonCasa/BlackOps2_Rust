@@ -1,9 +1,9 @@
 use super::{MenuFont, MenuItems, MenuRoot, menu_text, units};
+use crate::upscale::neural_rendering::DlssNeuralRendering;
 use crate::{GameState, rendering::GameCamera};
 use bevy::{
-    anti_alias::dlss::neural_rendering::DlssNeuralRendering,
+    picking::hover::Hovered,
     prelude::*,
-    ui::RelativeCursorPosition,
     ui_widgets::{
         Slider, SliderDragState, SliderPrecision, SliderRange, SliderStep, SliderThumb,
         SliderValue, TrackClick, ValueChange,
@@ -48,7 +48,7 @@ pub(super) fn install(app: &mut App) {
 pub(super) fn panel(font: &MenuFont, nr: &DlssNeuralRendering) -> impl Bundle {
     (
         Panel,
-        RelativeCursorPosition::default(),
+        Hovered::default(),
         Node {
             position_type: PositionType::Absolute,
             right: percent(7.),
@@ -166,11 +166,11 @@ fn change(
 }
 
 fn preview(
-    panels: Query<&RelativeCursorPosition, With<Panel>>,
+    panels: Query<&Hovered, With<Panel>>,
     mut roots: Query<&mut BackgroundColor, With<MenuRoot>>,
     mut items: Query<&mut Visibility, With<MenuItems>>,
 ) {
-    let preview = panels.iter().any(|cursor| cursor.cursor_over());
+    let preview = panels.iter().any(Hovered::get);
     let color = if preview {
         Color::NONE
     } else {
@@ -191,4 +191,50 @@ fn preview(
             *visibility = visible;
         }
     }
+}
+
+#[test]
+fn hovering_a_slider_thumb_previews_the_game_until_the_pointer_leaves() {
+    use bevy::picking::{
+        backend::HitData,
+        hover::{HoverMap, update_is_hovered},
+        pointer::PointerId,
+    };
+
+    let mut app = App::new();
+    app.add_systems(Update, (update_is_hovered, preview).chain());
+    let world = app.world_mut();
+    let root = world.spawn((MenuRoot, BackgroundColor::default())).id();
+    let items = world.spawn((MenuItems, Visibility::Inherited)).id();
+    world.spawn(panel(&MenuFont(default()), &default()));
+    let thumb = world
+        .query_filtered::<Entity, With<SliderThumb>>()
+        .iter(world)
+        .next()
+        .unwrap();
+    let mut hits = HoverMap::default();
+    hits.entry(PointerId::Mouse)
+        .or_default()
+        .insert(thumb, HitData::new(Entity::PLACEHOLDER, 0., None, None));
+    world.insert_resource(hits);
+    app.update();
+    assert_eq!(
+        app.world().get::<Visibility>(items),
+        Some(&Visibility::Hidden)
+    );
+    assert_eq!(
+        app.world().get::<BackgroundColor>(root).unwrap().0,
+        Color::NONE
+    );
+
+    app.world_mut().resource_mut::<HoverMap>().clear();
+    app.update();
+    assert_eq!(
+        app.world().get::<Visibility>(items),
+        Some(&Visibility::Inherited)
+    );
+    assert_eq!(
+        app.world().get::<BackgroundColor>(root).unwrap().0,
+        Color::linear_rgba(0., 0., 0., 0.62)
+    );
 }

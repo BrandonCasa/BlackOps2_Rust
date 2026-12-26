@@ -1,0 +1,9 @@
+// renzora interim bsn v1
+
+// Origins camera
+entity 4294965210 {
+    bevy_ecs::name::Name: "Origins camera",
+    bevy_transform::components::transform::Transform: (translation:(0.0,2.0,0.0),rotation:(0.0,0.0,0.0,1.0),scale:(1.0,1.0,1.0)),
+    renzora::core::components::SceneCamera: (),
+    renzora::core::components::DefaultCamera: (),
+}

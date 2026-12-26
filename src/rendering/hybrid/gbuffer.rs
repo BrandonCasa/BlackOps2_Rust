@@ -30,6 +30,8 @@ impl GBuffer {
                     dimension: TextureDimension::D2,
                     format,
                     usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                    #[cfg(feature = "renzora")]
+                    texture_binding_view_dimension: None,
                     view_formats: &[],
                 },
             )

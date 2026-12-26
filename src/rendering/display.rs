@@ -181,7 +181,7 @@ impl SpecializedRenderPipeline for DisplayPipeline {
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 entry_point: Some(
-                    if format.is_srgb() {
+                    if format != format.remove_srgb_suffix() {
                         "fragment_srgb"
                     } else {
                         "fragment_unorm"

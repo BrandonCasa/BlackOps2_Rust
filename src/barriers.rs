@@ -1,3 +1,4 @@
+use crate::animation::BlendGraphHandle;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -622,7 +623,10 @@ impl Plugin for BarrierPlugin {
                     .run_if(in_state(GameState::Playing)),
             )
             .add_systems(Update, animate)
-            .add_systems(PostUpdate, audio_evidence.after(crate::audio::AudioPlayback))
+            .add_systems(
+                PostUpdate,
+                audio_evidence.after(crate::audio::AudioPlayback),
+            )
             .add_systems(
                 Update,
                 audio.after(animate).run_if(in_state(GameState::Playing)),
@@ -1020,7 +1024,7 @@ fn animate(
         &mut Transform,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
 ) {
     let Some(definition) = definition else {

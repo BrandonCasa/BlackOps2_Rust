@@ -177,10 +177,12 @@ pub(super) fn install(app: &mut App) {
             .after(GameStep::Rounds)
             .run_if(in_state(GameState::Playing)),
     );
+    // Alpha8 runs AnimationApply before PostUpdate.
+    #[cfg(not(feature = "renzora"))]
+    let actions = actions.after(bevy::app::AnimationSystems);
     app.add_systems(
         PostUpdate,
         actions
-            .after(bevy::app::AnimationSystems)
             .after(crate::presentation::CameraPose)
             .before(AudioPlayback)
             .run_if(in_state(GameState::Playing)),

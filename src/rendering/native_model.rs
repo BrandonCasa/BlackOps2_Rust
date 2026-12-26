@@ -2690,7 +2690,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 shader_location: 4,
             });
         }
-        let fragment = match (key.family, key.target.is_srgb()) {
+        let fragment = match (key.family, key.target != key.target.remove_srgb_suffix()) {
             (NativeModelFamily::Objective, false) => "fragment_objective",
             (NativeModelFamily::Objective, true) => "fragment_objective_srgb",
             (NativeModelFamily::ProjectedDecal, false) => "fragment_projected",
@@ -3455,7 +3455,8 @@ impl RenderAsset for PreparedModelMaterial {
         let mut samplers = Vec::with_capacity(textures.len());
         for ((binding, handle, descriptor), image) in textures.into_iter().zip(gpu_images) {
             assert!(
-                !image.texture_descriptor.format.is_srgb(),
+                image.texture_descriptor.format
+                    == image.texture_descriptor.format.remove_srgb_suffix(),
                 "native model binding {binding} image {:?} has {:?}; original encoded UNORM texture reads are required",
                 handle.path(),
                 image.texture_descriptor.format
@@ -4358,14 +4359,16 @@ fn queue_models(
                     scripts,
                     ..
                 } = &mut *uniforms;
-                script_offsets.entry(surface.script_owner).or_insert_with(|| {
-                    let source = script_owners
-                        .0
-                        .get(&surface.script_owner)
-                        .copied()
-                        .unwrap_or_default();
-                    scripts.push(&source)
-                });
+                script_offsets
+                    .entry(surface.script_owner)
+                    .or_insert_with(|| {
+                        let source = script_owners
+                            .0
+                            .get(&surface.script_owner)
+                            .copied()
+                            .unwrap_or_default();
+                        scripts.push(&source)
+                    });
             }
             let object_key = (surface.placement, material.family.atlas());
             if !uniforms.object_offsets.contains_key(&object_key) {
