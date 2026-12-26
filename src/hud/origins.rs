@@ -392,7 +392,6 @@ fn update(
         return;
     };
     let weapon = inventory.definition(&game.content.weapons);
-    let held = inventory.active();
     let notice = raids
         .target
         .as_ref()
@@ -447,10 +446,7 @@ fn update(
                 localized(&game, "ZOMBIE_REVIVING", "Reviving").into()
             }),
             Field::Reload => {
-                if held.is_some_and(|w| w.magazine <= 2)
-                    && inventory.action == crate::weapons::WeaponAction::Ready
-                    && weapon.is_some_and(|w| inventory.reserve(w) > 0)
-                {
+                if weapon.is_some_and(|w| needs_reload(inventory, w)) {
                     format!(
                         "{} {}",
                         settings.label(crate::input::Action::Reload),
@@ -569,6 +565,62 @@ fn update(
             },
         );
     }
+}
+
+fn needs_reload(
+    inventory: &crate::weapons::WeaponInventory,
+    weapon: &crate::origins::WeaponDefinition,
+) -> bool {
+    let Some(held) = inventory.active() else {
+        return false;
+    };
+    let low = |rounds, left| {
+        rounds <= 2 && rounds < weapon.magazine && inventory.hand_reload_timing(left).is_none()
+    };
+    inventory.action == crate::weapons::WeaponAction::Ready
+        && (low(held.magazine, false) || held.left_magazine.is_some_and(|rounds| low(rounds, true)))
+        && inventory.reserve(weapon) > 0
+}
+
+#[test]
+fn reload_hint_requires_a_low_magazine_that_can_accept_rounds() {
+    use crate::weapons::{WeaponIntent, WeaponInventory};
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let find = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    let launcher = find("weapon.gl_type95_zm");
+    assert!(!needs_reload(
+        &WeaponInventory::temporary(launcher, 1),
+        launcher
+    ));
+
+    let dual = find("weapon.fivesevendw_zm");
+    let mut inventory = WeaponInventory::temporary(dual, 2);
+    for _ in 0..dual.magazine - 2 {
+        inventory.tick(
+            dual.fire_interval + 0.01,
+            WeaponIntent {
+                secondary_pressed: true,
+                ..default()
+            },
+            &weapons,
+        );
+    }
+    assert_eq!(inventory.active().unwrap().left_magazine, Some(2));
+    assert!(needs_reload(&inventory, dual));
+    inventory.tick(
+        dual.fire_interval + 0.01,
+        WeaponIntent {
+            reload: true,
+            ..default()
+        },
+        &weapons,
+    );
+    assert!(!needs_reload(&inventory, dual));
 }
 
 fn localized<'a>(game: &'a GameDefinition, key: &str, fallback: &'a str) -> &'a str {
