@@ -165,12 +165,10 @@ fn show(
         if !pair.skins.iter().all(|&skin| ready.contains(skin)) {
             continue;
         }
-        // Keep the primary actor visible to hit detection, sockets and physics.
-        // Replace only its mesh once both parts have a native skin palette.
+        // Retire the old draw surfaces and native skinning via NativeMeshOwner.
+        // The glTF primitive leaves are separate from the skeleton and hitboxes.
         for &mesh in &pair.original {
-            if let Ok(mut visible) = visibility.get_mut(mesh) {
-                *visible = Visibility::Hidden;
-            }
+            commands.entity(mesh).try_despawn();
         }
         for skin in pair.skins {
             if let Ok(mut visible) = visibility.get_mut(skin) {
@@ -234,7 +232,8 @@ fn leg_skins_wait_for_both_palettes_and_keep_the_existing_rig() {
     let mut app = App::new();
     app.add_systems(Update, show);
     let world = app.world_mut();
-    let original = world.spawn(Visibility::Inherited).id();
+    let original = world.spawn((Mesh3d::default(), Visibility::Inherited)).id();
+    let surface = world.spawn(ChildOf(original)).id();
     let knee = world.spawn(Transform::from_scale(Vec3::ZERO)).id();
     let hip = world.spawn(Transform::IDENTITY).id();
     let new_knee = world.spawn(Name::new("j_knee_le")).id();
@@ -268,6 +267,7 @@ fn leg_skins_wait_for_both_palettes_and_keep_the_existing_rig() {
             },
         ))
         .id();
+    world.entity_mut(root).add_children(&[original, knee, hip, upper, lower]);
     world
         .run_system_once(move |actors: Query<&ActorRig>, names: Query<&Name>| {
             let mut joints = [new_hip, new_knee];
@@ -283,7 +283,9 @@ fn leg_skins_wait_for_both_palettes_and_keep_the_existing_rig() {
         .entity_mut(lower)
         .insert(NativeSkinPalette::default());
     app.update();
-    assert_eq!(visible(&app, original), Visibility::Hidden);
+    assert!(app.world().get_entity(original).is_err());
+    assert!(app.world().get_entity(surface).is_err());
+    assert_eq!(app.world().get::<ActorRig>(root).unwrap().sockets["j_hip_ri"], hip);
     for id in [root, upper, lower] {
         assert_eq!(visible(&app, id), Visibility::Inherited);
     }
