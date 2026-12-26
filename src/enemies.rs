@@ -1104,6 +1104,8 @@ pub(crate) fn lifecycle(
         })
         .map(|(e, _, t, ..)| (e, t.translation))
         .collect();
+    let sight_filter = crate::environment::solids([]);
+    let mut actor_filter = crate::environment::actor_solids([]);
     for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
         &mut enemies
     {
@@ -1122,14 +1124,17 @@ pub(crate) fn lifecycle(
         if !ready {
             continue;
         }
+        // Landing, ground probes and sliding all ignore only the current body.
+        actor_filter.excluded_entities.clear();
+        actor_filter.excluded_entities.insert(entity);
         let landing_position = |shape: &Collider, end: Vec3, half_height: f32, wait: f32| {
-            let filter = crate::environment::actor_solids([entity]);
             let occupied = |p: Vec3| {
                 positions.iter().any(|(_, point)| {
                     (point - p).xz().length_squared() < 0.49 && (point.y - p.y).abs() < 1.
                 })
             };
-            let supported = resolve_floor_overlap(&query, shape, end, &filter, &definition.tuning);
+            let supported =
+                resolve_floor_overlap(&query, shape, end, &actor_filter, &definition.tuning);
             if let Some(point) = supported.filter(|point| !occupied(*point)) {
                 return Some(point);
             }
@@ -1141,7 +1146,7 @@ pub(crate) fn lifecycle(
                 shape,
                 end,
                 half_height,
-                &filter,
+                &actor_filter,
                 &crate::environment::actor_solids([entity, player_entity]),
                 &navigation,
                 &access,
@@ -1510,13 +1515,13 @@ pub(crate) fn lifecycle(
                 |l| l.position,
             )
         };
-        let filter =
-            crate::environment::solids([entity, player_entity].into_iter().chain(shield_target));
         let visible = |from: Vec3, to: Vec3| {
             let delta = to - from;
             Dir3::new(delta).ok().is_some_and(|d| {
                 query
-                    .cast_ray(from, d, delta.length(), false, &filter)
+                    .cast_ray_predicate(from, d, delta.length(), false, &sight_filter, &|hit| {
+                        hit != entity && hit != player_entity && Some(hit) != shield_target
+                    })
                     .is_none()
             })
         };
@@ -1988,13 +1993,12 @@ pub(crate) fn lifecycle(
         } else if moving && direction != Vec3::ZERO {
             transform.rotation = Quat::from_rotation_y((-direction.z).atan2(direction.x));
         }
-        let filter = crate::environment::actor_solids([entity]);
         let grounded = actor_grounded(
             &slide,
             shape,
             transform.translation,
             half_height,
-            &filter,
+            &actor_filter,
             &definition.tuning,
         );
         let before = transform.translation;
@@ -2010,7 +2014,7 @@ pub(crate) fn lifecycle(
             before,
             zombie.velocity,
             time.delta(),
-            &filter,
+            &actor_filter,
         );
         transform.translation = result.position;
         zombie.velocity = result.projected_velocity;
