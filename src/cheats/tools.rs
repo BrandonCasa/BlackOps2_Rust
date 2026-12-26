@@ -61,13 +61,13 @@ pub(super) fn input(
         return;
     }
     if keys.just_pressed(KeyCode::F2) && cheats.tool_granted {
-        cheats.gun = Gun::Tool;
+        cheats.equip(Gun::Tool);
     }
     if keys.just_pressed(KeyCode::F3) && cheats.physics_granted {
-        cheats.gun = Gun::Physics;
+        cheats.equip(Gun::Physics);
     }
     if keys.just_pressed(KeyCode::F4) {
-        cheats.gun = Gun::Weapon;
+        cheats.equip(Gun::Weapon);
     }
     if cheats.gun == Gun::Weapon {
         *trigger = default();

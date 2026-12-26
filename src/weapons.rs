@@ -53,6 +53,30 @@ impl OwnedWeapon {
 const SWITCH_EPSILON: f32 = 0.00001;
 
 #[test]
+fn menu_equips_an_owned_weapon_without_replacing_it() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let sniper = weapons.iter().find(|w| w.id.0 == "weapon.dsr50_zm").unwrap();
+    let ray = weapons.iter().find(|w| w.id.0 == "weapon.ray_gun_zm").unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.equip_from_menu(sniper);
+    let slot = inventory.active_slot();
+    inventory.slots[slot].as_mut().unwrap().magazine = 1;
+    inventory.set_attachment(&sniper.id, Some("silencer".into()));
+    inventory.equip_from_menu(ray);
+    assert_eq!(inventory.active().unwrap().definition, ray.id);
+    inventory.equip_from_menu(sniper);
+    assert_eq!(inventory.active_slot(), slot);
+    assert_eq!(inventory.active().unwrap().magazine, 1);
+    assert_eq!(inventory.attachment(), "silencer");
+    assert_eq!(inventory.owned().count(), 2);
+}
+
+#[test]
 fn weapon_swap_completes_each_raise_and_drop_on_its_authored_tick() {
     #[derive(serde::Deserialize)]
     struct Catalog {
@@ -1634,6 +1658,25 @@ impl WeaponInventory {
         self.active = slot;
         self.equip_new(definition);
         Ok(slot)
+    }
+    pub(crate) fn equip_from_menu(&mut self, weapon: &WeaponDefinition) {
+        if self.active().is_some_and(|held| held.definition == weapon.id) {
+            return;
+        }
+        // An alternate fire mode can temporarily occupy the parent weapon's slot.
+        self.restore_staff_mode();
+        let owned = self
+            .owned()
+            .find_map(|(slot, held)| (held.definition == weapon.id).then_some(slot));
+        if let Some(slot) = owned {
+            self.active = slot;
+            self.equip_new(weapon);
+        } else {
+            self.action = WeaponAction::Ready;
+            if self.receive(weapon).is_ok() {
+                self.fill_received(weapon);
+            }
+        }
     }
     pub(crate) fn equip_new(&mut self, definition: &WeaponDefinition) {
         self.cancel_action();
