@@ -82,6 +82,7 @@ pub(crate) struct Rig {
     selection_sequence: u64,
     ads_weights: [crate::animation::GoalWeight; 2],
     ads_requested: Option<bool>,
+    ads_nodes: [Option<AnimationNodeIndex>; 2],
 }
 impl Rig {
     fn hand_weapon<'a>(&self, game: &'a GameDefinition) -> Option<&'a WeaponDefinition> {
@@ -362,6 +363,7 @@ fn spawn_viewmodels(
                             selection_sequence: 0,
                             ads_weights: default(),
                             ads_requested: None,
+                            ads_nodes: [None; 2],
                         },
                         Transform::default(),
                         if is_arms {
@@ -902,6 +904,57 @@ fn camera_pose(
         }
     }
 }
+fn sight_nodes(
+    weapon: &WeaponDefinition,
+    attachment: &str,
+    nodes: &BTreeMap<String, AnimationNodeIndex>,
+) -> [Option<AnimationNodeIndex>; 2] {
+    if let Some([up, down]) = weapon
+        .attachments
+        .get(attachment)
+        .and_then(|a| a.ads_animations.as_ref())
+        && let (Some(&enter), Some(&leave)) = (nodes.get(up), nodes.get(down))
+    {
+        return [Some(enter), Some(leave)];
+    }
+    [WeaponAnimation::AdsEnter, WeaponAnimation::AdsLeave].map(|action| {
+        let id = weapon.animation_actions.get(&action)?;
+        nodes.get(id.0.rsplit('.').next()?).copied()
+    })
+}
+
+#[test]
+fn sight_changes_use_a_complete_pose_pair_or_the_base_pair() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let catalog: Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let mut dsr = catalog
+        .weapons
+        .into_iter()
+        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
+        .unwrap();
+    dsr.animation_actions
+        .insert(WeaponAnimation::AdsEnter, ContentId("base.up".into()));
+    dsr.animation_actions
+        .insert(WeaponAnimation::AdsLeave, ContentId("base.down".into()));
+    let [up, down, iron_up, iron_down] = [1, 2, 3, 4].map(AnimationNodeIndex::new);
+    let mut nodes = BTreeMap::from([
+        ("up".into(), up),
+        ("down".into(), down),
+        ("viewmodel_dsr50_iron_sights_ads_up".into(), iron_up),
+    ]);
+    assert_eq!(sight_nodes(&dsr, "is", &nodes), [Some(up), Some(down)]);
+    nodes.insert("viewmodel_dsr50_iron_sights_ads_down".into(), iron_down);
+    assert_eq!(
+        sight_nodes(&dsr, "is", &nodes),
+        [Some(iron_up), Some(iron_down)]
+    );
+    assert_eq!(sight_nodes(&dsr, "vzoom", &nodes), [Some(up), Some(down)]);
+}
+
 fn build_graphs(
     mut rigs: Query<(
         &mut Rig,
@@ -929,8 +982,19 @@ fn build_graphs(
                 arms && matches!(w.mechanics.delivery, crate::origins::WeaponDelivery::Melee)
             })
             .filter_map(|w| w.animation_actions.get(&WeaponAnimation::Melee));
-        for action in weapon.animation_actions.values().chain(melee) {
-            let name = action.0.rsplit('.').next().unwrap();
+        let actions = weapon
+            .animation_actions
+            .values()
+            .chain(melee)
+            .filter_map(|action| action.0.rsplit('.').next());
+        let sights = weapon
+            .attachments
+            .values()
+            .filter(|_| arms)
+            .filter_map(|a| a.ads_animations.as_ref())
+            .flatten()
+            .map(String::as_str);
+        for name in actions.chain(sights) {
             let Some(path) = crate::animation::clip_path(&definition, &rig.source, name) else {
                 continue;
             };
@@ -1345,7 +1409,13 @@ fn animate(
         }
         if rig.arms && selected.is_none() && weapon.mechanics.native_ads_pitch.is_some() {
             let requested = inventory.native_ads_requested();
-            let actions = [WeaponAnimation::AdsEnter, WeaponAnimation::AdsLeave];
+            let nodes = sight_nodes(weapon, inventory.attachment(), &rig.nodes);
+            for old in rig.ads_nodes.into_iter().flatten() {
+                if !nodes.contains(&Some(old)) {
+                    player.stop(old);
+                }
+            }
+            rig.ads_nodes = nodes;
             if rig.ads_requested != Some(requested) {
                 for (index, weight) in rig.ads_weights.iter_mut().enumerate() {
                     weight.set(if requested == (index == 0) { 1. } else { 0. }, 0.1);
@@ -1357,18 +1427,9 @@ fn animate(
             } else {
                 0.
             };
-            for (index, action) in actions.iter().enumerate() {
+            for (index, node) in nodes.into_iter().enumerate() {
                 let weight = rig.ads_weights[index].advance(dt);
-                let Some(name) = weapon
-                    .animation_actions
-                    .get(action)
-                    .and_then(|id| id.0.rsplit('.').next())
-                else {
-                    continue;
-                };
-                let Some(&node) = rig.nodes.get(name) else {
-                    continue;
-                };
+                let Some(node) = node else { continue };
                 let Some(duration) = assets.duration(node, &graph) else {
                     continue;
                 };
