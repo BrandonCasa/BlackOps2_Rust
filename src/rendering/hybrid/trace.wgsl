@@ -32,10 +32,10 @@ struct TraceView {
 // Reading neighboring writes from this dispatch would race.
 struct History {
     depth: f32,
-    normal_age: u32,
+    normal_age: u32, // snorm XYZ, frame count in the high byte
     rg: u32,
-    b_lights: u32,
-    visibility: u32,
+    b_lights: u32, // half-float blue, local light signature
+    visibility: u32, // solar and up to three local visibility fractions
     material: u32,
 }
 @group(0) @binding(0) var scene: acceleration_structure<vertex_return>;
@@ -347,6 +347,8 @@ fn indirect_ray(origin: vec3f, wi: vec3f) -> Path {
         }
         let slot = slot_for(p, n);
         let cached = cached_radiance(slot);
+        // Most nearby paths hit the same cells. Amortize refreshes while
+        // retaining the staggered 32-frame invalidation in slot_for.
         if cached.x >= 0.0 && (bounce > 0u || random() > 0.025 * view.options.x) {
             result.radiance += throughput * (hit.emission + hit.albedo * cached);
             break;
@@ -484,6 +486,14 @@ fn unproject(ndc: vec2f, z: f32) -> vec4f {
     return view.world_from_clip * vec4f(ndc, select(1.0, world_z, z > 0.0), 1.0);
 }
 
+fn surface_roughness(origin: vec3f, n: vec3f, value: f32, can_wet: bool) -> f32 {
+    let roughness = clamp(abs(value), 0.04, 1.0);
+    if can_wet && roughness > 0.12 && view.options.z > 0.0 && n.y > 0.0 && visible(origin, UP, MAX_RAY) {
+        return mix(roughness, 0.12, saturate(view.options.z * n.y));
+    }
+    return roughness;
+}
+
 struct Incident {
     depth: f32,
     normal: u32,
@@ -521,10 +531,7 @@ fn bounce(@builtin(global_invocation_id) gid: vec3u) {
     let origin = p + n * BIAS + v * BIAS;
     rng = pcg(index ^ pcg(u32(view.eye_frame.w)));
     let water = nr.w >= 0.0 && nr.w < 0.0625;
-    var roughness = clamp(abs(nr.w), 0.04, 1.0);
-    if !water && roughness > 0.12 && view.options.z > 0.0 && n.y > 0.0 && visible(origin, UP, MAX_RAY) {
-        roughness = mix(roughness, min(roughness, 0.12), saturate(view.options.z * n.y));
-    }
+    let roughness = surface_roughness(origin, n, nr.w, !water);
     let f0 = select(0.04, 0.02037, water);
     var gi = vec3f(0);
     var reflection: Path;
@@ -532,41 +539,55 @@ fn bounce(@builtin(global_invocation_id) gid: vec3u) {
     let nv = saturate(dot(n, v));
     let spec = fresnel(f0, nv);
     let lum = luminance(surface.rgb) * (1.0 - spec);
-    // One direction sampled from the diffuse and GGX mixture estimates
-    // both lobes. Both PDFs below omit the same factor of 1/pi.
-    let share = select(1.0, clamp(spec / max(0.0001, spec + lum), 0.2, 0.8), !water && lum > 0.0);
-    var l: vec3f;
-    if random() < share {
-        l = glossy_ray(n, v, alpha);
-    } else {
-        l = cosine_ray(n);
-    }
-    let nl = dot(n, l);
-    if nl > 0.0 {
+    // Sample the mixture once, stratifying by lobe on Ultra. Estimate both
+    // contributions for every path using the same PDF (common 1/pi omitted).
+    let ultra = view.options.x >= 3.0;
+    let gloss = clamp(spec / max(0.0001, spec + lum), 0.2, 0.8);
+    let share = select(select(gloss, 0.5, ultra), 1.0, water);
+    let count = select(1u, 2u, ultra);
+    let a2 = alpha * alpha;
+    let pdf_scale = a2 / (2.0 * (nv + sqrt(a2 + (1.0 - a2) * nv * nv)));
+    for (var i = 0u; i < count; i++) {
+        let glossy = (f32(i) + random()) < share * f32(count);
+        var l: vec3f;
+        if glossy {
+            l = glossy_ray(n, v, alpha);
+        } else {
+            l = cosine_ray(n);
+        }
+        let nl = dot(n, l);
+        if nl <= 0.0 { continue; }
         let path = indirect_ray(origin, l);
         let h = normalize(v + l);
         let nh = saturate(dot(n, h));
-        let a2 = alpha * alpha;
         let f = max(a2, nh * nh * (a2 - 1.0) + 1.0);
-        let spec_pdf = a2 / (2.0 * f * f * (nv + sqrt(a2 + (1.0 - a2) * nv * nv)));
-        let inv_pdf = 1.0 / max(1e-10, mix(nl, spec_pdf, share));
-        gi = path.radiance * (nl * inv_pdf);
-        reflection.radiance = path.radiance * (spec_pdf * inv_pdf * smith(nl, alpha) * fresnel(f0, dot(v, h)));
-        reflection.distance = path.distance;
+        let spec_pdf = pdf_scale / (f * f);
+        let scale = 1.0 / max(1e-10, f32(count) * mix(nl, spec_pdf, share));
+        if !water { gi += path.radiance * (nl * scale); }
+        reflection.radiance += path.radiance * (spec_pdf * scale * smith(nl, alpha) * fresnel(f0, dot(v, h)));
+        if glossy { reflection.distance = path.distance; }
     }
-    samples[index] = Incident(1.0 / world.w, pack4x8snorm(vec4f(n, roughness)),
+    let guide = pack4x8snorm(vec4f(n, select(roughness, -roughness, water)));
+    samples[index] = Incident(1.0 / world.w, guide,
         pack2x16float(gi.rg), pack2x16float(vec2f(gi.b, reflection.radiance.r)),
         pack2x16float(reflection.radiance.gb), reflection.distance);
 }
 
-fn gather(pixel: vec2u, size: vec2u, depth_z: f32, n: vec3f, roughness: f32, diffuse: vec3f) -> Path {
+struct Estimate {
+    radiance: vec3f,
+    distance: f32,
+    valid: bool,
+}
+
+fn gather(pixel: vec2u, size: vec2u, depth_z: f32, n: vec3f, roughness: f32,
+    diffuse: vec3f, water: bool) -> Estimate {
     let dims = (size + 1u) / 2u;
     let center = (vec2f(pixel) - vec2f(phase())) * 0.5;
     let corner = vec2i(pixel / 2u);
     var light = vec3f(0);
     var refl = vec3f(0);
     var weights = vec2f(0);
-    var dist = 0.0;
+    var dist = vec2f(0);
     for (var i = 0u; i < 9u; i++) {
         let q = clamp(corner + vec2i(vec2u(i % 3u, i / 3u)) - 1, vec2i(0), vec2i(dims) - 1);
         let sample = samples[u32(q.y) * dims.x + u32(q.x)];
@@ -574,22 +595,28 @@ fn gather(pixel: vec2u, size: vec2u, depth_z: f32, n: vec3f, roughness: f32, dif
         let delta = vec2f(q) - center;
         let dz = abs(depth_z - sample.depth) / max(0.005, depth_z * 0.018);
         let dn = saturate(dot(n, nr.xyz));
-        let w = saturate(1.0 - dz) * saturate(2.5 * dn - 1.5) * exp2(-1.5 * dot(delta, delta));
-        let g = w * saturate(1.0 - abs(nr.w - roughness) * 4.0) * saturate(1.0 - (1.0 - dn) * (16.0 - 14.0 * roughness));
+        let spatial = exp2(-1.5 * dot(delta, delta));
+        let w = select(0.0, spatial, water == (nr.w < 0.0)) * saturate(1.0 - dz) * saturate(2.5 * dn - 1.5);
+        let g = w * saturate(1.0 - abs(abs(nr.w) - roughness) * 4.0)
+            * saturate(1.0 - (1.0 - dn) * (16.0 - 14.0 * roughness));
         let br = unpack2x16float(sample.diffuse_b_spec_r);
         light += vec3f(unpack2x16float(sample.diffuse_rg), br.x) * w;
         refl += vec3f(br.y, unpack2x16float(sample.spec_gb)) * g;
-        dist += sample.distance * g;
+        if sample.distance > 0.0 { dist += vec2f(sample.distance, 1) * g; }
         weights += vec2f(w, g);
     }
     let inv = 1.0 / max(weights, vec2f(1e-5));
-    return Path(light * diffuse * inv.x + refl * inv.y, dist * inv.y);
+    // An isolated wire can have no matching tap this phase. Keep its own
+    // verified history instead of mixing a black sample into the estimate.
+    let distance = dist.x / max(dist.y, 1e-5);
+    return Estimate(light * diffuse * inv.x + refl * inv.y, distance, select(weights.x, weights.y, water) > 0.0);
 }
 
 fn soft_sample(pixel: vec2u) -> vec2f {
+    // Stratify the emitter samples across the screen and over time.
     let f = f32(u32(view.eye_frame.w) & 1023u);
     let uv = fract(vec2f(dot(vec2f(pixel), vec2f(0.75487767, 0.5698403)),
-        dot(vec2f(pixel), vec2f(0.4301597, 0.75487767))) + f * vec2f(0.618034, 0.381966 + 0.125));
+        dot(vec2f(pixel), vec2f(0.4301597, 0.75487767))) + f * vec2f(0.618034, 0.506966));
     let phi = 2.0 * PI * uv.x;
     return sqrt(uv.y) * vec2f(cos(phi), sin(phi));
 }
@@ -605,15 +632,14 @@ var<workgroup> shadows: array<Shadow, 64>;
 
 fn signature(c: Candidate) -> u32 {
     if c.power <= 0.0 { return 0u; }
-    let pos = bitcast<vec3u>(grid.lights[c.id].position_radius.xyz);
-    return pcg(pos.x ^ pcg(pos.y ^ pos.z));
+    let light = grid.lights[c.id];
+    let pos = bitcast<vec3u>(light.position_radius.xyz);
+    let cone = pack4x8snorm(light.direction_outer);
+    return pcg(pos.x ^ pcg(pos.y ^ pcg(pos.z ^ cone)));
 }
 
-fn filtered_shadow(pixel: vec2u, z: f32, n: vec3f, lamps: Lamps, mask: vec4f, old: History) -> vec4f {
-    let l = vec2i(pixel % 8u);
-    let key = (signature(lamps.first) ^ (signature(lamps.second) >> 3u) ^ (signature(lamps.spare) >> 7u)) & 65535u;
-    let center = Shadow(z, pack4x8snorm(vec4f(n, 0)), key, pack4x8unorm(mask));
-    shadows[l.y * 8 + l.x] = center;
+fn filtered_shadow(l: vec2i, z: f32, n: vec3f, key: u32, mask: vec4f, old: History) -> vec4f {
+    shadows[l.y * 8 + l.x] = Shadow(z, pack4x8snorm(vec4f(n, 0)), key, pack4x8unorm(mask));
     workgroupBarrier();
     var sum = mask * 1.75;
     var weights = vec4f(1.75);
@@ -638,14 +664,20 @@ fn filtered_shadow(pixel: vec2u, z: f32, n: vec3f, lamps: Lamps, mask: vec4f, ol
     let limit = select(vec4f(0.52), vec4f(0.26), abs(current_vis - 0.5) >= vec4f(0.49));
     let clamped = clamp(prev, current_vis - limit, current_vis + limit);
     let result = mix(clamped, current_vis, 1.0 / (age + 1.0));
-    return select(result, current_vis, abs(prev - current_vis) < vec4f(0.027));
+    let difference = abs(prev - current_vis);
+    return select(result, current_vis, (difference < vec4f(0.027)) | (difference > vec4f(0.85)));
 }
 
 @compute @workgroup_size(8, 8)
 fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let size = textureDimensions(hdr);
-    // Partial tiles still participate in the workgroup shadow filter.
-    let pixel = min(gid.xy, size - 1u);
+    // Move the filter boundaries so the same pixels don't always miss
+    // a neighbor. Padded lanes still have to reach workgroupBarrier().
+    let frame = u32(view.eye_frame.w);
+    let shift = vec2u(frame * 3u, frame * 5u) & vec2u(7);
+    let pos = gid.xy - shift;
+    let inside = all(pos < size);
+    let pixel = min(pos, size - 1u);
     let index = pixel.y * size.x + pixel.x;
     let encoded = textureLoad(native_scene, pixel, 0).rgb;
     let native_color = encoded * encoded;
@@ -658,7 +690,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let distance = length(to_eye);
     let v = to_eye / distance;
     let fog = lamp_fog(ndc, -v, select(MAX_RAY, distance, z > 0.0));
-    let valid = z > 0.0 && dot(nr.xyz, nr.xyz) >= 0.5;
+    let valid = inside && z > 0.0 && dot(nr.xyz, nr.xyz) >= 0.5;
     let normal = select(UP, nr.xyz, valid);
     let n = faceForward(normalize(normal), -v, normal);
     let origin = p + n * BIAS + v * BIAS;
@@ -668,10 +700,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     // Camera-only reprojection would smear moving characters without previous poses.
     let animated = nr.w < 0.0;
     let water = !animated && nr.w < 0.0625;
-    var roughness = clamp(abs(nr.w), 0.04, 1.0);
-    if shade && !water && roughness > 0.12 && view.options.z > 0.0 && n.y > 0.0 && visible(origin, UP, MAX_RAY) {
-        roughness = mix(roughness, min(roughness, 0.12), saturate(view.options.z * n.y));
-    }
+    let roughness = surface_roughness(origin, n, nr.w, shade && !water);
     let material = vec4f(surface.rgb, roughness);
     let prev_clip = view.previous_clip_from_world * vec4f(p, 1);
     var old: History;
@@ -689,7 +718,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let transmission = 1.0 - spec;
     let diffuse = select(surface.rgb * transmission, vec3f(0), water);
     let has_diffuse = any(diffuse > vec3f(0));
-    let uv = soft_sample(gid.xy);
+    let uv = soft_sample(pixel);
     let cosine = saturate(dot(n, view.sun_direction.xyz));
     let sunny = shade && cosine > 0.0 && any(view.sun_rgb.xyz > vec3f(0)) && sun_visible(origin, uv);
     var lights: Lamps;
@@ -701,8 +730,10 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let b = (full || !a) && unblocked(origin, lights.second, -uv);
     let c = full && !(a && b) && unblocked(origin, lights.spare, -uv.yx);
     let mask = vec4f(f32(sunny), f32(a), f32(b), f32(c));
-    let visibility = filtered_shadow(gid.xy, select(-1.0, 1.0 / world.w, shade), n, lights, mask, old);
-    if any(gid.xy >= size) { return; }
+    let key = (signature(lights.first) ^ (signature(lights.second) >> 3u)
+        ^ (signature(lights.spare) >> 7u)) & 65535u;
+    let visibility = filtered_shadow(vec2i(gid.xy % 8u), select(-1.0, 1.0 / world.w, shade), n, key, mask, old);
+    if !inside { return; }
     if !shade {
         var skipped: History;
         if valid { skipped.material = pack4x8unorm(vec4f(surface.rgb, abs(nr.w))); }
@@ -716,12 +747,12 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let exposure = view.sun_direction.w;
     let age = old.normal_age >> 24u;
     let history_rgb = vec3f(unpack2x16float(old.rg), unpack2x16float(old.b_lights).x);
-    let path = gather(pixel, size, 1.0 / world.w, n, roughness, diffuse);
+    let path = gather(pixel, size, 1.0 / world.w, n, roughness, diffuse, water);
     let incoming = path.radiance * (attenuation * exposure);
-    let history_age = min(age + 1u, select(16u, 4u, water || view.options.w > 0.0));
-    let filtered = mix(history_rgb, incoming, 1.0 / f32(history_age));
+    let limit = select(16u, 4u, water || view.options.w > 0.0);
+    let history_age = min(age + u32(path.valid), limit);
+    let filtered = mix(history_rgb, incoming, f32(path.valid) / f32(max(1u, history_age)));
     next.rg = pack2x16float(filtered.rg);
-    let key = shadows[(gid.y % 8u) * 8u + gid.x % 8u].lights;
     next.normal_age = pack4x8snorm(vec4f(n, 0)) | (history_age << 24u);
     next.b_lights = pack2x16float(vec2f(filtered.b, 0.0)) | (key << 16u);
     next.visibility = pack4x8unorm(visibility);

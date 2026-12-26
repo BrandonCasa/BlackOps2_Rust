@@ -175,7 +175,7 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub(super) fn for_model(name: &str, pose: Transform, primary_light_index: u8) -> Option<Self> {
-        // The glass radius is measured in model inches. The authored light
+        // Glass radii follow the model dimensions in inches. The authored light
         // range controls attenuation independently of its emitting area.
         let (offset, radius, glass) = match name {
             "p6_zm_tm_portable_lantern_on" => (Vec3::Z * 7.2, 2.6, 2.35),
@@ -650,7 +650,7 @@ fn allocate(
     let history = std::array::from_fn(|_| {
         device.create_buffer(&BufferDescriptor {
             label: Some("Origins temporal radiance"),
-            size: history_bytes(size),
+            size: lighting_bytes(size),
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         })
@@ -668,7 +668,7 @@ fn allocate(
         history,
         samples: device.create_buffer(&BufferDescriptor {
             label: Some("Origins incident radiance"),
-            size: history_bytes((size + UVec2::ONE) / 2),
+            size: lighting_bytes((size + UVec2::ONE) / 2),
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         }),
@@ -682,7 +682,8 @@ fn allocate(
     }
 }
 
-fn history_bytes(size: UVec2) -> u64 {
+// History and Incident each contain six 32-bit words per record.
+fn lighting_bytes(size: UVec2) -> u64 {
     24 * u64::from(size.x) * u64::from(size.y)
 }
 
@@ -715,8 +716,8 @@ fn prepare(
         };
         let limits = device.limits();
         if size.min_element() == 0
-            || size.max_element().div_ceil(8) > limits.max_compute_workgroups_per_dimension
-            || history_bytes(size) > storage_limit(&limits)
+            || (size.max_element() + 7).div_ceil(8) > limits.max_compute_workgroups_per_dimension
+            || lighting_bytes(size) > storage_limit(&limits)
         {
             if previous.is_some() {
                 commands.entity(entity).remove::<HybridOutput>();
@@ -781,7 +782,7 @@ fn prepare(
                 "Origins hybrid targets {}x{}, internal history {} MiB",
                 size.x,
                 size.y,
-                history_bytes(size) * 2 >> 20
+                lighting_bytes(size) * 2 >> 20
             );
             commands.entity(entity).insert(new);
         }
@@ -878,17 +879,20 @@ pub(super) fn trace(
     if !out.history_valid {
         encoder.clear_buffer(&out.cache, 0, None);
     }
-    for (label, pipeline, inputs, tile) in [
+    // The direct pass shifts the filter tile by up to seven pixels per axis.
+    for (label, pipeline, inputs, size, tile) in [
         (
             "Origins indirect lighting",
             &pipelines.indirect,
             &indirect,
+            out.size,
             16,
         ),
         (
             "Origins direct lighting and resolve",
             &pipelines.trace,
             &group,
+            out.size + UVec2::splat(7),
             8,
         ),
     ] {
@@ -898,7 +902,7 @@ pub(super) fn trace(
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, inputs, &[]);
-        pass.dispatch_workgroups(out.size.x.div_ceil(tile), out.size.y.div_ceil(tile), 1);
+        pass.dispatch_workgroups(size.x.div_ceil(tile), size.y.div_ceil(tile), 1);
     }
     let size = out.size;
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
