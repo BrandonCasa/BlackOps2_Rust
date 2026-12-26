@@ -160,6 +160,8 @@ fn present_pack(
     }
 }
 
+mod box_marker;
+
 #[derive(Clone, Copy, PartialEq)]
 enum BoxPose {
     Closed,
@@ -507,6 +509,12 @@ impl Plugin for StationPlugin {
                     .after(crate::interactions::interact)
                     .run_if(in_state(GameState::Playing)),
             );
+        app.add_systems(
+            Update,
+            box_marker::present
+                .after(present_boxes)
+                .run_if(in_state(GameState::Playing)),
+        );
     }
 }
 fn setup(
