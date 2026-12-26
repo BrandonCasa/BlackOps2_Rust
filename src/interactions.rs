@@ -267,6 +267,35 @@ fn suppress_focus(
         focus.rejection = None;
     }
 }
+#[test]
+fn both_starting_exits_can_be_bought_with_the_solo_starting_points() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut exits = 0;
+    for site in &game.content.interactions {
+        let InteractionAction::Door { connection, price } = &site.action else {
+            continue;
+        };
+        if !connection.0.contains(".zone_start_") {
+            continue;
+        }
+        let mut session = Session {
+            points: 499,
+            ..default()
+        };
+        assert_eq!(
+            session.purchase(*price, || Ok(())),
+            Err(InteractionRejection::InsufficientPoints)
+        );
+        assert_eq!(session.points, 499);
+        session.points = 500;
+        session.purchase(*price, || Ok(())).unwrap();
+        assert_eq!((session.points, session.spent), (0, 500));
+        exits += 1;
+    }
+    assert_eq!(exits, 2);
+}
+
 fn assemble(
     mut commands: Commands,
     definition: Res<GameDefinition>,
@@ -390,6 +419,61 @@ fn assemble(
         }
     }
 }
+
+fn regular_wall_ammo_price(
+    price: Option<u32>,
+    owned: Option<&crate::origins::WeaponDefinition>,
+) -> Option<u32> {
+    // Only the wall B23R gets the solo discount. The box version shares
+    // its ammo pool but keeps its own refill price.
+    match owned.map(|weapon| weapon.id.0.as_str()) {
+        Some("weapon.beretta93r_extclip_zm") => Some(500),
+        _ => price,
+    }
+}
+
+#[test]
+fn solo_wall_discounts_keep_the_box_b23r_refill_price() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let extended = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.beretta93r_extclip_zm")
+        .unwrap();
+    let mut sites = [0, 0];
+    for site in &game.content.interactions {
+        let InteractionAction::Weapon {
+            weapon,
+            price,
+            ammo_price,
+        } = &site.action
+        else {
+            continue;
+        };
+        let index = match weapon.0.as_str() {
+            "weapon.870mcs_zm" => 0,
+            "weapon.beretta93r_zm" => 1,
+            _ => continue,
+        };
+        let base = weapons.iter().find(|w| w.id == *weapon).unwrap();
+        assert_eq!(*price, 750);
+        assert_eq!(regular_wall_ammo_price(*ammo_price, Some(base)), Some(380));
+        if index == 1 {
+            assert!(base.ammo_group.is_some());
+            assert_eq!(base.ammo_group, extended.ammo_group);
+            assert_eq!(regular_wall_ammo_price(*ammo_price, Some(extended)), Some(500));
+        }
+        sites[index] += 1;
+    }
+    assert_eq!(sites, [3, 2]);
+}
+
 fn select_interaction(
     search: Res<InteractionSearch>,
     definition: Res<GameDefinition>,
@@ -667,7 +751,7 @@ pub(crate) fn interact(
         }
         return;
     }
-    if let InteractionAction::Door { connection, .. } = &usable.source.action {
+    if let InteractionAction::Door { connection, price } = &usable.source.action {
         let Some(native_trigger) = native_trigger else {
             return;
         };
@@ -686,11 +770,6 @@ pub(crate) fn interact(
             .source
             .get("targetname")
             .is_some_and(|name| name == "zombie_debris");
-        let price = source
-            .source
-            .get("zombie_cost")
-            .and_then(|cost| cost.parse::<u32>().ok())
-            .unwrap_or(1000);
         focus.hold_seconds = 0.;
         focus.prompt = if usable.source.hidden_prompt {
             String::new()
@@ -707,7 +786,7 @@ pub(crate) fn interact(
         focus.latched = true;
         focus.progress = 0.;
 
-        match session.purchase(price, || {
+        match session.purchase(*price, || {
             access
                 .unlock(&definition, connection)
                 .map_err(|()| InteractionRejection::Unavailable)
@@ -843,18 +922,9 @@ pub(crate) fn interact(
                 .is_some_and(|group| candidate.ammo_group.as_ref() == Some(group)))
         .then_some(candidate)
     });
+    let ammo_price = &regular_wall_ammo_price(*ammo_price, owned_variant);
     let owned = owned_variant.is_some();
-    let upgraded =
-        owned_variant.is_some_and(|candidate| weapon.upgraded.as_ref() == Some(&candidate.id));
-    let cost = if weapon.throwable.is_some() {
-        *price
-    } else if upgraded {
-        4500
-    } else if owned {
-        ammo_price.unwrap_or((price / 2).div_ceil(10) * 10)
-    } else {
-        *price
-    };
+    let cost = wall_cost(*price, *ammo_price, weapon.throwable.is_some(), owned_variant);
     focus.prompt = if usable.source.hidden_prompt {
         String::new()
     } else {
@@ -941,6 +1011,21 @@ pub(crate) fn interact(
     };
 }
 
+fn wall_cost(
+    price: u32,
+    ammo_price: Option<u32>,
+    throwable: bool,
+    owned: Option<&crate::origins::WeaponDefinition>,
+) -> u32 {
+    match owned {
+        None => price,
+        Some(_) if throwable => price,
+        // Box attachments use the same ammo but have their own Pack-a-Punch ID.
+        Some(w) if w.id.0.ends_with("_upgraded_zm") => 4500,
+        Some(_) => ammo_price.unwrap_or((price / 2).div_ceil(10) * 10),
+    }
+}
+
 fn native_door_connection(
     source: &std::collections::BTreeMap<String, String>,
     links: &[crate::access::ZoneFlagLinkDefinition],
@@ -1006,5 +1091,26 @@ mod selection_tests {
         let focus = app.world().resource::<InteractionFocus>();
         assert_eq!(focus.target, None);
         assert_eq!(focus.progress, 0.);
+    }
+}
+
+#[test]
+fn shared_box_attachments_pay_the_upgraded_ammo_price_only_after_packing() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let lookup = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    for (name, normal) in [
+        ("beretta93r_extclip", 500),
+        ("mp40_stalker", 650),
+        ("ak74u_extclip", 600),
+    ] {
+        let base = lookup(&format!("weapon.{name}_zm"));
+        let upgraded = lookup(&base.upgraded.as_ref().unwrap().0);
+        assert_eq!(wall_cost(0, Some(normal), false, Some(base)), normal);
+        assert_eq!(wall_cost(0, Some(normal), false, Some(upgraded)), 4500);
     }
 }
