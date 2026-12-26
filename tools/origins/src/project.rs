@@ -193,12 +193,18 @@ fn check_export(root: &Path, intro: bool) -> Result<()> {
     }
     let path = assets.join("collision-bevy.glb");
     let mut file = fs::File::open(&path).with_context(|| format!("opening {}", path.display()))?;
-    let mut header = [0; 12];
+    let mut header = [0; 20];
+    let complete = file.read_exact(&mut header).is_ok();
+    let length = u32::from_le_bytes(header[8..12].try_into()?);
+    let json_length = u32::from_le_bytes(header[12..16].try_into()?);
     ensure!(
-        file.read_exact(&mut header).is_ok()
+        complete
             && &header[..8] == b"glTF\x02\0\0\0"
-            && file.metadata()?.len() > 20
-            && u64::from(u32::from_le_bytes(header[8..].try_into()?)) == file.metadata()?.len(),
+            && u64::from(length) == file.metadata()?.len()
+            && &header[16..] == b"JSON"
+            && json_length > 0
+            && json_length.is_multiple_of(4)
+            && json_length <= length.saturating_sub(20),
         "Invalid or truncated GLB at {}",
         path.display()
     );
@@ -356,6 +362,13 @@ mod tests {
         let scene = Path::new("scenes/origins.bsn");
         assert!(stage(root, Mode::Play(Some(scene))).is_err());
         assert!(!assets.join("game.json").exists());
+        // A valid outer length can still hide an invalid first chunk.
+        for (offset, byte) in [(12, 8), (12, 3), (12, 0), (16, b'B')] {
+            let mut invalid = *glb;
+            invalid[offset] = byte;
+            fs::write(&collision, invalid)?;
+            assert!(check_export(root, false).is_err());
+        }
         fs::write(collision, glb)?;
         stage(root, Mode::Play(Some(scene)))?;
         stage(root, Mode::Editor)?;
