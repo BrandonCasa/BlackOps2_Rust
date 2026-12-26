@@ -102,10 +102,25 @@ def verify(assets, reports, mpv):
     native = read(reports / "native-images.json")
     if native["unavailable"] or textures != native["counts"]["images"]:
         raise ValueError("Not every source texture was converted to KTX2")
+    models = read(assets / "native_models.json")
+    for name, model in models.items():
+        require(f"model_export/{name}.native_model")
+        surfaces = [surface for lod in model["lods"] for surface in lod["surfaces"]]
+        sizes = {
+            "verticesFile": sum(s["vertexCount"] for s in surfaces) * 32,
+            "indicesFile": sum(s["triCount"] for s in surfaces) * 6,
+            "blendsFile": sum(s["blendByteLength"] for s in surfaces),
+            "tensionFile": sum(s["tensionByteLength"] for s in surfaces),
+            "bindFile": len(model["boneNames"]) * 32,
+        }
+        for field, size in sizes.items():
+            path = assets / model[field]
+            if not path.is_file() or path.stat().st_size != size:
+                raise ValueError(f"Expected {size} bytes for {name} at {path}")
     return {
         "recordings": len(recordings), "cinematics": len(movies), "textures": textures,
         "world_surfaces": len(world["surfaces"]), "static_models": len(world["staticModels"]),
-        "native_models": len(read(assets / "native_models.json")), "animated_scenes": len(scenes),
+        "native_models": len(models), "animated_scenes": len(scenes),
         "weapons_with_geometry": len(sources), "animation_files": len(clips),
         "fx": read(reports / "fx-coverage.json"),
     }
