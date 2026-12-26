@@ -16,6 +16,7 @@ mod eyes;
 mod gibs;
 mod leg_skins;
 pub(crate) mod ragdoll;
+pub(crate) use leg_skins::{ActorSkin, model_owner};
 pub(crate) use ragdoll::{RagdollBullet, RagdollCollisionHooks, RagdollExplosion};
 
 pub(crate) fn reset(world: &mut World) {

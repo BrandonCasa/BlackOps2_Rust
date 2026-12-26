@@ -11,7 +11,25 @@ use crate::{
 use bevy::{mesh::skinning::SkinnedMesh, prelude::*, world_serialization::WorldInstanceReady};
 
 #[derive(Component)]
-struct SkinSource(Entity);
+pub(crate) struct ActorSkin {
+    rig: Entity,
+    owner: Entity,
+}
+
+impl ActorSkin {
+    fn new(root: Entity, body: &ActorRig) -> Self {
+        Self {
+            rig: root,
+            owner: body.owner,
+        }
+    }
+}
+
+// A replacement uses its own palette, but burn, freeze and thaw are driven
+// by the same actor as the original mesh, even after that mesh is retired.
+pub(crate) fn model_owner(rig: Option<&ActorRig>, skin: Option<&ActorSkin>) -> Option<Entity> {
+    rig.map(ActorRig::owner).or_else(|| skin.map(|s| s.owner))
+}
 
 #[derive(Component)]
 struct Pending {
@@ -100,7 +118,7 @@ fn request(
             commands
                 .spawn((
                     ChildOf(root),
-                    SkinSource(root),
+                    ActorSkin::new(root, rig),
                     WorldAssetRoot(
                         server
                             .load_builder()
@@ -122,7 +140,7 @@ fn request(
 
 fn bind_skin(
     event: On<WorldInstanceReady>,
-    sources: Query<&SkinSource>,
+    sources: Query<&ActorSkin>,
     bodies: Query<&ActorRig>,
     children: Query<&Children>,
     names: Query<&Name>,
@@ -131,7 +149,7 @@ fn bind_skin(
     let Ok(source) = sources.get(event.entity) else {
         return;
     };
-    let Ok(body) = bodies.get(source.0) else {
+    let Ok(body) = bodies.get(source.rig) else {
         return;
     };
     for entity in children.iter_descendants(event.entity) {
@@ -232,6 +250,7 @@ fn leg_skins_wait_for_both_palettes_and_keep_the_existing_rig() {
     let mut app = App::new();
     app.add_systems(Update, show);
     let world = app.world_mut();
+    let actor = world.spawn_empty().id();
     let original = world.spawn((Mesh3d::default(), Visibility::Inherited)).id();
     let surface = world.spawn(ChildOf(original)).id();
     let knee = world.spawn(Transform::from_scale(Vec3::ZERO)).id();
@@ -247,7 +266,7 @@ fn leg_skins_wait_for_both_palettes_and_keep_the_existing_rig() {
             Visibility::Inherited,
             ActorRig {
                 presentation: crate::origins::ContentId("actor.c_zom_tomb_german_body_1a".into()),
-                owner: Entity::PLACEHOLDER,
+                owner: actor,
                 primary: true,
                 ready: true,
                 attached: true,
@@ -267,7 +286,13 @@ fn leg_skins_wait_for_both_palettes_and_keep_the_existing_rig() {
             },
         ))
         .id();
-    world.entity_mut(root).add_children(&[original, knee, hip, upper, lower]);
+    for part in [upper, lower] {
+        let source = ActorSkin::new(root, world.get::<ActorRig>(root).unwrap());
+        world.entity_mut(part).insert(source);
+    }
+    world
+        .entity_mut(root)
+        .add_children(&[original, knee, hip, upper, lower]);
     world
         .run_system_once(move |actors: Query<&ActorRig>, names: Query<&Name>| {
             let mut joints = [new_hip, new_knee];
@@ -285,10 +310,23 @@ fn leg_skins_wait_for_both_palettes_and_keep_the_existing_rig() {
     app.update();
     assert!(app.world().get_entity(original).is_err());
     assert!(app.world().get_entity(surface).is_err());
-    assert_eq!(app.world().get::<ActorRig>(root).unwrap().sockets["j_hip_ri"], hip);
+    assert_eq!(
+        app.world().get::<ActorRig>(root).unwrap().sockets["j_hip_ri"],
+        hip
+    );
     for id in [root, upper, lower] {
         assert_eq!(visible(&app, id), Visibility::Inherited);
     }
+    for part in [root, upper, lower] {
+        assert_eq!(
+            model_owner(
+                app.world().get::<ActorRig>(part),
+                app.world().get::<ActorSkin>(part)
+            ),
+            Some(actor)
+        );
+    }
+    assert_eq!(model_owner(None, None), None);
     assert_eq!(app.world().get::<Transform>(knee).unwrap().scale, Vec3::ONE);
     assert!(app.world().get::<Applied>(root).is_some());
     assert!(app.world().get::<Pending>(root).is_none());
