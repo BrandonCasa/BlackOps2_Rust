@@ -300,6 +300,21 @@ pub struct DiveDefinition {
     pub damage: [u32; 2],
     pub minimum_drop: f32,
 }
+fn fall_damage(maximum: u32, percent: u32) -> u32 {
+    let percent = if percent == 100 { 110 } else { percent };
+    (u64::from(maximum) * u64::from(percent) / 100) as u32
+}
+
+#[test]
+fn landing_damage_truncates_only_after_scaling_maximum_health() {
+    for percent in 1..100 {
+        assert_eq!(fall_damage(100, percent), percent);
+        assert_eq!(fall_damage(250, percent), 5 * percent / 2);
+    }
+    assert_eq!(fall_damage(100, 100), 110);
+    assert_eq!(fall_damage(250, 100), 275);
+}
+
 fn land(
     mut commands: Commands,
     session: Res<crate::session::SessionId>,
@@ -324,12 +339,7 @@ fn land(
                 "fly_land_damage_plr",
                 crate::audio::SoundSource::attached(landing.owner),
             );
-            let fraction = if percent == 100 {
-                1.1
-            } else {
-                percent as f32 * 0.01
-            };
-            let amount = (fraction * health.maximum() as f32) as u32;
+            let amount = fall_damage(health.maximum(), percent);
             damage.0.push(crate::damage::Impact {
                 point: None,
                 attacker: landing.owner,
