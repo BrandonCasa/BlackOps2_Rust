@@ -46,6 +46,8 @@ struct NativeTraversal {
 struct Edge {
     to: usize,
     same_zone: bool,
+    chamber_blocked: bool,
+    perk_blocked: bool,
     traversal: Traversal,
     animation: Option<String>,
     blockers: Vec<ContentId>,
@@ -100,8 +102,8 @@ pub struct Navigation {
     order: VecDeque<(usize, usize)>,
     search: RouteSearch,
     pub revision: u32,
-    chamber_blocked: std::collections::HashSet<(usize, usize)>,
-    perk_blocked: HashMap<Entity, HashSet<(usize, usize)>>,
+    // Each pair indexes edges[from][slot]. The adjacency lists never reorder.
+    perk_paths: HashMap<Entity, Vec<(usize, usize)>>,
 }
 #[derive(Default)]
 struct RouteSearch {
@@ -208,7 +210,11 @@ fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
             nav.traversal(marker - Vec3::Y * 3., landing, &access)
                 .is_none()
         );
-        nav.chamber_blocked.insert((from, to));
+        nav.edges[from]
+            .iter_mut()
+            .find(|edge| edge.to == to)
+            .unwrap()
+            .chamber_blocked = true;
         assert!(nav.traversal(feet, landing, &access).is_none());
     }
 }
@@ -241,11 +247,22 @@ impl Navigation {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    fn replace_perk_paths(&mut self, owner: Entity, blocked: HashSet<(usize, usize)>) {
-        if self.perk_blocked.get(&owner) == Some(&blocked) {
+    fn replace_perk_paths(&mut self, owner: Entity, blocked: Option<Vec<(usize, usize)>>) {
+        if self.perk_paths.get(&owner) == blocked.as_ref() {
             return;
         }
-        self.perk_blocked.insert(owner, blocked);
+        if let Some(previous) = self.perk_paths.remove(&owner) {
+            for (from, slot) in previous {
+                self.edges[from][slot].perk_blocked = false;
+            }
+        }
+        if let Some(paths) = blocked {
+            self.perk_paths.insert(owner, paths);
+        }
+        // Other machines can still block a link this owner just released.
+        for &(from, slot) in self.perk_paths.values().flatten() {
+            self.edges[from][slot].perk_blocked = true;
+        }
         self.invalidate();
     }
 
@@ -265,13 +282,13 @@ impl Navigation {
         }
         let shape = Collider::cuboid(30. * 0.0254, 30. * 0.0254, 30. * 0.0254);
         let filter = SpatialQueryFilter::from_mask(crate::environment::MONSTER_CLIP_LAYER);
-        let mut blocked = HashSet::new();
+        let mut blocked = Vec::new();
         for (from, node) in self.nodes.iter().enumerate() {
             if !node.disconnectable(origin, radius) {
                 continue;
             }
             let start = node.point + Vec3::Y * (33. * 0.0254);
-            for edge in &self.edges[from] {
+            for (slot, edge) in self.edges[from].iter().enumerate() {
                 let delta = self.nodes[edge.to].point - node.point;
                 let hit = if let Ok(direction) = Dir3::new(delta) {
                     spatial
@@ -292,18 +309,16 @@ impl Navigation {
                         .any(|entity| clips.contains(entity))
                 };
                 if hit {
-                    blocked.insert((from, edge.to));
+                    blocked.push((from, slot));
                 }
             }
         }
-        self.replace_perk_paths(owner, blocked);
+        self.replace_perk_paths(owner, Some(blocked));
         true
     }
 
     pub(crate) fn connect_perk_paths(&mut self, owner: Entity) {
-        if self.perk_blocked.remove(&owner).is_some() {
-            self.invalidate();
-        }
+        self.replace_perk_paths(owner, None);
     }
 
     pub fn refresh_chamber(
@@ -311,9 +326,8 @@ impl Navigation {
         spatial: &SpatialQuery,
         walls: &std::collections::HashSet<Entity>,
     ) {
-        self.chamber_blocked.clear();
         let center = Vec3::new(262.636, -7.9756, 200.8124);
-        for (from, edges) in self.edges.iter().enumerate() {
+        for (from, edges) in self.edges.iter_mut().enumerate() {
             let a = self.nodes[from].point + Vec3::Y * 0.8;
             if (a - center).with_y(0.).length_squared() > 45.72_f32.powi(2) {
                 continue;
@@ -321,8 +335,8 @@ impl Navigation {
             for edge in edges {
                 let b = self.nodes[edge.to].point + Vec3::Y * 0.8;
                 let delta = b - a;
-                if let Ok(direction) = Dir3::new(delta)
-                    && spatial
+                edge.chamber_blocked = Dir3::new(delta).is_ok_and(|direction| {
+                    spatial
                         .cast_ray_predicate(
                             a,
                             direction,
@@ -332,9 +346,7 @@ impl Navigation {
                             &|entity| walls.contains(&entity),
                         )
                         .is_some()
-                {
-                    self.chamber_blocked.insert((from, edge.to));
-                }
+                });
             }
         }
         self.invalidate();
@@ -405,11 +417,8 @@ impl Navigation {
     // neighbors. Exterior approaches can be open even when their zone is shut.
     fn allowed_from_accessible(&self, from: usize, e: &Edge, access: &ZoneAccess) -> bool {
         debug_assert!(self.nodes[from].accessible(access));
-        !self.chamber_blocked.contains(&(from, e.to))
-            && !self
-                .perk_blocked
-                .values()
-                .any(|paths| paths.contains(&(from, e.to)))
+        !e.chamber_blocked
+            && !e.perk_blocked
             && e.native.is_none_or(|n| !n.disconnected)
             && (matches!(e.traversal, Traversal::Walk) || e.animation.is_some())
             && (e.same_zone && !self.nodes[from].exterior || self.nodes[e.to].accessible(access))
@@ -845,7 +854,11 @@ fn the_east_walkway_does_not_send_a_walker_back_to_the_previous_node() {
         nav.walk_destination(middle, origin, Some(next), &access),
         origin
     );
-    nav.chamber_blocked.insert((978, 331));
+    nav.edges[978]
+        .iter_mut()
+        .find(|edge| edge.to == 331)
+        .unwrap()
+        .chamber_blocked = true;
     nav.invalidate();
     assert_ne!(
         nav.walk_destination(middle, goal, Some(next), &access),
@@ -886,9 +899,12 @@ fn reset(
         nav.selected_spawn = None;
     }
     nav.revision = 0;
-    nav.chamber_blocked.clear();
-    nav.perk_blocked.clear();
+    nav.perk_paths.clear();
     if !nav.nodes.is_empty() {
+        for edge in nav.edges.iter_mut().flatten() {
+            edge.chamber_blocked = false;
+            edge.perk_blocked = false;
+        }
         return;
     }
     nav.nodes = definition
@@ -945,6 +961,8 @@ fn reset(
         nav.edges[from].push(Edge {
             to,
             same_zone,
+            chamber_blocked: false,
+            perk_blocked: false,
             traversal: source.traversal,
             animation: source.source_animation.clone(),
             blockers,
@@ -1018,8 +1036,8 @@ pub(crate) fn blocked_walk_turn(
         .is_some_and(|hit| hit.normal1.y < 0.65)
 }
 
-#[test]
-fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
+#[cfg(test)]
+fn navigation_physics_app() -> App {
     use bevy::ecs::system::RunSystemOnce;
 
     let mut app = App::new();
@@ -1034,6 +1052,70 @@ fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
         std::time::Duration::from_secs_f32(1. / 64.),
     ));
     app.finish();
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    app.insert_resource(game).init_resource::<Navigation>();
+    app.world_mut().run_system_once(reset).unwrap();
+    app
+}
+
+#[test]
+fn chamber_paths_reopen_only_when_all_blockers_are_gone() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = navigation_physics_app();
+    let nav = app.world().resource::<Navigation>();
+    let [start, end] = [1539, 1540].map(|i| nav.nodes[i].point);
+    let mut access = ZoneAccess::default();
+    access.reachable.insert(nav.nodes[1539].zone.clone());
+    assert!(nav.direct_allowed(start, end, &access));
+    let wall = app
+        .world_mut()
+        .spawn((
+            RigidBody::Static,
+            Collider::cuboid(0.25, 3., 3.),
+            Transform::from_translation((start + end) * 0.5),
+        ))
+        .id();
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let owners = [(); 2].map(|_| world.spawn_empty().id());
+    world
+        .run_system_once(move |mut nav: ResMut<Navigation>, query: SpatialQuery| {
+            let walls = HashSet::from([wall]);
+            nav.refresh_chamber(&query, &walls);
+            assert!(!nav.direct_allowed(start, end, &access));
+            let slot = nav.edges[1539].iter().position(|e| e.to == 1540).unwrap();
+            for owner in owners {
+                nav.replace_perk_paths(owner, Some(vec![(1539, slot)]));
+            }
+            nav.refresh_chamber(&query, &HashSet::new());
+            assert!(!nav.direct_allowed(start, end, &access));
+            nav.connect_perk_paths(owners[0]);
+            assert!(!nav.direct_allowed(start, end, &access));
+            nav.connect_perk_paths(owners[1]);
+            assert!(nav.direct_allowed(start, end, &access));
+            nav.refresh_chamber(&query, &walls);
+            nav.replace_perk_paths(owners[0], Some(vec![(1539, slot)]));
+            assert!(!nav.direct_allowed(start, end, &access));
+        })
+        .unwrap();
+    world.run_system_once(reset).unwrap();
+    let nav = world.resource::<Navigation>();
+    assert!(
+        nav.edges
+            .iter()
+            .flatten()
+            .all(|e| !e.chamber_blocked && !e.perk_blocked)
+    );
+}
+
+#[test]
+fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = navigation_physics_app();
     // End of the east monster clip at x 10.77, z -4.521.
     app.world_mut().spawn((
         RigidBody::Static,
@@ -1043,13 +1125,7 @@ fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
     ));
     app.update();
     app.update();
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    let world = app.world_mut();
-    world.insert_resource(game);
-    world.init_resource::<Navigation>();
-    world.run_system_once(reset).unwrap();
-    world
+    app.world_mut()
         .run_system_once(|mut nav: ResMut<Navigation>, query: SpatialQuery| {
             let mut access = ZoneAccess::default();
             access
