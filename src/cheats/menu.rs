@@ -1027,7 +1027,9 @@ mod tests {
         assert!(!world.resource::<Cheats>().ammo);
         // Simulate the text system applying the queued edit after Update.
         world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
-        *world.get_mut::<EditableText>(search).unwrap() = EditableText::new("AMMO unlim");
+        let mut field = world.get_mut::<EditableText>(search).unwrap();
+        field.pending_edits.clear();
+        field.editor_mut().set_text("AMMO unlim");
         app.update();
         let world = app.world_mut();
         assert!(!world.resource::<Cheats>().god);
