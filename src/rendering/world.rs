@@ -506,8 +506,8 @@ impl LoadedWorld {
                     Name::new(surface.material.clone()),
                 ));
                 if index == 0 {
-                    entity.insert(super::culling::BspSurface(
-                        surface.source_surface_index as usize,
+                    entity.insert(super::culling::BspSurface::World(
+                        surface.source_surface_index,
                     ));
                 }
                 let pass = self.materials[&surface.material_file].world_pass();
