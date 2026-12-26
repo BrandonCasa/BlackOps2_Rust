@@ -1,4 +1,4 @@
-import package::rendering::native_projector::native_projector;
+import package::rendering::native_projector::{native_projector, projected_light};
 
 struct NativeOutput {
     @location(0) color: vec4<f32>,
@@ -78,20 +78,30 @@ fn primary_reflection(vertex: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
     return fresnel * ((lobe / geometry) * primary_occlusion);
 }
 
-fn primary_direction(light: array<vec4<f32>, 4>, vertex: vec3<f32>) -> vec4<f32> {
+struct PrimaryRay {
+    direction: vec3<f32>,
+    weight: vec3<f32>,
+}
+
+fn primary_direction(light: array<vec4<f32>, 4>, vertex: vec3<f32>) -> PrimaryRay {
     let delta = light[0].xyz - vertex;
     let d2 = max(dot(delta, delta), 1e-12);
     let direction = delta * inverseSqrt(d2);
     var range = 1.0 - sqrt(d2) / light[0].w;
-    var beam = 1.0;
+    var beam = vec3<f32>(1.0);
     if light[3].y > 0.0 {
         let scale = length(light[2].xyz);
         let forward = light[2].xyz / scale;
-        beam = native_projector(-direction, forward, scale, light[2].w, light[3]);
+        @if(PROJECTORS) {
+            beam = projected_light(-direction, forward, scale, light[2].w, light[3]);
+        }
+        @if(!PROJECTORS) {
+            beam = vec3<f32>(native_projector(-direction, forward, scale, light[2].w, light[3]).z);
+        }
         range = 1.0 + dot(delta, forward) / light[0].w;
     }
     let attenuation = min(1.0, light[1].w / d2) * smoothstep(0.0, 1.0, range);
-    return vec4<f32>(direction, attenuation * beam);
+    return PrimaryRay(direction, attenuation * beam);
 }
 
 // The original lit omni / spot passes evaluate one primary light per
@@ -105,9 +115,9 @@ fn primary_color(
     @if(!HYBRID && !TRACED_MATERIAL) {
         if light[0].w > 0.0 && visibility * primary_visibility > 0.0 {
             let direct_light = primary_direction(light, vertex);
-            let cosine = clamp(dot(guide_normal, direct_light.xyz), 0.0, 1.0);
-            let weight = cosine * direct_light.w * visibility * primary_visibility;
-            let surface = guide_diffuse + primary_reflection(vertex, direct_light.xyz);
+            let cosine = clamp(dot(guide_normal, direct_light.direction), 0.0, 1.0);
+            let weight = cosine * direct_light.weight * visibility * primary_visibility;
+            let surface = guide_diffuse + primary_reflection(vertex, direct_light.direction);
             let direct = surface * light[1].rgb * (weight * fog * exposure);
             // LitTrans stores sqrt(opacity) and premultiplied color.
             let linear = fma(direct, vec3<f32>(encoded.a * encoded.a), encoded.rgb * encoded.rgb);

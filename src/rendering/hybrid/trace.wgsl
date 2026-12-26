@@ -198,15 +198,15 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
     return Hit(hit.t, faceForward(n, direction, n), false, color * color, emission);
 }
 
-fn falloff(light: Light, from_light: vec3f, d: f32) -> f32 {
+fn falloff(light: Light, from_light: vec3f, d: f32) -> vec3f {
     let cone = light.direction_outer;
     if light.projector.y > 0.0 {
         let z = dot(cone.xyz, from_light) * d;
-        if z <= 0.0 || z >= light.position_radius.w { return 0.0; }
+        if z <= 0.0 || z >= light.position_radius.w { return vec3f(0); }
         let scale = cone.w * inverseSqrt(max(1.0 - cone.w * cone.w, 1e-12));
         let ray = vec3f(from_light.x, -from_light.z, from_light.y);
         let forward = vec3f(cone.x, -cone.z, cone.y);
-        let shape = native_projector(ray, forward, scale, light.rgb_inner.w, light.projector);
+        let shape = projected_light(ray, forward, scale, light.rgb_inner.w, light.projector);
         let feather = smoothstep(0.0, 1.0, 1.0 - z / light.position_radius.w);
         return shape * feather / max(1.0, d * d * light.inv_falloff_sq);
     }
@@ -225,7 +225,7 @@ fn falloff(light: Light, from_light: vec3f, d: f32) -> f32 {
     if light.beam_length > 0.0 {
         weight /= 1.0 + d * d * light.inv_falloff_sq;
     }
-    return weight;
+    return vec3f(weight);
 }
 
 struct Candidate {
@@ -433,7 +433,8 @@ fn beam_scatter(light: Light, ray: vec3f, depth_limit: f32) -> vec3f {
         let delta = (eye - lens) + ray * t;
         let d = max(length(delta), BIAS);
         let fade = saturate(1.0 - d / light.beam_length);
-        let weight = falloff(light, delta / d, d) * fade * fade;
+        // Volumetric fixtures are untextured white_light projectors.
+        let weight = falloff(light, delta / d, d).r * fade * fade;
         sum += weight;
         moment += weight * t;
     }

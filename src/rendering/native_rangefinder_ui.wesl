@@ -17,6 +17,6 @@ struct Varyings { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<
     // in the additive UI3D buffer, independent of the idle state's coverage.
     let uv = input.uv * vec2<f32>(1.0, 0.5);
     let idle = textureSample(atlas, atlas_sampler, uv).rg;
-    let target = textureSample(atlas, atlas_sampler, uv + vec2<f32>(0.0, 0.5)).rg;
-    return vec4<f32>(idle, target);
+    let acquired = textureSample(atlas, atlas_sampler, uv + vec2<f32>(0.0, 0.5)).rg;
+    return vec4<f32>(idle, acquired);
 }

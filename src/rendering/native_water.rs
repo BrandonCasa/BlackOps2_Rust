@@ -422,22 +422,28 @@ impl WaterLight {
         if !self.kind.cookie() {
             return out;
         }
-        let c0 = light.cookie_control0;
-        let c1 = light.cookie_control1;
-        let c2 = light.cookie_control2;
+        [out.spot_direction, out.cookie_slide] = light.cookie_rows(time);
+        out
+    }
+}
+
+impl PrimaryLightDefinition {
+    pub(super) fn cookie_rows(&self, time: f32) -> [Vec4; 2] {
+        let c0 = self.cookie_control0;
+        let c1 = self.cookie_control1;
+        let c2 = self.cookie_control2;
         let (sin, cos) = (c2.z + c2.w * time).sin_cos();
         let u = ((c2.x - c2.x * cos) + c2.y * sin) * c0.z + c1.z * time + c1.x;
         let a = c0.w * sin + c0.y * c0.z * cos;
         let b = c0.w * cos + c0.y * -(c0.z * sin);
         let v = ((c2.y - c2.x * sin) - c2.y * cos) * c0.w + c1.w * time + c1.y + c0.y * u;
-        out.spot_direction = Vec4::new(
+        let direction = Vec4::new(
             (c0.x * a + c0.z * cos) * 0.5,
             (c0.x * b - c0.z * sin) * 0.5,
             c0.x * v + u + 0.5,
             0.0,
         );
-        out.cookie_slide = Vec4::new(a * 0.5, b * 0.5, v + 0.5, 0.0);
-        out
+        [direction, Vec4::new(a * 0.5, b * 0.5, v + 0.5, 0.0)]
     }
 }
 
@@ -820,7 +826,7 @@ fn source_scene_sampler() -> SamplerDescriptor<'static> {
     }
 }
 
-fn source_cookie_sampler() -> SamplerDescriptor<'static> {
+pub(super) fn source_cookie_sampler() -> SamplerDescriptor<'static> {
     SamplerDescriptor {
         label: Some("T6 light cookie code sampler0x13"),
         address_mode_u: AddressMode::Repeat,

@@ -184,7 +184,9 @@ pub(crate) fn supported(device: &RenderDevice, adapter: &RenderAdapterInfo) -> b
         && limits.max_blas_geometry_count > 0
         && limits.max_blas_primitive_count > 0
         && limits.max_tlas_instance_count > 0
-        && limits.max_bindings_per_bind_group >= 15
+        && limits.max_bindings_per_bind_group >= 19
+        && limits.max_uniform_buffers_per_shader_stage >= 2
+        && limits.max_samplers_per_shader_stage >= 1
         && limits.max_storage_buffers_per_shader_stage >= 6
         && limits.max_sampled_textures_per_shader_stage >= 6
         && limits.max_storage_textures_per_shader_stage >= 1
@@ -323,7 +325,7 @@ impl FixedLights {
                     rgb_inner: l
                         .diffuse_color
                         .with_w(if self.source_projection && l.kind == 2 {
-                            super::native_light::projector_control(l)
+                            super::native_light::projector_slot(index, l)
                         } else {
                             l.cos_half_fov_inner
                         }),
@@ -902,6 +904,7 @@ pub(super) fn trace(
     scene: Res<scene::RayScene>,
     materials: Res<materials::HitMaterials>,
     lights: Res<Lighting>,
+    masks: Res<super::projectors::Prepared>,
     mut ctx: RenderContext,
 ) {
     let (color, depth, Some(mut out)) = view.into_inner() else {
@@ -965,6 +968,9 @@ pub(super) fn trace(
             (12, triangles.as_entire_binding()),
             (13, lights.grid.binding().unwrap()),
             (14, raw.as_entire_binding()),
+            (16, &masks.view),
+            (17, &masks.sampler),
+            (18, masks.table.binding().unwrap()),
         )),
     );
     let group = device.create_bind_group(
@@ -985,6 +991,9 @@ pub(super) fn trace(
             (12, triangles.as_entire_binding()),
             (13, lights.grid.binding().unwrap()),
             (14, out.samples.as_entire_binding()),
+            (16, &masks.view),
+            (17, &masks.sampler),
+            (18, masks.table.binding().unwrap()),
         )),
     );
     if !out.history_valid {

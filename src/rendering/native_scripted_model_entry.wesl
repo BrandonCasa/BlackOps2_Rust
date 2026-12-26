@@ -125,8 +125,8 @@ fn lit_view(vertex: vec3<f32>) -> NativeModelScriptedScene {
         lighting.sun_diffuse = vec4<f32>(0.0);
         @if(!HYBRID && !TRACED_MATERIAL) {
             let direct = primary_direction(object.primary, vertex);
-            lighting.sun_position = vec4<f32>(direct.xyz, 0.0);
-            lighting.sun_diffuse = vec4<f32>(object.primary[1].rgb * direct.w, 0.0);
+            lighting.sun_position = vec4<f32>(direct.direction, 0.0);
+            lighting.sun_diffuse = vec4<f32>(object.primary[1].rgb * direct.weight, 0.0);
         }
     }
     return lighting;

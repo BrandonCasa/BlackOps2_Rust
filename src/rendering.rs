@@ -28,6 +28,7 @@ pub(crate) mod native_sonar;
 mod native_vision;
 pub(crate) mod native_water;
 pub(crate) mod native_weapon_view;
+mod projectors;
 #[cfg(feature = "renzora")]
 pub(crate) mod picking;
 pub(crate) mod reflection;
@@ -65,6 +66,7 @@ fn is_srgb(format: wgpu::TextureFormat) -> bool {
 
 #[cfg(feature = "renzora")]
 pub(crate) fn release_preview(commands: &mut Commands) {
+    commands.remove_resource::<projectors::Masks>();
     commands.remove_resource::<native_sky::NativeSky>();
     commands.remove_resource::<native_vision::NativeVision>();
 }
@@ -110,6 +112,7 @@ impl Plugin for GameRenderingPlugin {
 pub(crate) struct WorldRenderingPlugin;
 impl Plugin for WorldRenderingPlugin {
     fn build(&self, app: &mut App) {
+        projectors::install(app);
         #[cfg(feature = "renzora")]
         if app
             .world()

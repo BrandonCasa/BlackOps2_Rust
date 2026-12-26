@@ -2365,14 +2365,14 @@ impl ModelPipeline {
                 ),
             ),
             tile_layouts,
-            scene_layout: BindGroupLayoutDescriptor::new(
+            scene_layout: super::projectors::layout(
                 "native model scene",
                 &BindGroupLayoutEntries::single(
                     ShaderStages::VERTEX_FRAGMENT,
                     uniform_buffer::<NativeModelScene>(true),
                 ),
             ),
-            scripted_scene_layout: BindGroupLayoutDescriptor::new(
+            scripted_scene_layout: super::projectors::layout(
                 "native scripted model scene",
                 &BindGroupLayoutEntries::sequential(
                     ShaderStages::VERTEX_FRAGMENT,
@@ -3681,6 +3681,7 @@ fn prepare_model_groups(
     pipeline: Res<ModelPipeline>,
     mut uniforms: ResMut<ModelUniforms>,
     atlas: Option<Res<ModelLightingAtlas>>,
+    masks: Res<super::projectors::Prepared>,
     mut groups: ResMut<ModelBindGroups>,
     ui3d: Option<Res<super::native_rangefinder_ui::PreparedRangefinderUi>>,
     images: Res<RenderAssets<GpuImage>>,
@@ -3793,22 +3794,29 @@ fn prepare_model_groups(
         .scenes
         .buffer()
         .expect("uploaded native model scenes");
-    if groups
-        .scene
-        .as_ref()
-        .is_none_or(|(id, _)| *id != scene_buffer.id())
+    if masks.is_changed()
+        || groups
+            .scene
+            .as_ref()
+            .is_none_or(|(id, _)| *id != scene_buffer.id())
     {
         groups.scene = Some((
             scene_buffer.id(),
             device.create_bind_group(
                 "native model scene uniforms",
                 &cache.get_bind_group_layout(&pipeline.scene_layout),
-                &BindGroupEntries::single(
-                    uniforms
-                        .scenes
-                        .binding()
-                        .expect("uploaded native model scene binding"),
-                ),
+                &BindGroupEntries::with_indices((
+                    (
+                        0,
+                        uniforms
+                            .scenes
+                            .binding()
+                            .expect("uploaded native model scene binding"),
+                    ),
+                    (16, &masks.view),
+                    (17, &masks.sampler),
+                    (18, masks.table.binding().unwrap()),
+                )),
             ),
         ));
     }
@@ -3886,22 +3894,29 @@ fn prepare_model_groups(
                 .expect("scripted scene upload")
                 .id(),
         );
-        if groups
-            .scripted_scene
-            .as_ref()
-            .is_none_or(|(id, _)| *id != key)
+        if masks.is_changed()
+            || groups
+                .scripted_scene
+                .as_ref()
+                .is_none_or(|(id, _)| *id != key)
         {
             groups.scripted_scene = Some((
                 key,
                 device.create_bind_group(
                     "original scripted model scene uniforms",
                     &cache.get_bind_group_layout(&pipeline.scripted_scene_layout),
-                    &BindGroupEntries::sequential((
-                        uniforms.scenes.binding().expect("model scene upload"),
-                        uniforms
-                            .scripted_scenes
-                            .binding()
-                            .expect("scripted scene upload"),
+                    &BindGroupEntries::with_indices((
+                        (0, uniforms.scenes.binding().expect("model scene upload")),
+                        (
+                            1,
+                            uniforms
+                                .scripted_scenes
+                                .binding()
+                                .expect("scripted scene upload"),
+                        ),
+                        (16, &masks.view),
+                        (17, &masks.sampler),
+                        (18, masks.table.binding().unwrap()),
                     )),
                 ),
             ));

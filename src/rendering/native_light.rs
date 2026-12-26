@@ -25,9 +25,13 @@ pub(super) fn extract_frame_lights(
     let eye = super::world::source_frame()
         .inverse()
         .transform_point3(camera.translation());
-    table
-        .0
-        .extend(source.primary.iter().map(|light| primary_rows(light, eye)));
+    table.0.extend(
+        source
+            .primary
+            .iter()
+            .enumerate()
+            .map(|(i, light)| primary_rows(i, light, eye)),
+    );
 }
 
 /// The Victis maps use integral degrees of signed roll (-120 through 520)
@@ -37,9 +41,21 @@ pub(super) fn projector_control(light: &super::native_water::PrimaryLightDefinit
     (100.0 * light.roundness).round() + light.angle.z.to_degrees() / 2048.0
 }
 
+pub(super) fn projector_slot(
+    index: usize,
+    light: &super::native_water::PrimaryLightDefinition,
+) -> f32 {
+    if light.use_cookie != 0 {
+        -1.0 - index as f32
+    } else {
+        projector_control(light)
+    }
+}
+
 /// Per-draw cb0[77..89] data for the Victis omnidirectional and spot
 /// techniques. The shader takes camera-relative coordinates in source inches.
 pub(super) fn primary_rows(
+    index: usize,
     light: &super::native_water::PrimaryLightDefinition,
     eye: Vec3,
 ) -> [Vec4; 4] {
@@ -52,7 +68,7 @@ pub(super) fn primary_rows(
         let cos = light.cos_half_fov_outer;
         let scale = cos / (1. - cos * cos).max(1e-12).sqrt();
         (
-            (-light.dir * scale).extend(projector_control(light)),
+            (-light.dir * scale).extend(projector_slot(index, light)),
             light.a_ab_b,
         )
     } else {

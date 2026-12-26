@@ -1463,7 +1463,7 @@ impl NativePipeline {
             variants_shader,
             unlit_shader,
             ember_shader,
-            scene_layout: BindGroupLayoutDescriptor::new(
+            scene_layout: super::projectors::layout(
                 "native world scene",
                 &BindGroupLayoutEntries::single(
                     ShaderStages::VERTEX_FRAGMENT,
@@ -2142,20 +2142,27 @@ fn prepare_uniform_groups(
     pipeline: Res<NativePipeline>,
     scenes: Res<ComponentUniforms<NativeWorldScene>>,
     objects: Res<ComponentUniforms<NativeWorldObject>>,
+    masks: Res<super::projectors::Prepared>,
     mut groups: ResMut<NativeUniformGroups>,
 ) {
     if let (Some(buffer), Some(binding)) = (scenes.buffer(), scenes.binding()) {
-        if groups
-            .scene
-            .as_ref()
-            .is_none_or(|(id, _)| *id != buffer.id())
+        if masks.is_changed()
+            || groups
+                .scene
+                .as_ref()
+                .is_none_or(|(id, _)| *id != buffer.id())
         {
             groups.scene = Some((
                 buffer.id(),
                 device.create_bind_group(
                     "native scene uniforms",
                     &cache.get_bind_group_layout(&pipeline.scene_layout),
-                    &BindGroupEntries::single(binding),
+                    &BindGroupEntries::with_indices((
+                        (0, binding),
+                        (16, &masks.view),
+                        (17, &masks.sampler),
+                        (18, masks.table.binding().unwrap()),
+                    )),
                 ),
             ));
         }

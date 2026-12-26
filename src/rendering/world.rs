@@ -82,6 +82,7 @@ struct Lightmap {
 
 pub(crate) struct LoadedWorld {
     definition: WorldDrawDefinition,
+    projectors: super::projectors::Masks,
     sky: super::native_sky::LoadedSky,
     geometry: NativeWorldGeometry,
     materials: BTreeMap<String, MaterialDefinition>,
@@ -205,8 +206,11 @@ impl WorldDrawDefinition {
             sun_casters, "Validated original world shadow inputs"
         );
         let sky = self.sky.load(root);
+        let projectors =
+            super::projectors::Masks::load(root, &self.primary_lights, &self.light_definitions);
         LoadedWorld {
             definition: self,
+            projectors,
             sky,
             geometry,
             materials,
@@ -472,6 +476,7 @@ impl LoadedWorld {
             server,
         )
         .unwrap_or_else(|error| panic!("Original water lighting: {error}"));
+        commands.insert_resource(self.projectors);
         commands.insert_resource(crate::native_fx::lighting::Source {
             primary: world.primary_lights,
             sun: sun.diffuse_color.truncate(),
@@ -781,10 +786,11 @@ pub(crate) fn object_constants(
                 let key = bsp
                     .map(|s| s.sort_key)
                     .or_else(|| placement.map(|s| s.sort_key.0))?;
-                source.primary.get(((key >> 44) & 255) as usize)
+                let index = ((key >> 44) & 255) as usize;
+                source.primary.get(index).map(|light| (index, light))
             })
-            .map_or([Vec4::ZERO; 4], |light| {
-                super::native_light::primary_rows(light, eye)
+            .map_or([Vec4::ZERO; 4], |(index, light)| {
+                super::native_light::primary_rows(index, light, eye)
             });
         let constants = NativeWorldObject {
             world_rows: std::array::from_fn(|i| matrix.row(i)),

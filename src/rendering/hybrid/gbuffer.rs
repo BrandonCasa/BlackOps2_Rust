@@ -105,7 +105,7 @@ pub(crate) fn fragment(
         shader_defs: if hybrid && write_guides {
             vec![ShaderDefVal::Bool("HYBRID".into(), true)]
         } else {
-            Vec::new()
+            vec![ShaderDefVal::Bool("PROJECTORS".into(), true)]
         },
         ..default()
     }

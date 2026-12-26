@@ -23,7 +23,7 @@ def common_source():
     # Keep the exported shaders self-contained. Standalone and editor use
     # different Bevy asset sources, while these uniform contracts are identical.
     gbuffer = (RENDERING / "native_gbuffer.wesl").read_text(encoding="utf-8")
-    projector = "import package::rendering::native_projector::native_projector;"
+    projector = "import package::rendering::native_projector::{native_projector, projected_light};"
     if projector in gbuffer:
         gbuffer = gbuffer.replace(projector, (RENDERING / "native_projector.wesl").read_text(encoding="utf-8"))
     return (
