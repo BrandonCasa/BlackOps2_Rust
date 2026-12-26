@@ -45,10 +45,10 @@ fn shock(commands: &mut Commands, player: Entity, point: Vec3, seconds: f32) {
     sound(commands, "zmb_avogadro_electrified", point);
     Rumble::explosion(commands, point, [0.55, seconds, 100. * INCH]);
 }
-fn electrocute(queue: &mut DamageQueue, actor: Entity, player: Entity, point: Vec3, amount: u32) {
+fn electrocute(queue: &mut DamageQueue, player: Entity, point: Vec3, amount: u32) {
     impact(
         queue,
-        actor,
+        player,
         player,
         point,
         ImpactSource::Environment("avogadro".into()),
@@ -275,7 +275,7 @@ pub(super) fn think(
         State::Melee => {
             if a.at(&game, "fire", dt) && distance < 90. * INCH && clear() {
                 shock(&mut commands, owner, body.translation, 0.25);
-                electrocute(&mut queue, id, owner, body.translation, 5);
+                electrocute(&mut queue, owner, body.translation, 5);
                 a.attacks += 1;
             }
             if a.frame >= a.current(&game).seconds {
@@ -436,13 +436,12 @@ pub(super) fn projectile(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut queue: ResMut<DamageQueue>,
-    mut actors: Query<(Entity, &mut Avogadro)>,
+    mut actors: Query<&mut Avogadro>,
     players: Query<(Entity, &Player, &Transform, &Vitality)>,
     mut bolts: Query<&mut Transform, (With<Flight>, Without<Player>)>,
     spatial: SpatialQuery,
 ) {
-    let (Ok((id, mut a)), Ok((owner, player, body, life))) =
-        (actors.single_mut(), players.single())
+    let (Ok(mut a), Ok((owner, player, body, life))) = (actors.single_mut(), players.single())
     else {
         return;
     };
@@ -474,7 +473,7 @@ pub(super) fn projectile(
         && eye.distance_squared(bolt.target) < (64. * INCH).powi(2)
         && fog::clear(&spatial, bolt.target, eye, owner)
     {
-        electrocute(&mut queue, id, owner, body.translation, 60);
+        electrocute(&mut queue, owner, body.translation, 60);
         shock(&mut commands, owner, body.translation, 1.);
     }
     commands.entity(bolt.entity).try_despawn();

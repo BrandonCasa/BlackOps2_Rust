@@ -49,6 +49,7 @@ pub(super) struct Account {
     pub(super) locker: Option<AmmoSnapshot>,
     lockout: f32,
     teller: bool,
+    pub(super) accessed: bool,
     cash: u32,
     drop: Option<Entity>,
     remaining: f32,
@@ -150,7 +151,7 @@ fn prompts(
     players: Query<&WeaponInventory, With<Player>>,
     session: Res<Session>,
     mut sites: Query<(&Station, &mut UseSite)>,
-    mut previous: Local<Option<(u32, u32, bool, usize, bool)>>,
+    mut previous: Local<Option<(u32, u32, bool, usize, bool, bool)>>,
 ) {
     let Ok(inventory) = players.single() else {
         return;
@@ -167,6 +168,7 @@ fn prompts(
         valid,
         count,
         account.lockout > 0.,
+        inventory.action == WeaponAction::Ready,
     );
     if previous.as_ref() == Some(&state) && !account.is_changed() {
         return;
@@ -195,7 +197,9 @@ fn prompts(
                 site.hint("1,100 points required")
             }
             Station::Transfer(_) => site.prompt("transfer 1,000 points for a 100 point fee", 0.),
-            Station::Locker if account.lockout > 0. => site.enabled = false,
+            Station::Locker if account.lockout > 0. || inventory.action != WeaponAction::Ready => {
+                site.enabled = false
+            }
             Station::Locker
                 if !valid && (account.locker.is_none() || count >= inventory.capacity()) =>
             {
@@ -312,6 +316,7 @@ fn transfer(
             Station::Withdraw if account.balance >= UNIT => {
                 session.points = session.points.saturating_add(UNIT - FEE);
                 account.balance -= UNIT;
+                account.accessed = true;
                 "zmb_vault_bank_withdraw"
             }
             Station::Locker if account.lockout <= 0. => {
@@ -322,6 +327,7 @@ fn transfer(
                 }
                 account.lockout = 0.5;
                 if removing {
+                    account.accessed = true;
                     "evt_fridge_locker_open"
                 } else {
                     "evt_fridge_locker_close"
@@ -330,6 +336,7 @@ fn transfer(
             Station::Transfer(spot) if account.teller && session.points >= UNIT + FEE => {
                 session.points -= UNIT + FEE;
                 account.cash = account.cash.saturating_add(UNIT);
+                account.accessed = true;
                 account.remaining = 30.;
                 if account.drop.is_none() {
                     account.drop = Some(prop(

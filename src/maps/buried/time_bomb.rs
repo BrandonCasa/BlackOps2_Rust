@@ -124,7 +124,7 @@ pub(super) struct TimeMachine {
     pub future: f32,
     pub wisp_complete: bool,
     pub restores: u32,
-    blasts: u32,
+    pub(super) blasts: u32,
     future_trips: u32,
     tpo: Option<Volume>,
 }
@@ -566,7 +566,17 @@ fn update(
     mut vision: ResMut<BuriedVision>,
     actors: Query<Entity, With<Zombie>>,
     players: Query<&Transform, With<Player>>,
+    devices: Query<&Transform, With<Device>>,
 ) {
+    let device = state
+        .bomb
+        .and_then(|e| devices.get(e).ok())
+        .map(|t| t.translation);
+    let saved = device.and_then(|_| state.saved.as_ref().map(|s| s.round));
+    if vision.device != device || vision.saved_round != saved {
+        vision.device = device;
+        vision.saved_round = saved;
+    }
     let dt = time.delta_secs();
     state.protection = (state.protection - dt).max(0.);
     if state.future > 0. {

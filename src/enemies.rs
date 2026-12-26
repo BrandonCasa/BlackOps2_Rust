@@ -1127,6 +1127,7 @@ pub(crate) fn lifecycle(
             Without<Player>,
             Without<crate::panzer::Panzer>,
             Without<crate::tank::TankMotion>,
+            Without<crate::maps::BoardingBus>,
             Without<crate::quest_recovery::Pilot>,
             Without<crate::cheats::physics::LivingRagdoll>,
         ),

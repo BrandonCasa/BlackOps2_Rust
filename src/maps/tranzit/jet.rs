@@ -25,6 +25,10 @@ pub(super) fn install(app: &mut App) {
                     .after(GameStep::EnemyIntent)
                     .before(GameStep::Combat),
                 loose_parts.in_set(GameStep::Movement),
+                prepare_grind
+                    .after(GameStep::Rewards)
+                    .before(GameStep::Zombies),
+                grind.after(GameStep::Zombies).before(GameStep::Rounds),
             )
                 .run_if(in_state(GameState::Playing)),
         )
@@ -80,8 +84,9 @@ struct Loose {
 #[derive(Component)]
 struct Drag {
     goal: Vec3,
-    speed: f32,
-    left: f32,
+    again: f32,
+    track: Option<usize>,
+    vertical: f32,
 }
 
 fn is_jet(name: &str) -> bool {
@@ -299,17 +304,12 @@ fn pulse(
     time: Res<Time<Fixed>>,
     mut jet: ResMut<Jet>,
     mut queue: ResMut<DamageQueue>,
+    game: Res<GameDefinition>,
     spatial: SpatialQuery,
     players: Query<Entity, With<Player>>,
     mut zombies: Query<
-        (
-            Entity,
-            &Transform,
-            &Vitality,
-            &mut Zombie,
-            Option<&mut Drag>,
-        ),
-        Without<Pickup>,
+        (Entity, &Transform, &Vitality, &Zombie, Option<&mut Drag>),
+        (Without<Pickup>, Without<BoardingBus>),
     >,
     mut pickups: Query<(Entity, &mut Transform), With<Pickup>>,
 ) {
@@ -346,18 +346,20 @@ fn pulse(
     }
     let mut selected: Vec<_> = zombies
         .iter()
-        .filter_map(|(enemy, pose, health, _, _)| {
+        .filter_map(|(enemy, pose, health, zombie, _)| {
             let sq = pose.translation.distance_squared(muzzle);
-            (health.state() == LifeState::ActorAlive && sq < DRAG_RANGE.powi(2))
-                .then_some((enemy, sq))
+            (health.state() == LifeState::ActorAlive
+                && zombie.completed_emerging()
+                && sq < DRAG_RANGE.powi(2))
+            .then_some((enemy, sq))
         })
         .collect();
     selected.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
     for (enemy, _) in selected.into_iter().take(3) {
-        let Ok((_, pose, health, mut zombie, drag)) = zombies.get_mut(enemy) else {
+        let Ok((_, pose, health, zombie, drag)) = zombies.get_mut(enemy) else {
             continue;
         };
-        let center = pose.translation + Vec3::Y * 34. * INCH;
+        let center = pose.translation;
         let delta = center - muzzle;
         let distance = delta.length();
         let alignment = forward.dot(delta.normalize_or_zero());
@@ -373,17 +375,54 @@ fn pulse(
             jet.spin *= 0.5;
             jet.grinds += 1;
             sound(&mut commands, "evt_jetgun_zmb_suck", center);
-            sound(&mut commands, "evt_jetgun_zmb_grind", muzzle);
             native_fx::emit(
                 &mut commands,
                 "weapon/jet_gun/fx_jetgun_kill",
                 Transform::from_translation(center).with_rotation(rotation),
             );
-            native_fx::emit(
-                &mut commands,
-                "weapon/jet_gun/fx_jetgun_kill_view",
-                Transform::from_translation(muzzle).with_rotation(rotation),
+            let (state, variants) = if zombie.crawler() {
+                ("crawl_death", 2)
+            } else if zombie
+                .tank_animation
+                .as_deref()
+                .is_some_and(|s| s.starts_with("ai_zombie_jetgun_sprint_"))
+            {
+                ("sprint_death", 3)
+            } else {
+                ("death", 3)
+            };
+            let clip = format!(
+                "ai_zombie_jetgun_{state}_v{}",
+                1 + enemy.to_bits() % variants
             );
+            let skeleton = game
+                .content
+                .enemies
+                .iter()
+                .find(|e| e.id == zombie.definition)
+                .and_then(|e| e.presentation.as_ref());
+            if let Some(track) = game.content.animations.iter().position(|a| {
+                Some(&a.skeleton) == skeleton
+                    && a.id.0.rsplit('.').next() == Some(clip.as_str())
+                    && a.root_motion.is_some()
+            }) {
+                let animation = &game.content.animations[track];
+                let at = animation
+                    .notifications
+                    .iter()
+                    .find(|n| n.event == "jetgunned")
+                    .map_or(animation.seconds, |n| n.seconds);
+                let mut start = *pose;
+                start.rotation =
+                    Quat::from_rotation_y((-delta.z).atan2(delta.x) + std::f32::consts::PI);
+                commands.entity(enemy).insert(Grind {
+                    clip,
+                    track,
+                    muzzle,
+                    at,
+                    start,
+                });
+            }
             impact(
                 &mut queue,
                 owner,
@@ -395,72 +434,225 @@ fn pulse(
             );
             commands.entity(enemy).remove::<Drag>();
         } else if alignment > 0. {
-            let (motion, speed) =
-                if distance < 256. * INCH || zombie.gait == crate::rounds::Gait::Sprint {
-                    ("sprint", 245.)
-                } else if distance < 512. * INCH {
-                    ("walk_fast", 185.)
-                } else if distance < 1024. * INCH {
-                    ("walk", 125.)
-                } else {
-                    ("walk_slow", 80.)
-                };
-            let clip = format!("ai_zombie_jetgun_{motion}_v{}", 1 + enemy.to_bits() % 3);
-            if zombie.tank_animation.as_deref() != Some(&clip) {
-                zombie.tank_animation = Some(clip);
-                zombie.elapsed = 0.;
-            }
-            let next = Drag {
-                goal: muzzle,
-                speed: speed * INCH,
-                left: 0.3,
-            };
             if let Some(mut drag) = drag {
-                *drag = next;
+                drag.goal = muzzle;
             } else {
-                commands.entity(enemy).insert(next);
+                commands.entity(enemy).insert(Drag {
+                    goal: muzzle,
+                    again: 0.,
+                    track: None,
+                    vertical: 0.,
+                });
                 jet.targets += 1;
             }
         }
     }
 }
 
+#[derive(Component)]
+struct Grind {
+    clip: String,
+    muzzle: Vec3,
+    track: usize,
+    at: f32,
+    start: Transform,
+}
+
 fn drag(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     jet: Res<Jet>,
+    game: Res<GameDefinition>,
+    slide: avian3d::prelude::MoveAndSlide,
     spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     players: Query<Entity, With<Player>>,
-    mut enemies: Query<(Entity, &mut Zombie, &mut Transform, &mut Drag, &Vitality)>,
+    mut enemies: Query<(
+        Entity,
+        &mut Zombie,
+        &mut Transform,
+        &mut Drag,
+        &Vitality,
+        &Collider,
+    )>,
 ) {
     let Ok(owner) = players.single() else { return };
     let dt = time.delta_secs();
-    for (entity, mut zombie, mut pose, mut motion, life) in &mut enemies {
-        motion.left -= dt;
-        if motion.left <= 0. || !jet.firing || life.state() != LifeState::ActorAlive {
+    for (entity, mut zombie, mut pose, mut motion, life, shape) in &mut enemies {
+        if !jet.firing || life.state() != LifeState::ActorAlive || zombie.scripted_motion() {
             if zombie
                 .tank_animation
                 .as_deref()
                 .is_some_and(|s| s.starts_with("ai_zombie_jetgun_"))
             {
                 zombie.tank_animation = None;
+                zombie.elapsed = 0.;
             }
             commands.entity(entity).remove::<Drag>();
             continue;
         }
-        let delta = motion.goal - (pose.translation + Vec3::Y * 34. * INCH);
+        let delta = motion.goal - pose.translation;
         let forward = delta.with_y(0.).normalize_or_zero();
-        let step = forward * motion.speed * dt;
-        if line_of_sight(
+        if forward == Vec3::ZERO {
+            continue;
+        }
+        motion.again -= dt;
+        if motion.again <= 0. {
+            motion.again = 0.1;
+            let distance = delta.length();
+            let sprint = distance < 256. * INCH || zombie.gait == crate::rounds::Gait::Sprint;
+            let (cycle, count) = if zombie.crawler() {
+                if distance < 512. * INCH || sprint {
+                    ("crawl_fast", 3)
+                } else {
+                    ("crawl_slow", 2)
+                }
+            } else if sprint {
+                ("sprint", 3)
+            } else if distance < 512. * INCH {
+                ("walk_fast", 3)
+            } else if distance < 1024. * INCH {
+                ("walk", 3)
+            } else {
+                ("walk_slow", 3)
+            };
+            let clip = format!("ai_zombie_jetgun_{cycle}_v{}", 1 + entity.to_bits() % count);
+            if zombie.tank_animation.as_deref() != Some(&clip) {
+                let Some(skeleton) = game
+                    .content
+                    .enemies
+                    .iter()
+                    .find(|e| e.id == zombie.definition)
+                    .and_then(|e| e.presentation.as_ref())
+                else {
+                    continue;
+                };
+                let Some(index) = game.content.animations.iter().position(|a| {
+                    &a.skeleton == skeleton
+                        && a.id.0.rsplit('.').next() == Some(clip.as_str())
+                        && a.root_motion.is_some()
+                }) else {
+                    continue;
+                };
+                motion.track = Some(index);
+                zombie.tank_animation = Some(clip);
+                zombie.elapsed = 0.;
+            }
+        }
+        let Some(track) = motion
+            .track
+            .and_then(|index| game.content.animations[index].root_motion.as_ref())
+        else {
+            continue;
+        };
+        let speed = track.loop_displacement(zombie.elapsed, zombie.elapsed + dt)[0].max(0.) / dt;
+        let filter = crate::environment::actor_solids([owner, entity].into_iter().chain(&sensors));
+        let grounded = spatial
+            .cast_shape(
+                shape,
+                pose.translation,
+                Quat::IDENTITY,
+                Dir3::NEG_Y,
+                &avian3d::prelude::ShapeCastConfig::from_max_distance(0.16),
+                &filter,
+            )
+            .is_some_and(|hit| hit.normal1.y > 0.5);
+        motion.vertical = if grounded {
+            -0.4
+        } else {
+            motion.vertical - game.tuning.gravity * dt
+        };
+        let next = crate::player::slide_character(
+            &slide,
             &spatial,
-            pose.translation + Vec3::Y * 0.8,
-            pose.translation + step + Vec3::Y * 0.8,
-            &[owner, entity],
-        ) {
-            zombie.stunned = zombie.stunned.max(dt * 1.5);
-            zombie.velocity = step / dt;
-            pose.translation += step;
-            pose.rotation = Quat::from_rotation_y((-forward.z).atan2(forward.x));
+            crate::player::MotionShape {
+                collider: shape,
+                radius: 14. * INCH,
+                step_height: game.tuning.step_height,
+                grounded,
+            },
+            pose.translation,
+            forward * speed + Vec3::Y * motion.vertical,
+            time.delta(),
+            &filter,
+        );
+        zombie.stunned = zombie.stunned.max(dt * 1.5);
+        zombie.elapsed += dt;
+        zombie.velocity = next.projected_velocity;
+        motion.vertical = next.projected_velocity.y;
+        pose.translation = next.position;
+        pose.rotation = Quat::from_rotation_y((-forward.z).atan2(forward.x));
+    }
+}
+
+// Keep the normal damage, scoring and drops. Suppress the ordinary ragdoll
+// handoff during the short source clip, which ends at its "jetgunned" note.
+fn prepare_grind(
+    mut commands: Commands,
+    mut deaths: MessageReader<crate::damage::EnemyDeath>,
+    mut victims: Query<(&Grind, &mut crate::combat_effects::Wounds)>,
+) {
+    for event in deaths.read() {
+        let hit = &event.0.impact;
+        if let Ok((_, mut wounds)) = victims.get_mut(hit.target) {
+            if is_jet(hit.source.id()) {
+                wounds.disintegrated = true;
+            } else {
+                commands.entity(hit.target).remove::<Grind>();
+            }
+        }
+    }
+}
+fn grind(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    game: Res<GameDefinition>,
+    mut victims: Query<(
+        Entity,
+        &Grind,
+        &mut Zombie,
+        &mut Transform,
+        &Vitality,
+        &mut Visibility,
+    )>,
+) {
+    for (id, effect, mut zombie, mut pose, health, mut visible) in &mut victims {
+        if health.state() == LifeState::ActorAlive {
+            commands.entity(id).remove::<Grind>();
+            continue;
+        }
+        if zombie.tank_animation.as_deref() != Some(effect.clip.as_str()) {
+            zombie.tank_animation = Some(effect.clip.clone());
+        }
+        let elapsed = zombie.elapsed;
+        if elapsed >= effect.at + 0.1 {
+            commands.entity(id).try_despawn();
+        } else if elapsed >= effect.at {
+            *visible = Visibility::Hidden;
+            if elapsed - time.delta_secs() < effect.at {
+                sound(&mut commands, "evt_jetgun_zmb_grind", effect.muzzle);
+                native_fx::emit(
+                    &mut commands,
+                    "weapon/jet_gun/fx_jetgun_kill_view",
+                    Transform::from_translation(effect.muzzle).with_rotation(effect.start.rotation),
+                );
+            }
+        } else {
+            *visible = Visibility::Inherited;
+            let root = game.content.animations[effect.track]
+                .root_motion
+                .as_ref()
+                .unwrap();
+            let displacement = Vec3::from_array(root.translation_at(elapsed));
+            let end = Vec3::from_array(root.translation_at(effect.at));
+            let fraction = if end.x.abs() > 1e-4 {
+                (displacement.x / end.x).clamp(0., 1.)
+            } else {
+                elapsed / effect.at
+            };
+            pose.translation = effect.start.translation.lerp(effect.muzzle, fraction)
+                + effect.start.rotation * (displacement - end * fraction).with_x(0.);
+            pose.rotation = effect.start.rotation;
         }
     }
 }

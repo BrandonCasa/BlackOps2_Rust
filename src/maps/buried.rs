@@ -23,29 +23,33 @@ use avian3d::{
 };
 use std::collections::BTreeMap;
 
+mod awards;
 mod ghosts;
 mod layout;
 mod paralyzer;
+mod quest;
 mod sloth;
 mod time_bomb;
 mod town;
 #[derive(Resource, Default)]
 pub(crate) struct BuriedVision {
     pub time_bomb: f32,
+    pub saved_round: Option<u32>,
+    pub device: Option<Vec3>,
     pub noir: bool,
     pub flash: f32,
+    pub maxis: bool,
 }
 
 #[derive(Resource, Default)]
 struct Locks {
     rewind: bool,
     ghosts: bool,
-    finale: bool,
 }
 
 fn suspend(locks: Res<Locks>, mut paused: ResMut<SuspendRounds>) {
     if locks.is_changed() {
-        paused.0 = locks.rewind || locks.ghosts || locks.finale;
+        paused.0 = locks.rewind || locks.ghosts;
     }
 }
 
@@ -80,12 +84,14 @@ impl bevy::app::Plugin for Plugin {
             )
             .add_systems(crate::session::SessionTeardown, restore_brushes)
             .add_plugins((
+                awards::Plugin,
                 layout::Plugin,
                 ghosts::Plugin,
                 town::Plugin,
                 sloth::Plugin,
                 paralyzer::Plugin,
                 time_bomb::Plugin,
+                quest::Plugin,
             ));
     }
 }
@@ -294,5 +300,6 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     sloth::inspect(world, &mut state);
     paralyzer::inspect(world, &mut state);
     time_bomb::inspect(world, &mut state);
+    quest::inspect(world, &mut state);
     result["buried"] = state;
 }

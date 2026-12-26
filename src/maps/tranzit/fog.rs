@@ -1,4 +1,5 @@
 use super::*;
+use crate::origins::AnimationDefinition;
 use crate::{
     actions::Rumble,
     input::GameInput,
@@ -9,6 +10,7 @@ use crate::{
     weapons::{WeaponAction, WeaponInventory},
 };
 use avian3d::prelude::SpatialQuery;
+use std::collections::BTreeMap;
 
 mod view;
 
@@ -96,12 +98,17 @@ pub(super) struct Fog {
     next: f32,
     airborne: bool,
     arrival: f32,
+    destination: Option<(Vec3, f32)>,
+    clips: BTreeMap<String, usize>,
     pub portals: u32,
     created: u32,
     pub kills: u32,
     pub escaped: u32,
     losses: u32,
     latched: u32,
+    near_miss: bool,
+    hint: f32,
+    last_voice: f32,
 }
 
 fn setup(mut commands: Commands, game: Res<GameDefinition>) {
@@ -147,12 +154,27 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>) {
             last: [usize::MAX; 2],
             airborne: false,
             arrival: 0.,
+            destination: None,
+            clips: game
+                .content
+                .animations
+                .iter()
+                .enumerate()
+                .filter_map(|(index, a)| {
+                    a.id.0
+                        .strip_prefix("animation.c_zom_screecher_fb.ai_zombie_screecher_")
+                        .map(|name| (name.to_string(), index))
+                })
+                .collect(),
             portals: 0,
             created: 0,
             kills: 0,
             escaped: 0,
             losses: 0,
             latched: 0,
+            near_miss: false,
+            hint: 0.,
+            last_voice: 0.,
         },
     ));
 }
@@ -248,6 +270,28 @@ fn portals(
         return;
     };
     let dt = time.delta_secs();
+    fog.last_voice = (fog.last_voice - dt).max(0.);
+    if fog.hint > 0. {
+        fog.hint = (fog.hint - dt).max(0.);
+        if fog.hint > 0. {
+            commands.entity(owner).insert(DenizenHint(fog.hint / 3.));
+        } else {
+            commands.entity(owner).remove::<DenizenHint>();
+        }
+    }
+    if let Some((floor, delay)) = fog.destination {
+        if delay > dt + f32::EPSILON {
+            fog.destination = Some((floor, delay - dt));
+        } else {
+            commands.entity(owner).remove::<Blackout>();
+            fog.destination = None;
+            player.velocity = Vec3::ZERO;
+            pose.translation = floor + Vec3::Y * (player.height * 0.5 + INCH);
+            support.entity = None;
+            fog.portals += 1;
+            fog.vox(&mut commands, &mut session, owner, "teleport");
+        }
+    }
     fog.arrival = (fog.arrival - dt).max(0.);
     let landing = fog.airborne && player.grounded && fog.arrival <= 0.;
     fog.airborne = !player.grounded;
@@ -304,12 +348,49 @@ fn portals(
             );
             sound(&mut commands, "zmb_screecher_portal_arrive", floor);
             Rumble::explosion(&mut commands, floor, [0.25, 0.5, 250. * INCH]);
-            player.velocity = Vec3::ZERO;
-            pose.translation = floor + Vec3::Y * (player.height * 0.5 + INCH);
-            support.entity = None;
-            fog.portals += 1;
             fog.arrival = 0.5;
+            fog.destination = Some((floor, 0.05));
+            commands.entity(owner).insert(Blackout(1.));
         }
+    }
+}
+
+impl Fog {
+    fn vox(&mut self, commands: &mut Commands, session: &mut Session, player: Entity, event: &str) {
+        if self.last_voice > 0. {
+            return;
+        }
+        let count = match (session.character, event) {
+            (0, "off") | (1, "flee") => 4,
+            _ => 5,
+        };
+        let index = session.random() % count;
+        audio::emit(
+            commands,
+            &format!("vox_plr_{}_screecher_{event}_{index}", session.character),
+            SoundSource::attached(player),
+        );
+        self.last_voice = 5.;
+    }
+
+    fn track<'a>(&self, game: &'a GameDefinition, name: &str) -> &'a AnimationDefinition {
+        &game.content.animations[self.clips[name]]
+    }
+}
+
+fn sample(anchor: Transform, track: &AnimationDefinition, age: f32) -> Transform {
+    let root = track.root_motion.as_ref().unwrap();
+    anchor.mul_transform(
+        Transform::from_translation(Vec3::from_array(root.translation_at(age)))
+            .with_rotation(Quat::from_array(root.rotation_at(age))),
+    )
+}
+
+fn landing(front: bool) -> &'static str {
+    if front {
+        "jump_land_success_fromfront"
+    } else {
+        "jump_land_success_fromback"
     }
 }
 
@@ -317,12 +398,26 @@ fn portals(
 enum Phase {
     Rise,
     Run,
-    Leap { from: Vec3, front: bool },
-    Catch { front: bool },
+    Leap {
+        from: Transform,
+    },
+    Fly {
+        step: f32,
+    },
+    Catch {
+        front: bool,
+    },
     Attack,
-    JumpOff { light: Option<usize> },
-    Escape { light: Option<usize> },
-    Dig { light: Option<usize> },
+    JumpOff {
+        light: Option<usize>,
+        from: Transform,
+    },
+    Escape {
+        light: Option<usize>,
+    },
+    Dig {
+        light: Option<usize>,
+    },
     Death,
 }
 #[derive(Component)]
@@ -347,7 +442,7 @@ impl Denizen {
     fn attacking(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Leap { .. } | Phase::Catch { .. } | Phase::Attack
+            Phase::Leap { .. } | Phase::Fly { .. } | Phase::Catch { .. } | Phase::Attack
         )
     }
     fn silence(&mut self, commands: &mut Commands) {
@@ -586,13 +681,22 @@ fn denizens(
         || buses
             .single()
             .is_ok_and(|b| b.translation.distance_squared(foot) < (250. * INCH).powi(2));
+    let facing = Quat::from_rotation_y(player.yaw);
+    let forward = facing * Quat::from_rotation_x(player.pitch) * Vec3::NEG_Z;
+    let anchor = Transform::from_translation(foot)
+        .with_rotation(facing * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
     let mut occupied = actors.iter().any(|(_, d, _, _, _)| d.attacking());
     for (id, mut actor, mut pose, mut anim, mut visible) in &mut actors {
         actor.age += dt;
         let point = pose.translation;
         let age = actor.age;
         let distance = point.xz().distance(foot.xz());
-        if distance > 2000. * INCH && !actor.attacking() {
+        let separation = point.distance_squared(foot);
+        if !actor.attacking()
+            && (separation >= (2000. * INCH).powi(2)
+                || (separation >= (1000. * INCH).powi(2)
+                    && forward.dot((point - eye).normalize_or_zero()) < 0.9))
+        {
             actor.silence(&mut commands);
             commands.entity(id).despawn();
             continue;
@@ -600,17 +704,12 @@ fn denizens(
         match actor.phase {
             Phase::Rise => {
                 anim.play("ai_zombie_screecher_traverse_ground_v1", false);
-                if age >= 1.3333 {
+                if age >= fog.track(&game, "traverse_ground_v1").seconds {
                     native_fx::emit(
                         &mut commands,
                         "maps/zombie/fx_zmb_screech_body_dirt_falling",
                         *pose,
                     );
-                    actor.sound = Some(audio::emit_loop(
-                        &mut commands,
-                        "zmb_vocals_screecher_breath",
-                        SoundSource::attached(id),
-                    ));
                     actor.change(Phase::Run);
                 }
             }
@@ -629,19 +728,27 @@ fn denizens(
                     foot
                 };
                 if escaping.is_none() {
-                    if safe {
+                    if age >= 0.5 && actor.sound.is_none() {
+                        actor.sound = Some(audio::emit_loop(
+                            &mut commands,
+                            "zmb_vocals_screecher_breath",
+                            SoundSource::attached(id),
+                        ));
+                    }
+                    if safe || !fog.outside || occupied {
+                        if safe && !occupied {
+                            fog.vox(&mut commands, &mut session, owner, "flee");
+                        }
                         actor.change(Phase::Escape { light: None });
                         continue;
                     }
-                    if !occupied
-                        && distance < 240. * INCH
+                    if distance < 240. * INCH
                         && clear(&spatial, point + Vec3::Y * 18. * INCH, eye, owner)
                     {
-                        let front = (point - foot)
-                            .dot(Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z)
-                            > 0.;
+                        let delta = foot - point;
+                        pose.rotation = Quat::from_rotation_y((-delta.z).atan2(delta.x));
                         actor.silence(&mut commands);
-                        actor.change(Phase::Leap { from: point, front });
+                        actor.change(Phase::Leap { from: *pose });
                         occupied = true;
                         sound(&mut commands, "zmb_vocals_screecher_jump", point);
                         continue;
@@ -653,6 +760,13 @@ fn denizens(
                     actor.silence(&mut commands);
                     actor.change(Phase::Dig { light: target });
                     sound(&mut commands, "zmb_screecher_bury", point);
+                    if target.is_none() {
+                        native_fx::emit(
+                            &mut commands,
+                            "maps/zombie/fx_zmb_screech_body_dirt_billowing",
+                            *pose,
+                        );
+                    }
                     if let Some(mut lamp) = lamps.iter_mut().find(|l| Some(l.index) == target) {
                         let floor = ground(&spatial, lamp.origin, owner);
                         pose.translation = floor;
@@ -672,7 +786,9 @@ fn denizens(
                 }
                 let delta = (actor.goal - point).with_y(0.);
                 let dir = delta.normalize_or_zero();
-                let next = point + dir * delta.length().min(260. * INCH * dt);
+                let run = fog.track(&game, "run").root_motion.as_ref().unwrap();
+                let speed = run.loop_displacement(age - dt, age)[0].max(0.);
+                let next = point + dir * delta.length().min(speed);
                 pose.translation = ground(&spatial, next, owner);
                 if dir != Vec3::ZERO {
                     pose.rotation = Quat::from_rotation_y((-dir.z).atan2(dir.x));
@@ -687,38 +803,50 @@ fn denizens(
                     true,
                 );
             }
-            Phase::Leap { from, front } => {
+            Phase::Leap { from } => {
                 anim.play("ai_zombie_screecher_jump_up", false);
-                let t = ((age - 0.3) / 0.5).clamp(0., 1.);
-                let goal = eye
-                    + Quat::from_rotation_y(player.yaw)
-                        * Vec3::Z
-                        * (if front { -18. } else { 18. })
-                        * INCH;
-                pose.translation = from.lerp(goal, t) + Vec3::Y * (4. * t * (1. - t) * 18. * INCH);
-                if t >= 1. {
-                    actor.change(Phase::Catch { front });
+                let jump = fog.track(&game, "jump_up");
+                *pose = sample(from, jump, age.min(jump.seconds));
+                if age >= jump.seconds {
+                    actor.change(Phase::Fly { step: 0. });
                 }
             }
-            Phase::Catch { front } => {
-                let duration = if front { 1. } else { 0.5 };
-                anim.play(
-                    if front {
-                        "ai_zombie_screecher_jump_land_success_fromfront"
+            Phase::Fly { step } => {
+                // The script commits to one tenth of a second of motion, then
+                // re-evaluates which end of the player is closer.
+                if actor.wait <= f32::EPSILON {
+                    let land = |front| sample(anchor, fog.track(&game, landing(front)), 0.);
+                    let back = land(false);
+                    let ahead = land(true);
+                    let front = point.distance_squared(ahead.translation)
+                        < point.distance_squared(back.translation);
+                    let landing = if front { ahead } else { back };
+                    let delta = landing.translation - point;
+                    let distance = delta.length();
+                    let step = if step > 0. {
+                        step
                     } else {
-                        "ai_zombie_screecher_jump_land_success_fromback"
-                    },
-                    false,
-                );
-                pose.translation = eye
-                    + Quat::from_rotation_y(player.yaw)
-                        * Vec3::Z
-                        * (if front { -18. } else { 18. })
-                        * INCH
-                        * (1. - (age / duration).min(1.));
-                if age > duration * 0.5 {
-                    *visible = Visibility::Hidden;
+                        distance / 0.5 * 0.1
+                    };
+                    if age >= 2.5 || distance < step || distance <= f32::EPSILON {
+                        *pose = landing;
+                        *visible = Visibility::Hidden;
+                        actor.change(Phase::Catch { front });
+                        continue;
+                    }
+                    actor.phase = Phase::Fly { step };
+                    actor.wait = 0.1;
+                    actor.goal = point + delta * (step / distance);
+                    pose.rotation = Quat::from_rotation_arc(Vec3::X, delta / distance);
                 }
+                pose.translation = point.lerp(actor.goal, (dt / actor.wait).min(1.));
+                actor.wait -= dt;
+            }
+            Phase::Catch { front } => {
+                let track = fog.track(&game, landing(front));
+                let duration = track.seconds;
+                anim.play(track.id.0.rsplit('.').next().unwrap(), false);
+                *pose = sample(anchor, track, age.min(duration));
                 if age >= duration {
                     actor.change(Phase::Attack);
                     commands.entity(id).insert(ColliderDisabled);
@@ -727,6 +855,10 @@ fn denizens(
                         flash: 0.,
                         progress: 0,
                     });
+                    if fog.latched == 0 {
+                        fog.hint = 3.;
+                        commands.entity(owner).insert(DenizenHint(1.));
+                    }
                     fog.latched += 1;
                     audio::emit(
                         &mut commands,
@@ -744,10 +876,16 @@ fn denizens(
                 pose.translation = eye;
                 anim.play("ai_zombie_screecher_headpull", true);
                 actor.scratch -= dt;
-                if !safe && let Ok(mut mark) = claw.get_mut(owner) {
+                // Solo's first scratch grants a single near miss.
+                let near_miss = !fog.near_miss && actor.loss > 0 && age >= 0.6;
+                if !safe
+                    && !near_miss
+                    && let Ok(mut mark) = claw.get_mut(owner)
+                {
                     mark.flash = (mark.flash - dt).max(0.);
                     if actor.scratch <= 0. {
                         actor.loss += 5;
+                        fog.vox(&mut commands, &mut session, owner, "attack");
                         actor.scratch = motion::wait(1. + (session.random() % 500) as f32 / 1000.);
                         mark.scratch = (session.random() % 3) as u8;
                         mark.flash = 0.25;
@@ -773,7 +911,7 @@ fn denizens(
                         if actor.loss >= 15 {
                             impact(
                                 &mut queue,
-                                id,
+                                owner,
                                 owner,
                                 eye,
                                 ImpactSource::Environment("denizen".into()),
@@ -784,20 +922,26 @@ fn denizens(
                         }
                     }
                 }
-                if safe || actor.loss >= 15 {
+                if safe || near_miss || actor.loss >= 15 {
+                    fog.near_miss |= near_miss;
+                    fog.vox(&mut commands, &mut session, owner, "off");
                     commands.entity(owner).remove::<DenizenAttack>();
                     commands.entity(id).remove::<ColliderDisabled>();
                     actor.silence(&mut commands);
-                    actor.change(Phase::JumpOff { light });
+                    actor.change(Phase::JumpOff {
+                        light,
+                        from: Transform::from_translation(eye).with_rotation(anchor.rotation),
+                    });
                 }
             }
-            Phase::JumpOff { light } => {
+            Phase::JumpOff { light, from } => {
                 anim.play("ai_zombie_screecher_headpull_success", false);
                 let t = (age / 0.6).min(1.);
-                pose.translation = eye.lerp(
-                    foot + Quat::from_rotation_y(player.yaw) * inches(0., 40., 0.),
-                    t,
-                );
+                let clip = fog.track(&game, "headpull_success");
+                *pose = sample(from, clip, age.min(0.6));
+                let end = sample(from, clip, 0.6).translation;
+                let floor = ground(&spatial, end, owner);
+                pose.translation.y += (floor.y - end.y) * t * t;
                 if t >= 0.35 {
                     *visible = Visibility::Inherited
                 }
@@ -807,13 +951,13 @@ fn denizens(
             }
             Phase::Dig { .. } => {
                 anim.play("ai_zombie_screecher_burrow_into_ground", false);
-                if age >= 2.4 {
+                if age >= fog.track(&game, "burrow_into_ground").seconds {
                     commands.entity(id).despawn();
                 }
             }
             Phase::Death => {
                 anim.play("ai_zombie_screecher_death_v1", false);
-                if age >= 0.2333 {
+                if age >= fog.track(&game, "death_v1").seconds {
                     native_fx::emit(&mut commands, "maps/zombie/fx_zmb_screech_death_ash", *pose);
                     commands.entity(id).despawn();
                 }
@@ -832,6 +976,7 @@ fn score(
     game: Res<GameDefinition>,
     actions: Res<TickActions>,
     mut emp: MessageReader<EmpPulse>,
+    mut session: ResMut<Session>,
 ) {
     let (Ok(mut fog), Ok((owner, inventory, mut claw))) = (fog.single_mut(), players.single_mut())
     else {
@@ -881,7 +1026,10 @@ fn score(
             sound(&mut commands, "zmb_vocals_screecher_pain", pose.translation);
             if mark.progress >= 30 || effects.insta_kill > 0. {
                 fog.escaped += 1;
+                fog.vox(&mut commands, &mut session, owner, "kill");
                 d.kill(&mut commands, pose, id, owner, &mut fog);
+            } else {
+                fog.vox(&mut commands, &mut session, owner, "cut");
             }
         }
         d.swinging = swing;
@@ -894,7 +1042,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     if let Ok(fog) = world.query::<&Fog>().single(world) {
         result["fog"] = json!({"in_fog":fog.outside,"kills":fog.kills,"latched":fog.latched,
             "escaped":fog.escaped,"losses":fog.losses,"portals_created":fog.created,"teleports":fog.portals,
-            "spawn_count":fog.spawns.len()});
+            "near_miss":fog.near_miss,"hint":fog.hint,"spawn_count":fog.spawns.len()});
     }
     if let Ok(mark) = world.query::<&DenizenAttack>().single(world) {
         result["fog"]["attachment"] =

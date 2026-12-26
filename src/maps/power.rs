@@ -26,6 +26,7 @@ impl bevy::app::Plugin for Plugin {
 }
 
 pub(super) fn outages(
+    map: Res<MapId>,
     mut commands: Commands,
     time: Res<Time>,
     mut power: ResMut<Power>,
@@ -46,6 +47,9 @@ pub(super) fn outages(
             .any(|p| p.translation.distance_squared(pulse.center) < pulse.radius.powi(2))
         {
             power.jammed = 90.;
+        }
+        if *map == MapId::TranZit {
+            continue;
         }
         for (pose, mut zombie) in &mut zombies {
             if pose.translation.distance_squared(pulse.center) <= (600. * INCH).powi(2) {

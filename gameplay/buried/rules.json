@@ -233,6 +233,11 @@
       "zone_tunnel_gun2stables2",
       "zone_tunnel_gun2stables",
       "always_on"
+    ],
+    [
+      "zone_mansion",
+      "zone_mansion_backyard",
+      "mansion_door1"
     ]
   ],
   "weapons": {

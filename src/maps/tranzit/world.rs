@@ -15,7 +15,9 @@ pub(super) fn install(app: &mut App) {
         FixedUpdate,
         (
             (lava, fall, reactor).chain().in_set(GameStep::Combat),
-            fire_death.after(GameStep::Damage).before(GameStep::Rewards),
+            fire_death
+                .after(GameStep::Rewards)
+                .before(GameStep::Zombies),
             (interact, signals).chain().in_set(UseMap),
         )
             .run_if(in_state(GameState::Playing)),
@@ -23,7 +25,7 @@ pub(super) fn install(app: &mut App) {
 }
 
 #[derive(Component)]
-struct WorldState {
+pub(super) struct WorldState {
     pits: Vec<Pit>,
     reactor: Volume,
     fall: Volume,
@@ -32,7 +34,7 @@ struct WorldState {
     player_burn: f32,
     player_damage: f32,
     burning_audio: Option<Entity>,
-    burns: u32,
+    pub burns: u32,
     explosions: u32,
     release: f32,
     released: bool,
@@ -210,13 +212,13 @@ fn interact(
 fn lava(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    mut states: Query<(Entity, &mut WorldState)>,
+    mut states: Query<&mut WorldState>,
     on_bus: Res<OnBus>,
     players: Query<(Entity, &Transform, &Player, &Vitality, &PerkInventory)>,
     mut zombies: Query<(Entity, &Transform, &Vitality, Option<&mut Burning>), With<Zombie>>,
     mut queue: ResMut<DamageQueue>,
 ) {
-    let (Ok((source, mut state)), Ok((owner, pose, player, life, perks))) =
+    let (Ok(mut state), Ok((owner, pose, player, life, perks))) =
         (states.single_mut(), players.single())
     else {
         return;
@@ -240,7 +242,7 @@ fn lava(
         };
         impact(
             &mut queue,
-            source,
+            owner,
             owner,
             feet,
             ImpactSource::Environment("lava".into()),
@@ -297,7 +299,7 @@ fn lava(
                 if eye.distance_squared(spot + Vec3::Y * 60. * INCH) < (25. * INCH).powi(2) {
                     impact(
                         &mut queue,
-                        enemy,
+                        owner,
                         owner,
                         eye,
                         ImpactSource::Environment("lava.zombie".into()),
@@ -334,7 +336,7 @@ fn lava(
             {
                 impact(
                     &mut queue,
-                    enemy,
+                    owner,
                     enemy,
                     spot,
                     ImpactSource::Environment("lava".into()),
@@ -359,6 +361,7 @@ fn fire_death(
     mut commands: Commands,
     mut deaths: MessageReader<EnemyDeath>,
     burning: Query<(&Transform, &Burning)>,
+    players: Query<Entity, With<Player>>,
     mut states: Query<&mut WorldState>,
     bodies: Query<(Entity, &Transform, &Vitality), Or<(With<Zombie>, With<Player>)>>,
     mut queue: ResMut<DamageQueue>,
@@ -366,6 +369,7 @@ fn fire_death(
     let Ok(mut state) = states.single_mut() else {
         return;
     };
+    let Ok(owner) = players.single() else { return };
     for death in deaths.read() {
         let event = &death.0.impact;
         let Ok((pose, flames)) = burning.get(event.target) else {
@@ -393,7 +397,7 @@ fn fire_death(
             if distance < 1. {
                 impact(
                     &mut queue,
-                    event.target,
+                    owner,
                     target,
                     pose.translation,
                     ImpactSource::Environment("lava.explosion".into()),
@@ -410,12 +414,12 @@ fn fall(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
-    mut states: Query<(Entity, &mut WorldState)>,
+    mut states: Query<&mut WorldState>,
     mut players: Query<(Entity, &mut Transform, &mut Player, &PerkInventory)>,
     mut assembly: ResMut<Assembly>,
     mut queue: ResMut<DamageQueue>,
 ) {
-    let (Ok((source, mut state)), Ok((owner, mut pose, mut player, perks))) =
+    let (Ok(mut state), Ok((owner, mut pose, mut player, perks))) =
         (states.single_mut(), players.single_mut())
     else {
         return;
@@ -441,7 +445,7 @@ fn fall(
         }
         impact(
             &mut queue,
-            source,
+            owner,
             owner,
             pose.translation,
             ImpactSource::OutOfBounds,
@@ -458,17 +462,17 @@ fn fall(
 fn reactor(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    mut states: Query<(Entity, &mut WorldState)>,
+    mut states: Query<&mut WorldState>,
     switches: Query<&UseSite, With<power::Switch>>,
     assembly: Res<Assembly>,
     power: Res<Power>,
     zombies: Query<(Entity, &Transform), With<Zombie>>,
-    players: Query<&Transform, With<Player>>,
+    players: Query<(Entity, &Transform), With<Player>>,
     mut queue: ResMut<DamageQueue>,
     mut fx: ResMut<Exploders>,
     access: Res<ZoneAccess>,
 ) {
-    let Ok((source, mut state)) = states.single_mut() else {
+    let (Ok(mut state), Ok((owner, player))) = (states.single_mut(), players.single()) else {
         return;
     };
     if power.on {
@@ -498,7 +502,6 @@ fn reactor(
             .occupied
             .iter()
             .any(|z| matches!(z.0.as_str(), "zone.prr" | "zone.pcr"))
-            && let Ok(player) = players.single()
         {
             Rumble::explosion(&mut commands, player.translation, [0.25, 1., 400. * INCH]);
         }
@@ -510,7 +513,7 @@ fn reactor(
                 {
                     impact(
                         &mut queue,
-                        source,
+                        owner,
                         target,
                         pose.translation,
                         ImpactSource::Environment("reactor".into()),

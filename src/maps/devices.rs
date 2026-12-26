@@ -43,6 +43,9 @@ impl bevy::app::Plugin for Plugin {
                         .after(power::outages)
                         .in_set(UseMap),
                     crate::buildables::shield_targets.in_set(GameStep::EnemyIntent),
+                    spring::release
+                        .after(GameStep::Rewards)
+                        .before(GameStep::Zombies),
                     (spring::operate, attacks::operate, attacks::bash)
                         .chain()
                         .in_set(GameStep::Combat),
@@ -61,7 +64,11 @@ pub(super) struct Device {
     pub active: bool,
     pub remaining: f32,
     pub activations: u32,
+    #[cfg(feature = "dev-tools")]
+    passenger_launch: Option<Vec3>,
     pub kills: u32,
+    pub paired: bool,
+    pub fling_velocity: Option<Vec3>,
     age: f32,
     active_time: f32,
     anim: Phase,
@@ -137,6 +144,25 @@ impl Recipe {
 }
 
 impl Device {
+    pub fn fling_ball(
+        &mut self,
+        commands: &mut Commands,
+        animation: &mut ScriptAnimation,
+        pose: Transform,
+    ) {
+        self.stop(commands);
+        self.activations += 1;
+        self.anim = Phase::Launching { fast: true };
+        self.cooldown = motion::wait(14. / 30.);
+        animation.play("o_zombie_buildable_tramplesteam_launch", false);
+        sound(commands, "zmb_highrise_launcher_launch", pose.translation);
+        native_fx::emit(
+            commands,
+            "maps/zombie_highrise/fx_highrise_trmpl_steam_os",
+            pose,
+        );
+    }
+
     fn stop(&mut self, commands: &mut Commands) {
         if let Some(entity) = self.sound.take() {
             audio::fade_out(commands, entity, 0.12);
@@ -362,7 +388,11 @@ fn deploy(
         active: false,
         remaining,
         activations: 0,
+        #[cfg(feature = "dev-tools")]
+        passenger_launch: None,
         kills: 0,
+        paired: false,
+        fling_velocity: None,
         age: 0.,
         active_time: 0.,
         anim,
@@ -505,7 +535,7 @@ fn advance(
             }
             continue;
         }
-        site.enabled = assembly.equipment.is_none();
+        site.enabled = !d.paired && assembly.equipment.is_none();
         let active = !power.disabled(p) && (!d.recipe.powered() || power.supplied(p));
         if active != d.active {
             d.active = active;
@@ -578,6 +608,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         "entity":e.to_bits(),"recipe":d.recipe,"position":t.translation,"direction":t.rotation*Vec3::X,
         "active":d.active,"remaining":d.remaining,"phase":format!("{:?}",d.anim),"cooldown":d.cooldown,
         "activations":d.activations,"kills":d.kills,"recoverable":s.enabled,
+        "passenger_launch":d.passenger_launch,
         "mounted":d.mount.map(|(id,_)|id.to_bits())})).collect::<Vec<_>>();
     result["devices"] = json!(devices);
 }

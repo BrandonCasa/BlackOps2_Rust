@@ -347,7 +347,7 @@ fn dual_reload_waits_only_for_the_hand_still_firing() {
 
 #[derive(Component, Clone)]
 pub struct WeaponInventory {
-    slots: [Option<OwnedWeapon>; 3],
+    slots: [Option<OwnedWeapon>; 4],
     active: usize,
     capacity: usize,
     ammunition: BTreeMap<ContentId, AmmoPool>,
@@ -381,7 +381,7 @@ pub struct WeaponInventory {
 impl Default for WeaponInventory {
     fn default() -> Self {
         Self {
-            slots: [None, None, None],
+            slots: [None, None, None, None],
             active: 0,
             capacity: 2,
             ammunition: BTreeMap::new(),
@@ -1305,7 +1305,7 @@ impl WeaponInventory {
         self.capacity
     }
     pub fn perk_weapon(&self) -> Option<&OwnedWeapon> {
-        (self.capacity == 3)
+        (self.capacity >= 3)
             .then(|| self.slots[2].as_ref())
             .flatten()
     }
@@ -1489,12 +1489,16 @@ impl WeaponInventory {
         }
         Ok(())
     }
+    pub(crate) fn grant_fourth_weapon(&mut self) {
+        self.capacity = 4;
+    }
     pub fn set_third_slot(
         &mut self,
         enabled: bool,
         definitions: &[WeaponDefinition],
     ) -> Option<OwnedWeapon> {
-        if (self.capacity == 3) == enabled {
+        // Richtofen's endgame retains Mule Kick through last stand.
+        if self.capacity == 4 || (self.capacity == 3) == enabled {
             return None;
         }
         if !enabled && self.active == 2 {

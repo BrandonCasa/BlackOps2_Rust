@@ -218,6 +218,9 @@ fn setup(
     let mut bus_locations = Vec::<Vec3>::new();
     for part in game.map.parts() {
         let recipe = part.recipe;
+        if recipe == Recipe::Table && !session.difficulty.quests_enabled() {
+            continue;
+        }
         *assembly.required.entry(recipe).or_default() += 1;
         if recipe != Recipe::Richtofen && part.fits(Recipe::Richtofen) {
             *assembly.required.entry(Recipe::Richtofen).or_default() += 1;

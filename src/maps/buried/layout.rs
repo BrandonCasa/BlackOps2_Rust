@@ -61,6 +61,11 @@ impl Scenes {
             .and_then(Option::as_ref)
             .map(|_| clip);
         let entity = site.spawn(commands, game, server);
+        // WorldInstanceReady binds each animated mesh exactly once. Delayed
+        // clips must already own a player when the model finishes loading.
+        if clip.is_some() {
+            commands.entity(entity).insert(ScriptAnimation::default());
+        }
         if event.is_empty() {
             if let Some(clip) = clip {
                 let delay = motion::wait(site.get("fxanim_wait").parse().unwrap_or_default());
@@ -121,6 +126,15 @@ pub(super) struct Layout {
     pub(super) breaches: u8,
     maze: Maze,
     fountain: Fountain,
+}
+
+impl Layout {
+    pub(super) fn teleported(&self) -> bool {
+        self.fountain.transits > 0
+    }
+    pub(super) fn maze_gates(&self) -> (usize, &'static [u8]) {
+        (self.maze.changes, self.maze.active())
+    }
 }
 
 #[derive(Default)]
@@ -648,7 +662,9 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         result["catwalk"] = serde_json::json!({"collapsed":l.fallen,"elapsed":l.shaking,"pos":l.catwalk.as_ref().map(|v|v.pose.translation)});
         result["breaches"] = serde_json::json!(l.breaches);
         result["maze"] = serde_json::json!({"blockers":l.maze.active(),"changes":l.maze.changes,"next":l.maze.next});
-        result["fountain"] = serde_json::json!({"courtyard":l.fountain.court,"health":l.fountain.health,"water":l.fountain.level,"transits":l.fountain.transits});
+        let game = world.resource::<GameDefinition>();
+        result["fountain"] = serde_json::json!({"impact":game.site("maze_fountain_trigger").pose.translation,
+        "well":game.site("maze_fountain_water_trigger").pose.translation,"courtyard":l.fountain.court,"health":l.fountain.health,"water":l.fountain.level,"transits":l.fountain.transits});
     }
     result["boards"] = serde_json::json!(
         world

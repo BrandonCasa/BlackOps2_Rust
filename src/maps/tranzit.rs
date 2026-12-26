@@ -16,10 +16,12 @@ use crate::{
 };
 use avian3d::prelude::{Collider, ColliderDisabled, CollisionLayers, LayerMask, Sensor};
 
+mod achievements;
 mod avogadro;
 mod bus;
 mod doors;
 mod fog;
+mod inert;
 mod jet;
 mod tower;
 mod world;
@@ -34,16 +36,27 @@ pub(crate) struct DenizenAttack {
 #[derive(Component)]
 pub(crate) struct Electrified(pub f32);
 
+#[derive(Component)]
+pub(crate) struct Blackout(pub f32);
+
+#[derive(Component)]
+pub(crate) struct DenizenHint(pub f32);
+
+#[derive(Component)]
+pub(crate) struct BoardingBus;
+
 pub(super) struct Plugin;
 impl bevy::app::Plugin for Plugin {
     fn build(&self, app: &mut App) {
         if app.world().resource::<MapId>() != &MapId::TranZit {
             return;
         }
+        achievements::install(app);
         avogadro::install(app);
         bus::install(app);
         doors::install(app);
         fog::install(app);
+        inert::install(app);
         jet::install(app);
         tower::install(app);
         world::install(app);
@@ -150,10 +163,12 @@ fn impact(
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     let data = &mut result["tranzit"];
     *data = serde_json::json!({});
+    achievements::inspect(world, data);
     avogadro::inspect(world, data);
     bus::inspect(world, data);
     doors::inspect(world, data);
     fog::inspect(world, data);
+    inert::inspect(world, data);
     jet::inspect(world, data);
     tower::inspect(world, data);
     world::inspect(world, data);

@@ -197,6 +197,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             "health": h.current(), "life": format!("{:?}", h.state()),
             "platform": support.and_then(|s| s.entity).map(Entity::to_bits),
             "shovel": digger.is_some_and(|d| d.shovel), "inventory": owned,
+            "perks":world.get::<crate::solo_revive::PerkInventory>(entity).map(|v| &v.owned),
             "weapon": inventory.active().map(|w| &w.definition.0),
         });
         (Some(player), firing)
@@ -551,13 +552,15 @@ pub(super) struct Overlay;
 pub(super) fn overlay(
     mut commands: Commands,
     controller: Res<Controller>,
+    map: Res<crate::maps::MapId>,
     cameras: Query<Entity, With<crate::rendering::display::GameUiCamera>>,
     mut text: Query<&mut Text, With<Overlay>>,
     mut previous: Local<String>,
 ) {
     let label = format!(
-        "ORIGINS PLAYTHROUGH  |  session {:?}\n{}{}",
-        controller.session,
+        "{} PLAYTHROUGH  |  session {}\n{}{}",
+        map.title().to_uppercase(),
+        controller.session.unwrap_or_default(),
         controller.label,
         if controller.paused {
             "\nPAUSED  |  BRP resume / step / abort"

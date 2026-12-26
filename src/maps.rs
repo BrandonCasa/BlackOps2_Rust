@@ -13,7 +13,7 @@ pub(crate) use buried::BuriedVision;
 pub(crate) use profile::{Profile, Side};
 mod tranzit;
 pub(crate) use assembly::{Assembly, Part, Recipe};
-pub(crate) use tranzit::{DenizenAttack, Electrified};
+pub(crate) use tranzit::{Blackout, BoardingBus, DenizenAttack, DenizenHint, Electrified};
 
 use crate::{
     GameState,
@@ -212,6 +212,9 @@ impl Power {
 #[derive(Resource, Default)]
 pub(crate) struct OnBus(pub bool);
 
+#[derive(Component)]
+pub(crate) struct OnVehicle;
+
 #[derive(Resource, Default)]
 pub(crate) struct SuspendRounds(pub bool);
 
@@ -245,7 +248,7 @@ impl Plugin for ScenarioPlugin {
             .init_resource::<crate::tank::Tank>()
             .init_resource::<crate::panzer::PanzerWaves>()
             .init_resource::<crate::side_secrets::Secrets>()
-            .init_resource::<crate::achievements::Achievements>()
+            .add_plugins(crate::achievements::AchievementPlugin)
             .init_resource::<crate::portals::Portals>()
             .init_resource::<crate::robots::Robots>()
             .init_resource::<crate::rituals::Rituals>()
@@ -296,6 +299,9 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     use serde_json::json;
     let map = world.get_resource::<MapId>().copied().unwrap_or_default();
     result["map"] = json!(map);
+    if !world.contains_resource::<GameDefinition>() {
+        return;
+    }
     match map {
         MapId::DieRise => dierise::inspect(world, result),
         MapId::TranZit => tranzit::inspect(world, result),
@@ -320,6 +326,46 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         ));
     }
     exchange::inspect(world, result);
+    if let Some(achievements) = world.get_resource::<crate::achievements::Achievements>() {
+        result["achievements"] = json!(achievements.earned);
+    }
+    let mut perks = Vec::new();
+    let mut walls = Vec::new();
+    for (e, u, t, inaccessible) in world
+        .query::<(
+            Entity,
+            &crate::interactions::Usable,
+            &Transform,
+            Has<Inaccessible>,
+        )>()
+        .iter(world)
+    {
+        use crate::origins::InteractionAction;
+        match &u.source.action {
+            InteractionAction::Perk { perk } => {
+                let enabled = !inaccessible
+                    && world
+                        .get_resource::<Power>()
+                        .is_some_and(|p| p.perk_online(perk, t.translation));
+                perks.push(
+                    json!({"entity":e.to_bits(), "perk":perk, "position":t.translation,
+                    "reach":u.source.reach, "enabled":enabled}),
+                );
+            }
+            InteractionAction::Weapon {
+                weapon,
+                price,
+                ammo_price,
+            } => {
+                walls.push(json!({"entity":e.to_bits(), "weapon":weapon, "position":t.translation,
+                    "reach":u.source.reach, "seconds":u.source.hold_seconds, "price":price,"ammo_price":ammo_price,
+                    "enabled":!inaccessible}));
+            }
+            _ => {}
+        }
+    }
+    result["perk_machines"] = json!(perks);
+    result["wall_buys"] = json!(walls);
     profile::inspect(world, result);
     devices::inspect(world, result);
     result["assembly"] = json!(world.get_resource::<Assembly>());

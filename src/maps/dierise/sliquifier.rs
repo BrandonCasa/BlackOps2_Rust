@@ -63,7 +63,7 @@ struct Marked {
     time: f32,
 }
 
-fn slip(weapon: &str) -> bool {
+pub(super) fn slip(weapon: &str) -> bool {
     matches!(
         weapon,
         "weapon.slipgun_zm"

@@ -21,7 +21,7 @@ pub(super) fn install(app: &mut App) {
 }
 
 #[derive(Component)]
-struct Door {
+pub(super) struct Door {
     label: String,
     flag: String,
     input: Input,
@@ -31,6 +31,11 @@ struct Door {
     ever_opened: bool,
 }
 
+impl Door {
+    pub(super) fn opened_once(&self) -> bool {
+        matches!(self.input, Input::Explosive) || self.ever_opened
+    }
+}
 enum Input {
     Turbine,
     Mains,
@@ -154,7 +159,13 @@ fn setup(
                 site,
                 Door {
                     label: target.into(),
-                    flag: source.get("script_flag").into(),
+                    flag: if target == "pf1766_auto2355" {
+                        // Diner garage reuses the Depot's script string in the entity lump.
+                        // Its reversible leaves do not control access to the station.
+                        String::new()
+                    } else {
+                        source.get("script_flag").into()
+                    },
                     input,
                     opened: false,
                     age: 3.,

@@ -62,16 +62,16 @@ struct Barricade {
 }
 
 #[derive(Resource, Default)]
-struct Town {
+pub(super) struct Town {
     door: Option<(Entity, Transform, String)>,
     open: bool,
     cell: Transform,
     roam: Vec<Vec3>,
     routes: [Vec<(Vec3, Vec3)>; 2],
     clips: BTreeMap<String, usize>,
-    broken: Vec<String>,
+    pub(super) broken: Vec<String>,
     charges: u32,
-    sweets: u32,
+    pub(super) sweets: u32,
     rescues: u32,
     protects: u32,
     kills: u32,
@@ -236,14 +236,14 @@ fn setup(
     mut town: ResMut<Town>,
 ) {
     let door = game.site("sloth_cell_door");
+    let door_model = door.spawn(&mut commands, &game, &server);
+    commands
+        .entity(door_model)
+        .insert(ScriptAnimation::default());
     let cell = game.site("sloth_idle_pos");
     let cell_pose = cell.pose;
     *town = Town {
-        door: Some((
-            door.spawn(&mut commands, &game, &server),
-            door.pose,
-            door.get("target").into(),
-        )),
+        door: Some((door_model, door.pose, door.get("target").into())),
         cell: cell_pose,
         roam: sites(&game, "sloth_roam")
             .map(|s| s.pose.translation)
@@ -1033,6 +1033,7 @@ fn collide(
     mut queue: ResMut<DamageQueue>,
     pickups: Query<(Entity, &Transform), With<crate::powerups::Pickup>>,
     mut gather: MessageWriter<crate::powerups::DronePickup>,
+    zombies: Query<Entity, With<Zombie>>,
 ) {
     let Ok((entity, pose, mut actor)) = actors.single_mut() else {
         return;
@@ -1091,7 +1092,13 @@ fn collide(
         actor.reward = None;
         return;
     }
-    let filter = crate::environment::actor_solids([entity].into_iter().chain(&sensors));
+    let filter = crate::environment::actor_solids(
+        [entity]
+            .into_iter()
+            .chain(&sensors)
+            .chain(&zombies)
+            .chain(players.iter().map(|(e, _, _)| e)),
+    );
     let obstacle = Dir3::new(actor.heading).is_ok_and(|dir| {
         spatial
             .cast_shape(

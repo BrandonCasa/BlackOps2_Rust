@@ -78,7 +78,7 @@ struct Room {
 }
 
 #[derive(Default, Resource)]
-struct Mansion {
+pub(super) struct Mansion {
     rooms: Vec<Room>,
     exemptions: Vec<Volume>,
     start: Option<Volume>,
@@ -99,7 +99,8 @@ struct Mansion {
     drains: u32,
     stolen: u32,
     kills: u32,
-    drops: u32,
+    pub(super) drops: u32,
+    pub(super) bottle: Option<Entity>,
 }
 
 #[derive(Resource, Default, Clone)]
@@ -128,6 +129,8 @@ struct Piano {
     seconds: f32,
     rewarded: bool,
     shots: u32,
+    #[cfg(feature = "dev-tools")]
+    impact: Option<Vec3>,
 }
 
 fn setup(
@@ -183,8 +186,11 @@ fn setup(
         chalk: Some(Volume::new(game.site("ee_bar_chalk_line_trigger"))),
         ..default()
     };
-    commands.spawn((Bullseye, damage_volume(game.site("dart_board"))));
-    let mut tip = UseSite::new("Tip the pianist [Cost: 10]").disabled();
+    let bullseye = sites(&game, "dart_board")
+        .find(|s| s.get("script_noteworthy") == "bullseye")
+        .expect("saloon bullseye brush");
+    commands.spawn((Bullseye, damage_volume(bullseye)));
+    let mut tip = UseSite::new("tip the pianist [Cost: 10]").disabled();
     tip.reach = 64. * INCH;
     commands.spawn((
         SessionEntity,
@@ -394,15 +400,14 @@ fn raid(
         let point = spatial
             .cast_ray(start, Dir3::NEG_Y, 160. * INCH, false, &filter)
             .map_or(last, |hit| start - Vec3::Y * hit.distance);
-        if crate::powerups::spawn_named(
+        if let Some(bottle) = crate::powerups::spawn_named(
             &mut commands,
             &game,
             &server,
             "random_perk",
             point + Vec3::Y * 25. * INCH,
-        )
-        .is_some()
-        {
+        ) {
+            mansion.bottle = Some(bottle);
             mansion.drops += 1;
         }
     }
@@ -759,7 +764,8 @@ fn piano(
     mut session: ResMut<Session>,
     scenes: Res<layout::Scenes>,
     mut players: Query<(Entity, &Transform, &Collider, &mut PerkInventory), With<Player>>,
-    board: Query<(), With<Bullseye>>,
+    board: Query<(&Transform, &Collider), With<Bullseye>>,
+    mut impacts: MessageReader<crate::projectiles::ProjectileImpact>,
     mut tip: Query<(Entity, &mut UseSite), With<Tip>>,
     mut hits: MessageReader<EnvironmentalHit>,
     mut uses: MessageReader<Activated>,
@@ -772,15 +778,35 @@ fn piano(
     };
     state.behind = state.chalk.as_ref().is_some_and(|v| v.touches(pose, body));
     let seat = || game.site("ee_mansion_piano_anim_struct").pose;
-    for shot in hits.read() {
-        if !state.behind
-            || state.seconds > 0.
-            || shot.attacker != owner
-            || !board.contains(shot.target)
-            || !shot.weapon.0.contains("knife_ballistic_")
-        {
+    let traced = hits.read().any(|shot| {
+        shot.attacker == owner
+            && board.contains(shot.target)
+            && shot.weapon.0.contains("knife_ballistic_")
+    });
+    // A solid wall can arrest the one-inch projectile just before the
+    // surface trace reaches the coplanar brush. Check the actual contact.
+    let mut touching = false;
+    for hit in impacts.read() {
+        if hit.owner != owner || !hit.weapon.0.contains("knife_ballistic_") {
             continue;
         }
+        #[cfg(feature = "dev-tools")]
+        {
+            state.impact = Some(hit.point);
+        }
+        if let Ok((pose, shape)) = board.single() {
+            touching |= contact_query::intersection_test(
+                shape,
+                pose.translation,
+                pose.rotation,
+                &Collider::sphere(INCH + 0.0001),
+                hit.point,
+                Quat::IDENTITY,
+            )
+            .unwrap_or(false);
+        }
+    }
+    if state.behind && state.seconds <= 0. && (traced || touching) {
         state.shots += 1;
         scenes.play(&mut commands, "saloon_piano_play");
         scenes.play(&mut commands, "mansion_piano_play");
@@ -819,7 +845,7 @@ fn piano(
         state.rewarded = true;
         prompt.enabled = false;
         crate::perks::grant_random_perk(&game, &mut perks, None, &mut session);
-        sound(&mut commands, "zmb_purchase", pose.translation);
+        sound(&mut commands, "zmb_cha_ching", pose.translation);
     }
     if state.seconds > 0. {
         state.seconds = (state.seconds - time.delta_secs()).max(0.);
@@ -842,6 +868,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     let raid = world.resource::<Raid>();
     result["mansion"] = serde_json::json!({
         "active":raid.active,"next":raid.next,"raids":raid.number,"inside":mansion.in_house,
+        "bottle":mansion.bottle.and_then(|e|world.get::<Transform>(e).map(|t|t.translation)),
         "room":mansion.room.map(|i|&mansion.rooms[i].name),"health":raid.health,
         "remaining":raid.outside.len(),"drains":mansion.drains,"stolen":mansion.stolen,"kills":mansion.kills,"drops":mansion.drops,
         "rooms":mansion.rooms.iter().map(|r|serde_json::json!({"name":r.name,"position":r.volume.pose.translation})).collect::<Vec<_>>()
@@ -849,5 +876,5 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     result["mansion"]["actors"]=serde_json::json!(world.query::<(&Ghost,&Transform,&Vitality)>().iter(world).map(|(g,t,v)|serde_json::json!({"position":t.translation,"health":v.current(),"resident":g.inside,"cooldown":g.cooldown})).collect::<Vec<_>>());
     let piano = world.resource::<Piano>();
     let game = world.resource::<GameDefinition>();
-    result["piano"] = serde_json::json!({"seconds":piano.seconds,"behind":piano.behind,"rewarded":piano.rewarded,"shots":piano.shots,"line":piano.chalk.as_ref().map(|v|v.pose.translation),"board":game.site("dart_board").pose.translation});
+    result["piano"] = serde_json::json!({"seconds":piano.seconds,"behind":piano.behind,"rewarded":piano.rewarded,"shots":piano.shots,"line":piano.chalk.as_ref().map(|v|v.pose.translation),"board":game.site("dart_board").pose.translation,"impact":piano.impact});
 }

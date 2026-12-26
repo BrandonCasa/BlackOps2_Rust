@@ -157,6 +157,11 @@
       "zone_green_level3b",
       "zone_blue_level1c",
       "always_on"
+    ],
+    [
+      "zone_blue_elev",
+      "zone_blue_level2a",
+      "always_on"
     ]
   ],
   "weapons": {

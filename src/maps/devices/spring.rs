@@ -3,6 +3,27 @@ use super::*;
 const RESET: &str = "o_zombie_buildable_tramplesteam_reset";
 const QUICK_RESET: &str = "o_zombie_buildable_tramplesteam_reset_zombie";
 
+pub(super) fn release(
+    mut commands: Commands,
+    mut launched: MessageReader<Launched>,
+    mut deaths: MessageReader<crate::damage::EnemyDeath>,
+) {
+    let actors = deaths
+        .read()
+        .filter_map(|d| {
+            (d.0.impact.source.id() == "weapon.equip_springpad_zm").then_some(d.0.impact.target)
+        })
+        .collect::<Vec<_>>();
+    for action in launched.read() {
+        if actors.contains(&action.actor) {
+            commands.entity(action.actor).insert((
+                crate::enemies::ClientRagdollRequested,
+                crate::enemies::ragdoll::LaunchVelocity(action.velocity),
+            ));
+        }
+    }
+}
+
 pub(super) fn operate(
     mut commands: Commands,
     mut devices: Query<(Entity, &mut Device, &Transform, &mut ScriptAnimation), Without<Player>>,
@@ -40,6 +61,9 @@ pub(super) fn operate(
             Phase::Ready => {}
             _ => continue,
         }
+        if d.paired {
+            continue;
+        }
         let touching = |point: Vec3, radius: f32| {
             let delta = t.rotation.inverse() * (point - origin) / INCH;
             delta.y >= -16.
@@ -75,6 +99,10 @@ pub(super) fn operate(
             body.translation = next + Vec3::Y * player.height * 0.5;
             player.grounded = false;
             player.velocity = velocity;
+            #[cfg(feature = "dev-tools")]
+            {
+                d.passenger_launch = Some(player.velocity);
+            }
             mobility.airborne = true;
             mobility.fall_origin = next.y;
             mobility.peak = next.y;
@@ -97,24 +125,15 @@ pub(super) fn operate(
             launched.write(Launched {
                 device: id,
                 actor,
-                velocity: velocity * 0.25,
+                velocity: d.fling_velocity.unwrap_or(velocity * 0.25),
             });
             d.kills += 1;
             d.remaining -= 1.;
             triggered = true;
         }
         if triggered {
-            d.stop(&mut commands);
-            d.activations += 1;
+            d.fling_ball(&mut commands, &mut animation, *t);
             d.anim = Phase::Launching { fast: !passenger };
-            d.cooldown = motion::wait(14. / 30.);
-            animation.play("o_zombie_buildable_tramplesteam_launch", false);
-            sound(&mut commands, "zmb_highrise_launcher_launch", origin);
-            native_fx::emit(
-                &mut commands,
-                "maps/zombie_highrise/fx_highrise_trmpl_steam_os",
-                *t,
-            );
         }
     }
 }

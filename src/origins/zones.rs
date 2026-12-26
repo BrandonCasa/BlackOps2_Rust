@@ -185,7 +185,25 @@ pub(crate) fn bind(
     let hulls: BTreeMap<String, Hull> =
         serde_json::from_slice(hulls).map_err(|e| format!("Invalid external brush hulls: {e}"))?;
     // Scripted zones and mover clips share the same model-space brushes.
+    let partitioned: BTreeMap<_, _> = game
+        .environment
+        .brush_entities
+        .iter()
+        .filter(|brush| !brush.triangle_shapes.is_empty())
+        .filter_map(|brush| {
+            let id = brush
+                .id
+                .strip_prefix("brush.native.")?
+                .parse::<u32>()
+                .ok()?;
+            Some((id, brush))
+        })
+        .collect();
     for site in &mut game.sites {
+        if let Some(brush) = partitioned.get(&site.id) {
+            site.collider = brush.collider();
+            continue;
+        }
         let Some(model) = site.fields.get("model").and_then(|v| v.strip_prefix('*')) else {
             continue;
         };

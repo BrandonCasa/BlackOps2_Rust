@@ -16,6 +16,7 @@ use crate::{
 use avian3d::prelude::Collider;
 
 mod sliquifier;
+mod tower;
 pub(super) struct Plugin;
 
 impl bevy::app::Plugin for Plugin {
@@ -23,7 +24,7 @@ impl bevy::app::Plugin for Plugin {
         if app.world().get_resource::<MapId>() != Some(&MapId::DieRise) {
             return;
         }
-        app.add_plugins(sliquifier::Plugin);
+        app.add_plugins((sliquifier::Plugin, tower::Plugin));
         app.add_systems(
             OnEnter(GameState::StartingSession),
             setup.in_set(SessionSetup::Player),
@@ -577,6 +578,7 @@ fn follow(
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     use serde_json::json;
     sliquifier::inspect(world, result);
+    tower::inspect(world, result);
     result["elevators"] = json!(
         world
             .query::<(Entity, &Shaft, &Transform)>()

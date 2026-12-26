@@ -32,8 +32,8 @@ pub(super) fn install(app: &mut App) {
             (plant, radio::operate).in_set(UseMap),
             (advance, effects::show, effects::travel, effects::temptation)
                 .chain()
-                .after(GameStep::Damage)
-                .before(GameStep::Rewards),
+                .after(GameStep::Rewards)
+                .before(GameStep::Zombies),
         )
             .run_if(in_state(GameState::Playing)),
     );
@@ -70,7 +70,7 @@ struct Richtofen {
     intro: f32,
 }
 #[derive(Component)]
-struct Tower {
+pub(super) struct Tower {
     area: Volume,
     inside: bool,
     cycled: bool,
@@ -80,7 +80,7 @@ struct Tower {
     maxis: Maxis,
     rich: Richtofen,
     owner: Option<Side>,
-    complete: Option<Side>,
+    pub complete: Option<Side>,
     lamps: Vec<usize>,
     lines: VecDeque<Line>,
     wait: f32,
@@ -148,7 +148,15 @@ impl Tower {
 #[derive(Component)]
 struct Socket(usize);
 
-fn setup(mut commands: Commands, game: Res<GameDefinition>, profile: Res<Profile>) {
+fn setup(
+    mut commands: Commands,
+    game: Res<GameDefinition>,
+    profile: Res<Profile>,
+    difficulty: Res<crate::frontend::Difficulty>,
+) {
+    if !difficulty.quests_enabled() {
+        return;
+    }
     let area = Volume::new(game.site("sq_common_area"));
     commands.spawn((
         SessionEntity,
@@ -599,6 +607,12 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
                 "seconds_left":t.rich.time,"missed":t.rich.missed},
             "voice":t.last,"lightning":e.lightning,"runners":e.runners,"rewards":e.rewards,
         });
+    }
+    if let Ok(position) = world.query::<&Avogadro>().single(world).map(|a| a.position)
+        && let Ok(t) = world.query::<&Tower>().single(world)
+    {
+        result["avogadro"]["in_tower"] =
+            json!(t.area.contains(position) || t.area.contains(position + Vec3::Y * 30. * INCH));
     }
     radio::inspect(world, result);
 }

@@ -193,7 +193,7 @@ pub(super) struct Avogadro {
     pub stabbed: bool,
     pub shot: bool,
     stuns: u32,
-    defeated: u32,
+    pub defeated: u32,
     attacks: u32,
     arrivals: u32,
     health_pulse: f32,

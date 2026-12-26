@@ -5,10 +5,12 @@ use route::{Event, Route, Stop, Voice};
 mod driver;
 mod fittings;
 mod route;
+mod windows;
 
 const BUS: &str = "veh_t6_civ_bus_zombie";
 
 pub(super) fn install(app: &mut App) {
+    windows::install(app);
     app.add_systems(
         OnEnter(GameState::StartingSession),
         setup.in_set(SessionSetup::World),
@@ -30,6 +32,9 @@ pub(super) fn install(app: &mut App) {
                 .after(GameStep::Interactions)
                 .before(GameStep::Combat),
             fittings::collisions.in_set(GameStep::Combat),
+            fittings::confirm
+                .after(GameStep::Rewards)
+                .before(GameStep::Zombies),
         )
             .run_if(in_state(GameState::Playing)),
     )
@@ -64,6 +69,7 @@ pub(super) struct Bus {
     changes: u32,
     shape: fittings::Shape,
     diner_hatch: bool,
+    torn: bool,
     driver: driver::Driver,
     engine: Option<Entity>,
     passenger_loop: Option<Entity>,
@@ -119,6 +125,7 @@ fn setup(
         door_cd: 0.,
         changes: 0,
         diner_hatch: false,
+        torn: false,
         engine: None,
         passenger_loop: None,
         lava_loop: None,
@@ -133,9 +140,11 @@ fn setup(
     commands.entity(id).insert((
         bus,
         movers::platform(shape.collider(&game)),
+        crate::environment::support::DamageEmitter::Vehicle("vehicle.bus".into()),
         ScriptAnimation::default(),
     ));
     fittings::spawn(&mut commands, &game, &source.pose);
+    windows::spawn(&mut commands, &game, &server, id, &source.pose);
 }
 
 impl Bus {
@@ -143,6 +152,9 @@ impl Bus {
         self.emp_pending = self.emp_pending.max(seconds);
         self.engine(commands, None, 0.5);
         self.sfx(commands, "zmb_bus_emp_shutdown");
+    }
+    pub(super) fn upgraded(&self) -> bool {
+        self.shape.hatch && self.shape.plow && self.shape.ladder
     }
     pub(super) fn mph(&self) -> f32 {
         self.route.mph
@@ -463,6 +475,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         "open":bus.opened,"door_changes":bus.changes,"locked":bus.driver.locked(),
         "driver_hits":bus.driver.hits,"emp":bus.emp,"diner_hatch":bus.diner_hatch,
         "ladder":bus.shape.ladder,"plow":bus.shape.plow,"hatch":bus.shape.hatch,
-        "scrapes":bus.scrapes,"plowed":bus.plowed
+        "scrapes":bus.scrapes,"plowed":bus.plowed,"torn":bus.torn
     });
+    windows::inspect(world, result);
 }

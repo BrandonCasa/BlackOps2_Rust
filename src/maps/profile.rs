@@ -148,10 +148,14 @@ fn setup(
     game: Res<GameDefinition>,
     assets: Res<AssetServer>,
     profile: Res<Profile>,
+    session: Res<crate::gameplay::Session>,
     mut assembly: ResMut<Assembly>,
     parts: Query<(Entity, &Part)>,
     benches: Query<&assembly::Bench>,
 ) {
+    if !session.difficulty.quests_enabled() {
+        return;
+    }
     let map = game.map;
     if profile.card != Some(map) {
         let (origin, roll) = match map {

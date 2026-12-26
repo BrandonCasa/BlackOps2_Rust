@@ -168,6 +168,16 @@ class Scenario:
             if src not in names or dest not in names:
                 raise ValueError(f"Unknown zone in {src} -> {dest}")
             self.connection(zone_id(src), zone_id(dest), flag)
+        reachable = start.copy()
+        while True:
+            before = len(reachable)
+            for src, dest, _ in self.rules["links"]:
+                if src in reachable or dest in reachable:
+                    reachable.update((src, dest))
+            if len(reachable) == before:
+                break
+        if names - reachable:
+            raise ValueError(f"Disconnected player volumes in {self.key}: {sorted(names - reachable)}")
 
     def nearest(self, position):
         def distance(volume):
@@ -320,7 +330,8 @@ class Scenario:
             target = row.get("targetname", "")
             visual = target not in ("atd2_marker_lit", "elevator_dragon_lit", "sq_lantern_symbol")
             solid = (target not in doors and target not in ("elevator_delete", "elevator_mantle",
-                     "ghost_zone_door_clip", "reactor_core_stairs_blocker")
+                     "ghost_zone_door_clip", "reactor_core_stairs_blocker", "atd2_marker_lit")
+                     and row.get("script_noteworthy") != "atd2_marker_unlit"
                      and not target.startswith("elevator_"))
             if self.key == "tranzit" and target in (
                     "bus_path_blocker", "bus_door_blocker", "trigger_plow", "hatch_mantle",
@@ -347,15 +358,20 @@ class Scenario:
             raise ValueError(f"Unbound brush models {missing}")
 
     def walls(self):
-        for row in self.by_name["weapon_upgrade"]:
+        melee = {"tazer_knuckles_zm": 6000, "bowie_knife_zm": 3000}
+        for row in self.entities:
+            if row.get("targetname") not in ("weapon_upgrade", "tazer_upgrade",
+                                              "bowie_upgrade", "claymore_purchase"):
+                continue
             mode = row.get("script_noteworthy", "")
             if mode and "zclassic" not in mode:
                 continue
             key = row["zombie_weapon_upgrade"]
-            price = self.rules["weapons"][key]["price"]
+            price = melee[key] if key in melee else self.rules["weapons"][key]["price"]
             weapon = "weapon." + key
             self.interaction(row, f'wall.{row["id"]}', weapon,
-                             dict(kind="weapon", weapon=weapon, price=price, ammo_price=price // 2))
+                             dict(kind="weapon", weapon=weapon, price=price,
+                                  ammo_price=None if key in melee else price // 2))
 
     def machines(self):
         perks = {p["id"]: p for p in self.shared["perks"]}

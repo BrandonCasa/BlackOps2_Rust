@@ -217,6 +217,26 @@
       "zone_tbu",
       "zone_tow",
       "vault_opened"
+    ],
+    [
+      "zone_trans_2",
+      "zone_trans_diner",
+      "always_on"
+    ],
+    [
+      "zone_trans_3",
+      "zone_trans_diner2",
+      "always_on"
+    ],
+    [
+      "zone_pri2",
+      "zone_station_ext",
+      "OnPriDoorYar"
+    ],
+    [
+      "zone_pri2",
+      "zone_pri",
+      "OnPriDoorYar3"
     ]
   ],
   "weapons": {

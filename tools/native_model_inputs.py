@@ -15,6 +15,7 @@ def local_translations(model):
 
 
 MOVERS = {
+    "p6_zm_bu_target",
     "p6_anim_zm_hr_elevator_common", "p6_anim_zm_hr_elevator_freight", "p6_zm_bu_hedge_gate",
     "veh_t6_civ_bus_zombie", "p6_anim_zm_buildable_tramplesteam",
     "p6_anim_zm_buildable_turbine", "p6_anim_zm_buildable_pap",

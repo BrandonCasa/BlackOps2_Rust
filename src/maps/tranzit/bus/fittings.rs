@@ -295,7 +295,7 @@ pub(super) fn collision(
         plow: assembly.built(Recipe::Plow),
         ladder: assembly.built(Recipe::Ladder),
         hatch: !bus.diner_hatch && assembly.built(Recipe::Hatch),
-        torn: bus.shape.torn,
+        torn: bus.torn,
     };
     if next != bus.shape {
         *collider = next.collider(&game);
@@ -309,7 +309,7 @@ pub(super) fn collisions(
     mut queue: ResMut<DamageQueue>,
     time: Res<Time<Fixed>>,
     mut players: Query<(Entity, &mut Player, &Transform)>,
-    zombies: Query<(Entity, &Transform), With<Zombie>>,
+    zombies: Query<(Entity, &Transform, &crate::life::Vitality), With<Zombie>>,
 ) {
     let Ok((mut bus, pose)) = buses.single_mut() else {
         return;
@@ -343,14 +343,17 @@ pub(super) fn collisions(
                 bus.id,
                 player,
                 body.translation,
-                ImpactSource::Vehicle("bus.roof".into()),
+                ImpactSource::Vehicle("vehicle.bus".into()),
                 DamageCategory::Crush,
                 1,
             );
             bus.overhead_cd = 0.1;
         }
     }
-    for (enemy, body) in &zombies {
+    for (enemy, body, life) in &zombies {
+        if life.state() != crate::life::LifeState::ActorAlive {
+            continue;
+        }
         if body.translation.distance_squared(pose.translation) > (550. * INCH).powi(2) {
             continue;
         }
@@ -363,14 +366,24 @@ pub(super) fn collisions(
                 bus.id,
                 enemy,
                 body.translation,
-                ImpactSource::Vehicle("bus.plow".into()),
+                ImpactSource::Vehicle("vehicle.bus".into()),
                 DamageCategory::Crush,
                 1_000_000,
             );
-            if ram {
-                bus.plowed += 1;
-            }
         }
+    }
+}
+
+pub(super) fn confirm(
+    mut buses: Query<&mut Bus>,
+    mut deaths: MessageReader<crate::damage::EnemyDeath>,
+) {
+    if let Ok(mut bus) = buses.single_mut() {
+        let id = bus.id;
+        bus.plowed += deaths
+            .read()
+            .filter(|d| d.0.impact.attacker == id && d.0.impact.source.id() == "vehicle.bus")
+            .count() as u32;
     }
 }
 
