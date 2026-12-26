@@ -2,6 +2,47 @@ use bevy::prelude::*;
 mod feedback;
 pub mod physics;
 pub mod platforms;
+// Rounding over eight seconds of 60 Hz steps stays below 0.1 ms.
+const SPRINT_EPSILON: f32 = 0.0001;
+
+#[test]
+fn sprint_ends_on_budget_and_respects_the_strict_restart_minimum() {
+    let step = |state: &mut SprintState, requested| {
+        state.update(
+            1. / 60.,
+            requested,
+            true,
+            false,
+            state.capacity,
+            1.,
+            1.,
+            0.,
+            true,
+        );
+    };
+    for seconds in [4, 8] {
+        let mut sprint = SprintState::new(seconds as f32);
+        for _ in 0..seconds * 60 {
+            step(&mut sprint, true);
+            assert!(sprint.sprinting);
+        }
+        assert!(sprint.exhausted);
+        assert_eq!(sprint.remaining, 0.);
+        step(&mut sprint, true);
+        assert!(!sprint.sprinting);
+    }
+    let mut sprint = SprintState::new(4.);
+    for _ in 0..181 {
+        step(&mut sprint, true);
+    }
+    step(&mut sprint, false);
+    assert!((sprint.remaining - 1.).abs() < SPRINT_EPSILON);
+    step(&mut sprint, true);
+    assert!(!sprint.sprinting);
+    step(&mut sprint, true);
+    assert!(sprint.sprinting);
+}
+
 #[derive(Component, Default)]
 pub struct SprintState {
     pub remaining: f32,
@@ -15,6 +56,10 @@ pub struct SprintState {
 impl SprintState {
     pub fn continuous_seconds(&self) -> f32 {
         self.active_seconds
+    }
+
+    pub(crate) fn on_takeoff(&mut self) {
+        self.restart_blocked = false;
     }
 
     pub fn new(capacity: f32) -> Self {
@@ -51,9 +96,17 @@ impl SprintState {
             && !jump_command
             && !self.exhausted
             && !self.restart_blocked
-            && self.remaining > if was_sprinting { 0. } else { minimum };
+            && self.remaining
+                > if was_sprinting {
+                    0.
+                } else {
+                    minimum + SPRINT_EPSILON
+                };
         if self.sprinting {
-            self.remaining = (self.remaining - dt).max(0.);
+            self.remaining -= dt;
+            if self.remaining < SPRINT_EPSILON {
+                self.remaining = 0.;
+            }
             self.active_seconds += dt;
             self.recovery_age = 0.;
             self.exhausted |= self.remaining == 0.;
@@ -72,6 +125,30 @@ impl SprintState {
                 (self.recovery_age - recovery_delay).max(0.) - (before - recovery_delay).max(0.);
             self.remaining = (self.remaining + eligible_dt * recovery_rate).min(capacity);
         }
+    }
+}
+
+#[test]
+fn only_a_successful_jump_rearms_a_held_sprint_without_refunding_its_cost() {
+    for launched in [false, true] {
+        let mut sprint = SprintState::new(4.);
+        let step = |state: &mut SprintState, jump| {
+            state.update(1. / 60., true, true, jump, 4., 1., 1., 0., true);
+        };
+        step(&mut sprint, false);
+        assert!(sprint.sprinting);
+        step(&mut sprint, true);
+        assert!(!sprint.sprinting);
+        let remaining = sprint.remaining;
+        assert!((remaining - 2.4).abs() < 1e-5);
+        if launched {
+            sprint.on_takeoff();
+        }
+        assert_eq!(sprint.remaining, remaining);
+        step(&mut sprint, true);
+        assert!(!sprint.sprinting);
+        step(&mut sprint, false);
+        assert_eq!(sprint.sprinting, launched);
     }
 }
 
