@@ -20,8 +20,9 @@ def capture(client, name):
     while not path.exists() and time.monotonic() < deadline:
         time.sleep(0.1)
     data = path.read_bytes()
-    if data[:8] != b"\x89PNG\r\n\x1a\n" or len(data) < 64:
-        raise ValidationFailure(f"Capture is not a PNG: {path}")
+    end_chunk = b"\0\0\0\0IEND" + bytes.fromhex("ae426082")
+    if len(data) < 64 or data[:8] != b"\x89PNG\r\n\x1a\n" or not data.endswith(end_chunk):
+        raise ValidationFailure(f"Missing PNG signature or end chunk: {path}")
     width, height = struct.unpack(">II", data[16:24])
     if (width, height) != (receipt["after"]["width"], receipt["after"]["height"]):
         raise ValidationFailure("Capture dimensions disagree with game receipt")
