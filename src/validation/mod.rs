@@ -83,14 +83,17 @@ impl Controller {
         self.step_frame
     }
     pub(crate) fn request_pause_toggle(&mut self) {
-        if self.failure.is_none() && !self.aborted {
+        if let Some(session) = self.session
+            && self.failure.is_none()
+            && !self.aborted
+        {
             let action = if self.paused {
                 Command::Resume
             } else {
                 Command::Pause
             };
             self.controls.push_back(Request {
-                session: self.session.unwrap(),
+                session,
                 id: 0,
                 action,
                 label: String::new(),
@@ -107,6 +110,16 @@ impl Controller {
             });
         }
     }
+}
+
+#[test]
+fn late_movie_controls_are_ignored_after_the_runner_releases_input() {
+    let mut controller = Controller::new(0, default());
+    controller.request_pause_toggle();
+    assert!(controller.controls.is_empty());
+    controller.session = Some(5);
+    controller.request_pause_toggle();
+    assert_eq!(controller.controls[0].session, 5);
 }
 
 pub(crate) fn install(app: &mut App) {
