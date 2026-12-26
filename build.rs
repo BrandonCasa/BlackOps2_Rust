@@ -1,5 +1,27 @@
 #![forbid(unsafe_code)]
 
+#[path = "tools/origins/src/compare.rs"]
+mod compare;
+
+fn stage(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
+    println!("cargo:rerun-if-changed={}", destination.display());
+    if compare::matches_file(source, destination)? {
+        return Ok(());
+    }
+    std::fs::create_dir_all(destination.parent().unwrap())?;
+    // Replace the directory entry without truncating another hard-linked export.
+    let temp = destination.with_added_extension(format!("{}.tmp", std::process::id()));
+    let mut input = std::fs::File::open(source)?;
+    let mut output = std::fs::File::create_new(&temp)?;
+    let copied = std::io::copy(&mut input, &mut output);
+    drop(output);
+    if let Err(error) = copied.and_then(|_| std::fs::rename(&temp, destination)) {
+        let _ = std::fs::remove_file(temp);
+        return Err(error);
+    }
+    Ok(())
+}
+
 // Match the renderer's DLSS 310.9.1 SDK.
 fn download_reconstruction(out: &std::path::Path) -> std::path::PathBuf {
     let dll = out.join("nvngx_dlssd.dll");
@@ -57,13 +79,8 @@ fn main() {
             let source = checkout.join("gameplay/origins").join(&name);
             let destination = checkout.join("target/assets").join(name);
             println!("cargo:rerun-if-changed={}", source.display());
-            println!("cargo:rerun-if-changed={}", destination.display());
-            let bytes = std::fs::read(&source).expect("read authored Origins asset");
-            if std::fs::read(&destination).ok().as_deref() != Some(bytes.as_slice()) {
-                std::fs::create_dir_all(destination.parent().unwrap())
-                    .expect("create runtime asset root");
-                std::fs::write(&destination, bytes).expect("stage Origins asset");
-            }
+            stage(&source, &destination)
+                .unwrap_or_else(|error| panic!("Stage {}: {error}", destination.display()));
         }
     }
 
@@ -84,14 +101,10 @@ fn main() {
                 dll = download_reconstruction(&out_dir);
             }
             println!("cargo:rerun-if-changed={}", dll.display());
-            let bytes = std::fs::read(&dll)
-                .unwrap_or_else(|error| panic!("Read {}: {error}", dll.display()));
             for directory in [profile_dir.to_path_buf(), profile_dir.join("deps")] {
                 let destination = directory.join(name);
-                if std::fs::read(&destination).ok().as_deref() != Some(bytes.as_slice()) {
-                    std::fs::write(&destination, &bytes)
-                        .unwrap_or_else(|error| panic!("Stage {}: {error}", destination.display()));
-                }
+                stage(&dll, &destination)
+                    .unwrap_or_else(|error| panic!("Stage {}: {error}", destination.display()));
             }
         }
         println!("cargo:rustc-link-arg-bin=origins=/MANIFEST:EMBED");
