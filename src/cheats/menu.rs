@@ -643,10 +643,7 @@ fn execute(world: &mut World, action: Action) {
                     && let Some(mut inventory) =
                         world.get_mut::<crate::weapons::WeaponInventory>(player)
                 {
-                    inventory.action = crate::weapons::WeaponAction::Ready;
-                    if inventory.receive(weapon).is_ok() {
-                        inventory.fill_received(weapon);
-                    }
+                    inventory.equip_from_menu(weapon);
                 }
             });
             world.resource_mut::<Cheats>().gun = Gun::Weapon;
