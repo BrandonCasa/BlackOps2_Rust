@@ -23,6 +23,7 @@ pub(super) struct Coin {
 pub(super) struct Station(usize);
 #[derive(Component)]
 pub(super) struct Target {
+    #[cfg(feature = "dev-tools")]
     spot: usize,
     start: Transform,
     end: Vec3,
@@ -241,6 +242,7 @@ pub(super) fn play(
         commands.entity(e).insert((
             damage_shape(site.pose, gallery.shape.as_ref().unwrap().clone(), site),
             Target {
+                #[cfg(feature = "dev-tools")]
                 spot: index,
                 start: site.pose,
                 end: spot.end,

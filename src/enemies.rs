@@ -405,24 +405,27 @@ impl Zombie {
                 EnemyAnimation::Traverse | EnemyAnimation::Landing
             )
     }
-    fn lost_path(&mut self, feet: Vec3, elapsed: f32) -> bool {
-        if !self.completed_emerging() || self.action == EnemyAnimation::Attack {
+    fn stalled_seconds(&mut self, feet: Vec3, elapsed: f32) -> f32 {
+        if self.tear.is_some()
+            || self.barrier_action.is_some()
+            || self.action == EnemyAnimation::Attack
+        {
             self.path_watch = None;
-            return false;
+            return 0.;
         }
         // A failed route can repeatedly alternate between two attempted turns.
         // Only apply the escape distance after ordinary local rerouting fails.
         let Some((last, waiting)) = self.path_watch.as_mut() else {
             self.path_watch = Some((feet, 0.));
-            return false;
+            return 0.;
         };
         if feet.distance_squared(*last) >= 0.5_f32.powi(2) {
             *last = feet;
             *waiting = 0.;
-            return false;
+            return 0.;
         }
         *waiting += elapsed;
-        *waiting >= 2.
+        *waiting
     }
     pub fn knockdown(&mut self, seconds: f32) {
         self.stunned = self.stunned.max(seconds);
@@ -3099,8 +3102,19 @@ fn replace_distant(
         if health.state() != LifeState::ActorAlive
             || *kind != crate::rounds::PopulationKind::Ordinary
             || zombie.stunned > 0.
-            || zombie.spawn_anchor.is_some()
-            || zombie.traversal.as_ref().is_some_and(|m| m.alias == "rise")
+        {
+            continue;
+        }
+        let stalled = if map == MapId::Origins {
+            0.
+        } else {
+            zombie.stalled_seconds(pose.translation, interval)
+        };
+        // _zm_spawner's failed entrance timeout includes blocked spawn landings.
+        let failed_entry = !zombie.completed_emerging() && stalled >= 20.;
+        if !failed_entry
+            && (zombie.spawn_anchor.is_some()
+                || zombie.traversal.as_ref().is_some_and(|m| m.alias == "rise"))
         {
             continue;
         }
@@ -3115,17 +3129,20 @@ fn replace_distant(
         let feet = pose.translation - body_center(enemy, zombie.crawler);
         let delta = feet - origin;
         let distance = delta.length_squared();
-        let (radius, height) =
-            if matches!(map, MapId::DieRise | MapId::Buried) && zombie.lost_path(feet, interval) {
-                let (distance, height) = if shaft { (500., 200.) } else { (800., 300.) };
-                ((distance * 0.0254_f32).powi(2), height * 0.0254)
-            } else {
-                tracking_range(map, zombie.crawler)
-            };
+        let (radius, height) = if matches!(map, MapId::DieRise | MapId::Buried)
+            && zombie.completed_emerging()
+            && stalled >= 2.
+        {
+            let (distance, height) = if shaft { (500., 200.) } else { (800., 300.) };
+            ((distance * 0.0254_f32).powi(2), height * 0.0254)
+        } else {
+            tracking_range(map, zombie.crawler)
+        };
         let near = (distance < radius * if tunnel { 2.25 } else { 1. } && delta.y.abs() < height)
             || (distance < radius * 3.
                 && forward.dot(delta.normalize_or_zero()) >= (fov * 0.4).cos());
         if near
+            && !failed_entry
             && !zone_probe.as_ref().is_some_and(|probe| {
                 query
                     .shape_intersections(probe, feet, Quat::IDENTITY, &zone_filter)

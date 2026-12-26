@@ -22,6 +22,7 @@ pub(super) fn install(app: &mut App) {
 
 #[derive(Component)]
 pub(super) struct Door {
+    #[cfg(feature = "dev-tools")]
     label: String,
     flag: String,
     input: Input,
@@ -158,6 +159,7 @@ fn setup(
                 source.pose,
                 site,
                 Door {
+                    #[cfg(feature = "dev-tools")]
                     label: target.into(),
                     flag: if target == "pf1766_auto2355" {
                         // Diner garage reuses the Depot's script string in the entity lump.

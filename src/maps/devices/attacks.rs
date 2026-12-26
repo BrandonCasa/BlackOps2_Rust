@@ -9,6 +9,7 @@ pub(super) fn operate(
     mut devices: Query<(Entity, &Transform, &mut Device, &mut ScriptAnimation)>,
     mut actors: Query<(Entity, &Transform, &Vitality, &mut Zombie)>,
     players: Query<(Entity, &Transform, &Player, &Vitality)>,
+    hitboxes: Query<&crate::hit_regions::Hitboxes>,
     mut damage: ResMut<DamageQueue>,
     mut resonated: MessageWriter<Resonated>,
 ) {
@@ -106,46 +107,108 @@ pub(super) fn operate(
                 d.cooldown = 2.;
                 d.activations += 1;
                 let start = origin + Vec3::Y * 18. * INCH;
-                let reached = |target: Option<Entity>, point: Vec3| {
+                // The cone is measured at the actor's feet. Only the sight
+                // trace uses the eyes (or the 48-inch amplifier target).
+                let reached = |target: Option<Entity>, base: Vec3, point: Vec3| {
+                    let to_base = base - origin;
+                    if to_base.length_squared() > (1200. * INCH).powi(2)
+                        || to_base.normalize_or_zero().dot(forward)
+                            < std::f32::consts::FRAC_1_SQRT_2
+                    {
+                        return false;
+                    }
                     let delta = point - start;
                     let Ok(dir) = Dir3::new(delta) else {
                         return true;
                     };
-                    delta.length_squared() <= (1200. * INCH).powi(2)
-                        && dir.dot(forward) >= std::f32::consts::FRAC_1_SQRT_2
-                        && spatial
-                            .cast_ray(
-                                start,
-                                dir,
-                                delta.length(),
-                                false,
-                                &crate::environment::solids([id].into_iter().chain(target)),
-                            )
-                            .is_none()
+                    spatial
+                        .cast_ray(
+                            start,
+                            dir,
+                            delta.length(),
+                            false,
+                            &crate::environment::solids([id].into_iter().chain(target)),
+                        )
+                        .is_none()
                 };
                 for (target, t, hp, mut zombie) in &mut actors {
-                    if hp.state() != LifeState::ActorAlive
-                        || !reached(Some(target), t.translation + Vec3::Y * 48. * INCH)
-                    {
+                    if hp.state() != LifeState::ActorAlive {
+                        continue;
+                    }
+                    let Some(enemy) = game
+                        .content
+                        .enemies
+                        .iter()
+                        .find(|e| e.id == zombie.definition)
+                    else {
+                        continue;
+                    };
+                    let center = crate::enemies::body_center(enemy, zombie.crawler());
+                    let eyes = hitboxes
+                        .get(target)
+                        .ok()
+                        .and_then(|h| h.volumes.iter().find(|v| v.region.head()))
+                        .map_or(t.translation + center * 0.75, |v| {
+                            t.transform_point((v.start + v.end) * 0.5)
+                        });
+                    if !reached(Some(target), t.translation - center, eyes) {
                         continue;
                     }
                     let range = t.translation.xz().distance(origin.xz()) / INCH;
                     if range <= 480. {
-                        d.hit(&mut damage, target, t.translation, game.rounds.health(50));
+                        let lethal = hp.current().unwrap_or_default().saturating_add(666);
+                        d.hit(&mut damage, target, t.translation, lethal);
                         d.remaining -= 1.;
                         d.kills += 1;
-                        if range > 180. {
+                        if range > 180. && zombie.completed_emerging() {
                             zombie.velocity =
                                 (forward * 30f32.to_radians().cos() + Vec3::Y * 0.5) * 128. * INCH;
                         }
                     } else {
-                        zombie.knockdown(1.5);
+                        if zombie.completed_emerging() {
+                            zombie.knockdown(1.5);
+                        }
+                        if hp.current().is_some_and(|life| life <= 15) {
+                            d.remaining -= 1.;
+                            d.kills += 1;
+                        }
                         d.hit(&mut damage, target, t.translation, 15);
+                    }
+                }
+                for (target, t, owner, hp) in &players {
+                    if hp.state() != LifeState::Standing {
+                        continue;
+                    }
+                    let feet = t.translation - Vec3::Y * owner.height * 0.5;
+                    let distance = feet.xz().distance(origin.xz()) / INCH;
+                    if distance > 1200. {
+                        continue;
+                    }
+                    let (level, duration) = if distance <= 180. {
+                        (3, 1500)
+                    } else if distance <= 480. {
+                        (2, 500)
+                    } else {
+                        (1, 130)
+                    };
+                    let hit = reached(Some(target), feet, feet + Vec3::Y * owner.eye_height);
+                    if hit || level > 1 {
+                        commands
+                            .write_message(crate::actions::Rumble::player(t.translation, level));
+                    }
+                    if hit {
+                        commands
+                            .entity(target)
+                            .insert(crate::actions::ShellShock::explosion(&time, duration));
                     }
                 }
                 for site in &game.sites {
                     if site.get("script_noteworthy") == "subwoofer_target"
-                        && reached(None, site.pose.translation + Vec3::Y * 48. * INCH)
+                        && reached(
+                            None,
+                            site.pose.translation,
+                            site.pose.translation + Vec3::Y * 48. * INCH,
+                        )
                     {
                         resonated.write(Resonated {
                             device: id,

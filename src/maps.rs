@@ -10,6 +10,7 @@ mod exchange;
 mod power;
 mod profile;
 mod retrieval;
+pub(crate) mod walls;
 pub(crate) use buried::BuriedVision;
 pub(crate) use dierise::whos_who::{WhosWhoTransition, WhosWhoVision, has_whos_who};
 pub(crate) use profile::{Profile, Side};
@@ -287,6 +288,12 @@ impl Plugin for ScenarioPlugin {
                 tranzit::Plugin,
                 exchange::Plugin,
             ))
+            .add_systems(
+                FixedUpdate,
+                walls::animate
+                    .after(GameStep::Interactions)
+                    .run_if(in_state(GameState::Playing)),
+            )
             .add_systems(Update, movers::animate.run_if(in_state(GameState::Playing)))
             .add_systems(
                 OnEnter(crate::GameState::StartingSession),

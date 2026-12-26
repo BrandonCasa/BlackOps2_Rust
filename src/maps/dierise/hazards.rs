@@ -5,11 +5,13 @@ use crate::{
     life::{LifeState, Vitality},
     movement::Mobility,
     origins::content::DamageCategory,
+    rounds::{Population, PopulationKind, ReplacementHealth, RoundEvidence},
     solo_revive::{PerkInventory, SoloEpisode},
     weapons::HitRegion,
 };
 
 pub(super) const SHAFT: &str = "dierise.instant_death";
+const LEDGE: &str = "dierise.zombie_fell_off";
 
 #[derive(Resource, Default)]
 struct Triggers(Vec<usize>);
@@ -36,7 +38,10 @@ pub(super) fn install(app: &mut App) {
 fn setup(game: Res<GameDefinition>, mut traps: ResMut<Triggers>) {
     traps.0.clear();
     for (index, site) in game.sites.iter().enumerate() {
-        if site.named("instant_death") || site.named("instant_death_escape_pod_shaft") {
+        if site.named("instant_death")
+            || site.named("instant_death_escape_pod_shaft")
+            || site.named("zombie_fell_off")
+        {
             assert!(
                 site.collider.is_some(),
                 "Missing death-trigger hull for {}",
@@ -76,7 +81,9 @@ fn contact(
         for &index in &traps.0 {
             let site = &game.sites[index];
             let shaft = site.named("instant_death_escape_pod_shaft");
-            if (shaft && falling)
+            let ledge = site.named("zombie_fell_off");
+            if (ledge && zombie.is_none_or(|z| z.definition.0 == "enemy.leaper"))
+                || (shaft && falling)
                 || (!shaft && entity == owner && !player.grounded && !whos_who::has_whos_who(perks))
             {
                 continue;
@@ -95,12 +102,15 @@ fn contact(
                     attacker: owner,
                     target: entity,
                     point: Some(pose.translation),
-                    source: ImpactSource::Environment(SHAFT.into()),
+                    source: ImpactSource::Environment(if ledge { LEDGE } else { SHAFT }.into()),
                     category: DamageCategory::Crush,
                     region: HitRegion::Torso,
-                    amount: life
-                        .maximum()
-                        .saturating_add(if entity == owner { 1000 } else { 100 }),
+                    amount: if ledge {
+                        life.current().unwrap_or(0).saturating_add(666)
+                    } else {
+                        life.maximum()
+                            .saturating_add(if entity == owner { 1000 } else { 100 })
+                    },
                 });
                 break;
             }
@@ -116,18 +126,36 @@ fn consequences(
     mut session: ResMut<Session>,
     server: Res<AssetServer>,
     game: Res<GameDefinition>,
-    zombies: Query<&Zombie>,
+    population: Res<Population>,
+    mut evidence: ResMut<RoundEvidence>,
+    zombies: Query<(&Zombie, &Vitality, &PopulationKind)>,
     players: Query<(&Transform, Has<SoloEpisode>), With<Player>>,
 ) {
-    for hit in hits
-        .read()
-        .filter(|hit| hit.lethal && hit.impact.source.id() == SHAFT)
-    {
-        let actor = hit.impact.target;
-        if let Ok(zombie) = zombies.get(actor)
-            && !zombie.known_damage
-        {
-            session.pending += 1;
+    let mut living = population.total();
+    for hit in hits.read().filter(|hit| hit.lethal) {
+        let Ok((zombie, life, kind)) = zombies.get(hit.impact.target) else {
+            continue;
+        };
+        match hit.impact.source.id() {
+            LEDGE if *kind == PopulationKind::Ordinary => {
+                evidence.retired += 1;
+                if living + session.pending as usize > 24 || hit.before >= life.maximum() {
+                    session.pending += 1;
+                    evidence.requeued += 1;
+                    if hit.before < game.rounds.health(session.round) {
+                        commands.spawn((
+                            SessionEntity,
+                            ReplacementHealth {
+                                current: hit.before,
+                                sequence: evidence.retired,
+                            },
+                        ));
+                    }
+                }
+                living = living.saturating_sub(1);
+            }
+            SHAFT if !zombie.known_damage => session.pending += 1,
+            _ => {}
         }
     }
     for hit in hurt.read().filter(|hit| hit.impact.source.id() == SHAFT) {

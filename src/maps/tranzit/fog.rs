@@ -74,6 +74,7 @@ impl Lamp {
     pub fn near(&self, point: Vec3) -> bool {
         point.distance_squared(self.origin) < self.radius * self.radius
     }
+    #[cfg(feature = "dev-tools")]
     pub fn name(&self) -> &'static str {
         AREAS[self.index]
     }

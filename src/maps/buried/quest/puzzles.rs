@@ -18,6 +18,7 @@ pub(super) struct Bell {
 pub(super) struct Lever {
     id: usize,
     base: Transform,
+    #[cfg(feature = "dev-tools")]
     name: String,
     flip: Option<usize>,
 }
@@ -115,6 +116,7 @@ pub(super) fn setup(
             Lever {
                 id,
                 base: s.pose,
+                #[cfg(feature = "dev-tools")]
                 name,
                 flip: None,
             },

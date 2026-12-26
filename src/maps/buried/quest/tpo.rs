@@ -34,7 +34,9 @@ pub(super) struct Hunt {
 }
 #[derive(Component)]
 pub(super) struct Search {
+    #[cfg(feature = "dev-tools")]
     site: u32,
+    #[cfg(feature = "dev-tools")]
     clip: &'static str,
 }
 #[derive(Component)]
@@ -115,7 +117,9 @@ pub(super) fn search(
                 animation,
                 site,
                 Search {
+                    #[cfg(feature = "dev-tools")]
                     site: spot.id,
+                    #[cfg(feature = "dev-tools")]
                     clip,
                 },
             ));

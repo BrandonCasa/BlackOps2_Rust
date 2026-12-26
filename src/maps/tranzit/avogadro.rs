@@ -41,6 +41,7 @@ pub(super) fn install(app: &mut App) {
 }
 
 struct Region {
+    #[cfg(feature = "dev-tools")]
     name: &'static str,
     zones: &'static [&'static str],
     exploder: u32,
@@ -57,12 +58,14 @@ impl Region {
 const POWER: usize = 4;
 const REGIONS: [Region; 6] = [
     Region {
+        #[cfg(feature = "dev-tools")]
         name: "bus",
         zones: &["zone.pri", "zone.station_ext"],
         exploder: 200,
         thunder: [-6909., 4531., 396.],
     },
     Region {
+        #[cfg(feature = "dev-tools")]
         name: "diner",
         zones: &[
             "zone.roadside_west",
@@ -75,24 +78,28 @@ const REGIONS: [Region; 6] = [
         thunder: [-5239., -6842., 457.],
     },
     Region {
+        #[cfg(feature = "dev-tools")]
         name: "farm",
         zones: &["zone.far", "zone.far_ext", "zone.brn", "zone.farm_house"],
         exploder: 230,
         thunder: [7954., -5799., 582.],
     },
     Region {
+        #[cfg(feature = "dev-tools")]
         name: "cornfield",
         zones: &["zone.amb_cornfield", "zone.cornfield_prototype"],
         exploder: 240,
         thunder: [10278., -662., 324.],
     },
     Region {
+        #[cfg(feature = "dev-tools")]
         name: "power",
         zones: &["zone.prr", "zone.pow", "zone.pcr", "zone.pow_warehouse"],
         exploder: 250,
         thunder: [10391., 7604., -70.],
     },
     Region {
+        #[cfg(feature = "dev-tools")]
         name: "town",
         zones: &[
             "zone.tow",

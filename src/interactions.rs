@@ -409,6 +409,17 @@ fn assemble(
             }
         }
         if let InteractionAction::Weapon { weapon, .. } = &source.action {
+            if definition.map != crate::maps::MapId::Origins {
+                let trigger = entity.id();
+                crate::maps::walls::place(
+                    &mut commands,
+                    &definition,
+                    &server,
+                    trigger,
+                    &source.placement.0,
+                );
+                continue;
+            }
             let scene = definition
                 .content
                 .weapons
@@ -1067,6 +1078,9 @@ pub(crate) fn interact(
                 crate::audio::SoundSource::attached(player_entity),
             );
             crate::audio::voice(&mut commands, "wall_buy", player_entity);
+            if definition.map != crate::maps::MapId::Origins {
+                crate::maps::walls::purchased(&mut commands, entity);
+            }
             None
         }
         Err(error) => Some(error),
