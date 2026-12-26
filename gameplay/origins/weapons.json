@@ -2976,6 +2976,7 @@
       },
       "attachments": {
         "defaultattachment": {
+          "ads_overlay": "ui.scope_overlay_ballista",
           "alternate": null,
           "ads_fov": [],
           "presentation": null,
@@ -7698,6 +7699,7 @@
           ]
         },
         "silencer": {
+          "ads_overlay": "ui.scope_overlay_dsr50",
           "alternate": null,
           "ads_fov": [],
           "presentation": "source.model.082ec40e19fc9c2b4e2c64ff.lod0",
@@ -7718,6 +7720,7 @@
           "ads_zoom_fraction": null
         },
         "vzoom": {
+          "ads_overlay": "ui.scope_overlay_vzoom",
           "alternate": null,
           "ads_fov": [
             11.27814157300883,
@@ -71833,6 +71836,42 @@
     }
   ],
   "ui_assets": [
+    {
+      "id": "ui.scope_overlay_ballista",
+      "path": "images/scope_overlay_ballista_1024.ktx2",
+      "material": "scope_overlay_ballista",
+      "sampler": {
+        "clampU": true,
+        "clampV": true,
+        "clampW": true,
+        "filter": "linear",
+        "mipMap": "disabled"
+      }
+    },
+    {
+      "id": "ui.scope_overlay_dsr50",
+      "path": "images/scope_overlay_dsr50_1024.ktx2",
+      "material": "scope_overlay_dsr50",
+      "sampler": {
+        "clampU": true,
+        "clampV": true,
+        "clampW": true,
+        "filter": "linear",
+        "mipMap": "disabled"
+      }
+    },
+    {
+      "id": "ui.scope_overlay_vzoom",
+      "path": "images/scope_overlay_vzoom_1024.ktx2",
+      "material": "scope_overlay_vzoom",
+      "sampler": {
+        "clampU": true,
+        "clampV": true,
+        "clampW": true,
+        "filter": "linear",
+        "mipMap": "disabled"
+      }
+    },
     {
       "id": "ui.hud_flamethrower_reticle",
       "path": "ui/hud_flamethrower_reticle.svg"

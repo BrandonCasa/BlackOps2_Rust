@@ -19,6 +19,7 @@ pub(crate) mod camo;
 pub(crate) mod cues;
 pub(crate) mod locomotion;
 pub(crate) mod offhand;
+mod scope;
 mod source_units;
 pub struct PresentationPlugin;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -120,6 +121,7 @@ impl Rig {
 impl Plugin for PresentationPlugin {
     fn build(&self, app: &mut App) {
         camo::install(app);
+        scope::install(app);
 
         source_units::install(app);
         locomotion::install(app);
