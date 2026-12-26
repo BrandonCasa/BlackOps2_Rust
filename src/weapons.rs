@@ -48,6 +48,38 @@ impl OwnedWeapon {
         }
     }
 }
+
+// Account for accumulated subtraction error at fixed-step boundaries.
+const SWITCH_EPSILON: f32 = 0.00001;
+
+#[test]
+fn weapon_swap_completes_each_raise_and_drop_on_its_authored_tick() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let mut inventory = WeaponInventory::default();
+    for name in ["weapon.dsr50_zm", "weapon.ray_gun_zm"] {
+        let weapon = weapons.iter().find(|w| w.id.0 == name).unwrap();
+        let slot = inventory.grant(weapon).unwrap();
+        inventory.slots[slot].as_mut().unwrap().raised = true;
+    }
+    for (target, drop_ticks, raise_ticks) in [(1, 45, 48), (0, 48, 45)] {
+        inventory.select(target, &weapons).unwrap();
+        for tick in 1..=drop_ticks {
+            inventory.tick(1. / 60., WeaponIntent::default(), &weapons);
+            assert_eq!(inventory.active_slot() == target, tick == drop_ticks);
+        }
+        for tick in 1..=raise_ticks {
+            assert!(matches!(inventory.action, WeaponAction::Equipping { .. }));
+            inventory.tick(1. / 60., WeaponIntent::default(), &weapons);
+            assert_eq!(inventory.action == WeaponAction::Ready, tick == raise_ticks);
+        }
+    }
+}
+
 impl WeaponDefinition {
     fn upgraded_staff(&self) -> bool {
         self.id.0.starts_with("weapon.staff_") && self.id.0.contains("_upgraded")
@@ -2108,7 +2140,7 @@ impl WeaponInventory {
                 if let Some(slot) = intent.slot {
                     self.pending.slot = (slot != self.active).then_some(slot);
                 }
-                if remaining > dt {
+                if remaining > dt + SWITCH_EPSILON {
                     self.action = WeaponAction::Equipping {
                         remaining: remaining - dt,
                         duration,
@@ -2127,7 +2159,7 @@ impl WeaponInventory {
                 // Retarget the in-progress drop without restarting its timer.
                 // A missing target means a staff mode change, handled separately.
                 let target = target.map(|slot| intent.slot.unwrap_or(slot));
-                if remaining > dt {
+                if remaining > dt + SWITCH_EPSILON {
                     self.action = WeaponAction::Unequipping {
                         remaining: remaining - dt,
                         duration,
