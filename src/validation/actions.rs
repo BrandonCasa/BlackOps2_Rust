@@ -157,9 +157,16 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
         }
         Command::Abort => {
             pause(world);
+            if state == GameState::Paused {
+                // Step or Resume may already have queued Playing this frame.
+                world.resource_mut::<NextState<GameState>>().reset();
+            }
             super::cancel_opportunities(world);
             let mut c = world.resource_mut::<Controller>();
             c.aborted = true;
+            c.step = None;
+            c.step_frame = false;
+            c.suspended = None;
             c.controls.clear();
             c.queue.clear();
             c.active = None;
@@ -436,6 +443,43 @@ fn loadout_is_atomic_and_uses_the_playable_weapon_and_attachment() {
     let inventory = world.get::<WeaponInventory>(owner).unwrap();
     assert_eq!(inventory.owned().count(), 1);
     assert_eq!(inventory.attachment(), "defaultattachment");
+}
+
+#[test]
+fn abort_disarms_pending_step() {
+    use crate::input::{Actions, ControlSettings, GameInput, menu::ControlMenu};
+    let mut app = App::new();
+    app.add_plugins((bevy::input::InputPlugin, bevy::time::TimePlugin))
+        .init_resource::<Actions>()
+        .init_resource::<ControlSettings>()
+        .init_resource::<ControlMenu>()
+        .init_resource::<GameInput>()
+        .init_resource::<NextState<GameState>>()
+        .insert_resource(State::new(GameState::Paused));
+    let world = app.world_mut();
+    let mut controller = Controller::new(0, default());
+    controller.paused = true;
+    controller.session = Some(1);
+    world.insert_resource(controller);
+    for (id, action) in [(1, Command::Step), (2, Command::Abort)] {
+        execute(
+            world,
+            &Request {
+                session: 1,
+                id,
+                label: default(),
+                action,
+            },
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        world.resource::<NextState<GameState>>(),
+        NextState::Unchanged
+    ));
+    let controller = world.resource::<Controller>();
+    assert!(!controller.stepping());
+    assert!(controller.step.is_none());
 }
 
 fn start_at(world: &mut World, name: &str) -> Result<(), String> {
