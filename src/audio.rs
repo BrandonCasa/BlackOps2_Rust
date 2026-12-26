@@ -440,6 +440,15 @@ pub enum SoundSource {
     Entity { entity: Entity, offset: Vec3 },
 }
 impl SoundSource {
+    fn same_emitter(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::World(a), Self::World(b)) => a == b,
+            (Self::Entity { entity: a, .. }, Self::Entity { entity: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+
+    // A compact native key seeds variation. It is not unique across emitters.
     fn key(self) -> u32 {
         match self {
             Self::World(_) => 0xfff,
@@ -894,7 +903,7 @@ pub(crate) struct RetiringSound;
 struct NativeVoice<'a> {
     entity: Entity,
     alias: &'a str,
-    source: u32,
+    source: SoundSource,
     priority: f32,
     started: f32,
     frame: u64,
@@ -931,6 +940,27 @@ fn native_limit(
         _ => Err(()),
     }
 }
+#[test]
+fn simultaneous_footsteps_at_different_points_do_not_share_an_entity_limit() {
+    let left = SoundSource::World(Vec3::NEG_X);
+    let right = SoundSource::World(Vec3::X);
+    assert_eq!(left.key(), right.key());
+    assert!(!left.same_emitter(right));
+    assert!(left.same_emitter(left));
+
+    let a = Entity::from_raw_u32(1).unwrap();
+    let b = Entity::from_raw_u32(4097).unwrap();
+    let source = SoundSource::attached(a);
+    let other = SoundSource::attached(b);
+    assert_eq!(source.key(), other.key());
+    assert!(!source.same_emitter(other));
+    assert!(source.same_emitter(SoundSource::Entity {
+        entity: a,
+        offset: Vec3::Y
+    }));
+    assert!(!source.same_emitter(right));
+}
+
 pub struct GameAudioPlugin;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AudioPlayback;
@@ -1064,7 +1094,7 @@ fn play(
         native_voices.push(NativeVoice {
             entity,
             alias: &sound.alias,
-            source: sound.source.key(),
+            source: sound.source,
             priority: sound.priority,
             started: sound.started,
             frame: sound.frame,
@@ -1246,7 +1276,7 @@ fn play(
                 .iter()
                 .filter(|voice| {
                     voice.alias == alias_name.as_str()
-                        && (!per_entity || voice.source == request.source.key())
+                        && (!per_entity || voice.source.same_emitter(request.source))
                         && !victims.contains(&voice.entity)
                 })
                 .collect::<Vec<_>>();
@@ -1276,7 +1306,7 @@ fn play(
             victims.extend(
                 native_voices
                     .iter()
-                    .filter(|voice| voice.voice_limit && voice.source == request.source.key())
+                    .filter(|voice| voice.voice_limit && voice.source.same_emitter(request.source))
                     .map(|voice| voice.entity),
             );
         }
@@ -1348,7 +1378,7 @@ fn play(
         native_voices.push(NativeVoice {
             entity,
             alias: alias_name,
-            source: request.source.key(),
+            source: request.source,
             priority,
             started: mixer.clock,
             frame: mixer.native_frame,
