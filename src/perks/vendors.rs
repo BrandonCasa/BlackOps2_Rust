@@ -127,7 +127,6 @@ impl Plugin for VendorPlugin {
             PostUpdate,
             ball_visibility
                 .in_set(crate::animation::AnimationPoseModifiers)
-                .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(in_state(GameState::Playing)),
         );
     }

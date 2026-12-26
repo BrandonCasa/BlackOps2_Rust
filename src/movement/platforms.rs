@@ -102,6 +102,7 @@ pub(crate) fn carry(
         With<Player>,
     >,
     slide: MoveAndSlide,
+    sensors: crate::environment::SceneSensors,
 ) {
     for (entity, health, collider, mut pose, mut support) in &mut players {
         if !matches!(health.state(), LifeState::Standing | LifeState::Downed) {
@@ -130,7 +131,7 @@ pub(crate) fn carry(
             displacement / time.delta_secs().max(0.00001),
             time.delta(),
             &MoveAndSlideConfig::default(),
-            &crate::environment::player_solids([entity, platform]),
+            &crate::environment::player_solids([entity, platform].into_iter().chain(&sensors)),
             |_| MoveAndSlideHitResponse::Accept,
         );
         if result
@@ -147,6 +148,7 @@ pub(crate) fn carry(
 
 fn track(
     query: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     platforms: Query<&Transform, (With<MovingPlatform>, Without<Player>)>,
     mut players: Query<(Entity, &Player, &Collider, &Transform, &mut PlatformSupport)>,
 ) {
@@ -166,7 +168,7 @@ fn track(
             Quat::IDENTITY,
             Dir3::NEG_Y,
             &ShapeCastConfig::from_max_distance(0.3),
-            &crate::environment::player_solids([entity]),
+            &crate::environment::player_solids(std::iter::once(entity).chain(&sensors)),
         );
         let Some((hit, platform)) =
             hit.and_then(|hit| platforms.get(hit.entity).ok().map(|pose| (hit, pose)))

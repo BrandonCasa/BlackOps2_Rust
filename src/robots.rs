@@ -290,9 +290,7 @@ impl Plugin for RobotPlugin {
             .add_observer(ready)
             .add_systems(
                 PostUpdate,
-                follow_sockets
-                    .in_set(crate::animation::AnimationPoseModifiers)
-                    .before(bevy::transform::TransformSystems::Propagate),
+                follow_sockets.in_set(crate::animation::AnimationPoseModifiers),
             )
             .add_systems(
                 OnEnter(GameState::StartingSession),
@@ -1422,6 +1420,7 @@ fn purge(
 }
 fn select_landing(
     spatial: &SpatialQuery,
+    sensors: &crate::environment::SceneSensors,
     owner: Entity,
     player: &Player,
     occupancy: &Occupancy,
@@ -1429,7 +1428,7 @@ fn select_landing(
     game: &GameDefinition,
 ) -> Option<Vec3> {
     let shape = crate::player::capsule(game.tuning.radius, player.height);
-    let filter = crate::environment::player_solids([owner]);
+    let filter = crate::environment::player_solids(std::iter::once(owner).chain(sensors));
     let clear = |feet: Vec3| {
         !reservations
             .iter()
@@ -1496,6 +1495,7 @@ fn transit(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     mut robots: ResMut<Robots>,
     mut players: Query<(
         Entity,
@@ -1686,6 +1686,7 @@ fn transit(
             TransitPhase::Landing => {
                 if let Some(point) = select_landing(
                     &spatial,
+                    &sensors,
                     owner,
                     &player,
                     &travel.occupancy,

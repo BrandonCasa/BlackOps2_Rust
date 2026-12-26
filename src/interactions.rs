@@ -56,6 +56,7 @@ pub(crate) struct InteractionSearch {
     pub owner: Entity,
     pub eye: Vec3,
     pub forward: Vec3,
+    sight: SpatialQueryFilter,
     locked: Option<Entity>,
     // Selection systems share the view and keep one winner per worker.
     offers: bevy::utils::Parallel<Option<Offer>>,
@@ -73,6 +74,7 @@ impl Default for InteractionSearch {
             owner: Entity::PLACEHOLDER,
             eye: Vec3::ZERO,
             forward: Vec3::ZERO,
+            sight: crate::environment::solids([]),
             locked: None,
             offers: default(),
         }
@@ -137,7 +139,7 @@ impl InteractionSearch {
                     direction,
                     (distance - margin).max(0.),
                     true,
-                    &crate::environment::solids([self.owner]),
+                    &self.sight,
                 )
                 .is_some()
         {
@@ -150,6 +152,7 @@ impl InteractionSearch {
 fn begin_search(
     mut search: ResMut<InteractionSearch>,
     input: Res<GameInput>,
+    sensors: crate::environment::SceneSensors,
     players: Query<(
         Entity,
         &Player,
@@ -169,6 +172,9 @@ fn begin_search(
         return;
     }
     search.owner = owner;
+    let excluded = &mut search.sight.excluded_entities;
+    excluded.clear();
+    excluded.extend(std::iter::once(owner).chain(&sensors));
     search.eye = player.eye(body);
     search.forward = feedback.aim_rotation(player) * Vec3::NEG_Z;
 }
@@ -214,8 +220,12 @@ impl Plugin for InteractionPlugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    begin_search.after(GameStep::Movement).before(SelectInteraction),
-                    resolve_focus.after(SelectInteraction).before(GameStep::Interactions),
+                    begin_search
+                        .after(GameStep::Movement)
+                        .before(SelectInteraction),
+                    resolve_focus
+                        .after(SelectInteraction)
+                        .before(GameStep::Interactions),
                 )
                     .run_if(in_state(GameState::Playing)),
             )
@@ -318,15 +328,21 @@ fn assemble(
             continue;
         };
         let door_triggers = match &source.action {
-            InteractionAction::Door { connection, .. } if source.source_trigger.is_none() => definition
-                .environment
-                .triggers
-                .iter()
-                .filter(|trigger| {
-                    native_door_connection(&trigger.source, &definition.access.flag_links, connection)
-                })
-                .map(|trigger| trigger.id.clone())
-                .collect(),
+            InteractionAction::Door { connection, .. } if source.source_trigger.is_none() => {
+                definition
+                    .environment
+                    .triggers
+                    .iter()
+                    .filter(|trigger| {
+                        native_door_connection(
+                            &trigger.source,
+                            &definition.access.flag_links,
+                            connection,
+                        )
+                    })
+                    .map(|trigger| trigger.id.clone())
+                    .collect()
+            }
             _ => Vec::new(),
         };
         let mut entity = commands.spawn((
@@ -467,7 +483,10 @@ fn solo_wall_discounts_keep_the_box_b23r_refill_price() {
         if index == 1 {
             assert!(base.ammo_group.is_some());
             assert_eq!(base.ammo_group, extended.ammo_group);
-            assert_eq!(regular_wall_ammo_price(*ammo_price, Some(extended)), Some(500));
+            assert_eq!(
+                regular_wall_ammo_price(*ammo_price, Some(extended)),
+                Some(500)
+            );
         }
         sites[index] += 1;
     }
@@ -516,21 +535,27 @@ fn select_interaction(
             InteractionAction::Quest { .. } | InteractionAction::Pickup { .. } => continue,
             InteractionAction::Barrier { barrier } => {
                 if barriers.repairable(barrier)
-                    && barrier_contacts.iter().any(|e| repair_triggers.get(*e).is_ok_and(|t| t.0 == *barrier))
+                    && barrier_contacts
+                        .iter()
+                        .any(|e| repair_triggers.get(*e).is_ok_and(|t| t.0 == *barrier))
                 {
                     let score = search.score(transform.translation);
                     search.offer(entity, score, source.hidden_prompt);
                 }
                 continue;
             }
-            InteractionAction::Generator { generator } if !generators.available(generator) => continue,
+            InteractionAction::Generator { generator } if !generators.available(generator) => {
+                continue;
+            }
             InteractionAction::Door { connection, .. } if access.opened(connection) => continue,
             InteractionAction::Perk { perk } => {
                 let Some(profile) = definition.content.perks.iter().find(|p| p.id == *perk) else {
                     continue;
                 };
                 if *perk == definition.solo_revive.perk {
-                    if perks.solo_charges > 0 || perks.solo_purchases >= definition.solo_revive.maximum_purchases {
+                    if perks.solo_charges > 0
+                        || perks.solo_purchases >= definition.solo_revive.maximum_purchases
+                    {
                         continue;
                     }
                 } else if !profile.has_supported_effect() || perks.owned.contains(perk) {
@@ -539,7 +564,9 @@ fn select_interaction(
             }
             _ => {}
         }
-        if source.source_trigger.is_some() || matches!(source.action, InteractionAction::Door { .. }) {
+        if source.source_trigger.is_some()
+            || matches!(source.action, InteractionAction::Door { .. })
+        {
             for (trigger, native, shape, pose, state) in &native_triggers {
                 if !source.source_trigger.as_ref().map_or_else(
                     || usable.door_triggers.contains(&native.0),
@@ -547,14 +574,22 @@ fn select_interaction(
                 ) {
                     continue;
                 }
-                let excluded = std::iter::once(player_entity).chain(
+                let excluded = search.sight.excluded_entities.iter().copied().chain(
                     door_blockers.iter().filter_map(|(e, blocker)| {
                         matches!(&source.action, InteractionAction::Door { connection, .. } if blocker.0 == *connection)
                             .then_some(e)
                     }),
                 );
                 if let Some(score) = crate::environment::support::use_candidate(
-                    trigger, shape, pose, state, &query, excluded, mode.0, origin, forward,
+                    trigger,
+                    shape,
+                    pose,
+                    state,
+                    &query,
+                    excluded,
+                    mode.0,
+                    origin,
+                    forward,
                     matches!(source.action, InteractionAction::Generator { .. }),
                     definition.tuning.use_radius,
                 ) {
@@ -568,7 +603,9 @@ fn select_interaction(
         }
         let endpoint = match source.action {
             InteractionAction::Generator { .. } => {
-                if origin.distance(transform.translation + Vec3::Y * source.reach * 0.5) > source.reach {
+                if origin.distance(transform.translation + Vec3::Y * source.reach * 0.5)
+                    > source.reach
+                {
                     continue;
                 }
                 crate::generators::use_point(transform.translation, origin, source.reach)
@@ -623,9 +660,10 @@ pub(crate) fn interact(
 ) {
     let use_key = settings.label(crate::input::Action::Interact);
     let selected = focus.target.and_then(|e| targets.get(e).ok());
-    let repairing = input.use_held && selected.is_some_and(|(_, usable, _)| {
-        matches!(usable.source.action, InteractionAction::Barrier { .. })
-    });
+    let repairing = input.use_held
+        && selected.is_some_and(|(_, usable, _)| {
+            matches!(usable.source.action, InteractionAction::Barrier { .. })
+        });
     let barrier_use_held = barriers.update_use(repairing, time.delta_secs());
     let Ok((
         player_entity,
@@ -924,7 +962,12 @@ pub(crate) fn interact(
     });
     let ammo_price = &regular_wall_ammo_price(*ammo_price, owned_variant);
     let owned = owned_variant.is_some();
-    let cost = wall_cost(*price, *ammo_price, weapon.throwable.is_some(), owned_variant);
+    let cost = wall_cost(
+        *price,
+        *ammo_price,
+        weapon.throwable.is_some(),
+        owned_variant,
+    );
     focus.prompt = if usable.source.hidden_prompt {
         String::new()
     } else {
@@ -1046,6 +1089,68 @@ fn native_door_connection(
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+
+    #[test]
+    fn interaction_sight_ignores_scene_triggers_until_they_become_solid() {
+        use crate::environment::SceneSensor;
+        use crate::life::PlayerLethalPolicy;
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            AssetPlugin::default(),
+            bevy::mesh::MeshPlugin,
+            PhysicsPlugins::new(PostUpdate),
+        ))
+        .init_resource::<InteractionSearch>()
+        .init_resource::<GameInput>()
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(16),
+        ))
+        .add_systems(Update, begin_search);
+        app.finish();
+        app.world_mut().spawn((
+            Player {
+                yaw: 0.,
+                pitch: 0.,
+                velocity: Vec3::ZERO,
+                height: 2.,
+                grounded: true,
+                crouched: false,
+                prone: false,
+                eye_height: 1.,
+            },
+            Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
+            Collider::cuboid(0.5, 2., 0.5),
+            Transform::IDENTITY,
+        ));
+        let trigger = app
+            .world_mut()
+            .spawn((
+                SceneSensor,
+                RigidBody::Static,
+                Collider::cuboid(1., 2., 0.5),
+                Transform::from_xyz(0., 0., -1.),
+            ))
+            .id();
+        let visible = |app: &mut App| {
+            app.update();
+            app.world_mut()
+                .run_system_once(|search: Res<InteractionSearch>, query: SpatialQuery| {
+                    search.visible(&query, Vec3::NEG_Z * 2., 3., 0.8, 0.1)
+                })
+                .unwrap()
+                .is_some()
+        };
+        app.update();
+        assert!(visible(&mut app));
+        app.world_mut()
+            .entity_mut(trigger)
+            .remove::<(SceneSensor, Sensor)>();
+        assert!(!visible(&mut app));
+    }
 
     #[test]
     fn concurrent_offers_preserve_priority_ties_and_trigger_identity() {

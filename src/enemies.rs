@@ -961,8 +961,7 @@ impl Plugin for EnemyPlugin {
                     follow_sockets,
                 )
                     .chain()
-                    .in_set(crate::animation::AnimationPoseModifiers)
-                    .before(bevy::transform::TransformSystems::Propagate),
+                    .in_set(crate::animation::AnimationPoseModifiers),
             )
             .add_observer(ready);
     }
@@ -1125,12 +1124,8 @@ pub(crate) fn lifecycle(
     mut impacts: ResMut<crate::damage::DamageQueue>,
     mut barriers: ResMut<crate::barriers::Barriers>,
     goals: Query<(&EnemyGoal, Option<&crate::buildables::ShieldAggro>)>,
-    #[cfg(feature = "renzora")] sensors: crate::environment::SceneSensors,
+    sensors: crate::environment::SceneSensors,
 ) {
-    #[cfg(feature = "renzora")]
-    let triggers = || sensors.iter();
-    #[cfg(not(feature = "renzora"))]
-    let triggers = std::iter::empty::<Entity>;
     let mut pending_landings = PendingLandings::default();
     let (effects, mut session) = effects;
     let (player_entity, player_transform, health, player_state) = player.into_inner();
@@ -1150,8 +1145,8 @@ pub(crate) fn lifecycle(
             positions.push((entity, pose.translation));
         }
     }
-    let sight_filter = crate::environment::solids(triggers());
-    let mut actor_filter = crate::environment::actor_solids(triggers());
+    let sight_filter = crate::environment::solids(&sensors);
+    let mut actor_filter = crate::environment::actor_solids(&sensors);
     let mut previous_body = None;
     for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
         &mut enemies
@@ -1198,7 +1193,7 @@ pub(crate) fn lifecycle(
                     half_height,
                     &actor_filter,
                     &crate::environment::actor_solids(
-                        [entity, player_entity].into_iter().chain(triggers()),
+                        [entity, player_entity].into_iter().chain(&sensors),
                     ),
                     &navigation,
                     &access,
@@ -1730,7 +1725,7 @@ pub(crate) fn lifecycle(
                             [entity, player_entity]
                                 .into_iter()
                                 .chain(positions.iter().map(|(e, _)| *e))
-                                .chain(triggers()),
+                                .chain(&sensors),
                         );
                         crate::navigation::blocked_walk_turn(
                             &query,
@@ -1937,7 +1932,7 @@ pub(crate) fn lifecycle(
                             [entity, player_entity]
                                 .into_iter()
                                 .chain(positions.iter().map(|(other, _)| *other))
-                                .chain(triggers()),
+                                .chain(&sensors),
                         );
                         motion.ground_endpoints(
                             transform.translation,

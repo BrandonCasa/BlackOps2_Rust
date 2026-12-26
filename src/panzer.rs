@@ -133,11 +133,12 @@ impl PanzerAnimations {
         target: Vec3,
         access: &crate::access::ZoneAccess,
         query: &SpatialQuery,
+        sensors: &crate::environment::SceneSensors,
         game: &GameDefinition,
         available: impl Fn(usize) -> bool,
     ) -> Option<(usize, Transform)> {
         let hull = Collider::capsule(0.5, 1.4);
-        let filter = crate::environment::actor_solids([]);
+        let filter = crate::environment::actor_solids(sensors);
         let center = Vec3::Y * 1.2;
         let mut nearest = None;
         let mut best = f32::INFINITY;
@@ -764,6 +765,7 @@ fn schedule(
     access: Res<crate::access::ZoneAccess>,
     zone: Res<crate::access::CurrentZone>,
     query: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     players: Query<&Transform, With<Player>>,
     panzers: Query<&Vitality, With<Panzer>>,
     mut rounds: MessageReader<crate::rounds::RoundStarted>,
@@ -805,13 +807,11 @@ fn schedule(
     let Ok(player) = players.single() else {
         return;
     };
-    let Some((index, spawn_point)) = animations.landing(
-        player.translation,
-        &access,
-        &query,
-        &game,
-        |i| !waves.used.contains(&i),
-    ) else {
+    let Some((index, spawn_point)) =
+        animations.landing(player.translation, &access, &query, &sensors, &game, |i| {
+            !waves.used.contains(&i)
+        })
+    else {
         waves.timer = 0.5;
         return;
     };
@@ -901,7 +901,7 @@ fn clear_capture(
 fn behavior(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    query: SpatialQuery,
+    (query, sensors): (SpatialQuery, crate::environment::SceneSensors),
     slide: MoveAndSlide,
     mut panzers: Query<
         (
@@ -1392,6 +1392,7 @@ fn behavior(
                         player_pose.translation,
                         &access,
                         &query,
+                        &sensors,
                         &game,
                         |i| {
                             i != index
@@ -1428,7 +1429,7 @@ fn behavior(
                     d,
                     distance,
                     true,
-                    &crate::environment::solids([entity, owner]),
+                    &crate::environment::solids([entity, owner].into_iter().chain(&sensors)),
                 )
                 .is_none()
         });
@@ -1620,7 +1621,7 @@ fn behavior(
                         pose.translation,
                         velocity - Vec3::Y * 2.,
                         time.delta(),
-                        &crate::environment::actor_solids([entity]),
+                        &crate::environment::actor_solids(std::iter::once(entity).chain(&sensors)),
                     );
                     if path_check {
                         if result.position.xz().distance_squared(feet.xz()) < 0.000001 {
@@ -1741,7 +1742,7 @@ fn behavior(
                         Quat::IDENTITY,
                         d,
                         &ShapeCastConfig::from_max_distance(step.length()),
-                        &crate::environment::solids([entity]),
+                        &crate::environment::solids(std::iter::once(entity).chain(&sensors)),
                     )
                 });
                 let contact = blocker.is_some_and(|hit| hit.entity == owner)
@@ -1767,7 +1768,9 @@ fn behavior(
                             game.tuning.radius,
                             game.tuning.standing_height,
                             &slide,
-                            &crate::environment::player_solids([owner]),
+                            &crate::environment::player_solids(
+                                std::iter::once(owner).chain(&sensors),
+                            ),
                         ) {
                             commands.entity(owner).insert(shape);
                         }
@@ -1846,7 +1849,9 @@ fn behavior(
                         velocity,
                         time.delta(),
                         &MoveAndSlideConfig::default(),
-                        &crate::environment::player_solids([owner, entity]),
+                        &crate::environment::player_solids(
+                            [owner, entity].into_iter().chain(&sensors),
+                        ),
                         |_| MoveAndSlideHitResponse::Accept,
                     );
                     player_pose.translation = result.position;

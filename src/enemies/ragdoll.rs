@@ -1,6 +1,8 @@
 use super::{ActorRig, ClientRagdollRequested, Zombie};
-use crate::animation::BlendGraphHandle;
-use crate::{GameState, assets::GameDefinition, origins::content::RagdollJointKind};
+use crate::{
+    GameState, animation::BlendGraphHandle, assets::GameDefinition,
+    origins::content::RagdollJointKind,
+};
 use avian3d::dynamics::joints::{JointBasis, joint_graph::JointGraphChange};
 use avian3d::prelude::*;
 use bevy::{animation::AnimatedBy, prelude::*};
@@ -65,26 +67,16 @@ struct ClientPhysicsClock {
     delta: Duration,
 }
 impl ClientPhysicsClock {
-    fn advance(
-        &mut self,
-        elapsed: Option<Duration>,
-        active: bool,
-        paused: bool,
-        speed: f64,
-    ) -> Duration {
-        self.delta = Duration::ZERO;
-        if !active {
-            self.previous = None;
-        } else if paused {
-            self.previous = elapsed;
-        } else if let Some(elapsed) = elapsed {
-            let previous = self.previous.unwrap_or_default();
-            self.previous = Some(elapsed);
-            self.delta = elapsed
+    fn advance(&mut self, elapsed: Duration, active: bool, paused: bool, speed: f64) {
+        let previous = self.previous.unwrap_or_default();
+        self.previous = active.then_some(elapsed);
+        self.delta = if active && !paused {
+            elapsed
                 .saturating_sub(previous)
-                .min(Duration::from_millis(100).mul_f64(speed));
-        }
-        self.delta
+                .min(Duration::from_millis(100).mul_f64(speed))
+        } else {
+            Duration::ZERO
+        };
     }
 }
 #[derive(SystemSet, Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -118,39 +110,38 @@ fn client_clock(
             | GameState::GameOver
             | GameState::Ending
     );
-    let delta = clock.advance(
-        Some(source.elapsed(&time)),
+    let elapsed = source.elapsed(&time);
+    clock.advance(
+        elapsed,
         active,
         **state == GameState::Paused,
         time.relative_speed_f64(),
     );
     #[cfg(feature = "dev-tools")]
-    let delta = if controller.as_ref().is_some_and(|c| c.stepping()) {
-        clock.previous = Some(source.elapsed(&time));
+    if controller.as_ref().is_some_and(|c| c.stepping()) {
+        clock.previous = Some(elapsed);
         clock.delta = fixed.timestep();
-        clock.delta
-    } else {
-        delta
-    };
+    }
     // All Avian bodies share this solver clock, including during accelerated validation.
     #[cfg(feature = "renzora")]
-    let (delta, base) = {
+    let base = {
         // Keep sampling the session above while Renzora holds a load or
         // pauses simulation. Releasing it must not replay the held time.
         clock.delta = if settings.is_running() {
-            delta.mul_f64(f64::from(settings.time_scale.max(0.)))
+            clock.delta.mul_f64(f64::from(settings.time_scale.max(0.)))
         } else {
             Duration::ZERO
         };
-        (clock.delta, settings.substeps.max(1))
+        settings.substeps.max(1)
     };
     #[cfg(not(feature = "renzora"))]
     let base = *configured.get_or_insert(count.0);
+    let delta = clock.delta;
     let steps = if moving.is_empty() || delta.is_zero() {
         base
     } else {
         let rate = 60. * base as f64 / time.relative_speed_f64().max(1.);
-        ((delta.as_secs_f64() * rate - 1e-5).ceil() as u32).clamp(3, (base * 2).max(3))
+        ((delta.as_secs_f64() * rate - 1e-5).ceil() as u32).clamp(3, base.saturating_mul(2).max(3))
     };
     if steps != count.0 {
         count.0 = steps;
@@ -229,7 +220,8 @@ pub(crate) struct Limb {
 impl Limb {
     // Include rotation at the scale of the bone so a swinging foot can release the pose.
     fn motion_squared(&self, linear: Vec3, angular: Vec3) -> f32 {
-        linear.length_squared() + angular.length_squared() * (self.length * 0.5 + self.radius).powi(2)
+        linear.length_squared()
+            + angular.length_squared() * (self.length * 0.5 + self.radius).powi(2)
     }
 }
 
