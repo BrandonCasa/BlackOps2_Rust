@@ -76,6 +76,10 @@ pub struct FrontendPlugin;
 
 impl Plugin for FrontendPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            crate::session::clear::<FrontendAction>,
+        );
         app.init_resource::<Difficulty>()
             .init_resource::<FrontendSelection>()
             .add_message::<FrontendAction>()

@@ -69,7 +69,7 @@ def main():
     parser.add_argument("--assets", type=Path, default=REPO / "target/assets")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--build", action="store_true")
-    parser.add_argument("--background", action="store_true", help="Continue scripted play if the window loses focus")
+    parser.add_argument("--background", action="store_true", help="Render and capture without showing or focusing the game window")
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.setup_only and (args.start_at == "foundation" or args.until):
@@ -119,7 +119,9 @@ def main():
                    ORIGINS_VALIDATOR_SPEED=str(args.speed),
                    DISABLE_VULKAN_OW_OBS_CAPTURE="1", DISABLE_VK_LAYER_reshade_1="1")
         output = (report / "game.log").open("wb")
-        process = subprocess.Popen([str(exe), "--asset-root", str(assets)], cwd=REPO, env=env, stdout=output, stderr=subprocess.STDOUT)
+        flags = subprocess.CREATE_NO_WINDOW if args.background and os.name == "nt" else 0
+        process = subprocess.Popen([str(exe), "--asset-root", str(assets)], cwd=REPO, env=env,
+                                   stdout=output, stderr=subprocess.STDOUT, creationflags=flags)
         (report / "process.json").write_text(json.dumps({"pid": process.pid, "exe": str(exe), "port": args.port}), encoding="utf-8")
         client.beat_start()
         deadline = time.monotonic() + 600

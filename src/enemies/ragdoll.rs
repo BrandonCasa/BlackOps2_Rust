@@ -14,21 +14,41 @@ pub(crate) mod motion;
 use motion::{JointDrive, Stumble, variation};
 
 const RAGDOLL_ACTIVE_SECONDS: f32 = 0.65;
+const RELEASE_SPEED_SQUARED: f32 = 0.20 * 0.20;
 
 pub(super) fn handoff_time(clip: &crate::origins::content::AnimationDefinition) -> f32 {
-    if let Some(note) = clip
-        .notifications
+    // Death clips without a ragdoll marker run for 35% of their length.
+    clip.notifications
         .iter()
-        .find(|note| matches!(note.event.as_str(), "start_ragdoll" | "die"))
-    {
-        return note.seconds;
+        .find(|note| note.event == "start_ragdoll")
+        .map_or(clip.seconds * 0.35, |note| note.seconds)
+}
+#[test]
+fn unmarked_deaths_run_to_the_fallback_but_authored_handoffs_win() {
+    use crate::origins::content::AnimationDefinition;
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        animations: Vec<AnimationDefinition>,
     }
-    // Unmarked dazed clips first lower j_mainroot to knee height on these 30 Hz frames.
-    match clip.id.0.rsplit('.').next() {
-        Some("ch_dazed_a_death" | "ch_dazed_c_death") => 16. / 30.,
-        Some("ch_dazed_b_death") => 26. / 30.,
-        Some("ch_dazed_d_death") => 28. / 30.,
-        _ => 0.,
+    let catalog: Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/enemies.json"));
+    let handoff = |name: &str| {
+        handoff_time(
+            catalog
+                .animations
+                .iter()
+                .find(|a| a.id.0.rsplit('.').next() == Some(name))
+                .unwrap(),
+        )
+    };
+    for (name, seconds) in [
+        ("ai_zombie_crawl_death_v1", 41. / 30. * 0.35),
+        ("ai_zombie_crawl_death_v2", 1.2 * 0.35),
+        ("ch_dazed_a_death", 64. / 30. * 0.35),
+        ("ai_zombie_firestaff_death_collapse_a", 2.9),
+        ("ai_zombie_mech_death", 1.7),
+    ] {
+        assert!((handoff(name) - seconds).abs() < 0.0001, "{name}");
     }
 }
 
@@ -152,6 +172,14 @@ pub(crate) struct Limb {
     pub(crate) carried_mass: f32,
     head: bool,
 }
+
+impl Limb {
+    // Include rotation at the scale of the bone so a swinging foot can release the pose.
+    fn motion_squared(&self, linear: Vec3, angular: Vec3) -> f32 {
+        linear.length_squared() + angular.length_squared() * (self.length * 0.5 + self.radius).powi(2)
+    }
+}
+
 #[derive(Message, Clone, Copy)]
 pub(crate) struct RagdollExplosion {
     pub(crate) center: Vec3,
@@ -220,8 +248,15 @@ pub(crate) struct PhysicalRagdoll {
     bodies: Vec<Option<Entity>>,
     seconds: f32,
     active_seconds: f32,
+    supported: bool,
+    quiet_seconds: f32,
 }
 impl PhysicalRagdoll {
+    fn settling(&self) -> f32 {
+        // Ignore brief pauses, then relax before Avian's default 0.5 s sleep delay.
+        ((self.quiet_seconds - 0.10) / 0.30).clamp(0., 1.)
+    }
+
     #[cfg(feature = "dev-tools")]
     pub(crate) fn age(&self) -> f32 {
         self.seconds
@@ -230,6 +265,33 @@ impl PhysicalRagdoll {
     pub(crate) fn bodies(&self) -> impl Iterator<Item = Entity> + '_ {
         self.bodies.iter().flatten().copied()
     }
+
+    #[cfg(feature = "dev-tools")]
+    pub(crate) fn bone_bodies(&self) -> impl Iterator<Item = (usize, Entity)> + '_ {
+        self.bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(index, body)| Some((index, (*body)?)))
+    }
+}
+
+#[cfg(all(test, feature = "dev-tools"))]
+#[test]
+fn missing_limbs_keep_their_profile_slots_in_diagnostics() {
+    let mut world = World::new();
+    let pelvis = world.spawn_empty().id();
+    let knee = world.spawn_empty().id();
+    let body = PhysicalRagdoll {
+        bodies: vec![Some(pelvis), None, None, Some(knee), None],
+        seconds: 0.,
+        active_seconds: 0.,
+        supported: false,
+        quiet_seconds: 0.,
+    };
+    assert_eq!(
+        body.bone_bodies().collect::<Vec<_>>(),
+        [(0, pelvis), (3, knee)]
+    );
 }
 
 pub(crate) fn remove_living(world: &mut World, owner: Entity) {
@@ -305,7 +367,7 @@ pub(super) fn plugin(app: &mut App) {
         )
         .add_systems(
             PhysicsSchedule,
-            (align_hinges, motion::step, motion::resist)
+            (align_hinges, motion::step, motion::settle, motion::resist)
                 .chain()
                 .after(PhysicsStepSystems::NarrowPhase)
                 .before(PhysicsStepSystems::Solver)
@@ -555,6 +617,58 @@ fn sample_velocity(old: Transform, pose: Transform, elapsed: f32) -> (Vec3, Vec3
     )
 }
 
+// Cut skins can still carry the knee joint to deform the stump. Its
+// transform is valid, but the lower leg no longer supports the body.
+fn severed(wounds: &crate::combat_effects::Wounds, joint: &str) -> bool {
+    match joint {
+        "j_neck" => wounds.headless,
+        "j_knee_le" => wounds.lost_leg(true),
+        "j_knee_ri" => wounds.lost_leg(false),
+        _ => false,
+    }
+}
+
+#[test]
+fn amputations_keep_both_thighs_and_only_the_remaining_shins() {
+    use crate::combat_effects::{BodyGib, Wounds};
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        enemies: Vec<crate::origins::content::EnemyDefinition>,
+    }
+    let actors: Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/enemies.json"));
+    let profile = actors
+        .enemies
+        .iter()
+        .find(|e| e.id.0 == "enemy.zombie")
+        .unwrap()
+        .ragdoll
+        .as_ref()
+        .unwrap();
+    for (gib, left, right) in [
+        (BodyGib::LeftLeg, false, true),
+        (BodyGib::RightLeg, true, false),
+        (BodyGib::NoLegs, false, false),
+        (BodyGib::Guts, true, true),
+    ] {
+        let mut w = Wounds::default();
+        w.body_gib = Some(gib);
+        let kept: Vec<_> = profile
+            .bones
+            .iter()
+            .filter(|b| !severed(&w, &b.joint))
+            .map(|b| b.joint.as_str())
+            .collect();
+        assert!(
+            kept.contains(&"j_hip_le") && kept.contains(&"j_hip_ri") && kept.contains(&"j_neck")
+        );
+        assert_eq!(kept.contains(&"j_knee_le"), left);
+        assert_eq!(kept.contains(&"j_knee_ri"), right);
+        w.headless = true;
+        assert!(severed(&w, "j_neck"));
+    }
+}
+
 fn begin(
     mut commands: Commands,
     game: Res<GameDefinition>,
@@ -607,7 +721,7 @@ fn begin(
             .bones
             .iter()
             .map(|bone| {
-                if bone.joint == "j_neck" && wounds.is_some_and(|w| w.headless) {
+                if wounds.is_some_and(|w| severed(w, &bone.joint)) {
                     return None;
                 }
                 let &joint = primary
@@ -881,6 +995,8 @@ fn begin(
                 bodies,
                 seconds: 0.,
                 active_seconds: 0.,
+                supported: false,
+                quiet_seconds: 0.,
             });
     }
 }

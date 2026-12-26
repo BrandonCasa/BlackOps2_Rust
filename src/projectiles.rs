@@ -158,6 +158,10 @@ pub struct ProjectileImpact {
 pub struct ProjectilePlugin;
 impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            crate::session::clear::<ProjectileImpact>,
+        );
         app.add_message::<ProjectileImpact>().add_systems(
             FixedUpdate,
             (additional, launch_staff, flight, remote_revive)

@@ -534,6 +534,18 @@ impl EquipmentEvidence {
 pub struct EquipmentPlugin;
 impl Plugin for EquipmentPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (
+                |mut queue: ResMut<BlastQueue>| queue.0.clear(),
+                crate::session::reset::<crate::lures::Attractions>,
+            ),
+        );
+        app.add_systems(
+            OnEnter(crate::GameState::StartingSession),
+            crate::session::reset::<EquipmentEvidence>
+                .in_set(crate::session::SessionSetup::Prepare),
+        );
         crate::mines::install(app);
         crate::lures::install(app);
         app.init_resource::<BlastQueue>()

@@ -44,6 +44,23 @@ struct Edge {
     cost: f32,
     native: Option<NativeNegotiation>,
 }
+
+const TRAVERSAL_RADIUS_SQUARED: f32 = 0.8 * 0.8;
+// A native negotiation marker can be anywhere within a standing zombie's
+// 72-inch height. Its coordinates are not necessarily on the walking surface.
+const NATIVE_TRAVERSAL_HEIGHT: f32 = 72. * 0.0254;
+
+impl Edge {
+    fn at_start(&self, feet: Vec3, marker: Vec3) -> bool {
+        let offset = marker - feet;
+        if self.native.is_some() && (0.0..=NATIVE_TRAVERSAL_HEIGHT).contains(&offset.y) {
+            offset.xz().length_squared() <= TRAVERSAL_RADIUS_SQUARED
+        } else {
+            offset.length_squared() <= TRAVERSAL_RADIUS_SQUARED
+        }
+    }
+}
+
 pub struct TraversalStep {
     pub start: Vec3,
     pub end: Vec3,
@@ -110,6 +127,49 @@ impl Ord for Work {
             .then_with(|| other.node.cmp(&self.node))
     }
 }
+#[test]
+fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut world = World::new();
+    world.insert_resource(game);
+    world.init_resource::<Navigation>();
+    world.run_system_once(reset).unwrap();
+    let mut nav = world.resource_mut::<Navigation>();
+    let mut access = ZoneAccess::default();
+    access
+        .reachable
+        .extend(nav.nodes.iter().map(|n| n.zone.clone()));
+
+    // Floor elevations at the bunker and chamber jumps and the east and
+    // west scaffold approaches to the Pack-a-Punch walkways.
+    for (from, to, floor_y, alias) in [
+        (2162, 2161, -5.2832, "zm_jump_down_127"),
+        (1617, 1616, -7.2136, "zm_jump_down_96"),
+        (624, 625, 7.2644, "zm_scaffold_72"),
+        (630, 631, 7.3152, "zm_scaffold_72"),
+    ] {
+        let marker = nav.nodes[from].point;
+        let landing = nav.nodes[to].point;
+        let feet = marker.with_y(floor_y);
+        assert!(marker.distance(feet) > 0.8);
+        assert_eq!(nav.destination(feet, landing, &access), landing);
+        let step = nav.traversal(feet, landing, &access).unwrap();
+        assert_eq!(step.alias, alias);
+        assert_eq!(step.start, marker);
+        assert_eq!(step.end, landing);
+        assert!(nav.traversal(feet + Vec3::Z, landing, &access).is_none());
+        assert!(
+            nav.traversal(marker - Vec3::Y * 3., landing, &access)
+                .is_none()
+        );
+        nav.chamber_blocked.insert((from, to));
+        assert!(nav.traversal(feet, landing, &access).is_none());
+    }
+}
+
 impl Navigation {
     fn mark_exterior_approaches(&mut self) {
         // One-way drops make incoming and outgoing window paths asymmetric.
@@ -278,7 +338,14 @@ impl Navigation {
                 }
                 let candidate = node.point.distance_squared(p);
                 if (candidate < distance || candidate == distance && best.is_none_or(|i| index < i))
-                    && (!active || node.accessible(access))
+                    // The church stairs have inbound-only nodes. A closed door
+                    // can also disable every exit from an otherwise active node.
+                    // Keep those as possible goals, never as route origins.
+                    && (!active
+                        || node.accessible(access)
+                            && self.edges[index]
+                                .iter()
+                                .any(|edge| self.allowed(index, edge, access)))
                 {
                     best = Some(index);
                     distance = candidate;
@@ -314,21 +381,53 @@ impl Navigation {
             })
     }
     pub fn destination(&mut self, position: Vec3, target: Vec3, access: &ZoneAccess) -> Vec3 {
+        self.walk_destination(position, target, None, access)
+    }
+    pub(crate) fn walk_destination(
+        &mut self,
+        position: Vec3,
+        target: Vec3,
+        current: Option<Vec3>,
+        access: &ZoneAccess,
+    ) -> Vec3 {
         let Some((start, goal)) = self
             .nearest(position, access, true)
             .zip(self.nearest(target, access, false))
         else {
             return position;
         };
-        let point = self.route(start, goal, target, access).0;
+        let (point, fallback) = self.route(start, goal, target, access);
+        // A nearby one-way node can become nearest halfway down a valid walk.
+        // Do not turn around to reach a node whose next step is the very same
+        // waypoint we're already walking towards (e.g. 978 -> 331 at the dig).
+        if !fallback
+            && let Some(current) = current
+            && (current - position).xz().dot((point - position).xz()) < 0.
+            && let Some(back) = self.edges[start].iter().find_map(|edge| {
+                (matches!(edge.traversal, Traversal::Walk) && self.nodes[edge.to].point == point)
+                    .then_some(edge.to)
+            })
+            && self.edges[back].iter().any(|edge| {
+                matches!(edge.traversal, Traversal::Walk)
+                    && self.nodes[edge.to].point.distance_squared(current) < 0.0001
+                    && self.allowed(back, edge, access)
+            })
+            && self
+                .route(back, goal, target, access)
+                .0
+                .distance_squared(current)
+                < 0.0001
+        {
+            return current;
+        }
         self.approach(position, start, point)
     }
     fn approach(&self, position: Vec3, start: usize, point: Vec3) -> Vec3 {
-        if self.nodes[start].point.distance_squared(position) > 0.64
-            && self.edges[start].iter().any(|edge| {
-                !matches!(edge.traversal, Traversal::Walk) && self.nodes[edge.to].point == point
-            })
-        {
+        if self.edges[start].iter().any(|edge| {
+            !matches!(edge.traversal, Traversal::Walk)
+                && self.nodes[edge.to].point == point
+                && !edge.at_start(position, self.nodes[start].point)
+        }) {
             self.nodes[start].point
         } else {
             point
@@ -370,7 +469,7 @@ impl Navigation {
                 return None;
             }
             if edge.animation.as_deref() != Some("zm_mantle_over_40")
-                && position.distance_squared(self.nodes[from].point) > 0.64
+                && !edge.at_start(position, self.nodes[from].point)
             {
                 return None;
             }
@@ -464,9 +563,15 @@ impl Navigation {
         destination: Vec3,
         access: &ZoneAccess,
     ) -> Option<TraversalStep> {
-        let from = self.nearest_within(position, access, true, 0.64)?;
+        let from = self.nearest_within(
+            position,
+            access,
+            true,
+            TRAVERSAL_RADIUS_SQUARED + NATIVE_TRAVERSAL_HEIGHT.powi(2),
+        )?;
         let edge = self.edges[from].iter().find(|edge| {
             !matches!(edge.traversal, Traversal::Walk)
+                && edge.at_start(position, self.nodes[from].point)
                 && self.nodes[edge.to].point.distance_squared(destination) < 0.25
                 && self.allowed(from, edge, access)
         })?;
@@ -502,6 +607,38 @@ impl Navigation {
             })
             .unwrap_or(position)
     }
+    pub(crate) fn chase_destination(
+        &mut self,
+        position: Vec3,
+        target: Vec3,
+        current: Option<Vec3>,
+        access: &ZoneAccess,
+        blocked: impl FnOnce(Vec3) -> bool,
+    ) -> Vec3 {
+        let next = self.walk_destination(position, target, current, access);
+        let Some(previous) = current else {
+            return next;
+        };
+        // Nearest-node selection can change halfway through a walk. Finish
+        // approaching that node if a shortcut to the next one would hit a rail.
+        if previous.distance_squared(next) > 0.001
+            && previous.xz().distance_squared(position.xz()) > 0.05_f32.powi(2)
+            && self.nearest(position, access, true).is_some_and(|start| {
+                self.nodes[start].point.distance_squared(previous) < 0.001
+                    && self.edges[start].iter().any(|edge| {
+                        matches!(edge.traversal, Traversal::Walk)
+                            && self.nodes[edge.to].point.distance_squared(next) < 0.001
+                            && self.allowed(start, edge, access)
+                    })
+            })
+            && blocked(next)
+        {
+            previous
+        } else {
+            next
+        }
+    }
+
     #[cfg(feature = "dev-tools")]
     pub(crate) fn spawn_candidates(&self) -> impl Iterator<Item = (usize, &Admission)> {
         self.admissions
@@ -626,6 +763,49 @@ impl Navigation {
         goals
     }
 }
+#[test]
+fn the_east_walkway_does_not_send_a_walker_back_to_the_previous_node() {
+    use bevy::ecs::system::RunSystemOnce;
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut world = World::new();
+    world.insert_resource(game);
+    world.init_resource::<Navigation>();
+    world.run_system_once(reset).unwrap();
+    let mut nav = world.resource_mut::<Navigation>();
+    let mut access = ZoneAccess::default();
+    access
+        .reachable
+        .extend(nav.nodes.iter().map(|n| n.zone.clone()));
+    access.open.extend(
+        nav.edges
+            .iter()
+            .flatten()
+            .flat_map(|edge| edge.blockers.iter().cloned()),
+    );
+    let [origin, next, goal] = [978, 331, 964].map(|i| nav.nodes[i].point);
+    let middle = Vec3::new(14.224, 8.12, -2.2352);
+    assert_eq!(nav.nearest(middle, &access, true), Some(977));
+    assert_eq!(nav.destination(origin, goal, &access), next);
+    assert_eq!(nav.walk_destination(middle, goal, None, &access), origin);
+    for x in [14.55, 14.224, 13.85, 13.4] {
+        assert_eq!(
+            nav.walk_destination(middle.with_x(x), goal, Some(next), &access),
+            next
+        );
+    }
+    assert_eq!(
+        nav.walk_destination(middle, origin, Some(next), &access),
+        origin
+    );
+    nav.chamber_blocked.insert((978, 331));
+    nav.invalidate();
+    assert_ne!(
+        nav.walk_destination(middle, goal, Some(next), &access),
+        next
+    );
+}
+
 pub struct NavigationPlugin;
 impl Plugin for NavigationPlugin {
     fn build(&self, app: &mut App) {
@@ -759,6 +939,106 @@ fn reset(
         nav.spawns.len()
     );
 }
+pub(crate) fn blocked_walk_turn(
+    query: &SpatialQuery,
+    center: Vec3,
+    next: Vec3,
+    radius: f32,
+    filter: &SpatialQueryFilter,
+) -> bool {
+    let delta = next - center;
+    let Ok(direction) = Dir3::new(delta) else {
+        return false;
+    };
+    // Sweep torso width, leaving ordinary step-height changes to the motor.
+    query
+        .cast_shape(
+            &Collider::cuboid(radius * 2., radius, radius * 2.),
+            center,
+            Quat::IDENTITY,
+            direction,
+            &ShapeCastConfig {
+                ignore_origin_penetration: true,
+                ..ShapeCastConfig::from_max_distance(delta.length())
+            },
+            filter,
+        )
+        .is_some_and(|hit| hit.normal1.y < 0.65)
+}
+
+#[test]
+fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        PhysicsPlugins::new(PostUpdate),
+        bevy::asset::AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+    ))
+    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_secs_f32(1. / 64.),
+    ));
+    app.finish();
+    // End of the east monster clip at x 10.77, z -4.521.
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(0.61, 6.9, 3.962),
+        Transform::from_xyz(10.465, 11.17, -2.54),
+        CollisionLayers::new(crate::environment::MONSTER_CLIP_LAYER, LayerMask::ALL),
+    ));
+    app.update();
+    app.update();
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let world = app.world_mut();
+    world.insert_resource(game);
+    world.init_resource::<Navigation>();
+    world.run_system_once(reset).unwrap();
+    world
+        .run_system_once(|mut nav: ResMut<Navigation>, query: SpatialQuery| {
+            let mut access = ZoneAccess::default();
+            access
+                .reachable
+                .extend(nav.nodes.iter().map(|node| node.zone.clone()));
+            access.open.extend(
+                nav.edges
+                    .iter()
+                    .flatten()
+                    .flat_map(|edge| edge.blockers.iter().cloned()),
+            );
+            let feet = Vec3::new(11.844, 8.28675, -3.626);
+            let aim = nav.nodes[964].point.with_y(8.13435);
+            let turn = nav.nodes[330].point;
+            let next = nav.nodes[976].point;
+            let filter = crate::environment::actor_solids([]);
+            let obstructed = |from: Vec3, to: Vec3| {
+                blocked_walk_turn(&query, from + Vec3::Y * 0.9144, to + Vec3::Y * 0.9144, 0.381, &filter)
+            };
+            assert_eq!(nav.nearest(feet, &access, true), Some(330));
+            assert_eq!(nav.destination(feet, aim, &access), next);
+            assert!(obstructed(feet, next));
+            assert!(!obstructed(feet, turn));
+            assert_eq!(
+                nav.chase_destination(feet, aim, Some(turn), &access, |p| obstructed(feet, p)),
+                turn
+            );
+            assert_eq!(
+                nav.chase_destination(feet, aim, Some(turn), &access, |_| false),
+                next
+            );
+            let corner = turn.with_y(feet.y);
+            assert!(!obstructed(corner, next));
+            assert_eq!(
+                nav.chase_destination(corner, aim, Some(turn), &access, |p| obstructed(corner, p)),
+                next
+            );
+        })
+        .unwrap();
+}
+
 fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
     if !access.is_changed() {
         return;
@@ -773,4 +1053,46 @@ fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
         })
         .map(|(index, _)| index)
         .collect();
+}
+
+#[test]
+fn routes_can_leave_church_stairs_and_the_closed_bunker_door() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut world = World::new();
+    world.insert_resource(game);
+    world.init_resource::<Navigation>();
+    world.run_system_once(reset).unwrap();
+    let mut nav = world.resource_mut::<Navigation>();
+    let mut access = ZoneAccess::default();
+    access
+        .reachable
+        .extend(nav.nodes.iter().map(|n| n.zone.clone()));
+    access.open.extend(
+        nav.edges
+            .iter()
+            .flatten()
+            .flat_map(|e| e.blockers.iter().cloned()),
+    );
+
+    let downstairs = nav.nodes[1325].point;
+    for index in 1328..=1331 {
+        let feet = nav.nodes[index].point;
+        assert!(nav.edges[index].is_empty());
+        assert_eq!(nav.nearest(feet, &access, false), Some(index));
+        assert_ne!(nav.destination(feet, downstairs, &access), feet);
+    }
+
+    let door = ContentId("connection.activate_zone_bunker_1.zone_start_a.zone_bunker_1a".into());
+    assert!(access.open.remove(&door));
+    nav.invalidate();
+    let inside = Vec3::new(62.45, -7.8232, -110.1344);
+    assert_eq!(nav.nearest(inside, &access, false), Some(2472));
+    assert_eq!(nav.nearest(inside, &access, true), Some(2471));
+    assert!(!nav.direct_allowed(inside, nav.nodes[2140].point, &access));
+    access.open.insert(door);
+    nav.invalidate();
+    assert_eq!(nav.nearest(inside, &access, true), Some(2472));
 }

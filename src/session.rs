@@ -16,6 +16,7 @@ pub(crate) struct SessionId(pub u64);
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SessionSetup {
     Initialize,
+    Prepare,
     World,
     Player,
 }
@@ -38,7 +39,8 @@ impl SessionClock {
 pub(crate) struct SessionPlugin;
 impl Plugin for SessionPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SessionId>()
+        app.init_schedule(SessionTeardown)
+            .init_resource::<SessionId>()
             .init_resource::<SessionClock>()
             .add_systems(
                 OnEnter(GameState::Paused),
@@ -52,6 +54,7 @@ impl Plugin for SessionPlugin {
                 OnEnter(GameState::StartingSession),
                 (
                     SessionSetup::Initialize,
+                    SessionSetup::Prepare,
                     SessionSetup::World,
                     SessionSetup::Player,
                 )
@@ -91,17 +94,6 @@ fn initialize(world: &mut World) {
     crate::validation::initialize(world, &mut session);
     session.character = (session.seed % 4) as usize;
     world.insert_resource(session);
-    world.insert_resource(crate::quests::MainQuest::reset(
-        *world.resource::<crate::frontend::Difficulty>(),
-    ));
-    world.insert_resource(crate::powerups::PowerupEffects::default());
-    world.insert_resource(crate::powerups::Drops::default());
-    world.insert_resource(crate::rounds::Population::default());
-    crate::environment::weather::reset(world);
-    world.insert_resource(crate::environment::parts::Parts::default());
-    world.insert_resource(crate::environment::digging::Digging::default());
-    world.insert_resource(crate::environment::support::EnvironmentEvidence::default());
-    world.insert_resource(crate::equipment::EquipmentEvidence::default());
 }
 
 pub(crate) fn teardown(world: &mut World) {
@@ -114,50 +106,22 @@ pub(crate) fn teardown(world: &mut World) {
             entity.despawn();
         }
     }
-    crate::solo_revive::reset(world);
-    crate::enemies::reset(world);
-    crate::generators::reset(world);
-    crate::robots::reset_session(world);
-    world.insert_resource(crate::panzer::PanzerWaves::default());
-    world.resource_mut::<crate::damage::DamageQueue>().0.clear();
-    world
-        .resource_mut::<crate::equipment::BlastQueue>()
-        .0
-        .clear();
-    world.insert_resource(crate::interactions::InteractionFocus::default());
-    crate::input::reset(world);
-    world.insert_resource(crate::player::TickActions::default());
-    world.insert_resource(crate::access::CurrentZone::default());
-    world.insert_resource(crate::access::PlayerZoneContacts::default());
-    world.insert_resource(crate::access::ZoneScan::default());
-    clear::<crate::access::NewZoneActive>(world);
-    clear::<crate::damage::DamageApplied>(world);
-    clear::<crate::damage::EnemyDeath>(world);
-    clear::<crate::player_health::PlayerDamage>(world);
-    clear::<crate::player_health::PlayerDeath>(world);
-    clear::<crate::solo_revive::PlayerDowned>(world);
-    clear::<crate::perk_effects::ReloadEvent>(world);
-    clear::<crate::movement::Landing>(world);
-    clear::<crate::environment::Footstep>(world);
-    clear::<crate::input::RestartGame>(world);
-    clear::<crate::frontend::FrontendAction>(world);
-    world.insert_resource(crate::lures::Attractions::default());
-    clear::<crate::rounds::RoundStarted>(world);
-    clear::<crate::rounds::RoundEnding>(world);
-    clear::<crate::environment::support::EnvironmentalHit>(world);
-    clear::<crate::environment::digging::DigWeaponShared>(world);
-    clear::<crate::access::ZoneFlagSet>(world);
-    crate::environment::triggers::reset(world);
-    clear::<crate::quests::SoulCollected>(world);
-    clear::<crate::projectiles::ProjectileImpact>(world);
-    clear::<crate::robots::RobotStomp>(world);
-    clear::<crate::panzer::PanzerDestroyed>(world);
-    clear::<crate::panzer::PanzerClawReleased>(world);
-    clear::<crate::tablets::BeaconStrike>(world);
+    world.run_schedule(SessionTeardown);
 }
 
-fn clear<M: Message>(world: &mut World) {
-    world.resource_mut::<Messages<M>>().clear();
+/// Runs synchronously after session entities are removed, both on restart and return to menu.
+/// Plugins register cleanup alongside the resources and messages they own.
+#[derive(bevy::ecs::schedule::ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct SessionTeardown;
+
+pub(crate) fn clear<M: Message>(mut messages: ResMut<Messages<M>>) {
+    messages.clear();
+}
+
+pub(crate) fn reset<R: Resource<Mutability = bevy::ecs::component::Mutable> + Default>(
+    mut resource: ResMut<R>,
+) {
+    *resource = R::default();
 }
 
 fn finish_starting_session(
@@ -206,4 +170,38 @@ fn finish_starting_session(
         return;
     }
     next.set(GameState::Playing);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Resource, Default)]
+    struct MapState(u32);
+    #[derive(Message)]
+    struct MapEvent;
+
+    #[test]
+    fn teardown_only_runs_installed_owners_after_despawning() {
+        let mut app = App::new();
+        app.insert_resource(MapState(7))
+            .add_message::<MapEvent>()
+            .add_systems(
+                SessionTeardown,
+                (
+                    reset::<MapState>,
+                    clear::<MapEvent>,
+                    |entities: Query<(), With<SessionEntity>>| assert!(entities.is_empty()),
+                ),
+            );
+        let world = app.world_mut();
+        let persistent = world.spawn_empty().id();
+        world.spawn(SessionEntity);
+        world.write_message(MapEvent);
+        teardown(world);
+        teardown(world);
+        assert!(world.get_entity(persistent).is_ok());
+        assert_eq!(world.resource::<MapState>().0, 0);
+        assert!(world.resource::<Messages<MapEvent>>().is_empty());
+    }
 }

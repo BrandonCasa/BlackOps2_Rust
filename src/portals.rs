@@ -12,6 +12,7 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
+mod crystals;
 mod source;
 const OPEN_SECONDS: f32 = 12.;
 const CLOSE_SECONDS: f32 = 5.9666667;
@@ -34,31 +35,16 @@ pub struct Portals {
     pub visited: [bool; 4],
     pub return_unlocked: [bool; 4],
     pub crystals_ready: [bool; 4],
-    crystals: [CrystalStage; 4],
     excavation_covers: Vec<Entity>,
     opening_stairs: f32,
     latched: bool,
     cooldown: f32,
-}
-#[derive(Clone, Copy, Default)]
-enum CrystalStage {
-    #[default]
-    Waiting,
-    Plinth(f32),
-    Looking(f32),
-    Rising(f32),
-    Ready,
 }
 #[derive(Component)]
 pub(crate) struct Transit {
     remaining: f32,
     destination: source::SourcePose,
     effect: Entity,
-}
-#[derive(Component)]
-struct CrystalPlinth {
-    element: usize,
-    origin: Vec3,
 }
 #[derive(Component)]
 #[require(crate::animation::SceneClips)]
@@ -87,7 +73,7 @@ impl Plugin for PortalPlugin {
             .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
             .add_systems(
                 FixedUpdate,
-                (tick, interact, travel, crystals, presentation)
+                (tick, interact, travel, crystals::update, presentation)
                     .chain()
                     .in_set(GameStep::Interactions)
                     .after(crate::perks::vendors_interaction)
@@ -202,45 +188,8 @@ fn setup(
                 ));
             }
         }
-        let (model, origin, yaw) = [
-            (
-                "p6_zm_tm_elm_plinth_top_fire",
-                Vec3::new(256.6416, -11.4808, 206.8068),
-                135_f32,
-            ),
-            (
-                "p6_zm_tm_elm_plinth_top_wind",
-                Vec3::new(268.6304, -11.4808, 206.8068),
-                45.,
-            ),
-            (
-                "p6_zm_tm_elm_plinth_top_lightning",
-                Vec3::new(256.6416, -11.4808, 194.818),
-                315.,
-            ),
-            (
-                "p6_zm_tm_elm_plinth_top_ice",
-                Vec3::new(268.6304, -11.4808, 194.818),
-                315.,
-            ),
-        ][i];
-        if let Some(scene) = crate::assets::native_scene(&game, model) {
-            commands.spawn((
-                SessionEntity,
-                CrystalPlinth { element: i, origin },
-                WorldAssetRoot(
-                    server
-                        .load_builder()
-                        .with_settings(|settings: &mut bevy::gltf::GltfLoaderSettings| {
-                            settings.load_animations = false;
-                        })
-                        .load(scene.clone()),
-                ),
-                Transform::from_translation(origin - Vec3::Y * 1.9812)
-                    .with_rotation(Quat::from_rotation_y(yaw.to_radians())),
-            ));
-        }
     }
+    crystals::spawn(&mut commands, &game, &server);
 }
 fn tick(
     mut commands: Commands,
@@ -322,6 +271,7 @@ pub(crate) fn start_visited(world: &mut World, in_chamber: bool) {
               mut portals: ResMut<Portals>,
               mut access: ResMut<ZoneAccess>,
               mut sites: Query<(&Target, &mut Visibility)>,
+              mut plinths: Query<&mut crystals::CrystalPlinth>,
               player: Single<(Entity, &mut Player, &mut Transform, &mut Mobility)>| {
             open_excavation(&mut commands, &game, &mut access, &mut portals);
             unlock_chamber(&game, &mut access);
@@ -329,7 +279,7 @@ pub(crate) fn start_visited(world: &mut World, in_chamber: bool) {
             portals.visited = [true; 4];
             portals.return_unlocked = [true; 4];
             portals.crystals_ready = [true; 4];
-            portals.crystals = [CrystalStage::Ready; 4];
+            crystals::mark_ready(&mut plinths);
             portals.trips = 8;
             if in_chamber {
                 portals.gramophone = Some(3);
@@ -381,7 +331,7 @@ pub fn relocate(
 const RECORDS: [&str; 5] = ["master", "fire", "air", "elec", "ice"];
 
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     spatial: SpatialQuery,
     portals: Res<Portals>,
     crafting: Res<Crafting>,
@@ -594,9 +544,6 @@ fn travel(
                     < 1.27_f32.powi(2)
             {
                 portals.visited[i] = true;
-                if matches!(portals.crystals[i], CrystalStage::Waiting) {
-                    portals.crystals[i] = CrystalStage::Plinth(6.);
-                }
                 Some(source::ARRIVAL_POSES[i][0])
             } else if portals.return_unlocked[i]
                 && portals.returns[i] > 0.
@@ -662,95 +609,6 @@ fn travel(
         portals.cooldown = 2.;
     }
 }
-fn crystals(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    mut portals: ResMut<Portals>,
-    players: Query<(&Player, &Transform, &Vitality), Without<CrystalPlinth>>,
-    mut parts: Query<
-        (
-            Entity,
-            &crate::crafting::CraftTarget,
-            &mut Transform,
-            &mut Visibility,
-        ),
-        Without<Player>,
-    >,
-    mut plinths: Query<(&CrystalPlinth, &mut Transform), Without<crate::crafting::CraftTarget>>,
-) {
-    let dt = time.delta_secs();
-    for (entity, target, mut pose, mut visibility) in &mut parts {
-        let crate::crafting::CraftTarget::Part(id) = target else {
-            continue;
-        };
-        if !id.ends_with(".gem") {
-            continue;
-        }
-        let index = if id.contains("_fire.") {
-            0
-        } else if id.contains("_air.") {
-            1
-        } else if id.contains("_lightning.") {
-            2
-        } else {
-            3
-        };
-        let stage = portals.crystals[index];
-        *visibility = if matches!(stage, CrystalStage::Rising(_) | CrystalStage::Ready) {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        let looking = players.iter().any(|(player, body, health)| {
-            let eye = body.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-            let delta = pose.translation - eye;
-            health.state() == LifeState::Standing
-                && delta.length_squared() < 161.29
-                && delta.normalize_or_zero().dot(
-                    Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z,
-                ) > 0.
-        });
-        portals.crystals[index] = match stage {
-            CrystalStage::Plinth(t) if t <= dt => CrystalStage::Looking(0.),
-            CrystalStage::Plinth(t) => CrystalStage::Plinth(t - dt),
-            CrystalStage::Looking(t) if looking && t + dt >= 1. => {
-                pose.translation.y -= 0.381;
-                crate::staff_upgrades::part_glow(&mut commands, entity, id);
-                crate::audio::emit_loop(
-                    &mut commands,
-                    "zmb_squest_crystal_loop",
-                    crate::audio::SoundSource::attached(entity),
-                );
-                portals.crystals_ready[index] = true;
-                CrystalStage::Rising(2.)
-            }
-            CrystalStage::Looking(t) => CrystalStage::Looking(if looking { t + dt } else { 0. }),
-            CrystalStage::Rising(t) => {
-                pose.translation.y += 0.1905 * dt.min(t);
-                pose.rotate_y(dt);
-                if t <= dt {
-                    CrystalStage::Ready
-                } else {
-                    CrystalStage::Rising(t - dt)
-                }
-            }
-            CrystalStage::Ready => {
-                pose.rotate_y(dt);
-                CrystalStage::Ready
-            }
-            other => other,
-        };
-    }
-    for (plinth, mut pose) in &mut plinths {
-        let offset = match portals.crystals[plinth.element] {
-            CrystalStage::Waiting => -1.9812,
-            CrystalStage::Plinth(t) => -1.016 - t / 6. * 0.9652,
-            _ => -1.016,
-        };
-        pose.translation = plinth.origin + Vec3::Y * offset;
-    }
-}
-
 fn presentation(
     mut commands: Commands,
     time: Res<Time<Fixed>>,

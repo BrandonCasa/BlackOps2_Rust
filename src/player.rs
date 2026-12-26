@@ -62,6 +62,13 @@ pub struct TickActions {
 pub struct PlayerPlugin;
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (
+                crate::session::reset::<TickActions>,
+                crate::session::clear::<crate::movement::Landing>,
+            ),
+        );
         #[cfg(feature = "dev-tools")]
         app.add_message::<crate::movement::Jump>();
         let look_system = look.after(crate::input::collect);

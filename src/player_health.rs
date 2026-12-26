@@ -113,6 +113,13 @@ pub(crate) struct HealthUpdate;
 pub struct PlayerHealthPlugin;
 impl Plugin for PlayerHealthPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (
+                crate::session::clear::<PlayerDamage>,
+                crate::session::clear::<PlayerDeath>,
+            ),
+        );
         app.add_message::<PlayerDamage>()
             .add_message::<PlayerDeath>()
             .init_resource::<HealthEvidence>()

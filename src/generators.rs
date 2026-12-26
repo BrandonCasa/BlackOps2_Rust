@@ -279,6 +279,7 @@ impl GeneratorDefender {
 pub struct GeneratorPlugin;
 impl Plugin for GeneratorPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(crate::session::SessionTeardown, reset);
         app.add_plugins((
             rewards::CaptureRewardsPlugin,
             effects::CaptureEffectsPlugin,
