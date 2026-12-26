@@ -210,13 +210,45 @@ fn setup(
 fn project(camera: &Camera, transform: &GlobalTransform, position: Vec3) -> Option<Vec2> {
     let size = camera.logical_viewport_size()?;
     let ndc = camera.world_to_ndc(transform, position)?;
-    let mut point = Vec2::new(ndc.x, -ndc.y) * Vec2::new(size.x / size.y * 360., 360.);
-    if ndc.z < 0. {
-        point = -point;
+    marker_position(size, ndc)
+}
+
+fn marker_position(size: Vec2, ndc: Vec3) -> Option<Vec2> {
+    let half = Vec2::new(size.x / size.y * 360., 360.);
+    let bounds = half - Vec2::splat(32.);
+    let point = Vec2::new(ndc.x, -ndc.y) * half;
+    // An infinite projection would poison the marker's interpolated position.
+    if !point.is_finite() || !bounds.is_finite() || bounds.min_element() <= 0. {
+        return None;
     }
-    let bounds = Vec2::new(size.x / size.y * 360. - 32., 328.);
-    let ratio = (point.abs() / bounds).max_element().max(1.);
-    Some(point / ratio + Vec2::new(640., 360.))
+    let ratio = (point.abs() / bounds).max_element();
+    let offset = if ndc.z < 0. {
+        // Behind the camera, show the direction at the edge, never over the reticle.
+        if ratio == 0. {
+            Vec2::Y * bounds.y
+        } else {
+            -point / ratio
+        }
+    } else {
+        point / ratio.max(1.)
+    };
+    Some(offset + Vec2::new(640., 360.))
+}
+
+#[test]
+fn markers_stay_finite_and_behind_camera_targets_use_the_rim() {
+    let size = Vec2::new(1280., 720.);
+    assert_eq!(marker_position(size, Vec3::Z), Some(Vec2::new(640., 360.)));
+    assert_eq!(
+        marker_position(size, Vec3::NEG_Z),
+        Some(Vec2::new(640., 688.))
+    );
+    assert_eq!(
+        marker_position(size, Vec3::new(-0.1, 0., -1.)).unwrap().x,
+        1248.
+    );
+    assert_eq!(marker_position(size, Vec3::splat(f32::INFINITY)), None);
+    assert_eq!(marker_position(Vec2::ZERO, Vec3::Z), None);
 }
 
 fn update(
