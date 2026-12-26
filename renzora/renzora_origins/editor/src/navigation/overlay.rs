@@ -414,3 +414,32 @@ fn interact(
         &overlay.visible,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_pointer_does_not_retarget_a_path_click_or_linger_next_frame() {
+        let mut app = App::new();
+        app.init_resource::<FrameCursor>()
+            .add_systems(Update, sample_cursor)
+            .add_systems(
+                PostUpdate,
+                |mut windows: Query<&mut Window, With<PrimaryWindow>>| {
+                    windows
+                        .single_mut()
+                        .unwrap()
+                        .set_physical_cursor_position(None);
+                },
+            );
+        let mut window = Window::default();
+        let click = Vec2::new(140., 90.);
+        window.set_physical_cursor_position(Some(click.as_dvec2()));
+        app.world_mut().spawn((window, PrimaryWindow));
+        app.update();
+        assert_eq!(app.world().resource::<FrameCursor>().0, Some(click));
+        app.update();
+        assert_eq!(app.world().resource::<FrameCursor>().0, None);
+    }
+}
