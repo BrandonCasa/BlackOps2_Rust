@@ -143,7 +143,8 @@ fn native_bounds(
     CustomPositionIntegration,
     crate::hit_regions::Hitboxes,
     crate::combat_effects::Wounds,
-    eyes::ActorEyes
+    eyes::ActorEyes,
+    crate::lures::LureTarget
 )]
 pub struct Zombie {
     pub definition: ContentId,
@@ -861,7 +862,6 @@ pub(crate) fn lifecycle(
     definition: Res<GameDefinition>,
     mut navigation: ResMut<Navigation>,
     access: Res<crate::access::ZoneAccess>,
-    attractions: Res<crate::lures::Attractions>,
     effects: (
         Res<crate::powerups::PowerupEffects>,
         ResMut<crate::gameplay::Session>,
@@ -876,6 +876,7 @@ pub(crate) fn lifecycle(
             &Vitality,
             Has<ActorReady>,
             &mut crate::combat_effects::Wounds,
+            &crate::lures::LureTarget,
         ),
         (
             Without<Player>,
@@ -897,14 +898,16 @@ pub(crate) fn lifecycle(
     let dt = time.delta_secs();
     let mut positions: Vec<_> = enemies
         .iter()
-        .filter(|(_, zombie, _, _, v, _, _)| {
+        .filter(|(_, zombie, _, _, v, ..)| {
             v.state() == LifeState::ActorAlive
                 && zombie.spawn_anchor.is_none()
                 && zombie.traversal.is_none()
         })
-        .map(|(e, _, t, _, _, _, _)| (e, t.translation))
+        .map(|(e, _, t, ..)| (e, t.translation))
         .collect();
-    for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds) in &mut enemies {
+    for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
+        &mut enemies
+    {
         let Some(enemy) = definition
             .content
             .enemies
@@ -1282,10 +1285,7 @@ pub(crate) fn lifecycle(
             continue;
         }
         let entrance = zombie.source_entrance.clone();
-        let lure = entrance
-            .is_none()
-            .then(|| attractions.0.get(&entity))
-            .flatten();
+        let lure = entrance.is_none().then_some(lure_target.0).flatten();
         if zombie.lure != lure.map(|l| l.bomb) {
             zombie.lure = lure.map(|l| l.bomb);
             zombie.navigation = 0.;
