@@ -479,7 +479,7 @@ pub(crate) fn flight(
         if !wind_blast {
             crate::environment::support::trace_damage(
                 &trigger_targets,
-                &query,
+                (game.map == crate::maps::MapId::Origins).then_some(&query),
                 &mut environment_hits,
                 projectile.owner,
                 &weapon.id,

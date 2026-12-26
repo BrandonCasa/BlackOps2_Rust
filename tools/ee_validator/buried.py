@@ -506,6 +506,21 @@ def _take(run, recipe):
     run.check(state["assembly"]["equipment"] == recipe, f"Didn't take {recipe}")
 
 
+def _recover(run, device):
+    # A passing zombie may block the interaction while the deployable is
+    # settling. Reacquire it only if the original unit is still present.
+    for attempt in range(4):
+        try:
+            return run.recover(device)
+        except ValidationFailure as error:
+            if attempt == 3 or not str(error).startswith(("Rejected interaction with recover",
+                                                         "Lost focus on recover")):
+                raise
+            run.client.input(20, aim=device["position"], label="Reacquire the placed equipment")
+            run.wait(lambda s: any(d["entity"] == device["entity"] and d["recoverable"]
+                                   for d in s["devices"]), seconds=5)
+
+
 def _gear_benches(run):
     built = {r: run.build(r, take=False) for r in
              ("springpad_zm", "headchopper_zm", "subwoofer_zm", "turbine")}
@@ -516,7 +531,7 @@ def _gear_benches(run):
         else:
             _place(run, [-15.2, 0.2, -5.6])
         device = run.deploy(recipe)
-        after = run.recover(device)
+        after = _recover(run, device)
         run.check(0 < after <= 1, f"Invalid recovered {recipe} durability")
     return built
 
@@ -541,7 +556,7 @@ def _set_device(run, recipe, point, aim, radii):
     if recipe == "turbine" and not state["assembly"]["equipment"]:
         turbines = [d for d in state["devices"] if d["recipe"] == recipe and d["remaining"] > 0]
         if turbines:
-            run.recover(max(turbines, key=lambda d: d["remaining"]))
+            _recover(run, max(turbines, key=lambda d: d["remaining"]))
     _take(run, recipe)
     for _ in _ring(run, point, aim, radii):
         try:
@@ -564,7 +579,7 @@ def _resonate(run, target):
         state = run.wait(lambda s: any(d["entity"] == speaker["entity"] and d["activations"]
                                        for d in s["devices"]), seconds=6)
         broken = next(a for a in _quest(state)["amplifiers"] if a["id"] == target["id"])["broken"]
-        run.recover(speaker)
+        _recover(run, speaker)
         if broken:
             return speaker["position"]
     raise ValidationFailure(f"Powered resonator failed at {point}, last placement {speaker}")
@@ -1065,7 +1080,11 @@ def _volley(run, state):
             return (t["time_left"] >= 1, turn + t["time_left"] * 0.1)
         current = min(targets, key=priority)
         targets.remove(current)
-        aim = dict(op="input", aim_entity=current["entity"], aim_offset=[0, 28*0.0254, 0])
+        # The target is a 56-inch moving silhouette. Shift the point of
+        # impact on repeat shots when a railing or a zombie clips its middle.
+        left = current["time_left"]
+        height = 28 if left > 3.2 else 35 if left > 2.4 else 20 if left > 1.5 else 40
+        aim = dict(op="input", aim_entity=current["entity"], aim_offset=[0, height*0.0254, 0])
         angle = _angles(eye, current["position"])
         ticks = math.ceil(_turn(heading, angle)*120/math.pi) + 4
         if not shots and gun["ads"] < 1:
@@ -1073,6 +1092,8 @@ def _volley(run, state):
         shots.append(dict(**aim, held=["aim"], ticks=ticks))
         shots.append(dict(**aim, held=["aim", "fire"], ticks=7))
         heading = angle
+        if left < 2.4:
+            break
     run.client.send(shots, label="Track and shoot the moving Sharpshooter targets")
 
 
@@ -1087,10 +1108,17 @@ def _shoot_lane(run, lane, index):
     )
     expected = _gallery(run.state())["totals"][index]
     misses = []
-    for attempt in range(6):
+    for attempt in range(8):
         _gear(run, "lsat_upgraded")
         run.wait(lambda s: s["firing"]["ready"], seconds=5)
         position = positions[index][attempt % len(positions[index])]
+        for _ in range(8):
+            crowd = [e for e in run.state()["enemies"] if e["life"] == "ActorAlive"
+                     and e["visible"] and math.dist(e["position"], position) < 5.]
+            if not crowd:
+                break
+            target = min(crowd, key=lambda e: math.dist(e["position"], position))
+            shoot_at(run.client, target["entity"], shots=6, label=f"Clear the {lane} firing line")
         start = _tag(run, f"start the {lane} shooting lane")
         now = run.use(start)
         gallery = _gallery(now)
@@ -1132,6 +1160,7 @@ def _endgame(run, state):
     if not ready:
         run.check(not _quest(state)["ending"]["available"], "Red button opened before all towers")
         return dict(linked=False, towers=state["profile"]["towers"], swipes=state["profile"]["swipes"])
+    run.check(all(_quest(state)["ending"]["lights"]), "Not all tower and reader lights are lit")
     machine = run.find(lambda s: s["prompt"] == "press the red button")
     run.stage(machine["position"])
     run.wait(lambda s: _quest(s)["ending"]["open"], seconds=4)
@@ -1145,8 +1174,16 @@ def _endgame(run, state):
     run.check(not final["profile"]["linked_maxis"] and not final["profile"]["linked_richtofen"],
               "The linked save was not consumed")
     run.check(not any(_quest(final)["ending"]["lights"]), "Tower indicator lights did not reset")
+    ending = _quest(final)["ending"]
+    if run.side == "richtofen":
+        run.check("perk.mule_kick" in final["player"]["perks"], "Missing the extra weapon perk")
+        if "weapon_slots" in ending:
+            run.check(ending["weapon_slots"] == 4 and ending["fire_sale"] > 0,
+                      "Richtofen did not grant the fourth weapon slot and Fire Sale")
+    elif "maxis_vision" in ending:
+        run.check(ending["maxis_vision"], "Maxis vision inactive after the ending")
     run.capture("buried_" + run.side + "_ending")
-    return dict(linked=True, ending=_quest(final)["ending"], profile=final["profile"])
+    return dict(linked=True, ending=ending, profile=final["profile"])
 
 
 def finale(run):

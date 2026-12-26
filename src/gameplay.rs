@@ -612,22 +612,24 @@ pub(crate) fn combat(
                 weapon.map_or(crate::origins::DamageCategory::Bullet, |w| w.category)
             };
             let native_mod = crate::environment::support::weapon_damage_mod(weapon, melee);
+            let actor_limit = actor_hits
+                .first()
+                .map_or(range, |(hit, _)| hit.hit.distance);
+            let mut confirmed = None;
             if !melee && matches!(category, crate::origins::DamageCategory::Bullet) {
-                let mut distance = actor_hits
-                    .first()
-                    .map_or(range, |(hit, _)| hit.hit.distance);
-                if let Some(blocker) = query.cast_ray_predicate(
+                let mut distance = crate::environment::support::clip_shot(
+                    &query,
+                    entity,
                     origin,
                     direction,
-                    distance,
-                    true,
-                    &crate::environment::solids([entity]),
-                    &|target| !enemies.contains(target),
-                ) {
-                    distance = distance.min(blocker.distance);
-                }
+                    actor_limit,
+                    |target| enemies.contains(target),
+                );
                 if let Some((_, hit)) = environmental_hit.filter(|(_, hit)| *hit <= distance) {
                     distance = distance.min(hit);
+                }
+                if definition.map != crate::maps::MapId::Origins {
+                    confirmed = Some(distance);
                 }
                 ragdoll_hits.write(crate::enemies::RagdollBullet {
                     weapon: weapon_id.clone(),
@@ -637,7 +639,7 @@ pub(crate) fn combat(
             }
             crate::environment::support::trace_damage(
                 &trigger_targets,
-                &query,
+                confirmed.is_none().then_some(&query),
                 &mut environment_hits,
                 entity,
                 &weapon_id,
@@ -646,9 +648,7 @@ pub(crate) fn combat(
                 damage,
                 origin,
                 direction,
-                actor_hits
-                    .first()
-                    .map_or(range, |(hit, _)| hit.hit.distance),
+                confirmed.unwrap_or(actor_limit),
             );
             if let Some((target, distance)) = environmental_hit
                 && actor_hits

@@ -30,6 +30,9 @@ def _resonator(run):
     center = STREET
     while True:
         state = run.state()
+        for device in state["devices"]:
+            if device["recipe"] == "subwoofer_zm":
+                kills[device["entity"]] = device["kills"]
         if RESONATOR in state["achievements"]:
             run.capture("buried_death_from_below")
             return dict(parts=parts, round=state["round"]["number"], devices=kills)
@@ -48,9 +51,6 @@ def _resonator(run):
             center[1] += 0.9
             state = _place(run, center, aim=aim)
             last = _clock(state)
-        for device in state["devices"]:
-            if device["recipe"] == "subwoofer_zm":
-                kills[device["entity"]] = device["kills"]
         if _clock(state) - last > 22:
             living = [e for e in state["enemies"] if e["life"] == "ActorAlive" and e["visible"]]
             if living:

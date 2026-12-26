@@ -527,6 +527,8 @@ def combat(run):
     last_action = -1
     previous_round = 0
     abandoned = 0
+    next_hunt = 0
+    away = False
     while True:
         s = run.state()
         stats = s["leapers"]
@@ -541,9 +543,14 @@ def combat(run):
         alive = [e for e in s["enemies"] if e["life"] == "ActorAlive"]
         nearby = sorted([e for e in alive if e["visible"] and e["emerged"]],
                         key=lambda e: math.dist(e["position"], s["player"]["position"]))
-        progress = (current, stats["kills"], s["sliquifier"]["kills"], s["round"]["pending"])
+        progress = (current, stats["kills"], s["evidence"]["kills"])
         if progress != previous:
             previous, last_action, abandoned = progress, now, 0
+            next_hunt = now + 14
+            if away and not stats["active"]:
+                run.stage(room)
+                away = False
+                continue
         if now - last_action > 60:
             abandoned += 1
             run.check(abandoned < 6, f"Survival stalled at {progress}")
@@ -552,7 +559,26 @@ def combat(run):
             run.client.input(720, label="Wait for zombies from the lower floors")
             run.stage(room)
             last_action = run.state()["control"]["simulation_seconds"]
+            next_hunt = last_action + 14
+            away = False
             continue
+        # A lone walker can be on a different floor. Approach it using a
+        # supported collision probe, retaining the same enemy and round.
+        if now > next_hunt and not stats["ending"]:
+            next_hunt = now + 10
+            visible = [e for e in alive if e["visible"]]
+            if visible:
+                enemy = min(visible, key=lambda e: math.dist(e["position"], s["player"]["feet"]))
+                point = enemy["position"]
+                if math.dist(s["player"]["feet"], point) > 2.1:
+                    try:
+                        run.stage(point, aim=enemy["aim"])
+                    except ValidationFailure as exc:
+                        if not str(exc).startswith("No reachable staging floor"):
+                            raise
+                    else:
+                        away = True
+                        continue
         if stats["active"]:
             if stats["wave"] != wave:
                 wave = stats["wave"]
@@ -573,7 +599,9 @@ def combat(run):
         if last_attempt != s["spawning"]["attempts"]:
             _spawn_near(run, s, home, entrance="spawn.native.3018")
             last_attempt = s["spawning"]["attempts"]
-        ready = [e for e in nearby if e["head"] and math.dist(e["position"], s["player"]["position"]) < 5]
+        ready = [e for e in nearby if e["head"] and math.dist(e["position"], s["player"]["position"]) < 9]
+        if not ready and now - last_action > 10:
+            ready = [e for e in alive if e["visible"] and math.dist(e["position"], s["player"]["position"]) < 15]
         if ready and not s["sliquifier"]["marked"]:
             _ammo(run)
             shoot_at(run.client, ready[0]["entity"], shots=1, label="Fire one Sliquifier projectile into the group")

@@ -42,7 +42,7 @@ pub(super) fn install(app: &mut App) {
 
 const SPIN_UP: f32 = 3.;
 const SPIN_DOWN: f32 = 5.;
-const SPIN_RATE: f32 = 55.;
+const SPIN_DEGREES: f32 = 55.;
 const OVERHEAT_RATE: f32 = 17.;
 const COOLING_RATE: f32 = 1.;
 const DRAG_RANGE: f32 = 2048. * INCH;
@@ -169,7 +169,11 @@ fn engine(
         jet.spin = (jet.spin + if held { dt / SPIN_UP } else { -dt / SPIN_DOWN }).clamp(0., 1.);
         jet.peak_spin = jet.peak_spin.max(jet.spin);
         jet.peak_heat = jet.peak_heat.max(jet.heat);
-        jet.barrel = (jet.barrel + jet.spin * SPIN_RATE * dt) % std::f32::consts::TAU;
+        // T6 00430df0 advances the rotor in degrees, with a five-degree
+        // minimum above 1% spin. Integrate at the game's fixed 60 Hz.
+        let turn = jet.spin * SPIN_DEGREES;
+        let turn = if jet.spin > 0.01 { turn.max(5.) } else { turn };
+        jet.barrel = (jet.barrel + turn * (60. * dt)) % 360.;
         if jet.heat > 75. && jet.smoke <= 0. {
             native_fx::emit(
                 &mut commands,
@@ -772,7 +776,7 @@ fn dials(
                 continue;
             };
             match name.as_str() {
-                "j_barrel" => pose.rotation = Quat::from_rotation_x(jet.barrel),
+                "j_barrel" => pose.rotation = Quat::from_rotation_x(jet.barrel.to_radians()),
                 "j_dial_left" => {
                     pose.rotation = Quat::from_xyzw(0.9116469, 0.05407868, -0.12738398, 0.38697386)
                         * Quat::from_rotation_z(4.7 * jet.heat / 100.)
@@ -791,7 +795,7 @@ fn dials(
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     if let Some(jet) = world.get_resource::<Jet>() {
         result["jet"] = serde_json::json!({"equipped":jet.equipped,"heat":jet.heat,"spin":jet.spin,
-            "peak_heat":jet.peak_heat,"peak_spin":jet.peak_spin,
+            "peak_heat":jet.peak_heat,"peak_spin":jet.peak_spin,"barrel_degrees":jet.barrel,
             "firing":jet.firing,"explosions":jet.explosions,"scattered":jet.scattered,
             "pulses":jet.pulses,"dragged":jet.targets,"grinds":jet.grinds,"powerups":jet.pickups});
     }
