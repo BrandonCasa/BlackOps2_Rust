@@ -19,11 +19,12 @@ pub(super) struct Display {
     models: Vec<Model>,
     selected: Option<usize>,
     pieces: Vec<Entity>,
+    previous: Vec<Entity>,
 }
 
 impl Display {
     fn clear(&mut self, commands: &mut Commands) {
-        for piece in self.pieces.drain(..) {
+        for piece in self.pieces.drain(..).chain(self.previous.drain(..)) {
             commands.entity(piece).try_despawn();
         }
         self.selected = None;
@@ -102,6 +103,7 @@ pub(super) fn present(
     unlocks: Res<crate::tablets::TabletProgress>,
     mut boxes: Query<(&mut BoxVisual, &ChildOf)>,
     mut poses: Query<&mut Transform>,
+    bound: Query<(), With<crate::rendering::animated_models::NativeSkinPalette>>,
 ) {
     for (mut visual, parent) in &mut boxes {
         let index = visual.index;
@@ -119,8 +121,7 @@ pub(super) fn present(
             continue;
         }
         if display.models.is_empty() {
-            // Keep the preview scenes alive through the spin. Only the
-            // selected model is instantiated, even with multiple boxes in play.
+            // Keep the preview scene handles alive through the spin.
             display.load(&game, &server, unlocks.beacon_unlocked);
         }
         let owner = parent.parent();
@@ -159,8 +160,22 @@ pub(super) fn present(
             _ => continue,
         };
         let rotation = Quat::from_rotation_y(std::f32::consts::PI);
-        if display.selected != Some(selection) {
-            display.clear(&mut commands);
+        // Loading the scene does not mean its native mesh is bound yet.
+        // Keep one visible preview until the next one can draw, even when
+        // several switch frames elapse in a single update.
+        let rolling = matches!(phase, Some(BoxPhase::Rolling { .. }));
+        let ready = display.pieces.iter().all(|&piece| bound.contains(piece));
+        if ready || !rolling {
+            for piece in display.previous.drain(..) {
+                commands.entity(piece).try_despawn();
+            }
+        }
+        if display.selected != Some(selection) && (ready || !rolling) {
+            if rolling {
+                std::mem::swap(&mut display.previous, &mut display.pieces);
+            } else {
+                display.clear(&mut commands);
+            }
             let scene = display.models[selection].scene.clone();
             let count = if display.models[selection].dual { 2 } else { 1 };
             for offset in offsets.into_iter().take(count) {
@@ -175,8 +190,9 @@ pub(super) fn present(
                 display.pieces.push(entity);
             }
             display.selected = Some(selection);
-        } else {
-            for (entity, offset) in display.pieces.iter().zip(offsets) {
+        }
+        for pieces in [&display.pieces, &display.previous] {
+            for (entity, offset) in pieces.iter().zip(offsets) {
                 if let Ok(mut pose) = poses.get_mut(*entity) {
                     pose.translation = offset;
                 }
