@@ -28,7 +28,7 @@ mod tower;
 mod world;
 
 pub(crate) use jet::Jet;
-pub(crate) use world::WorldState as Lava;
+pub(crate) use world::{ReactorGrade, WorldState as Lava};
 
 #[derive(Component)]
 pub(crate) struct DenizenAttack {

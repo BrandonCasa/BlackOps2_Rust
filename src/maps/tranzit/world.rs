@@ -8,25 +8,105 @@ use crate::{
     solo_revive::PerkInventory,
 };
 
+#[derive(Resource, Default)]
+pub(crate) struct ReactorGrade(pub Option<f32>, Fluctuation);
+
+#[derive(Default)]
+struct Fluctuation {
+    seed: u64,
+    wait: f32,
+    start: f32,
+    goal: f32,
+    step: u8,
+    duration: u8,
+    double: bool,
+}
+
+impl Fluctuation {
+    fn sample(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_add(1);
+        crate::weapons::sample(self.seed)
+    }
+
+    fn next(&mut self) {
+        self.start = self.goal;
+        self.step = 0;
+        let high = self.start > 0.6;
+        if self.double {
+            self.double = false;
+            self.duration = 4;
+            self.goal = if high { 0. } else { 1. };
+        } else if self.sample() >= 0.51 {
+            self.duration = 8 + 4 * (self.sample() * 4.) as u8;
+            self.goal = if high { self.sample() * 0.5 } else { 1. };
+        } else if self.sample() >= 0.76 {
+            self.double = true;
+            self.duration = 4;
+            self.goal = if high { 0. } else { 1. };
+        } else {
+            self.duration = 8;
+            self.goal = self.sample() * 0.5 + if high { 0. } else { 0.5 };
+        }
+    }
+}
+
+impl ReactorGrade {
+    fn tick(&mut self, dt: f32, seed: u64) {
+        let ramp = &mut self.1;
+        if self.0.is_none() {
+            *ramp = Fluctuation {
+                seed,
+                wait: dt,
+                start: 1.,
+                duration: 40,
+                ..default()
+            };
+        }
+        ramp.wait -= dt;
+        if ramp.wait > 0. {
+            return;
+        }
+        // The power script advances every 50 ms. It rests an extra step
+        // after each pulse except the initial fade and paired flashes.
+        if ramp.step == ramp.duration {
+            ramp.next();
+        }
+        ramp.step += 1;
+        ramp.wait += 0.05;
+        if ramp.step == ramp.duration && !ramp.double && ramp.duration != 40 {
+            ramp.wait += 0.05;
+        }
+        let weight = ramp
+            .start
+            .lerp(ramp.goal, f32::from(ramp.step) / f32::from(ramp.duration));
+        // The client vision field has three bits of blend precision.
+        self.0 = Some((weight * 7.).round().clamp(0., 7.) / 7.);
+    }
+}
+
 pub(super) fn install(app: &mut App) {
-    app.add_systems(
-        OnEnter(GameState::StartingSession),
-        setup.in_set(SessionSetup::World),
-    )
-    .add_systems(
-        FixedUpdate,
-        (
-            (crack_depot, lava, fall, reactor)
-                .chain()
-                .in_set(GameStep::Combat),
-            glass.after(GameStep::Combat).before(GameStep::Damage),
-            fire_death
-                .after(GameStep::Rewards)
-                .before(GameStep::Zombies),
-            (interact, signals).chain().in_set(UseMap),
+    app.init_resource::<ReactorGrade>()
+        .add_systems(
+            OnEnter(GameState::StartingSession),
+            (
+                crate::session::reset::<ReactorGrade>.in_set(SessionSetup::Prepare),
+                setup.in_set(SessionSetup::World),
+            ),
         )
-            .run_if(in_state(GameState::Playing)),
-    );
+        .add_systems(
+            FixedUpdate,
+            (
+                (crack_depot, lava, fall, reactor)
+                    .chain()
+                    .in_set(GameStep::Combat),
+                glass.after(GameStep::Combat).before(GameStep::Damage),
+                fire_death
+                    .after(GameStep::Rewards)
+                    .before(GameStep::Zombies),
+                (interact, signals).chain().in_set(UseMap),
+            )
+                .run_if(in_state(GameState::Playing)),
+        );
 }
 
 #[derive(Component)]
@@ -671,6 +751,8 @@ fn fall(
 
 fn reactor(
     mut commands: Commands,
+    mut grade: ResMut<ReactorGrade>,
+    session: Res<Session>,
     time: Res<Time<Fixed>>,
     mut states: Query<&mut WorldState>,
     switches: Query<&UseSite, With<power::Switch>>,
@@ -695,6 +777,10 @@ fn reactor(
             fx.set(500, false);
         }
         state.release = 0.;
+        state.rumble = 0.;
+        if grade.0.is_some() {
+            grade.0 = None;
+        }
         return;
     }
     let dt = time.delta_secs();
@@ -721,6 +807,11 @@ fn reactor(
         }
     }
     state.rumble -= dt;
+    if state.rumble <= 0. && (!nearby || power.on) {
+        grade.0 = None;
+    } else if grade.0.is_some() || state.rumble <= 0. {
+        grade.tick(dt, session.seed);
+    }
     if state.rumble <= 0. {
         state.rumble = 1.;
         if nearby {
@@ -877,6 +968,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         .map(|m| json!({"weapon": m.definition, "count":m.count, "busy":m.busy()}));
     let grenades = world.resource::<crate::equipment::EquipmentEvidence>();
     let duds = grenades.duds;
+    let reactor_grade = world.resource::<ReactorGrade>().0;
     let last_grenade = grenades.events.last().cloned();
     let mines = world.resource::<crate::mines::MineEvidence>();
     let blocked = mines.blocked;
@@ -896,7 +988,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
             "mines_detonated":detonated,"depot_crack":state.depot.cracked,"depot_center": state.depot.focus.to_array(),
             "lava_triggers":state.pits.len(),"lava_point":state.pits.first().map(|pit|pit.trigger.pose.translation.to_array()),
             "burns":state.burns,"burn_remaining":burn,"burning_deaths":state.explosions,
-            "intact_glass":glass,"power_cycle":state.release,"released":state.released,"morse_pulses":morse.pulses
+            "intact_glass":glass,"reactor_grade":reactor_grade,"power_cycle":state.release,"released":state.released,"morse_pulses":morse.pulses
         });
     }
 }

@@ -18,7 +18,7 @@ mod tranzit;
 pub(crate) use assembly::{Assembly, Part, Recipe};
 pub(crate) use tranzit::{
     Blackout, BoardingBus, DenizenAttack, DenizenHands, DenizenHint, Electrified, Jet, Lava,
-    LavaBurn,
+    LavaBurn, ReactorGrade,
 };
 
 use crate::{

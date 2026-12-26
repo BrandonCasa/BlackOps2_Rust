@@ -2,7 +2,9 @@ use super::native_film::{NativeFilmControls, NativeFilmEffects, NativeFilmSettin
 use crate::{
     assets::LaunchOptions,
     environment::weather::{Weather, WeatherKind},
-    maps::{Blackout, BuriedVision, Electrified, LavaBurn, MapId, Power, WhosWhoVision},
+    maps::{
+        Blackout, BuriedVision, Electrified, LavaBurn, MapId, Power, ReactorGrade, WhosWhoVision,
+    },
     session::{SessionClock, SessionId},
 };
 use bevy::{image::ImageLoaderSettings, prelude::*};
@@ -23,6 +25,8 @@ const TRANSIT: [&str; 13] = [
     "town_int",
     "tunnel",
 ];
+const POWER_INTERIOR_OFF: usize = 9 * 2;
+const POWER_FLUCTUATE: usize = TRANSIT.len() * 2;
 
 struct VisionSources(Vec<NativeFilmControls>);
 impl VisionSources {
@@ -48,6 +52,7 @@ impl VisionSources {
                 .flat_map(|district| {
                     ["off", "on"].map(|power| read(&format!("zm_transit_{district}_{power}")))
                 })
+                .chain([read("zm_transit_power_int_fluctuate")])
                 .collect(),
         })
     }
@@ -257,6 +262,7 @@ fn update_vision(
     power: Option<Res<Power>>,
     buried: Option<Res<BuriedVision>>,
     whos_who: Option<Res<WhosWhoVision>>,
+    reactor: Option<Res<ReactorGrade>>,
     electrified: Query<&Electrified>,
     burning: Query<&LavaBurn>,
     mut overlay_fade: Local<Option<(SessionId, f32, i32)>>,
@@ -343,7 +349,25 @@ fn update_vision(
     if effects != vision.effects {
         vision.effects = effects;
     }
-    if vision.needs_update(selected, *session, now) {
+    if *map == MapId::TranZit
+        && let Some(weight) = reactor.and_then(|state| state.0)
+    {
+        // Script slot 7 supplies its own timed blend. The district transition
+        // resumes from the last sampled frame when the override is released.
+        let controls = vision
+            .sources
+            .controls(POWER_INTERIOR_OFF)
+            .interpolate(vision.sources.controls(POWER_FLUCTUATE), weight);
+        if vision.session != *session
+            || vision.selected != POWER_FLUCTUATE
+            || vision.settings.controls != controls
+        {
+            vision.settings.controls = controls;
+            vision.selected = POWER_FLUCTUATE;
+            vision.session = *session;
+            vision.transition = None;
+        }
+    } else if vision.needs_update(selected, *session, now) {
         vision.advance(selected, duration, *session, now);
     }
 }
