@@ -3,7 +3,9 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::Path, process::Command};
 
+mod bootstrap;
 mod patches;
+mod project;
 mod svg;
 
 const ENGINE_TAG: &str = "r1-alpha8";
@@ -38,13 +40,19 @@ fn copy(source: &Path, dest: &Path) -> Result<()> {
 }
 
 fn link(source: &Path, dest: &Path) -> Result<()> {
-    if !dest.exists() {
-        junction::create(source, dest)?;
+    if let Err(err) = dest.symlink_metadata() {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            return Err(err.into());
+        }
+        junction::create(source, dest)
+            .with_context(|| format!("linking {} to {}", dest.display(), source.display()))?;
     }
+    let source = source.canonicalize()?;
     ensure!(
-        source.canonicalize()? == dest.canonicalize()?,
-        "unexpected junction at {}",
-        dest.display()
+        dest.canonicalize().is_ok_and(|path| path == source),
+        "{} is not linked to {}. Back up any local files and move the conflicting path aside before retrying.",
+        dest.display(),
+        source.display(),
     );
     Ok(())
 }
@@ -54,25 +62,7 @@ fn link(source: &Path, dest: &Path) -> Result<()> {
 fn vendor(root: &Path, engine: &Path) -> Result<()> {
     let lock: toml::Table = fs::read_to_string(root.join("Cargo.lock"))?.parse()?;
     for name in VENDOR {
-        let pkg = lock["package"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| p["name"].as_str() == Some(name))
-            .context("missing locked package")?;
-        let filename = format!("{name}-{}.crate", pkg["version"].as_str().unwrap());
-        let archive = root.join("target").join(&filename);
-        if !archive.exists() {
-            run(Command::new("curl.exe")
-                .args(["--fail", "--location", "--retry", "3", "--output"])
-                .arg(&archive)
-                .arg(format!("https://static.crates.io/crates/{name}/{filename}")))?;
-        }
-        let hash = Sha256::digest(fs::read(&archive)?);
-        ensure!(
-            format!("{hash:x}") == pkg["checksum"].as_str().unwrap(),
-            "checksum mismatch on {filename}"
-        );
+        let archive = bootstrap::archive(&root.join("target"), &lock, name)?;
         let dest = engine.join("vendor").join(name);
         fs::create_dir_all(&dest)?;
         run(Command::new("tar.exe")
@@ -115,33 +105,15 @@ fn prepare(root: &Path, engine: &Path) -> Result<()> {
         "Run git submodule update --init --recursive first"
     );
     fs::create_dir_all(root.join("target"))?;
-    if !engine.exists() {
-        run(Command::new("git")
-            .args([
-                "clone",
-                "--depth",
-                "1",
-                "--branch",
-                ENGINE_TAG,
-                "https://github.com/renzora/engine.git",
-            ])
-            .arg(engine))?;
-    }
-    let rev = Command::new("git")
-        .current_dir(engine)
-        .args(["rev-parse", "HEAD"])
-        .output()?;
-    ensure!(
-        String::from_utf8(rev.stdout)?.trim() == ENGINE,
-        "wrong Renzora checkout in target/renzora"
-    );
+    bootstrap::checkout(engine)?;
     let inputs = root.join("renzora");
     let plugin = engine.join("crates/renzora_origins");
-    copy(&inputs.join("renzora_origins"), &plugin)?;
+    fs::create_dir_all(&plugin)?;
     for dir in ["src", "gameplay"] {
         link(&root.join(dir), &plugin.join(dir))?;
     }
     link(&inputs, &plugin.join("project"))?;
+    copy(&inputs.join("renzora_origins"), &plugin)?;
     copy(
         &inputs.join("origins_dlss"),
         &engine.join("vendor/origins_dlss"),
@@ -170,56 +142,6 @@ fn prepare(root: &Path, engine: &Path) -> Result<()> {
     run(cargo(engine).args(["renzora", "sync"]))?;
     run(cargo(engine).args(["renzora", "sync", "--check"]))?;
     run(cargo(engine).args(["renzora", "check-bevy"]))
-}
-
-// Project Settings writes to the staged project.toml. Refresh unedited copies
-// when the tracked settings change without overwriting local editor changes.
-fn stage_settings(root: &Path) -> Result<()> {
-    let template = root.join("renzora/project.toml");
-    let config = root.join("target/assets/project.toml");
-    let last = root.join("target/origins-project.toml");
-    let current = match fs::read(&config) {
-        Ok(data) => Some(data),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
-        Err(err) => return Err(err.into()),
-    };
-    if let Some(current) = current
-        && current != fs::read(&template)?
-        && Some(current) != fs::read(&last).ok()
-    {
-        eprintln!("Keeping local project settings at {}", config.display());
-        return Ok(());
-    }
-    copy(&template, &config)?;
-    copy(&template, &last)
-}
-
-fn project(root: &Path) -> Result<()> {
-    let assets = root.join("target/assets");
-    ensure!(
-        assets
-            .join("world.json")
-            .metadata()
-            .is_ok_and(|m| m.len() > 0),
-        "Missing world.json. Run tools/export_assets.ps1 before opening Origins."
-    );
-    for name in [
-        "game.json",
-        "cinematics.json",
-        "enemies.json",
-        "weapons.json",
-        "audio.json",
-        "fx_catalog.json",
-        "ui",
-    ] {
-        copy(
-            &root.join("gameplay/origins").join(name),
-            &assets.join(name),
-        )?;
-    }
-    svg::stage(&assets.join("ui"))?;
-    link(&root.join("renzora/scenes"), &assets.join("scenes"))?;
-    stage_settings(root)
 }
 
 // Renzora's bench exits successfully even if a game stalls in its own
@@ -269,13 +191,16 @@ fn main() -> Result<()> {
     let engine = root.join("target/renzora");
     let dist = engine.join("dist/windows-x64");
     let action = env::args().nth(1).unwrap_or_else(|| "play".into());
-    match action.as_str() {
-        "stage" => return project(root),
-        "prepare" | "check" | "test" | "dist" | "editor" | "play" | "smoke" => {
-            prepare(root, &engine)?
+    let launch = match action.as_str() {
+        "stage" => return project::stage(root, project::Mode::Stage),
+        "editor" | "play" | "smoke" => {
+            let args = env::args_os().skip(2).collect::<Vec<_>>();
+            Some(project::launch(root, &dist, &action, &args)?)
         }
+        "prepare" | "check" | "test" | "dist" => None,
         _ => bail!("usage: cargo origins [prepare|stage|check|test|dist|editor|play|smoke]"),
-    }
+    };
+    prepare(root, &engine)?;
     match action.as_str() {
         "prepare" => return Ok(()),
         "check" | "test" => {
@@ -298,9 +223,6 @@ fn main() -> Result<()> {
         }
         _ => {}
     }
-    if action != "dist" {
-        project(root)?;
-    }
     run(cargo(&engine).args(["renzora", "dist"]))?;
     let sdk = env::var_os("DLSS_SDK").context("Set DLSS_SDK to the Origins DLSS SDK")?;
     for dll in ["nvngx_dlss.dll", "nvngx_dlssd.dll"] {
@@ -309,16 +231,11 @@ fn main() -> Result<()> {
             &dist.join(dll),
         )?;
     }
-    if action != "dist" {
-        let mut launch = Command::new(dist.join("renzora.exe"));
-        if action != "editor" {
-            launch.arg("--no-editor");
-        }
-        launch.arg("--project").arg(root.join("target/assets"));
+    if let Some(mut launch) = launch {
         if action == "smoke" {
             return smoke(root, &mut launch);
         }
-        run(launch.args(env::args_os().skip(2)))?;
+        run(&mut launch)?;
     }
     Ok(())
 }
@@ -362,30 +279,6 @@ mod tests {
         fs::remove_file(dir.join("run.json"))?;
         fs::remove_file(dir.join("runtime.log"))?;
         fs::remove_dir(dir)?;
-        Ok(())
-    }
-
-    #[test]
-    fn settings_follow_the_template_until_edited_locally() -> Result<()> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .join(format!("staging-{}", std::process::id()));
-        let template = root.join("renzora/project.toml");
-        let config = root.join("target/assets/project.toml");
-        fs::create_dir_all(template.parent().unwrap())?;
-        fs::write(&template, "first")?;
-        stage_settings(&root)?;
-        assert_eq!(fs::read_to_string(&config)?, "first");
-        fs::write(&template, "second")?;
-        stage_settings(&root)?;
-        assert_eq!(fs::read_to_string(&config)?, "second");
-        fs::write(&config, "editor")?;
-        fs::write(&template, "third")?;
-        stage_settings(&root)?;
-        assert_eq!(fs::read_to_string(&config)?, "editor");
-        fs::remove_file(config)?;
-        fs::remove_file(template)?;
-        fs::remove_file(root.join("target/origins-project.toml"))?;
         Ok(())
     }
 }
