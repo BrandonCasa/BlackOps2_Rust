@@ -182,6 +182,16 @@ foreach ($key in $selected) {
             if ($LASTEXITCODE -ne 0 -or !(Select-String -LiteralPath $oatLog -Pattern 'Finished with .* 0 errors') -or
                 (Select-String -LiteralPath $oatLog -Pattern '^ERROR:')) { throw "OAT extraction failed. See $oatLog" }
         }
+        if ($key -eq 'tranzit' -and !$SkipOat -and !$exported.zm_highrise -and !$exported.zm_buried) {
+            # The patch names an empty dual M1911 holster clip shipped in both DLCs.
+            $source = 'zm_highrise', 'zm_buried' | Where-Object { Test-Path -LiteralPath "$zone/$_.ff" } | Select-Object -First 1
+            if ($source) {
+                & $unlinker --no-color --include-assets xanim --output-folder "$oat/?zone?" --search-path $zone "$zone/$source.ff" *> "$reports/oat-holster.log"
+                if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath "$oat/$source/xanim/viewmodel_m1911_dw_putaway_empty")) {
+                    throw "Could not resolve the patched M1911 animation. See $reports/oat-holster.log"
+                }
+            }
+        }
         foreach ($file in $zones) {
             $exported[$file] = $true
             $models = Join-Path $oat "$file/model_export"

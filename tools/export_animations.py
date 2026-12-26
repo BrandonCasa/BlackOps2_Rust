@@ -221,6 +221,13 @@ if args.weapon_parts_only:
 
 for weapon, source in sorted(weapon_files.items()):
     raw_info = parse_infostring(source.read_text())
+    if (args.zone.stem == "zm_transit" and raw_info.get("emptyDropAnim") == "viewmodel_m1911_dw_putaway_empty"
+            and raw_info["emptyDropAnim"] not in clips):
+        # Base-game installations lack that DLC track. Keep TranZit's own
+        # empty-drop binding for the same weapon and use all other patch fields.
+        base_info = parse_infostring((args.oat / "weapons" / weapon).read_text())
+        raw_info["emptyDropAnim"] = base_info["emptyDropAnim"]
+        report.setdefault("base_empty_drop", []).append(weapon)
     info = raw_info.copy()
     info = {key:(value.lower() if key.endswith(("Anim", "AnimLeft", "AnimRight")) else value) for key,value in info.items()}
     model = info.get("gunModel", "")
