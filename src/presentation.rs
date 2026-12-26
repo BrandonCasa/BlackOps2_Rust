@@ -4,7 +4,9 @@ use crate::{
     assets::GameDefinition,
     gameplay::SessionEntity,
     hud::PlayerOverlay,
-    origins::content::{ContentId, WeaponAnimation, WeaponDefinition, WeaponId},
+    origins::content::{
+        AnimationDefinition, ContentId, WeaponAnimation, WeaponDefinition, WeaponId,
+    },
     player::Player,
     rendering::GameCamera,
     weapons::{WeaponInventory, WeaponSignal},
@@ -78,6 +80,7 @@ pub(crate) struct Rig {
     main_node: Option<BlendNodeIndex>,
     ads_action_node: Option<BlendNodeIndex>,
     selected_clip: Option<ContentId>,
+    source_index: Option<usize>,
     audio_clip: Option<ContentId>,
     pose_scale: f32,
     audio_scale: f32,
@@ -383,6 +386,7 @@ fn spawn_viewmodels(
                             main_node: None,
                             ads_action_node: None,
                             selected_clip: None,
+                            source_index: None,
                             audio_clip: None,
                             pose_scale: 1.,
                             audio_scale: 1.,
@@ -1137,6 +1141,36 @@ fn shot_animation(action: WeaponAnimation) -> bool {
     )
 }
 
+// A rig normally samples one clip for many frames. Keep an index hint only,
+// so a change of action or catalog always reads the current definition.
+fn source_index(
+    clips: &[AnimationDefinition],
+    id: &ContentId,
+    hint: Option<usize>,
+) -> Option<usize> {
+    hint.filter(|&index| clips.get(index).is_some_and(|clip| clip.id == *id))
+        .or_else(|| clips.iter().position(|clip| clip.id == *id))
+}
+
+#[test]
+fn weapon_clip_hint_follows_action_changes_and_catalog_reordering() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        animations: Vec<AnimationDefinition>,
+    }
+    let Catalog { mut animations } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let a = animations[0].id.clone();
+    let b = animations[1].id.clone();
+    let hint = source_index(&animations, &a, None);
+    assert_eq!(hint, Some(0));
+    assert_eq!(source_index(&animations, &a, hint), hint);
+    assert_eq!(source_index(&animations, &b, hint), Some(1));
+    animations.swap(0, 1);
+    assert_eq!(source_index(&animations, &a, hint), Some(1));
+    assert_eq!(source_index(&animations[..1], &a, Some(1)), None);
+}
+
 fn hand_action(
     inventory: &WeaponInventory,
     weapon: &WeaponDefinition,
@@ -1193,7 +1227,8 @@ fn hand_action(
             let duration = weapon
                 .animation_actions
                 .get(&fire)
-                .and_then(|id| game.content.animations.iter().find(|a| a.id == *id))
+                .and_then(|id| source_index(&game.content.animations, id, rig.source_index))
+                .map(|index| &game.content.animations[index])
                 .map_or(0., |a| a.seconds);
             return if age < duration {
                 (fire, Some(age))
@@ -1421,8 +1456,9 @@ fn animate(
             .or_else(|| selected.as_ref().and_then(|s| s.timing))
             .or_else(|| inventory.hand_reload_timing(rig.left))
             .or_else(|| inventory.presentation_timing(weapon, melee.unwrap_or(weapon)));
-        let source_animation =
-            clip.and_then(|id| definition.content.animations.iter().find(|a| a.id == *id));
+        let animations = &definition.content.animations;
+        rig.source_index = clip.and_then(|id| source_index(animations, id, rig.source_index));
+        let source_animation = rig.source_index.map(|index| &animations[index]);
         let source_duration = source_animation.map_or(clip_duration, |a| a.seconds);
         rig.pose_scale = if clip_duration > 0. {
             source_duration / clip_duration
@@ -1505,7 +1541,8 @@ fn animate(
             rig.audio_scale = rig
                 .audio_clip
                 .as_ref()
-                .and_then(|id| definition.content.animations.iter().find(|a| a.id == *id))
+                .and_then(|id| source_index(animations, id, rig.source_index))
+                .map(|index| &animations[index])
                 .filter(|_| source_duration > 0.)
                 .map_or(1., |a| a.seconds / source_duration);
             if owns_action_audio(rig.arms, rig.left, action) {

@@ -689,6 +689,7 @@ impl LoadedModels {
                             ChildOf(owner),
                             frame,
                             Visibility::Inherited,
+                            super::culling::BspSurface::Model(instance.source_index),
                             instance.bounds(),
                             WorldSurfaceLighting(lighting),
                             draw,

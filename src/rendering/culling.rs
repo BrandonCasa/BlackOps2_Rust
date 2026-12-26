@@ -56,9 +56,13 @@ struct Occluder {
     points: [Vec3; 4],
 }
 
-/// Moving brushes can leave their original BSP cells.
+/// Only fixed surfaces have a stable slot in the map's visibility tables.
+/// Moving brushes and animated models still use their current bounds.
 #[derive(Component)]
-pub(crate) struct BspSurface(pub usize);
+pub(crate) enum BspSurface {
+    World(u32),
+    Model(u32),
+}
 
 impl VisibilityWorld {
     pub(crate) fn load(root: &Path, surfaces: usize, models: usize, cells: usize) -> Self {
@@ -356,8 +360,9 @@ impl SourceVisibility {
             }
             self.occluders.push(planes);
         }
+        let base = self.base;
         if let Some(cell) = cell {
-            self.walk(world, cell, self.base, 0, 0, false);
+            self.walk(world, cell, &base, 0, 0, false);
             while let Some((owner, index)) = self.queue.pop_front() {
                 let slot = self.portal_offsets[owner] + index;
                 self.portals[slot].queued = false;
@@ -374,7 +379,7 @@ impl SourceVisibility {
                 self.walk(
                     world,
                     portal.cell,
-                    volume,
+                    &volume,
                     ancestors,
                     depth + 1,
                     !large && depth >= 2,
@@ -383,12 +388,12 @@ impl SourceVisibility {
         } else {
             for cell in 0..world.cells.len() {
                 self.cells[cell] = true;
-                self.tree(world, cell, 0, self.base);
+                self.tree(world, cell, 0, &base);
             }
         }
     }
 
-    fn tree(&mut self, world: &VisibilityWorld, cell: usize, index: usize, volume: Volume) {
+    fn tree(&mut self, world: &VisibilityWorld, cell: usize, index: usize, volume: &Volume) {
         self.tree_visits += 1;
         let tree = &world.cells[cell].trees[index];
         if !volume.intersects(&tree.bounds) || self.occluded(&tree.bounds) {
@@ -426,7 +431,7 @@ impl SourceVisibility {
         &mut self,
         world: &VisibilityWorld,
         cell: usize,
-        volume: Volume,
+        volume: &Volume,
         ancestors: u64,
         depth: usize,
         flood: bool,
@@ -515,7 +520,7 @@ impl SourceVisibility {
         }
     }
 
-    fn flood(&mut self, world: &VisibilityWorld, cell: usize, volume: Volume, mut visited: u64) {
+    fn flood(&mut self, world: &VisibilityWorld, cell: usize, volume: &Volume, mut visited: u64) {
         let mut pending = [0usize; 64];
         let mut count = 1;
         pending[0] = cell;
@@ -657,16 +662,13 @@ pub(crate) fn filter_visibility(
     mut cameras: Query<&mut VisibleEntities, With<super::GameCamera>>,
     surfaces: Query<(
         Option<&BspSurface>,
-        Option<&super::native_model::NativeModelSurface>,
         Option<&Aabb>,
         &GlobalTransform,
         Has<NoFrustumCulling>,
         Has<super::world::EditedPlacement>,
+        Option<&ChildOf>,
     )>,
-    instances: Query<(
-        &super::models::StaticModelInstance,
-        Has<super::world::EditedPlacement>,
-    )>,
+    edits: Query<(), With<super::world::EditedPlacement>>,
 ) {
     let Some(world) = world else {
         return;
@@ -675,6 +677,7 @@ pub(crate) fn filter_visibility(
         return;
     }
     let frame_inverse = super::world::source_frame().inverse();
+    let has_edits = !edits.is_empty();
     for mut camera in &mut cameras {
         for class in [
             TypeId::of::<super::native::NativeWorldSurface>(),
@@ -682,24 +685,25 @@ pub(crate) fn filter_visibility(
             TypeId::of::<super::native_water::NativeWaterSurface>(),
         ] {
             camera.get_mut(class).retain(|&entity| {
-                let Ok((bsp, model, bounds, transform, no_culling, edited)) = surfaces.get(entity)
+                let Ok((bsp, bounds, transform, no_culling, edited, parent)) = surfaces.get(entity)
                 else {
                     return true;
                 };
                 if no_culling {
                     return true;
                 }
-                // Precomputed cells and occlusion bounds describe the original placement.
-                // Moved geometry follows the same transformed bounds path as moving brushes.
+                // Moved surfaces use transformed bounds. A static model owns
+                // several draw entities, with the edit on their shared parent.
                 if let Some(bsp) = bsp
                     && !edited
+                    && !(has_edits
+                        && matches!(bsp, BspSurface::Model(_))
+                        && parent.is_some_and(|p| edits.contains(p.parent())))
                 {
-                    return source.surfaces[bsp.0];
-                }
-                if let Some(model) = model
-                    && let Ok((instance, false)) = instances.get(model.placement)
-                {
-                    return source.models[instance.source_index as usize];
+                    return match *bsp {
+                        BspSurface::World(index) => source.surfaces[index as usize],
+                        BspSurface::Model(index) => source.models[index as usize],
+                    };
                 }
                 let Some(bounds) = bounds else {
                     return true;
@@ -741,7 +745,7 @@ mod tests {
             .add_systems(Update, filter_visibility);
         let surface = |x: f32| {
             (
-                BspSurface(0),
+                BspSurface::World(0),
                 Aabb::default(),
                 GlobalTransform::from_translation(Vec3::X * x),
             )
@@ -752,6 +756,22 @@ mod tests {
         let class = TypeId::of::<NativeWorldSurface>();
         let mut visible = VisibleEntities::default();
         visible.get_mut(class).extend([original, entered, left]);
+
+        // An edited static prop carries its edit marker on the owner, not
+        // each draw. Its original model cell is invisible from this view.
+        app.world_mut().resource_mut::<SourceVisibility>().models = vec![false];
+        let owner = app.world_mut().spawn(EditedPlacement).id();
+        let model = app
+            .world_mut()
+            .spawn((
+                ChildOf(owner),
+                BspSurface::Model(0),
+                Aabb::default(),
+                GlobalTransform::from_translation(Vec3::X),
+            ))
+            .id();
+        let model_class = TypeId::of::<crate::rendering::native_model::NativeModelSurface>();
+        visible.push(model, model_class);
         let camera = app.world_mut().spawn((GameCamera, visible)).id();
         app.update();
         assert_eq!(
@@ -761,5 +781,55 @@ mod tests {
                 .get(class),
             &[entered]
         );
+        let draws = app.world().get::<VisibleEntities>(camera).unwrap();
+        assert_eq!(draws.get(model_class), &[model]);
+        app.world_mut()
+            .entity_mut(owner)
+            .remove::<EditedPlacement>();
+        app.update();
+        let draws = app.world().get::<VisibleEntities>(camera).unwrap();
+        assert!(draws.is_empty(model_class));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn static_draws_use_their_own_visibility_table() {
+    let mut app = App::new();
+    app.insert_resource(VisibilityWorld {
+        surface_count: 1,
+        model_count: 2,
+        sorted_surfaces: vec![],
+        surface_bounds: vec![],
+        model_bounds: vec![],
+        cells: vec![],
+        occluders: vec![],
+    })
+    .insert_resource(SourceVisibility {
+        eye: Some(Vec3::ZERO),
+        surfaces: vec![false],
+        models: vec![true, false],
+        ..default()
+    })
+    .add_systems(Update, filter_visibility);
+    let world = app.world_mut();
+    let class = TypeId::of::<super::native_model::NativeModelSurface>();
+    let mut visible = VisibleEntities::default();
+    let [first, _, last] = [0, 1, 0].map(|index| {
+        let draw = world
+            .spawn((GlobalTransform::IDENTITY, BspSurface::Model(index)))
+            .id();
+        visible.push(draw, class);
+        draw
+    });
+    let wall = world
+        .spawn((GlobalTransform::IDENTITY, BspSurface::World(0)))
+        .id();
+    let wall_class = TypeId::of::<super::native::NativeWorldSurface>();
+    visible.push(wall, wall_class);
+    let camera = world.spawn((super::GameCamera, visible)).id();
+    app.update();
+    let visible = app.world().get::<VisibleEntities>(camera).unwrap();
+    assert_eq!(visible.get(class), &[first, last]);
+    assert!(visible.is_empty(wall_class));
 }

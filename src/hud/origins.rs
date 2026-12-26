@@ -324,7 +324,9 @@ fn setup(
                             CrosshairArm(index),
                             rect(0., 0., 0., 0.),
                             ImageNode::default(),
-                            UiTransform::default(),
+                            UiTransform::from_rotation(Rot2::radians(
+                                (index % 4) as f32 * std::f32::consts::FRAC_PI_2,
+                            )),
                             Visibility::Hidden,
                         ));
                     }
@@ -888,13 +890,7 @@ fn combat_feedback(
         ),
     >,
     mut arms: Query<
-        (
-            &CrosshairArm,
-            &mut Node,
-            &mut ImageNode,
-            &mut UiTransform,
-            &mut Visibility,
-        ),
+        (&CrosshairArm, &mut Node, &mut ImageNode, &mut Visibility),
         (Without<super::Crosshair>, Without<Hitmarker>),
     >,
     game: Option<Res<GameDefinition>>,
@@ -923,11 +919,11 @@ fn combat_feedback(
             && inventory.action == crate::weapons::WeaponAction::Ready
             && health.state() == crate::life::LifeState::Standing;
         for mut visible in &mut crosshair {
-            *visible = if show {
+            visible.set_if_neq(if show {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
-            };
+            });
         }
         let spread = weapon.map_or(0., |w| inventory.spread_angle(w, player.eye_height));
         let fov = cameras
@@ -938,7 +934,10 @@ fn combat_feedback(
                 _ => None,
             })
             .unwrap_or(55_f32.to_radians());
-        for (arm, mut node, mut image, mut transform, mut visible) in &mut arms {
+        let selected = inventory.active().map_or("", |w| w.definition.0.as_str());
+        let weapon_changed = selected != cache.weapon;
+        let mut side_image = None;
+        for (arm, mut node, mut image, mut visible) in &mut arms {
             let asset = hud.and_then(|h| {
                 if arm.0 == 4 {
                     h.center.as_ref()
@@ -946,13 +945,28 @@ fn combat_feedback(
                     h.side.as_ref()
                 }
             });
-            *visible = if asset.is_some() {
+            let visibility_changed = visible.set_if_neq(if asset.is_some() {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
-            };
+            });
             if let (Some(game), Some(h), Some(asset)) = (game.as_ref(), hud, asset) {
-                image.image = native::image(game, &server, asset.0.trim_start_matches("ui.")).image;
+                if weapon_changed
+                    || game.is_changed()
+                    || visibility_changed
+                    || matches!(
+                        server.load_state(image.image.id()),
+                        bevy::asset::LoadState::NotLoaded | bevy::asset::LoadState::Failed(_)
+                    )
+                {
+                    let load =
+                        || native::image(game, &server, asset.0.trim_start_matches("ui.")).image;
+                    image.image = if arm.0 == 4 {
+                        load()
+                    } else {
+                        side_image.get_or_insert_with(load).clone()
+                    };
+                }
                 let size = if arm.0 == 4 {
                     h.center_size
                 } else {
@@ -970,16 +984,10 @@ fn combat_feedback(
                     3 => (-size - gap - extra, -half),
                     _ => (-half, -half),
                 };
-                *node = rect(x, y, size, size);
-                transform.rotation = Rot2::radians(if arm.0 == 4 {
-                    0.
-                } else {
-                    arm.0 as f32 * std::f32::consts::FRAC_PI_2
-                });
+                node.set_if_neq(rect(x, y, size, size));
             }
         }
-        let selected = inventory.active().map_or("", |w| w.definition.0.as_str());
-        if selected != cache.weapon {
+        if weapon_changed {
             cache.weapon = selected.into();
             cache.weapon_age = 0.;
         } else if **state == GameState::Playing {
