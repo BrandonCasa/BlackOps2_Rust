@@ -63,7 +63,12 @@ pub(super) fn link(source: &Path, dest: &Path) -> Result<()> {
         if err.kind() != io::ErrorKind::NotFound {
             return Err(err.into());
         }
-        junction::create(source, dest)
+        #[cfg(windows)]
+        use junction::create as link_directory;
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink as link_directory;
+
+        link_directory(source, dest)
             .with_context(|| format!("linking {} to {}", dest.display(), source.display()))?;
     }
     let source = source.canonicalize()?;
