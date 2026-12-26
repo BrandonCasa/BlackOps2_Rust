@@ -1,4 +1,5 @@
 use bevy::{
+    ecs::entity::EntityHashMap,
     image::{
         ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler,
         ImageSamplerDescriptor,
@@ -43,7 +44,7 @@ pub(crate) struct Canvas;
 #[derive(Component)]
 pub(crate) struct Opacity(pub f32);
 #[derive(Resource, Default)]
-struct FadeCache(std::collections::HashMap<(Entity, u8), (Vec4, Vec4)>);
+struct FadeCache(EntityHashMap<[(Vec4, Vec4); 6]>);
 #[derive(Component)]
 pub(crate) struct SafeAnchor {
     pub x: f32,
@@ -85,11 +86,12 @@ pub(crate) fn install(app: &mut App) {
 fn fade(
     mut cache: ResMut<FadeCache>,
     ancestry: Query<(Option<&ChildOf>, Option<&Opacity>, Has<NativeUiRoot>)>,
-    mut images: Query<(Entity, &mut ImageNode)>,
-    mut backgrounds: Query<(Entity, &mut BackgroundColor)>,
-    mut borders: Query<(Entity, &mut BorderColor)>,
+    mut nodes: Query<(
+        Entity,
+        AnyOf<(&mut ImageNode, &mut BackgroundColor, &mut BorderColor)>,
+    )>,
 ) {
-    let factor = |entity| {
+    for (entity, (image, background, border)) in &mut nodes {
         let mut current = Some(entity);
         let mut alpha = 1.;
         let mut native = false;
@@ -103,41 +105,43 @@ fn fade(
             }
             current = parent.map(ChildOf::parent);
         }
-        native.then_some(alpha)
-    };
-    let mut apply = |entity, kind, color: Color| {
-        let alpha = factor(entity)?;
-        let input = color.to_linear().to_vec4();
-        let (base, applied) = cache.0.entry((entity, kind)).or_insert((input, input));
-        for channel in 0..4 {
-            if input[channel] != applied[channel] {
-                base[channel] = input[channel];
-            }
+        if !native {
+            continue;
         }
-        let mut value = *base;
-        value.w *= alpha;
-        let packed = packed_rgba(value);
-        *applied = packed;
-        (input != packed).then(|| Color::linear_rgba(packed.x, packed.y, packed.z, packed.w))
-    };
-    for (entity, mut image) in &mut images {
-        if let Some(color) = apply(entity, 0, image.color) {
+        // Share one ancestry walk and cache lookup, but keep each color's unfaded channels.
+        let colors = cache.0.entry(entity).or_default();
+        let mut apply = |kind: usize, color: Color| {
+            let input = color.to_linear().to_vec4();
+            let (base, applied) = &mut colors[kind];
+            for channel in 0..4 {
+                if input[channel] != applied[channel] {
+                    base[channel] = input[channel];
+                }
+            }
+            let mut value = *base;
+            value.w *= alpha;
+            let packed = packed_rgba(value);
+            *applied = packed;
+            (input != packed).then(|| Color::linear_rgba(packed.x, packed.y, packed.z, packed.w))
+        };
+        if let Some(mut image) = image
+            && let Some(color) = apply(0, image.color)
+        {
             image.color = color;
         }
-    }
-    for (entity, mut background) in &mut backgrounds {
-        if let Some(color) = apply(entity, 1, background.0) {
+        if let Some(mut background) = background
+            && let Some(color) = apply(1, background.0)
+        {
             background.0 = color;
         }
-    }
-    for (entity, mut border) in &mut borders {
+        let Some(mut border) = border else { continue };
         for (kind, color) in [
             (2, border.top),
             (3, border.right),
             (4, border.bottom),
             (5, border.left),
         ] {
-            if let Some(color) = apply(entity, kind, color) {
+            if let Some(color) = apply(kind, color) {
                 match kind {
                     2 => border.top = color,
                     3 => border.right = color,
@@ -147,7 +151,7 @@ fn fade(
             }
         }
     }
-    cache.0.retain(|(entity, _), _| ancestry.contains(*entity));
+    cache.0.retain(|entity, _| ancestry.contains(*entity));
 }
 
 fn packed_channel(value: f32) -> u8 {
@@ -490,5 +494,55 @@ fn render(
             },
             Pickable::IGNORE,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_fade_preserves_each_color_across_parent_opacity_changes() {
+        let mut world = World::new();
+        world.init_resource::<FadeCache>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems(fade);
+        let root = world.spawn((NativeUiRoot, Opacity(0.5))).id();
+        let node = world
+            .spawn((
+                ChildOf(root),
+                Opacity(0.5),
+                ImageNode::default(),
+                BackgroundColor(Color::linear_rgba(1., 0., 0., 0.8)),
+                BorderColor {
+                    top: Color::linear_rgba(0., 1., 0., 0.4),
+                    right: Color::linear_rgba(0., 0., 1., 0.6),
+                    ..default()
+                },
+            ))
+            .id();
+        let other = world.spawn((Opacity(0.5), ImageNode::default())).id();
+        schedule.run(&mut world);
+        assert_eq!(world.resource::<FadeCache>().0.len(), 1);
+        assert_eq!(world.get::<ImageNode>(other).unwrap().color.alpha(), 1.);
+        assert_eq!(
+            world.get::<ImageNode>(node).unwrap().color.alpha(),
+            64. / 255.
+        );
+        assert_eq!(world.get::<BackgroundColor>(node).unwrap().0.alpha(), 0.2);
+
+        // Change just one edge while faded. The others must recover their original alpha.
+        world.get_mut::<BorderColor>(node).unwrap().bottom = Color::WHITE;
+        world.get_mut::<Opacity>(root).unwrap().0 = 1.;
+        schedule.run(&mut world);
+        let border = world.get::<BorderColor>(node).unwrap();
+        assert_eq!(border.top, Color::linear_rgba(0., 1., 0., 0.2));
+        assert_eq!(border.right, Color::linear_rgba(0., 0., 1., 76. / 255.));
+        assert_eq!(border.bottom.alpha(), 128. / 255.);
+        assert_eq!(border.left.alpha(), 0.);
+        assert_eq!(world.get::<BackgroundColor>(node).unwrap().0.alpha(), 0.4);
+        world.despawn(root);
+        schedule.run(&mut world);
+        assert!(world.resource::<FadeCache>().0.is_empty());
     }
 }
