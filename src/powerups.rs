@@ -9,7 +9,7 @@ use crate::{
     weapons::{HitRegion, WeaponInventory},
 };
 use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
-use bevy::{prelude::*, world_serialization::WorldAssetRoot};
+use bevy::{ecs::query::QueryData, prelude::*, world_serialization::WorldAssetRoot};
 use std::collections::{HashSet, VecDeque};
 
 #[derive(Resource, Default)]
@@ -94,7 +94,9 @@ impl Drops {
                 self.cycle.swap(position, last);
             }
             let index = self.cycle.pop()?;
-            if game.content.powerups[index].id.0 != "powerup.fire_sale" || fire_sale_allowed {
+            if PickupKind::from_id(&game.content.powerups[index].id.0) != Some(PickupKind::FireSale)
+                || fire_sale_allowed
+            {
                 return Some(index);
             }
         }
@@ -159,7 +161,7 @@ impl Plugin for PowerupPlugin {
             .init_resource::<Drops>()
             .add_systems(
                 FixedUpdate,
-                (pickup_fx, tick, collect, effect_audio)
+                (pickup_fx, tick_effects, tick_pickups, collect, effect_audio)
                     .chain()
                     .in_set(GameStep::Interactions)
                     .run_if(in_state(GameState::Playing)),
@@ -178,12 +180,9 @@ impl Plugin for PowerupPlugin {
             );
     }
 }
-fn tick(
-    mut commands: Commands,
+fn tick_effects(
     time: Res<Time<Fixed>>,
     mut effects: ResMut<PowerupEffects>,
-    mut drops: ResMut<Drops>,
-    mut pickups: Query<(Entity, &mut Pickup, &mut Transform, &mut Visibility)>,
     player: Query<&Vitality, With<Player>>,
 ) {
     let dt = time.delta_secs();
@@ -195,6 +194,14 @@ fn tick(
     } else {
         0.
     };
+}
+fn tick_pickups(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    mut drops: ResMut<Drops>,
+    mut pickups: Query<(Entity, &mut Pickup, &mut Transform, &mut Visibility)>,
+) {
+    let dt = time.delta_secs();
     for (entity, mut pickup, mut transform, mut visibility) in &mut pickups {
         pickup.remaining -= dt;
         transform.rotate_y(dt);
@@ -228,10 +235,7 @@ fn pickup_fx(
 ) {
     for (entity, pickup) in &pickups {
         let name = &game.content.powerups[pickup.definition].id.0;
-        let effect = if matches!(
-            name.as_str(),
-            "powerup.zombie_blood" | "powerup.bonus_points_player"
-        ) {
+        let effect = if PickupKind::from_id(name).is_some_and(PickupKind::solo) {
             "misc/fx_zombie_powerup_solo_on"
         } else {
             "misc/fx_zombie_powerup_on"
@@ -239,15 +243,67 @@ fn pickup_fx(
         crate::native_fx::attach(&mut commands, effect, entity, Transform::default());
     }
 }
+// Only the content boundary uses map IDs. Ordinary drops and scripted rewards
+// share the same collection rules, even when a reward never enters the drop cycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PickupKind {
+    Nuke,
+    FullAmmo,
+    InstaKill,
+    DoublePoints,
+    FireSale,
+    ZombieBlood,
+    RandomPerk,
+    BonusPlayer,
+    BonusTeam,
+}
+
+impl PickupKind {
+    fn from_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "powerup.nuke" => Self::Nuke,
+            "powerup.full_ammo" => Self::FullAmmo,
+            "powerup.insta_kill" => Self::InstaKill,
+            "powerup.double_points" => Self::DoublePoints,
+            "powerup.fire_sale" => Self::FireSale,
+            "powerup.zombie_blood" => Self::ZombieBlood,
+            "powerup.random_perk" => Self::RandomPerk,
+            "powerup.bonus_points_player" => Self::BonusPlayer,
+            "powerup.bonus_points_team" => Self::BonusTeam,
+            _ => return None,
+        })
+    }
+    fn solo(self) -> bool {
+        matches!(self, Self::ZombieBlood | Self::BonusPlayer)
+    }
+    fn accepts(self, state: LifeState) -> bool {
+        state == LifeState::Standing
+            || (state == LifeState::Downed && !matches!(self, Self::ZombieBlood | Self::RandomPerk))
+    }
+    fn callouts(self) -> (Option<&'static str>, &'static str) {
+        match self {
+            Self::InstaKill => (Some("powerup_insta"), "instakill"),
+            Self::FullAmmo => (Some("powerup_ammo"), "maxammo"),
+            Self::DoublePoints => (None, "doublepoints"),
+            Self::ZombieBlood => (Some("powerup_zombie_blood"), "zombie_blood"),
+            Self::FireSale => (Some("powerup_firesale"), "firesale"),
+            Self::RandomPerk => (None, "perk"),
+            Self::BonusPlayer | Self::BonusTeam => (None, "blood_money"),
+            Self::Nuke => (Some("powerup_nuke"), "nuke"),
+        }
+    }
+}
 fn supported(definition: &PowerupDefinition) -> bool {
     matches!(
-        definition.id.0.as_str(),
-        "powerup.nuke"
-            | "powerup.full_ammo"
-            | "powerup.insta_kill"
-            | "powerup.double_points"
-            | "powerup.fire_sale"
-            | "powerup.zombie_blood"
+        PickupKind::from_id(&definition.id.0),
+        Some(
+            PickupKind::Nuke
+                | PickupKind::FullAmmo
+                | PickupKind::InstaKill
+                | PickupKind::DoublePoints
+                | PickupKind::FireSale
+                | PickupKind::ZombieBlood
+        )
     )
 }
 fn sound(commands: &mut Commands, game: &GameDefinition, alias: &str, position: Vec3) {
@@ -272,6 +328,15 @@ pub(crate) fn spawn_named(
         .powerups
         .iter()
         .position(|powerup| powerup.id.0 == id)?;
+    spawn_pickup(commands, game, server, index, position)
+}
+fn spawn_pickup(
+    commands: &mut Commands,
+    game: &GameDefinition,
+    server: &AssetServer,
+    index: usize,
+    position: Vec3,
+) -> Option<Entity> {
     let powerup = &game.content.powerups[index];
     let scene = game
         .content
@@ -424,45 +489,48 @@ fn drop_powerups(
         ) else {
             continue;
         };
-        let d = &definition.content.powerups[index];
-        let Some(scene) = definition
-            .content
-            .presentations
-            .iter()
-            .find(|p| Some(&p.id) == d.presentation.as_ref())
-            .and_then(|p| p.scene.as_ref())
-        else {
+        if spawn_pickup(&mut commands, &definition, &server, index, position).is_none() {
             continue;
-        };
-        let entity = commands
-            .spawn((
-                SessionEntity,
-                Pickup {
-                    definition: index,
-                    remaining: 26.5,
-                },
-                WorldAssetRoot(server.load(scene.clone())),
-                Transform::from_translation(position),
-                Visibility::Inherited,
-            ))
-            .id();
-        sound(&mut commands, &definition, "zmb_spawn_powerup", position);
-        if definition
-            .audio
-            .aliases
-            .contains_key("zmb_spawn_powerup_loop")
-        {
-            crate::audio::emit_loop(
-                &mut commands,
-                "zmb_spawn_powerup_loop",
-                crate::audio::SoundSource::attached(entity),
-            );
         }
         drops.count += 1;
         drops.spawned += 1;
         drops.earned = false;
     }
 }
+#[derive(QueryData)]
+#[query_data(mutable)]
+pub(crate) struct Collector {
+    owner: Entity,
+    player: &'static Player,
+    pose: &'static Transform,
+    health: &'static Vitality,
+    weapons: &'static mut WeaponInventory,
+    grenades: &'static mut crate::equipment::GrenadeInventory,
+    tactical: &'static mut crate::equipment::TacticalInventory,
+    mines: &'static mut crate::mines::MineInventory,
+    perks: &'static mut crate::solo_revive::PerkInventory,
+    drinking: Option<&'static crate::perks::PerkDrinking>,
+}
+
+impl CollectorItem<'_, '_> {
+    fn refill(&mut self, game: &GameDefinition) {
+        self.weapons.refill(&game.content.weapons);
+        self.grenades.count = self.grenades.capacity;
+        if let Some(tactical) = self.tactical.0.as_mut() {
+            tactical.count = tactical.capacity;
+        }
+        if let Some(profile) = self
+            .mines
+            .definition
+            .as_ref()
+            .and_then(|id| game.content.weapons.iter().find(|w| w.id == *id))
+            .and_then(|w| w.mine.as_ref())
+        {
+            self.mines.count = profile.stock;
+        }
+    }
+}
+
 pub(crate) fn collect(
     mut commands: Commands,
     mut remote: MessageReader<DronePickup>,
@@ -474,18 +542,7 @@ pub(crate) fn collect(
         (Entity, &Pickup, &Transform),
         Without<crate::environment::digging::RisingPickup>,
     >,
-    mut players: Query<(
-        Entity,
-        &Player,
-        &Transform,
-        &Vitality,
-        &mut WeaponInventory,
-        &mut crate::equipment::GrenadeInventory,
-        &mut crate::equipment::TacticalInventory,
-        &mut crate::mines::MineInventory,
-        &mut crate::solo_revive::PerkInventory,
-        Option<&crate::perks::PerkDrinking>,
-    )>,
+    mut players: Query<Collector>,
 ) {
     let authorized: HashSet<_> = remote
         .read()
@@ -498,66 +555,44 @@ pub(crate) fn collect(
         let Some(d) = definition.content.powerups.get(pickup.definition) else {
             continue;
         };
-        for (
-            owner,
-            player,
-            pose,
-            health,
-            mut weapons,
-            mut grenades,
-            mut tactical,
-            mut mines,
-            mut perks,
-            drinking,
-        ) in &mut players
-        {
-            if !matches!(health.state(), LifeState::Standing | LifeState::Downed)
-                || (d.id.0 == "powerup.zombie_blood" && health.state() != LifeState::Standing)
+        let Some(kind) = PickupKind::from_id(&d.id.0) else {
+            continue;
+        };
+        for mut collector in &mut players {
+            let owner = collector.owner;
+            let pose = collector.pose;
+            let standing = collector.health.state() == LifeState::Standing;
+            if !kind.accepts(collector.health.state())
                 || (!authorized.contains(&(owner, entity))
-                    && (pose.translation - Vec3::Y * (player.height * 0.5))
+                    && (pose.translation - Vec3::Y * (collector.player.height * 0.5))
                         .distance_squared(transform.translation)
                         > 1.6256_f32.powi(2))
             {
                 continue;
             }
-            match d.id.0.as_str() {
-                "powerup.random_perk" => {
-                    if health.state() != LifeState::Standing {
-                        continue;
-                    }
+            match kind {
+                PickupKind::RandomPerk => {
                     crate::perks::grant_random_perk(
                         &definition,
-                        &mut perks,
-                        drinking.map(|drink| &drink.perk),
+                        &mut collector.perks,
+                        collector.drinking.map(|drink| &drink.perk),
                         &mut session,
                     );
                 }
-                "powerup.bonus_points_player" | "powerup.bonus_points_team" => {
+                PickupKind::BonusPlayer | PickupKind::BonusTeam => {
                     let _default_points = (1 + session.random() % 24) * 100;
                     let points = (1 + session.random() % 5) * 50;
-                    if health.state() == LifeState::Standing {
+                    if standing {
                         session.award(points * effects.multiplier());
                     }
                 }
-                "powerup.fire_sale" => effects.fire_sale += d.duration,
-                "powerup.double_points" => effects.double_points = d.duration,
-                "powerup.insta_kill" => effects.insta_kill = d.duration,
-                "powerup.zombie_blood" => effects.zombie_blood = d.duration,
-                "powerup.full_ammo" => {
-                    if health.state() == LifeState::Standing {
-                        weapons.refill(&definition.content.weapons);
-                        grenades.count = grenades.capacity;
-                        if let Some(tactical) = tactical.0.as_mut() {
-                            tactical.count = tactical.capacity;
-                        }
-                        if let Some(profile) = mines
-                            .definition
-                            .as_ref()
-                            .and_then(|id| definition.content.weapons.iter().find(|w| w.id == *id))
-                            .and_then(|w| w.mine.as_ref())
-                        {
-                            mines.count = profile.stock;
-                        }
+                PickupKind::FireSale => effects.fire_sale += d.duration,
+                PickupKind::DoublePoints => effects.double_points = d.duration,
+                PickupKind::InstaKill => effects.insta_kill = d.duration,
+                PickupKind::ZombieBlood => effects.zombie_blood = d.duration,
+                PickupKind::FullAmmo => {
+                    if standing {
+                        collector.refill(&definition);
                     }
                     sound(
                         &mut commands,
@@ -566,7 +601,7 @@ pub(crate) fn collect(
                         pose.translation,
                     );
                 }
-                "powerup.nuke" => {
+                PickupKind::Nuke => {
                     commands.spawn((
                         SessionEntity,
                         Nuke {
@@ -583,12 +618,8 @@ pub(crate) fn collect(
                         pose.translation,
                     );
                 }
-                _ => continue,
             }
-            for effect in if matches!(
-                d.id.0.as_str(),
-                "powerup.zombie_blood" | "powerup.bonus_points_player"
-            ) {
+            for effect in if kind.solo() {
                 [
                     "misc/fx_zombie_powerup_solo_grab",
                     "misc/fx_zombie_powerup_solo_wave",
@@ -605,30 +636,10 @@ pub(crate) fn collect(
                 "zmb_powerup_grabbed",
                 transform.translation,
             );
-            let voice = match d.id.0.as_str() {
-                "powerup.insta_kill" => "powerup_insta",
-                "powerup.full_ammo" => "powerup_ammo",
-                "powerup.double_points" => "",
-                "powerup.zombie_blood" => "powerup_zombie_blood",
-                "powerup.fire_sale" => "powerup_firesale",
-                "powerup.bonus_points_player"
-                | "powerup.bonus_points_team"
-                | "powerup.random_perk" => "",
-                _ => "powerup_nuke",
-            };
-            if !voice.is_empty() {
+            let (voice, announcer) = kind.callouts();
+            if let Some(voice) = voice {
                 crate::audio::voice(&mut commands, voice, owner);
             }
-            let announcer = match d.id.0.as_str() {
-                "powerup.insta_kill" => "instakill",
-                "powerup.full_ammo" => "maxammo",
-                "powerup.double_points" => "doublepoints",
-                "powerup.zombie_blood" => "zombie_blood",
-                "powerup.fire_sale" => "firesale",
-                "powerup.random_perk" => "perk",
-                "powerup.bonus_points_player" | "powerup.bonus_points_team" => "blood_money",
-                _ => "nuke",
-            };
             sound(
                 &mut commands,
                 &definition,
@@ -728,4 +739,55 @@ fn detonate(
         session.award(400 * effects.multiplier());
         commands.entity(entity).despawn();
     }
+}
+
+#[test]
+fn scripted_pickups_keep_their_collection_rules_outside_the_drop_cycle() {
+    for (id, solo, downed) in [
+        ("powerup.random_perk", false, false),
+        ("powerup.bonus_points_player", true, true),
+        ("powerup.bonus_points_team", false, true),
+    ] {
+        let definition = PowerupDefinition {
+            id: crate::origins::ContentId(id.into()),
+            duration: 0.,
+            presentation: None,
+        };
+        assert!(!supported(&definition));
+        let kind = PickupKind::from_id(id).unwrap();
+        assert_eq!(kind.solo(), solo);
+        assert_eq!(kind.accepts(LifeState::Downed), downed);
+        assert!(kind.accepts(LifeState::Standing));
+        assert!(!kind.accepts(LifeState::HumanTerminal));
+        assert_eq!(kind.callouts().0, None);
+    }
+    assert!(PickupKind::from_id("powerup.unknown").is_none());
+    assert!(!PickupKind::ZombieBlood.accepts(LifeState::Downed));
+    assert!(PickupKind::FullAmmo.accepts(LifeState::Downed));
+}
+
+#[test]
+fn powerup_clocks_run_without_pickups_and_clear_blood_without_a_standing_player() {
+    let mut app = App::new();
+    let mut time = Time::<Fixed>::default();
+    time.advance_by(std::time::Duration::from_millis(250));
+    app.insert_resource(time)
+        .insert_resource(PowerupEffects {
+            double_points: 0.5,
+            insta_kill: 0.1,
+            zombie_blood: 30.,
+            fire_sale: 2.,
+        })
+        .add_systems(Update, tick_effects);
+    app.update();
+    let effects = app.world().resource::<PowerupEffects>();
+    assert_eq!(
+        (
+            effects.double_points,
+            effects.insta_kill,
+            effects.zombie_blood,
+            effects.fire_sale
+        ),
+        (0.25, 0., 0., 1.75)
+    );
 }
