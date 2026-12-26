@@ -28,10 +28,7 @@ enum State {
 
 impl State {
     fn at(visual: &BoxVisual, normal: usize, sale: bool, power: bool) -> Self {
-        let here = visual.index == normal
-            || visual.index >= BOX_GENERATORS.len()
-            || sale
-            || visual.pose != BoxPose::Closed;
+        let here = visual.index == normal || visual.index >= BOX_GENERATORS.len() || sale;
         match (here, power) {
             (true, true) => Self::Available,
             (false, true) => Self::PoweredBase,
@@ -139,7 +136,9 @@ mod tests {
         assert_eq!(State::at(&visual, 0, false, false), State::Empty);
         assert_eq!(State::at(&visual, 0, true, true), State::Available);
         visual.pose = BoxPose::Open;
-        assert_eq!(State::at(&visual, 0, false, true), State::Available);
+        // Fire Sale stops lighting a temporary site even while its prize remains.
+        assert_eq!(State::at(&visual, 0, false, true), State::PoweredBase);
+        assert_eq!(State::at(&visual, 0, true, true), State::Available);
         assert_eq!(State::at(&visual, 2, false, false), State::Empty);
         let base = State::PoweredBase.effects().unwrap();
         let slab = State::Unpowered.effects().unwrap();
