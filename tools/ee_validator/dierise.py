@@ -524,6 +524,7 @@ def combat(run):
     rooftop = [53.94325, 80.3, -18.712688]
     rounds = []
     wave = None
+    completed_waves = []
     previous = None
     last_attempt = None
     last_action = -1
@@ -541,6 +542,10 @@ def combat(run):
             previous_round = current
             run.check(not s["power"]["on"], "Power changed during the survival run")
             if current == 10:
+                # The counter advances at intermission. The award uses start_of_round.
+                s = run.wait(lambda x: "ZM_DLC1_MAD_WITHOUT_POWER" in x["achievements"], seconds=30)
+                run.check(s["round"]["number"] == 10 and not s["power"]["on"],
+                          "The no-power award did not arrive at the start of round ten")
                 break
             if stats["active"]:
                 run.stage(rooftop)
@@ -588,10 +593,12 @@ def combat(run):
         if stats["active"]:
             if stats["wave"] != wave:
                 wave = stats["wave"]
+                rounds[-1]["leapers"] = True
                 run.capture(f"leapers_round_{current}")
             if stats["ending"] > 0:
                 run.check(stats["kills"] == 6 and stats["perfect"] == wave,
                           f"Missed the perfect leaper reward: {stats}")
+                completed_waves.append(stats)
                 run.capture(f"perfect_leaper_wave_{wave}")
                 run.client.input(510, label="Let the leaper round finish")
             elif nearby:
@@ -616,9 +623,9 @@ def combat(run):
             shoot_at(run.client, ready[0]["entity"], shots=1, label="Fire one Sliquifier projectile into the group")
         else:
             run.client.input(42, label="Wait for the next attack or chain reaction")
-    run.check("ZM_DLC1_MAD_WITHOUT_POWER" in s["achievements"], "No Mad Without Power award")
-    run.check(wave and stats["perfect"] == wave, "Did not clear a leaper wave with perfect accuracy")
-    return dict(rounds=rounds, leapers=stats, achievements=s["achievements"], sliquifier=s["sliquifier"])
+    run.check(wave and s["leapers"]["perfect"] == wave, "Did not clear a leaper wave with perfect accuracy")
+    return dict(rounds=rounds, leapers=completed_waves, achievements=s["achievements"],
+                kills=s["evidence"]["kills"], sliquifier=s["sliquifier"])
 
 
 def _machine(run, name):

@@ -953,12 +953,44 @@ def _supply(run, state):
             run.client.input(155, ["reload"], label="Reload the launcher")
 
 
+def _maintain_turbines(run, state):
+    # A long spell of bad weather can outlast the batteries. Recovery
+    # preserves their actual charge, so trade a worn unit at the Turret
+    # bench and collect a fresh build from the Bus Depot.
+    center = _tower(state)["origin"][0]
+    for sign in (-1, 1):
+        device = next((d for d in run.state()["devices"] if d["recipe"] == "turbine"
+                       and (d["position"][0] - center) * sign > 0 and d["remaining"] > 0), None)
+        if device:
+            if device["remaining"] > 240:
+                continue
+            run.recover(device)
+            _take(run, "turret")
+        _take(run, "turbine")
+        spot = _pylon(run, sign * 2.4)
+        run.deploy("turbine", aim=_tower(spot)["origin"])
+    _pylon(run)
+    run.wait(lambda s: _tower(s)["maxis"]["ready"], seconds=5)
+
+
 def _storm(run, captured):
     """Finish the round during a cornfield storm. This is the normal cloud RNG."""
-    ready = run.wait(lambda s: _avo(s)["state"] != "cloud" or (
-        _avo(s)["region"] == "cornfield" and _avo(s)["weather_seconds"] > 20), seconds=1800)
-    if not captured and _avo(ready)["state"] == "cloud":
-        run.capture("tranzit_cornfield_storm")
+    deadline = _time(run.state()) + 1800
+    while True:
+        ready = run.wait(lambda s: _avo(s)["state"] != "cloud" or
+                         (_avo(s)["region"] == "cornfield" and _avo(s)["weather_seconds"] > 20) or
+                         sum(d["recipe"] == "turbine" and d["remaining"] > 240
+                             for d in s["devices"]) < 2,
+                         seconds=max(1, deadline - _time(run.state())))
+        if _avo(ready)["state"] != "cloud":
+            return
+        if sum(d["recipe"] == "turbine" and d["remaining"] > 240 for d in ready["devices"]) < 2:
+            run.check(_time(ready) < deadline, "Storm never reached the cornfield")
+            _maintain_turbines(run, ready)
+            continue
+        if not captured:
+            run.capture("tranzit_cornfield_storm")
+        return
 
 
 def _waves(run, maxis):
@@ -1092,7 +1124,7 @@ def _maxis(run):
         if _tower(trapped)["maxis"]["trapped"]:
             break
         run.check(_avo(trapped)["stuns"] == _avo(close)["stuns"],
-                  "Avogadro was stunned outside the pylon")
+                  "Avogadro was stunned away from two live tower turbines")
         if attempt < 2:
             run.wait(lambda s: _tower(s)["maxis"]["ready"], seconds=100)
             _pylon(run)
