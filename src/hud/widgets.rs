@@ -232,14 +232,7 @@ fn update(
     (players, cameras, attackers): (
         Query<(Entity, &Transform, &crate::life::Vitality), With<Player>>,
         Query<(&Camera, &GlobalTransform), With<crate::rendering::GameCamera>>,
-        Query<
-            (
-                &Transform,
-                &crate::rounds::PopulationKind,
-                &crate::life::Vitality,
-            ),
-            (With<crate::enemies::Zombie>, Without<Player>),
-        >,
+        Query<(&Transform, &crate::life::Vitality), With<crate::generators::GeneratorAttacker>>,
     ),
     mut cache: ResMut<WidgetState>,
     mut root: Query<&mut Visibility, With<WidgetRoot>>,
@@ -487,23 +480,36 @@ fn update(
             material.color = color;
         }
     }
-    let targets: Vec<_> = attackers
-        .iter()
-        .filter(|(_, kind, health)| {
-            **kind == crate::rounds::PopulationKind::GeneratorDefender
-                && health.state() != crate::life::LifeState::HumanTerminal
-        })
-        .map(|(transform, _, _)| transform.translation + Vec3::Y * 1.905)
-        .collect();
     for (marker, mut node, mut visible) in &mut raiders {
         *visible = Visibility::Hidden;
         if raids.under_attack
-            && let Some(position) = targets
-                .get(marker.0)
-                .and_then(|position| project(camera, camera_transform, *position))
+            && let Some(position) = attackers
+                .iter()
+                .filter_map(raider_position)
+                .nth(marker.0)
+                .and_then(|position| project(camera, camera_transform, position))
         {
             *node = rect(position.x - 16., position.y - 32., 32., 32.);
             *visible = Visibility::Inherited;
         }
     }
+}
+
+fn raider_position((transform, health): (&Transform, &crate::life::Vitality)) -> Option<Vec3> {
+    (health.state() == crate::life::LifeState::ActorAlive)
+        .then_some(transform.translation + Vec3::Y * 1.905)
+}
+
+#[test]
+fn dead_raiders_release_their_marker_before_despawn() {
+    let mut health = crate::life::Vitality::ordinary_actor(10, 10).unwrap();
+    let pose = Transform::from_translation(Vec3::X);
+    assert_eq!(
+        raider_position((&pose, &health)),
+        Some(Vec3::new(1., 1.905, 0.))
+    );
+    health
+        .apply(crate::life::ResolvedDamage::new(10).unwrap())
+        .unwrap();
+    assert_eq!(raider_position((&pose, &health)), None);
 }
