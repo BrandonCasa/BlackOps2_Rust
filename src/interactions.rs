@@ -165,6 +165,10 @@ fn resolve_focus(
 pub struct InteractionPlugin;
 impl Plugin for InteractionPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            crate::session::reset::<InteractionFocus>,
+        );
         app.init_resource::<InteractionFocus>()
             .insert_resource(InteractionSearch {
                 owner: Entity::PLACEHOLDER,

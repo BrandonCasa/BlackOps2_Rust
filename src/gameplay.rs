@@ -89,6 +89,18 @@ pub(crate) use crate::navigation::Navigation;
 pub struct GameplayPlugin;
 impl Plugin for GameplayPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (
+                crate::session::clear::<crate::rounds::RoundStarted>,
+                crate::session::clear::<crate::rounds::RoundEnding>,
+            ),
+        );
+        app.add_systems(
+            OnEnter(crate::GameState::StartingSession),
+            crate::session::reset::<crate::rounds::Population>
+                .in_set(crate::session::SessionSetup::Prepare),
+        );
         app.add_plugins(crate::projectiles::ProjectilePlugin);
         app.init_resource::<Session>()
             .configure_sets(

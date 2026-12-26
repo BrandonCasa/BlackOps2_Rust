@@ -145,6 +145,14 @@ pub(crate) struct NukeTarget;
 pub struct PowerupPlugin;
 impl Plugin for PowerupPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            OnEnter(crate::GameState::StartingSession),
+            (
+                crate::session::reset::<PowerupEffects>,
+                crate::session::reset::<Drops>,
+            )
+                .in_set(crate::session::SessionSetup::Prepare),
+        );
         app.add_message::<DronePickup>()
             .add_message::<PowerupCollected>()
             .init_resource::<PowerupEffects>()
