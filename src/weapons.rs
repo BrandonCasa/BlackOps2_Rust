@@ -614,6 +614,16 @@ impl WeaponInventory {
             self.zoom_level ^= 1;
         }
     }
+    pub(crate) fn ads_overlay<'a>(
+        &self,
+        definition: &'a WeaponDefinition,
+    ) -> Option<&'a crate::origins::ContentId> {
+        definition
+            .attachments
+            .get(self.attachment())?
+            .ads_overlay
+            .as_ref()
+    }
     pub fn effective_ads_fov(&self, definition: &WeaponDefinition) -> f32 {
         definition
             .attachments
