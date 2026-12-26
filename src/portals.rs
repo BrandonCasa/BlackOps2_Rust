@@ -494,6 +494,8 @@ fn travel(
         &mut crate::equipment::TacticalInventory,
         &mut crate::mines::MineInventory,
         Option<&mut Transit>,
+        Has<ColliderDisabled>,
+        &crate::panzer::CapturedByPanzer,
     )>,
     mut frames: Query<(&PortalFrame, &mut Visibility), Without<Player>>,
 ) {
@@ -515,6 +517,8 @@ fn travel(
         mut tactical,
         mut mines,
         transit,
+        disabled,
+        captured,
     ) in &mut players
     {
         if let Some(mut transit) = transit {
@@ -537,7 +541,9 @@ fn travel(
             }
             continue;
         }
-        if health.state() != LifeState::Standing
+        if disabled
+            || captured.0.is_some()
+            || health.state() != LifeState::Standing
             || mobility.stance == crate::movement::Stance::Prone
             || portals.cooldown > 0.
         {
@@ -615,6 +621,77 @@ fn travel(
         portals.cooldown = 2.;
     }
 }
+
+#[test]
+fn portals_wait_for_other_player_movement_locks_to_end() {
+    use bevy::ecs::system::RunSystemOnce;
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let frag = weapons
+        .iter()
+        .find(|weapon| weapon.id.0 == "weapon.frag_grenade_zm")
+        .unwrap();
+    let mut world = World::new();
+    world.init_resource::<Time<Fixed>>();
+    world.init_resource::<Portals>();
+    world.resource_mut::<Portals>().entrances[0] = PortalPhase::Open;
+    let origin = Vec3::from_array(source::ENTRANCES[0]);
+    let player = world
+        .spawn((
+            Player {
+                yaw: 0.,
+                pitch: 0.,
+                velocity: Vec3::ZERO,
+                height: 1.8,
+                grounded: true,
+                crouched: false,
+                prone: false,
+                eye_height: 1.6,
+            },
+            Transform::from_translation(origin),
+            Vitality::human(
+                100,
+                100,
+                1,
+                crate::life::PlayerLethalPolicy::SoloOrLastEligiblePlayer,
+            )
+            .unwrap(),
+            WeaponInventory::default(),
+            crate::movement::Mobility::default(),
+            crate::equipment::GrenadeInventory::new(
+                frag.id.clone(),
+                frag.throwable.as_ref().unwrap(),
+            ),
+            ColliderDisabled,
+        ))
+        .id();
+    world.run_system_once(travel).unwrap();
+    assert!(world.get::<Transit>(player).is_none());
+    world.entity_mut(player).remove::<ColliderDisabled>();
+    world
+        .get_mut::<crate::panzer::CapturedByPanzer>(player)
+        .unwrap()
+        .0 = Some(Entity::PLACEHOLDER);
+    world.run_system_once(travel).unwrap();
+    assert_eq!(world.resource::<Portals>().trips, 0);
+    assert_eq!(world.get::<Transform>(player).unwrap().translation, origin);
+    world
+        .get_mut::<crate::panzer::CapturedByPanzer>(player)
+        .unwrap()
+        .0 = None;
+    world.run_system_once(travel).unwrap();
+    assert!(world.get::<Transit>(player).is_some());
+    assert_eq!(world.resource::<Portals>().trips, 1);
+    world.get_mut::<Transit>(player).unwrap().remaining = 0.;
+    world.run_system_once(travel).unwrap();
+    assert!(world.get::<Transit>(player).is_none());
+    assert!(world.get::<ColliderDisabled>(player).is_none());
+}
+
 fn presentation(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
