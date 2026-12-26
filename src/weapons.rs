@@ -63,6 +63,79 @@ impl WeaponDefinition {
         }
     }
 }
+#[test]
+fn shell_close_keeps_only_the_latest_switch_or_melee() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let gun = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.870mcs_zm")
+        .unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(gun).unwrap();
+    inventory
+        .grant(weapons.iter().find(|w| w.id.0 == "weapon.mp40_zm").unwrap())
+        .unwrap();
+    inventory.slots[0].as_mut().unwrap().magazine -= 1;
+    inventory.tick(
+        0.,
+        WeaponIntent {
+            reload: true,
+            ..default()
+        },
+        &weapons,
+    );
+    inventory.tick(
+        0.,
+        WeaponIntent {
+            pressed: true,
+            ..default()
+        },
+        &weapons,
+    );
+    assert_eq!(inventory.signal, WeaponSignal::ReloadEnd);
+    let sequence = inventory.sequence;
+    inventory.tick(
+        0.1,
+        WeaponIntent {
+            slot: Some(1),
+            ..default()
+        },
+        &weapons,
+    );
+    assert_eq!(inventory.sequence, sequence);
+    let mut back = inventory.clone();
+    let mut melee = inventory.clone();
+    back.tick(
+        0.1,
+        WeaponIntent {
+            cycle: true,
+            ..default()
+        },
+        &weapons,
+    );
+    melee.tick(
+        0.1,
+        WeaponIntent {
+            melee: true,
+            ..default()
+        },
+        &weapons,
+    );
+    for state in [&mut inventory, &mut back, &mut melee] {
+        state.tick(gun.mechanics.reload_end_seconds, default(), &weapons);
+        state.tick(0., default(), &weapons);
+        assert_eq!(state.active().unwrap().magazine, gun.magazine - 1);
+    }
+    assert_eq!(inventory.signal, WeaponSignal::Unequip);
+    assert_eq!(back.signal, WeaponSignal::Idle);
+    assert_eq!(melee.signal, WeaponSignal::Melee);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WeaponAction {
     Ready,
@@ -1801,7 +1874,11 @@ impl WeaponInventory {
             WeaponAction::Unequipping {
                 target: Some(slot), ..
             } => slot,
-            WeaponAction::Equipping { .. } => self.pending.slot.unwrap_or(self.active),
+            WeaponAction::Equipping { .. }
+            | WeaponAction::ShellReload {
+                phase: ShellPhase::End,
+                ..
+            } => self.pending.slot.unwrap_or(self.active),
             _ => self.active,
         };
         let direct_selection = intent.slot.is_some();
@@ -2049,6 +2126,13 @@ impl WeaponInventory {
                 if intent.sprint {
                     self.cancel_action();
                     return emissions;
+                }
+                if phase == ShellPhase::End && (intent.slot.is_some() || intent.melee) {
+                    self.pending = WeaponIntent {
+                        slot: intent.slot.filter(|&slot| slot != self.active),
+                        melee: intent.slot.is_none() && intent.melee,
+                        ..default()
+                    };
                 }
                 let interrupt = intent.slot.is_some()
                     || intent.melee
