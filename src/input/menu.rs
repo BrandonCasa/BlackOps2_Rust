@@ -629,26 +629,30 @@ pub(crate) fn navigate(
             );
         }
     }
-    if mouse.just_pressed(MouseButton::Right) {
-        let choice = choices[selected];
-        if matches!(
-            choice,
+    if mouse.just_pressed(MouseButton::Right)
+        && let Some((row, _)) = rows.iter().find(|(_, hovered)| hovered.0)
+        && matches!(
+            row.choice,
             Choice::Sensitivity
                 | Choice::AdsSensitivity
                 | Choice::Renderer
                 | Choice::Dlss
                 | Choice::Reconstruction
-        ) {
-            activate(
-                choice,
-                -1.,
-                &mut menu,
-                &mut settings,
-                &mut next,
-                &mut store,
-                &mut audio,
-            );
-        }
+                | Choice::Master
+                | Choice::Music
+                | Choice::Effects
+                | Choice::Dialogue
+        )
+    {
+        activate(
+            row.choice,
+            -1.,
+            &mut menu,
+            &mut settings,
+            &mut next,
+            &mut store,
+            &mut audio,
+        );
     }
     for (row, hovered) in &rows {
         if hovered.is_changed() && hovered.0 {
@@ -800,4 +804,37 @@ fn labels(
             text.0 = value;
         }
     }
+}
+
+#[test]
+fn right_click_turns_down_only_the_hovered_volume() {
+    use crate::audio::AudioSettings;
+    let mut app = App::new();
+    let (settings, store) = SettingsStore::load(None);
+    app.insert_resource(settings)
+        .insert_resource(store)
+        .init_resource::<NextState<GameState>>()
+        .init_resource::<AudioSettings>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .insert_resource(ControlMenu {
+            tab: Some(Tab::Audio),
+            ..default()
+        })
+        .add_message::<crate::frontend::FrontendAction>()
+        .add_systems(Update, navigate);
+    app.world_mut().spawn((
+        MenuRow {
+            index: 2,
+            choice: Choice::Effects,
+        },
+        Hovered(true),
+    ));
+    app.world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Right);
+    app.update();
+    let audio = app.world().resource::<AudioSettings>();
+    assert_eq!(audio.effects, 0.95);
+    assert_eq!(audio.master, 1.);
 }
