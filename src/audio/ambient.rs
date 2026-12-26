@@ -32,12 +32,13 @@ pub(super) struct Listener {
     triggers: HashMap<String, (u32, String)>,
     tone: Option<Entity>,
     snapshot: Option<(u32, Entity)>,
+    afterlife: Option<(u32, Entity)>,
     delays: Vec<f32>,
 }
 
 impl Listener {
     pub(super) fn snapshot(&self, listener: Vec3, paused: bool) -> Option<DuckVoice> {
-        let (profile, entity) = self.snapshot?;
+        let (profile, entity) = self.afterlife.or(self.snapshot)?;
         Some(DuckVoice {
             entity,
             profile,
@@ -100,6 +101,7 @@ fn listen(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
+    whos_who: Option<Res<crate::maps::WhosWhoVision>>,
     mut weather: ResMut<Weather>,
     mut listener: ResMut<Listener>,
     mut mixer: ResMut<Mixer>,
@@ -112,6 +114,33 @@ fn listen(
         return;
     };
     let audio = &game.audio;
+    if whos_who.is_some_and(|state| state.active) {
+        if listener.afterlife.is_none() {
+            let profile = audio
+                .ducks
+                .iter()
+                .find_map(|(&id, profile)| (profile.name == "zmb_duck_ww").then_some(id))
+                .expect("Die Rise missing Who's Who duck profile");
+            emit(
+                &mut commands,
+                "evt_ww_activate",
+                SoundSource::World(Vec3::ZERO),
+            );
+            let looper = emit_loop(
+                &mut commands,
+                "evt_ww_looper",
+                SoundSource::World(Vec3::ZERO),
+            );
+            listener.afterlife = Some((profile, looper));
+        }
+    } else if let Some((_, looper)) = listener.afterlife.take() {
+        commands.entity(looper).try_despawn();
+        emit(
+            &mut commands,
+            "evt_ww_deactivate",
+            SoundSource::World(Vec3::ZERO),
+        );
+    }
     if audio.ambient.is_empty() {
         return;
     }

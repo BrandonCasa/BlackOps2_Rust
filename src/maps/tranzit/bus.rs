@@ -2,6 +2,7 @@ use super::*;
 use crate::movement::platforms::PlatformSupport;
 use route::{Event, Route, Stop, Voice};
 
+mod cargo;
 mod driver;
 mod fittings;
 mod route;
@@ -18,16 +19,19 @@ pub(super) fn install(app: &mut App) {
     .add_systems(
         FixedUpdate,
         (
-            (driver::respond, drive, fittings::carry)
+            posture
+                .in_set(GameStep::Movement)
+                .before(crate::player::move_player),
+            (driver::respond, drive, fittings::carry, cargo::carry)
                 .chain()
                 .in_set(GameStep::Movement)
                 .before(crate::movement::platforms::sync),
-            (riders, fittings::refresh)
+            (riders, wall_buy, fittings::refresh)
                 .chain()
                 .after(GameStep::Movement)
                 .before(crate::interactions::SelectInteraction),
             fittings::use_controls.in_set(UseMap),
-            (fittings::collision, driver::animate)
+            (fittings::collision, driver::target, driver::animate)
                 .chain()
                 .after(GameStep::Interactions)
                 .before(GameStep::Combat),
@@ -61,6 +65,7 @@ pub(super) struct Bus {
     moving_for: f32,
     emp: f32,
     emp_pending: f32,
+    smash: Volume,
     no_windows: Vec<Volume>,
     overhead: Vec<Volume>,
     overhead_cd: f32,
@@ -82,6 +87,13 @@ pub(super) struct Bus {
     plowed: u32,
 }
 
+fn posture(on: Res<OnBus>, mut input: ResMut<crate::input::GameInput>) {
+    if on.0 {
+        input.sprint = false;
+        input.prone = false;
+    }
+}
+
 fn setup(
     mut commands: Commands,
     game: Res<GameDefinition>,
@@ -101,8 +113,13 @@ fn setup(
         .entity(interior)
         .insert((ChildOf(id), ScriptAnimation::default()));
     let driver = driver::spawn(&mut commands, &game, &server, id, &source.pose);
+    spawn_wall_buy(&mut commands, &game, &server, id, source.pose);
     let shape = fittings::Shape::default();
+    let mut smash = Volume::new(game.site("trigger_plow"));
+    smash.pose.translation = local(&source.pose, smash.pose.translation);
+    smash.pose.rotation = source.pose.rotation.inverse() * smash.pose.rotation;
     let mut bus = Bus {
+        smash,
         id,
         interior,
         driver,
@@ -155,6 +172,21 @@ impl Bus {
     }
     pub(super) fn upgraded(&self) -> bool {
         self.shape.hatch && self.shape.plow && self.shape.ladder
+    }
+    fn hits_front(&self, pose: &Transform, actor: &Transform, collider: &Collider) -> bool {
+        let center = pose.transform_point(self.smash.pose.translation);
+        if center.distance_squared(actor.translation) > (160. * INCH).powi(2) {
+            return false;
+        }
+        avian3d::collision::collider::contact_query::intersection_test(
+            &self.smash.shape,
+            center,
+            pose.rotation * self.smash.pose.rotation,
+            collider,
+            actor.translation,
+            actor.rotation,
+        )
+        .unwrap_or(false)
     }
     pub(super) fn mph(&self) -> f32 {
         self.route.mph
@@ -408,6 +440,81 @@ fn drive(
         }
     }
     bus.headlamps(&mut commands);
+}
+
+#[derive(Component)]
+struct CeilingGun(Vec3);
+
+fn spawn_wall_buy(
+    commands: &mut Commands,
+    game: &GameDefinition,
+    server: &AssetServer,
+    bus: Entity,
+    start: Transform,
+) {
+    use crate::interactions::Usable;
+    use crate::origins::{
+        InteractionAction, InteractionId, InteractionPlacement, PlacementId, WeaponId,
+    };
+    let source = game
+        .sites
+        .iter()
+        .find(|s| s.get("script_noteworthy") == "bus_buyable_weapon1")
+        .expect("B23R bus trigger");
+    let gun = game.site(source.get("target"));
+    let mut offset = gun.pose;
+    offset.translation = local(&start, gun.pose.translation);
+    offset.rotation = start.rotation.inverse() * gun.pose.rotation;
+    let model = prop(commands, game, server, gun.model(), offset);
+    commands.entity(model).insert(ChildOf(bus));
+
+    let placement = PlacementId("placement.wall.beretta93r_zm.bus".into());
+    commands.spawn((
+        SessionEntity,
+        Inaccessible,
+        placement.clone(),
+        source.pose,
+        CeilingGun(local(&start, source.pose.translation)),
+        Usable {
+            source: InteractionPlacement {
+                id: InteractionId("interaction.wall.beretta93r_zm.bus".into()),
+                placement,
+                reach: 2.,
+                hold_seconds: 0.,
+                hidden_prompt: false,
+                source_trigger: None,
+                generator: None,
+                action: InteractionAction::Weapon {
+                    weapon: WeaponId(format!("weapon.{}", source.get("zombie_weapon_upgrade"))),
+                    price: 1000,
+                    ammo_price: Some(500),
+                },
+            },
+            door_triggers: Vec::new(),
+        },
+    ));
+}
+
+fn wall_buy(
+    mut commands: Commands,
+    buses: Query<&Transform, With<Bus>>,
+    passengers: Query<(&Player, &Transform), Without<CeilingGun>>,
+    on: Res<OnBus>,
+    mut wall: Query<(Entity, &CeilingGun, &mut Transform, Has<Inaccessible>), Without<Bus>>,
+) {
+    let (Ok(bus), Ok((player, body)), Ok((entity, marker, mut pose, blocked))) =
+        (buses.single(), passengers.single(), wall.single_mut())
+    else {
+        return;
+    };
+    pose.translation = bus.transform_point(marker.0);
+    let feet = local(bus, body.translation - Vec3::Y * player.height * 0.5);
+    let inside = on.0 && feet.y < 120. * INCH;
+    if inside && blocked {
+        commands.entity(entity).remove::<Inaccessible>();
+    } else if !inside && !blocked {
+        commands.entity(entity).insert(Inaccessible);
+    }
 }
 
 fn riders(

@@ -19,6 +19,18 @@ impl CorpseRoom {
         self.shape
             .contains_point(self.pose.translation, self.pose.rotation, position)
     }
+
+    fn touches(&self, pose: &Transform, shape: &Collider) -> bool {
+        contact_query::intersection_test(
+            shape,
+            pose.translation,
+            pose.rotation,
+            &self.shape,
+            self.pose.translation,
+            self.pose.rotation,
+        )
+        .unwrap_or(false)
+    }
 }
 
 pub(super) fn setup(mut commands: Commands, game: Res<GameDefinition>, assets: Res<AssetServer>) {
@@ -207,7 +219,7 @@ pub(super) fn count_dead(
     mut deaths: MessageReader<EnemyDeath>,
     mut tower: ResMut<Tower>,
     mut seq: ResMut<signals::Sequence>,
-    zombies: Query<&Transform, With<Zombie>>,
+    zombies: Query<(&Transform, &Collider), With<Zombie>>,
     rooms: Query<&CorpseRoom>,
 ) {
     if tower.stage != Stage::Spheres || !tower.permits(Side::Maxis) || tower.corpses >= 15 {
@@ -216,10 +228,10 @@ pub(super) fn count_dead(
     }
     let Ok(room) = rooms.single() else { return };
     for death in deaths.read() {
-        let Ok(pose) = zombies.get(death.0.impact.target) else {
+        let Ok((pose, shape)) = zombies.get(death.0.impact.target) else {
             continue;
         };
-        if room.contains(pose.translation + Vec3::Y * 0.6) {
+        if room.touches(pose, shape) {
             tower.corpses += 1;
             if tower.corpses == 1 {
                 seq.say("vox_maxi_sidequest_reincar_zombie_0");
@@ -240,7 +252,15 @@ pub(super) fn inspect(world: &mut World, data: &mut serde_json::Value) {
         .map(|(e,b,t,v)| serde_json::json!({"index":b.index,"entity":e.to_bits(),"position":t.translation,
             "perch":b.ledge.translation,"ready":b.ready,"visible":*v!=Visibility::Hidden}))
         .collect::<Vec<_>>());
+    let mut zombies = world.query_filtered::<(Entity, &Transform, &Collider), With<Zombie>>();
     if let Ok(room) = world.query::<&CorpseRoom>().single(world) {
         data["room"] = serde_json::json!(room.pose.translation);
+        data["in_room"] = serde_json::json!(
+            zombies
+                .iter(world)
+                .filter(|(_, pose, shape)| room.touches(pose, shape))
+                .map(|(e, _, _)| e.to_bits())
+                .collect::<Vec<_>>()
+        );
     }
 }

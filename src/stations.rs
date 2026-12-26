@@ -8,6 +8,7 @@ use crate::{
     input::GameInput,
     interactions::{InteractionFocus, InteractionRejection},
     life::{LifeState, Vitality},
+    maps::MapId,
     origins::content::{DamageCategory, WeaponId},
     player::Player,
     weapons::{AmmoSnapshot, WeaponAction, WeaponInventory},
@@ -53,7 +54,26 @@ const BOX_ROLL: f32 = 4.5;
 const BOX_HOLD: f32 = 12.;
 // One second for the native close clip, then one more before reuse.
 const BOX_RESET: f32 = 2.;
-pub(crate) const PACK_TRAY: Vec3 = Vec3::new(0., 34. * 0.0254, 24. * 0.0254);
+pub(crate) fn pack_tray(map: MapId) -> Vec3 {
+    (match map {
+        MapId::Origins => Vec3::new(0., 34., 24.),
+        _ => Vec3::new(0., 47., 25.),
+    }) * 0.0254
+}
+
+fn upgrade_seconds(map: MapId) -> f32 {
+    // Highrise waits for the entire platform-relative feed animation.
+    match map {
+        MapId::Origins => 3.35,
+        MapId::DieRise => 4.35,
+        MapId::TranZit | MapId::Buried => 3.85,
+    }
+}
+
+fn tray_position(map: MapId, extension: f32) -> Vec3 {
+    let offset = pack_tray(map);
+    offset.with_z(offset.z * extension.clamp(0., 1.))
+}
 
 #[derive(Component, Default)]
 #[require(crate::animation::SceneClips)]
@@ -62,6 +82,24 @@ struct PackVisual {
     parts: [Option<BlendNodeIndex>; 6],
     glow: Option<Entity>,
     pickup: Option<Entity>,
+    deposit: Option<Entity>,
+    timer: Option<Entity>,
+}
+
+fn pack_model<'a>(game: &'a GameDefinition, weapon: &WeaponId) -> &'a String {
+    let pickup = game
+        .content
+        .weapons
+        .iter()
+        .find(|w| w.id == *weapon)
+        .and_then(|w| w.pickup.as_ref())
+        .expect("Pack-a-Punch weapon pickup");
+    game.content
+        .presentations
+        .iter()
+        .find(|p| p.id == *pickup)
+        .and_then(|p| p.scene.as_ref())
+        .expect("Pack-a-Punch weapon model")
 }
 
 fn present_pack(
@@ -71,6 +109,7 @@ fn present_pack(
     generators: Res<crate::generators::Generators>,
     mut assets: crate::animation::ClipAssets,
     mut visibility: Query<&mut Visibility>,
+    mut poses: Query<&mut Transform>,
     mut machine: Query<(
         Entity,
         &mut PackVisual,
@@ -87,37 +126,72 @@ fn present_pack(
     if !clips.ready {
         return;
     }
+    let map = game.map;
+    if map != MapId::Origins {
+        let input = match &stations.upgrade {
+            UpgradePhase::Processing {
+                current, remaining, ..
+            } if *remaining > 3. => Some((current, upgrade_seconds(map) - remaining)),
+            _ => None,
+        };
+        if let Some((weapon, elapsed)) = input {
+            let pose = Transform::from_translation(tray_position(map, 2. - elapsed * 2.))
+                .with_rotation(Quat::from_rotation_y(
+                    std::f32::consts::PI * (1. - elapsed / 0.35).max(0.),
+                ));
+            if let Some(e) = visual.deposit {
+                if let Ok(mut transform) = poses.get_mut(e) {
+                    transform.set_if_neq(pose);
+                }
+            } else {
+                let scene = pack_model(&game, weapon);
+                visual.deposit = Some(
+                    commands
+                        .spawn((
+                            ChildOf(entity),
+                            WorldAssetRoot(assets.server.load(scene.clone())),
+                            pose,
+                            Visibility::Inherited,
+                        ))
+                        .id(),
+                );
+            }
+        } else if let Some(e) = visual.deposit.take() {
+            commands.entity(e).despawn();
+        }
+    }
     match (&stations.upgrade, visual.pickup) {
         (UpgradePhase::Processing { weapon, .. } | UpgradePhase::Ready { weapon, .. }, None) => {
-            let pickup = game
-                .content
-                .weapons
-                .iter()
-                .find(|d| d.id == *weapon)
-                .and_then(|d| d.pickup.as_ref())
-                .expect("Pack-a-Punch weapon pickup");
-            let scene = game
-                .content
-                .presentations
-                .iter()
-                .find(|p| p.id == *pickup)
-                .and_then(|p| p.scene.as_ref())
-                .expect("Pack-a-Punch weapon model");
+            let scene = pack_model(&game, weapon);
             visual.pickup = Some(
                 commands
                     .spawn((
                         ChildOf(entity),
                         crate::presentation::camo::PackCamo,
                         WorldAssetRoot(assets.server.load(scene.clone())),
-                        Transform::from_translation(PACK_TRAY),
+                        Transform::from_translation(pack_tray(map)),
                         Visibility::Hidden,
                     ))
                     .id(),
             );
         }
-        (UpgradePhase::Ready { .. }, Some(pickup)) => {
+        (UpgradePhase::Ready { remaining, .. }, Some(pickup)) => {
+            if map != MapId::Origins
+                && let Ok(mut pose) = poses.get_mut(pickup)
+            {
+                let elapsed = 15. - remaining;
+                let extension = (elapsed * 2.).min(1. - (elapsed - 0.5) / 15.);
+                pose.translation = tray_position(map, extension);
+            }
             let mut shown = visibility.get_mut(pickup).expect("Pack-a-Punch pickup");
             if shown.set_if_neq(Visibility::Inherited) {
+                if map != MapId::Origins {
+                    visual.timer = Some(crate::audio::emit_loop(
+                        &mut commands,
+                        "zmb_perks_packa_ticktock",
+                        crate::audio::SoundSource::attached(entity),
+                    ));
+                }
                 crate::audio::emit(
                     &mut commands,
                     "zmb_perks_packa_ready",
@@ -126,6 +200,9 @@ fn present_pack(
             }
         }
         (UpgradePhase::Idle, Some(pickup)) => {
+            if let Some(timer) = visual.timer.take() {
+                crate::audio::fade_out(&mut commands, timer, 0.05);
+            }
             commands.entity(pickup).despawn();
             visual.pickup = None;
         }
@@ -414,6 +491,7 @@ enum UpgradePhase {
     Idle,
     Processing {
         owner: Entity,
+        current: WeaponId,
         weapon: WeaponId,
         remaining: f32,
     },
@@ -833,10 +911,12 @@ fn tick(
     stations.upgrade = match std::mem::replace(&mut stations.upgrade, UpgradePhase::Idle) {
         UpgradePhase::Processing {
             owner,
+            current,
             weapon,
             remaining,
         } if remaining > dt => UpgradePhase::Processing {
             owner,
+            current,
             weapon,
             remaining: remaining - dt,
         },
@@ -983,6 +1063,7 @@ fn can_take(action: WeaponAction) -> bool {
     )
 }
 fn select_interaction(
+    game: Res<GameDefinition>,
     search: Res<crate::interactions::InteractionSearch>,
     stations: Res<Stations>,
     effects: Res<crate::powerups::PowerupEffects>,
@@ -991,7 +1072,7 @@ fn select_interaction(
 ) {
     for (entity, station, transform) in &targets {
         let point = match station {
-            Station::PackAPunch => transform.transform_point(PACK_TRAY),
+            Station::PackAPunch => transform.transform_point(pack_tray(game.map)),
             Station::Box(index) => {
                 if matches!(stations.boxes[*index], BoxPhase::Closing { .. })
                     || (*index < stations.sites
@@ -1291,8 +1372,9 @@ pub(crate) fn interact(
                         );
                         stations.upgrade = UpgradePhase::Processing {
                             owner: player_entity,
+                            current: current.expect("validated Pack-a-Punch input").id.clone(),
                             weapon: weapon.clone(),
-                            remaining: 3.35,
+                            remaining: upgrade_seconds(definition.map),
                         };
                         stations.purchases += 1;
                         focus.accepted += 1;

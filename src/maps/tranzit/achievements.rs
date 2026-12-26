@@ -33,6 +33,7 @@ struct Progress {
 }
 
 fn observe(
+    mut commands: Commands,
     mut progress: ResMut<Progress>,
     mut achievements: ResMut<Achievements>,
     mut damage: MessageReader<DamageApplied>,
@@ -124,6 +125,7 @@ fn observe(
     ] {
         if test && progress.earned.insert(id) {
             earn(&mut achievements, id, name);
+            audio::voice(&mut commands, "earn_acheivement", player);
         }
     }
 }

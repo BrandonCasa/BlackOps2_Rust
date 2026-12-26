@@ -2,6 +2,7 @@
 //! towards a wave, acquire combat aggro or share the zombie damage route.
 use super::*;
 use crate::{
+    audio::{self, SoundFade, SoundSource, SurfaceSound},
     damage::{DamageQueue, Impact, ImpactSource},
     gameplay::{Navigation, Zombie},
     interactions::InteractionFocus,
@@ -14,6 +15,7 @@ use avian3d::prelude::{MoveAndSlide, ShapeCastConfig, SpatialQuery};
 use town::Supplies;
 
 mod jobs;
+mod traverse;
 
 pub(super) struct Plugin;
 impl bevy::app::Plugin for Plugin {
@@ -31,7 +33,7 @@ impl bevy::app::Plugin for Plugin {
                         .before(crate::interactions::SelectInteraction)
                         .after(GameStep::Movement),
                     (gifts, rewind).chain().in_set(UseMap),
-                    (decide, jobs::work, travel, animate)
+                    (surroundings, decide, jobs::work, travel, animate)
                         .chain()
                         .in_set(GameStep::EnemyIntent),
                     (react, collide, jobs::carry)
@@ -68,6 +70,8 @@ pub(super) struct Town {
     cell: Transform,
     roam: Vec<Vec3>,
     routes: [Vec<(Vec3, Vec3)>; 2],
+    overhead: Vec<(Vec3, String)>,
+    hunched: Option<Volume>,
     clips: BTreeMap<String, usize>,
     pub(super) broken: Vec<String>,
     charges: u32,
@@ -128,6 +132,7 @@ enum Mood {
     Retreat,
     Home,
     Closing,
+    Smell,
 }
 
 #[derive(Component)]
@@ -140,8 +145,16 @@ pub(super) struct Sloth {
     looping: bool,
     goal: Option<Vec3>,
     waypoint: Vec3,
+    jump: Option<traverse::Jump>,
     next: f32,
     stuck: f32,
+    progress: Vec3,
+    delay: f32,
+    crowd: f32,
+    inside: bool,
+    nearby: bool,
+    scan: f32,
+    sniff: f32,
     vertical: f32,
     body: Collider,
     speed: f32,
@@ -154,6 +167,8 @@ pub(super) struct Sloth {
     reward: Option<Entity>,
     hand: Option<Entity>,
     eye: Option<Entity>,
+    neck: Option<Entity>,
+    breath: Breath,
     held: Option<Entity>,
     mouth: Option<Entity>,
     pub(super) defending: bool,
@@ -173,6 +188,7 @@ impl Sloth {
         self.goal = None;
         self.next = 0.;
         self.stuck = 0.;
+        self.delay = 0.;
         self.attack = 0.;
         self.attacked = false;
         self.defending = matches!(mood, Mood::Protect | Mood::Dance);
@@ -192,6 +208,21 @@ impl Sloth {
         self.goal = Some(goal);
         self.speed = speed * INCH;
         self.play(clip, true);
+    }
+    fn follow(&mut self, target: Vec3) {
+        if self.run > 0. {
+            self.walk(
+                target,
+                if self.inside { "run_hunched" } else { "run" },
+                221.27335,
+            );
+        } else if self.inside {
+            self.walk(target, "walk_hunched", 75.22887);
+        } else if self.nearby {
+            self.walk(target, "walk_scared", 70.63444);
+        } else {
+            self.walk(target, "walk", 75.22887);
+        }
     }
     fn stop_holding(&mut self, commands: &mut Commands) {
         if let Some(e) = self.held.take() {
@@ -248,6 +279,18 @@ fn setup(
         roam: sites(&game, "sloth_roam")
             .map(|s| s.pose.translation)
             .collect(),
+        overhead: game
+            .sites
+            .iter()
+            .filter(|s| {
+                s.named("hunched_struct")
+                    || (s.named("zombie_door")
+                        || s.named("sloth_barricade") && s.get("script_noteworthy") == "door")
+                        && !s.get("script_flag").is_empty()
+            })
+            .map(|s| (s.pose.translation, s.get("script_flag").to_owned()))
+            .collect(),
+        hunched: Some(Volume::new(game.site("hunched_volume"))),
         routes: [
             ("sloth_to_maze_begin", "sloth_to_maze_end"),
             ("sloth_from_maze_begin", "sloth_from_maze_end"),
@@ -305,8 +348,16 @@ fn setup(
             looping: true,
             goal: None,
             waypoint: Vec3::ZERO,
+            jump: None,
             next: 0.,
             stuck: 0.,
+            progress: cell_pose.translation,
+            delay: 0.,
+            crowd: 0.,
+            inside: true,
+            nearby: false,
+            scan: 0.,
+            sniff: 0.,
             vertical: 0.,
             body,
             speed: 0.,
@@ -319,6 +370,8 @@ fn setup(
             reward: None,
             hand: None,
             eye: None,
+            neck: None,
+            breath: Breath::default(),
             held: None,
             mouth: None,
             defending: false,
@@ -390,6 +443,7 @@ fn sockets(
         match name.as_str() {
             "tag_weapon_right" => actor.hand = Some(child),
             "tag_eye" => actor.eye = Some(child),
+            "j_neck" => actor.neck = Some(child),
             _ => {}
         }
     }
@@ -438,6 +492,7 @@ fn prompts(
     let facing = delta.dot(pose.rotation * Vec3::X) >= dot
         && -delta.dot(forward(player).with_y(0.).normalize_or_zero()) >= dot;
     if town.open
+        && actor.jump.is_none()
         && facing
         && matches!(
             actor.mood,
@@ -593,6 +648,90 @@ fn crush(queue: &mut DamageQueue, attacker: Entity, target: Entity, point: Vec3,
     });
 }
 
+fn surroundings(
+    time: Res<Time<Fixed>>,
+    town: Res<Town>,
+    access: Res<ZoneAccess>,
+    aid: Res<super::vulture::Aid>,
+    spatial: SpatialQuery,
+    zones: Query<&crate::access::ZoneSensor>,
+    zombies: Query<(&Transform, &Vitality), With<Zombie>>,
+    fumes: Query<(&Transform, &super::vulture::Cloud)>,
+    mut actors: Query<(&Transform, &mut Sloth)>,
+) {
+    let Ok((t, mut actor)) = actors.single_mut() else {
+        return;
+    };
+    let dt = time.delta_secs();
+    actor.scan -= dt;
+    actor.sniff -= dt;
+    if actor.scan > 0. {
+        return;
+    }
+    actor.scan += 0.1;
+    let feet = t.translation;
+    let body = t.with_translation(feet + Vec3::Y * HALF);
+    actor.inside = town.overhead.iter().any(|(p, flag)| {
+        feet.distance_squared(*p) < (120. * INCH).powi(2)
+            && (flag.is_empty() || access.flags.contains(flag))
+    }) || town
+        .hunched
+        .as_ref()
+        .is_some_and(|v| v.touches(&body, &actor.body))
+        || spatial
+            .shape_intersections(
+                &actor.body,
+                body.translation,
+                Quat::IDENTITY,
+                &avian3d::prelude::SpatialQueryFilter::from_mask(crate::access::ZONE_SENSOR_LAYER),
+            )
+            .into_iter()
+            .any(|e| {
+                zones.get(e).is_ok_and(|sensor| {
+                    matches!(
+                        sensor.zone.0.as_str(),
+                        "zone.underground_jail"
+                            | "zone.underground_jail2"
+                            | "zone.underground_courthouse"
+                            | "zone.underground_bar"
+                            | "zone.morgue"
+                            | "zone.morgue_upstairs"
+                            | "zone.church_main"
+                            | "zone.church_upstairs"
+                            | "zone.stables"
+                            | "zone.bank"
+                            | "zone.candy_store"
+                            | "zone.candy_store_floor2"
+                            | "zone.toy_store"
+                            | "zone.toy_store_floor2"
+                            | "zone.general_store"
+                            | "zone.gun_store"
+                            | "zone.tunnels_north"
+                            | "zone.tunnels_north2"
+                            | "zone.tunnels_center"
+                            | "zone.tunnel_gun2stables"
+                            | "zone.tunnel_gun2saloon"
+                    )
+                })
+            });
+    let radius = if actor.nearby { 120. } else { 60. };
+    actor.nearby = zombies.iter().any(|(other, h)| {
+        h.state() == LifeState::ActorAlive
+            && body.translation.distance_squared(other.translation) <= (radius * INCH).powi(2)
+    });
+    if actor.jump.is_none()
+        && actor.sniff <= 0.
+        && matches!(actor.mood, Mood::Roam | Mood::Follow)
+        && aid.active
+        && fumes.iter().any(|(p, f)| {
+            f.left > 0. && feet.distance_squared(p.translation) < (70. * INCH).powi(2)
+        })
+    {
+        actor.phase(Mood::Smell);
+        actor.play("smell_react", false);
+    }
+}
+
 fn decide(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -604,7 +743,7 @@ fn decide(
     mut supplies: ResMut<Supplies>,
     players: Query<(Entity, &Player, &Transform, &Vitality)>,
     focus: Res<InteractionFocus>,
-    zombies: Query<(Entity, &Transform, &Vitality), With<Zombie>>,
+    zombies: Query<(Entity, &Transform, &Vitality, &Zombie)>,
     mut queue: ResMut<DamageQueue>,
     mut actors: Query<(Entity, &mut Transform, &mut Sloth), (Without<Player>, Without<Zombie>)>,
 ) {
@@ -617,6 +756,9 @@ fn decide(
     let dt = time.delta_secs();
     actor.slowed = (actor.slowed - dt).max(0.);
     actor.run = (actor.run - dt).max(0.);
+    if actor.jump.is_some() {
+        return;
+    }
     if actor.injury > 0. {
         actor.injury -= dt;
         if actor.injury <= 0. {
@@ -641,7 +783,27 @@ fn decide(
         actor.goal = None;
         return;
     }
+    if actor.run > 0. && matches!(actor.mood, Mood::Follow | Mood::Roam) {
+        let face = pose.rotation * Vec3::X;
+        for (e, other, h, _) in &zombies {
+            let delta = other.translation - (here + Vec3::Y * HALF);
+            if h.state() == LifeState::ActorAlive
+                && Some(e) != actor.captive
+                && delta.length_squared() < (64. * INCH).powi(2)
+                && delta.dot(face) > 0.
+            {
+                crush(&mut queue, player_entity, e, other.translation, *h);
+            }
+        }
+    }
     match actor.mood {
+        Mood::Smell => {
+            if done {
+                actor.sniff = 30.;
+                actor.phase(Mood::Roam);
+                actor.idle("idle");
+            }
+        }
         Mood::Locked if actor.frightened => actor.idle("idle_cower"),
         Mood::Locked => actor.idle("idle_jail"),
         Mood::Opening => {
@@ -676,11 +838,7 @@ fn decide(
                     if actor.mood != Mood::Follow {
                         actor.phase(Mood::Follow);
                     }
-                    if actor.run > 0. {
-                        actor.walk(target, "run", 221.27335);
-                    } else {
-                        actor.walk(target, "walk", 75.22887);
-                    }
+                    actor.follow(target);
                 }
             } else if actor.mood != Mood::Cower {
                 if actor.mood != Mood::Roam {
@@ -689,11 +847,7 @@ fn decide(
                 if actor.goal.is_none_or(|g| g.distance(here) < 32. * INCH) || actor.stuck > 2. {
                     let target = town.roam[session.random() as usize % town.roam.len()];
                     actor.stuck = 0.;
-                    if actor.run > 0. {
-                        actor.walk(target, "run", 221.27335);
-                    } else {
-                        actor.walk(target, "walk", 75.22887);
-                    }
+                    actor.follow(target);
                 }
             }
         }
@@ -713,7 +867,7 @@ fn decide(
             }
         }
         Mood::Aiming | Mood::Rush | Mood::Dance => {
-            for (e, z, h) in &zombies {
+            for (e, z, h, _) in &zombies {
                 if h.state() == LifeState::ActorAlive
                     && (here + Vec3::Y * HALF).distance_squared(z.translation)
                         < (64. * INCH).powi(2)
@@ -753,13 +907,18 @@ fn decide(
             }
             let nearest = zombies
                 .iter()
-                .filter(|(_, _, h)| h.state() == LifeState::ActorAlive)
-                .min_by(|(_, a, _), (_, b, _)| {
+                .filter(|(_, t, h, z)| {
+                    h.state() == LifeState::ActorAlive
+                        && z.completed_emerging()
+                        && (t.translation.y - pp.translation.y).abs() <= 120. * INCH
+                        && t.translation.distance_squared(pp.translation) <= (240. * INCH).powi(2)
+                })
+                .min_by(|(_, a, _, _), (_, b, _, _)| {
                     a.translation
                         .distance_squared(pp.translation)
                         .total_cmp(&b.translation.distance_squared(pp.translation))
                 });
-            if let Some((e, other, h)) = nearest {
+            if let Some((e, other, h, _)) = nearest {
                 let delta = other.translation - (here + Vec3::Y * HALF);
                 if delta.length() < 72. * INCH {
                     face(&mut pose, delta);
@@ -798,7 +957,7 @@ fn decide(
                 actor.phase(Mood::Home);
                 actor.play("run_into_jail_2_cower", false);
             } else {
-                actor.walk(town.cell.translation, "run_scared", 178.07474);
+                actor.walk(town.cell.translation, "run_wounded", 221.98611);
             }
         }
         Mood::Home => {
@@ -837,6 +996,9 @@ fn travel(
     let Ok((entity, mut pose, mut actor)) = actors.single_mut() else {
         return;
     };
+    if traverse::advance(&mut actor, &mut pose, &game, &town) {
+        return;
+    }
     let charge = actor.mood == Mood::Rush;
     if !charge && actor.goal.is_none() {
         return;
@@ -845,7 +1007,21 @@ fn travel(
     let here = pose.translation;
     let mut filter =
         crate::environment::actor_solids([entity].into_iter().chain(&players).chain(&sensors));
-    if charge || actor.run > 0. || actor.defending {
+    // Detect opposing traffic on a narrow stair, including actors that
+    // slide back and forth every frame but make no progress up the steps.
+    actor.crowd = (actor.crowd - dt).max(0.);
+    if actor.progress.distance_squared(here) > (24. * INCH).powi(2) {
+        actor.delay = 0.;
+        actor.progress = here;
+    } else {
+        actor.delay += dt;
+        if actor.delay >= 1.5 {
+            actor.crowd = 1.5;
+            actor.delay = 0.;
+            actor.next = 0.;
+        }
+    }
+    if charge || actor.run > 0. || actor.defending || actor.crowd > 0. {
         filter.excluded_entities.extend(&zombies);
     }
     let direction = if charge {
@@ -881,13 +1057,32 @@ fn travel(
                         .cast_ray(here + Vec3::Y * HALF, dir, line.length(), true, &filter)
                         .is_none()
                 });
+            let previous = actor.waypoint;
             actor.waypoint = if clear {
                 target
-            } else if actor.stuck > 0.7 {
-                nav.alternate(here, target, actor.waypoint, &access)
             } else {
-                nav.walk_destination(here, target, Some(actor.waypoint), &access)
+                nav.walk_destination(here, target, Some(previous), &access)
             };
+            if !clear
+                && let Some(step) = traverse::link(&mut nav, &access, here, actor.waypoint, target)
+            {
+                filter.excluded_entities.extend(&zombies);
+                let mut end = step.end;
+                if let Some(hit) = spatial.cast_ray(end, Dir3::NEG_Y, 2. * HALF, false, &filter)
+                    && hit.normal.y >= game.tuning.physics.ground_normal_min
+                {
+                    end.y += game.tuning.physics.skin_width - hit.distance;
+                }
+                traverse::begin(&mut actor, &mut pose, step, end);
+                return;
+            }
+            // Recover from a crowd or an unusable raised path marker. Keep
+            // the alternate long enough to actually leave the blocked edge.
+            if actor.stuck > 0.7 || actor.crowd >= 1.49 {
+                actor.waypoint = nav.alternate(here, target, previous, &access);
+                actor.next = 0.8;
+                actor.stuck = 0.;
+            }
         }
         let delta = actor.waypoint - here;
         face(&mut pose, delta);
@@ -935,14 +1130,87 @@ fn travel(
     }
 }
 
+#[derive(Default)]
+struct Breath {
+    mood: Option<Mood>,
+    source: Option<Entity>,
+    delay: f32,
+    alias: &'static str,
+}
+
+impl Breath {
+    fn update(
+        &mut self,
+        commands: &mut Commands,
+        session: &mut Session,
+        anchor: Entity,
+        mood: Mood,
+        dt: f32,
+    ) {
+        if self.mood != Some(mood) {
+            self.mood = Some(mood);
+            let next = match mood {
+                Mood::Locked | Mood::Closing => Some("breathe"),
+                Mood::Cower | Mood::Retreat | Mood::Home => Some("scared"),
+                Mood::Follow | Mood::Waiting | Mood::Crash | Mood::Break | Mood::Dance => {
+                    Some("happy")
+                }
+                Mood::Aiming | Mood::Protect => Some("angry"),
+                Mood::Job => Some(if session.random() % 2 == 0 {
+                    "happy"
+                } else {
+                    "angry"
+                }),
+                Mood::Roam | Mood::Smell => Some(if session.random() % 2 == 0 {
+                    "breathe"
+                } else {
+                    "happy"
+                }),
+                _ => None,
+            };
+            if let Some(alias) = next {
+                if let Some(source) = self.source.take() {
+                    audio::fade_out(commands, source, 0.75);
+                }
+                self.alias = alias;
+                self.delay = 0.75;
+            }
+        }
+        if self.delay > 0. {
+            self.delay -= dt;
+            if self.delay <= 0. {
+                let source = audio::emit_loop(
+                    commands,
+                    format!("zmb_ai_sloth_lp_{}", self.alias),
+                    SoundSource::attached(anchor),
+                );
+                commands.entity(source).insert(SoundFade {
+                    remaining: 0.75,
+                    duration: 0.75,
+                    out: false,
+                });
+                self.source = Some(source);
+            }
+        }
+    }
+}
+
 fn animate(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     town: Res<Town>,
-    mut actors: Query<(&Transform, &mut Sloth, &mut ScriptAnimation)>,
+    mut session: ResMut<Session>,
+    spatial: SpatialQuery,
+    surfaces: Query<&SurfaceSound>,
+    mut actors: Query<(Entity, &Transform, &mut Sloth, &mut ScriptAnimation)>,
 ) {
-    for (pose, mut actor, mut animation) in &mut actors {
+    for (e, pose, mut actor, mut animation) in &mut actors {
+        let anchor = actor.neck.unwrap_or(e);
+        let mood = actor.mood;
+        actor
+            .breath
+            .update(&mut commands, &mut session, anchor, mood, time.delta_secs());
         let track = town.clip(&game, actor.clip);
         let changed = actor.previous != actor.clip;
         if changed {
@@ -959,6 +1227,31 @@ fn animate(
                 && let Some(alias) = crate::audio::resolve_alias(&game, alias)
             {
                 sound(&mut commands, alias, pose.translation);
+            } else if note.event.starts_with("footstep_") {
+                let gait = if actor.mood == Mood::Rush {
+                    "sprint"
+                } else if actor.clip.starts_with("run") {
+                    "run"
+                } else {
+                    "walk"
+                };
+                let surface = spatial
+                    .cast_ray_predicate(
+                        pose.translation + Vec3::Y * 0.4,
+                        Dir3::NEG_Y,
+                        2.,
+                        true,
+                        &crate::environment::actor_solids([e]),
+                        &|e| surfaces.contains(e),
+                    )
+                    .and_then(|hit| surfaces.get(hit.entity).ok())
+                    .map_or("default", |s| s.0.as_str());
+                let alias = format!("fly_step_sloth_{gait}_{surface}");
+                if let Some(alias) = audio::resolve_alias(&game, &alias).or_else(|| {
+                    audio::resolve_alias(&game, &format!("fly_step_sloth_{gait}_default"))
+                }) {
+                    sound(&mut commands, alias, pose.translation);
+                }
             }
         }
         actor.frame = if actor.looping {
@@ -984,6 +1277,11 @@ fn react(
     for death in deaths.read() {
         if death.0.impact.source.id() == "buried.sloth" {
             town.kills += 1;
+            sound(
+                &mut commands,
+                "zmb_ai_sloth_attack_impact",
+                death.0.impact.point.unwrap_or(pose.translation),
+            );
         }
     }
     for hit in hits.read() {
@@ -1133,7 +1431,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         "clip":s.clip,"time":s.elapsed,"open":town.open,"charges":town.charges,"candy":town.sweets,
         "rescues":town.rescues,"barriers":town.broken,"kills":town.kills,"tasks":town.tasks,
         "holding_crawler":s.captive.is_some(),"cell":town.cell.translation,
-        "slow":s.slowed
+        "jump":s.jump.is_some(),"slow":s.slowed,"run":s.run,"inside":s.inside,"near_zombies":s.nearby
     });
     result["barricades"]=serde_json::json!(world.query::<&Barricade>().iter(world)
         .map(|b|serde_json::json!({"location":b.zone,"flag":b.flag,"position":b.volume.pose.translation,"inward":b.inward})).collect::<Vec<_>>());

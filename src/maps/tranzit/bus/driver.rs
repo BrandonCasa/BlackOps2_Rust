@@ -18,6 +18,13 @@ pub(super) struct Driver {
     cycled: f32,
     idle_index: usize,
     idle_left: f32,
+    clock: MotorSounds,
+    hints: [Vec3; 3],
+    hint_left: f32,
+    target_offset: Transform,
+    danger: bool,
+    focused: bool,
+    threats: [u32; 3],
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -45,10 +52,12 @@ pub(super) fn spawn(
     commands
         .entity(head)
         .insert((ChildOf(id), ScriptAnimation::default()));
+    let target_offset = Transform::from_translation(offset.translation + Vec3::Y * 48. * INCH);
     let target = commands
         .spawn((
-            ChildOf(id),
-            Transform::from_translation(offset.translation + Vec3::Y * 48. * INCH),
+            SessionEntity,
+            bus.mul_transform(target_offset),
+            blast_target(),
             shootable(
                 Collider::cuboid(24. * INCH, 49. * INCH, 26. * INCH),
                 EnvironmentOwner::Vehicle,
@@ -71,6 +80,18 @@ pub(super) fn spawn(
         cycled: 0.,
         idle_index: 0,
         idle_left: 0.,
+        clock: default(),
+        hints: [
+            "bus_ladder_trigger",
+            "trigger_plow",
+            "bus_hatch_bottom_trigger",
+        ]
+        .map(|name| local(bus, game.site(name).pose.translation)),
+        target_offset,
+        hint_left: 0.,
+        danger: false,
+        focused: false,
+        threats: [0; 3],
     }
 }
 
@@ -89,9 +110,10 @@ impl Driver {
             "player_1attack" | "player_2attack" | "player_3attack" | "player_pissed" => {
                 ("ai_zombie_bus_driver_idle_dialog_angry", 5.)
             }
-            "zombie_roof" | "zombie_attack" | "zombie_enter" => {
-                ("ai_zombie_bus_driver_idle_dialog_panicked", 3.3333)
-            }
+            "zombie_attack" => ("ai_zombie_bus_driver_idle_dialog_angry", 5.),
+            _ if self.focused => ("ai_zombie_bus_driver_idle_dialog_focused", 5.8333),
+            _ if self.danger => ("ai_zombie_bus_driver_idle_dialog_panicked", 3.3333),
+            "zombie_roof" | "zombie_enter" => ("ai_zombie_bus_driver_idle_dialog_panicked", 3.3333),
             "doors_open" | "doors_close" => ("ai_zombie_bus_driver_turnback_short_dialog", 2.3333),
             "hint_upgrade" => ("ai_zombie_bus_driver_forward_short_dialog", 2.3333),
             "bridge_collapse" => ("ai_zombie_bus_driver_idle_dialog_focused", 5.8333),
@@ -111,6 +133,37 @@ impl Driver {
         let name = format!("near_{area}{visit}");
         self.line(commands, &name, 0);
     }
+    pub(super) fn threats(
+        &mut self,
+        commands: &mut Commands,
+        session: &mut Session,
+        counts: [u32; 3],
+        near: bool,
+    ) {
+        let [inside, attached, roof] = counts;
+        let [old_inside, old_attached, old_roof] = self.threats;
+        self.threats = counts;
+        self.focused = near && inside + attached + roof == 0;
+        self.danger = near || inside + attached + roof > 0;
+        if self.cooldown > 0. || self.power_down {
+            return;
+        }
+        let cue =
+            if inside != old_inside && matches!(inside, 1 | 4 | 8) && session.random() % 100 < 20 {
+                "zombie_enter"
+            } else if attached > old_attached
+                && matches!(attached, 1 | 3 | 5)
+                && session.random() % 100 < 35
+            {
+                "zombie_attack"
+            } else if roof > old_roof && matches!(roof, 1 | 4 | 8) && session.random() % 100 < 35 {
+                "zombie_roof"
+            } else {
+                return;
+            };
+        self.line(commands, cue, session.random() % 5);
+    }
+
     fn idle(&mut self, dt: f32, random: &mut Session) -> &'static str {
         const TAKES: [(&str, f32); 9] = [
             ("ai_zombie_bus_driver_idle", 2.5667),
@@ -125,11 +178,83 @@ impl Driver {
         ];
         self.idle_left -= dt;
         if self.idle_left <= 0. {
-            self.idle_index =
-                (self.idle_index + 1 + random.random() as usize % (TAKES.len() - 1)) % TAKES.len();
+            let index = if self.danger {
+                5 + random.random() as usize % 4
+            } else if random.random() % 100 > 90 {
+                5 + random.random() as usize % 2
+            } else {
+                random.random() as usize % 5
+            };
+            self.idle_index = if index == self.idle_index { 0 } else { index };
             self.idle_left = TAKES[self.idle_index].1;
         }
         TAKES[self.idle_index].0
+    }
+}
+
+#[derive(Default)]
+struct MotorSounds {
+    clip: &'static str,
+    events: &'static [(f32, &'static str)],
+    elapsed: f32,
+}
+impl MotorSounds {
+    fn update(&mut self, commands: &mut Commands, head: Entity, clip: &'static str, dt: f32) {
+        const J: &str = "evt_zmb_robot_jerk";
+        const H: &str = "evt_zmb_robot_hat";
+        const S: &str = "evt_zmb_robot_spin";
+        if clip != self.clip {
+            self.clip = clip;
+            self.elapsed = 0.;
+            // sndspeakinganimaudio and sndplaydriveranimsnd are sequences of
+            // individual server waits, including two simultaneous events.
+            self.events = match clip {
+                "ai_zombie_bus_driver_idle_dialog" => &[(0.4, J), (2.4, J), (2.25, J), (1.1, J)],
+                "ai_zombie_bus_driver_idle_dialog_angry" => &[(0.31, J), (3.55, J)],
+                "ai_zombie_bus_driver_idle_dialog_focused" => &[(0.18, J), (4.83, J)],
+                "ai_zombie_bus_driver_idle_dialog_panicked" => {
+                    &[(0.23, J), (0.77, J), (1.4, J), (0.15, S), (0.53, H)]
+                }
+                "ai_zombie_bus_driver_player_enter" => &[(0.3, J), (3.64, J)],
+                "ai_zombie_bus_driver_player_exit" => &[(0.38, J), (3.4, J)],
+                "ai_zombie_bus_driver_turnback_short_dialog" => &[(0.3, J)],
+                "ai_zombie_bus_driver_idle_twitch_a" => {
+                    &[(0.55, J), (1.2, H), (0.79, S), (1.1, H), (0., S)]
+                }
+                "ai_zombie_bus_driver_idle_twitch_focused" => &[(0.25, J), (4.8, J)],
+                "ai_zombie_bus_driver_idle_twitch_panicked" => {
+                    &[(0.31, J), (0.79, J), (1.3, J), (0.18, S), (0.52, H)]
+                }
+                "ai_zombie_bus_driver_idle_twitch_b" => {
+                    &[(0.22, H), (1.06, S), (1.05, H), (1.07, S), (0.59, H)]
+                }
+                "ai_zombie_bus_driver_idle_d" => &[(0.24, S), (1.04, H)],
+                "ai_zombie_bus_driver_emp_powerdown" => &[(0.1, J), (0.9, J)],
+                "ai_zombie_bus_driver_emp_powerup" => &[(0.63, J)],
+                _ => &[],
+            };
+        }
+        self.elapsed += dt;
+        while let Some((&(delay, cue), rest)) = self.events.split_first() {
+            let delay = motion::wait(delay);
+            if self.elapsed + 1e-5 < delay {
+                break;
+            }
+            self.elapsed -= delay;
+            self.events = rest;
+            audio::emit(commands, cue, SoundSource::attached(head));
+        }
+    }
+}
+
+pub(super) fn target(
+    buses: Query<(&Bus, &Transform)>,
+    mut targets: Query<&mut Transform, (With<ShootableEnvironment>, Without<Bus>)>,
+) {
+    if let Ok((bus, pose)) = buses.single()
+        && let Ok(mut target) = targets.get_mut(bus.driver.target)
+    {
+        *target = pose.mul_transform(bus.driver.target_offset);
     }
 }
 
@@ -147,7 +272,29 @@ pub(super) fn respond(
         return;
     };
     let dt = time.delta_secs();
+    let fitted = [bus.shape.ladder, bus.shape.plow, bus.shape.hatch];
+    let reached = bus.visits[0] > 0;
     let driver = &mut bus.driver;
+    driver.hint_left -= dt;
+    if reached
+        && driver.hint_left <= 0.
+        && !driver.power_down
+        && driver.cooldown <= 0.
+        && let Ok((player, body)) = players.single_mut()
+    {
+        let feet = local(pose, body.translation - Vec3::Y * player.height * 0.5);
+        for index in [1, 0, 2] {
+            if fitted[index] || (index == 2) != on.0 {
+                continue;
+            }
+            let radius = if index == 2 { 72. } else { 96. };
+            if feet.distance_squared(driver.hints[index]) < (radius * INCH).powi(2) {
+                driver.line(&mut commands, "hint_upgrade", index as u32);
+                driver.hint_left = 60.;
+                break;
+            }
+        }
+    }
     driver.cooldown = (driver.cooldown - dt).max(0.);
     driver.choke = (driver.choke - dt).max(0.);
     driver.reset = (driver.reset - dt).max(0.);
@@ -210,7 +357,7 @@ pub(super) fn respond(
         Reaction::Throw => {
             native_fx::attach(
                 &mut commands,
-                "maps/zombie/fx_zmb_tranzit_spark_blue_lg_os",
+                "maps/zombie/fx_zmb_tranzit_wind_turbine_on",
                 head,
                 Transform::from_translation(inches(0., 0., 48.)),
             );
@@ -284,11 +431,7 @@ pub(super) fn animate(
     if driver.power_down != emp {
         driver.power_down = emp;
         driver.cycled = 1.6667;
-        audio::emit(
-            &mut commands,
-            "evt_zmb_robot_jerk",
-            SoundSource::attached(driver.head),
-        );
+        driver.idle_left = 0.;
     }
     let dt = time.delta_secs();
     driver.cycled = (driver.cycled - dt).max(0.);
@@ -306,6 +449,8 @@ pub(super) fn animate(
         } else {
             (driver.idle(dt, &mut session), true)
         };
+        let owner = driver.head;
+        driver.clock.update(&mut commands, owner, clip, dt);
         head.play(clip, repeat);
     }
 }

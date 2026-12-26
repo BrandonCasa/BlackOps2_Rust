@@ -4,11 +4,13 @@ use crate::equipment::{GrenadeInventory, TacticalInventory, ThrowState};
 use crate::mines::MineInventory;
 
 const FALLING_HANDS: &str = "weapon.falling_hands_tomb_zm";
+const SCREECHER_HANDS: &str = "weapon.screecher_arms_zm";
 pub(crate) type Overrides<'a> = (
     Option<&'a crate::perks::PerkDrinking>,
     Option<&'a crate::crafting::BuildableInventory>,
     Option<&'a crate::robots::RobotTransit>,
     Option<&'a HandReservation>,
+    Option<&'a crate::maps::DenizenHands>,
 );
 pub(super) type Owners<'w, 's> = Query<
     'w,
@@ -44,7 +46,7 @@ pub(super) fn owned(
     lethal: &GrenadeInventory,
     tactical: &TacticalInventory,
     mines: &MineInventory,
-    (drinking, buildables, transit, reservation): Overrides,
+    (drinking, buildables, transit, reservation, denizen): Overrides,
 ) -> Vec<WeaponId> {
     let mut ids: Vec<_> = inventory
         .owned()
@@ -66,6 +68,9 @@ pub(super) fn owned(
     if transit.is_some_and(crate::robots::RobotTransit::falling) {
         ids.push(WeaponId(FALLING_HANDS.into()));
     }
+    if denizen.is_some() {
+        ids.push(WeaponId(SCREECHER_HANDS.into()));
+    }
     if let Some(HandAction::Flourish(id)) = reservation.map(|r| r.action) {
         ids.push(WeaponId(id.into()));
     }
@@ -77,7 +82,7 @@ pub(crate) fn selection(
     lethal: &GrenadeInventory,
     tactical: &TacticalInventory,
     mines: &MineInventory,
-    (drinking, buildables, transit, reservation): Overrides,
+    (drinking, buildables, transit, reservation, denizen): Overrides,
     definition: &GameDefinition,
 ) -> Option<Selection> {
     if transit.is_some_and(crate::robots::RobotTransit::falling) {
@@ -85,6 +90,13 @@ pub(crate) fn selection(
             weapon: WeaponId(FALLING_HANDS.into()),
             action: WeaponAnimation::Idle,
             timing: None,
+        });
+    }
+    if let Some(hands) = denizen {
+        return Some(Selection {
+            weapon: WeaponId(SCREECHER_HANDS.into()),
+            action: hands.action,
+            timing: hands.timing,
         });
     }
     if let Some(drink) = drinking {

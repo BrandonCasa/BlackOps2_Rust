@@ -36,7 +36,23 @@ pub(crate) mod skinning;
 pub(crate) mod world;
 pub(crate) const BASE_FOV_DEGREES: f32 = 55.;
 #[derive(Component, Clone, Copy, Default)]
+#[require(crate::presentation::cues::CueParameters)]
 pub(crate) struct AmplifierCharge(pub f32);
+
+fn apply_amplifier_charge(
+    mut crystals: Query<
+        (
+            &AmplifierCharge,
+            &mut crate::presentation::cues::CueParameters,
+        ),
+        Changed<AmplifierCharge>,
+    >,
+) {
+    for (charge, mut inputs) in &mut crystals {
+        inputs.script_vectors[0] = [charge.0.clamp(0., 1.), 0., 0., 0.];
+        inputs.script_available |= 1;
+    }
+}
 
 #[derive(Component)]
 pub struct GameCamera;
@@ -79,6 +95,7 @@ impl Plugin for GameRenderingPlugin {
             native_sonar::NativeSonarPlugin,
             animated_models::AnimatedModelPlugin,
         ))
+        .add_systems(PostUpdate, apply_amplifier_charge)
         .add_systems(
             Update,
             (
@@ -298,6 +315,8 @@ fn source_camera_constants(
     weather: Option<Res<crate::environment::weather::Weather>>,
     power: Option<Res<crate::maps::Power>>,
     on_bus: Option<Res<crate::maps::OnBus>>,
+    buried: Option<Res<crate::maps::BuriedVision>>,
+    mut buried_bank: Local<(bool, bool, u16)>,
     clock: Option<Res<crate::session::SessionClock>>,
     water_lights: Option<Res<world::WorldWaterLighting>>,
     time: Res<Time<Virtual>>,
@@ -334,6 +353,18 @@ fn source_camera_constants(
         }
         crate::maps::MapId::TranZit if on_bus.is_some_and(|bus| bus.0) => 5,
         crate::maps::MapId::TranZit if powered => 8,
+        crate::maps::MapId::Buried => {
+            // Generator and Vulture Aid callbacks both select the active fog bank.
+            let stink = buried.is_some_and(|vision| vision.stink > 0.);
+            if stink != buried_bank.1 {
+                buried_bank.2 = if stink { 2 } else { 1 };
+            } else if powered != buried_bank.0 || buried_bank.2 == 0 {
+                buried_bank.2 = if powered { 2 } else { 1 };
+            }
+            buried_bank.0 = powered;
+            buried_bank.1 = stink;
+            buried_bank.2
+        }
         _ if powered => 2,
         _ => 1,
     };

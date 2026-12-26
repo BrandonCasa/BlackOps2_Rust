@@ -1,5 +1,6 @@
 use super::native::{NativeWorldObject, NativeWorldScene};
 use bevy::{
+    ecs::system::SystemParam,
     platform::collections::HashMap,
     prelude::*,
     render::{
@@ -7,9 +8,32 @@ use bevy::{
     },
 };
 
+#[derive(SystemParam)]
+pub(crate) struct WeaponHeat<'w> {
+    buried: Option<Res<'w, crate::maps::BuriedVision>>,
+    jet: Option<Res<'w, crate::maps::Jet>>,
+}
+
+impl WeaponHeat<'_> {
+    pub fn current(&self, weapon: &crate::weapons::OwnedWeapon) -> Option<(f32, bool)> {
+        match weapon.definition.0.as_str() {
+            "weapon.slowgun_zm" | "weapon.slowgun_upgraded_zm" => {
+                let status = self.buried.as_deref()?;
+                Some((status.heat, status.overheated))
+            }
+            "weapon.jetgun_zm" | "weapon.jetgun_upgraded_zm" => {
+                let status = self.jet.as_deref()?;
+                Some((status.heat, status.exploded))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Component, Clone, Copy, Default, PartialEq)]
 pub(crate) struct NativeWeaponInputs {
     pub parameter0: Vec4,
+    pub heat: f32,
     pub parameter4: Vec4,
     pub ui3d_setup5: Vec4,
 }
@@ -75,6 +99,7 @@ fn update_weapon_inputs(
     mut commands: Commands,
     owners: Query<(Entity, &NativeWeaponViewOwner, Option<&NativeWeaponInputs>)>,
     inventories: Query<&crate::weapons::WeaponInventory>,
+    heat: WeaponHeat,
     rangefinder: Res<super::native_rangefinder_ui::NativeRangefinderUi>,
 ) {
     for (entity, owner, previous) in &owners {
@@ -85,6 +110,7 @@ fn update_weapon_inputs(
             continue;
         };
         let mut inputs = previous.copied().unwrap_or_default();
+        inputs.heat = heat.current(weapon).map_or(0., |(amount, _)| amount * 0.01);
         inputs.parameter0.x = weapon.magazine as f32;
         inputs.parameter0.w = inventory.ads;
         if rangefinder.owner == Some(owner.0) {

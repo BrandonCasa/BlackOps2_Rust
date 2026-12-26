@@ -360,16 +360,18 @@ impl Fog {
         if self.last_voice > 0. {
             return;
         }
-        let count = match (session.character, event) {
-            (0, "off") | (1, "flee") => 4,
-            _ => 5,
+        let chance = match event {
+            "attack" => 5,
+            "cut" => 15,
+            "kill" => 20,
+            "flee" | "off" => 50,
+            "teleport" => 75,
+            _ => return,
         };
-        let index = session.random() % count;
-        audio::emit(
-            commands,
-            &format!("vox_plr_{}_screecher_{event}_{index}", session.character),
-            SoundSource::attached(player),
-        );
+        if session.random() % 100 >= chance {
+            return;
+        }
+        audio::voice(commands, &format!("screecher_{event}"), player);
         self.last_voice = 5.;
     }
 

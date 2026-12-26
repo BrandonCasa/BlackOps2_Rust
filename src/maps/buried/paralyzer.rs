@@ -58,7 +58,7 @@ pub(super) struct Amplifier;
 pub(super) struct Amplified(pub Entity);
 
 #[derive(Resource, Default)]
-struct Gun {
+pub(super) struct Gun {
     heat: f32,
     blocked: bool,
     next: f32,
@@ -71,6 +71,22 @@ struct Gun {
     flying: bool,
     pulses: u32,
     kills: u32,
+}
+
+impl Gun {
+    pub(super) fn snapshot_heat(&self) -> (f32, bool) {
+        (self.heat, self.blocked)
+    }
+
+    pub(super) fn restore_heat(&mut self, snapshot: (f32, bool)) {
+        (self.heat, self.blocked) = snapshot;
+    }
+
+    pub(super) fn refund(&mut self, amount: u32) -> u32 {
+        let before = self.heat;
+        self.heat = (before - amount as f32).max(0.);
+        (before - self.heat).ceil() as u32
+    }
 }
 
 #[derive(Component)]
@@ -201,6 +217,7 @@ fn fire(
     spatial: SpatialQuery,
     mut shots: MessageWriter<Shot>,
     mut crystal: MessageWriter<Amplified>,
+    mut vision: ResMut<BuriedVision>,
     players: Query<(
         Entity,
         &Player,
@@ -258,6 +275,8 @@ fn fire(
         if gun.heat <= 87. {
             gun.blocked = false;
         }
+        vision.heat = gun.heat;
+        vision.overheated = gun.blocked;
         return;
     }
     let weapon = weapon.unwrap();
@@ -279,6 +298,8 @@ fn fire(
     if gun.heat >= 100. {
         gun.blocked = true;
     }
+    vision.heat = gun.heat;
+    vision.overheated = gun.blocked;
     if gun.next > 0.00001 {
         return;
     }

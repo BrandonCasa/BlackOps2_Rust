@@ -49,13 +49,15 @@ const DRAG_RANGE: f32 = 2048. * INCH;
 const GRIND_RANGE: f32 = 128. * INCH;
 
 #[derive(Resource, Default)]
-pub(super) struct Jet {
+pub(crate) struct Jet {
     pub equipped: bool,
     pub heat: f32,
     pub exploded: bool,
     pub explosions: u32,
     pub firing: bool,
     spin: f32,
+    peak_spin: f32,
+    peak_heat: f32,
     barrel: f32,
     tick: f32,
     smoke: f32,
@@ -161,6 +163,8 @@ fn engine(
         jet.direction = aim * Vec3::NEG_Z;
         jet.muzzle = player.eye(pose) + aim * Vec3::new(0., -4.309, -25.618) * INCH;
         jet.spin = (jet.spin + if held { dt / SPIN_UP } else { -dt / SPIN_DOWN }).clamp(0., 1.);
+        jet.peak_spin = jet.peak_spin.max(jet.spin);
+        jet.peak_heat = jet.peak_heat.max(jet.heat);
         jet.barrel = (jet.barrel + jet.spin * SPIN_RATE * dt) % std::f32::consts::TAU;
         if jet.heat > 75. && jet.smoke <= 0. {
             native_fx::emit(
@@ -742,6 +746,7 @@ fn dials(
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     if let Some(jet) = world.get_resource::<Jet>() {
         result["jet"] = serde_json::json!({"equipped":jet.equipped,"heat":jet.heat,"spin":jet.spin,
+            "peak_heat":jet.peak_heat,"peak_spin":jet.peak_spin,
             "firing":jet.firing,"explosions":jet.explosions,"scattered":jet.scattered,
             "pulses":jet.pulses,"dragged":jet.targets,"grinds":jet.grinds,"powerups":jet.pickups});
     }

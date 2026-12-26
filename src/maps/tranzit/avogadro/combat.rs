@@ -260,7 +260,7 @@ pub(super) fn think(
                     a.shield = false;
                     let (clip, _, _) = WINDOWS[a.windows[a.window]];
                     a.change(State::AttackingBus, clip);
-                    a.vox(&mut commands, &session, owner, "onbus", 45.);
+                    a.vox(&mut commands, owner, "onbus", 45.);
                 }
                 return;
             }
@@ -287,7 +287,12 @@ pub(super) fn think(
                 a.shield = false;
                 let source = pose.transform_point(inches(32., -10., 55.));
                 let entity = commands
-                    .spawn((SessionEntity, Transform::from_translation(source), Flight))
+                    .spawn((
+                        SessionEntity,
+                        Transform::from_translation(source),
+                        Visibility::Inherited,
+                        Flight,
+                    ))
                     .id();
                 a.bolt = Some(Bolt {
                     entity,
@@ -341,14 +346,14 @@ pub(super) fn think(
             if a.shock_in <= 0. {
                 shock(&mut commands, owner, body.translation, 1.);
                 a.shock_in = 2.;
-                a.vox(&mut commands, &session, owner, "attack", 30.);
+                a.vox(&mut commands, owner, "attack", 30.);
             }
             if a.state == State::AttackingBus {
                 a.disable_in -= dt;
                 if a.disable_in <= 0. {
                     bus.disable(&mut commands, 30.);
                     a.vo = 0.;
-                    a.vox(&mut commands, &session, owner, "stopbus", 45.);
+                    a.vox(&mut commands, owner, "stopbus", 45.);
                     a.state = State::StayAttached;
                 }
             }
@@ -487,7 +492,6 @@ pub(super) fn damage(
     mut emp: MessageReader<EmpPulse>,
     players: Query<(Entity, &Transform), With<Player>>,
     power: Res<Power>,
-    session: Res<Session>,
 ) {
     let (Ok((id, mut a, pose)), Ok((owner, body))) = (actors.single_mut(), players.single()) else {
         return;
@@ -524,7 +528,7 @@ pub(super) fn damage(
                 };
                 a.shield = true;
                 a.stabbed = true;
-                a.vox(&mut commands, &session, owner, "wound", 30.);
+                a.vox(&mut commands, owner, "wound", 30.);
             }
         }
     }
@@ -557,7 +561,7 @@ pub(super) fn damage(
             a.shield = true;
         } else {
             a.exit(&mut commands, pose, Leave::Defeated);
-            a.vox(&mut commands, &session, owner, "flee", 30.);
+            a.vox(&mut commands, owner, "flee", 30.);
         }
     } else {
         let clip = if !a.on_bus {

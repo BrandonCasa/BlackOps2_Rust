@@ -113,6 +113,7 @@ impl Plugin for OriginsHudPlugin {
         );
         super::scoreboard::install(app);
         super::victis::install(app);
+        super::vulture::install(app);
         super::widgets::install(app);
     }
 }
@@ -227,6 +228,7 @@ fn setup(
                             color: Color::linear_rgba(0.27, 0.002, 0.001, 0.9),
                             ..native::image(&game, &server, "hud_dpad_blood")
                         },
+                        ZIndex(-2),
                         SafeAnchor::right(942.),
                         rect(942., 577., 256., 128.),
                     ));
@@ -235,6 +237,7 @@ fn setup(
             };
             parent.spawn((
                 native::image(&game, &server, dial),
+                ZIndex(if game.map == MapId::Origins { 0 } else { -1 }),
                 SafeAnchor::right(1152.),
                 rect(1152., 577., 128., 128.),
             ));
@@ -247,7 +250,11 @@ fn setup(
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(10.),
-                    top: px(535.),
+                    top: px(match game.map {
+                        MapId::Buried => 540.,
+                        MapId::TranZit | MapId::DieRise => 580.,
+                        MapId::Origins => 535.,
+                    }),
                     column_gap: px(8.),
                     height: px(36.),
                     ..default()
@@ -455,7 +462,7 @@ fn update(
                 let names = if game.map == MapId::Origins {
                     ["Dempsey", "Nikolai", "Richtofen", "Takeo"]
                 } else {
-                    ["Marlton", "Misty", "Russman", "Stuhlinger"]
+                    ["Russman", "Stuhlinger", "Misty", "Marlton"]
                 };
                 names[session.character.min(3)].into()
             }
@@ -626,6 +633,8 @@ fn icons(
     mut commands: Commands,
     game: Option<Res<GameDefinition>>,
     buried: Option<Res<crate::maps::BuriedVision>>,
+    heat: crate::rendering::native_weapon_view::WeaponHeat,
+    mut meters: ResMut<Assets<super::vulture::Meter>>,
     server: Res<AssetServer>,
     session: Res<Session>,
     state: Res<State<GameState>>,
@@ -669,7 +678,11 @@ fn icons(
         };
     }
     let weapon = inventory.definition(&game.content.weapons);
+    let heated = inventory.active().and_then(|held| heat.current(held));
     let ammo = inventory.active().map_or(String::new(), |held| {
+        if let Some((amount, _)) = heated {
+            return (amount as u32).to_string();
+        }
         let magazine = held.left_magazine.map_or_else(
             || held.magazine.to_string(),
             |left| format!("{left}|{}", held.magazine),
@@ -726,15 +739,22 @@ fn icons(
         }
         commands.entity(root).with_children(|parent| {
             if is_ammo.is_some() {
-                let mut x = 20.;
-                let mut small = true;
+                let mut x = if heated.is_some() { 10. } else { 20. };
+                let mut small = heated.is_none();
                 for c in ammo.chars().rev() {
                     let stock = small;
                     if c == '/' {
                         small = false;
                     }
                     let width = if stock { 24. } else { 32. };
-                    let node = rect(x - width, if stock { 53. } else { 41. }, width, width * 2.);
+                    let top = if heated.is_some() {
+                        56.
+                    } else if stock {
+                        53.
+                    } else {
+                        41.
+                    };
+                    let node = rect(x - width, top, width, width * 2.);
                     let mut digit = parent.spawn((AmmoDigit(!stock && c != '|'), node));
                     if matches!(game.map, MapId::TranZit | MapId::DieRise) {
                         digit.insert(NativeText {
@@ -758,7 +778,13 @@ fn icons(
                             &format!("hud_{family}_zom_num_{suffix}"),
                         ));
                     }
-                    x -= if stock { 16.5 } else { 22. };
+                    x -= if heated.is_some() {
+                        24.
+                    } else if stock {
+                        16.5
+                    } else {
+                        22.
+                    };
                 }
             } else if round.is_some() && display_round <= 10 {
                 for (index, count) in [display_round.min(5), display_round.saturating_sub(5)]
@@ -786,7 +812,7 @@ fn icons(
                         .and_then(|p| p.icon.as_ref())
                         .and_then(|id| game.content.ui_assets.iter().find(|a| a.id == *id))
                     {
-                        parent.spawn((
+                        let mut icon = parent.spawn((
                             ImageNode::new(native::load_image(&server, asset)),
                             Node {
                                 width: px(36.),
@@ -794,6 +820,11 @@ fn icons(
                                 ..default()
                             },
                         ));
+                        if game.map == MapId::Buried && id == "perk.vulture_aid" {
+                            icon.with_children(|parent| {
+                                super::vulture::spawn(parent, &game, &server, &mut meters);
+                            });
+                        }
                     }
                 }
             }
@@ -840,12 +871,17 @@ fn icons(
             },
         );
     }
-    let low = inventory.active().is_some_and(|w| {
-        weapon.is_some_and(|d| {
-            w.magazine as f32
-                <= d.magazine as f32 * d.hud.as_ref().map_or(0.25, |h| h.low_ammo_fraction)
-        })
-    });
+    let low = heated.map_or_else(
+        || {
+            inventory.active().is_some_and(|w| {
+                weapon.is_some_and(|d| {
+                    w.magazine as f32
+                        <= d.magazine as f32 * d.hud.as_ref().map_or(0.25, |h| h.low_ammo_fraction)
+                })
+            })
+        },
+        |(_, overheated)| overheated,
+    );
     for (digit, image, label) in &mut digits {
         let red = if digit.0 && low {
             1. - (time.elapsed_secs() % 1. - 0.5).abs() * 2.

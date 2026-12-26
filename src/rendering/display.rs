@@ -123,7 +123,7 @@ struct DisplayRequest {
     first_frame: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     vision: Option<(NativeFilmSettings, AssetId<Image>)>,
     effects: NativeFilmEffects,
-    shock: Option<[AssetId<Image>; 2]>,
+    overlay: Option<[AssetId<Image>; 2]>,
     brightness_offset: Vec4,
 }
 fn extract_display(
@@ -139,9 +139,11 @@ fn extract_display(
     request.effects = source
         .as_ref()
         .map_or_else(NativeFilmEffects::default, |v| v.effects);
-    request.shock = source
-        .as_ref()
-        .and_then(|v| v.shock.as_ref().map(|pair| pair.each_ref().map(Handle::id)));
+    request.overlay = source.as_ref().and_then(|v| {
+        v.overlay
+            .as_ref()
+            .map(|pair| pair.each_ref().map(Handle::id))
+    });
     request.brightness_offset = source_brightness_offset(settings.brightness);
 }
 fn suppress_ui_blit(mut views: Query<&mut ExtractedCamera, With<GameUiCamera>>) {
@@ -261,18 +263,18 @@ fn prepare_display(
             }
             continue;
         };
-        let shock = if let Some([color, heat]) = request.shock {
-            let (Some(color), Some(heat)) = (images.get(color), images.get(heat)) else {
+        let overlay = if let Some([color, detail]) = request.overlay {
+            let (Some(color), Some(detail)) = (images.get(color), images.get(detail)) else {
                 continue;
             };
-            [&color.texture_view, &heat.texture_view]
+            [&color.texture_view, &detail.texture_view]
         } else {
-            // The electrical branch is disabled for maps without the overlay.
+            // The overlay branch is disabled on maps without these effects.
             [&authored.texture_view; 2]
         };
         let assets = FilmInputs {
             authored,
-            shock,
+            overlay,
             effects: request.effects,
             settings,
         };

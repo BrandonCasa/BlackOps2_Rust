@@ -53,7 +53,7 @@ impl Sleepers {
 }
 
 #[derive(Component, Default)]
-struct Asleep {
+pub(super) struct Asleep {
     delay: f32,
     variant: usize,
     idle: bool,

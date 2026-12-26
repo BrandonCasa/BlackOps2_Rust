@@ -199,7 +199,7 @@ pub(super) fn work(
     let Ok((mut actor, mut pose)) = actors.single_mut() else {
         return;
     };
-    if actor.mood != Mood::Job {
+    if actor.mood != Mood::Job || actor.jump.is_some() {
         return;
     }
     let here = pose.translation;
@@ -234,14 +234,23 @@ pub(super) fn work(
             actor.job = Some(Job::new(Task::PutDown(crawler), here));
             return;
         }
+        let hunched = actor.inside;
         if player.translation.distance(here) < 160. * INCH {
-            actor.idle("crawlerhold_idle");
+            actor.idle(if hunched {
+                "crawlerhold_idle_hunched"
+            } else {
+                "crawlerhold_idle"
+            });
             face(&mut pose, player.translation - here);
         } else {
             actor.walk(
                 player.translation - Vec3::Y * HALF,
-                "crawlerhold_walk",
-                75.22887,
+                if hunched {
+                    "crawlerhold_walk_hunched"
+                } else {
+                    "crawlerhold_walk"
+                },
+                if hunched { 86.90323 } else { 75.22887 },
             );
         }
         actor.job = Some(job);

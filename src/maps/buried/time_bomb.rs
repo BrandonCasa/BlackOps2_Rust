@@ -67,6 +67,7 @@ struct SavedPlayer {
     shape: Collider,
     stance: Stance,
     inventory: WeaponInventory,
+    heat: (f32, bool),
     perks: PerkInventory,
     life: Vitality,
     mine: (Option<WeaponId>, u32),
@@ -148,6 +149,7 @@ fn save(world: &mut World, owner: Entity) {
         shape: player.get::<Collider>().unwrap().clone(),
         stance: player.get::<Mobility>().unwrap().stance,
         inventory: player.get::<WeaponInventory>().unwrap().clone(),
+        heat: world.resource::<paralyzer::Gun>().snapshot_heat(),
         life: *player.get::<Vitality>().unwrap(),
         perks: PerkInventory {
             owned: perks.owned.clone(),
@@ -263,7 +265,13 @@ fn restore(world: &mut World) {
     session.points = data.points;
     let mut account = world.resource_mut::<Account>();
     account.balance = data.account;
-    account.locker = data.locker;
+    account.locker = data.locker.clone();
+    let mut profile = world.resource_mut::<Profile>();
+    profile.balance = data.account;
+    profile.locker = data.locker;
+    world
+        .resource_mut::<paralyzer::Gun>()
+        .restore_heat(data.heat);
     let mut assembly = world.resource_mut::<Assembly>();
     assembly.equipment = data.equipment;
     assembly.durability = data.durability;

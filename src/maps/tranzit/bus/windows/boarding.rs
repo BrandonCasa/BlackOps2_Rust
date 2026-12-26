@@ -522,6 +522,8 @@ pub(super) fn move_zombies(
         &Vitality,
         Option<&mut Rider>,
         Option<&mut Pursuit>,
+        &Collider,
+        Has<inert::Asleep>,
     )>,
     on: Res<OnBus>,
     mut queue: ResMut<DamageQueue>,
@@ -549,11 +551,19 @@ pub(super) fn move_zombies(
     let mut roof_free = true;
     let mut attached = 0;
     let mut tearing = None;
-    for (id, _, _, health, ride, _) in &actors {
+    let mut threats = [0; 3];
+    let mut near = false;
+    for (id, zombie, actor, health, ride, ..) in &actors {
         if health.state() != LifeState::ActorAlive {
             continue;
         }
         if let Some(r) = ride {
+            let group = match r.phase {
+                Phase::Inside | Phase::ThroughDoor | Phase::Drop | Phase::Climb => 0,
+                Phase::Roof | Phase::TearHatch | Phase::ClimbRoof | Phase::Ascend => 2,
+                _ => 1,
+            };
+            threats[group] += 1;
             if r.phase.claimed() {
                 busy[r.slot] = true;
                 attached += 1;
@@ -567,18 +577,26 @@ pub(super) fn move_zombies(
             if r.phase == Phase::TearHatch {
                 tearing = Some(id);
             }
+        } else if zombie.completed_emerging()
+            && actor.translation.distance_squared(body.translation) < (350. * INCH).powi(2)
+        {
+            near = true;
         }
     }
+    bus.driver
+        .threats(&mut commands, &mut session, threats, near);
     w.tearing = tearing;
+    let driving = moving && bus.mph() > 5.;
     if !passenger
+        && !driving
         && attached == 0
         && actors
             .iter()
-            .all(|(_, _, _, _, r, c)| r.is_none() && c.is_none())
+            .all(|(_, _, _, _, r, c, ..)| r.is_none() && c.is_none())
     {
         return;
     }
-    for (entity, mut zombie, mut actor, health, ride, chase) in &mut actors {
+    for (entity, mut zombie, mut actor, health, ride, chase, collider, asleep) in &mut actors {
         if health.state() != LifeState::ActorAlive {
             if ride.is_some() || chase.is_some() {
                 zombie.tank_animation = None;
@@ -644,19 +662,48 @@ pub(super) fn move_zombies(
         }
         let here = local(body, actor.translation - center);
         let close = here.length_squared() < (1000. * INCH).powi(2);
-        if !passenger || !close || ignored || !zombie.completed_emerging() || zombie.stunned > 0. {
+        // An unmodified bus catches the first zombie on the windshield.
+        // The cattle catcher, an occupied windshield or an inert victim
+        // causes a road kill even when the player is on the ground.
+        let ram = driving && bus.hits_front(body, &actor, collider);
+        if ram && (bus.shape.plow || busy[FRONT] || asleep) {
+            impact(
+                &mut queue,
+                bus.id,
+                entity,
+                actor.translation,
+                ImpactSource::Vehicle("vehicle.bus".into()),
+                DamageCategory::Crush,
+                health.current().unwrap_or_default().saturating_add(666),
+            );
+            continue;
+        }
+        if !ram
+            && (!passenger
+                || !close
+                || ignored
+                || !zombie.completed_emerging()
+                || zombie.stunned > 0.)
+        {
             if chase.is_some() {
                 zombie.tank_chasing = false;
                 commands.entity(entity).remove::<(EnemyGoal, Pursuit)>();
             }
             continue;
         }
-        let valid = |i: usize| !busy[i] && (i >= DOORS) == doors && !(i == FRONT && bus.shape.plow);
+        let valid = |i: usize| {
+            let blocked = match bus.stop {
+                Some(Stop::Diner) => matches!(i, 2 | 3 | 6 | 7),
+                Some(Stop::Power | Stop::Town) => i == 5,
+                _ => false,
+            };
+            !blocked && !busy[i] && (i >= DOORS) == doors && !(i == FRONT && bus.shape.plow)
+        };
         let current = chase
             .as_ref()
             .filter(|c| c.reconsider > 0. && valid(c.slot))
             .map(|c| c.slot);
-        let Some(slot) = current.or_else(|| {
+        let Some(slot) = ram.then_some(FRONT).or(current).or_else(|| {
             (0..COUNT).filter(|&i| valid(i)).min_by(|&a, &b| {
                 here.distance_squared(w.slots[a].jump)
                     .total_cmp(&here.distance_squared(w.slots[b].jump))
@@ -669,7 +716,7 @@ pub(super) fn move_zombies(
         let reachable = delta.xz().length_squared() <= open.radius.powi(2)
             && delta.y.abs() < 74. * INCH
             && (moving || here.xz().distance_squared(open.jump.xz()) <= (16. * INCH).powi(2));
-        if reachable && attached < 6 && zombie.action != EnemyAnimation::Attack {
+        if ram || reachable && attached < 6 && zombie.action != EnemyAnimation::Attack {
             let side = if slot >= 5 && slot < FRONT && bus.opened {
                 if slot == 5 { 'l' } else { 'r' }
             } else if session.random() % 10 > 5 {

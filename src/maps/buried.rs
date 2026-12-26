@@ -31,6 +31,7 @@ mod quest;
 mod sloth;
 mod time_bomb;
 mod town;
+mod vulture;
 #[derive(Resource, Default)]
 pub(crate) struct BuriedVision {
     pub time_bomb: f32,
@@ -39,6 +40,10 @@ pub(crate) struct BuriedVision {
     pub noir: bool,
     pub flash: f32,
     pub maxis: bool,
+    pub heat: f32,
+    pub overheated: bool,
+    pub stink: f32,
+    pub ghost_lights: bool,
 }
 
 #[derive(Resource, Default)]
@@ -85,6 +90,7 @@ impl bevy::app::Plugin for Plugin {
             .add_systems(crate::session::SessionTeardown, restore_brushes)
             .add_plugins((
                 awards::Plugin,
+                vulture::Plugin,
                 layout::Plugin,
                 ghosts::Plugin,
                 town::Plugin,
@@ -295,6 +301,7 @@ fn restore_brushes(mut commands: Commands, mut index: ResMut<Brushes>) {
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     let mut state = serde_json::json!({});
     layout::inspect(world, &mut state);
+    vulture::inspect(world, &mut state);
     ghosts::inspect(world, &mut state);
     town::inspect(world, &mut state);
     sloth::inspect(world, &mut state);

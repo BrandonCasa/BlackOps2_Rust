@@ -14,6 +14,7 @@ struct NativeModelScriptedScene {
 
 struct NativeModelScriptInputs {
     vectors: array<vec4<f32>, 4>,
+    weapon3: vec4<f32>,
 }
 
 struct NativeModelParallaxConstants {

@@ -15,6 +15,7 @@ pub(super) fn install(app: &mut App) {
         FixedUpdate,
         (
             (lava, fall, reactor).chain().in_set(GameStep::Combat),
+            glass.after(GameStep::Combat).before(GameStep::Damage),
             fire_death
                 .after(GameStep::Rewards)
                 .before(GameStep::Zombies),
@@ -73,7 +74,38 @@ struct Burning {
     extra: Option<Entity>,
 }
 
-fn setup(mut commands: Commands, game: Res<GameDefinition>) {
+#[derive(Component)]
+struct Glass {
+    broken: &'static str,
+    delay: Option<f32>,
+}
+
+fn setup(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetServer>) {
+    for pane in game.sites.iter().filter(|s| s.named("transit_glass")) {
+        // Native model bounds. The larger pane's origin is five inches
+        // below the geometric center. Use the authored orientation as-is.
+        let (width, height, offset, broken) = match pane.model() {
+            "p6_zm_window_dest_glass_small" => {
+                (44., 78., 0., "p6_zm_window_dest_glass_small_broken")
+            }
+            "p6_zm_window_dest_glass_big" => (126., 178., 5., "p6_zm_window_dest_glass_big_broken"),
+            _ => continue,
+        };
+        let collider = Collider::compound(vec![(
+            Vec3::Y * (offset * INCH),
+            Quat::IDENTITY,
+            Collider::cuboid(0.5 * INCH, height * INCH, width * INCH),
+        )]);
+        let id = pane.spawn(&mut commands, &game, &server);
+        commands.entity(id).insert((
+            Glass {
+                broken,
+                delay: None,
+            },
+            shootable(collider, EnvironmentOwner::Ambience),
+            blast_target(),
+        ));
+    }
     let pits = game
         .sites
         .iter()
@@ -147,6 +179,43 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>) {
                 idle,
             },
         ));
+    }
+}
+
+fn glass(
+    mut commands: Commands,
+    game: Res<GameDefinition>,
+    server: Res<AssetServer>,
+    time: Res<Time<Fixed>>,
+    mut panes: Query<(Entity, &mut Glass, &Transform)>,
+    players: Query<(), With<Player>>,
+    mut hits: MessageReader<EnvironmentalHit>,
+) {
+    for (entity, mut pane, pose) in &mut panes {
+        if let Some(delay) = &mut pane.delay {
+            *delay -= time.delta_secs();
+            if *delay <= f32::EPSILON {
+                prop(&mut commands, &game, &server, pane.broken, *pose);
+                commands.entity(entity).despawn();
+            }
+        }
+    }
+    for hit in hits.read() {
+        if !players.contains(hit.attacker) {
+            continue;
+        }
+        let Ok((_, mut pane, pose)) = panes.get_mut(hit.target) else {
+            continue;
+        };
+        if pane.delay.is_none() {
+            pane.delay = Some(0.1);
+            sound(&mut commands, "fly_glass_break", pose.translation);
+            native_fx::emit(
+                &mut commands,
+                "maps/zombie/fx_zmb_tranzit_window_dest_lg",
+                *pose,
+            );
+        }
     }
 }
 
@@ -649,11 +718,16 @@ fn signals(
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     use serde_json::json;
+    let glass = world
+        .query_filtered::<&Transform, With<Glass>>()
+        .iter(world)
+        .map(|t| t.translation.to_array())
+        .collect::<Vec<_>>();
     if let Ok((state, morse)) = world.query::<(&WorldState, &Morse)>().single(world) {
         result["world"] = json!({"teddies":state.bears.count_ones(),"activated":state.surprise,
             "lava_triggers":state.pits.len(),"lava_point":state.pits.first().map(|pit|pit.trigger.pose.translation.to_array()),
             "burns":state.burns,"burn_remaining":state.player_burn,"burning_deaths":state.explosions,
-            "power_cycle":state.release,"released":state.released,"morse_pulses":morse.pulses
+            "intact_glass":glass,"power_cycle":state.release,"released":state.released,"morse_pulses":morse.pulses
         });
     }
 }

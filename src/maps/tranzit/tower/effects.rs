@@ -66,6 +66,7 @@ fn run(commands: &mut Commands, path: Vec<Vec3>, side: Side, prize: bool) {
         .spawn((
             SessionEntity,
             pose,
+            Visibility::Inherited,
             Runner {
                 path,
                 segment: 0,

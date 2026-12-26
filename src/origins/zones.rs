@@ -136,7 +136,9 @@ pub(crate) fn bind(
                 entity.text("origin").is_some()
                     && (entity.text("targetname").is_some()
                         || entity.text("script_noteworthy").is_some()
-                        || entity.text("classname") == Some("info_vehicle_node"))
+                        || entity.text("classname") == Some("info_vehicle_node")
+                        || (game.map == crate::maps::MapId::DieRise
+                            && entity.text("classname") == Some("node_pathnode")))
                     && entity
                         .text("script_gameobjectname")
                         .is_none_or(|mode| mode.contains("zclassic"))

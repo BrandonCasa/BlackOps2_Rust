@@ -210,7 +210,11 @@ fn setup(
         });
 }
 
-fn project(camera: &Camera, transform: &GlobalTransform, position: Vec3) -> Option<Vec2> {
+pub(super) fn project(
+    camera: &Camera,
+    transform: &GlobalTransform,
+    position: Vec3,
+) -> Option<Vec2> {
     let size = camera.logical_viewport_size()?;
     let ndc = camera.world_to_ndc(transform, position)?;
     let mut point = Vec2::new(ndc.x, -ndc.y) * Vec2::new(size.x / size.y * 360., 360.);

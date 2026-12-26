@@ -170,7 +170,7 @@ pub fn capsule(radius: f32, height: f32) -> Collider {
     Collider::capsule(radius, height - 2. * radius)
 }
 
-fn player_bounds(radius: f32, height: f32) -> Collider {
+pub(crate) fn player_bounds(radius: f32, height: f32) -> Collider {
     Collider::cuboid(radius * 2., height, radius * 2.)
 }
 
@@ -213,9 +213,10 @@ pub(crate) fn look(
     definition: Option<Res<GameDefinition>>,
     settings: Res<crate::input::ControlSettings>,
     mut players: Query<(&mut Player, &crate::weapons::WeaponInventory)>,
+    transition: Query<(), With<crate::maps::WhosWhoTransition>>,
     state: Res<State<GameState>>,
 ) {
-    if **state != GameState::Playing {
+    if **state != GameState::Playing || !transition.is_empty() {
         input.look = Vec2::ZERO;
         return;
     }
@@ -246,6 +247,7 @@ pub(crate) fn move_player(
             With<crate::robots::StompReaction>,
             With<crate::robots::RobotTransit>,
             With<crate::tank::TankRescue>,
+            With<crate::maps::WhosWhoTransition>,
         )>,
     >,
     mut players: Query<(

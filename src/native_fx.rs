@@ -405,6 +405,23 @@ pub(crate) fn emit(
         .id()
 }
 
+pub(crate) fn whos_who(commands: &mut Commands, position: Vec3, appearing: bool) {
+    emit(
+        commands,
+        "weapon/quantum_bomb/fx_player_position_effect",
+        Transform::from_translation(position),
+    );
+    crate::audio::emit(
+        commands,
+        if appearing {
+            "evt_ww_appear"
+        } else {
+            "evt_ww_disappear"
+        },
+        crate::audio::SoundSource::World(position),
+    );
+}
+
 fn emitter_bundle(mut name: String, pose: Transform, previous: Option<Transform>) -> impl Bundle {
     let prefix = name.len() - name.trim_start_matches(',').len();
     name.drain(..prefix);

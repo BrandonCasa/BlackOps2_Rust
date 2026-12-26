@@ -246,22 +246,11 @@ impl Avogadro {
             .as_ref()
             .map_or(Vec3::ZERO, |m| Vec3::from_array(m.translation_at(frame)))
     }
-    fn vox(
-        &mut self,
-        commands: &mut Commands,
-        session: &Session,
-        owner: Entity,
-        key: &str,
-        seconds: f32,
-    ) {
+    fn vox(&mut self, commands: &mut Commands, owner: Entity, key: &str, seconds: f32) {
         if self.vo > 0. {
             return;
         }
-        audio::emit(
-            commands,
-            &format!("vox_plr_{}_avogadro_{key}_0", session.character),
-            SoundSource::attached(owner),
-        );
+        audio::voice(commands, &format!("avogadro_{key}"), owner);
         self.vo = seconds;
     }
     fn close_sound(&mut self, commands: &mut Commands) {
@@ -422,7 +411,7 @@ fn storm(
     a.age += dt;
     a.vo -= dt;
     a.shield_shock -= dt;
-    a.phase_in -= dt;
+    a.phase_in = (a.phase_in - dt).max(0.);
     let progress = switches
         .single()
         .ok()
@@ -453,7 +442,7 @@ fn storm(
         State::WaitForPlayer => {
             let dir = (pose.translation - body.translation).normalize_or_zero();
             if dir.dot(aim.aim_rotation(player) * Vec3::NEG_Z) > 0.707 {
-                a.vox(&mut commands, &session, owner, "reveal", 30.);
+                a.vox(&mut commands, owner, "reveal", 30.);
                 a.exit(&mut commands, &pose, Leave::Released);
             }
         }
@@ -506,7 +495,6 @@ fn storm(
                 let nearby = region.occupied(&access);
                 a.vox(
                     &mut commands,
-                    &session,
                     owner,
                     if nearby { "above" } else { "storm" },
                     if nearby { 90. } else { 120. },
@@ -568,7 +556,7 @@ fn storm(
         }
         State::Waiting => {
             if REGIONS[a.region].occupied(&access) {
-                a.vox(&mut commands, &session, owner, "arrive", 60.);
+                a.vox(&mut commands, owner, "arrive", 60.);
                 a.change(State::Chasing, "run_v1");
             } else if a.age >= 30. {
                 a.exit(&mut commands, &pose, Leave::Empty);

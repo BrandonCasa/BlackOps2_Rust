@@ -29,10 +29,16 @@ struct MeleeHint {
 #[derive(Component)]
 struct TimeBombRound;
 
+#[derive(Component)]
+struct ReviveWaypoint;
+
+#[derive(Component, Default)]
+struct BleedoutClock(Option<u32>);
+
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         Update,
-        (inventory, scratches, time_bomb).run_if(not(crate::maps::origins_only)),
+        (inventory, scratches, time_bomb, whos_who).run_if(not(crate::maps::origins_only)),
     );
 }
 
@@ -87,6 +93,23 @@ pub(super) fn equipment(
         ImageNode::default(),
         Visibility::Hidden,
     ));
+    if game.map == MapId::DieRise {
+        parent.spawn((
+            ReviveWaypoint,
+            native::image(game, server, "waypoint_revive_zm"),
+            rect(0., 0., 36., 36.),
+            Visibility::Hidden,
+        ));
+        parent.spawn((
+            BleedoutClock::default(),
+            NativeText {
+                style: "normal",
+                ..NativeText::new("", 25.).centered()
+            },
+            rect(580., 632.5, 120., 25.),
+            Visibility::Hidden,
+        ));
+    }
     if game.map == MapId::TranZit {
         for (index, name) in [
             "fullscreen_claw_left",
@@ -322,6 +345,51 @@ fn scratches(
             visible.set_if_neq(Visibility::Inherited);
         } else {
             visible.set_if_neq(Visibility::Hidden);
+        }
+    }
+}
+
+fn whos_who(
+    vision: Option<Res<crate::maps::WhosWhoVision>>,
+    transforms: Query<&Transform>,
+    cameras: Query<(&Camera, &GlobalTransform), With<crate::rendering::GameCamera>>,
+    mut marker: Query<(&mut Node, &mut Visibility), With<ReviveWaypoint>>,
+    mut clock: Query<
+        (&mut BleedoutClock, &mut NativeText, &mut Visibility),
+        Without<ReviveWaypoint>,
+    >,
+) {
+    let Some(state) = vision else {
+        return;
+    };
+    for (mut node, mut visible) in &mut marker {
+        if state.active
+            && let Some(pose) = state.body.and_then(|e| transforms.get(e).ok())
+            && let Some((camera, view)) = cameras.iter().find(|(camera, _)| camera.is_active)
+            && let Some(point) = super::widgets::project(
+                camera,
+                view,
+                pose.translation + Vec3::Y * (30. * crate::assets::SOURCE_UNIT_METERS),
+            )
+        {
+            *node = rect(point.x - 18., point.y - 18., 36., 36.);
+            visible.set_if_neq(Visibility::Inherited);
+        } else {
+            visible.set_if_neq(Visibility::Hidden);
+        }
+    }
+    let seconds = (state.active && state.remaining > 0. && state.progress == 0.)
+        .then(|| state.remaining.ceil() as u32);
+    for (mut last, mut text, mut visible) in &mut clock {
+        if last.0 == seconds {
+            continue;
+        }
+        last.0 = seconds;
+        if let Some(t) = seconds {
+            text.value = format!("{}:{:02}", t / 60, t % 60);
+            *visible = Visibility::Inherited;
+        } else {
+            *visible = Visibility::Hidden;
         }
     }
 }

@@ -19,12 +19,15 @@ use avian3d::prelude::{Collider, ColliderDisabled, CollisionLayers, LayerMask, S
 mod achievements;
 mod avogadro;
 mod bus;
+mod dialogue;
 mod doors;
 mod fog;
 mod inert;
 mod jet;
 mod tower;
 mod world;
+
+pub(crate) use jet::Jet;
 
 #[derive(Component)]
 pub(crate) struct DenizenAttack {
@@ -43,6 +46,12 @@ pub(crate) struct Blackout(pub f32);
 pub(crate) struct DenizenHint(pub f32);
 
 #[derive(Component)]
+pub(crate) struct DenizenHands {
+    pub action: crate::origins::content::WeaponAnimation,
+    pub timing: Option<(f32, f32)>,
+}
+
+#[derive(Component)]
 pub(crate) struct BoardingBus;
 
 pub(super) struct Plugin;
@@ -54,6 +63,7 @@ impl bevy::app::Plugin for Plugin {
         achievements::install(app);
         avogadro::install(app);
         bus::install(app);
+        dialogue::install(app);
         doors::install(app);
         fog::install(app);
         inert::install(app);
@@ -96,6 +106,17 @@ impl Volume {
             }),
             pose: site.pose,
         }
+    }
+    fn touches(&self, pose: &Transform, body: &Collider) -> bool {
+        avian3d::collision::collider::contact_query::intersection_test(
+            &self.shape,
+            self.pose.translation,
+            self.pose.rotation,
+            body,
+            pose.translation,
+            pose.rotation,
+        )
+        .unwrap_or(false)
     }
     fn contains(&self, point: Vec3) -> bool {
         self.shape

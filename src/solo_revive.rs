@@ -164,7 +164,9 @@ pub(crate) fn eligibility(
     for (perks, mut health) in &mut players {
         if health.state() == LifeState::Standing {
             health.set_player_policy(
-                if perks.solo_charges > 0 && perks.owned.contains(&definition.solo_revive.perk) {
+                if (perks.solo_charges > 0 && perks.owned.contains(&definition.solo_revive.perk))
+                    || crate::maps::has_whos_who(perks)
+                {
                     PlayerLethalPolicy::SoloSelfRevive
                 } else {
                     PlayerLethalPolicy::SoloOrLastEligiblePlayer
@@ -173,7 +175,7 @@ pub(crate) fn eligibility(
         }
     }
 }
-fn begin(
+pub(crate) fn begin(
     mut events: MessageReader<PlayerDowned>,
     mut commands: Commands,
     definition: Res<GameDefinition>,
@@ -183,7 +185,7 @@ fn begin(
         let Ok((mut health, mut perks, mut inventory)) = players.get_mut(event.target) else {
             continue;
         };
-        if health.downed_episode() != Some(event.episode) {
+        if health.downed_episode() != Some(event.episode) || crate::maps::has_whos_who(&perks) {
             continue;
         }
         let profile = &definition.solo_revive;

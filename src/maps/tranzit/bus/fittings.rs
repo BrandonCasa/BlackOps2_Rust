@@ -308,8 +308,15 @@ pub(super) fn collisions(
     mut buses: Query<(&mut Bus, &Transform)>,
     mut queue: ResMut<DamageQueue>,
     time: Res<Time<Fixed>>,
-    mut players: Query<(Entity, &mut Player, &Transform)>,
-    zombies: Query<(Entity, &Transform, &crate::life::Vitality), With<Zombie>>,
+    mut players: Query<(Entity, &mut Player, &Transform, &Collider)>,
+    on: Res<OnBus>,
+    zombies: Query<(
+        Entity,
+        &Transform,
+        &crate::life::Vitality,
+        &Zombie,
+        &Collider,
+    )>,
 ) {
     let Ok((mut bus, pose)) = buses.single_mut() else {
         return;
@@ -317,17 +324,13 @@ pub(super) fn collisions(
     if bus.route.mph <= 0. {
         return;
     }
-    let plow = if bus.shape.plow { 453. } else { 382. };
-    let in_front = |v: Vec3| {
-        v.x >= 365. && v.x <= plow + 24. && v.z.abs() <= 83. && (-30.0..94.).contains(&v.y)
-    };
     let overhead =
         |v: Vec3| v.y > 126. && v.y < 210. && (-100.0..380.).contains(&v.x) && v.z.abs() < 76.;
     bus.overhead_cd = (bus.overhead_cd - time.delta_secs()).max(0.);
-    for (player, mut state, body) in &mut players {
+    for (player, mut state, body, collider) in &mut players {
         let feet = body.translation - Vec3::Y * state.height * 0.5;
         let point = local(pose, feet) / INCH;
-        if in_front(point) {
+        if !on.0 && bus.hits_front(pose, body, collider) {
             let side = if point.z > 0. { 1. } else { -1. };
             state.velocity = pose.rotation
                 * (Vec3::new(0.25, 0.8660254, side * 0.4330127) * (512. * INCH)
@@ -336,7 +339,7 @@ pub(super) fn collisions(
             && !state.crouched
             && !state.prone
             && bus.overhead_cd <= 0.
-            && in_any(&bus.overhead, feet + Vec3::Y * state.height)
+            && bus.overhead.iter().any(|v| v.touches(body, collider))
         {
             impact(
                 &mut queue,
@@ -350,17 +353,15 @@ pub(super) fn collisions(
             bus.overhead_cd = 0.1;
         }
     }
-    for (enemy, body, life) in &zombies {
-        if life.state() != crate::life::LifeState::ActorAlive {
+    for (enemy, body, life, actor, collider) in &zombies {
+        if actor.crawler() || life.state() != crate::life::LifeState::ActorAlive {
             continue;
         }
         if body.translation.distance_squared(pose.translation) > (550. * INCH).powi(2) {
             continue;
         }
         let point = local(pose, body.translation) / INCH;
-        let ram = in_front(point);
-        if ram || overhead(point) && in_any(&bus.overhead, body.translation + Vec3::Y * 66. * INCH)
-        {
+        if overhead(point) && bus.overhead.iter().any(|v| v.touches(body, collider)) {
             impact(
                 &mut queue,
                 bus.id,
@@ -368,22 +369,38 @@ pub(super) fn collisions(
                 body.translation,
                 ImpactSource::Vehicle("vehicle.bus".into()),
                 DamageCategory::Crush,
-                1_000_000,
+                life.current().unwrap_or_default().saturating_add(100),
             );
         }
     }
 }
 
 pub(super) fn confirm(
-    mut buses: Query<&mut Bus>,
+    mut commands: Commands,
+    mut buses: Query<(&mut Bus, &Transform)>,
     mut deaths: MessageReader<crate::damage::EnemyDeath>,
+    mut session: ResMut<Session>,
 ) {
-    if let Ok(mut bus) = buses.single_mut() {
-        let id = bus.id;
-        bus.plowed += deaths
-            .read()
-            .filter(|d| d.0.impact.attacker == id && d.0.impact.source.id() == "vehicle.bus")
-            .count() as u32;
+    let Ok((mut bus, pose)) = buses.single_mut() else {
+        return;
+    };
+    for death in deaths.read() {
+        let hit = &death.0.impact;
+        if hit.attacker != bus.id || hit.source.id() != "vehicle.bus" {
+            continue;
+        }
+        // Neither overhead obstructions nor the plow spend the round budget.
+        session.pending += 1;
+        if let Some(point) = hit.point
+            && local(pose, point).y < 126. * INCH
+        {
+            bus.plowed += 1;
+            native_fx::emit(
+                &mut commands,
+                "maps/zombie/fx_zmb_tranzit_lava_torso_explo",
+                Transform::from_translation(point),
+            );
+        }
     }
 }
 

@@ -7,24 +7,63 @@ struct FilmEffects {
     screen: vec4<f32>,
 }
 @group(0) @binding(4) var<uniform> effects: FilmEffects;
-@group(0) @binding(5) var electric_shock: texture_2d<f32>;
-@group(0) @binding(6) var electric_heat: texture_2d<f32>;
+@group(0) @binding(5) var overlay_color: texture_2d<f32>;
+@group(0) @binding(6) var overlay_detail: texture_2d<f32>;
 
 fn shock_frame(uv: vec2<f32>, frame: u32) -> vec3<f32> {
     let cell = vec2<f32>(f32(frame & 3u), f32((frame >> 2u) & 3u));
-    return textureSampleLevel(electric_shock, linear_clamp, (uv + cell) * 0.25, 0.0).rgb;
+    return textureSampleLevel(overlay_color, linear_clamp, (uv + cell) * 0.25, 0.0).rgb;
 }
 
 fn electric(uv: vec2<f32>, original: vec3<f32>) -> vec3<f32> {
     let t = effects.screen.y;
     let heat_uv = fract(uv + vec2<f32>(0.0, t));
-    let heat = textureSampleLevel(electric_heat, linear_clamp, heat_uv, 0.0).xy;
+    let heat = textureSampleLevel(overlay_detail, linear_clamp, heat_uv, 0.0).xy;
     let moved = saturate(uv + heat * (uv.y * 0.0215147) + vec2<f32>(0.0, 0.005)) - vec2<f32>(0.0, 0.0025);
     let feedback = textureSampleLevel(scene, linear_clamp, moved, 0.0).rgb;
     let frame = t * 15.0;
     let current = u32(frame);
     let layer = mix(shock_frame(uv, current), shock_frame(uv, current + 1u), fract(frame));
     return mix(original, saturate(feedback + layer), effects.screen.z);
+}
+
+fn afterlife_mask(center: vec2<f32>, offset: vec2<f32>, phase: f32, step: f32) -> f32 {
+    let angle = floor(phase) * step;
+    let c = cos(angle);
+    let s = sin(angle);
+    let rotated = vec2<f32>(dot(center, vec2<f32>(c, s)), dot(center, vec2<f32>(-s, c)));
+    let coords = rotated * (2.520593 - 2.680593 * fract(phase)) + 0.5 + offset;
+    return textureSampleLevel(overlay_detail, linear_clamp, fract(coords), 0.0).x;
+}
+
+fn afterlife(uv: vec2<f32>, original: vec3<f32>) -> vec3<f32> {
+    let center = uv - 0.5;
+    let slope = textureSampleLevel(overlay_color, linear_clamp, uv, 0.0).xy * 4.015748 - 2.015748;
+    let phase = effects.screen.y * 0.175 + vec2<f32>(0.0, 0.5);
+    let mask_a = afterlife_mask(center, slope * 0.25, phase.x, 146.978592);
+    let mask_b = afterlife_mask(center, slope * 0.25, phase.y, 293.957184);
+    let envelope = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), abs(fract(phase) * 2.0 - 1.0) * 2.0);
+    let amount = max(mask_a * envelope.y, mask_b * envelope.x);
+    let luma = dot(original, vec3<f32>(0.3, 0.59, 0.11));
+    let blur = amount * 0.03 * luma * luma;
+    let inward = -center * inverseSqrt(max(1e-8, dot(center, center)));
+    let sample_uv = uv + inward * blur;
+    let color = textureSampleLevel(scene, linear_clamp, sample_uv + vec2<f32>(0.156234, 0.300659) * blur, 0.0).rgb
+        + textureSampleLevel(scene, linear_clamp, sample_uv + vec2<f32>(-0.673996, -0.141340) * blur, 0.0).rgb
+        + textureSampleLevel(scene, linear_clamp, sample_uv + vec2<f32>(0.333068, -0.542503) * blur, 0.0).rgb
+        + textureSampleLevel(scene, linear_clamp, sample_uv + vec2<f32>(0.977288, 0.211027) * blur, 0.0).rgb;
+    return color * 0.25;
+}
+
+fn vulture(uv: vec2<f32>) -> vec3<f32> {
+    let radius = length(uv * 2.0 - 1.0) * 0.707214;
+    let vignette = smoothstep(0.1, 0.8, radius);
+    let first = fract(uv + effects.screen.y * vec2<f32>(0.01, 0.17));
+    let second = fract(uv + effects.screen.y * vec2<f32>(0.013, 0.13));
+    let noise = textureSampleLevel(overlay_color, linear_clamp, first, 0.0).x
+        * textureSampleLevel(overlay_color, linear_clamp, second, 0.0).x;
+    let mask = textureSampleLevel(overlay_detail, linear_clamp, fract(uv * 8.0), 0.0).x;
+    return vec3<f32>(0.0, 0.9, 0.0) * (0.4 * effects.screen.x * vignette * noise * mask);
 }
 
 struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }
@@ -55,6 +94,8 @@ struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32
     }
     if effects.screen.z > 0.0 {
         encoded = electric(source_uv, encoded);
+    } else if effects.screen.x < 0.0 {
+        encoded = afterlife(source_uv, encoded);
     }
     let restored = sqrt(fma(encoded * encoded, vec3<f32>(4.0), light));
     let shoulder = fma(vec3<f32>(1.0) - exp2(fma(restored, vec3<f32>(-5.770780086517334), vec3<f32>(4.328084945678711))), vec3<f32>(0.25), vec3<f32>(0.75));
@@ -64,6 +105,9 @@ struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32
     let a = textureSample(generated_lut, linear_clamp, uv).rgb;
     let b = textureSample(generated_lut, linear_clamp, uv + vec2<f32>(0.03125, 0.0)).rgb;
     var result = fma(vec3<f32>(fract(blue)), b - a, a);
+    if effects.screen.x > 0. {
+        result += vulture(input.uv);
+    }
     if effects.screen.w != 0.0 {
         let fade = select(0.0, 1.0, effects.screen.w > 0.0);
         result = mix(result, vec3<f32>(fade), abs(effects.screen.w));

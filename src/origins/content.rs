@@ -774,7 +774,7 @@ impl PerkDefinition {
             || self.dive.is_some()
             || matches!(
                 self.id.0.as_str(),
-                "perk.whos_who" | "perk.tombstone" | "perk.vulture_aid"
+                "perk.whos_who" | "perk.vulture_aid"
             )
     }
 }

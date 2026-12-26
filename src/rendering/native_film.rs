@@ -451,7 +451,7 @@ pub(crate) struct NativeFilmEffects {
 #[derive(Clone, Copy)]
 pub(crate) struct FilmInputs<'a> {
     pub authored: &'a GpuImage,
-    pub shock: [&'a TextureView; 2],
+    pub overlay: [&'a TextureView; 2],
     pub effects: NativeFilmEffects,
     pub settings: NativeFilmSettings,
 }
@@ -468,7 +468,7 @@ pub(crate) struct NativeFilmView {
     controls: UniformBuffer<BloomConstants>,
     film: UniformBuffer<FilmConstants>,
     effects: UniformBuffer<NativeFilmEffects>,
-    shock: [TextureViewId; 2],
+    overlay: [TextureViewId; 2],
     lut_group: BindGroup,
     apply_group: BindGroup,
     lut_dirty: bool,
@@ -486,7 +486,7 @@ impl NativeFilmView {
         let FilmInputs {
             authored,
             settings,
-            shock,
+            overlay,
             ..
         } = assets;
         validate_inputs(scene_extent, authored, settings)?;
@@ -536,7 +536,7 @@ impl NativeFilmView {
         let lut_group = lut_group(device, pipeline, authored, &film);
         let mut effects = UniformBuffer::from(assets.effects);
         effects.write_buffer(device, queue);
-        let apply_group = apply_group(device, pipeline, input, &bloom[2], &lut, &effects, shock);
+        let apply_group = apply_group(device, pipeline, input, &bloom[2], &lut, &effects, overlay);
         Ok(Self {
             scene_extent,
             input: input.id(),
@@ -548,7 +548,7 @@ impl NativeFilmView {
             controls,
             film,
             effects,
-            shock: shock.map(TextureView::id),
+            overlay: overlay.map(TextureView::id),
             lut_group,
             apply_group,
             lut_dirty: true,
@@ -567,7 +567,7 @@ impl NativeFilmView {
         let FilmInputs {
             authored,
             settings,
-            shock,
+            overlay,
             effects,
         } = assets;
         if settings != self.settings
@@ -609,8 +609,8 @@ impl NativeFilmView {
         if input.id() != self.input {
             self.passes[0] = bloom_group(device, pipeline, input, &self.controls, None);
         }
-        if input.id() != self.input || shock.map(TextureView::id) != self.shock {
-            self.shock = shock.map(TextureView::id);
+        if input.id() != self.input || overlay.map(TextureView::id) != self.overlay {
+            self.overlay = overlay.map(TextureView::id);
             self.apply_group = apply_group(
                 device,
                 pipeline,
@@ -618,7 +618,7 @@ impl NativeFilmView {
                 &self.bloom[2],
                 &self.lut,
                 &self.effects,
-                shock,
+                overlay,
             );
         }
         self.scene_extent = scene_extent;
@@ -821,7 +821,7 @@ fn apply_group(
     bloom: &TextureView,
     lut: &TextureView,
     effects: &UniformBuffer<NativeFilmEffects>,
-    [shock, distortion]: [&TextureView; 2],
+    [layer, detail]: [&TextureView; 2],
 ) -> BindGroup {
     device.create_bind_group(
         "native final film inputs",
@@ -832,8 +832,8 @@ fn apply_group(
             bloom,
             lut,
             effects.binding().unwrap(),
-            shock,
-            distortion,
+            layer,
+            detail,
         )),
     )
 }

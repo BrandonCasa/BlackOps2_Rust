@@ -430,6 +430,7 @@ fn presentation(
     mut mansion: ResMut<Mansion>,
     raid: Res<Raid>,
     locks: Res<Locks>,
+    mut vision: ResMut<BuriedVision>,
     ghosts: Query<&Transform, With<Ghost>>,
 ) {
     let dt = time.delta_secs();
@@ -445,6 +446,9 @@ fn presentation(
     } else {
         session.round.saturating_sub(raid.last)
     };
+    if !raid.active && !locks.rewind {
+        vision.ghost_lights = stage >= 5;
+    }
     if raid.active || stage < 4 || locks.rewind {
         if let Some(e) = mansion.window.take() {
             commands.entity(e).try_despawn();

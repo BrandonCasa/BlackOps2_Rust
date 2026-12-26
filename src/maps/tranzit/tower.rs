@@ -101,6 +101,14 @@ impl Tower {
     fn maxis(&mut self, name: &'static str, point: Vec3) {
         self.say(name, Some(point), 10.);
     }
+    pub(super) fn turbine_hint(&mut self) -> bool {
+        if !self.cycled || self.power || self.complete.is_some() || self.owner == Some(Side::Maxis)
+        {
+            return false;
+        }
+        self.maxis("vox_maxi_build_complete_0", inches(-6848., 5056., 56.));
+        true
+    }
     fn rich(&mut self, name: &'static str) {
         self.say(name, None, 45.);
     }

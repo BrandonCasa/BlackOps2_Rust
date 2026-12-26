@@ -194,7 +194,17 @@ pub(super) fn flight(
         prompt.enabled = true;
     }
     if let Some(left) = lamp.crash {
-        if uses.read().any(|a| a.0 == e)
+        if let Ok((player, body)) = players.single() {
+            // The source uses a 48-inch cylinder, 32 inches tall. The shared
+            // focus query measures from the eye. Compensate for its height so
+            // a standing player can reach the same footprint as a crouched one.
+            let bottom = feet(player, body).y - pose.translation.y;
+            prompt.enabled = bottom <= 32. * INCH && bottom + player.height >= 0.;
+            let vertical = player.eye(body).y - pose.translation.y - prompt.offset.y;
+            prompt.reach = (48. * INCH).hypot(vertical);
+        }
+        if prompt.enabled
+            && uses.read().any(|a| a.0 == e)
             && let Ok((player, pose)) = players.single()
         {
             receive(

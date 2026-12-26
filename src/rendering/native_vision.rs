@@ -2,7 +2,7 @@ use super::native_film::{NativeFilmControls, NativeFilmEffects, NativeFilmSettin
 use crate::{
     assets::LaunchOptions,
     environment::weather::{Weather, WeatherKind},
-    maps::{Blackout, BuriedVision, Electrified, MapId, Power},
+    maps::{Blackout, BuriedVision, Electrified, MapId, Power, WhosWhoVision},
     session::{SessionClock, SessionId},
 };
 use bevy::{image::ImageLoaderSettings, prelude::*};
@@ -37,7 +37,9 @@ impl VisionSources {
         };
         Self(match map {
             MapId::Origins => ["zm_tomb", "zm_tomb_rain", "zm_tomb_snow"].map(read).into(),
-            MapId::DieRise => ["zm_highrise_off", "zm_highrise_on"].map(read).into(),
+            MapId::DieRise => ["zm_highrise_off", "zm_highrise_on", "zm_whos_who"]
+                .map(read)
+                .into(),
             MapId::Buried => ["zm_buried", "zm_buried_maxis", "cheat_bw"]
                 .map(read)
                 .into(),
@@ -98,7 +100,7 @@ pub(crate) struct NativeVision {
     sources: VisionSources,
     pub settings: NativeFilmSettings,
     pub lut: Handle<Image>,
-    pub shock: Option<[Handle<Image>; 2]>,
+    pub overlay: Option<[Handle<Image>; 2]>,
     pub effects: NativeFilmEffects,
     selected: usize,
     session: SessionId,
@@ -110,13 +112,13 @@ impl NativeVision {
         selected: usize,
         session: SessionId,
         lut: Handle<Image>,
-        shock: Option<[Handle<Image>; 2]>,
+        overlay: Option<[Handle<Image>; 2]>,
     ) -> Self {
         Self {
             settings: NativeFilmSettings::ordinary(sources.controls(selected)),
             sources,
             lut,
-            shock,
+            overlay,
             effects: default(),
             selected,
             session,
@@ -206,19 +208,28 @@ fn load_vision(
             })
             .load(name)
     };
-    let shock = (*map == MapId::TranZit).then(|| {
-        [
+    let overlay = match *map {
+        MapId::DieRise => Some([
+            "images/zm_whoswho_warpblur.ktx2",
+            "images/zm_whoswho_mask.ktx2",
+        ]),
+        MapId::TranZit => Some([
             "images/fullscreen_electric_shock.ktx2",
             "images/electrocution_fx_distortion_heat.ktx2",
-        ]
-        .map(load)
-    });
+        ]),
+        MapId::Buried => Some([
+            "images/zm_afterlife_alcatraz_vignette_noise.ktx2",
+            "images/zm_al_concrete_bare_g.ktx2",
+        ]),
+        _ => None,
+    }
+    .map(|files| files.map(load));
     commands.insert_resource(NativeVision::new(
         sources,
         selected,
         *session,
         load(lut_file),
-        shock,
+        overlay,
     ));
 }
 fn update_vision(
@@ -227,6 +238,7 @@ fn update_vision(
     weather: Option<Res<Weather>>,
     power: Option<Res<Power>>,
     buried: Option<Res<BuriedVision>>,
+    whos_who: Option<Res<WhosWhoVision>>,
     electrified: Query<&Electrified>,
     blackout: Query<&Blackout>,
     cameras: Query<(&Camera, &super::fog::CameraFog), With<super::GameCamera>>,
@@ -252,6 +264,10 @@ fn update_vision(
             duration = 1000;
         }
         effects.screen.w = status.flash.clamp(0., 1.);
+        if status.stink > 0. {
+            effects.screen.x = status.stink.clamp(0., 1.);
+            effects.screen.y = now as f32 * 0.001;
+        }
         let amount = status.time_bomb;
         if amount > 0. {
             use std::f32::consts::{PI, TAU};
@@ -268,6 +284,15 @@ fn update_vision(
                 1.5 * (1. + (t * PI * (2.5 / 3.)).sin()),
                 offset + 1.25 * (t * TAU / 12.).cos(),
             ) * amount;
+        }
+    } else if *map == MapId::DieRise {
+        if whos_who.is_some_and(|state| state.active) {
+            selected = 2;
+            effects.screen.x = -1.;
+            effects.screen.y = now as f32 * 0.001;
+        }
+        if selected == 2 || vision.selected == 2 {
+            duration = 1000;
         }
     } else if *map == MapId::TranZit {
         if let Ok(status) = electrified.single()

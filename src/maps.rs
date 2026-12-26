@@ -10,10 +10,13 @@ mod exchange;
 mod power;
 mod profile;
 pub(crate) use buried::BuriedVision;
+pub(crate) use dierise::whos_who::{WhosWhoTransition, WhosWhoVision, has_whos_who};
 pub(crate) use profile::{Profile, Side};
 mod tranzit;
 pub(crate) use assembly::{Assembly, Part, Recipe};
-pub(crate) use tranzit::{Blackout, BoardingBus, DenizenAttack, DenizenHint, Electrified};
+pub(crate) use tranzit::{
+    Blackout, BoardingBus, DenizenAttack, DenizenHands, DenizenHint, Electrified, Jet,
+};
 
 use crate::{
     GameState,
@@ -174,7 +177,7 @@ impl MapId {
     pub(crate) fn characters(self) -> [&'static str; 4] {
         match self {
             Self::Origins => ["dempsey", "nikolai", "richtofen", "takeo"],
-            _ => ["engineer", "farmgirl", "oldman", "reporter"],
+            _ => ["oldman", "reporter", "farmgirl", "engineer"],
         }
     }
 }

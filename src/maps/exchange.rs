@@ -408,7 +408,10 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     if let Some(account) = world.get_resource::<Account>() {
         result["exchange"] = serde_json::json!({
             "balance":account.balance,"stored":account.locker.as_ref().map(|a|&a.weapon.definition),
-            "teller":account.teller,"pending":account.cash
+            "teller":account.teller,"pending":account.cash,
+            "switch":world.get_resource::<GameDefinition>().and_then(|game|
+                game.sites.iter().find(|s|s.named("bank_teller_tazer_trig")).map(|s|s.pose.translation)),
+            "cash":account.drop.and_then(|entity|world.get::<Transform>(entity)).map(|pose|pose.translation)
         });
     }
 }

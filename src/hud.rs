@@ -9,6 +9,7 @@ mod svg;
 #[cfg(all(feature = "renzora", test))]
 mod svg_profile;
 mod victis;
+mod vulture;
 mod widgets;
 
 #[derive(Component)]

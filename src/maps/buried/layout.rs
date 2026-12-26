@@ -17,7 +17,7 @@ impl bevy::app::Plugin for Plugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    (ambient, bookcases, hedges)
+                    (ambient, (bookcases, wobble).chain(), hedges)
                         .in_set(GameStep::Movement)
                         .before(crate::movement::platforms::sync),
                     (breakables, fountains).chain().in_set(GameStep::Rewards),
@@ -197,6 +197,7 @@ struct Hedge {
 #[derive(Component)]
 struct Case {
     trigger: Volume,
+    openings: u32,
     closed: Vec3,
     delta: Vec3,
     opening: bool,
@@ -315,6 +316,7 @@ fn setup(
                 Visibility::Inherited,
                 Case {
                     trigger: Volume::new(trigger),
+                    openings: 0,
                     closed: wall.pose.translation,
                     delta: vector(trigger, "script_vector"),
                     opening: false,
@@ -328,6 +330,13 @@ fn setup(
         commands.entity(e).insert((
             ChildOf(root),
             Transform::from_translation(offset).with_rotation(relative),
+            Shelf {
+                reference: relative,
+                from: relative,
+                to: relative,
+                elapsed: 0.5,
+                reset: true,
+            },
         ));
     }
 }
@@ -400,6 +409,50 @@ fn hedges(
     }
 }
 
+#[derive(Component)]
+struct Shelf {
+    reference: Quat,
+    from: Quat,
+    to: Quat,
+    elapsed: f32,
+    reset: bool,
+}
+
+fn wobble(
+    time: Res<Time<Fixed>>,
+    mut session: ResMut<Session>,
+    doors: Query<&Case>,
+    mut models: Query<(&ChildOf, &mut Transform, &mut Shelf)>,
+) {
+    let motion = Motion::new(0.5, 0.125, 0.125);
+    let interval = super::super::motion::wait(0.375);
+    for (parent, mut pose, mut shelf) in &mut models {
+        let Ok(door) = doors.get(parent.parent()) else {
+            continue;
+        };
+        if shelf.elapsed >= interval && (door.moving.is_some() || !shelf.reset) {
+            shelf.from = pose.rotation;
+            shelf.elapsed = 0.;
+            shelf.reset = door.moving.is_none();
+            shelf.to = if shelf.reset {
+                shelf.reference
+            } else {
+                let mut delta = |width: f32| {
+                    ((session.random() as f32 / u32::MAX as f32 - 0.5) * width).to_radians()
+                };
+                let pitch = delta(5.);
+                let yaw = delta(1.);
+                let roll = delta(1.);
+                shelf.reference * Quat::from_euler(EulerRot::YZX, yaw, pitch, roll)
+            };
+        }
+        if shelf.elapsed < 0.5 {
+            shelf.elapsed += time.delta_secs();
+            pose.rotation = shelf.from.slerp(shelf.to, motion.sample(shelf.elapsed));
+        }
+    }
+}
+
 fn bookcases(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -430,6 +483,7 @@ fn bookcases(
             continue;
         }
         case.opening = occupied;
+        case.openings += u32::from(occupied);
         let speed = if occupied { 15. } else { 13. };
         let duration = case.delta.length() / (speed * INCH);
         let ramp = (duration * 0.25).min(1.);
@@ -674,5 +728,5 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
             .collect::<Vec<_>>()
     );
     result["bookcases"]=serde_json::json!(world.query::<(&Case,&Transform)>().iter(world)
-        .map(|(c,p)|serde_json::json!({"point":c.trigger.pose.translation,"opened":c.opening,"moving":c.moving.is_some(),"position":p.translation})).collect::<Vec<_>>());
+        .map(|(c,p)|serde_json::json!({"point":c.trigger.pose.translation,"openings": c.openings, "opened":c.opening,"moving":c.moving.is_some(),"position":p.translation})).collect::<Vec<_>>());
 }
