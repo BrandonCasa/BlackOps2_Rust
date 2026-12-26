@@ -339,7 +339,10 @@ fn detect(
     mut commands: Commands,
     query: SpatialQuery,
     mines: Query<(Entity, &PlantedMine, &Transform, &MineSensor)>,
-    targets: Query<(Entity, &Vitality, &Transform, &Collider), Without<PlantedMine>>,
+    targets: Query<
+        (Entity, &Vitality, &Transform, &Collider),
+        (With<crate::enemies::Zombie>, Without<ColliderDisabled>),
+    >,
     mut evidence: ResMut<MineEvidence>,
 ) {
     for (entity, mine, pose, sensor) in &mines {
@@ -416,6 +419,59 @@ mod tests {
             blast_cos: 0.4,
             presentation: ContentId("test".into()),
         }
+    }
+
+    #[test]
+    fn claymores_ignore_friendly_actors_and_inactive_zombie_colliders() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            AssetPlugin::default(),
+            bevy::mesh::MeshPlugin,
+            PhysicsPlugins::new(PostUpdate),
+        ))
+        .init_resource::<MineEvidence>()
+        .add_systems(Update, detect);
+        app.finish();
+        let mine = app
+            .world_mut()
+            .spawn((
+                PlantedMine {
+                    owner: Entity::PLACEHOLDER,
+                    definition: WeaponId("mine".into()),
+                    profile: profile(),
+                    unsafe_plant: false,
+                },
+                MineSensor(Collider::cylinder(3., 4.8768)),
+                Transform::IDENTITY,
+            ))
+            .id();
+        let target = app
+            .world_mut()
+            .spawn((
+                Vitality::ordinary_actor(200, 200).unwrap(),
+                Collider::sphere(0.4),
+                Transform::from_translation(Vec3::NEG_Z),
+            ))
+            .id();
+        app.update();
+        assert!(app.world().get::<MineFuse>(mine).is_none());
+        app.world_mut().entity_mut(target).insert((
+            crate::enemies::Zombie::new(
+                Vec3::NEG_Z,
+                ContentId("zombie".into()),
+                crate::rounds::Gait::Walk,
+            ),
+            ColliderDisabled,
+        ));
+        app.update();
+        assert!(app.world().get::<MineFuse>(mine).is_none());
+        app.world_mut()
+            .entity_mut(target)
+            .remove::<ColliderDisabled>();
+        app.update();
+        assert!(app.world().get::<MineFuse>(mine).is_some());
     }
 
     #[test]
