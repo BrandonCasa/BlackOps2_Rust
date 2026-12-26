@@ -602,6 +602,23 @@ struct TraversalMotion {
     profile: usize,
 }
 impl TraversalMotion {
+    fn ground_endpoints(
+        &mut self,
+        launch: Vec3,
+        half_height: f32,
+        clearance: f32,
+        sample_floor: impl FnOnce(Vec3) -> Option<f32>,
+    ) {
+        // Native negotiation markers are elevated. Start at the actor's
+        // actual pose and land on the floor under the destination marker.
+        // Keep the existing endpoint if a safe surface cannot be found.
+        self.start = launch;
+        let marker = self.end - Vec3::Y * half_height;
+        if let Some(distance) = sample_floor(marker) {
+            self.end.y += clearance - distance;
+        }
+    }
+
     fn position(
         &self,
         profile: &crate::origins::content::EnemyTraversalDefinition,
@@ -660,6 +677,43 @@ impl ActorRig {
             .flatten()
     }
 }
+
+#[test]
+fn scaffold_motion_starts_and_ends_at_the_supported_body_height() {
+    let half_height = 0.9144;
+    let skin = 0.00635;
+    let profile = crate::origins::content::EnemyTraversalDefinition {
+        animation: ContentId("scaffold".into()),
+        seconds: 1.,
+        motion: vec![[0.; 4], [0.5, 0.9, 1.3, 0.], [1., 1.7, 0.7, 0.2]],
+    };
+    // Native markers and sampled floors at Pack-a-Punch, east and west.
+    for (start_y, floor_y, end_y, landing_y) in [
+        (8.8392, 7.2644, 8.9408, 8.2804),
+        (8.55726, 7.3152, 8.8392, 8.2296),
+    ] {
+        let mut motion = TraversalMotion {
+            start: Vec3::Y * (start_y + half_height),
+            end: Vec3::new(0., end_y + half_height, -2.2352),
+            alias: "zm_scaffold_72".into(),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            profile: 0,
+        };
+        let launch = Vec3::new(0.1, floor_y + skin + half_height, 0.3);
+        motion.ground_endpoints(launch, half_height, skin, |marker| {
+            assert!(marker.abs_diff_eq(Vec3::new(0., end_y, -2.2352), 0.0001));
+            Some(marker.y - landing_y)
+        });
+        assert_eq!(motion.position(&profile, 0.), launch);
+        let landing = motion.position(&profile, 1.);
+        assert!(landing.abs_diff_eq(
+            Vec3::new(0., landing_y + skin + half_height, -2.2352),
+            0.0001
+        ));
+        assert!(motion.position(&profile, 0.5).y > landing.y);
+    }
+}
+
 #[derive(Component)]
 struct PartialRoot;
 #[derive(Component)]
@@ -1643,13 +1697,36 @@ pub(crate) fn lifecycle(
                         % profiles.len();
                     let profile = &profiles[index];
                     let rotation = Quat::from_rotation_y(yaw);
-                    zombie.traversal = Some(TraversalMotion {
+                    let mut motion = TraversalMotion {
                         start: start + Vec3::Y * half_height,
                         end: end + Vec3::Y * half_height,
                         alias,
                         rotation,
                         profile: index,
-                    });
+                    };
+                    if zombie.source_entrance.is_none()
+                        && let Some(physics) = enemy.physics
+                    {
+                        let ground = crate::environment::actor_solids(
+                            [entity, player_entity]
+                                .into_iter()
+                                .chain(positions.iter().map(|(other, _)| *other)),
+                        );
+                        motion.ground_endpoints(
+                            transform.translation,
+                            half_height,
+                            definition.tuning.physics.skin_width,
+                            |marker| {
+                                query
+                                    .cast_ray(marker, Dir3::NEG_Y, physics.height, false, &ground)
+                                    .filter(|hit| {
+                                        hit.normal.y >= definition.tuning.physics.ground_normal_min
+                                    })
+                                    .map(|hit| hit.distance)
+                            },
+                        );
+                    }
+                    zombie.traversal = Some(motion);
                     zombie.traversal_clip =
                         profile.animation.0.rsplit('.').next().map(str::to_owned);
                     zombie.transition(EnemyAnimation::Traverse);
