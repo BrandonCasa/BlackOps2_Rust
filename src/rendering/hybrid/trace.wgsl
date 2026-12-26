@@ -253,7 +253,8 @@ fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
         let delta = light.position_radius.xyz - p;
         let d2 = dot(delta, delta);
         let radius = light.position_radius.w;
-        if d2 >= radius * radius || d2 <= BIAS * BIAS || dot(n, delta) <= 0.0 { continue; }
+        if (light.projector.y == 0.0 && d2 >= radius * radius)
+            || d2 <= BIAS * BIAS || dot(n, delta) <= 0.0 { continue; }
         let d = sqrt(d2);
         let dir = delta / d;
         let rgb = light.rgb_inner.rgb * (dot(n, dir) * falloff(light, -dir, d));
@@ -528,6 +529,10 @@ fn phase() -> vec2u {
     return vec2u(f & 1u, (f ^ (f >> 1u)) & 1u);
 }
 
+fn peak(rgb: vec3f) -> f32 {
+    return max(rgb.r, max(rgb.g, rgb.b));
+}
+
 @compute @workgroup_size(8, 8)
 fn bounce(@builtin(global_invocation_id) gid: vec3u) {
     let size = textureDimensions(hdr);
@@ -584,6 +589,18 @@ fn bounce(@builtin(global_invocation_id) gid: vec3u) {
         if !water { gi += path.radiance * (nl * scale); }
         reflection.radiance += path.radiance * (spec_pdf * scale * smith(nl, alpha) * fresnel(f0, dot(v, h)));
         if glossy { reflection.distance = path.distance; }
+    }
+    if view.options.w > 0.0 && !water {
+        // RR needs a fresh estimate. Bound a rare, bright secondary hit
+        // before it can spread across the 2x2 footprint. Allow one stop
+        // over the receiver's baked lighting, with a floor in deep shadow.
+        // Preserve smooth reflections and the RGB ratios of each lobe.
+        let encoded = peak(textureLoad(native_scene, pixel, 0).rgb);
+        let limit = max(encoded * encoded, 1.0 / 255.0) / max(view.sun_direction.w, 1e-6);
+        let estimate = gi * (surface.rgb * (1.0 - spec)) + reflection.radiance;
+        let gain = limit / max(limit, peak(estimate));
+        gi *= gain;
+        reflection.radiance *= mix(1.0, gain, smoothstep(0.12, 0.5, roughness));
     }
     let guide = pack4x8snorm(vec4f(n, select(roughness, -roughness, water)));
     let receiver = select(1.0, -1.0, z > 63.0 / 64.0) / world.w;

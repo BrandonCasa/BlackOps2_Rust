@@ -1300,6 +1300,7 @@ fn animate(
     mut commands: Commands,
     time: Res<Time>,
     catalog: Res<Catalog>,
+    map: Res<crate::maps::MapId>,
     materials: Res<Assets<NativeEffectMaterial>>,
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
     collision: avian3d::prelude::SpatialQuery,
@@ -1405,6 +1406,17 @@ fn animate(
                         || incoming.length_squared() > crate::assets::SOURCE_UNIT_METERS.powi(2))
                         && let Some(child) = &e.effect_on_impact
                     {
+                        // Sprite poses face the camera, including invisible carriers
+                        // such as the Sliquifier's falling drops. Project child marks
+                        // from the collision normal just like direct weapon impacts.
+                        if *map != crate::maps::MapId::Origins
+                            && catalog.effects[child.trim_start_matches(',')]
+                                .elements
+                                .iter()
+                                .any(|element| element.kind == 11)
+                        {
+                            impact = catalog.explosion_pose(impact.translation, hit.normal);
+                        }
                         emit_child(&mut commands, child, impact, owner.0);
                     }
                     if e.flags & 0x400 != 0 {

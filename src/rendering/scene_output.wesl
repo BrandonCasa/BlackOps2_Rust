@@ -67,9 +67,10 @@ fn resolve_weapon(input: FragmentInput, reconstructed: vec3<f32>) -> vec3<f32> {
     if coverage == 0.0 { return reconstructed; }
     var surface = encoded * encoded;
     if view.render_size.w > 0.0 {
-        // The trace pass adds light to weapon materials. Preserve the denoised
-        // contribution within the footprint of actual traced samples.
-        surface += clamp(reconstructed - low_material / coverage, light_min, light_max);
+        // The trace pass adds light to weapon materials. RR has already
+        // denoised it, so a raw minimum would reintroduce isolated hits.
+        let lower = select(light_min, vec3<f32>(0.0), view.render_size.w > 1.0);
+        surface += clamp(reconstructed - low_material / coverage, lower, light_max);
     }
     return mix(reconstructed, surface, coverage);
 }

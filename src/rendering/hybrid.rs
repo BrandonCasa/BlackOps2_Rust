@@ -511,8 +511,25 @@ fn extract_lights(
                 .clamp(Vec2::ZERO, Vec2::splat(31.))
                 .as_uvec2()
         };
-        let lo = cell(pos - radius);
-        let hi = cell(pos + radius);
+        let (lo, hi) = if light.projector.y > 0. {
+            // The source far plane is axial. Bound the apex and projected
+            // base, including corners outside a sphere of the same radius.
+            let outer = light.direction_outer.w;
+            let tangent = (1. - outer * outer).max(0.).sqrt() / outer.max(1e-6);
+            let aperture = light.projector.yw();
+            let extent = if light.rgb_inner.w.round() == 100. {
+                aperture.max_element()
+            } else {
+                aperture.length()
+            };
+            let axis = light.direction_outer.xz();
+            let base = pos + axis * radius;
+            let width = (Vec2::ONE - axis * axis).max(Vec2::ZERO).map(f32::sqrt)
+                * (radius * tangent * extent);
+            (cell(pos.min(base - width)), cell(pos.max(base + width)))
+        } else {
+            (cell(pos - radius), cell(pos + radius))
+        };
         for y in lo.y..=hi.y {
             for x in lo.x..=hi.x {
                 cells[(32 * y + x) as usize].push(light);
@@ -938,6 +955,7 @@ pub(super) fn trace(
             (0, tlas.as_binding()),
             (1, out.uniforms.binding().unwrap()),
             (2, depth),
+            (3, &color.image.default_view),
             (4, &gbuffer.normal.default_view),
             (5, &gbuffer.albedo.default_view),
             (6, &out.hdr.default_view),

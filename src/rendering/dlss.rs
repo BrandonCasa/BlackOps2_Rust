@@ -429,7 +429,7 @@ fn prepare_inputs(
                 .0
                 .as_vec2()
                 .extend(if history_valid { 1. } else { 0. })
-                .extend(f32::from(hdr.is_some())),
+                .extend(f32::from(hdr.is_some()) + f32::from(traced_guides.is_some())),
             jitter_delta: previous
                 .as_ref()
                 .filter(|_| history_valid)
