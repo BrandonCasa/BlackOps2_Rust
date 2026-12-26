@@ -93,11 +93,81 @@ struct SourceState {
     clips: Vec<(Option<String>, String)>,
 }
 
+// All Origins German and Crusader bodies use the same two rigid pieces.
+// Bind the exported root joint and bounds once, even for no-hat variants.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegModel {
+    bounds: [[f32; 3]; 2],
+    bone_names: [String; 1],
+}
+
+fn leg_piece(name: &str, model: LegModel) -> super::EnemyGibPiece {
+    let [low, high] = model.bounds;
+    let [joint] = model.bone_names;
+    let point = |x: f32, y: f32, z: f32| [x, z, -y].map(|n| n * crate::assets::SOURCE_UNIT_METERS);
+    let mut hull = Vec::with_capacity(8);
+    for x in [low[0], high[0]] {
+        for y in [low[1], high[1]] {
+            for z in [low[2], high[2]] {
+                hull.push(point(x, y, z));
+            }
+        }
+    }
+    let [x, y, z] = std::array::from_fn(|i| (low[i] + high[i]) * 0.5);
+    super::EnemyGibPiece {
+        presentation: ContentId(format!("actor.{name}")),
+        joint,
+        // Both XModels reference the map's "gib" physics preset.
+        physics: super::NativeModelPhysics {
+            mass: 3.,
+            bounce: 0.4,
+            friction: 0.,
+            bullet_force_scale: 1.,
+            explosive_force_scale: 1.,
+            gravity_scale: 1.,
+            center: point(x, y, z),
+            shapes: vec![hull],
+        },
+    }
+}
+
+#[test]
+fn detached_leg_binding_uses_the_rigid_models_joint_and_native_bounds() {
+    let model: LegModel = serde_json::from_value(serde_json::json!({
+        "boneNames": ["j_knee_le"],
+        "bounds": [[6., -4., -3.], [20., 10., 3.]]
+    }))
+    .unwrap();
+    let piece = leg_piece("c_zom_buried_g_llegspawn", model);
+    assert_eq!(piece.joint, "j_knee_le");
+    assert_eq!(piece.presentation.0, "actor.c_zom_buried_g_llegspawn");
+    let scale = crate::assets::SOURCE_UNIT_METERS;
+    let hull = &piece.physics.shapes[0];
+    assert_eq!(hull.len(), 8);
+    assert!(hull.contains(&[6. * scale, -3. * scale, 4. * scale]));
+    assert!(hull.contains(&[20. * scale, 3. * scale, -10. * scale]));
+    assert_eq!(piece.physics.center, [13. * scale, 0., -3. * scale]);
+}
+
 pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
     let catalog: ActorCatalog = super::read(&root.join("enemies.json"));
     game.content.enemies = catalog.enemies;
     game.content.presentations.extend(catalog.presentations);
     game.content.animations.extend(catalog.animations);
+    if game
+        .content
+        .enemies
+        .iter()
+        .any(|enemy| enemy.gibs.is_none() && matches!(enemy.family.as_str(), "german" | "crusader"))
+    {
+        game.leg_pieces = Some(
+            ["c_zom_buried_g_rlegspawn", "c_zom_buried_g_llegspawn"].map(|name| {
+                let path = root.join(format!("model_export/{name}.native_model"));
+                leg_piece(name, super::read(&path))
+            }),
+        );
+    }
     let path = root.join("source-actor-clips.json");
     let scenes: Vec<Scene> =
         serde_json::from_slice(&std::fs::read(&path).map_err(|error| {

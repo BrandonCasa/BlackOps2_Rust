@@ -72,6 +72,7 @@ fn socket_pose(
     joint: &str,
     rigs: &Query<(&ActorRig, &Visibility)>,
     poses: &Query<&GlobalTransform>,
+    initial: Option<Transform>,
 ) -> Option<Transform> {
     let active = |(rig, visibility): &(&ActorRig, &Visibility)| {
         rig.owner == owner && rig.ready && **visibility != Visibility::Hidden
@@ -85,10 +86,38 @@ fn socket_pose(
                 .filter(active)
                 .find_map(|(rig, _)| rig.sockets.get(joint).copied())
         })?;
-    poses
-        .get(entity)
-        .ok()
-        .map(GlobalTransform::compute_transform)
+    socket_transform(poses.get(entity).ok()?, initial)
+}
+
+fn socket_transform(pose: &GlobalTransform, initial: Option<Transform>) -> Option<Transform> {
+    if pose.affine().matrix3.determinant().abs() < f32::EPSILON {
+        // The fallback cut can collapse this joint between the event and
+        // the delayed launch. Preserve the last usable orientation.
+        return Some(initial?.with_translation(pose.translation()));
+    }
+    // Match the basis used by actor attachments. The rigid model and its
+    // hull are already Y-up and converted to metres, unlike a raw socket.
+    let joint = pose.compute_transform();
+    Some(Transform::from_translation(joint.translation).with_rotation(
+        joint.rotation * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+    ))
+}
+
+#[test]
+fn delayed_leg_launch_keeps_the_cut_orientation_on_a_collapsed_knee() {
+    let rest = Transform::from_rotation(Quat::from_rotation_y(1.));
+    let socket = rest
+        .with_rotation(rest.rotation * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
+        .with_scale(Vec3::splat(crate::assets::SOURCE_UNIT_METERS));
+    let initial = socket_transform(&GlobalTransform::from(socket), None).unwrap();
+    assert!(initial.rotation.abs_diff_eq(rest.rotation, 1e-5));
+    assert_eq!(initial.scale, Vec3::ONE);
+    let joint = GlobalTransform::from(Transform::from_xyz(1., 2., 3.).with_scale(Vec3::ZERO));
+    let pose = socket_transform(&joint, Some(initial)).unwrap();
+    assert_eq!(pose.translation, Vec3::new(1., 2., 3.));
+    assert_eq!(pose.rotation, initial.rotation);
+    assert!(pose.is_finite());
+    assert!(socket_transform(&joint, None).is_none());
 }
 
 fn events(
@@ -116,17 +145,32 @@ fn events(
         counter.count = 0;
     }
     for (owner, zombie, mut wounds, mut gibbed) in &mut actors {
+        if wounds.gib_events.is_empty() {
+            continue;
+        }
         let events = std::mem::take(&mut wounds.gib_events);
-        let Some(gibs) = game
+        let Some(enemy) = game
             .content
             .enemies
             .iter()
             .find(|enemy| enemy.id == zombie.definition)
-            .and_then(|enemy| enemy.gibs.as_ref())
         else {
             continue;
         };
+        let gibs = enemy.gibs.as_ref();
+        let (first_bit, pieces): (usize, &[EnemyGibPiece]) = if let Some(gibs) = gibs {
+            (1, &gibs.pieces)
+        } else if matches!(enemy.family.as_str(), "german" | "crusader")
+            && let Some(legs) = &game.leg_pieces
+        {
+            (3, legs)
+        } else {
+            continue;
+        };
         for event in events {
+            if gibs.is_none() && event & ((1 << 3) | (1 << 4)) == 0 {
+                continue;
+            }
             if counter.count > 3 {
                 continue;
             }
@@ -134,11 +178,11 @@ fn events(
             let event = if gibbed { event & (1 << 5) } else { event };
             gibbed = true;
             commands.entity(owner).insert(ClientGibbed);
-            for (index, piece) in gibs.pieces.iter().enumerate() {
-                if event & (1 << (index + 1)) == 0 {
+            for (index, piece) in pieces.iter().enumerate() {
+                if event & (1 << (index + first_bit)) == 0 {
                     continue;
                 }
-                if let Some(initial) = socket_pose(owner, &piece.joint, &rigs, &poses) {
+                if let Some(initial) = socket_pose(owner, &piece.joint, &rigs, &poses, None) {
                     commands.spawn((
                         SessionEntity,
                         PendingGib {
@@ -152,8 +196,8 @@ fn events(
                 }
             }
             if event & (1 << 7) != 0
-                && let Some(piece) = &gibs.hat
-                && let Some(initial) = socket_pose(owner, &piece.joint, &rigs, &poses)
+                && let Some(piece) = gibs.and_then(|g| g.hat.as_ref())
+                && let Some(initial) = socket_pose(owner, &piece.joint, &rigs, &poses, None)
             {
                 commands.spawn((
                     SessionEntity,
@@ -167,7 +211,7 @@ fn events(
                 ));
             }
             if event & (1 << 5) != 0
-                && let Some(pose) = socket_pose(owner, "j_neck", &rigs, &poses)
+                && let Some(pose) = socket_pose(owner, "j_neck", &rigs, &poses, None)
             {
                 crate::native_fx::emit(&mut commands, "impacts/fx_flesh_hit", pose);
                 crate::native_fx::emit(&mut commands, "misc/fx_zombie_bloodsplat", pose);
@@ -186,6 +230,97 @@ fn events(
             }
         }
     }
+}
+
+#[test]
+fn normal_zombies_queue_the_selected_severed_legs_once() {
+    let mut game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let id = crate::origins::ContentId("enemy.zombie".into());
+    game.content.enemies.push(
+        serde_json::from_value(serde_json::json!({
+            "id": "enemy.zombie", "family": "german", "health": 100, "damage": 50
+        }))
+        .unwrap(),
+    );
+    let pieces = [("rlegspawn", "j_knee_ri"), ("llegspawn", "j_knee_le")].map(|(suffix, joint)| {
+        EnemyGibPiece {
+            presentation: crate::origins::ContentId(format!("actor.c_zom_buried_g_{suffix}")),
+            joint: joint.into(),
+            physics: crate::origins::NativeModelPhysics {
+                mass: 3.,
+                bounce: 0.4,
+                friction: 0.,
+                bullet_force_scale: 1.,
+                explosive_force_scale: 1.,
+                gravity_scale: 1.,
+                center: [0.; 3],
+                shapes: vec![],
+            },
+        }
+    });
+    for piece in &pieces {
+        assert!(
+            game.content
+                .presentations
+                .iter()
+                .any(|p| p.id == piece.presentation && p.scene.is_some())
+        );
+    }
+    game.leg_pieces = Some(pieces);
+    let mut app = App::new();
+    app.insert_resource(game)
+        .init_resource::<crate::gameplay::Session>()
+        .init_resource::<GibCounter>()
+        .init_resource::<Time>()
+        .add_systems(Update, events);
+    let world = app.world_mut();
+    let mut expected = Vec::new();
+    for bits in [1 << 3, 1 << 4, (1 << 3) | (1 << 4)] {
+        let owner = world
+            .spawn(Zombie::new(
+                Vec3::ZERO,
+                id.clone(),
+                crate::rounds::Gait::Walk,
+            ))
+            .id();
+        let mut wounds = world.get_mut::<Wounds>(owner).unwrap();
+        wounds.gib_events.extend([1 << 7, bits]);
+        let mut sockets = std::collections::HashMap::new();
+        for (joint, bit) in [("j_knee_ri", 3), ("j_knee_le", 4)] {
+            sockets.insert(joint.into(), world.spawn(GlobalTransform::IDENTITY).id());
+            if bits & (1 << bit) != 0 {
+                expected.push((owner, joint.to_string()));
+            }
+        }
+        world.spawn((
+            ActorRig {
+                presentation: crate::origins::ContentId("actor.c_zom_tomb_german_body_1a".into()),
+                replacement: false,
+                primary: true,
+                owner,
+                source: default(),
+                socket: None,
+                socket_entity: None,
+                partial_root: None,
+                ready: true,
+                attached: true,
+                sockets,
+            },
+            Visibility::Inherited,
+        ));
+    }
+    app.update();
+    app.update();
+    let mut actual = app
+        .world_mut()
+        .query::<&PendingGib>()
+        .iter(app.world())
+        .map(|pending| (pending.owner, pending.piece.joint.clone()))
+        .collect::<Vec<_>>();
+    actual.sort();
+    expected.sort();
+    assert_eq!(actual, expected);
 }
 
 fn launch(
@@ -222,7 +357,15 @@ fn launch(
             pending.initial
         } else {
             (!retired.contains(pending.owner))
-                .then(|| socket_pose(pending.owner, &pending.piece.joint, &rigs, &poses))
+                .then(|| {
+                    socket_pose(
+                        pending.owner,
+                        &pending.piece.joint,
+                        &rigs,
+                        &poses,
+                        Some(pending.initial),
+                    )
+                })
                 .flatten()
                 .unwrap_or_else(|| {
                     let mut pose = pending.initial;
