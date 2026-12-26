@@ -14,7 +14,16 @@ def local_translations(model):
     ]
 
 
-def export_tank_collision(model, destination):
+MOVERS = {
+    "p6_anim_zm_hr_elevator_common", "p6_anim_zm_hr_elevator_freight",
+    "veh_t6_civ_bus_zombie", "p6_anim_zm_buildable_tramplesteam",
+    "p6_anim_zm_buildable_turbine", "p6_anim_zm_buildable_pap",
+    "p6_anim_zm_magic_box", "p6_anim_zm_buildable_etrap", "p6_anim_zm_buildable_turret",
+    "t6_wpn_zmb_chopper", "t6_wpn_zmb_subwoofer", "t6_wpn_zmb_shield_world",
+}
+
+
+def export_collision(model, destination, name, bones):
     """Recover the vehicle's original collision triangles from their plane coordinates."""
     def cross(a, b):
         return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
@@ -22,29 +31,36 @@ def export_tank_collision(model, destination):
     def dot(a, b):
         return sum(x*y for x, y in zip(a, b))
 
-    vertices, triangles = [], []
+    vertices, triangles, parts = [], [], []
     for surface in model["collSurfs"] or ():
         if not surface["contents"] & 1:
             continue
+        bone = surface["boneIdx"]
+        first_triangle = len(triangles)
         low, high = surface.unpack("<3f", "mins"), surface.unpack("<3f", "maxs")
         for triangle in surface["collTris"] or ():
             plane, s, t = [triangle.unpack("<4f", name) for name in ("plane", "svec", "tvec")]
             axes = [cross(s[:3], t[:3]), cross(t[:3], plane[:3]), cross(plane[:3], s[:3])]
             determinant = dot(plane[:3], axes[0])
-            assert abs(determinant) > 1e-12, "Degenerate native tank collision triangle"
+            assert abs(determinant) > 1e-12, "Degenerate native mover collision triangle"
             points = [[sum(axis[i]*value for axis, value in zip(axes, (plane[3], s[3]+u, t[3]+v)))/determinant
                        for i in range(3)] for u, v in ((0, 0), (1, 0), (0, 1))]
-            assert all(low[i]-.01 <= p[i] <= high[i]+.01 for p in points for i in range(3)), "Tank collision plane coordinates exceed their native bounds"
+            assert all(low[i]-.01 <= p[i] <= high[i]+.01 for p in points for i in range(3)), "Mover collision plane coordinates exceed their native bounds"
             normal = cross([b-a for a,b in zip(points[0], points[1])], [b-a for a,b in zip(points[0], points[2])])
             if dot(normal, plane[:3]) < 0:
                 points[1], points[2] = points[2], points[1]
             first = len(vertices)
             vertices.extend(points)
             triangles.append([first, first+1, first+2])
-    assert triangles, "Original tank collision surfaces are required"
-    path = destination / "model_export/veh_t6_dlc_mkiv_tank.collision.json"
+        if len(triangles) > first_triangle:
+            parts.append(dict(bone=bones[bone], start=first_triangle, end=len(triangles)))
+    if not triangles and name not in ("veh_t6_dlc_mkiv_tank", "veh_t6_civ_bus_zombie",
+                                      "p6_anim_zm_hr_elevator_common", "p6_anim_zm_hr_elevator_freight"):
+        return
+    assert triangles, f"{name}: original mover collision surfaces are required"
+    path = destination / f"model_export/{name}.collision.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"vertices":vertices, "triangles":triangles}, separators=(",", ":")), encoding="utf-8")
+    path.write_text(json.dumps({"vertices":vertices, "triangles":triangles, "parts":parts}, separators=(",", ":")), encoding="utf-8")
 
 
 def export_model(walk, asset, destination):
@@ -52,9 +68,9 @@ def export_model(walk, asset, destination):
     from scripts.cod.materials import material_file_stem
 
     model = asset.record
-    if asset.name == "veh_t6_dlc_mkiv_tank":
-        export_tank_collision(model, destination)
     names = xmodel.bone_names(walk, model)
+    if asset.name == "veh_t6_dlc_mkiv_tank" or asset.name in MOVERS:
+        export_collision(model, destination, asset.name, names)
     assert len(names) == model["numBones"], f"{asset.name}: incomplete bone names"
     streams = {name: bytearray() for name in ("vertices", "indices", "blends", "tension")}
     result = {
@@ -65,6 +81,8 @@ def export_model(walk, asset, destination):
         "lodRampType": model["lodRampType"],
         "lods": [],
     }
+    if asset.name.startswith("c_zom_") and model["boneInfo"]:
+        result["boneInfo"] = [struct.unpack_from("<10f", bone.bytes()) for bone in model["boneInfo"]]
     handles = list(model["materialHandles"])
     for lod in range(model["numLods"]):
         first = model[f"lodInfo[{lod}].surfIndex"]
@@ -108,8 +126,8 @@ def export_model(walk, asset, destination):
                 "firstIndex": len(streams["indices"]) // 2,
                 "vertexCount": vertex_count, "triCount": triangle_count,
                 "baseVertIndex": surface["baseVertIndex"], "flags": surface["flags"],
-                "material": material.name,
-                "materialFile": "materials/" + material_file_stem(material.name) + ".json",
+                "material": material.name.lstrip(","),
+                "materialFile": "materials/" + material_file_stem(material.name.lstrip(",")) + ".json",
                 "materialDrawSurf": material.record["info.drawSurf.packed"],
                 "rigidLists": rigid, "blendVertexCounts": counts,
                 "blendByteOffset": len(streams["blends"]), "blendByteLength": len(blends),

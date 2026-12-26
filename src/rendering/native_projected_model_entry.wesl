@@ -33,7 +33,7 @@ fn shade_projected(input: Varyings) -> vec4<f32> {
     let raw_normal = vec3<f32>(object.world_rows[0].x, object.world_rows[1].x, object.world_rows[2].x);
     let normal = raw_normal * inverseSqrt(dot(raw_normal, raw_normal));
     let lookup_scale = vec3<f32>(1.5) / vec3<f32>(textureDimensions(atlas));
-    let scene = NativeModelScene(frame.scene, vec4<f32>(lookup_scale, 0.0));
+    let scene = NativeModelScene(frame.scene, vec4<f32>(lookup_scale, 0.0), frame.render_target_size);
     let irradiance = native_model_atlas_irradiance(normal, object.grid_lighting_coords_and_vis.xyz, scene, atlas, atlas_sampler);
     let linear = ((color.rgb * color.rgb) * irradiance) * frame.scene.hdr_control0.x;
     let alpha = (1.0 - abs(local.x)) * color.a;

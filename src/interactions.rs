@@ -23,7 +23,7 @@ pub struct InteractionFocus {
     pub hold_seconds: f32,
     pub prompt: String,
     pub rejection: Option<InteractionRejection>,
-    latched: bool,
+    pub(crate) latched: bool,
     native_trigger: Option<Entity>,
     pub accepted: u32,
 }
@@ -357,7 +357,7 @@ fn assemble(
             Visibility::Inherited,
         ));
         if let InteractionAction::Perk { perk } = &source.action {
-            if source.source_trigger.is_some() {
+            if source.source_trigger.is_some() || definition.map != crate::maps::MapId::Origins {
                 if let Some(profile) = definition.content.perks.iter().find(|p| p.id == *perk) {
                     entity.insert(crate::perks::PerkMachine::new(perk.clone()));
                     entity.with_children(|parent| {
@@ -497,7 +497,10 @@ fn select_interaction(
     search: Res<InteractionSearch>,
     definition: Res<GameDefinition>,
     query: SpatialQuery,
-    targets: Query<(Entity, &Usable, &Transform), Without<Player>>,
+    targets: Query<
+        (Entity, &Usable, &Transform),
+        (Without<Player>, Without<crate::maps::Inaccessible>),
+    >,
     players: Query<(
         &Transform,
         &Collider,
@@ -646,7 +649,7 @@ pub(crate) fn interact(
     mut access: ResMut<crate::access::ZoneAccess>,
     mut barriers: ResMut<crate::barriers::Barriers>,
     mut generators: ResMut<crate::generators::Generators>,
-    (native_triggers, mut trigger_queue, mut native_flags): (
+    (native_triggers, mut trigger_queue, mut native_flags, power): (
         Query<(
             Entity,
             &crate::environment::triggers::MapTrigger,
@@ -656,6 +659,7 @@ pub(crate) fn interact(
         )>,
         ResMut<crate::environment::triggers::TriggerQueue>,
         MessageWriter<crate::access::ZoneFlagSet>,
+        Option<Res<crate::maps::Power>>,
     ),
 ) {
     let use_key = settings.label(crate::input::Action::Interact);
@@ -691,7 +695,7 @@ pub(crate) fn interact(
         focus.rejection = Some(InteractionRejection::Downed);
         return;
     }
-    let Some((entity, usable, _)) = selected else {
+    let Some((entity, usable, pose)) = selected else {
         return;
     };
     let origin = search.eye;
@@ -706,6 +710,15 @@ pub(crate) fn interact(
         InteractionAction::Perk { perk } => definition.content.perks.iter().find(|p| p.id == *perk),
         _ => None,
     };
+    if let Some(power) = power.as_ref()
+        && let Some(perk) = perk
+        && !power.perk_online(&perk.id, pose.translation)
+    {
+        focus.prompt = "Turn on the power first".into();
+        focus.rejection = Some(InteractionRejection::NoPower);
+        focus.progress = 0.;
+        return;
+    }
     if usable
         .source
         .generator

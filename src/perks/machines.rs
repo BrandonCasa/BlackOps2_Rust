@@ -101,6 +101,7 @@ pub(super) fn update(
     time: Res<Time>,
     game: Res<GameDefinition>,
     generators: Res<crate::generators::Generators>,
+    power: Option<Res<crate::maps::Power>>,
     server: Res<AssetServer>,
     spatial: SpatialQuery,
     mut navigation: ResMut<crate::navigation::Navigation>,
@@ -165,7 +166,8 @@ pub(super) fn update(
         let powered = perk
             .generator
             .as_ref()
-            .is_none_or(|generator| generators.powered(generator));
+            .is_none_or(|generator| generators.powered(generator))
+            && power.as_ref().is_none_or(|power| power.perk_online(&machine.perk, pose.translation));
         let exhausted = machine.perk == game.solo_revive.perk
             && inventory.solo_purchases >= game.solo_revive.maximum_purchases;
         if exhausted && machine.expiry.is_none() {

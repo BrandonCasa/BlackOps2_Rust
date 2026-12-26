@@ -121,17 +121,24 @@ class Port:
                 value=self.operand(dest)
                 compare='!=' if opcode=='if_nz' else '=='
                 self.lines.append(f'    if bitcast<vec4<u32>>({value}).x {compare} 0u {{'); continue
+            if opcode == 'discard_nz':
+                value = self.operand(dest)
+                self.lines.append(f'    if bitcast<vec4<u32>>({value}).x != 0u {{ discard; }}')
+                continue
             if opcode=='sincos':
                 value=self.operand(args[2]); t=f'angle{self.temp}'
                 self.lines.append(f'    let {t} = {value};')
                 self.write(args[0],f'sin({t})'); self.write(args[1],f'cos({t})'); continue
-            if opcode in ('sample','sample_l'):
+            if opcode in ('sample','sample_l','sample_d'):
                 coord=self.operand(args[1]); texture=args[2].split('.')[0]; samp=args[3]
                 dims=self.resources[texture][1]; coords='xyz' if dims in ('cube','3d') else 'xy'
                 texvar=self.texture_vars[texture]; sampler=self.sampler_vars[samp]
                 rhs=f'textureSample({texvar}, {sampler}, ({coord}).{coords})'
                 if opcode=='sample_l':
                     lod=self.operand(args[4]); rhs=f'textureSampleLevel({texvar}, {sampler}, ({coord}).{coords}, ({lod}).x)'
+                elif opcode=='sample_d':
+                    dx,dy=(self.operand(a) for a in args[4:])
+                    rhs=f'textureSampleGrad({texvar}, {sampler}, ({coord}).{coords}, ({dx}).{coords}, ({dy}).{coords})'
             elif opcode=='iadd':
                 a,b=[self.operand(a,True) for a in args[1:]]
                 rhs=f'bitcast<vec4<f32>>({a} + {b})'
@@ -159,6 +166,9 @@ class Port:
                     op='&' if opcode=='and' else '|'
                     rhs=f'bitcast<vec4<f32>>(bitcast<vec4<u32>>({a}) {op} bitcast<vec4<u32>>({b}))'
                 elif opcode=='round_ni':rhs=f'floor({a})'
+                elif opcode=='round_z':rhs=f'trunc({a})'
+                elif opcode=='deriv_rtx':rhs=f'dpdx({a})'
+                elif opcode=='deriv_rty':rhs=f'dpdy({a})'
                 elif opcode=='ftoi':rhs=f'bitcast<vec4<f32>>(vec4<i32>({a}))'
                 elif opcode=='itof':rhs=f'vec4<f32>(bitcast<vec4<i32>>({a}))'
                 else:raise AssertionError((opcode,line))

@@ -650,26 +650,26 @@ fn validate_inputs(
         return Err("native film requires a nonempty source view".into());
     }
     let d = &authored.texture_descriptor;
-    if d.size
-        != (Extent3d {
-            width: 1024,
-            height: 64,
-            depth_or_array_layers: 1,
-        })
+    if d.size.width != 1024
+        || !matches!(d.size.height, 64 | 96)
+        || d.size.depth_or_array_layers != 1
         || d.format != TextureFormat::Rgba8Unorm
         || d.dimension != TextureDimension::D2
         || d.sample_count != 1
         || d.mip_level_count != 1
     {
         return Err(
-            "native film requires the actual 1024x64, single-mip RGBA8_UNORM source LUT".into(),
+            "native film requires a 1024-wide RGBA8_UNORM source LUT with two or three 32-row banks".into(),
         );
     }
-    if settings.lut_banks.iter().any(|bank| *bank >= 2)
+    if settings
+        .lut_banks
+        .iter()
+        .any(|bank| *bank >= d.size.height / 32)
         || !settings.lut_weight.is_finite()
         || !(0.0..=1.0).contains(&settings.lut_weight)
     {
-        return Err("native film LUT selection is outside its two source banks".into());
+        return Err("native film LUT selection is outside its source banks".into());
     }
     let c = settings.lut_constants();
     let source = settings.controls;

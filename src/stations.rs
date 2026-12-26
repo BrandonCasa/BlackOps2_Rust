@@ -18,6 +18,25 @@ use bevy::world_serialization::WorldAssetRoot;
 
 mod box_bear;
 
+#[derive(Clone, serde::Deserialize)]
+pub(crate) struct StationLayout {
+    boxes: Vec<Site>,
+    pack: Site,
+    weapons: Vec<WeaponId>,
+}
+
+#[derive(Clone, serde::Deserialize)]
+struct Site {
+    position: [f32; 3],
+    yaw: f32,
+}
+impl Site {
+    fn pose(&self) -> Transform {
+        Transform::from_translation(Vec3::from_array(self.position))
+            .with_rotation(Quat::from_rotation_y(self.yaw))
+    }
+}
+
 const BOX_POSITIONS: [[f32; 3]; 6] = [
     [9.144, -3.2512, -64.6176],
     [73.66, -9.3472, -140.208],
@@ -111,6 +130,9 @@ fn present_pack(
             visual.pickup = None;
         }
         _ => {}
+    }
+    if game.stations.is_some() {
+        return;
     }
     let count = generators.active_count();
     if count < 6 {
@@ -273,7 +295,7 @@ pub(crate) fn present_boxes(
             BoxPhase::Idle | BoxPhase::Closing { .. } => BoxPose::Closed,
         };
         visual.set_pose(&mut commands, parent.parent(), desired);
-        let visible = visual.index >= BOX_POSITIONS.len()
+        let visible = visual.index >= stations.sites
             || stations.normal_box == visual.index
             || effects.fire_sale > 0.
             || !matches!(phase, BoxPhase::Idle);
@@ -281,10 +303,13 @@ pub(crate) fn present_boxes(
             *visibility = Visibility::Hidden;
             continue;
         }
-        let name = match desired {
-            BoxPose::Open => "o_zombie_dlc4_magic_box_open",
-            BoxPose::Closed => "o_zombie_dlc4_magic_box_close",
-            BoxPose::Leaving => "o_zombie_dlc4_magic_box_leave",
+        let name = match (game.map, desired) {
+            (crate::maps::MapId::Origins, BoxPose::Open) => "o_zombie_dlc4_magic_box_open",
+            (crate::maps::MapId::Origins, BoxPose::Closed) => "o_zombie_dlc4_magic_box_close",
+            (crate::maps::MapId::Origins, BoxPose::Leaving) => "o_zombie_dlc4_magic_box_leave",
+            (_, BoxPose::Open) => "o_zombie_magic_box_open",
+            (_, BoxPose::Closed) => "o_zombie_magic_box_close",
+            (_, BoxPose::Leaving) => "o_zombie_magic_box_leave",
         };
         let scene = source.0.path().expect("Mystery Box scene");
         let paths = &game.scene_animations[scene.path().to_str().expect("Mystery Box scene path")];
@@ -406,6 +431,7 @@ pub struct Stations {
     pub purchases: u32,
     pub collections: u32,
     pub refunds: u32,
+    sites: usize,
     boxes: Vec<BoxPhase>,
     free_boxes: Vec<usize>,
     upgrade: UpgradePhase,
@@ -422,7 +448,8 @@ impl Default for Stations {
             purchases: 0,
             collections: 0,
             refunds: 0,
-            boxes: vec![BoxPhase::Idle; 6],
+            sites: BOX_POSITIONS.len(),
+            boxes: vec![BoxPhase::Idle; BOX_POSITIONS.len()],
             free_boxes: Vec::new(),
             upgrade: UpgradePhase::Idle,
             attachment: None,
@@ -432,6 +459,9 @@ impl Default for Stations {
     }
 }
 impl Stations {
+    pub(crate) fn pack_busy(&self) -> bool {
+        !matches!(self.upgrade, UpgradePhase::Idle)
+    }
     pub(crate) fn add_sandbox_box(&mut self) -> usize {
         if let Some(index) = self.free_boxes.pop() {
             return index;
@@ -441,7 +471,7 @@ impl Stations {
         index
     }
     pub(crate) fn remove_sandbox_box(&mut self, index: usize) {
-        if index >= 6 && index < self.boxes.len() && !self.free_boxes.contains(&index) {
+        if index >= self.sites && index < self.boxes.len() && !self.free_boxes.contains(&index) {
             self.boxes[index] = BoxPhase::Idle;
             self.free_boxes.push(index);
         }
@@ -502,6 +532,7 @@ impl Plugin for StationPlugin {
             .add_systems(
                 Update,
                 box_power::present
+                    .run_if(crate::maps::origins_only)
                     .after(present_boxes)
                     .run_if(in_state(GameState::Playing)),
             )
@@ -544,6 +575,40 @@ fn setup(
     server: Res<AssetServer>,
 ) {
     *stations = Stations::default();
+    if let Some(sites) = &game.stations {
+        stations.sites = sites.boxes.len();
+        stations.boxes = vec![BoxPhase::Idle; stations.sites];
+        let scene =
+            crate::assets::native_scene(&game, "p6_anim_zm_magic_box").expect("Mystery Box model");
+        for (index, site) in sites.boxes.iter().enumerate() {
+            commands
+                .spawn((
+                    Station::Box(index),
+                    SessionEntity,
+                    site.pose(),
+                    Visibility::Inherited,
+                ))
+                .with_children(|parent| {
+                    parent.spawn((
+                        BoxVisual::new(index),
+                        WorldAssetRoot(server.load(scene.clone())),
+                        Transform::IDENTITY,
+                        Visibility::Hidden,
+                    ));
+                });
+        }
+        let scene = crate::assets::native_scene(&game, "p6_anim_zm_buildable_pap")
+            .expect("Pack-a-Punch model");
+        commands.spawn((
+            Station::PackAPunch,
+            SessionEntity,
+            PackVisual::default(),
+            WorldAssetRoot(server.load(scene.clone())),
+            sites.pack.pose(),
+            Visibility::Inherited,
+        ));
+        return;
+    }
     stations.normal_box = [0, 2][session.random() as usize % 2];
     for (index, position) in BOX_POSITIONS.iter().enumerate() {
         let scene = crate::assets::native_scene(&game, "p6_anim_zm_tm_magic_box")
@@ -707,7 +772,8 @@ fn tick(
                 remaining: remaining - dt,
             },
             BoxPhase::Relocating { .. } => {
-                stations.normal_box = (index + 1 + session.random() as usize % 5) % 6;
+                stations.normal_box =
+                    (index + 1 + session.random() as usize % (stations.sites - 1)) % stations.sites;
                 stations.moves += 1;
                 stations.uses = 0;
                 digging.box_moved = true;
@@ -758,7 +824,14 @@ fn box_candidates(
     BOX_WEAPONS
         .iter()
         .copied()
-        .chain(beacon_unlocked.then_some("beacon_zm"))
+        .filter(|_| definition.stations.is_none())
+        .chain(definition.stations.iter().flat_map(|layout| {
+            layout
+                .weapons
+                .iter()
+                .map(|id| id.0.trim_start_matches("weapon."))
+        }))
+        .chain((definition.stations.is_none() && beacon_unlocked).then_some("beacon_zm"))
         .filter_map(|id| {
             let weapon = definition
                 .content
@@ -866,14 +939,14 @@ fn select_interaction(
     stations: Res<Stations>,
     effects: Res<crate::powerups::PowerupEffects>,
     spatial: SpatialQuery,
-    targets: Query<(Entity, &Station, &Transform)>,
+    targets: Query<(Entity, &Station, &Transform), Without<crate::maps::Inaccessible>>,
 ) {
     for (entity, station, transform) in &targets {
         let point = match station {
             Station::PackAPunch => transform.transform_point(PACK_TRAY),
             Station::Box(index) => {
                 if matches!(stations.boxes[*index], BoxPhase::Closing { .. })
-                    || (*index < 6
+                    || (*index < stations.sites
                         && *index != stations.normal_box
                         && effects.fire_sale <= 0.
                         && matches!(stations.boxes[*index], BoxPhase::Idle))
@@ -895,6 +968,7 @@ pub(crate) fn interact(
     settings: Res<crate::input::ControlSettings>,
     definition: Res<GameDefinition>,
     beacons: Res<crate::tablets::TabletProgress>,
+    power: Option<Res<crate::maps::Power>>,
     reserved: Query<(), With<crate::actions::HandReservation>>,
     effects: Res<crate::powerups::PowerupEffects>,
     generators: Res<crate::generators::Generators>,
@@ -995,7 +1069,7 @@ pub(crate) fn interact(
                     } else {
                         50
                     };
-                    let teddy = index < 6 && !sale && session.random() % 100 < chance;
+                    let teddy = index < stations.sites && !sale && session.random() % 100 < chance;
                     crate::audio::emit(
                         &mut commands,
                         "music_chest",
@@ -1006,7 +1080,7 @@ pub(crate) fn interact(
                         weapon,
                         remaining: BOX_ROLL,
                         teddy,
-                        normal: index < 6 && !sale,
+                        normal: index < stations.sites && !sale,
                         refund: price,
                     };
                     stations.purchases += 1;
@@ -1049,7 +1123,12 @@ pub(crate) fn interact(
         }
         Station::PackAPunch => match stations.upgrade.clone() {
             UpgradePhase::Idle => {
-                if generators.active_count() != 6 {
+                if power.as_ref().is_some_and(|power| !power.on) {
+                    focus.prompt = "Turn on the power first".into();
+                    focus.rejection = Some(InteractionRejection::NoPower);
+                    return;
+                }
+                if definition.stations.is_none() && generators.active_count() != 6 {
                     focus.prompt = "Pack-a-Punch requires all six generators".into();
                     focus.rejection = Some(InteractionRejection::NoPower);
                     return;

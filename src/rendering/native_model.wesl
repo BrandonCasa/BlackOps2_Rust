@@ -8,6 +8,7 @@ import package::rendering::native_world::{
 struct NativeModelScene {
     world: NativeWorldScene,
     lighting_lookup_scale: vec4<f32>,
+    target_size: vec4<f32>,
 }
 
 struct NativeModelObject {

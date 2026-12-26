@@ -14,6 +14,7 @@ use crate::rendering::native_effect::{
 };
 use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity};
 use bevy::{ecs::entity::EntityHashSet, math::Affine2, prelude::*};
+pub(crate) use map::Exploders;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 #[derive(Clone, Copy, Deserialize)]
@@ -196,6 +197,8 @@ struct SourceMaterial {}
 pub(crate) struct Catalog {
     effects: BTreeMap<String, SourceEffect>,
     materials: BTreeMap<String, SourceMaterial>,
+    #[serde(default = "shooting::origins_tracers")]
+    tracers: BTreeMap<String, shooting::TracerDefinition>,
     random_table: Vec<f32>,
     map_effects: Vec<map::MapEffect>,
     #[serde(flatten)]
@@ -293,9 +296,12 @@ pub(crate) fn release_preview(commands: &mut Commands) {
 }
 
 fn install_map_effects(app: &mut App, active: GameState) {
-    app.add_systems(
+    app.init_resource::<Exploders>().add_systems(
         OnEnter(GameState::StartingSession),
-        map::spawn.in_set(crate::session::SessionSetup::World),
+        (
+            crate::session::reset::<Exploders>.in_set(crate::session::SessionSetup::Prepare),
+            map::spawn.in_set(crate::session::SessionSetup::World),
+        ),
     );
     let effects = (map::activate, spawn, animate, decal::fade)
         .chain()
@@ -343,23 +349,21 @@ fn preview_waits_for_native_camera_constants() {
 fn load_catalog(
     mut commands: Commands,
     options: Res<crate::assets::LaunchOptions>,
+    map: Res<crate::maps::MapId>,
     server: Res<AssetServer>,
+    mut shaders: ResMut<Assets<Shader>>,
     mut materials: ResMut<Assets<NativeEffectMaterial>>,
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
 ) {
     let catalog: Catalog = crate::origins::read(&options.asset_root.join("fx_catalog.json"));
     catalog.impacts.validate();
     commands.insert_resource(decal::Materials::load(&options.asset_root, &catalog));
-    let names = catalog
-        .materials
-        .keys()
-        .cloned()
-        .chain(shooting::materials().cloned())
-        .collect::<std::collections::BTreeSet<_>>();
     commands.insert_resource(material::Materials::load(
         &options.asset_root,
-        names.iter(),
+        *map,
+        catalog.materials.keys(),
         &server,
+        &mut shaders,
         &mut materials,
     ));
     commands.insert_resource(catalog);
@@ -470,10 +474,11 @@ fn spawn(
     (materials, native_materials): (Res<material::Materials>, Res<Assets<NativeEffectMaterial>>),
     cloud_geometry: Res<cloud::Geometry>,
     outdoor: Option<Res<NativeOutdoorMap>>,
-    (models, lighting, weather, cameras, fixtures): (
+    (models, lighting, map, weather, cameras, fixtures): (
         Res<crate::rendering::model_lighting::ModelLightingSource>,
         Res<lighting::Source>,
-        Res<crate::environment::weather::Weather>,
+        Res<crate::maps::MapId>,
+        Option<Res<crate::environment::weather::Weather>>,
         Query<&GlobalTransform, With<crate::rendering::GameCamera>>,
         Query<(&GlobalTransform, &crate::rendering::hybrid::Fixture)>,
     ),
@@ -500,6 +505,9 @@ fn spawn(
 ) {
     // Preview has no game mixer to consume sound requests from looping FX.
     let audio = mixer.is_some();
+    let weather = weather
+        .as_deref()
+        .filter(|_| *map == crate::maps::MapId::Origins);
     occupied.clear();
     occupied.extend(particles.iter().map(|owner| owner.0));
     let eye = cameras.iter().next().map(GlobalTransform::translation);
@@ -556,11 +564,12 @@ fn spawn(
                     .iter()
                     .any(|(pose, fixture)| fixture.matches_beam(pose, parent.translation));
             if effect.flags & 1 != 0 {
-                emitter.lighting = lighting.sample(&models, &weather, parent.translation);
+                emitter.lighting = lighting.sample(&models, weather, parent.translation);
             }
+            let start = time.elapsed_secs() - emitter.elapsed.min(0.);
             let start_ms = *emitter
                 .start_ms
-                .get_or_insert_with(|| (time.elapsed_secs() * 1000.) as u32);
+                .get_or_insert_with(|| (start * 1000.) as u32);
             emitter.seed = u64::from(
                 (((start_ms.wrapping_mul(0x343fd).wrapping_add(0x269ec3)) >> 17) * 479) >> 15,
             );
@@ -737,6 +746,17 @@ fn spawn(
                     }
                     continue;
                 }
+                // Empty model rows can carry child events without submitting a
+                // draw. Purely empty rows still consume their birth and sound.
+                if e.kind == 7
+                    && e.visuals.is_empty()
+                    && e.effect_attached.is_none()
+                    && e.effect_emitted.is_none()
+                    && e.effect_on_death.is_none()
+                    && e.effect_on_impact.is_none()
+                {
+                    continue;
+                }
                 let existing = emitter
                     .loop_models
                     .iter()
@@ -795,7 +815,7 @@ fn spawn(
                         "Original FX {} element {i}: native FX light submission (005b7af0/005b7c80) and receiver shading are required before rendering type {}",
                         emitter.name, e.kind
                     );
-                } else if e.kind == 7 {
+                } else if e.kind == 7 && !e.visuals.is_empty() {
                     let Some(model) = visual.and_then(|v| v.model.as_ref()) else {
                         panic!(
                             "{}",
@@ -1306,12 +1326,13 @@ fn animate(
         }
         let mut pose = *transform;
         let previous_position = pose.translation;
-        pose.translation = p.initial.translation
-            + if e.follows_emitter() {
-                displacement * p.initial.scale + emitter.previous.unwrap().translation
-            } else {
-                displacement
+        if e.follows_emitter() {
+            let Some(parent) = emitter.previous else {
+                continue;
             };
+            displacement = displacement * p.initial.scale + parent.translation;
+        }
+        pose.translation = p.initial.translation + displacement;
         let gravity = e.gravity.sample(channel(&catalog, p.seed, 9)) * 20.32;
         pose.translation.y -= gravity * p.age * p.age * 0.5;
         let uncollided_position = pose.translation;

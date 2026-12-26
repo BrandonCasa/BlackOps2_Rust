@@ -288,6 +288,7 @@ pub struct NativeEmberConstants {
 
 #[derive(Asset, TypePath, Clone)]
 pub enum NativeWorldMaterial {
+    Map(Box<super::native_map::MapMaterial>),
     Ember {
         base: NativeWorldTextures,
         super_map: Handle<Image>,
@@ -532,6 +533,7 @@ impl NativeWorldMaterial {
             out[slot + 2] = Some((binding + 4, &layer.specular_map, &layer.specular_sampler));
         }
         let mut out = match self {
+            Self::Map(material) => material.bindings(),
             Self::Ember { base, .. } => base_bindings(base),
             Self::Lava { layers, .. } => {
                 let mut out = [None; 11];
@@ -754,7 +756,8 @@ impl NativeWorldMaterial {
                 specular_layer_bindings(&mut out, 4, 8, layer1);
                 specular_layer_bindings(&mut out, 7, 14, layer2);
             }
-            Self::Lava { .. }
+            Self::Map(_)
+            | Self::Lava { .. }
             | Self::Wallbuy { .. }
             | Self::Unlit { .. }
             | Self::GeometricGloss { .. }
@@ -769,6 +772,7 @@ impl NativeWorldMaterial {
 
     fn family(&self) -> NativeWorldFamily {
         match self {
+            Self::Map(material) => NativeWorldFamily::Map(material.layout),
             Self::Ember { .. } => NativeWorldFamily::Ember,
             Self::Lava { .. } => NativeWorldFamily::Lava,
             Self::Wallbuy { .. } => NativeWorldFamily::Wallbuy,
@@ -874,6 +878,7 @@ impl NativeWorldMaterial {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum NativeWorldFamily {
+    Map(super::native_map::Layout),
     Ember,
     Lava,
     Wallbuy,
@@ -927,6 +932,7 @@ enum NativeWorldFamily {
 impl NativeWorldFamily {
     fn auxiliary_stride(self) -> Option<u64> {
         match self {
+            Self::Map(layout) => layout.stride(),
             Self::LayerAdd
             | Self::DiffuseLayerMultiply
             | Self::DiffuseRevealMultiply
@@ -1479,6 +1485,7 @@ impl NativePipeline {
 
     fn material_layout(&self, family: NativeWorldFamily) -> &BindGroupLayoutDescriptor {
         match family {
+            NativeWorldFamily::Map(layout) => layout.descriptor(),
             NativeWorldFamily::Lightmapped => &self.material_layout,
             NativeWorldFamily::Diffuse => &self.diffuse_material_layout,
             NativeWorldFamily::NormalSpecular
@@ -1536,6 +1543,7 @@ impl NativePipeline {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct NativePipelineKey {
+    map_shader: Option<Handle<Shader>>,
     hybrid: bool,
     samples: u32,
     state: NativeWorldState,
@@ -1618,7 +1626,9 @@ impl SpecializedRenderPipeline for NativePipeline {
             vertex_layout.attributes[0].format = VertexFormat::Float32x3;
         }
         let mut buffers = vec![vertex_layout];
-        if let Some(stride) = key.family.auxiliary_stride() {
+        if let NativeWorldFamily::Map(layout) = key.family {
+            buffers.extend(layout.auxiliary());
+        } else if let Some(stride) = key.family.auxiliary_stride() {
             let mut attributes = vec![VertexAttribute {
                 format: if stride == 16
                     || stride == 12
@@ -1681,6 +1691,7 @@ impl SpecializedRenderPipeline for NativePipeline {
             });
         }
         let (shader, vertex) = match key.family {
+            NativeWorldFamily::Map(_) => (key.map_shader.as_ref().expect("BSP shader"), "vertex"),
             NativeWorldFamily::Ember => (&self.ember_shader, "vertex"),
             NativeWorldFamily::FourLayerRevealAddMultiply => {
                 (&self.variants_shader, "vertex_four_layer")
@@ -1752,6 +1763,7 @@ impl SpecializedRenderPipeline for NativePipeline {
             }
         };
         let fragment = match key.family {
+            NativeWorldFamily::Map(_) => "fragment",
             NativeWorldFamily::FourLayerRevealAddMultiply => "fragment_four_layer",
             NativeWorldFamily::LayerSelected => "fragment_selected",
             NativeWorldFamily::ColorDoubleBlend => "fragment_color_double_blend",
@@ -1864,6 +1876,7 @@ impl SpecializedRenderPipeline for NativePipeline {
 }
 
 pub(crate) struct PreparedNativeMaterial {
+    map_shader: Option<Handle<Shader>>,
     bind_group: BindGroup,
     family: NativeWorldFamily,
     pub(crate) hit_texture: Option<super::hybrid::materials::HitTexture>,
@@ -2082,6 +2095,18 @@ impl RenderAsset for PreparedNativeMaterial {
                     .expect("uploaded source layer1/layer2 reveal constants"),
             });
         }
+        let mut map_uniform;
+        let map_shader = if let NativeWorldMaterial::Map(material) = &source {
+            map_uniform = UniformBuffer::from(material.constants);
+            map_uniform.write_buffer(device, queue);
+            entries.push(BindGroupEntry {
+                binding: 24,
+                resource: map_uniform.binding().expect("BSP source constants"),
+            });
+            Some(material.shader.clone())
+        } else {
+            None
+        };
         let bind_group = device.create_bind_group(
             "native world material",
             &cache.get_bind_group_layout(pipeline.material_layout(family)),
@@ -2090,6 +2115,7 @@ impl RenderAsset for PreparedNativeMaterial {
         let hit_texture =
             super::hybrid::enabled().then(|| super::hybrid::materials::HitTexture::world(&source));
         Ok(Self {
+            map_shader,
             bind_group,
             family,
             hit_texture,
@@ -2199,6 +2225,7 @@ pub(crate) fn queue_native_world(
                 continue;
             };
             let key = NativePipelineKey {
+                map_shader: material.map_shader.clone(),
                 hybrid: super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent,
                 samples: msaa.samples(),
                 state: surface.state,
@@ -2220,6 +2247,7 @@ pub(crate) fn queue_native_world(
                 false,
                 surface.state,
                 surface.pass == NativeWorldPass::EmissiveOpaque
+                    || matches!(material.family, NativeWorldFamily::Map(layout) if layout.animated)
                     || matches!(
                         material.family,
                         NativeWorldFamily::Ember | NativeWorldFamily::Lava

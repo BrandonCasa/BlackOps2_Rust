@@ -408,6 +408,7 @@ pub(crate) struct NativeEffectModelConstants {
 
 #[derive(Asset, TypePath, Clone)]
 pub(crate) enum NativeModelMaterial {
+    Map(Box<super::native_map::MapMaterial>),
     Objective {
         base: NativeModelColorTexture,
         constants: NativeSourceCharacterConstants,
@@ -644,6 +645,7 @@ impl NativeModelMaterial {
 
     fn textures(&self) -> impl Iterator<Item = (u32, &Handle<Image>, &SamplerDescriptor<'static>)> {
         let bindings = match self {
+            Self::Map(material) => material.bindings(),
             Self::Objective { base, .. } | Self::ProjectedDecal(base) => [
                 Some((0, &base.color_map, &base.color_sampler)),
                 None,
@@ -1153,6 +1155,7 @@ impl NativeModelMaterial {
 
     fn family(&self) -> NativeModelFamily {
         match self {
+            Self::Map(material) => NativeModelFamily::Map(material.layout),
             Self::Objective { .. } => NativeModelFamily::Objective,
             Self::ProjectedDecal(_) => NativeModelFamily::ProjectedDecal,
             Self::Cornea { .. } => NativeModelFamily::Cornea,
@@ -1243,6 +1246,7 @@ impl NativeModelMaterial {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum NativeModelFamily {
+    Map(super::native_map::Layout),
     Objective,
     ProjectedDecal,
     Cornea,
@@ -1342,7 +1346,7 @@ impl NativeModelFamily {
             Self::SourceCharacter(SourceCharacterProgram::RevealEmissive { cutout: true }) => {
                 "fragment_source_reveal_emission_cutout"
             }
-            Self::Effect(_) => "fragment",
+            Self::Effect(_) | Self::Map(_) => "fragment",
             Self::SourceLit(SourceLitProgram::BlendedHero) => "fragment_source_blended_hero",
             Self::SourceLit(SourceLitProgram::GeometricHero) => "fragment_source_geometric_hero",
             Self::SourceLit(SourceLitProgram::NormalHero) => "fragment_source_normal_hero",
@@ -1473,6 +1477,9 @@ impl NativeModelFamily {
     }
 
     fn draw_matrices(self) -> bool {
+        if let Self::Map(layout) = self {
+            return layout.matrices;
+        }
         matches!(
             self,
             Self::Reticle(_) | Self::Sonar | Self::Objective | Self::ProjectedDecal
@@ -1496,6 +1503,9 @@ impl NativeModelFamily {
     }
 
     fn vertex_lit(self) -> bool {
+        if let Self::Map(layout) = self {
+            return layout.vertex_lit;
+        }
         matches!(
             self,
             Self::GeometricSpecular {
@@ -1570,6 +1580,9 @@ impl NativeModelFamily {
     }
 
     fn script_inputs(self) -> bool {
+        if let Self::Map(layout) = self {
+            return layout.script;
+        }
         if let Self::Effect(program) = self {
             return program.scripts();
         }
@@ -1599,6 +1612,9 @@ impl NativeModelFamily {
     }
 
     fn depth(self) -> bool {
+        if let Self::Map(layout) = self {
+            return layout.depth;
+        }
         if let Self::Effect(program) = self {
             return program.depth();
         }
@@ -1609,6 +1625,9 @@ impl NativeModelFamily {
     }
 
     fn atlas(self) -> bool {
+        if let Self::Map(layout) = self {
+            return layout.grid || layout.lighting;
+        }
         if let Self::Effect(program) = self {
             return program.atlas_owner();
         }
@@ -1627,6 +1646,9 @@ impl NativeModelFamily {
     }
 
     fn atlas_texture(self) -> bool {
+        if let Self::Map(layout) = self {
+            return layout.lighting;
+        }
         if let Self::Effect(program) = self {
             return program.atlas_texture();
         }
@@ -1878,6 +1900,7 @@ fn extract_model_surfaces(
 struct NativeModelScene {
     world: NativeWorldScene,
     lighting_lookup_scale: Vec4,
+    target_size: Vec4,
 }
 
 /// cb3 occupies 176 bytes before dynamic-offset alignment.
@@ -2738,6 +2761,7 @@ impl ModelPipeline {
 
     fn material_layout(&self, family: NativeModelFamily) -> &BindGroupLayoutDescriptor {
         match family {
+            NativeModelFamily::Map(layout) => layout.descriptor(),
             NativeModelFamily::Effect(program) => &self.effect_layouts[program as usize],
             NativeModelFamily::Flag(detail) => &self.flag_layouts[usize::from(detail)],
             NativeModelFamily::Canopy(_) => &self.canopy_layout,
@@ -2805,6 +2829,7 @@ impl ModelPipeline {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ModelPipelineKey {
+    map_shader: Option<Handle<Shader>>,
     animated: bool,
     hybrid: bool,
     samples: u32,
@@ -2864,7 +2889,9 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 shader_location: 4,
             });
         }
-        let shader = if key.family == NativeModelFamily::Objective {
+        let shader = if let NativeModelFamily::Map(_) = key.family {
+            key.map_shader.as_ref().expect("Model source shader")
+        } else if key.family == NativeModelFamily::Objective {
             &self.objective_shader
         } else if key.family == NativeModelFamily::ProjectedDecal {
             &self.projected_shader
@@ -2960,7 +2987,10 @@ impl SpecializedRenderPipeline for ModelPipeline {
                         "vertex_projected"
                     } else if key.family == NativeModelFamily::Cornea {
                         "vertex_source_cornea"
-                    } else if matches!(key.family, NativeModelFamily::Effect(_)) {
+                    } else if matches!(
+                        key.family,
+                        NativeModelFamily::Effect(_) | NativeModelFamily::Map(_)
+                    ) {
                         "vertex"
                     } else if key.family == NativeModelFamily::Sonar {
                         "vertex_sonar"
@@ -3067,6 +3097,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
 }
 
 pub(crate) struct PreparedModelMaterial {
+    map_shader: Option<Handle<Shader>>,
     bind_group: BindGroup,
     family: NativeModelFamily,
     pub(crate) hit_texture: Option<super::hybrid::materials::HitTexture>,
@@ -3540,6 +3571,18 @@ impl RenderAsset for PreparedModelMaterial {
                 resource: uniform.binding().expect("original clan tag constants"),
             });
         }
+        let mut map_uniform;
+        let map_shader = if let NativeModelMaterial::Map(material) = &source {
+            map_uniform = UniformBuffer::from(material.constants);
+            map_uniform.write_buffer(device, queue);
+            entries.push(BindGroupEntry {
+                binding: 24,
+                resource: map_uniform.binding().expect("Model source constants"),
+            });
+            Some(material.shader.clone())
+        } else {
+            None
+        };
         let bind_group = device.create_bind_group(
             "native model material",
             &cache.get_bind_group_layout(pipeline.material_layout(family)),
@@ -3551,6 +3594,7 @@ impl RenderAsset for PreparedModelMaterial {
             None
         };
         Ok(Self {
+            map_shader,
             bind_group,
             family,
             hit_texture,
@@ -3944,9 +3988,12 @@ fn queue_models(
             },
         ];
         let scene_offsets = scenes.map(|world| {
+            let width = target.main_texture().width() as f32;
+            let height = target.main_texture().height() as f32;
             uniforms.scenes.push(&NativeModelScene {
                 world,
                 lighting_lookup_scale: lighting_lookup_scale(),
+                target_size: Vec4::new(width, height, width.recip(), height.recip()),
             })
         });
         uniforms
@@ -4096,6 +4143,7 @@ fn queue_models(
                 &cache,
                 &pipeline,
                 ModelPipelineKey {
+                    map_shader: material.map_shader.clone(),
                     animated: super::hybrid::enabled() && surface.geometry.instance().is_some(),
                     hybrid: super::hybrid::enabled()
                         && surface.pass != NativeWorldPass::Translucent,
@@ -4119,6 +4167,7 @@ fn queue_models(
                 surface.viewmodel,
                 surface.state,
                 surface.pass == NativeWorldPass::EmissiveOpaque
+                    || matches!(material.family, NativeModelFamily::Map(layout) if layout.animated)
                     || matches!(
                         material.family,
                         NativeModelFamily::Effect(_)

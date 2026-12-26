@@ -1,7 +1,7 @@
 use super::*;
 use crate::{origins::content::WeaponId, presentation::Rig};
 use bevy::{camera::primitives::Aabb, world_serialization::WorldInstanceReady};
-use std::{collections::HashMap, sync::LazyLock};
+use std::collections::HashMap;
 
 #[derive(Message)]
 pub(crate) struct Shot {
@@ -49,16 +49,9 @@ pub(super) struct TracerDefinition {
     colors: [[f32; 4]; 5],
 }
 
-pub(super) fn tracers() -> &'static BTreeMap<String, TracerDefinition> {
-    static DEFINITIONS: LazyLock<BTreeMap<String, TracerDefinition>> = LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../gameplay/origins/tracers.json"))
-            .expect("original weapon TracerDef records")
-    });
-    &DEFINITIONS
-}
-
-pub(super) fn materials() -> impl Iterator<Item = &'static String> {
-    tracers().values().map(|tracer| &tracer.material)
+pub(super) fn origins_tracers() -> BTreeMap<String, TracerDefinition> {
+    serde_json::from_str(include_str!("../../gameplay/origins/tracers.json"))
+        .expect("original weapon TracerDef records")
 }
 
 #[derive(Component)]
@@ -111,14 +104,18 @@ fn bind_sockets(
     let flash = sockets.flash;
     commands.entity(event.entity).insert(sockets);
     let (socket, effect) = match rig.weapon.0.as_str() {
-        "weapon.staff_air_zm" | "weapon.staff_air_upgraded_zm" =>
-            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_air_glow"),
-        "weapon.staff_lightning_zm" | "weapon.staff_lightning_upgraded_zm" =>
-            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_elec_glow"),
-        "weapon.staff_fire_zm" | "weapon.staff_fire_upgraded_zm" =>
-            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_fire_glow"),
-        "weapon.staff_water_zm" | "weapon.staff_water_upgraded_zm" =>
-            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_ice_glow"),
+        "weapon.staff_air_zm" | "weapon.staff_air_upgraded_zm" => {
+            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_air_glow")
+        }
+        "weapon.staff_lightning_zm" | "weapon.staff_lightning_upgraded_zm" => {
+            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_elec_glow")
+        }
+        "weapon.staff_fire_zm" | "weapon.staff_fire_upgraded_zm" => {
+            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_fire_glow")
+        }
+        "weapon.staff_water_zm" | "weapon.staff_water_upgraded_zm" => {
+            (crystal, "maps/zombie_tomb/fx_tomb_elem_reveal_ice_glow")
+        }
         "weapon.staff_revive_zm" => (flash, "maps/zombie_tomb/fx_tomb_elem_reveal_glow"),
         _ => return,
     };
@@ -153,11 +150,21 @@ fn staff_glows(
     inventories: Query<&crate::weapons::WeaponInventory>,
 ) {
     for (rig, parent, visible, mut glow) in &mut rigs {
-        let charge = inventories.get(rig.owner).ok().filter(|inventory| {
-            rig.ready && rig.attached && *visible != Visibility::Hidden
-                && views.get(parent.parent()).is_ok_and(|v| *v != Visibility::Hidden)
-                && inventory.active().is_some_and(|w| w.definition == rig.weapon && w.magazine > 0)
-        }).map(|inventory| inventory.charge_level);
+        let charge = inventories
+            .get(rig.owner)
+            .ok()
+            .filter(|inventory| {
+                rig.ready
+                    && rig.attached
+                    && *visible != Visibility::Hidden
+                    && views
+                        .get(parent.parent())
+                        .is_ok_and(|v| *v != Visibility::Hidden)
+                    && inventory
+                        .active()
+                        .is_some_and(|w| w.definition == rig.weapon && w.magazine > 0)
+            })
+            .map(|inventory| inventory.charge_level);
         if glow.active.map(|(_, level)| level) == charge {
             continue;
         }
@@ -191,6 +198,7 @@ fn socket_pose(
 fn shots(
     mut commands: Commands,
     mut events: MessageReader<Shot>,
+    catalog: Res<Catalog>,
     game: Res<GameDefinition>,
     rigs: Query<(&Rig, &Sockets, &Visibility)>,
     poses: Query<&GlobalTransform>,
@@ -255,7 +263,8 @@ fn shots(
         let Some((name, end)) = tracer else {
             continue;
         };
-        let definition = tracers()
+        let definition = catalog
+            .tracers
             .get(name)
             .expect("required original weapon tracer");
         // Weapon switches preserve the shooter's tracer countdown.
@@ -304,6 +313,7 @@ fn shots(
 
 fn animate_tracers(
     mut commands: Commands,
+    catalog: Res<Catalog>,
     time: Res<Time>,
     cameras: Query<&GlobalTransform, With<crate::rendering::GameCamera>>,
     mut tracers_query: Query<(
@@ -317,7 +327,7 @@ fn animate_tracers(
 ) {
     let Ok(camera) = cameras.single() else { return };
     for (entity, mut tracer, mut pose, mut bounds, mut draw) in &mut tracers_query {
-        let definition = &tracers()[&tracer.definition];
+        let definition = &catalog.tracers[&tracer.definition];
         let delta = tracer.end - tracer.start;
         let distance = delta.length();
         let direction = delta / distance;

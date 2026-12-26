@@ -4,13 +4,15 @@ use bevy::prelude::*;
 #[derive(Resource)]
 pub(crate) struct Source {
     pub primary: Vec<PrimaryLightDefinition>,
+    pub sun: Vec3,
+    pub sun_index: u32,
 }
 
 impl Source {
     pub(super) fn sample(
         &self,
         grid: &ModelLightingSource,
-        weather: &crate::environment::weather::Weather,
+        weather: Option<&crate::environment::weather::Weather>,
         position: Vec3,
     ) -> Vec3 {
         let origin = Vec3::new(position.x, -position.z, position.y) / 0.0254 + Vec3::Z * 64.;
@@ -20,7 +22,9 @@ impl Source {
             .particle_ambient(&sample.coefficients[..sample.count]);
         let direct = match sample.primary_light {
             0 => Vec3::ZERO,
-            1 | 255 => weather.sun_diffuse().truncate(),
+            index if index == 255 || u32::from(index) == self.sun_index => {
+                weather.map_or(self.sun, |weather| weather.sun_diffuse().truncate())
+            }
             index => {
                 let light = &self.primary[usize::from(index)];
                 let delta = light.origin - origin;

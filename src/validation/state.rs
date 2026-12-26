@@ -133,7 +133,8 @@ fn ragdolls(world: &mut World) -> Value {
                 mesh_gap = Some(f32::max(mesh_gap.unwrap_or(0.), gap));
             }
         }
-        let vortex = world.get::<crate::staff_fields::VortexVictim>(owner)
+        let vortex = world
+            .get::<crate::staff_fields::VortexVictim>(owner)
             .and_then(|victim| world.get::<Transform>(victim.field));
         rows.push(
             json!({"owner":owner.to_bits(),"age":body.age(),"bones":bones,
@@ -315,7 +316,8 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     result["process_id"] = json!(std::process::id());
     if let Some(mut firing) = firing {
         firing["shots"] = json!(session.shots);
-        firing["voices"] = json!(world
+        firing["voices"] =
+            json!(world
             .query::<(&crate::audio::PlayingSound, &crate::audio::SemanticPlayback)>()
             .iter(world)
             .filter(|(sound, playback)| playback.accepted && sound.alias.starts_with("wpn_"))
@@ -527,6 +529,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             });
         result["tank"] = json!({"entity":tank.entity.map(Entity::to_bits),"phase":format!("{:?}",tank.phase),"station":tank.station,"trips":tank.trips,"timer":tank.timer,"position":pose.map(|p|p.translation.to_array()),"rotation":pose.map(|p|p.rotation.to_array()),"model_scale":model_scale});
     }
+    crate::maps::inspect(world, &mut result);
     result
 }
 

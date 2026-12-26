@@ -11,7 +11,15 @@ pub(crate) mod zones;
 pub use content::*;
 #[derive(Resource, Deserialize, Clone)]
 pub struct GameDefinition {
+    #[serde(skip)]
+    pub map: crate::maps::MapId,
+    #[serde(skip)]
+    pub(crate) sites: Vec<crate::maps::Site>,
+    #[serde(skip)]
+    pub(crate) mover_shapes: crate::maps::MoverShapes,
     pub version: u32,
+    #[serde(skip)]
+    pub(crate) stations: Option<crate::stations::StationLayout>,
     #[serde(skip)]
     pub scene_animations:
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<String>>>,
@@ -146,7 +154,13 @@ pub(crate) fn read<T: serde::de::DeserializeOwned>(path: &Path) -> T {
 impl GameDefinition {
     pub fn load_from_root(root: &Path) -> Self {
         let mut definition: Self = read(&root.join("game.json"));
-        crate::tank::bind_collision(&mut definition, root);
+        definition.map = crate::maps::MapId::at(root);
+        if definition.map == crate::maps::MapId::Origins {
+            crate::tank::bind_collision(&mut definition, root);
+        } else {
+            definition.stations = Some(read(&root.join("stations.json")));
+            definition.mover_shapes = crate::maps::MoverShapes::load(root);
+        }
         audio::bind(&mut definition, root);
         weapons::bind(&mut definition, root)
             .unwrap_or_else(|error| panic!("Weapon bindings: {error}"));

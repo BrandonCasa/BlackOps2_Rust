@@ -103,37 +103,81 @@ pub(crate) fn bind(
     clip: &[u8],
     hulls: &[u8],
 ) -> Result<(), String> {
-    let authored: AuthoredZones =
+    let origins = game.map == crate::maps::MapId::Origins;
+    let authored: AuthoredZones = if origins {
         serde_json::from_str(include_str!("../../gameplay/origins/zones.json"))
-            .map_err(|error| format!("Invalid authored Origins zones: {error}"))?;
+            .map_err(|error| format!("Invalid authored Origins zones: {error}"))?
+    } else {
+        let zones: Vec<_> = game
+            .content
+            .zones
+            .iter()
+            .filter(|zone| zone.id.0 != "zone.unassigned")
+            .cloned()
+            .collect();
+        AuthoredZones {
+            source_zones: zones
+                .iter()
+                .map(|zone| (zone.id.0.replacen("zone.", "zone_", 1), zone.id.clone()))
+                .collect(),
+            zones,
+            zone_connections: std::mem::take(&mut game.content.zone_connections),
+            flag_links: std::mem::take(&mut game.access.flag_links),
+            trigger_activation_sources: Vec::new(),
+        }
+    };
     let metadata: Metadata = serde_json::from_slice(metadata)
         .map_err(|e| format!("Invalid external entity metadata: {e}"))?;
-    let spawn_entities: BTreeMap<_, _> = metadata
-        .entities
-        .iter()
-        .filter(|entity| {
-            matches!(
-                entity.text("script_noteworthy"),
-                Some("spawn_location" | "riser_location")
-            )
-        })
-        .filter_map(|entity| {
-            Some((
-                format!("spawn.{}", entity.text("guid")?.to_ascii_lowercase()),
-                entity,
-            ))
-        })
-        .collect();
-    for spawn in &mut game.access.spawns {
-        let entity = spawn_entities
-            .get(&spawn.id)
-            .ok_or_else(|| format!("Spawn {} has no source entity", spawn.id))?;
-        spawn.find_flesh = entity.text("script_string") == Some("find_flesh");
-        spawn.yaw = if entity.text("angles").is_some() {
-            entity.vector("angles")?.y.to_radians()
-        } else {
-            0.
-        };
+    if !origins {
+        game.sites = metadata
+            .entities
+            .iter()
+            .filter(|entity| {
+                entity.text("origin").is_some()
+                    && (entity.text("targetname").is_some()
+                        || entity.text("script_noteworthy").is_some()
+                        || entity.text("classname") == Some("info_vehicle_node"))
+                    && entity
+                        .text("script_gameobjectname")
+                        .is_none_or(|mode| mode.contains("zclassic"))
+            })
+            .map(|entity| {
+                Ok(crate::maps::Site {
+                    id: entity.id,
+                    pose: entity.pose()?,
+                    fields: entity.source(),
+                })
+            })
+            .collect::<Result<_, String>>()?;
+    }
+    if origins {
+        let spawn_entities: BTreeMap<_, _> = metadata
+            .entities
+            .iter()
+            .filter(|entity| {
+                matches!(
+                    entity.text("script_noteworthy"),
+                    Some("spawn_location" | "riser_location")
+                )
+            })
+            .filter_map(|entity| {
+                Some((
+                    format!("spawn.{}", entity.text("guid")?.to_ascii_lowercase()),
+                    entity,
+                ))
+            })
+            .collect();
+        for spawn in &mut game.access.spawns {
+            let entity = spawn_entities
+                .get(&spawn.id)
+                .ok_or_else(|| format!("Spawn {} has no source entity", spawn.id))?;
+            spawn.find_flesh = entity.text("script_string") == Some("find_flesh");
+            spawn.yaw = if entity.text("angles").is_some() {
+                entity.vector("angles")?.y.to_radians()
+            } else {
+                0.
+            };
+        }
     }
     let clip: ClipMap =
         serde_json::from_slice(clip).map_err(|e| format!("Invalid external clipmap: {e}"))?;
@@ -150,13 +194,24 @@ pub(crate) fn bind(
             .and_then(|id| authored.zones.iter().find(|zone| zone.id == *id));
         let zone = zone.filter(|_| {
             entity.text("classname") == Some("info_volume")
-                && entity.text("script_noteworthy") == Some("player_volume")
+                && (entity.text("script_noteworthy") == Some("player_volume")
+                    || (game.map == crate::maps::MapId::Buried
+                        && entity.text("targetname") == Some("zone_start_lower")))
         });
         let activation = authored
             .trigger_activation_sources
             .iter()
             .find(|source| source.source_entity_id == entity.id);
-        if zone.is_none() && activation.is_none() {
+        let id = format!("trigger.native.{}", entity.id);
+        let ambient = !origins && entity.text("targetname") == Some("ambient_package");
+        let interactive = ambient
+            || (!origins
+                && game
+                    .content
+                    .interactions
+                    .iter()
+                    .any(|item| item.source_trigger.as_deref() == Some(id.as_str())));
+        if zone.is_none() && activation.is_none() && !interactive {
             continue;
         }
         if let Some(source) = activation {
@@ -167,7 +222,6 @@ pub(crate) fn bind(
                 ));
             }
         }
-        let id = format!("trigger.native.{}", entity.id);
         let pose = entity.pose()?;
         let mut pieces = Vec::new();
         if let Some(model) = entity.text("model") {
@@ -273,7 +327,7 @@ pub(crate) fn bind(
                 }
             }));
         }
-        if activation.is_none() {
+        if activation.is_none() && !interactive {
             continue;
         }
         if let Some(source) = activation {
@@ -285,7 +339,11 @@ pub(crate) fn bind(
         }
         ownership.push(OwnershipDefinition {
             id,
-            owner: EnvironmentOwner::Access,
+            owner: if ambient {
+                EnvironmentOwner::Ambience
+            } else {
+                EnvironmentOwner::Access
+            },
             shootable: false,
         });
         triggers.push(trigger);
@@ -293,7 +351,7 @@ pub(crate) fn bind(
     for zone in &authored.zones {
         if !volumes.iter().any(|volume| volume.zone == zone.id) {
             return Err(format!(
-                "Origins gameplay zone {} has no external player volume",
+                "Gameplay zone {} has no external player volume",
                 zone.id.0
             ));
         }
@@ -334,6 +392,9 @@ pub(crate) fn bind(
     game.environment.ownership.extend(ownership);
     game.access.volumes.extend(volumes);
     game.access.trigger_activations.extend(activations);
+    if !origins {
+        return Ok(());
+    }
     #[derive(Deserialize)]
     struct SourceSpawns {
         spawners: Vec<crate::access::ActorSpawnerDefinition>,

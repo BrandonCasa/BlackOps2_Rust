@@ -5,7 +5,7 @@ use std::time::Duration;
 
 #[derive(Component)]
 pub(super) struct Open {
-    effect: Entity,
+    effect: Option<Entity>,
     sound: Entity,
     next_portal: Duration,
 }
@@ -13,6 +13,7 @@ pub(super) struct Open {
 pub(super) fn present(
     mut commands: Commands,
     time: Res<Time>,
+    map: Option<Res<crate::maps::MapId>>,
     mut boxes: Query<(Entity, &ChildOf, &BoxVisual, Option<&mut Open>)>,
 ) {
     for (model, parent, visual, active) in &mut boxes {
@@ -24,12 +25,12 @@ pub(super) fn present(
             (BoxPose::Open, None) => {
                 audio::emit(&mut commands, "zmb_hellbox_open", source);
                 let sound = audio::emit_loop(&mut commands, "zmb_hellbox_open_effect", source);
-                let effect = native_fx::attach(
+                let effect = crate::maps::origins_only(map.as_ref().map(Res::clone)).then(|| native_fx::attach(
                     &mut commands,
                     "maps/zombie_tomb/fx_tomb_magicbox_open",
                     owner,
                     Transform::IDENTITY,
-                );
+                ));
                 commands.entity(model).insert(Open {
                     effect,
                     sound,
@@ -39,7 +40,7 @@ pub(super) fn present(
             (BoxPose::Open, Some(mut open)) => {
                 // Each portal burst is finite. The lid stays open while the
                 // weapon is offered, including the transition out of the roll.
-                while time.elapsed() >= open.next_portal {
+                while open.effect.is_some() && time.elapsed() >= open.next_portal {
                     native_fx::attach(
                         &mut commands,
                         "maps/zombie_tomb/fx_tomb_magicbox_portal",
@@ -50,7 +51,7 @@ pub(super) fn present(
                 }
             }
             (pose, Some(open)) => {
-                native_fx::stop(&mut commands, open.effect);
+                if let Some(effect) = open.effect {native_fx::stop(&mut commands, effect);}
                 audio::fade_out(&mut commands, open.sound, 1.);
                 if pose == BoxPose::Closed {
                     audio::emit(&mut commands, "zmb_hellbox_close", source);

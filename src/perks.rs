@@ -103,7 +103,7 @@ impl PerkEvidence {
 pub struct PerkPlugin;
 impl Plugin for PerkPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(vendors::VendorPlugin);
+        if crate::maps::is_origins(app) {app.add_plugins(vendors::VendorPlugin);}
         app.init_resource::<PerkEvidence>()
             .init_resource::<FiringEvidence>()
             .add_observer(machines::ready)

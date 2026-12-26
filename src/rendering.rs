@@ -20,6 +20,7 @@ pub mod native;
 pub(crate) mod native_effect;
 mod native_film;
 pub(crate) mod native_light;
+mod native_map;
 pub(crate) mod native_model;
 pub(crate) mod native_rangefinder_ui;
 pub(crate) mod native_sky;
@@ -290,7 +291,10 @@ pub(crate) fn setup(
 fn source_camera_constants(
     mut commands: Commands,
     world: Option<Res<fog::WorldFogDefinition>>,
-    weather: Res<crate::environment::weather::Weather>,
+    map: Option<Res<crate::maps::MapId>>,
+    weather: Option<Res<crate::environment::weather::Weather>>,
+    power: Option<Res<crate::maps::Power>>,
+    on_bus: Option<Res<crate::maps::OnBus>>,
     clock: Option<Res<crate::session::SessionClock>>,
     water_lights: Option<Res<world::WorldWaterLighting>>,
     time: Res<Time<Virtual>>,
@@ -308,18 +312,28 @@ fn source_camera_constants(
         With<GameCamera>,
     >,
 ) {
-    let (Some(world), Some(clock)) = (world, clock) else {
+    let (Some(world), Some(clock), Some(map)) = (world, clock, map) else {
         return;
-    };
-    let bank = match weather.vision {
-        crate::environment::weather::WeatherKind::Clear => 1,
-        crate::environment::weather::WeatherKind::Rain => 2,
-        crate::environment::weather::WeatherKind::Snow => 4,
     };
     // Native eye-relative inches to Bevy Y-up metres.
     let basis = world::source_frame();
     let mut sun = world.initial_sun_light();
-    sun.diffuse_color = weather.sun_diffuse();
+    let powered = power.is_some_and(|power| power.on);
+    let bank = match *map {
+        crate::maps::MapId::Origins => {
+            let weather = weather.expect("Origins weather");
+            sun.diffuse_color = weather.sun_diffuse();
+            match weather.vision {
+                crate::environment::weather::WeatherKind::Clear => 1,
+                crate::environment::weather::WeatherKind::Rain => 2,
+                crate::environment::weather::WeatherKind::Snow => 4,
+            }
+        }
+        crate::maps::MapId::TranZit if on_bus.is_some_and(|bus| bus.0) => 5,
+        crate::maps::MapId::TranZit if powered => 8,
+        _ if powered => 2,
+        _ => 1,
+    };
     for (entity, camera, transform, frustum, mut fog, resolved_scene, water) in &mut cameras {
         if !camera.is_active {
             continue;

@@ -24,13 +24,13 @@ pub(crate) struct LoadingPlayback {
 }
 #[derive(Resource, serde::Deserialize)]
 pub(crate) struct Cinematics {
-    intro: Sequence,
-    ending: Sequence,
+    intro: Option<Sequence>,
+    ending: Option<Sequence>,
 }
 #[derive(serde::Deserialize)]
 struct Sequence {
     video: String,
-    stems: [Stem; 2],
+    stems: Vec<Stem>,
 }
 #[derive(serde::Deserialize)]
 struct Stem {
@@ -140,6 +140,10 @@ fn start(
     } else {
         &sequences.intro
     };
+    let Some(sequence) = sequence else {
+        playback.done = true;
+        return;
+    };
     #[cfg(feature = "dev-tools")]
     let observed = ending && controller.as_ref().is_some_and(|c| c.owns_input());
     #[cfg(not(feature = "dev-tools"))]
@@ -166,18 +170,34 @@ impl Sequence {
         parent: u64,
         observed: bool,
     ) -> Video {
-        let tracks = self.stems.each_ref().map(|stem| {
-            (
-                root.join(&stem.path),
-                stem.volume * audio.channel_gain(stem.channel) * audio.master,
-            )
-        });
-        let filter = format!(
-            "[aid1]volume={}[stereo];[aid2]volume={}[center];[stereo][center]join=inputs=2:channel_layout=3.0:map=0.0-FL|0.1-FR|1.0-FC[ao]",
-            tracks[0].1, tracks[1].1
-        );
+        let volumes: Vec<_> = self
+            .stems
+            .iter()
+            .map(|stem| stem.volume * audio.channel_gain(stem.channel) * audio.master)
+            .collect();
+        let filter = match volumes.as_slice() {
+            [front, center] => format!(
+                "[aid1]volume={front}[stereo];[aid2]volume={center}[center];[stereo][center]join=inputs=2:channel_layout=3.0:map=0.0-FL|0.1-FR|1.0-FC[ao]"
+            ),
+            [front, center, lfe, surround] => format!(
+                "[aid1]volume={front}[stereo];[aid2]volume={center}[center];[aid3]volume={lfe}[lfe];[aid4]volume={surround}[rear];\
+                 [stereo][center][lfe][rear]join=inputs=4:channel_layout=5.1:map=0.0-FL|0.1-FR|1.0-FC|2.0-LFE|3.0-BL|3.1-BR[mix];\
+                 [mix]pan=stereo|FL<FL+0.707107*FC+0.707107*LFE+0.707107*BL|FR<FR+0.707107*FC+0.707107*LFE+0.707107*BR[ao]"
+            ),
+            _ => panic!(
+                "Unsupported cinematic stem count {} for {}",
+                self.stems.len(),
+                self.video
+            ),
+        };
         let pipe = format!(r"\\.\pipe\origins-cinematic-{}", std::process::id());
-        let mut command = Command::new(root.parent().unwrap().join("tools/mpv/mpv.exe"));
+        let player = root
+            .ancestors()
+            .skip(1)
+            .map(|p| p.join("tools/mpv/mpv.exe"))
+            .find(|p| p.is_file())
+            .expect("Cinematic playback needs tools/mpv/mpv.exe");
+        let mut command = Command::new(player);
         command
             .args([
                 "--no-config",
@@ -197,8 +217,11 @@ impl Sequence {
             ])
             .arg(format!("--wid={parent}"))
             .arg(format!("--input-ipc-server={pipe}"))
-            .arg(format!("--audio-file={}", tracks[0].0.display()))
-            .arg(format!("--audio-file={}", tracks[1].0.display()))
+            .args(
+                self.stems
+                    .iter()
+                    .map(|stem| format!("--audio-file={}", root.join(&stem.path).display())),
+            )
             .arg(format!("--lavfi-complex={filter}"))
             .arg(root.join(&self.video))
             .stdin(Stdio::null());

@@ -327,7 +327,7 @@ pub(crate) struct StaticModelInstance {
     #[cfg(feature = "renzora")]
     pub(crate) source_pose: Transform,
     primary_light_index: u8,
-    vertex_lighting: Handle<ModelVertexLighting>,
+    vertex_lighting: Option<Handle<ModelVertexLighting>>,
     lighting_ranges: [VertexLightingRange; 4],
     model: Arc<ModelDraws>,
     origin: Vec3,
@@ -405,7 +405,9 @@ impl StaticModelInstance {
             ),
             vertex_lighting: (lighting.vertex_count > 0).then(|| {
                 (
-                    self.vertex_lighting.clone(),
+                    self.vertex_lighting
+                        .clone()
+                        .expect("Validated model vertex lighting range"),
                     lighting.byte_offset + u64::from(source.base_vert_index) * 4,
                 )
             }),
@@ -533,7 +535,8 @@ impl LoadedModels {
                 .join("\n")
         );
 
-        let vertex_lighting = lighting.add(self.vertex_lighting);
+        let vertex_lighting =
+            (!self.vertex_lighting.0.is_empty()).then(|| lighting.add(self.vertex_lighting));
         let geometry: BTreeMap<_, _> = self
             .geometry
             .into_iter()

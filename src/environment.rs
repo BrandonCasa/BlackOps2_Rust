@@ -94,7 +94,7 @@ impl Plugin for EnvironmentPlugin {
         app.add_systems(
             OnEnter(crate::GameState::StartingSession),
             (
-                weather::reset,
+                weather::reset.run_if(crate::maps::origins_only),
                 crate::session::reset::<parts::Parts>,
                 crate::session::reset::<digging::Digging>,
                 crate::session::reset::<support::EnvironmentEvidence>,
@@ -108,12 +108,12 @@ impl Plugin for EnvironmentPlugin {
             .register_required_components::<Player, hazards::BoundaryMonitor>()
             .add_systems(
                 OnEnter(GameState::StartingSession),
-                (triggers::spawn, spawn, hazards::spawn)
+                (triggers::spawn, spawn, hazards::spawn.run_if(crate::maps::origins_only))
                     .in_set(crate::session::SessionSetup::World),
             )
             .add_systems(
                 FixedUpdate,
-                (hazards::boundaries, hazards::damage)
+                (hazards::boundaries, hazards::damage).run_if(crate::maps::origins_only)
                     .in_set(GameStep::Combat)
                     .run_if(in_state(GameState::Playing)),
             )
@@ -130,7 +130,13 @@ impl Plugin for EnvironmentPlugin {
                     .before(crate::player::move_player)
                     .run_if(in_state(GameState::Playing)),
             );
-        app.add_plugins((weather::WeatherPlugin, digging::DiggingPlugin));
+        if crate::maps::is_origins(app) {
+            app.add_plugins((weather::WeatherPlugin, digging::DiggingPlugin));
+        } else {
+            app.init_resource::<weather::Weather>()
+               .init_resource::<digging::Digging>()
+               .add_message::<digging::DigWeaponShared>();
+        }
     }
 }
 fn spawn(mut commands: Commands, game: Res<GameDefinition>, existing: Query<(), With<MudVolume>>) {

@@ -109,6 +109,7 @@ fn level_changed(
         rendering::release_preview(&mut commands);
         crate::native_fx::release_preview(&mut commands);
         commands.remove_resource::<LaunchOptions>();
+        commands.remove_resource::<crate::maps::MapId>();
         commands.remove_resource::<crate::assets::GameDefinition>();
         state.set(GameState::Loading);
     } else if let (Some(project), Some((root, _))) = (project, current) {
@@ -130,6 +131,7 @@ fn level_changed(
             }
             commands.entity(root).insert(PreviewOwner);
             info!("Origins editor loading {}", asset_root.display());
+            commands.insert_resource(crate::maps::MapId::at(&asset_root));
             commands.insert_resource(LaunchOptions { asset_root });
         }
     }

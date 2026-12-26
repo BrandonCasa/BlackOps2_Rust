@@ -1,0 +1,15 @@
+[
+  {"recipe": "springpad_zm", "model": "p6_zm_buildable_tramplesteam_door", "icon": "zom_hud_trample_steam_screen", "radius": 32, "height": 64, "drop": 0.0, "slot": 0},
+  {"recipe": "springpad_zm", "model": "p6_zm_buildable_tramplesteam_bellows", "icon": "zom_hud_trample_steam_bellow", "radius": 48, "height": 15, "drop": 0.0, "slot": 0},
+  {"recipe": "springpad_zm", "model": "p6_zm_buildable_tramplesteam_compressor", "icon": "zom_hud_trample_steam_compressor", "radius": 48, "height": 15, "drop": 0.0, "slot": 0},
+  {"recipe": "springpad_zm", "model": "p6_zm_buildable_tramplesteam_flag", "icon": "zom_hud_trample_steam_whistle", "radius": 48, "height": 15, "drop": 0.0, "slot": 0},
+  {"recipe": "slipgun_zm", "model": "t6_zmb_buildable_slipgun_extinguisher", "icon": "zom_hud_icon_buildable_slip_ext", "radius": 32, "height": 64, "drop": 0.0, "slot": 0},
+  {"recipe": "slipgun_zm", "model": "t6_zmb_buildable_slipgun_cooker", "icon": "zom_hud_icon_buildable_slip_cooker", "radius": 48, "height": 15, "drop": 0.0, "slot": 0},
+  {"recipe": "slipgun_zm", "model": "t6_zmb_buildable_slipgun_foot", "icon": "zom_hud_icon_buildable_slip_foot", "radius": 48, "height": 15, "drop": 0.0, "slot": 0},
+  {"recipe": "slipgun_zm", "model": "t6_zmb_buildable_slipgun_throttle", "icon": "zom_hud_icon_buildable_slip_handle", "radius": 48, "height": 15, "drop": 0.0, "slot": 0},
+  {"recipe": "keys_zm", "model": "P6_zm_hr_key", "icon": "zom_hud_icon_epod_key", "radius": 32, "height": 64, "drop": 2.4, "slot": 0},
+  {"recipe": "sq_common", "model": "p6_zm_buildable_sq_electric_box", "icon": "zm_hud_icon_sq_powerbox", "radius": 32, "height": 64, "drop": 0.0, "slot": 0},
+  {"recipe": "sq_common", "model": "p6_zm_buildable_sq_meteor", "icon": "zm_hud_icon_sq_meteor", "radius": 32, "height": 64, "drop": 0.0, "slot": 0},
+  {"recipe": "sq_common", "model": "p6_zm_buildable_sq_scaffolding", "icon": "zm_hud_icon_sq_scafold", "radius": 64, "height": 96, "drop": 0.0, "slot": 0},
+  {"recipe": "sq_common", "model": "p6_zm_buildable_sq_transceiver", "icon": "zm_hud_icon_sq_tranceiver", "radius": 64, "height": 96, "drop": 0.0, "slot": 0}
+]

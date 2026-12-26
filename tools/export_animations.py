@@ -29,6 +29,7 @@ from cod.actors import clip_entry, _write_json, write_clip_glb
 from cod.characters import skeleton_spec
 from cod.t6.actors import read_asd
 from native_animation_inputs import correct_translations
+import map_actors
 
 sources = [*args.base, args.oat, *args.overlay]
 scripted_models = {
@@ -41,6 +42,29 @@ weapon_files = {}
 for source in sources:
     clips.update(load_clips(str(source / "xanim")))
     weapon_files.update({p.name:p for p in (source / "weapons").glob("*") if p.is_file()})
+
+# The transit weapon references a shared empty holster track packaged with both DLCs.
+if args.zone.stem == "zm_transit":
+    name = "viewmodel_m1911_dw_putaway_empty"
+    if name not in clips:
+        from cod.animations import decode
+        for sibling in ("zm_highrise", "zm_buried"):
+            source = args.oat.parent / sibling / "xanim" / name
+            if source.is_file():
+                clips[name] = decode(source.read_bytes(), name)
+                break
+
+origins = args.zone.stem == "zm_tomb"
+if origins:
+    actors = json.loads(args.actor_bindings.read_text())
+    model_bindings = json.loads(Path(__file__).with_name("origins_model_animation_bindings.json").read_text())
+    characters = ("dempsey", "nikolai", "richtofen", "takeo")
+else:
+    actors = map_actors.actor_bindings(args.zone.stem, sources)
+    model_bindings = map_actors.prop_bindings(json.loads((args.out / "native_models.json").read_bytes()), clips)
+    scripted_models.update(model_bindings)
+    characters = map_actors.HANDS
+    map_actors.export_camos(sources, args.out)
 
 def source_track(clip):
     return {
@@ -151,8 +175,11 @@ def export_weapon_parts(info, wanted):
             from cod.iw5.dumpers import xmodel
             from cod import xmodel_glb
             from collections import Counter
-            if piece_walk is None:
-                piece_walk = backends.for_fastfile(str(args.zone)).walk(str(args.zone))
+            owner = args.zone.with_name(original.parent.parent.name + ".ff")
+            if original.parent.parent == args.out:
+                owner = args.zone
+            if piece_walk is None or Path(piece_walk.path) != owner:
+                piece_walk = backends.for_fastfile(str(owner)).walk(str(owner))
                 piece_walk.check()
             asset = next(asset for asset in piece_walk.by_type("xmodel") if asset.name == model)
             source_model = asset.record
@@ -224,21 +251,28 @@ for weapon, source in sorted(weapon_files.items()):
     source_weapons[weapon]["clip_bindings"] = {track["name"]:track["animation_path"] for track in tracks if track["animation_path"]}
     source_weapons[weapon]["parts"] = export_weapon_parts(info, wanted)
     report["weapons"].append({"weapon":weapon,"scene":f"model_export/weapon_{weapon}.glb","clips":spec["clips"],"roles":spec["roles"],"tracks":tracks,"source_model":info.get("gunModel")})
-for character in ("dempsey", "nikolai", "richtofen", "takeo"):
-    source = models / f"c_zom_{character}_viewhands_lod0.glb"
+for character in characters:
+    source = model_path(f"c_zom_{character}_viewhands")
+    if source is None:
+        raise ValueError(f"Missing view hands for {character}")
     tracks = export_clips(source, [name for name in clips if name.startswith("viewmodel_")])
     hands_bindings[character] = {track["name"]:track["animation_path"] for track in tracks if track["animation_path"]}
-for source in sorted((args.oat / "animstatedefs").glob("*.asd")):
+state_sources = {p.stem:p for src in sources for p in (src / "animstatedefs").glob("*.asd")
+                 if p.stem in actors["machines"] or src == args.oat}
+missing_machines = actors["machines"].keys() - state_sources.keys()
+if missing_machines:
+    raise ValueError(f"Missing actor state definitions: {sorted(missing_machines)}")
+for source in sorted(state_sources.values()):
     states = read_asd(source.read_text())
     names = {name for state in states.values() for alias, name in state["clips"]}
     selected = {name: clips[name] for name in sorted(names) if name in clips}
     output = args.out / "actors" / source.stem
     output.mkdir(parents=True, exist_ok=True)
     _write_json(str(output / "source-clips.json"), {name: clip_entry(clip, path=True) for name, clip in selected.items()})
-    _write_json(str(output / "source-tracks.json"), {name:{"fps":clip.fps,"frames":clip.frames,"notetracks":clip.notetracks,"delta_translation":asdict(clip.delta_translation) if clip.delta_translation else None,"delta_rotation":asdict(clip.delta_rotation) if clip.delta_rotation else None} for name,clip in selected.items()})
+    _write_json(str(output / "source-tracks.json"), {name:source_track(clip) for name,clip in selected.items()})
     _write_json(str(output / "source-states.json"), states)
     report["machines"].append({"source": source.name, "clips": len(selected), "missing": sorted(names - clips.keys())})
-    binding = json.loads(args.actor_bindings.read_text())["machines"].get(source.stem, [])
+    binding = actors["machines"].get(source.stem, [])
     for model in binding:
         original = model_path(model)
         if original is None:
@@ -247,11 +281,10 @@ for source in sorted((args.oat / "animstatedefs").glob("*.asd")):
         tracks = export_clips(original, selected)
         report.setdefault("actors",[]).append({"model":model,"machine":source.stem,"scene":"model_export/"+original.name,"tracks":tracks})
 
-for model,names in json.loads(args.actor_bindings.read_text()).get("clips",{}).items():
+for model,names in actors.get("clips",{}).items():
     original=model_path(model)
     if original is None:raise ValueError(f"Required animated source prop {model} is missing")
     export_clips(original, names)
-model_bindings=json.loads(Path(__file__).with_name("origins_model_animation_bindings.json").read_text())
 for model,names in model_bindings.items():
     original=model_path(model)
     if original is None:
@@ -283,7 +316,7 @@ _write_json(str(args.out / "source-model-clips.json"), [
 _write_json(str(args.out / "source-weapons.json"),source_weapons)
 _write_json(str(args.out / "source-viewmodel-clips.json"),{name:clip_entry(clip,path=True) for name,clip in clips.items() if name.startswith("viewmodel_")})
 _write_json(str(args.out / "source-hands.json"),hands_bindings)
-_write_json(str(args.out / "source-actors.json"),json.loads(args.actor_bindings.read_text()))
+_write_json(str(args.out / "source-actors.json"),actors)
 _write_json(str(args.out / "source-actor-clips.json"),report.get("actors",[]))
 args.report.parent.mkdir(parents=True, exist_ok=True)
 args.report.write_text(json.dumps(report, indent=2))

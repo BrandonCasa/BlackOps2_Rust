@@ -169,27 +169,30 @@ fn source_clip_row(index: u32) -> vec4<f32> {
 """
 
 
-def export(roots, output, families):
-    """Check the translated programs in renderer order without editing tracked files."""
+def export(roots, output, families, zones=None):
+    """Translate local programs and check the embedded Origins shader against its source."""
     checkout = Path(__file__).resolve().parents[1]
     output.mkdir(parents=True, exist_ok=True)
+    search = (tuple(reversed(zones)) if zones is not None else
+              ("zm_tomb_patch", "zm_tomb", "patch_zm", "common_zm", "code_post_gfx_zm"))
 
     def find(kind, name):
-        for zone in ("zm_tomb_patch", "zm_tomb", "patch_zm", "common_zm", "code_post_gfx_zm"):
+        for zone in search:
             path = roots / zone / kind / name
             if path.is_file():
                 return path
         raise FileNotFoundError(f"Missing {kind}/{name} under {roots}")
 
-    expected = json.loads((checkout / "gameplay/origins/fx_shaders.json").read_bytes())
-    selected = [contract["family"] for contract in expected]
-    unknown = families - set(selected)
-    if unknown:
-        # Hand-written families are selected directly by the material binder.
-        binder = (checkout / "src/native_fx/material.rs").read_text(encoding="utf-8")
-        unsupported = sorted(family for family in unknown if f'"{family}"' not in binder)
+    # Hand-written families are selected directly by the material binder.
+    binder = (checkout / "src/native_fx/material.rs").read_text(encoding="utf-8")
+    selected = sorted(family for family in families if f'"{family}"' not in binder)
+    if zones is None:
+        expected = json.loads((checkout / "gameplay/origins/fx_shaders.json").read_bytes())
+        embedded = [contract["family"] for contract in expected]
+        unsupported = set(selected) - set(embedded)
         if unsupported:
-            raise ValueError(f"Unsupported FX shader families: {unsupported}")
+            raise ValueError(f"Unsupported FX shader families: {sorted(unsupported)}")
+        selected = embedded
     shader = HEADER
     contracts = []
     for index, family in enumerate(selected):
@@ -293,6 +296,8 @@ def export(roots, output, families):
         print(index, family, len(body.splitlines()), textures, constants)
     (output / "native_fx_source.wesl").write_text(shader, encoding="utf-8")
     (output / "fx_shaders.json").write_text(json.dumps(contracts, indent=2) + "\n", encoding="utf-8")
+    if zones is not None:
+        return len(contracts)
     for contract, reference in zip(contracts, expected, strict=True):
         for stage, record in reference["shaders"].items():
             # Tracked provenance may include the directory of the original dump.

@@ -13,23 +13,36 @@ from scripts.cod.iw5.dumpers import xmodel
 from native_model_inputs import export_model
 from native_visibility import export_visibility
 from native_images import source_walks, stage_source_images
+from zombie_maps import zones_for
 
 walk = backends.for_fastfile(str(zone)).walk(str(zone))
 walk.check()
+if zone.stem != "zm_tomb":
+    from map_navigation import write_endpoints
+    write_endpoints(walk, assets)
 material.write(walk, str(assets))
 def stage_ordinary_visions(walks):
-    required = {"vision/zm_tomb.vision", "vision/zm_tomb_rain.vision", "vision/zm_tomb_snow.vision"}
+    required = {f"vision/{zone.stem}.vision"}
+    if zone.stem == "zm_tomb":
+        required.update(("vision/zm_tomb_rain.vision", "vision/zm_tomb_snow.vision"))
+    elif zone.stem == "zm_transit":
+        required = {"vision/zm_transit_base_off.vision", "vision/zm_transit_base_on.vision"}
+    elif zone.stem == "zm_highrise":
+        required.update(("vision/zm_highrise_off.vision", "vision/zm_highrise_on.vision"))
     found = set()
     for source_walk in walks:
         for source_asset in source_walk.by_type("rawfile"):
-            if source_asset.name not in required:
+            if source_asset.name not in required and not (
+                zone.stem != "zm_tomb" and source_asset.name.startswith("vision/")
+                and source_asset.name.endswith(".vision")
+            ):
                 continue
             path = assets / source_asset.name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(rawfile.contents(source_asset))
             found.add(source_asset.name)
         yield source_walk
-    assert found == required, f"Missing original ordinary vision files: {sorted(required - found)}"
+    assert required <= found, f"Missing original ordinary vision files: {sorted(required - found)}"
 
 
 image_report = stage_source_images(stage_ordinary_visions(source_walks(zone, walk)), assets)
@@ -42,7 +55,7 @@ world = asset.record
 surfaces, vertices, indices = gfxworld.convert(world)
 data = gfxworld.manifest(asset, surfaces, world["draw.vertexCount"])
 sky_model = world["skyBoxModel"]
-assert sky_model, "Original Origins GfxWorld has no authored sky model"
+assert sky_model, f"{zone.stem} GfxWorld has no authored sky model"
 data["sky"] = {"model": sky_model}
 export_visibility(world, assets)
 
@@ -229,10 +242,10 @@ for placement in data["staticModels"]:
 
 water_materials = [surface["material"] for surface in data["surfaces"]
                    if surface["material"] == "wpc/zm_tm_water_slow"]
+data["waterTechniques"] = []
 if water_materials:
     water, = (item for item in walk.by_type("material") if item.name == water_materials[0])
     technique_set = water.record["techniqueSet"].record
-    data["waterTechniques"] = []
     for slot in range(36):
         technique = technique_set[f"techniques[{slot}]"]
         if technique is not None:
@@ -241,11 +254,13 @@ if water_materials:
                 "passCount": technique["passCount"],
             })
 
+for placement in data["staticModels"]:
+    placement["model"] = placement["model"].lstrip(",")
 requested_models = {placement["model"] for placement in data["staticModels"]}
 data["modelGeometry"] = {}
-for model_asset in walk.by_type("xmodel"):
-    if model_asset.name not in requested_models:
-        continue
+
+
+def export_static_model(model_asset):
     model = model_asset.record
     model_data = {
         "bounds": [list(model.unpack("<3f", key)) for key in ("mins", "maxs")],
@@ -266,8 +281,8 @@ for model_asset in walk.by_type("xmodel"):
                 "vertexByteOffset": len(vertices), "firstIndex": len(triangles) // 2,
                 "vertexCount": surface["vertCount"], "triCount": surface["triCount"],
                 "baseVertIndex": surface["baseVertIndex"], "flags": surface["flags"],
-                "material": source_material.name,
-                "materialFile": "materials/" + material_file_stem(source_material.name) + ".json",
+                "material": source_material.name.lstrip(","),
+                "materialFile": "materials/" + material_file_stem(source_material.name.lstrip(",")) + ".json",
                 "materialDrawSurf": source_material.record["info.drawSurf.packed"],
             })
             vertices.extend(vertex_bytes)
@@ -281,26 +296,13 @@ for model_asset in walk.by_type("xmodel"):
         model_data[key] = name
     assert model_asset.name not in data["modelGeometry"], "Duplicate original static model"
     data["modelGeometry"][model_asset.name] = model_data
-assert set(data["modelGeometry"]) == requested_models, "Missing original static model streams"
 
-# baseVertIndex addresses LOD colors independently of the PACKED32 byte offset.
-for placement in data["staticModels"]:
-    lods = data["modelGeometry"][placement["model"]]["lods"]
-    for lod_index, lighting in enumerate(placement["vertexLighting"]):
-        count = lighting["vertexCount"]
-        if count == 0:
-            continue
-        assert lod_index < len(lods), "Vertex lighting references a missing model LOD"
-        for surface in lods[lod_index]["surfaces"]:
-            assert surface["baseVertIndex"] + surface["vertexCount"] <= count, (
-                f"Incomplete vertex lighting: {placement['model']} LOD {lod_index} "
-                f"surface {surface['material']}"
-            )
 
 fx_catalog = json.loads((assets / "fx_catalog.json").read_text(encoding="utf-8"))
 fx_materials = set(fx_catalog["materials"])
 model_materials = set()
 source_materials = {}
+draw_surfaces = {}
 source_attachments = {}
 material_names = material.ZoneNames()
 dynamic_models = {}
@@ -309,14 +311,17 @@ dynamic_names = {
     path.relative_to(models).as_posix().rsplit("_lod", 1)[0]
     for path in models.rglob("*_lod*.glb")
 }
-bindings = Path(__file__).with_name("origins_model_animation_bindings.json")
-dynamic_names.update(json.loads(bindings.read_bytes()))
+if zone.stem == "zm_tomb":
+    bindings = Path(__file__).with_name("origins_model_animation_bindings.json")
+    dynamic_names.update(json.loads(bindings.read_bytes()))
 dynamic_names.add(sky_model)
-for source_zone in ("code_post_gfx_zm", "common_zm", "patch_zm", "zm_tomb", "zm_tomb_patch"):
+for source_zone in zones_for(zone):
     source_path = zone.with_name(source_zone + ".ff")
     source_walk = walk if source_path == zone else backends.for_fastfile(str(source_path)).walk(str(source_path))
     source_walk.check()
     for model_asset in source_walk.by_type("xmodel"):
+        if model_asset.name in requested_models and model_asset.name not in data["modelGeometry"]:
+            export_static_model(model_asset)
         if model_asset.name not in dynamic_names:
             continue
         dynamic_models[model_asset.name] = export_model(source_walk, model_asset, assets)
@@ -335,6 +340,7 @@ for source_zone in ("code_post_gfx_zm", "common_zm", "patch_zm", "zm_tomb", "zm_
         # Comma records reference earlier zones. Only concrete definitions can override them.
         if source_material.name.startswith(","):
             continue
+        draw_surfaces[source_material.name] = source_material.record["info.drawSurf.packed"]
         source_materials[source_material.name] = material.material_json(source_material, material_names)
     for attachment in source_walk.by_type("attachment"):
         if attachment.name.startswith(","):
@@ -347,6 +353,31 @@ for source_zone in ("code_post_gfx_zm", "common_zm", "patch_zm", "zm_tomb", "zm_
             "mmsAspect": record["mmsAspect"],
             "mmsMaxDist": record["mmsMaxDist"],
         }
+assert set(data["modelGeometry"]) == requested_models, (
+    f"Missing original static model streams: {sorted(requested_models - data['modelGeometry'].keys())}"
+)
+
+# baseVertIndex addresses LOD colors independently of the PACKED32 byte offset.
+for placement in data["staticModels"]:
+    lods = data["modelGeometry"][placement["model"]]["lods"]
+    for lod_index, lighting in enumerate(placement["vertexLighting"]):
+        count = lighting["vertexCount"]
+        if count == 0:
+            continue
+        assert lod_index < len(lods), "Vertex lighting references a missing model LOD"
+        for surface in lods[lod_index]["surfaces"]:
+            assert surface["baseVertIndex"] + surface["vertexCount"] <= count, (
+                f"Incomplete vertex lighting: {placement['model']} LOD {lod_index} "
+                f"surface {surface['material']}"
+            )
+
+for model in data["modelGeometry"].values():
+    for lod in model["lods"]:
+        for surface in lod["surfaces"]:
+            name = surface["material"]
+            model_materials.add(name)
+            surface["materialDrawSurf"] = draw_surfaces[name]
+
 required_materials = fx_materials | model_materials | {
     surface["material"].lstrip(",") for surface in data["surfaces"]
 }
@@ -358,7 +389,8 @@ for name in sorted(required_materials):
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(source_materials[name], separators=(",", ":")), encoding="utf-8")
 print(f"Original FX material definitions: {len(fx_materials)}")
-assert "mms" in source_attachments, "Missing original MMS attachment inputs"
+if zone.stem == "zm_tomb":
+    assert "mms" in source_attachments, "Missing original MMS attachment inputs"
 (assets / "source-attachments.json").write_text(
     json.dumps(source_attachments, separators=(",", ":")), encoding="utf-8"
 )

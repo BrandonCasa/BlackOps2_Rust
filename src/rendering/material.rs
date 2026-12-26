@@ -37,6 +37,7 @@ pub(crate) struct MaterialDefinition {
     state_bits: Vec<StateDefinition>,
     textures: Vec<TextureDefinition>,
     constants: Vec<ConstantDefinition>,
+    source_program: Option<Box<super::native_map::Program>>,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -120,27 +121,21 @@ impl MaterialDefinition {
     pub(crate) fn sonar_material(
         &self,
         server: &AssetServer,
-        inputs: &std::collections::BTreeMap<String, MaterialDefinition>,
-    ) -> Result<Option<super::native_sonar::SonarMaterial>, String> {
+    ) -> Result<super::native_sonar::SonarMaterial, String> {
         use super::native_sonar::{SonarMaterial, SonarProgram};
-        let Some(name) = self.thermal_material() else {
-            return Ok(None);
-        };
-        let source = inputs
-            .get(name)
-            .ok_or_else(|| format!("Load required original thermalMaterial {name}"))?;
+        let source = self;
         let program = match source.technique_set.as_str() {
             "mc_sw4_3d_thermal_w9wzw265" => SonarProgram::Thermal,
             "mc_sw4_3d_thermal_char_17f49w63" => SonarProgram::ThermalChar,
             other => {
                 return Err(format!(
-                    "Port original MMS thermal shader {other} before binding {name}"
+                    "Port original MMS thermal shader {other} before binding"
                 ));
             }
         };
         let emissive = source.constant_hash("Emissive_Amount", 2875883048)?;
         let detail = source.constant_hash("Detail_Amount", 871442466)?;
-        Ok(Some(SonarMaterial {
+        Ok(SonarMaterial {
             program,
             constant: Vec4::new(emissive.x, detail.x, 0., 0.),
             textures: vec![
@@ -149,7 +144,7 @@ impl MaterialDefinition {
                 source.texture_key(server, "Thermal_Gradient", "colorMap", Some(414530162))?,
             ],
             state: source.state_bits_for(3, "disabled")?,
-        }))
+        })
     }
 
     pub(crate) fn technique_set(&self) -> &str {
@@ -221,6 +216,113 @@ impl MaterialDefinition {
                 })
     }
 
+    fn map_material(
+        &self,
+        program: &super::native_map::Program,
+        server: &AssetServer,
+        lightmap: Option<Handle<Image>>,
+        probe: Handle<Image>,
+        model: bool,
+    ) -> Result<(Box<super::native_map::MapMaterial>, NativeWorldState), String> {
+        use super::native_map::{Constants, MapMaterial};
+        let mut layout = program.layout;
+        let family = self.technique_set();
+        if program.textures.len() > if model { 8 } else { 10 }
+            || program.constants.len() > 32
+            || layout.uv > 3
+            || layout.transforms > layout.uv.min(2)
+            || layout.depth && layout.lighting
+            || layout.script && layout.matrices
+            || !family
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return Err(format!("Invalid native shader layout for {family}"));
+        }
+        let slot = if self.camera_region.starts_with("emissive") {
+            3
+        } else {
+            4
+        };
+        let alpha = self
+            .state_bits_entry
+            .get(slot)
+            .and_then(|&i| self.state_bits.get(i as usize))
+            .map(|state| state.alpha_test.as_str())
+            .filter(|&alpha| matches!(alpha, "gt0" | "ge128" | "disabled"))
+            .ok_or_else(|| format!("{family} requires a supported alpha test in slot {slot}"))?;
+        let state = self.state_bits_for(slot, alpha)?;
+        let mut constants = Constants {
+            alpha_test: Vec4::X * f32::from(state.alpha_cutoff),
+            ..default()
+        };
+        let hash = |name: &str| {
+            name.bytes()
+                .fold(0u32, |h, c| h.wrapping_mul(33) ^ u32::from(c | 32))
+        };
+        for (values, bindings) in constants.values.iter_mut().zip(&program.constants) {
+            for binding in bindings {
+                let name = &binding.name;
+                let key = hash(name);
+                let value = self
+                    .constants
+                    .iter()
+                    .find(|c| {
+                        c.name_hash == Some(key)
+                            || c.name
+                                .as_ref()
+                                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                    })
+                    .ok_or_else(|| format!("Missing {family} shader constant {name}"))?;
+                if !(1..=4).contains(&binding.width) || binding.offset > 4 - binding.width {
+                    return Err(format!("Invalid {family} constant range for {name}"));
+                }
+                for i in 0..binding.width {
+                    values[binding.offset + i] = value.literal[i];
+                }
+            }
+        }
+        let mut textures = Vec::with_capacity(program.textures.len() + usize::from(layout.probe));
+        for name in &program.textures {
+            if name == "lightmapSamplerSecondary" {
+                let image = lightmap
+                    .clone()
+                    .ok_or_else(|| format!("Missing {family} directional lightmap"))?;
+                textures.push((image, code_sampler(MipmapFilterMode::Nearest)));
+                continue;
+            }
+            let key = hash(name);
+            let texture = self
+                .textures
+                .iter()
+                .find(|t| {
+                    t.name_hash == Some(key)
+                        || t.name
+                            .as_ref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                })
+                .ok_or_else(|| format!("Missing {family} texture {name}"))?;
+            textures.push((
+                image(server, &texture.image),
+                texture.sampler_state.descriptor()?,
+            ));
+        }
+        layout.textures = textures.len() as u8;
+        if layout.probe {
+            textures.push((probe, code_sampler(MipmapFilterMode::Linear)));
+        }
+        let shader = server.load(format!("shaders/{family}.wesl"));
+        Ok((
+            Box::new(MapMaterial {
+                layout,
+                shader,
+                textures,
+                constants,
+            }),
+            state,
+        ))
+    }
+
     pub(crate) fn model(
         &self,
         server: &AssetServer,
@@ -232,6 +334,10 @@ impl MaterialDefinition {
         };
         let bind = || {
             let family = self.technique_set();
+            if let Some(program) = self.source_program.as_deref() {
+                let (material, state) = self.map_material(program, server, None, probe, true)?;
+                return Ok((NativeModelMaterial::Map(material), state));
+            }
             if matches!(
                 family,
                 "mc_sw4_3d_viewmodel_unlit_60466j88"
@@ -2979,7 +3085,9 @@ impl MaterialDefinition {
             } else {
                 "disabled"
             };
-            let state = self.lit_state_with_alpha(alpha_test)?;
+            // Cutout models can occupy a later camera region while retaining
+            // the same alpha test and depth writes as the opaque pass.
+            let state = self.world_state(alpha_test)?;
             let (color_map, color_sampler) = self.texture(server, "colorMap", "colorMap")?;
             if matches!(
                 family,
@@ -3146,6 +3254,11 @@ impl MaterialDefinition {
     ) -> Result<(NativeWorldMaterial, NativeWorldState), String> {
         let bind = || {
             let family = self.technique_set();
+            if let Some(program) = self.source_program.as_deref() {
+                let (material, state) =
+                    self.map_material(program, server, lightmap, probe, false)?;
+                return Ok((NativeWorldMaterial::Map(material), state));
+            }
             let unlit = match family {
                 "wpc_unlit_replace_4688792e" => Some(NativeUnlitProgram::Replace),
                 "wpc_unlit_add_8ez3wzw3" => Some(NativeUnlitProgram::Add),

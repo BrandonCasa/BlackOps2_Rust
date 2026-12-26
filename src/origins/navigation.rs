@@ -208,6 +208,10 @@ pub(crate) fn derive_zones(
             .collect();
         if owners.len() == 1 {
             zones.insert(node.index, owners.into_iter().next().unwrap());
+        } else if game.map != crate::maps::MapId::Origins {
+            // Exterior nodes stay outside the gameplay volume until their negotiation.
+            zones.insert(node.index, owners.into_iter().next()
+                .unwrap_or_else(|| ZoneId("zone.unassigned".into())));
         } else {
             unresolved.push(format!(
                 "{}:{}",

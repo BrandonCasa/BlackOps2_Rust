@@ -367,7 +367,7 @@ fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
         source: Option<ClipTrack>,
     }
     let models: Vec<Model> = super::read(&root.join("source-model-clips.json"));
-    for model in [
+    let origins = [
         "veh_t6_dlc_zm_robot_0",
         "veh_t6_dlc_zm_robot_1",
         "veh_t6_dlc_zm_robot_2",
@@ -380,7 +380,13 @@ fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
         "p6_anim_zm_barricade_board_04",
         "p6_anim_zm_barricade_board_05",
         "p6_anim_zm_barricade_board_06",
-    ] {
+    ];
+    let required: Vec<_> = if game.map == crate::maps::MapId::Origins {
+        origins.to_vec()
+    } else {
+        models.iter().filter(|m| !m.tracks.is_empty() && (m.model.starts_with("p6_anim_zm_") || m.model == "veh_t6_civ_bus_zombie")).map(|m|m.model.as_str()).collect()
+    };
+    for model in required {
         let source = models
             .iter()
             .find(|entry| entry.model == model)

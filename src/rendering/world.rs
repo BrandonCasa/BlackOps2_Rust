@@ -474,6 +474,8 @@ impl LoadedWorld {
         .unwrap_or_else(|error| panic!("Original water lighting: {error}"));
         commands.insert_resource(crate::native_fx::lighting::Source {
             primary: world.primary_lights,
+            sun: sun.diffuse_color.truncate(),
+            sun_index: world.sun_primary_light_index,
         });
         for image in water_lights.images() {
             images.entry(image.id()).or_insert_with(|| image.clone());

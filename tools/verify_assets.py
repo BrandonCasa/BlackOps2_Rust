@@ -1,4 +1,4 @@
-"""Check the runtime files in a fresh Origins export before publishing it."""
+"""Check the runtime files in a fresh Zombies export before publishing it."""
 import argparse
 import json
 from pathlib import Path
@@ -23,10 +23,26 @@ def verify(assets, reports, mpv):
         require(game[key])
     for path in game["additional_scenes"]:
         require(path)
-    for path in ("world_visibility.json", "model_export/veh_t6_dlc_mkiv_tank.collision.json",
-                 "source-attachments.json", "source-viewmodel-clips.json", "images/zm_tomb_lut_win.ktx2",
-                 "vision/zm_tomb.vision", "vision/zm_tomb_rain.vision", "vision/zm_tomb_snow.vision"):
+    key = read(assets / "map.json") if (assets / "map.json").is_file() else "origins"
+    from zombie_maps import MAPS
+    zone = MAPS[key][0]
+    for path in ("world_visibility.json", "source-attachments.json", "source-viewmodel-clips.json"):
         require(path)
+    if key == "origins":
+        for path in ("model_export/veh_t6_dlc_mkiv_tank.collision.json", "images/zm_tomb_lut_win.ktx2",
+                     "vision/zm_tomb.vision", "vision/zm_tomb_rain.vision", "vision/zm_tomb_snow.vision"):
+            require(path)
+    else:
+        for path in ("stations.json", "pack_camos.json", "path_endpoints.json", "fx_catalog.json",
+                     "fx_shaders.json", "native_fx_source.wesl"):
+            require(path)
+        if not game["access"]["spawners"] or not game["access"]["spawns"] or not game["content"]["barriers"]:
+            raise ValueError(f"Missing native admission or barricade data for {key}")
+        for camo in read(assets / "pack_camos.json").values():
+            require("materials/" + camo["material"] + ".json")
+        for item in game["content"]["presentations"]:
+            if item.get("scene"):
+                require(item["scene"])
 
     weapons = read(assets / "weapons.json")
     for domain in (game["content"], weapons):
@@ -39,7 +55,11 @@ def verify(assets, reports, mpv):
 
     movies = read(assets / "cinematics.json")
     recordings = {sound["path"] for sound in read(assets / "audio.json")["sounds"]}
+    if not recordings:
+        raise ValueError(f"Missing {key} sound banks")
     for movie in movies.values():
+        if movie is None:
+            continue
         require(movie["video"])
         recordings.update(stem["path"] for stem in movie["stems"])
     for path in sorted(recordings):
@@ -59,7 +79,8 @@ def verify(assets, reports, mpv):
         require(f"model_export/{scene['model']}.native_model")
         clips.update(track["animation_path"] for track in scene["tracks"] if track["animation_path"])
     hands = read(assets / "source-hands.json")
-    if not actors or not hands.get("dempsey") or not clips:
+    characters = ("dempsey", "nikolai", "richtofen", "takeo") if key == "origins" else ("engineer", "oldman", "reporter", "farmgirl")
+    if not actors or not all(hands.get(c) for c in characters) or not clips:
         raise ValueError("Incomplete actor, hand or animation bindings")
     for bindings in hands.values():
         clips.update(bindings.values())
@@ -76,9 +97,24 @@ def verify(assets, reports, mpv):
         require(clip)
 
     world = read(assets / "world.json")
+    if world["baseName"] != zone:
+        raise ValueError(f"Unexpected world {world['baseName']}, expected {zone}")
+    if key != "origins":
+        available = {w["id"] for w in weapons["weapons"]}
+        required = set(read(assets / "stations.json")["weapons"]) | {"weapon.m1911_zm"}
+        required.update(i["action"]["weapon"] for i in game["content"]["interactions"]
+                        if i["action"]["kind"] == "weapon")
+        if required - available:
+            raise ValueError(f"Unavailable map weapons: {sorted(required - available)}")
     for field in ("vertexFile", "vertexDataFile0", "vertexDataFile1", "indexFile",
-                  "modelVertexLightingFile", "lightGridCoefficientsFile"):
+                  "lightGridCoefficientsFile"):
         require(world[field])
+    lighting = assets / world["modelVertexLightingFile"]
+    expected = max((slot["byteOffset"] + slot["vertexCount"] * 4
+                    for model in world["staticModels"] for slot in model["vertexLighting"]
+                    if slot["vertexCount"]), default=0)
+    if not lighting.is_file() or lighting.stat().st_size < expected:
+        raise ValueError(f"Incomplete model lighting, expected at least {expected} bytes in {lighting}")
     require(f"model_export/{world['sky']['model']}.native_model")
     materials = {surface["materialFile"] for surface in world["surfaces"]}
     for model in world["modelGeometry"].values():

@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$GameDir = (Join-Path ${env:ProgramFiles(x86)} 'Steam/steamapps/common/Call of Duty Black Ops II'),
+    [string[]]$Map = @('origins'),
     [switch]$SkipOat,
     [switch]$GameplayOnly
 )
@@ -21,20 +22,53 @@ function Copy-GameplayAssets($Destination) {
         Copy-Item -LiteralPath (Join-Path $authored $name) -Destination $Destination -Recurse -Force
     }
 }
-if ($GameplayOnly) { Copy-GameplayAssets $runtime; return }
+$definitions = [ordered]@{
+    origins = @{ Zone = 'zm_tomb'; Dlc = 4; Bank = 'tomb' }
+    dierise = @{ Zone = 'zm_highrise'; Dlc = 1; Bank = 'highrise' }
+    buried = @{ Zone = 'zm_buried'; Dlc = 3; Bank = 'buried' }
+    tranzit = @{ Zone = 'zm_transit'; Bank = 'classic_transit' }
+}
+$requested = @($Map -split ',' | ForEach-Object { $_.ToLowerInvariant().Replace(' ', '') -replace '^transit$', 'tranzit' })
+foreach ($key in $requested) {
+    if (!$definitions.Contains($key) -and $key -ne 'all') { throw "Unknown map '$key'. Choose origins, tranzit, dierise, buried or all." }
+}
+$selected = @($definitions.Keys | Where-Object { $_ -in $requested -or 'all' -in $requested })
+if ($GameplayOnly) {
+    if ('origins' -in $selected) { Copy-GameplayAssets $runtime }
+    foreach ($key in $selected | Where-Object { $_ -ne 'origins' }) {
+        $assets = Join-Path $runtime "levels/$key"
+        if (!(Test-Path "$assets/path_endpoints.json")) { throw "Export $key once before refreshing gameplay." }
+        & "$tools/python-3.13.9/tools/python.exe" -E -s -u "$PSScriptRoot/map_gameplay.py" --map $key --assets $assets
+        if ($LASTEXITCODE -ne 0) { throw "Gameplay refresh failed for $key." }
+    }
+    return
+}
 
-$zones = 'code_post_gfx_zm', 'common_zm', 'patch_zm', 'zm_tomb', 'zm_tomb_patch'
-$required = @($zones + 'dlc4_load_zm' | ForEach-Object { "zone/all/$_.ff" })
-$required += 'zone/english/en_zm_tomb.ff', 'zone/all/base.ipak', 'zone/all/zm.ipak', 'zone/all/dlczm4.ipak',
-    'zone/all/patch_zm.ipak', 'sound/zmb_tomb.all.sabl', 'sound/zmb_tomb.english.sabs',
-    'video/zm_tomb_load.webm', 'video/zm_tomb_ee.webm'
+$shared = 'code_post_gfx_zm', 'common_zm', 'patch_zm'
+$required = @($shared | ForEach-Object { "zone/all/$_.ff" })
+$required += 'zone/all/base.ipak', 'zone/all/zm.ipak', 'zone/all/patch_zm.ipak'
+foreach ($key in $selected) {
+    $def = $definitions[$key]
+    $name = $def.Zone
+    $required += "zone/all/$name.ff", "zone/all/$($name)_patch.ff", "zone/english/en_$name.ff",
+        "sound/zmb_$($def.Bank).all.sabl", "sound/zmb_$($def.Bank).english.sabs"
+    if ($def.Dlc) {
+        $required += "zone/all/dlc$($def.Dlc)_load_zm.ff", "zone/all/dlczm$($def.Dlc).ipak", "video/$($name)_load.webm"
+    }
+    if ($key -eq 'origins') { $required += 'video/zm_tomb_ee.webm' }
+    if ($key -in 'tranzit','buried') { $required += "zone/all/so_zclassic_$name.ff" }
+    if ($key -eq 'tranzit') {
+        foreach ($part in 'bridge','busstation','cornfield','diner','farm','forest','forest2','labs','powerstation','town','tunnel') {
+            $required += "zone/all/zm_transit_gump_$part.ff"
+        }
+    }
+}
 $missing = $required | Where-Object { !(Test-Path -LiteralPath (Join-Path $GameDir $_) -PathType Leaf) }
 if ($missing) {
-    throw "Point -GameDir at the English BO2 Zombies installation with Apocalypse. Missing under ${GameDir}: $($missing -join ', ')"
+    throw "Point -GameDir at the English BO2 Zombies installation with the selected maps. Missing under ${GameDir}: $($missing -join ', ')"
 }
 $steam = (Resolve-Path -LiteralPath $GameDir).Path
 $zone = Join-Path $steam 'zone/all'
-$map = Join-Path $zone 'zm_tomb.ff'
 foreach ($directory in $tools, $reports) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
 
 function Get-VerifiedFile($Name, $Url, $Hash) {
@@ -108,83 +142,119 @@ if (!(Test-Path -LiteralPath $ktx)) {
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $ktx)) { throw 'KTX SDK extraction failed.' }
 }
 
-# Build in an empty directory so a previous export cannot hide missing dependencies.
+$library = $runtime
+$reportRoot = $reports
 $extracted = Join-Path $target 'extracted'
-$stage = Join-Path $extracted ([IO.Path]::GetRandomFileName())
-$assets = Join-Path $stage 'assets'
 $oat = Join-Path $extracted 'oat'
-$oldPath = $env:PATH
-try {
-    $env:PATH = "$node;$oldPath"
-    Copy-GameplayAssets $assets
-    if (!$SkipOat) {
-        Write-Host 'Extracting models, animations, FX and shaders'
-        $oatLog = Join-Path $reports 'oat-assets.log'
-        $files = $zones | ForEach-Object { Join-Path $zone "$_.ff" }
-        # The native readers below own the complete mip chains and cross-bank audio.
-        & $unlinker --no-color --load "$zone/code_post_gfx_zm.ff" --exclude-assets image,soundbank --model-format GLB --image-format DDS --output-folder "$oat/?zone?" --search-path $zone @files *> $oatLog
-        if ($LASTEXITCODE -ne 0 -or !(Select-String -LiteralPath $oatLog -Pattern 'Finished with .* 0 errors') -or
-            (Select-String -LiteralPath $oatLog -Pattern '^ERROR:')) { throw "OAT extraction failed. See $oatLog" }
+$exported = @{}
+foreach ($key in $selected) {
+    $name = $definitions[$key].Zone
+    $zoneFile = Join-Path $zone "$name.ff"
+    $runtime = $library
+    $reports = $reportRoot
+    if ($key -ne 'origins') {
+        $runtime = Join-Path $library "levels/$key"
+        $reports = Join-Path $reportRoot $key
+        New-Item -ItemType Directory -Path $reports -Force | Out-Null
     }
-    foreach ($name in $zones) {
-        Copy-Item -LiteralPath "$oat/$name/model_export" -Destination $assets -Recurse -Force
+    $zones = @($shared) + $name
+    if ($key -eq 'tranzit') {
+        $zones += @(Get-ChildItem -LiteralPath $zone -Filter 'zm_transit_gump_*.ff' -File |
+            Where-Object BaseName -NotMatch '_prealloc_' | Sort-Object BaseName | ForEach-Object BaseName)
     }
-    New-Item -ItemType Directory -Path "$assets/cinematics" | Out-Null
-    foreach ($movie in 'zm_tomb_load', 'zm_tomb_ee') {
-        Copy-Item -LiteralPath "$steam/video/$movie.webm" -Destination "$assets/cinematics"
-    }
-    Invoke-Exporter export_audio @('--tool', $external, '--game', $steam, '--out', $assets)
-    Invoke-Exporter export_world_inputs @($assets, $external, $map, $reports)
+    if ($key -in 'tranzit','buried') { $zones += "so_zclassic_$name" }
+    $zones += "$($name)_patch"
 
-    Write-Host 'Exporting collision'
-    $work = Join-Path $stage 'origins-collision-work'
-    $output = Join-Path $stage 'origins-collision'
-    $collisionLog = Join-Path $reports 'external-collision.log'
-    $collisionArgs = @('-E', '-s', '-m', 'scripts.cod', 'export', 'zm_tomb', '--game', 'bo2', '--game-dir', "bo2=$steam",
-        '--zone', $zone, '--search', $zone, '--out', $output, '--work', $work, '--keep-work', '--collision-only')
-    Push-Location $external
+    # Build in an empty directory so a previous export cannot hide missing dependencies.
+    $stage = Join-Path $extracted ([IO.Path]::GetRandomFileName())
+    $assets = Join-Path $stage 'assets'
+    $oldPath = $env:PATH
     try {
-        & $python @collisionArgs *> $collisionLog
-        # The pinned Windows exporter writes entities under ents but looks under gw.
-        $entities = 'maps/mp/zm_tomb.d3dbsp.ents'
-        if ($LASTEXITCODE -ne 0 -and (Test-Path -LiteralPath "$work/ents/$entities") -and
-            (Select-String -LiteralPath $collisionLog -SimpleMatch "no entity lump")) {
-            Copy-Item -LiteralPath "$work/ents/$entities" -Destination "$work/gw/$entities"
-            & $python @collisionArgs *>> $collisionLog
+        $env:PATH = "$node;$oldPath"
+        New-Item -ItemType Directory -Path $assets -Force | Out-Null
+        if ($key -eq 'origins') { Copy-GameplayAssets $assets }
+        if (!$SkipOat) {
+            Write-Host 'Extracting models, animations, FX and shaders'
+            $oatLog = Join-Path $reports 'oat-assets.log'
+            $files = $zones | Where-Object { !$exported[$_] } | ForEach-Object { Join-Path $zone "$_.ff" }
+            # The native readers below own the complete mip chains and cross-bank audio.
+            & $unlinker --no-color --load "$zone/code_post_gfx_zm.ff" --exclude-assets image,soundbank --model-format GLB --image-format DDS --output-folder "$oat/?zone?" --search-path $zone @files *> $oatLog
+            if ($LASTEXITCODE -ne 0 -or !(Select-String -LiteralPath $oatLog -Pattern 'Finished with .* 0 errors') -or
+                (Select-String -LiteralPath $oatLog -Pattern '^ERROR:')) { throw "OAT extraction failed. See $oatLog" }
         }
-        if ($LASTEXITCODE -ne 0) { throw "Collision export failed. See $collisionLog" }
-    } finally { Pop-Location }
+        foreach ($file in $zones) {
+            $exported[$file] = $true
+            $models = Join-Path $oat "$file/model_export"
+            if (Test-Path -LiteralPath $models) {
+                Copy-Item -LiteralPath $models -Destination $assets -Recurse -Force
+            }
+        }
+        if ($key -eq 'origins') {
+            New-Item -ItemType Directory -Path "$assets/cinematics" | Out-Null
+            foreach ($movie in 'zm_tomb_load', 'zm_tomb_ee') {
+                Copy-Item -LiteralPath "$steam/video/$movie.webm" -Destination "$assets/cinematics"
+            }
+            Invoke-Exporter export_audio @('--tool', $external, '--game', $steam, '--out', $assets)
+        } else {
+            Invoke-Exporter map_fx @('--zone', $zoneFile, '--tool', $external, '--assets', $assets, '--oat', $oat, '--reports', $reports)
+        }
+        Invoke-Exporter export_world_inputs @($assets, $external, $zoneFile, $reports)
 
-    $collision = Join-Path $output 'assets/collision.glb'
-    Copy-Item -LiteralPath $collision -Destination $assets
-    Copy-Item -LiteralPath "$work/clip/maps/mp/zm_tomb.d3dbsp.clipmap.json" -Destination "$assets/clipmap.json"
-    & $gltfCli dequantize $collision "$assets/collision-bevy.glb" --pattern '_SURFACE' *> "$reports/collision-bevy.log"
-    if ($LASTEXITCODE -ne 0) { throw "Collision conversion failed. See $reports/collision-bevy.log" }
+        Write-Host 'Exporting collision'
+        $work = Join-Path $stage 'collision-work'
+        $output = Join-Path $stage 'collision'
+        $collisionLog = Join-Path $reports 'external-collision.log'
+        $collisionArgs = @('-E', '-s', '-m', 'scripts.cod', 'export', $name, '--game', 'bo2', '--game-dir', "bo2=$steam",
+            '--zone', $zone, '--search', $zone, '--out', $output, '--work', $work, '--keep-work', '--collision-only')
+        Push-Location $external
+        try {
+            & $python @collisionArgs *> $collisionLog
+            # The pinned Windows exporter writes entities under ents but looks under gw.
+            $entities = "maps/mp/$name.d3dbsp.ents"
+            if ($LASTEXITCODE -ne 0 -and (Test-Path -LiteralPath "$work/ents/$entities") -and
+                (Select-String -LiteralPath $collisionLog -SimpleMatch "no entity lump")) {
+                Copy-Item -LiteralPath "$work/ents/$entities" -Destination "$work/gw/$entities"
+                & $python @collisionArgs *>> $collisionLog
+            }
+            if ($LASTEXITCODE -ne 0) { throw "Collision export failed. See $collisionLog" }
+        } finally { Pop-Location }
 
-    Invoke-Exporter export_world @($assets, $external, $zone)
-    Invoke-Exporter export_animations @(
-        '--zone', $map, '--base', "$oat/common_zm", '--oat', "$oat/zm_tomb",
-        '--overlay', "$oat/patch_zm", '--overlay', "$oat/zm_tomb_patch",
-        '--tool', $external, '--out', $assets, '--game-definition', "$assets/game.json",
-        '--report', "$reports/full-animation-coverage.json"
-    )
-    Invoke-Exporter strip_native_rig_materials @('--assets', $assets, '--report', "$reports/native-rig-material-removal.json")
-    Invoke-Exporter repack_ktx2 @('--assets', $assets, '--library', $ktx, '--report', "$reports/ktx2-repack.json")
-    Invoke-Exporter export_fx @('--assets', $assets, '--oat', $oat, '--reports', $reports)
-    Invoke-Exporter verify_assets @('--assets', $assets, '--reports', $reports, '--mpv', "$tools/mpv/mpv.exe")
+        $collision = Join-Path $output 'assets/collision.glb'
+        Copy-Item -LiteralPath $collision -Destination $assets
+        Copy-Item -LiteralPath "$work/clip/maps/mp/$name.d3dbsp.clipmap.json" -Destination "$assets/clipmap.json"
+        & $gltfCli dequantize $collision "$assets/collision-bevy.glb" --pattern '_SURFACE' *> "$reports/collision-bevy.log"
+        if ($LASTEXITCODE -ne 0) { throw "Collision conversion failed. See $reports/collision-bevy.log" }
 
-    if (Test-Path -LiteralPath $runtime) {
-        # Keep unrelated files in an existing asset root.
-        Get-ChildItem -LiteralPath $assets | Copy-Item -Destination $runtime -Recurse -Force
-    } else {
-        Move-Item -LiteralPath $assets -Destination $runtime
-    }
-    Write-Host "Verified Origins assets staged in $runtime. See $reports/asset-coverage.json"
-} finally {
-    $env:PATH = $oldPath
-    if (Test-Path -LiteralPath $stage) {
-        $resolved = (Resolve-Path -LiteralPath $stage).Path
-        if ((Split-Path $resolved -Parent) -ne $extracted) { throw "Unexpected staging path $resolved" }
-        Remove-Item -LiteralPath $resolved -Recurse -Force
+        Invoke-Exporter export_world @($assets, $external, $zoneFile)
+        $animationArgs = @('--zone', $zoneFile, '--base', "$oat/common_zm", '--oat', "$oat/$name",
+            '--overlay', "$oat/patch_zm", '--tool', $external, '--out', $assets, '--report', "$reports/full-animation-coverage.json")
+        if ($key -in 'tranzit','buried') { $animationArgs += '--overlay', "$oat/so_zclassic_$name" }
+        $animationArgs += '--overlay', "$oat/$($name)_patch"
+        if ($key -eq 'origins') { $animationArgs += '--game-definition', "$assets/game.json" }
+        Invoke-Exporter export_animations $animationArgs
+        if ($key -ne 'origins') {
+            Invoke-Exporter map_gameplay @('--map', $key, '--assets', $assets)
+            Invoke-Exporter map_audio @('--zone', $zoneFile, '--tool', $external, '--game', $steam, '--assets', $assets, '--reports', $reports, '--oat', $oat)
+        }
+        Invoke-Exporter strip_native_rig_materials @('--assets', $assets, '--report', "$reports/native-rig-material-removal.json")
+        Invoke-Exporter repack_ktx2 @('--assets', $assets, '--library', $ktx, '--report', "$reports/ktx2-repack.json")
+        Invoke-Exporter export_fx @('--assets', $assets, '--oat', $oat, '--reports', $reports)
+        Invoke-Exporter verify_assets @('--assets', $assets, '--reports', $reports, '--mpv', "$tools/mpv/mpv.exe")
+
+        if (Test-Path -LiteralPath $runtime) {
+            # Keep unrelated files in an existing asset root.
+            Get-ChildItem -LiteralPath $assets | Copy-Item -Destination $runtime -Recurse -Force
+        } else {
+            New-Item -ItemType Directory -Path (Split-Path $runtime -Parent) -Force | Out-Null
+            Move-Item -LiteralPath $assets -Destination $runtime
+        }
+        Write-Host "Verified $key assets staged in $runtime. See $reports/asset-coverage.json"
+    } finally {
+        $env:PATH = $oldPath
+        if (Test-Path -LiteralPath $stage) {
+            $resolved = (Resolve-Path -LiteralPath $stage).Path
+            if ((Split-Path $resolved -Parent) -ne $extracted) { throw "Unexpected staging path $resolved" }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
     }
 }

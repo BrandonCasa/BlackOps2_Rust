@@ -194,7 +194,7 @@ impl LoadedSky {
             index_count: self.index_count,
             session: None,
             rotation_tick: 0,
-            rotation_degrees: 360.,
+            rotation_degrees: 0.,
         });
         image
     }
@@ -242,6 +242,7 @@ fn advance_rotation(degrees: &mut f32, ticks: u32) {
 
 fn update_rotation(
     sky: Option<ResMut<NativeSky>>,
+    map: Option<Res<crate::maps::MapId>>,
     session: Res<crate::session::SessionId>,
     clock: Res<crate::session::SessionClock>,
     time: Res<Time<Virtual>>,
@@ -249,6 +250,9 @@ fn update_rotation(
     let Some(mut sky) = sky else {
         return;
     };
+    if map.as_deref() != Some(&crate::maps::MapId::Origins) {
+        return;
+    }
     let tick = clock.milliseconds(&time) as u32 / 100 + 1;
     if sky.session == Some(*session) && sky.rotation_tick == tick {
         return;

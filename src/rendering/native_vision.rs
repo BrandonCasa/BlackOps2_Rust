@@ -2,36 +2,84 @@ use super::native_film::{NativeFilmControls, NativeFilmSettings};
 use crate::{
     assets::LaunchOptions,
     environment::weather::{Weather, WeatherKind},
+    maps::{MapId, Power},
     session::{SessionClock, SessionId},
 };
 use bevy::{image::ImageLoaderSettings, prelude::*};
 use std::path::Path;
 
-const SOURCE_FILES: [&str; 3] = [
-    "vision/zm_tomb.vision",
-    "vision/zm_tomb_rain.vision",
-    "vision/zm_tomb_snow.vision",
+const TRANSIT: [&str; 13] = [
+    "base",
+    "cornfield",
+    "depot_ext",
+    "depot_int",
+    "diner_ext",
+    "diner_int",
+    "farm_ext",
+    "farm_int",
+    "power_ext",
+    "power_int",
+    "town_ext",
+    "town_int",
+    "tunnel",
 ];
-const TRANSITION_MS: i32 = 1000;
 
-struct VisionSources([NativeFilmControls; 3]);
+struct VisionSources(Vec<NativeFilmControls>);
 impl VisionSources {
-    fn load(root: &Path) -> Self {
-        Self(SOURCE_FILES.map(|name| {
-            let path = root.join(name);
+    fn load(root: &Path, map: MapId) -> Self {
+        let read = |name: &str| {
+            let path = root.join("vision").join(format!("{name}.vision"));
             let source = std::fs::read_to_string(&path).unwrap_or_else(|error| {
                 panic!("Required original vision {}: {error}", path.display())
             });
             NativeFilmControls::parse_source(&source)
                 .unwrap_or_else(|error| panic!("Original vision {}: {error}", path.display()))
-        }))
+        };
+        Self(match map {
+            MapId::Origins => ["zm_tomb", "zm_tomb_rain", "zm_tomb_snow"].map(read).into(),
+            MapId::DieRise => ["zm_highrise_off", "zm_highrise_on"].map(read).into(),
+            MapId::Buried => vec![read("zm_buried")],
+            MapId::TranZit => TRANSIT
+                .into_iter()
+                .flat_map(|district| {
+                    ["off", "on"].map(|power| read(&format!("zm_transit_{district}_{power}")))
+                })
+                .collect(),
+        })
     }
-    fn controls(&self, kind: WeatherKind) -> NativeFilmControls {
-        self.0[match kind {
-            WeatherKind::Clear => 0,
-            WeatherKind::Rain => 1,
-            WeatherKind::Snow => 2,
-        }]
+    fn controls(&self, index: usize) -> NativeFilmControls {
+        self.0[index]
+    }
+}
+
+fn selection(
+    map: MapId,
+    weather: Option<&Weather>,
+    power: Option<&Power>,
+    script_id: u32,
+) -> (usize, i32) {
+    let powered = usize::from(power.is_some_and(|p| p.on));
+    match map {
+        MapId::Origins => (
+            match weather.expect("Origins weather").vision {
+                WeatherKind::Clear => 0,
+                WeatherKind::Rain => 1,
+                WeatherKind::Snow => 2,
+            },
+            1000,
+        ),
+        // Both highrise fog groups share the two installed power grades.
+        MapId::DieRise => (powered, 2000),
+        MapId::Buried => (0, 2000),
+        MapId::TranZit => {
+            let (district, duration) = match script_id {
+                0..=12 => (script_id, 2000),
+                501 | 510 => (script_id - 500, 5000),
+                502 | 504 | 506 | 508 => (script_id - 500, 8000),
+                id => panic!("Unregistered TranZit fog script ID {id}"),
+            };
+            (district as usize * 2 + powered, duration)
+        }
     }
 }
 
@@ -40,6 +88,7 @@ struct Transition {
     from: NativeFilmControls,
     began: i32,
     sampled: i32,
+    duration: i32,
 }
 
 #[derive(Resource)]
@@ -47,14 +96,14 @@ pub(crate) struct NativeVision {
     sources: VisionSources,
     pub settings: NativeFilmSettings,
     pub lut: Handle<Image>,
-    selected: WeatherKind,
+    selected: usize,
     session: SessionId,
     transition: Option<Transition>,
 }
 impl NativeVision {
     fn new(
         sources: VisionSources,
-        selected: WeatherKind,
+        selected: usize,
         session: SessionId,
         lut: Handle<Image>,
     ) -> Self {
@@ -67,14 +116,14 @@ impl NativeVision {
             transition: None,
         }
     }
-    fn needs_update(&self, selected: WeatherKind, session: SessionId, now: i32) -> bool {
+    fn needs_update(&self, selected: usize, session: SessionId, now: i32) -> bool {
         self.session != session
             || self.selected != selected
             || self
                 .transition
                 .is_some_and(|transition| transition.sampled != now)
     }
-    fn advance(&mut self, selected: WeatherKind, session: SessionId, now: i32) {
+    fn advance(&mut self, selected: usize, duration: i32, session: SessionId, now: i32) {
         if self.session != session
             || self
                 .transition
@@ -88,11 +137,11 @@ impl NativeVision {
         }
         if let Some(transition) = &mut self.transition {
             let elapsed = now - transition.began;
-            if elapsed >= TRANSITION_MS {
+            if elapsed >= transition.duration {
                 self.settings.controls = self.sources.controls(self.selected);
                 self.transition = None;
             } else {
-                let fraction = elapsed as f32 / TRANSITION_MS as f32;
+                let fraction = elapsed as f32 / transition.duration as f32;
                 let weight = (fraction * std::f32::consts::PI * 0.5).sin();
                 self.settings.controls = transition
                     .from
@@ -105,6 +154,7 @@ impl NativeVision {
                 from: self.settings.controls,
                 began: now,
                 sampled: now,
+                duration,
             });
             self.selected = selected;
         }
@@ -118,7 +168,9 @@ impl Plugin for NativeVisionPlugin {
         app.add_systems(Update, load_vision.run_if(resource_added::<LaunchOptions>))
             .add_systems(
                 PostUpdate,
-                update_vision.run_if(resource_exists::<NativeVision>),
+                update_vision
+                    .after(super::source_camera_constants)
+                    .run_if(resource_exists::<NativeVision>),
             );
     }
 }
@@ -126,27 +178,44 @@ fn load_vision(
     mut commands: Commands,
     options: Res<LaunchOptions>,
     server: Res<AssetServer>,
-    weather: Res<Weather>,
+    map: Res<MapId>,
+    weather: Option<Res<Weather>>,
+    power: Option<Res<Power>>,
     session: Res<SessionId>,
 ) {
-    let sources = VisionSources::load(&options.asset_root);
+    let sources = VisionSources::load(&options.asset_root, *map);
+    let (selected, _) = selection(*map, weather.as_deref(), power.as_deref(), 0);
+    let lut_file = match *map {
+        MapId::Origins => "images/zm_tomb_lut_win.ktx2",
+        MapId::TranZit => "images/zm_lut_win.ktx2",
+        MapId::DieRise => "images/zm_highrise_lut_win.ktx2",
+        MapId::Buried => "images/zm_buried_lut_win.ktx2",
+    };
     let lut = server
         .load_builder()
         .with_settings(|settings: &mut ImageLoaderSettings| {
             settings.is_srgb = false;
         })
-        .load("images/zm_tomb_lut_win.ktx2");
-    commands.insert_resource(NativeVision::new(sources, weather.vision, *session, lut));
+        .load(lut_file);
+    commands.insert_resource(NativeVision::new(sources, selected, *session, lut));
 }
 fn update_vision(
     mut vision: ResMut<NativeVision>,
-    weather: Res<Weather>,
+    map: Res<MapId>,
+    weather: Option<Res<Weather>>,
+    power: Option<Res<Power>>,
+    cameras: Query<(&Camera, &super::fog::CameraFog), With<super::GameCamera>>,
     clock: Res<SessionClock>,
     session: Res<SessionId>,
     time: Res<Time<Virtual>>,
 ) {
     let now = clock.milliseconds(&time);
-    if vision.needs_update(weather.vision, *session, now) {
-        vision.advance(weather.vision, *session, now);
+    let script_id = cameras
+        .iter()
+        .find(|(camera, _)| camera.is_active)
+        .map_or(0, |(_, fog)| fog.script_id());
+    let (selected, duration) = selection(*map, weather.as_deref(), power.as_deref(), script_id);
+    if vision.needs_update(selected, *session, now) {
+        vision.advance(selected, duration, *session, now);
     }
 }

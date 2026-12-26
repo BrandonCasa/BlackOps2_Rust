@@ -248,7 +248,7 @@ fn spawn_viewmodels(
             else {
                 continue;
             };
-            let character = ["dempsey", "nikolai", "richtofen", "takeo"][session.character];
+            let character = definition.map.characters()[session.character];
             let arms =
                 crate::assets::native_scene(&definition, &format!("c_zom_{character}_viewhands"));
             let root = commands

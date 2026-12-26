@@ -109,11 +109,8 @@ fn spawn_player(
     let (spawn, yaw, pitch) = (definition.spawn, definition.yaw, 0.);
     let height = definition.tuning.standing_height;
     let mut inventory = crate::weapons::WeaponInventory::default();
-    if let Some(weapon) = definition
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.c96_zm")
+    let starter = if definition.map == crate::maps::MapId::Origins { "weapon.c96_zm" } else { "weapon.m1911_zm" };
+    if let Some(weapon) = definition.content.weapons.iter().find(|w| w.id.0 == starter)
     {
         let _ = inventory.grant(weapon);
         inventory.equip_new(weapon);

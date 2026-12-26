@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, atomic::Ordering},
 };
+mod ambient;
 mod dialogue;
 mod gameplay;
 mod master;
@@ -269,11 +270,14 @@ pub struct AudioDefinition {
     pub character: usize,
     pub absent: BTreeSet<String>,
     pub contexts: BTreeMap<u32, u32>,
+    pub(crate) stance: Option<[u32; 4]>,
     pub footsteps: Vec<[Option<String>; 7]>,
     pub water: WaterDefinition,
     pub room_contexts: BTreeMap<String, BTreeMap<u32, u32>>,
     pub ducks: BTreeMap<u32, DuckProfile>,
     pub rooms: BTreeMap<String, RoomDefinition>,
+    pub(crate) ambient: BTreeMap<String, ambient::Package>,
+    pub(crate) default_room: String,
     pub master: Option<MasterDefinition>,
 }
 impl AudioDefinition {
@@ -1114,6 +1118,7 @@ impl Plugin for GameAudioPlugin {
         );
         app.add_systems(OnEnter(GameState::MainMenu), stop);
         app.add_systems(OnEnter(GameState::Ending), stop);
+        ambient::install(app);
         gameplay::install(app);
         dialogue::install(app);
         narrative::install(app);
@@ -1160,10 +1165,11 @@ fn play(
     transforms: TransformHelper,
     mut mixer: ResMut<Mixer>,
     mut subtitle: ResMut<Subtitle>,
-    (music, generators, weather): (
+    (music, generators, weather, players): (
         Res<MusicOverride>,
         Res<crate::generators::Generators>,
         Res<crate::environment::weather::Weather>,
+        Query<&crate::player::Player>,
     ),
     mut events: MessageWriter<PlaybackEvent>,
     mut lifetimes: ResMut<Lifetimes>,
@@ -1187,6 +1193,20 @@ fn play(
         return;
     }
     let mut contexts = game.audio.contexts.clone();
+    if let Some([key, stand, crouch, prone]) = game.audio.stance
+        && let Ok(player) = players.single()
+    {
+        contexts.insert(
+            key,
+            if player.prone {
+                prone
+            } else if player.crouched {
+                crouch
+            } else {
+                stand
+            },
+        );
+    }
     if let Some(room) = game
         .audio
         .room_contexts
@@ -1545,6 +1565,7 @@ fn maintain(
     contents: Query<&crate::assets::WorldContents>,
     mut obstruction_frame: Local<u32>,
     mut scratch: Local<AudioFrameScratch>,
+    ambient: Res<ambient::Listener>,
 ) {
     let Some(game) = game else { return };
     *obstruction_frame = obstruction_frame.wrapping_add(1);
@@ -1598,6 +1619,9 @@ fn maintain(
                 })
             }),
     );
+    if matches!(**state, GameState::Playing | GameState::Paused) {
+        voices.extend(ambient.snapshot(listener, **state == GameState::Paused));
+    }
     ducks.update(
         &game.audio.ducks,
         voices,
