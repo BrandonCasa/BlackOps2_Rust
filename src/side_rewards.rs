@@ -281,7 +281,10 @@ fn medallions(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut state: ResMut<SideRewards>,
-    players: Query<&Transform, (With<Player>, Without<crate::buildables::Drone>)>,
+    players: Query<
+        (&Transform, &crate::life::Vitality),
+        (With<Player>, Without<crate::buildables::Drone>),
+    >,
     mut drones: Query<
         (
             Entity,
@@ -292,7 +295,7 @@ fn medallions(
         ),
         Without<Player>,
     >,
-    pickups: Query<(&crate::powerups::Pickup, &Transform), Without<crate::buildables::Drone>>,
+    pickups: crate::powerups::DronePickups,
     medallions: Query<(Entity, &Medallion)>,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
@@ -302,15 +305,15 @@ fn medallions(
     }
     for (entity, mut drone, pose, health, flight) in &mut drones {
         let Some(mut flight) = flight else {
-            let Ok(player) = players.get(drone.owner) else {
+            let Ok((player, owner)) = players.get(drone.owner) else {
                 continue;
             };
             if health.state() != crate::life::LifeState::ActorAlive
                 || !drone.can_collect_medallion()
-                || pickups.iter().any(|(pickup, pose)| {
-                    pickup.remaining > 0.
-                        && pose.translation.distance_squared(player.translation) < 12.7_f32.powi(2)
-                })
+                || pickups
+                    .in_range(player.translation, owner.state())
+                    .next()
+                    .is_some()
             {
                 continue;
             }

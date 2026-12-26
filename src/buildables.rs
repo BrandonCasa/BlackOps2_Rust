@@ -415,7 +415,7 @@ fn drones(
     input: Res<GameInput>,
     query: SpatialQuery,
     players: Query<(Entity, &Player, &Transform, &Vitality), Without<Drone>>,
-    pickups: Query<(Entity, &crate::powerups::Pickup, &Transform), Without<Drone>>,
+    pickups: crate::powerups::DronePickups,
     mut drones: Query<
         (
             Entity,
@@ -485,19 +485,13 @@ fn drones(
         }
         let retrieval = if drone.revive.is_none() && !drone.returning && drone.quest_goal.is_none()
         {
-            owner.and_then(|(_, _, p, _)| {
+            owner.and_then(|(_, _, p, health)| {
                 pickups
-                    .iter()
-                    .filter(|(_, drop, t)| {
-                        drop.remaining > 0.
-                            && t.translation.distance_squared(p.translation) < 12.7_f32.powi(2)
+                    .in_range(p.translation, health.state())
+                    .min_by(|(_, a), (_, b)| {
+                        a.distance_squared(p.translation)
+                            .total_cmp(&b.distance_squared(p.translation))
                     })
-                    .min_by(|(_, _, a), (_, _, b)| {
-                        a.translation
-                            .distance_squared(p.translation)
-                            .total_cmp(&b.translation.distance_squared(p.translation))
-                    })
-                    .map(|(id, _, p)| (id, p.translation))
             })
         } else {
             None
