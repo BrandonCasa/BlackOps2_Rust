@@ -2,15 +2,16 @@ use crate::{
     GameState,
     environment::support::{EnvironmentOwner, EnvironmentalHit, ShootableEnvironment},
     gameplay::{GameStep, SessionEntity},
-    input::GameInput,
-    interactions::InteractionFocus,
-    life::{LifeState, Vitality},
     player::Player,
-    weapons::{WeaponAction, WeaponInventory},
+    weapons::WeaponInventory,
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+mod lightning;
+pub(crate) use lightning::Relay;
+use lightning::RelayState;
+pub(crate) use lightning::relay;
 pub(super) mod source;
 #[derive(Resource, Default)]
 pub struct StaffPuzzles {
@@ -32,11 +33,8 @@ pub struct StaffPuzzles {
     fire_corpses: Vec<FireCorpse>,
     ignition: f32,
     ice_lock: f32,
-    notes: BTreeSet<String>,
     ringing: f32,
     latched: bool,
-    note_sounds: Vec<Entity>,
-    note_fx: Vec<Entity>,
     smoke_cleanup: f32,
     corpse_poll: f32,
     torch_cooldown: BTreeMap<u8, f32>,
@@ -53,22 +51,6 @@ pub struct StaffPuzzles {
     snow: f32,
     wind_cleanup: f32,
 }
-#[derive(Component)]
-struct PianoKey(String);
-#[derive(Component)]
-pub(crate) struct Relay(pub(crate) String);
-#[derive(Component)]
-pub(crate) struct RelayState {
-    base: Quat,
-    from: Quat,
-    to: Quat,
-    remaining: f32,
-    power: u8,
-    sound: Option<Entity>,
-    fx: Option<Entity>,
-}
-#[derive(Component)]
-pub(crate) struct PianoPlaying;
 #[derive(Component)]
 struct DelayedCue {
     alias: String,
@@ -183,7 +165,8 @@ impl Plugin for StaffPuzzlePlugin {
             )
             .add_systems(
                 FixedUpdate,
-                piano
+                (lightning::piano, lightning::power_relays)
+                    .chain()
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
@@ -309,61 +292,8 @@ fn setup(
             Visibility::Hidden,
         ));
     }
-    for (name, value) in [
-        ("bunker", 2),
-        ("tank_platform", 1),
-        ("start", 3),
-        ("elec", 1),
-        ("ruins", 3),
-        ("air", 0),
-        ("ice", 1),
-        ("village", 1),
-    ] {
-        puzzles.relays.insert(name.into(), value);
-    }
-    for (note, point) in source::KEYS {
-        commands.spawn((
-            SessionEntity,
-            PianoKey((*note).into()),
-            Transform::from_translation(Vec3::from_array(*point)),
-        ));
-    }
-    for ((name, point), yaw) in source::RELAYS
-        .iter()
-        .zip([0_f32, 0., 282.6, 90., 270., 0., 14.5, 180.])
-    {
-        let base = native_rotation(0., yaw, 0.);
-        let rotation = base
-            * Quat::from_rotation_z(-(puzzles.relays[*name] as f32) * std::f32::consts::FRAC_PI_2);
-        let mut entity = commands.spawn((
-            SessionEntity,
-            Relay((*name).into()),
-            RelayState {
-                base,
-                from: rotation,
-                to: rotation,
-                remaining: 0.,
-                power: 0,
-                sound: None,
-                fx: None,
-            },
-            Transform::from_translation(Vec3::from_array(*point)).with_rotation(rotation),
-        ));
-        if let Some(scene) = crate::assets::native_scene(&game, "p6_zm_tm_rotary_switch") {
-            entity.insert(WorldAssetRoot(server.load(scene.clone())));
-        }
-    }
+    lightning::spawn(&mut commands, &mut puzzles, &game, &server);
 }
-
-const RELAY_CHAIN: [(&str, u8); 7] = [
-    ("elec", 0),
-    ("ice", 3),
-    ("village", 2),
-    ("air", 2),
-    ("start", 1),
-    ("tank_platform", 0),
-    ("ruins", 2),
-];
 
 #[cfg(feature = "dev-tools")]
 pub(crate) fn stage_complete(world: &mut World) {
@@ -376,9 +306,6 @@ pub(crate) fn stage_complete(world: &mut World) {
     puzzles.frozen_stones = [true; 3];
     puzzles.broken_stones = [true; 3];
     puzzles.chords = 3;
-    puzzles
-        .relays
-        .extend(RELAY_CHAIN.map(|(name, n)| (name.to_owned(), n)));
     puzzles.wind_rings = [0, 3, 2, 3];
     puzzles.smoke = [true; 3];
     let rings = puzzles.wind_rings;
@@ -393,171 +320,7 @@ pub(crate) fn stage_complete(world: &mut World) {
     {
         pose.rotation = tile.base * Quat::from_rotation_x(std::f32::consts::PI);
     }
-    for (relay, state, mut pose) in world
-        .query::<(&Relay, &RelayState, &mut Transform)>()
-        .iter_mut(world)
-    {
-        if let Some((_, n)) = RELAY_CHAIN.iter().find(|(name, _)| *name == relay.0.as_str()) {
-            pose.rotation =
-                state.base * Quat::from_rotation_z(-(*n as f32) * std::f32::consts::FRAC_PI_2);
-        }
-    }
-}
-
-fn piano(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    mut puzzles: ResMut<StaffPuzzles>,
-    mut impacts: MessageReader<crate::projectiles::ProjectileImpact>,
-    keys: Query<(Entity, &PianoKey, &Transform), Without<Relay>>,
-    players: Query<(Entity, &Transform, &WeaponInventory), (With<Player>, Without<Relay>)>,
-    mut relays: Query<(Entity, &Relay, &mut RelayState, &mut Transform), Without<Player>>,
-) {
-    let previous = puzzles.ringing;
-    puzzles.ringing = (previous - time.delta_secs()).max(0.);
-    if previous > 0. && puzzles.ringing == 0. {
-        for sound in puzzles.note_sounds.drain(..) {
-            commands.entity(sound).try_despawn();
-        }
-        for fx in puzzles.note_fx.drain(..) {
-            commands.entity(fx).try_despawn();
-        }
-        for (entity, _, _) in &keys {
-            commands.entity(entity).remove::<PianoPlaying>();
-        }
-        puzzles.notes.clear();
-        if puzzles.chords == 3 {
-            puzzles.first[3] = true;
-            stage_feedback(&mut commands, 3, 0, Vec3::ZERO);
-        }
-    }
-    let occupied = players.iter().any(|(_, p, _)| {
-        (p.translation - Vec3::new(262.636, -7.9756, 200.8124))
-            .xz()
-            .length_squared()
-            < 45.72_f32.powi(2)
-    });
-    for hit in impacts.read() {
-        if !occupied
-            || puzzles.first[3]
-            || puzzles.ringing > 0.
-            || hit.weapon.0 != "weapon.staff_lightning_zm"
-        {
-            continue;
-        }
-        let Some((entity, key, _)) = keys
-            .iter()
-            .filter(|(_, _, p)| p.translation.distance_squared(hit.point) <= 0.508_f32.powi(2))
-            .min_by(|a, b| {
-                a.2.translation
-                    .distance_squared(hit.point)
-                    .total_cmp(&b.2.translation.distance_squared(hit.point))
-            })
-        else {
-            continue;
-        };
-        if puzzles.notes.contains(&key.0) {
-            continue;
-        }
-        if puzzles.notes.len() >= 3 {
-            for sound in puzzles.note_sounds.drain(..) {
-                commands.entity(sound).try_despawn();
-            }
-            for fx in puzzles.note_fx.drain(..) {
-                commands.entity(fx).try_despawn();
-            }
-            for (entity, _, _) in &keys {
-                commands.entity(entity).remove::<PianoPlaying>();
-            }
-            puzzles.notes.clear();
-        }
-        puzzles.notes.insert(key.0.clone());
-        commands.entity(entity).insert(PianoPlaying);
-        let sound = crate::audio::emit_loop(
-            &mut commands,
-            format!("zmb_kbd_{}", key.0),
-            crate::audio::SoundSource::attached(entity),
-        );
-        puzzles.note_sounds.push(sound);
-        let fx = crate::native_fx::attach(
-            &mut commands,
-            "maps/zombie_tomb/fx_tomb_puzzle_elec_sparks",
-            entity,
-            Transform::IDENTITY,
-        );
-        puzzles.note_fx.push(fx);
-        if puzzles.notes.len() != 3 {
-            continue;
-        }
-        let chords = [["a", "c", "e"], ["e", "g", "b"], ["d", "f", "a"]];
-        if chords[puzzles.chords]
-            .iter()
-            .all(|n| puzzles.notes.contains(*n))
-        {
-            puzzles.chords += 1;
-            puzzles.ringing = 4.;
-            for (player, _, inventory) in &players {
-                if inventory
-                    .owned()
-                    .any(|(_, weapon)| weapon.definition.0 == "weapon.staff_lightning_zm")
-                {
-                    puzzle_good(&mut commands, player);
-                }
-            }
-        } else {
-            puzzles.rejected += 1;
-        }
-    }
-    let mut powered = BTreeMap::new();
-    if puzzles.first[3] && !puzzles.second[3] {
-        for (name, value) in RELAY_CHAIN {
-            let sending = puzzles.relays.get(name) == Some(&value);
-            powered.insert(name, if sending { 2 } else { 1 });
-            if !sending {
-                break;
-            }
-        }
-        if powered.get("ruins") == Some(&2) {
-            puzzles.second[3] = true;
-            stage_feedback(&mut commands, 3, 1, Vec3::ZERO);
-        }
-    }
-    for (entity, relay, mut state, mut pose) in &mut relays {
-        if state.remaining > 0. {
-            state.remaining = (state.remaining - time.delta_secs()).max(0.);
-            pose.rotation = state.from.slerp(state.to, 1. - state.remaining / 0.1);
-        }
-        let power = powered.get(relay.0.as_str()).copied().unwrap_or(0);
-        if power != state.power {
-            if let Some(sound) = state.sound.take() {
-                commands.entity(sound).try_despawn();
-            }
-            if let Some(fx) = state.fx.take() {
-                commands.entity(fx).try_despawn();
-            }
-            if power == 1 {
-                state.fx = Some(crate::native_fx::attach(
-                    &mut commands,
-                    "maps/zombie_tomb/fx_tomb_sparks",
-                    entity,
-                    Transform::from_xyz(0., 0., -0.0254)
-                        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
-                ));
-            }
-            if power > 0 {
-                state.sound = Some(crate::audio::emit_loop(
-                    &mut commands,
-                    if power == 2 {
-                        "zmb_squest_elec_switch_hum"
-                    } else {
-                        "zmb_squest_elec_switch_spark"
-                    },
-                    crate::audio::SoundSource::attached(entity),
-                ));
-            }
-            state.power = power;
-        }
-    }
+    lightning::solve_relays(world);
 }
 fn select_interaction(
     search: Res<crate::interactions::InteractionSearch>,
@@ -582,70 +345,6 @@ fn select_interaction(
     }
 }
 
-pub(crate) fn relay(
-    mut commands: Commands,
-    input: Res<GameInput>,
-    settings: Res<crate::input::ControlSettings>,
-    mut puzzles: ResMut<StaffPuzzles>,
-    mut focus: ResMut<InteractionFocus>,
-    mut targets: Query<(Entity, &Relay, &Transform, &mut RelayState), Without<Player>>,
-    players: Query<(
-        Entity,
-        &Player,
-        &Transform,
-        &Vitality,
-        &WeaponInventory,
-        Has<crate::perks::PerkDrinking>,
-        Option<&crate::actions::HandReservation>,
-    )>,
-) {
-    if !input.use_held {
-        puzzles.latched = false;
-    }
-    let Ok((owner, _, _, health, inventory, drinking, reservation)) = players.single()
-    else {
-        return;
-    };
-    if health.state() != LifeState::Standing || puzzles.second[3] {
-        return;
-    }
-    let Some((entity, relay, _, _)) = focus.target.and_then(|e| targets.get(e).ok()) else {
-        return;
-    };
-    let relay = relay.0.clone();
-    focus.prompt = format!(
-        "Press {} to rotate electrical panel ({})",
-        settings.label(crate::input::Action::Interact),
-        puzzles.relays[&relay]
-    );
-    if !input.use_held
-        || puzzles.latched
-        || drinking
-        || reservation.is_some()
-        || inventory.action != WeaponAction::Ready
-    {
-        return;
-    }
-    puzzles.latched = true;
-    let position = puzzles.relays.entry(relay.clone()).or_default();
-    *position = (*position + 1) % 4;
-    let orientation = *position;
-    if (relay == "tank_platform" && orientation == 0) || (relay == "ice" && orientation == 3) {
-        puzzle_good(&mut commands, owner);
-    }
-    if let Ok((_, _, pose, mut state)) = targets.get_mut(entity) {
-        state.from = pose.rotation;
-        state.to =
-            state.base * Quat::from_rotation_z(-(orientation as f32) * std::f32::consts::FRAC_PI_2);
-        state.remaining = 0.1;
-    }
-    crate::audio::emit(
-        &mut commands,
-        "zmb_squest_elec_switch",
-        crate::audio::SoundSource::attached(entity),
-    );
-    focus.accepted += 1;
-}
 
 #[derive(Component)]
 struct WindRing {
