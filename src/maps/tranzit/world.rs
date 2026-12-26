@@ -2,7 +2,9 @@ use super::*;
 use crate::{
     actions::Rumble,
     damage::EnemyDeath,
+    enemies::{ActorRig, body_center},
     life::{LifeState, Vitality},
+    movement::MotionFeedback,
     solo_revive::PerkInventory,
 };
 
@@ -14,7 +16,9 @@ pub(super) fn install(app: &mut App) {
     .add_systems(
         FixedUpdate,
         (
-            (lava, fall, reactor).chain().in_set(GameStep::Combat),
+            (crack_depot, lava, fall, reactor)
+                .chain()
+                .in_set(GameStep::Combat),
             glass.after(GameStep::Combat).before(GameStep::Damage),
             fire_death
                 .after(GameStep::Rewards)
@@ -26,13 +30,14 @@ pub(super) fn install(app: &mut App) {
 }
 
 #[derive(Component)]
-pub(super) struct WorldState {
+pub(crate) struct WorldState {
+    depot: Depot,
     pits: Vec<Pit>,
     reactor: Volume,
     fall: Volume,
     restart: Transform,
     falling: f32,
-    player_burn: f32,
+    player_flames: f32,
     player_damage: f32,
     burning_audio: Option<Entity>,
     pub burns: u32,
@@ -47,16 +52,70 @@ pub(super) struct WorldState {
     wires: Vec<(Vec3, f32)>,
 }
 
+impl WorldState {
+    pub(crate) fn safe_drop(&self, model: &str, point: Vec3, riding: bool) -> bool {
+        // The post-release map script adds six exclusion zones to the
+        // general lava test. Only the first applies to every buildable.
+        let shield = model == "t6_wpn_zmb_shield_world";
+        let blocked = [
+            (-6252.98, -7947.23, 149.125, 60.),
+            (-11752., -2515., 288., 120.),
+            (-6664., 4592., -48., 48.),
+            (7656., -4741., 38., 48.),
+            (-11712., -776., 224., 128.),
+            (-4868., -7713., -42., 16.),
+        ];
+        !blocked
+            .iter()
+            .take(if shield { 6 } else { 1 })
+            .any(|&(x, y, z, rad)| point.distance_squared(inches(x, y, z)) < (rad * INCH).powi(2))
+            && (riding || !self.lava_at(point))
+    }
+
+    pub(crate) fn touching(&self, pose: &Transform, collider: &Collider) -> bool {
+        self.pits.iter().any(|p| p.touches(pose, collider))
+    }
+
+    pub(crate) fn lava_at(&self, point: Vec3) -> bool {
+        self.pits.iter().any(|pit| {
+            pit.trigger.pose.translation.distance_squared(point) < (1500. * INCH).powi(2)
+                && pit.extra.as_ref().map_or_else(
+                    || pit.trigger.contains(point),
+                    |linked| pit.scale > 0.1 && linked.contains(point),
+                )
+        })
+    }
+}
+
+struct Depot {
+    index: usize,
+    check: Volume,
+    focus: Vec3,
+    crust: String,
+    next_check: f32,
+    cracked: bool,
+}
+
 struct Pit {
     trigger: Volume,
     extra: Option<Volume>,
     scale: f32,
+    fx: bool,
 }
 impl Pit {
-    fn contains(&self, point: Vec3) -> bool {
-        self.trigger.pose.translation.distance_squared(point) < (1500. * INCH).powi(2)
-            && self.trigger.contains(point)
-            && self.extra.as_ref().is_none_or(|e| e.contains(point))
+    fn touches(&self, pose: &Transform, collider: &Collider) -> bool {
+        self.scale >= 0.1
+            && self
+                .trigger
+                .pose
+                .translation
+                .distance_squared(pose.translation)
+                < (1500. * INCH).powi(2)
+            && self.trigger.touches(pose, collider)
+            && self
+                .extra
+                .as_ref()
+                .is_none_or(|e| e.touches(pose, collider))
     }
 }
 
@@ -69,6 +128,8 @@ struct Bear {
 struct Burning {
     left: f32,
     tick: f32,
+    damage_in: Option<f32>,
+    spine: Option<Entity>,
     source: Entity,
     flames: Entity,
     extra: Option<Entity>,
@@ -80,7 +141,12 @@ struct Glass {
     delay: Option<f32>,
 }
 
-fn setup(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetServer>) {
+fn setup(
+    mut commands: Commands,
+    game: Res<GameDefinition>,
+    server: Res<AssetServer>,
+    mut fx: ResMut<Exploders>,
+) {
     for pane in game.sites.iter().filter(|s| s.named("transit_glass")) {
         // Native model bounds. The larger pane's origin is five inches
         // below the geometric center. Use the authored orientation as-is.
@@ -106,7 +172,7 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetSer
             blast_target(),
         ));
     }
-    let pits = game
+    let mut pits: Vec<Pit> = game
         .sites
         .iter()
         .filter(|s| s.named("lava_damage"))
@@ -121,9 +187,29 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetSer
                 trigger: Volume::new(site),
                 extra,
                 scale,
+                fx: !site.get("script_float").is_empty(),
             })
         })
         .collect();
+    let depot_lava = game
+        .sites
+        .iter()
+        .find(|s| s.get("script_string") == "depot_lava")
+        .expect("missing depot lava trigger");
+    let index = pits
+        .iter()
+        .position(|pit| pit.trigger.pose.translation == depot_lava.pose.translation)
+        .expect("missing depot lava volume");
+    pits[index].scale = 0.05;
+    fx.set(2, true);
+    let depot = Depot {
+        index,
+        check: Volume::new(game.site("depot_lava_check")),
+        focus: game.site("depot_lava_volume").pose.translation,
+        crust: format!("brush.native.{}", game.site("depot_black_lava").id),
+        next_check: 0.,
+        cracked: false,
+    };
     let wires = game
         .sites
         .iter()
@@ -140,13 +226,14 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetSer
     commands.spawn((
         SessionEntity,
         WorldState {
+            depot,
             pits,
             wires,
             reactor: Volume::new(game.site("zone_prr")),
             fall: Volume::new(game.site("transit_falling_death")),
             restart: game.site("control_room_respawn").pose,
             falling: 0.,
-            player_burn: 0.,
+            player_flames: 0.,
             player_damage: 0.,
             burning_audio: None,
             burns: 0,
@@ -195,6 +282,7 @@ fn glass(
         if let Some(delay) = &mut pane.delay {
             *delay -= time.delta_secs();
             if *delay <= f32::EPSILON {
+                sound(&mut commands, "fly_glass_break", pose.translation);
                 prop(&mut commands, &game, &server, pane.broken, *pose);
                 commands.entity(entity).despawn();
             }
@@ -209,7 +297,6 @@ fn glass(
         };
         if pane.delay.is_none() {
             pane.delay = Some(0.1);
-            sound(&mut commands, "fly_glass_break", pose.translation);
             native_fx::emit(
                 &mut commands,
                 "maps/zombie/fx_zmb_tranzit_window_dest_lg",
@@ -278,30 +365,105 @@ fn interact(
     }
 }
 
+fn crack_depot(
+    mut commands: Commands,
+    mut states: Query<&mut WorldState>,
+    players: Query<(&Player, &Transform, &MotionFeedback, &Collider)>,
+    brushes: Query<(Entity, &MapBrush)>,
+    mut fx: ResMut<Exploders>,
+    session: Res<Session>,
+    time: Res<Time<Fixed>>,
+) {
+    if session.round < 3 {
+        return;
+    }
+    let (Ok(mut state), Ok((player, pose, look, body))) = (states.single_mut(), players.single())
+    else {
+        return;
+    };
+    if state.depot.cracked {
+        return;
+    }
+    state.depot.next_check -= time.delta_secs();
+    if state.depot.next_check > 0. {
+        return;
+    }
+    state.depot.next_check = 2.;
+    let feet = pose.translation - Vec3::Y * (player.height * 0.5);
+    let forward = look.aim_rotation(player) * Vec3::NEG_Z;
+    // The original visibility test uses the player's origin and an 80% FOV.
+    if !state.depot.check.touches(pose, body)
+        || forward.dot((state.depot.focus - feet).normalize_or_zero())
+            < (crate::rendering::BASE_FOV_DEGREES * 0.4)
+                .to_radians()
+                .cos()
+    {
+        return;
+    }
+    let index = state.depot.index;
+    state.depot.cracked = true;
+    state.pits[index].scale = 0.4;
+    let point = state.pits[index].trigger.pose.translation;
+    Rumble::explosion(&mut commands, point, [0.5, 1.5, 1000. * INCH]);
+    sound(&mut commands, "zmb_depot_crack", point);
+    if let Some((entity, _)) = brushes.iter().find(|(_, b)| b.id == state.depot.crust) {
+        commands.entity(entity).despawn();
+    }
+    fx.set(2, false);
+    fx.set(3, true);
+}
+
 fn lava(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut states: Query<&mut WorldState>,
     on_bus: Res<OnBus>,
-    players: Query<(Entity, &Transform, &Player, &Vitality, &PerkInventory)>,
-    mut zombies: Query<(Entity, &Transform, &Vitality, Option<&mut Burning>), With<Zombie>>,
+    players: Query<(
+        Entity,
+        &Transform,
+        &Player,
+        &Vitality,
+        &PerkInventory,
+        &Collider,
+    )>,
+    mut heat: Query<&mut LavaBurn>,
+    mut zombies: Query<(
+        Entity,
+        &Transform,
+        &Vitality,
+        &Zombie,
+        &Collider,
+        Option<&Children>,
+        Option<&mut Burning>,
+    )>,
+    rigs: Query<&ActorRig>,
+    tags: Query<&GlobalTransform>,
     mut queue: ResMut<DamageQueue>,
+    game: Res<GameDefinition>,
+    mut session: ResMut<Session>,
 ) {
-    let (Ok(mut state), Ok((owner, pose, player, life, perks))) =
+    let (Ok(mut state), Ok((owner, pose, player, life, perks, shape))) =
         (states.single_mut(), players.single())
     else {
         return;
     };
     let dt = time.delta_secs();
-    state.player_burn = (state.player_burn - dt).max(0.);
+    if let Ok(mut burn) = heat.get_mut(owner) {
+        burn.0 -= dt;
+        if burn.0 <= 0. {
+            commands.entity(owner).remove::<LavaBurn>();
+        }
+    }
+    state.player_flames = (state.player_flames - dt).max(0.);
     state.player_damage = (state.player_damage - dt).max(0.);
     let feet = pose.translation - Vec3::Y * (player.height * 0.5 - INCH);
     if state.player_damage <= 0.
         && life.state() == LifeState::Standing
         && !on_bus.0
-        && let Some(pit) = state.pits.iter().find(|p| p.contains(feet))
+        && let Some(pit) = state.pits.iter().find(|p| p.touches(pose, shape))
     {
         let scale = pit.scale;
+        let fx = pit.fx;
         let jug = perks.owned.iter().any(|id| id.0 == "perk.juggernog")
             && life.current().is_some_and(|hp| hp > 100);
         let amount = if jug {
@@ -319,100 +481,132 @@ fn lava(
             amount,
         );
         state.player_damage = 0.5;
-        state.player_burn = scale.min(1.5);
+        commands.entity(owner).insert(LavaBurn(scale.min(1.5)));
         state.burns += 1;
-        if state.burning_audio.is_none() {
+        if fx && state.burning_audio.is_none() {
+            state.player_flames = 12.;
             state.burning_audio = Some(audio::emit_loop(
                 &mut commands,
                 "evt_plr_fire_loop",
                 SoundSource::attached(owner),
             ));
-            native_fx::emit(
+            native_fx::attach(
                 &mut commands,
                 "env/fire/fx_fire_zombie_md",
-                Transform::from_translation(feet),
+                owner,
+                Transform::IDENTITY,
             );
         }
     }
-    if state.player_burn <= 0.
+    if (state.player_flames <= 0. || life.state() != LifeState::Standing)
         && let Some(looping) = state.burning_audio.take()
     {
         audio::fade_out(&mut commands, looping, 0.25);
     }
-    let mut burning = zombies
-        .iter()
-        .filter(|(_, _, _, fire)| fire.is_some())
-        .count();
+    let mut burning = zombies.iter().filter(|(.., fire)| fire.is_some()).count();
     let eye = player.eye(pose);
-    for (enemy, enemy_pose, health, fire) in &mut zombies {
+    for (enemy, enemy_pose, health, actor, shape, children, fire) in &mut zombies {
         if health.state() != LifeState::ActorAlive {
             continue;
         }
-        let spot = enemy_pose.translation;
+        if fire.is_none()
+            && (burning >= 6 || !state.pits.iter().any(|p| p.touches(enemy_pose, shape)))
+        {
+            continue;
+        }
+        let offset = game
+            .content
+            .enemies
+            .iter()
+            .find(|d| d.id == actor.definition)
+            .map_or(Vec3::Y * 36. * INCH, |d| body_center(d, actor.crawler()));
+        let spot = enemy_pose.translation - offset;
+        let socket = |name| {
+            children?
+                .iter()
+                .find_map(|child| rigs.get(child).ok()?.socket(enemy, name))
+        };
+        let mut singe = || {
+            let eyes = socket("j_head")
+                .and_then(|joint| tags.get(joint).ok())
+                .map_or(spot + Vec3::Y * 60. * INCH, |joint| joint.translation());
+            if eye.distance_squared(eyes) < (25. * INCH).powi(2) {
+                state.burns += 1;
+                impact(
+                    &mut queue,
+                    owner,
+                    owner,
+                    eye,
+                    ImpactSource::Environment("lava.zombie".into()),
+                    DamageCategory::Fire,
+                    2,
+                );
+            }
+        };
         if let Some(mut burning) = fire {
             burning.left -= dt;
             burning.tick -= dt;
             if burning.left <= 0. {
                 burning.extinguish(&mut commands);
                 commands.entity(enemy).remove::<Burning>();
-            } else if burning.tick <= 0. {
+                continue;
+            }
+            if burning.tick <= 0. {
                 burning.tick += 1.;
                 if burning.extra.is_none() {
-                    burning.extra = Some(native_fx::attach(
-                        &mut commands,
-                        "env/fire/fx_fire_zombie_md",
-                        enemy,
-                        Transform::from_translation(inches(0., 12., 28.)),
-                    ));
+                    let sites = ["j_wrist_le", "j_wrist_ri", "j_ankle_le", "j_ankle_ri"];
+                    let index = session.random() as usize % if actor.crawler() { 2 } else { 4 };
+                    if let Some(joint) = socket(sites[index]) {
+                        burning.extra = Some(native_fx::attach(
+                            &mut commands,
+                            "env/fire/fx_fire_zombie_md",
+                            joint,
+                            Transform::IDENTITY,
+                        ));
+                    }
                 }
-                if eye.distance_squared(spot + Vec3::Y * 60. * INCH) < (25. * INCH).powi(2) {
+                singe();
+            }
+            if let Some(delay) = burning.damage_in {
+                burning.damage_in = (delay > dt).then_some(delay - dt);
+                if delay <= dt
+                    && health
+                        .current()
+                        .is_some_and(|hp| hp > health.maximum() / 2 && hp > 1)
+                {
                     impact(
                         &mut queue,
                         owner,
-                        owner,
-                        eye,
-                        ImpactSource::Environment("lava.zombie".into()),
+                        enemy,
+                        spot,
+                        ImpactSource::Environment("lava".into()),
                         DamageCategory::Fire,
-                        2,
+                        1,
                     );
                 }
             }
-        } else if burning < 6
-            && state
-                .pits
-                .iter()
-                .any(|pit| pit.contains(spot + Vec3::Y * INCH))
-        {
+        } else {
             burning += 1;
+            let spine = socket("j_spinelower");
             let flames = native_fx::attach(
                 &mut commands,
                 "env/fire/fx_fire_lava_player_torso",
-                enemy,
-                Transform::from_translation(inches(0., 0., 34.)),
+                spine.unwrap_or(enemy),
+                Transform::IDENTITY,
             );
             let source =
                 audio::emit_loop(&mut commands, "zmb_fire_loop", SoundSource::attached(enemy));
+            commands.entity(source).insert(ChildOf(enemy));
             commands.entity(enemy).insert(Burning {
                 left: 12.,
                 tick: 1.,
+                damage_in: Some(1.25 * session.random() as f32 / u32::MAX as f32),
+                spine,
                 source,
                 flames,
                 extra: None,
             });
-            if health
-                .current()
-                .is_some_and(|hp| hp > health.maximum() / 2 && hp > 1)
-            {
-                impact(
-                    &mut queue,
-                    owner,
-                    enemy,
-                    spot,
-                    ImpactSource::Environment("lava".into()),
-                    DamageCategory::Fire,
-                    1,
-                );
-            }
+            singe();
         }
     }
 }
@@ -430,6 +624,7 @@ fn fire_death(
     mut commands: Commands,
     mut deaths: MessageReader<EnemyDeath>,
     burning: Query<(&Transform, &Burning)>,
+    tags: Query<&GlobalTransform>,
     players: Query<Entity, With<Player>>,
     mut states: Query<&mut WorldState>,
     bodies: Query<(Entity, &Transform, &Vitality), Or<(With<Zombie>, With<Player>)>>,
@@ -456,7 +651,12 @@ fn fire_death(
         native_fx::emit(
             &mut commands,
             "maps/zombie/fx_zmb_tranzit_lava_torso_explo",
-            Transform::from_translation(pose.translation + Vec3::Y * 34. * INCH),
+            Transform::from_translation(
+                flames
+                    .spine
+                    .and_then(|id| tags.get(id).ok())
+                    .map_or(pose.translation, |t| t.translation()),
+            ),
         );
         for (target, body, health) in &bodies {
             if !matches!(health.state(), LifeState::Standing | LifeState::ActorAlive) {
@@ -498,18 +698,18 @@ fn fall(
         state.falling = (state.falling - dt).max(0.);
         if state.falling == 0. {
             player.velocity = Vec3::ZERO;
+            let forward = state.restart.rotation * Vec3::X;
+            player.yaw = (-forward.x).atan2(-forward.z);
+            player.pitch = 0.;
+            player.grounded = false;
             pose.translation =
                 state.restart.translation + Vec3::Y * (20. * INCH + player.height * 0.5);
         }
     } else if state.fall.contains(pose.translation) {
+        state.burns += 1;
         for slot in &mut assembly.held {
             if let Some(item) = slot.take() {
-                let original = game
-                    .sites
-                    .iter()
-                    .find(|s| s.id == item.source)
-                    .map_or(state.restart, |s| s.pose);
-                assembly::spawn_part(&mut commands, &server, &game, item, original);
+                assembly::return_to_spawn(&mut commands, &server, &game, item, state.restart);
             }
         }
         impact(
@@ -521,7 +721,9 @@ fn fall(
             DamageCategory::Environmental,
             100_000,
         );
-        state.player_burn = 2.;
+        commands
+            .entity(owner)
+            .insert(LavaBurn(if perks.solo_charges > 0 { 1. } else { 2. }));
         if perks.solo_charges > 0 {
             state.falling = 0.75;
         }
@@ -564,14 +766,25 @@ fn reactor(
     if first {
         fx.set(500, true);
     }
+    let nearby = access
+        .occupied
+        .iter()
+        .any(|z| matches!(z.0.as_str(), "zone.prr" | "zone.pcr"));
+    if !power.on {
+        for (at, event) in [
+            (1.3, "power_on"),
+            (9.3, "power_core"),
+            (24.3, "avogadro_reveal"),
+        ] {
+            if state.release - dt < at && state.release >= at && (event == "power_on" || nearby) {
+                audio::voice(&mut commands, event, owner);
+            }
+        }
+    }
     state.rumble -= dt;
     if state.rumble <= 0. {
         state.rumble = 1.;
-        if access
-            .occupied
-            .iter()
-            .any(|z| matches!(z.0.as_str(), "zone.prr" | "zone.pcr"))
-        {
+        if nearby {
             Rumble::explosion(&mut commands, player.translation, [0.25, 1., 400. * INCH]);
         }
         if first {
@@ -718,6 +931,11 @@ fn signals(
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     use serde_json::json;
+    let duds = world.resource::<crate::equipment::EquipmentEvidence>().duds;
+    let mines = world.resource::<crate::mines::MineEvidence>();
+    let unsafe_plants = mines.unsafe_plants;
+    let detonated = mines.detonated;
+    let burn = world.query::<&LavaBurn>().single(world).map_or(0., |b| b.0);
     let glass = world
         .query_filtered::<&Transform, With<Glass>>()
         .iter(world)
@@ -725,8 +943,9 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         .collect::<Vec<_>>();
     if let Ok((state, morse)) = world.query::<(&WorldState, &Morse)>().single(world) {
         result["world"] = json!({"teddies":state.bears.count_ones(),"activated":state.surprise,
+            "grenade_duds":duds,"unsafe_mines":unsafe_plants,"mines_detonated":detonated,"depot_crack":state.depot.cracked,"depot_center": state.depot.focus.to_array(),
             "lava_triggers":state.pits.len(),"lava_point":state.pits.first().map(|pit|pit.trigger.pose.translation.to_array()),
-            "burns":state.burns,"burn_remaining":state.player_burn,"burning_deaths":state.explosions,
+            "burns":state.burns,"burn_remaining":burn,"burning_deaths":state.explosions,
             "intact_glass":glass,"power_cycle":state.release,"released":state.released,"morse_pulses":morse.pulses
         });
     }

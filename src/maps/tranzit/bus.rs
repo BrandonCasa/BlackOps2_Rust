@@ -66,6 +66,8 @@ pub(super) struct Bus {
     emp: f32,
     emp_pending: f32,
     smash: Volume,
+    depot: [Volume; 2],
+    at_depot_node: bool,
     no_windows: Vec<Volume>,
     overhead: Vec<Volume>,
     overhead_cd: f32,
@@ -78,12 +80,16 @@ pub(super) struct Bus {
     driver: driver::Driver,
     engine: Option<Entity>,
     passenger_loop: Option<Entity>,
-    lava_loop: Option<Entity>,
+    lava_fx: bool,
+    lava_audio: [Option<Entity>; 2],
+    check_wheels: f32,
+    station: [Volume; 2],
     passenger_time: f32,
     lights: [Option<Entity>; 7],
     signal: f32,
     enter_left: bool,
     scrapes: u32,
+    bridge_collapsed: bool,
     plowed: u32,
 }
 
@@ -120,6 +126,8 @@ fn setup(
     smash.pose.rotation = source.pose.rotation.inverse() * smash.pose.rotation;
     let mut bus = Bus {
         smash,
+        depot: ["depot_lava_pit", "depot_pit_traverse"].map(|s| Volume::new(game.site(s))),
+        at_depot_node: false,
         id,
         interior,
         driver,
@@ -145,12 +153,16 @@ fn setup(
         torn: false,
         engine: None,
         passenger_loop: None,
-        lava_loop: None,
+        lava_fx: false,
+        lava_audio: [None; 2],
+        check_wheels: 0.,
+        station: ["zone_pri", "zone_station_ext"].map(|s| Volume::new(game.site(s))),
         passenger_time: 0.,
         lights: default(),
         signal: 0.,
         enter_left: false,
         scrapes: 0,
+        bridge_collapsed: false,
         plowed: 0,
     };
     bus.engine(&mut commands, Some("zmb_bus_start_move"), 0.);
@@ -173,7 +185,12 @@ impl Bus {
     pub(super) fn upgraded(&self) -> bool {
         self.shape.hatch && self.shape.plow && self.shape.ladder
     }
-    fn hits_front(&self, pose: &Transform, actor: &Transform, collider: &Collider) -> bool {
+    pub(super) fn hits_front(
+        &self,
+        pose: &Transform,
+        actor: &Transform,
+        collider: &Collider,
+    ) -> bool {
         let center = pose.transform_point(self.smash.pose.translation);
         if center.distance_squared(actor.translation) > (160. * INCH).powi(2) {
             return false;
@@ -188,11 +205,15 @@ impl Bus {
         )
         .unwrap_or(false)
     }
+    pub(super) fn in_pit(&self, actor: &Transform, collider: &Collider) -> bool {
+        self.at_depot_node && self.depot[0].touches(actor, collider)
+    }
     pub(super) fn mph(&self) -> f32 {
         self.route.mph
     }
 
     pub(super) fn bridge(&mut self, commands: &mut Commands, line: u32) {
+        self.bridge_collapsed = true;
         self.driver.line(commands, "bridge_collapse", line);
     }
     fn sfx(&self, commands: &mut Commands, alias: &str) {
@@ -202,8 +223,16 @@ impl Bus {
         if let Some(previous) = self.engine.take() {
             audio::fade_out(commands, previous, fade)
         }
-        self.engine =
-            alias.map(|alias| audio::emit_loop(commands, alias, SoundSource::attached(self.id)));
+        self.engine = alias.map(|alias| {
+            audio::emit_loop(
+                commands,
+                alias,
+                SoundSource::Entity {
+                    entity: self.id,
+                    offset: inches(0., 65.47, 0.),
+                },
+            )
+        });
     }
     fn toggle_doors(&mut self, commands: &mut Commands) {
         self.opened = !self.opened;
@@ -286,6 +315,40 @@ impl Bus {
             self.driver.arrival(commands, stop.arrival());
         }
     }
+    fn wheels(
+        &mut self,
+        commands: &mut Commands,
+        pose: &Transform,
+        world: &world::WorldState,
+        dt: f32,
+    ) {
+        self.check_wheels -= dt;
+        if self.check_wheels > 0. {
+            return;
+        }
+        let moving = self.stop.is_none() && self.emp <= 0.;
+        self.check_wheels = if moving { 2. } else { 1. };
+        let wheels = [inches(0., 65.47, 0.), inches(275.368, -65.47, 0.)];
+        let burning = moving
+            && !in_any(&self.station, pose.translation)
+            && wheels
+                .iter()
+                .any(|p| world.lava_at(pose.transform_point(*p)));
+        for (looping, offset) in self.lava_audio.iter_mut().zip(wheels) {
+            if burning && looping.is_none() {
+                *looping = Some(audio::emit_loop(
+                    commands,
+                    "zmb_bus_lava_wheels_loop",
+                    SoundSource::Entity {
+                        entity: self.id,
+                        offset,
+                    },
+                ));
+            } else if !burning && let Some(sound) = looping.take() {
+                audio::fade_out(commands, sound, 1.);
+            }
+        }
+    }
     fn headlamps(&mut self, commands: &mut Commands) {
         let enabled = self.emp <= 2. && self.emp_pending <= 0.;
         let flash = self.grace > 0. && (10. - self.grace) % 5. < 2.5;
@@ -307,7 +370,7 @@ impl Bus {
                 "turnsignal_right",
                 inches(373.5, -62.9, 46.1),
             ),
-            (self.lava_loop.is_some(), "fire_driving", Vec3::ZERO),
+            (self.lava_fx, "fire_driving", Vec3::ZERO),
         ];
         for (slot, (active, kind, point)) in self.lights.iter_mut().zip(controls) {
             if active && (enabled || kind == "fire_driving") {
@@ -336,7 +399,11 @@ impl Bus {
                 self.sfx(commands, "zmb_bus_horn_leave");
                 self.signal(false);
             }
-            Event::Bridge => self.driver.arrival(commands, "bridge"),
+            Event::Bridge => {
+                if self.bridge_collapsed {
+                    self.driver.arrival(commands, "bridge");
+                }
+            }
             Event::Scrape => {
                 self.scrapes += 1;
                 self.sfx(commands, "zmb_bus_car_scrape");
@@ -349,18 +416,7 @@ impl Bus {
                     Transform::from_translation(inches(382.1, 0., 59.1)),
                 );
             }
-            Event::Lava(on) => {
-                if let Some(sound) = self.lava_loop.take() {
-                    audio::fade_out(commands, sound, 0.25)
-                }
-                if on {
-                    self.lava_loop = Some(audio::emit_loop(
-                        commands,
-                        "zmb_bus_lava_wheels_loop",
-                        SoundSource::attached(self.id),
-                    ));
-                }
-            }
+            Event::Lava(on) => self.lava_fx = on,
             Event::None => {}
         }
     }
@@ -370,6 +426,8 @@ fn drive(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut buses: Query<(&mut Bus, &mut Transform)>,
+    players: Query<(Entity, &Player, &Transform), Without<Bus>>,
+    world: Query<&world::WorldState>,
     access: Res<ZoneAccess>,
     on: Res<OnBus>,
     mut emp: MessageReader<EmpPulse>,
@@ -379,6 +437,7 @@ fn drive(
         return;
     };
     let dt = time.delta_secs();
+    bus.at_depot_node = false;
     bus.signal = (bus.signal - dt).max(0.);
     bus.door_cd = (bus.door_cd - dt).max(0.);
     for pulse in emp.read() {
@@ -423,11 +482,38 @@ fn drive(
                 bus.engine(&mut commands, Some("zmb_bus_exterior_loop"), 3.);
             }
         }
+        bus.at_depot_node = event == Event::Stop(Stop::Depot);
         bus.event(&mut commands, event, &access, on.0);
+        if on.0
+            && event == Event::Arriving
+            && let Ok((owner, ..)) = players.single()
+        {
+            bus.driver.arriving(&mut commands, &mut session, owner);
+        }
+        if on.0
+            && matches!(event, Event::Stop(_))
+            && bus.stop.is_some()
+            && let Ok((_, p, t)) = players.single()
+        {
+            crate::actions::Rumble::explosion(
+                &mut commands,
+                t.translation + Vec3::Y * (32. * INCH - 0.5 * p.height),
+                [
+                    0.3 + 0.1 * (session.random() as f32 / u32::MAX as f32),
+                    0.2 + 0.2 * (session.random() as f32 / u32::MAX as f32),
+                    150. * INCH,
+                ],
+            );
+        }
         if let Some(voice) = voice
             && !disabled
         {
             match voice {
+                Voice::Location(cue) if on.0 => {
+                    if let Ok((id, ..)) = players.single() {
+                        bus.driver.location(&mut commands, &mut session, id, cue);
+                    }
+                }
                 Voice::Ride => bus
                     .driver
                     .line(&mut commands, "ride_generic", session.random() % 5),
@@ -440,6 +526,9 @@ fn drive(
         }
     }
     bus.headlamps(&mut commands);
+    if let Ok(world) = world.single() {
+        bus.wheels(&mut commands, &pose, world, dt);
+    }
 }
 
 #[derive(Component)]
@@ -522,9 +611,9 @@ fn riders(
     time: Res<Time<Fixed>>,
     mut buses: Query<(&mut Bus, &Transform)>,
     mut on: ResMut<OnBus>,
-    players: Query<(&Transform, &Player, &PlatformSupport)>,
+    players: Query<(Entity, &Transform, &Player, &PlatformSupport)>,
 ) {
-    let (Ok((mut bus, pose)), Ok((player_pose, player, support))) =
+    let (Ok((mut bus, pose)), Ok((owner, player_pose, player, support))) =
         (buses.single_mut(), players.single())
     else {
         return;
@@ -540,17 +629,18 @@ fn riders(
     if on_board {
         bus.passenger_time += time.delta_secs()
     }
+    let running = on_board && bus.stop.is_none() && bus.emp <= 0. && bus.emp_pending <= 0.;
+    if running && bus.passenger_loop.is_none() {
+        bus.passenger_loop = Some(audio::emit_loop(
+            &mut commands,
+            "zmb_bus_interior_loop",
+            SoundSource::attached(owner),
+        ));
+    } else if !running && let Some(id) = bus.passenger_loop.take() {
+        audio::fade_out(&mut commands, id, 0.5);
+    }
     if on_board != on.0 {
         on.0 = on_board;
-        if on_board {
-            bus.passenger_loop = Some(audio::emit_loop(
-                &mut commands,
-                "zmb_bus_interior_loop",
-                SoundSource::attached(bus.id),
-            ));
-        } else if let Some(id) = bus.passenger_loop.take() {
-            audio::fade_out(&mut commands, id, 0.5)
-        }
         if bus.emp <= 0. && bus.driver.cooldown <= 0. {
             bus.driver.line(
                 &mut commands,

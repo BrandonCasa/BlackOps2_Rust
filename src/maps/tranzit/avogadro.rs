@@ -23,6 +23,7 @@ pub(super) fn install(app: &mut App) {
         (
             (
                 combat::fade,
+                sockets,
                 storm,
                 combat::think,
                 combat::travel,
@@ -195,6 +196,10 @@ pub(super) struct Avogadro {
     stuns: u32,
     pub defeated: u32,
     attacks: u32,
+    pub shocks: u32,
+    hand: Option<Entity>,
+    spine: Option<Entity>,
+    eye: Option<Entity>,
     arrivals: u32,
     health_pulse: f32,
     shield_shock: f32,
@@ -207,6 +212,8 @@ pub(super) struct Avogadro {
     body: Collider,
     phase_in: f32,
     phase_trail: Option<Entity>,
+    teleport: Option<Transform>,
+    back_door: Transform,
     windows: [usize; 4],
     window: usize,
     on_bus: bool,
@@ -294,6 +301,10 @@ impl Avogadro {
 
 fn setup(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetServer>) {
     let core = game.site("core_model").pose;
+    let bus = game.site("the_bus").pose;
+    let door = game.site("back_door_node").pose;
+    let back_door = Transform::from_translation(local(&bus, door.translation))
+        .with_rotation(bus.rotation.inverse() * door.rotation);
     let actor = prop(&mut commands, &game, &server, "c_zom_avagadro_fb", core);
     let storm = commands.spawn((SessionEntity, Transform::IDENTITY)).id();
     let body = Collider::capsule(14. * INCH, 44. * INCH);
@@ -366,6 +377,10 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetSer
             stuns: 0,
             defeated: 0,
             attacks: 0,
+            shocks: 0,
+            hand: None,
+            eye: None,
+            spine: None,
             arrivals: 0,
             health_pulse: 0.,
             shield_shock: 0.,
@@ -378,6 +393,8 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetSer
             body,
             phase_in: 0.,
             phase_trail: None,
+            teleport: None,
+            back_door,
             windows: [0, 1, 2, 3],
             window: 0,
             on_bus: false,
@@ -566,6 +583,30 @@ fn storm(
     }
 }
 
+fn sockets(
+    mut actors: Query<(Entity, &mut Avogadro, &crate::animation::SceneClips)>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+) {
+    let Ok((id, mut a, clips)) = actors.single_mut() else {
+        return;
+    };
+    if !clips.ready || a.hand.is_some() {
+        return;
+    }
+    for bone in children.iter_descendants(id) {
+        let Ok(name) = names.get(bone) else {
+            continue;
+        };
+        match name.as_str() {
+            "tag_weapon_right" => a.hand = Some(bone),
+            "tag_eye" => a.eye = Some(bone),
+            "j_spineupper" => a.spine = Some(bone),
+            _ => {}
+        }
+    }
+}
+
 fn animate(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -612,8 +653,12 @@ fn animate(
                 native_fx::attach(
                     &mut commands,
                     effect,
-                    id,
-                    Transform::from_translation(inches(0., 0., 52.)),
+                    a.spine.unwrap_or(id),
+                    if a.spine.is_some() {
+                        Transform::IDENTITY
+                    } else {
+                        Transform::from_translation(inches(0., 0., 52.))
+                    },
                 );
             }
         }
@@ -627,6 +672,8 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
             "state":a.state, "position":a.position.to_array(), "region":REGIONS[a.region].name,
             "return_round":a.respawn, "weather_seconds":a.weather, "phase":a.phase_in,
             "clip":a.clip, "frame_seconds":a.frame, "shielded":a.shield, "wounds":a.wounds,
+            "rig_bound":a.eye.is_some() && a.spine.is_some() && a.hand.is_some(),
+            "shocks":a.shocks,"waypoint":a.waypoint.to_array(),"stuck":a.stuck,
             "arrivals":a.arrivals,"attacks":a.attacks,"on_bus":a.on_bus,"stuns":a.stuns,"defeated":a.defeated,
         });
     }

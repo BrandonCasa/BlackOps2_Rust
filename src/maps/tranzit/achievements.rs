@@ -3,7 +3,6 @@
 use super::*;
 use crate::{
     achievements::{Achievements, earn},
-    damage::DamageApplied,
     solo_revive::PerkInventory,
 };
 use std::collections::BTreeSet;
@@ -27,7 +26,6 @@ pub(super) fn install(app: &mut App) {
 struct Progress {
     earned: BTreeSet<&'static str>,
     equipment: BTreeSet<Recipe>,
-    hurt: bool,
     powered: bool,
     perks: BTreeSet<crate::origins::PerkId>,
 }
@@ -36,7 +34,6 @@ fn observe(
     mut commands: Commands,
     mut progress: ResMut<Progress>,
     mut achievements: ResMut<Achievements>,
-    mut damage: MessageReader<DamageApplied>,
     players: Query<(Entity, &PerkInventory), With<Player>>,
     game: Res<GameDefinition>,
     assembly: Res<Assembly>,
@@ -53,9 +50,6 @@ fn observe(
     let Ok((player, perks)) = players.single() else {
         return;
     };
-    progress.hurt |= damage
-        .read()
-        .any(|d| d.impact.target == player && d.impact.source.id() == "avogadro");
     if let Some(recipe) = assembly.equipment
         && matches!(
             recipe,
@@ -107,7 +101,9 @@ fn observe(
             "Standard Equipment May Vary",
         ),
         (
-            !progress.hurt && actors.single().is_ok_and(|a| a.defeated > 0),
+            actors
+                .single()
+                .is_ok_and(|a| a.shocks == 0 && a.defeated > 0),
             "ZM_YOU_HAVE_NO_POWER_OVER_ME",
             "You Have No Power Over Me",
         ),

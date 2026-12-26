@@ -19,6 +19,8 @@ pub(super) fn install(app: &mut App) {
 
 #[derive(Component)]
 struct Prompts {
+    announcements: Vec<u8>,
+    broadcast_in: f32,
     bank: Option<Volume>,
     bank_check: f32,
     lab: Option<Volume>,
@@ -36,6 +38,8 @@ fn setup(mut commands: Commands, game: Res<GameDefinition>) {
     commands.spawn((
         SessionEntity,
         Prompts {
+            announcements: Vec::with_capacity(10),
+            broadcast_in: 0.,
             bank: Some(Volume::new(game.site("zone_ban"))),
             bank_check: 0.,
             lab: lab.map(Volume::new),
@@ -67,6 +71,7 @@ fn respond(
     mut towers: Query<&mut tower::Tower>,
     players: Query<(Entity, &Transform, &Vitality, &Collider), With<Player>>,
     assembly: Res<Assembly>,
+    power: Res<Power>,
     mut events: MessageReader<Activated>,
     benches: Query<&assembly::Bench>,
     placed: Query<&devices::Device, Added<devices::Device>>,
@@ -76,6 +81,31 @@ fn respond(
     else {
         return;
     };
+    if power.on {
+        state.broadcast_in -= time.delta_secs();
+        if state.broadcast_in <= 0. {
+            if state.announcements.is_empty() {
+                state.announcements.extend(0..10);
+            }
+            let index = session.random() as usize % state.announcements.len();
+            let line = state.announcements.swap_remove(index);
+            sound(
+                &mut commands,
+                &format!("vox_stat_pa_generic_{line}"),
+                inches(-6848., 5056., 56.),
+            );
+            state.broadcast_in = 12.
+                + (session.random() % 3) as f32
+                + if state.announcements.is_empty() {
+                    1.
+                } else {
+                    0.
+                };
+        }
+    } else {
+        state.broadcast_in = 0.;
+        state.announcements.clear();
+    }
     if life.state() != LifeState::Standing {
         events.clear();
         return;

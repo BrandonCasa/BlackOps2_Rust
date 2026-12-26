@@ -53,6 +53,7 @@ struct Opening {
     approach: Vec3,
     radius: f32,
     hold: Option<Volume>,
+    touching: bool,
     repair: Vec3,
     pieces: Vec<Piece>,
     wait: f32,
@@ -69,6 +70,7 @@ impl Opening {
                 approach: jump,
                 radius: 32. * INCH,
                 hold: None,
+                touching: false,
                 repair: Vec3::ZERO,
                 pieces: Vec::new(),
                 wait: 0.,
@@ -115,6 +117,7 @@ impl Opening {
             approach: local(source, trigger.pose.translation),
             radius: trigger.get("radius").parse::<f32>().unwrap() * INCH,
             hold,
+            touching: false,
             repair,
             pieces: Vec::new(),
             wait: 0.,
@@ -134,10 +137,7 @@ impl Opening {
                 let d = feet - self.bind.translation;
                 d.xz().length_squared() <= (72. * INCH).powi(2) && d.y.abs() <= 37. * INCH
             },
-            |zone| {
-                zone.contains(feet + Vec3::Y * 34. * INCH)
-                    || zone.contains(feet + Vec3::Y * 57. * INCH)
-            },
+            |_| self.touching,
         )
     }
 }
@@ -305,19 +305,26 @@ fn animate(
 }
 
 fn refresh(
-    buses: Query<(&Windows, &Transform)>,
+    mut buses: Query<(&mut Windows, &Transform)>,
     on: Res<OnBus>,
-    players: Query<(&Transform, &Player, &PerkInventory), Without<HandleRepair>>,
+    players: Query<(&Transform, &Collider, &PerkInventory), (With<Player>, Without<HandleRepair>)>,
     mut handles: Query<(&HandleRepair, &mut Transform, &mut UseSite), Without<Windows>>,
 ) {
-    let (Ok((w, bus)), Ok((body, player, perks))) = (buses.single(), players.single()) else {
+    let (Ok((mut w, bus)), Ok((body, collider, perks))) = (buses.single_mut(), players.single())
+    else {
         return;
     };
-    let feet = local(bus, body.translation - Vec3::Y * player.height * 0.5);
+    let passenger = Transform::from_translation(local(bus, body.translation))
+        .with_rotation(bus.rotation.inverse() * body.rotation);
     for (HandleRepair(i), mut t, mut site) in &mut handles {
-        let opening = &w.slots[*i];
+        let opening = &mut w.slots[*i];
         t.translation = bus.transform_point(opening.repair);
-        site.enabled = on.0 && opening.in_reach(feet) && opening.needs_repair();
+        opening.touching = on.0
+            && opening
+                .hold
+                .as_ref()
+                .is_some_and(|v| v.touches(&passenger, collider));
+        site.enabled = opening.touching && opening.needs_repair();
         site.seconds = if perks.owned.iter().any(|p| p.0 == "perk.speed_cola") {
             0.5
         } else {

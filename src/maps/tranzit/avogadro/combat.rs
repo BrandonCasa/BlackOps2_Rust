@@ -40,7 +40,8 @@ pub(super) fn fade(
         }
     }
 }
-fn shock(commands: &mut Commands, player: Entity, point: Vec3, seconds: f32) {
+fn shock(commands: &mut Commands, actor: &mut Avogadro, player: Entity, point: Vec3, seconds: f32) {
+    actor.shocks += 1;
     commands.entity(player).insert(Electrified(seconds));
     sound(commands, "zmb_avogadro_electrified", point);
     Rumble::explosion(commands, point, [0.55, seconds, 100. * INCH]);
@@ -67,6 +68,7 @@ impl Avogadro {
         next: State,
     ) {
         self.origin = pose;
+        self.teleport = None;
         self.next = next;
         self.change(State::Phasing, clip);
         self.phase_trail = Some(native_fx::attach(
@@ -98,19 +100,23 @@ impl Avogadro {
         );
         self.shock_in = 2.;
     }
-    fn detach(
-        &mut self,
-        spatial: &SpatialQuery,
-        id: Entity,
-        pose: &mut Transform,
-        bus: &Transform,
-    ) {
-        pose.translation = fog::ground(spatial, bus.transform_point(inches(-144., 0., 0.)), id);
+    fn warp(&mut self, commands: &mut Commands, id: Entity, pose: Transform, target: Transform) {
         self.on_bus = false;
         self.shield = true;
-        self.phase_in = 0.;
-        self.path_in = 0.;
-        self.change(State::Chasing, "run_v1");
+        self.start_phase(commands, id, pose, "teleport_forward_long", State::Chasing);
+        self.teleport = Some(target);
+    }
+    fn detach(
+        &mut self,
+        commands: &mut Commands,
+        spatial: &SpatialQuery,
+        id: Entity,
+        pose: Transform,
+        bus: &Transform,
+    ) {
+        let mut target = pose;
+        target.translation = fog::ground(spatial, bus.transform_point(inches(-144., 0., 24.)), id);
+        self.warp(commands, id, pose, target);
     }
 }
 
@@ -122,6 +128,7 @@ pub(super) fn think(
     players: Query<(Entity, &Player, &Transform, &Vitality), Without<Avogadro>>,
     mut buses: Query<(&mut bus::Bus, &Transform), Without<Avogadro>>,
     aboard: Res<OnBus>,
+    tags: Query<&GlobalTransform>,
     mut session: ResMut<Session>,
     access: Res<ZoneAccess>,
     mut queue: ResMut<DamageQueue>,
@@ -140,14 +147,25 @@ pub(super) fn think(
     let facing = Quat::from_rotation_y((-forward.z).atan2(forward.x));
     let riding = aboard.0 && life.state() == LifeState::Standing;
     let eye = player.eye(body);
-    let clear = || {
-        fog::clear(
-            &spatial,
-            pose.translation + Vec3::Y * (64. * INCH),
-            eye,
-            owner,
-        )
-    };
+    let actor_eye = a
+        .eye
+        .and_then(|joint| tags.get(joint).ok())
+        .map_or(pose.translation + Vec3::Y * (64. * INCH), |joint| {
+            joint.translation()
+        });
+    let clear = || fog::clear(&spatial, actor_eye, eye, owner);
+    let center = pose.mul_transform(Transform::from_xyz(0., 36. * INCH, 0.));
+    if matches!(
+        a.state,
+        State::Chasing | State::Ranged | State::Melee | State::Pain
+    ) && !a.on_bus
+        && (bus.in_pit(&center, &a.body)
+            || bus.mph() > 5. && bus.hits_front(bus_pose, &center, &a.body))
+    {
+        let target = bus_pose.mul_transform(a.back_door);
+        a.warp(&mut commands, id, *pose, target);
+        return;
+    }
     match a.state {
         State::Waiting
         | State::Chamber
@@ -196,39 +214,28 @@ pub(super) fn think(
                 a.change(State::Melee, "melee_attack_v1");
                 return;
             }
-            let bus_local = local(&bus_pose, pose.translation) / INCH;
-            let plow = bus.mph() > 5.
-                && (312. ..450.).contains(&bus_local.x)
-                && bus_local.z.abs() < 78.
-                && bus_local.y.abs() < 110.;
-            if plow || riding && bus.mph() > 5. || a.phase_in <= 0. {
-                let clip = if plow || riding {
+            if riding && bus.mph() > 5. || a.phase_in <= 0. {
+                let clip = if riding {
                     "teleport_forward_long"
                 } else {
                     PHASES[session.random() as usize % PHASES.len()]
                 };
                 let m = a.track(&game, clip).root_motion.as_ref().unwrap();
                 let step = Vec3::from_array(m.translation_at(m.seconds));
-                let rot = if plow {
-                    bus_pose.rotation * Quat::from_rotation_y(std::f32::consts::PI)
-                } else {
-                    facing
-                };
-                let dest = pose.translation + rot * step;
+                let dest = pose.translation + facing * step;
                 let source = pose.translation + Vec3::Y * 36. * INCH;
-                if plow
-                    || fog::clear(&spatial, source, dest + Vec3::Y * 36. * INCH, owner)
-                        && spatial
-                            .cast_ray(
-                                dest + Vec3::Y * 36. * INCH,
-                                Dir3::NEG_Y,
-                                86. * INCH,
-                                true,
-                                &crate::environment::solids([owner]),
-                            )
-                            .is_some()
+                if fog::clear(&spatial, source, dest + Vec3::Y * 36. * INCH, owner)
+                    && spatial
+                        .cast_ray(
+                            dest + Vec3::Y * 36. * INCH,
+                            Dir3::NEG_Y,
+                            86. * INCH,
+                            true,
+                            &crate::environment::solids([owner]),
+                        )
+                        .is_some()
                 {
-                    pose.rotation = rot;
+                    pose.rotation = facing;
                     let next = if riding {
                         State::ChasingBus
                     } else {
@@ -247,6 +254,19 @@ pub(super) fn think(
             a.destination = Some(target);
         }
         State::Phasing => {
+            if let Some(target) = a.teleport {
+                pose.translation = a
+                    .origin
+                    .translation
+                    .lerp(target.translation, (a.age - 0.2).clamp(0., 1.));
+                if a.age >= 1.3 {
+                    *pose = target;
+                    a.teleport = None;
+                    a.end_phase(&mut commands, *pose);
+                    a.change(State::Chasing, "run_v1");
+                }
+                return;
+            }
             if a.next == State::AttackingBus {
                 let target = window(bus_pose, a.windows[a.window]);
                 pose.translation = a
@@ -274,7 +294,7 @@ pub(super) fn think(
         }
         State::Melee => {
             if a.at(&game, "fire", dt) && distance < 90. * INCH && clear() {
-                shock(&mut commands, owner, body.translation, 0.25);
+                shock(&mut commands, &mut a, owner, body.translation, 0.25);
                 electrocute(&mut queue, owner, body.translation, 5);
                 a.attacks += 1;
             }
@@ -285,7 +305,10 @@ pub(super) fn think(
         State::Ranged => {
             if a.at(&game, "fire", dt) {
                 a.shield = false;
-                let source = pose.transform_point(inches(32., -10., 55.));
+                let source = a.hand.and_then(|joint| tags.get(joint).ok()).map_or_else(
+                    || pose.transform_point(inches(32., -10., 55.)),
+                    |joint| joint.translation(),
+                );
                 let entity = commands
                     .spawn((
                         SessionEntity,
@@ -323,7 +346,7 @@ pub(super) fn think(
                 if !a.on_bus {
                     a.change(State::Chasing, "run_v1");
                 } else if !riding {
-                    a.detach(&spatial, id, &mut pose, bus_pose);
+                    a.detach(&mut commands, &spatial, id, *pose, bus_pose);
                 } else if a.disable_in <= 0. {
                     a.shield = false;
                     let (clip, _, _) = WINDOWS[a.windows[a.window]];
@@ -338,13 +361,13 @@ pub(super) fn think(
         }
         State::AttackingBus | State::StayAttached => {
             if !riding {
-                a.detach(&spatial, id, &mut pose, bus_pose);
+                a.detach(&mut commands, &spatial, id, *pose, bus_pose);
                 return;
             }
             *pose = window(bus_pose, a.windows[a.window]);
             a.shock_in -= dt;
             if a.shock_in <= 0. {
-                shock(&mut commands, owner, body.translation, 1.);
+                shock(&mut commands, &mut a, owner, body.translation, 1.);
                 a.shock_in = 2.;
                 a.vox(&mut commands, owner, "attack", 30.);
             }
@@ -474,14 +497,15 @@ pub(super) fn projectile(
         return;
     }
     let eye = player.eye(body);
+    let entity = bolt.entity;
     if life.state() == LifeState::Standing
         && eye.distance_squared(bolt.target) < (64. * INCH).powi(2)
         && fog::clear(&spatial, bolt.target, eye, owner)
     {
         electrocute(&mut queue, owner, body.translation, 60);
-        shock(&mut commands, owner, body.translation, 1.);
+        shock(&mut commands, &mut a, owner, body.translation, 1.);
     }
-    commands.entity(bolt.entity).try_despawn();
+    commands.entity(entity).try_despawn();
     a.bolt = None;
 }
 
@@ -517,7 +541,7 @@ pub(super) fn damage(
         } else if event.attacker == owner {
             if a.shield {
                 if a.shield_shock <= 0. {
-                    shock(&mut commands, owner, body.translation, 0.25);
+                    shock(&mut commands, &mut a, owner, body.translation, 0.25);
                     a.shield_shock = 0.25;
                 }
             } else {

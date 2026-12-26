@@ -161,6 +161,8 @@ fn place(
     server: Res<AssetServer>,
     reserved: Query<(), With<crate::actions::HandReservation>>,
     mines: Query<&PlantedMine>,
+    lava: Query<&crate::maps::Lava>,
+    bodies: Query<&Collider>,
     mut players: Query<(
         Entity,
         &Player,
@@ -225,7 +227,13 @@ fn place(
                 .iter()
                 .filter(|m| m.owner == owner && !m.unsafe_plant)
                 .count();
-            let unsafe_plant = owned >= profile.limit as usize;
+            let unsafe_plant = owned >= profile.limit as usize
+                || lava.single().is_ok_and(|lava| {
+                    lava.lava_at(position)
+                        || bodies
+                            .get(owner)
+                            .is_ok_and(|shape| lava.touching(pose, shape))
+                });
             let Some(scene) = definition
                 .content
                 .presentations

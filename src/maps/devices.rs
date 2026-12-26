@@ -251,6 +251,7 @@ fn deploy(
     )>,
     devices: Query<(Entity, &Device, &Transform)>,
     platforms: Query<&Transform, With<MovingPlatform>>,
+    lava: Query<&Lava>,
 ) {
     let Ok((owner, body, player, life, mut inventory)) = players.single_mut() else {
         return;
@@ -364,6 +365,12 @@ fn deploy(
             Transform::from_matrix(platform.to_matrix().inverse() * pose.to_matrix()),
         )
     });
+    if lava
+        .single()
+        .is_ok_and(|lava| !lava.safe_drop(recipe.model(), point, mount.is_some()))
+    {
+        return;
+    }
     let entity = prop(&mut commands, &game, &assets, recipe.model(), pose);
     let remaining = match recipe {
         Recipe::Shield => inventory.shield_health as f32,

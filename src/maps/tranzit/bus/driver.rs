@@ -24,7 +24,11 @@ pub(super) struct Driver {
     target_offset: Transform,
     danger: bool,
     focused: bool,
-    threats: [u32; 3],
+    threats: [u32; 4],
+    stops: BTreeMap<String, u8>,
+    passenger_lock: f32,
+    cooldowns: [f32; 7],
+    safe: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -91,7 +95,11 @@ pub(super) fn spawn(
         hint_left: 0.,
         danger: false,
         focused: false,
-        threats: [0; 3],
+        threats: [0; 4],
+        stops: default(),
+        passenger_lock: 0.,
+        cooldowns: [0.; 7],
+        safe: 0.,
     }
 }
 
@@ -133,35 +141,121 @@ impl Driver {
         let name = format!("near_{area}{visit}");
         self.line(commands, &name, 0);
     }
+    pub(super) fn location(
+        &mut self,
+        commands: &mut Commands,
+        session: &mut Session,
+        rider: Entity,
+        cue: String,
+    ) {
+        if self.danger && session.character != 1 {
+            return;
+        }
+        let line = if cue.starts_with("map_in") {
+            let count = self.stops.entry(cue.clone()).or_default();
+            *count = (*count + 1).min(4);
+            format!("{cue}{count}")
+        } else if session.random() % 100 > 75 {
+            "bus_ride".into()
+        } else {
+            cue
+        };
+        if session.random() % 100 < 25 {
+            audio::voice(commands, &line, rider);
+        }
+    }
     pub(super) fn threats(
         &mut self,
         commands: &mut Commands,
         session: &mut Session,
-        counts: [u32; 3],
+        counts: [u32; 4],
         near: bool,
+        chasing: u32,
+        passenger: Option<Entity>,
+        dt: f32,
     ) {
-        let [inside, attached, roof] = counts;
-        let [old_inside, old_attached, old_roof] = self.threats;
-        self.threats = counts;
-        self.focused = near && inside + attached + roof == 0;
-        self.danger = near || inside + attached + roof > 0;
-        if self.cooldown > 0. || self.power_down {
+        // zm_transit_bus::busupdatenearzombies, busthink, do_player_bus_zombie_vox.
+        let old = std::mem::replace(&mut self.threats, counts);
+        self.focused = near && counts == [0; 4];
+        self.danger = near || counts != [0; 4];
+        if self.danger || passenger.is_none() {
+            self.safe = 0.;
+        } else {
+            self.safe += dt;
+        }
+        self.passenger_lock = (self.passenger_lock - dt).max(0.);
+        for timer in &mut self.cooldowns {
+            *timer = (*timer - dt).max(0.);
+        }
+        let mut comment = None;
+        for (i, (current, before)) in counts.into_iter().zip(old).enumerate() {
+            if current == 0 || current == before || i != 0 && current < before {
+                continue;
+            }
+            let warning = match i {
+                0 if matches!(current, 1 | 4 | 8) && session.random() % 100 < 20 => {
+                    Some("zombie_enter")
+                }
+                1 if matches!(current, 1 | 3 | 5) && session.random() % 100 < 35 => {
+                    Some("zombie_attack")
+                }
+                2 if matches!(current, 1 | 4 | 8) && session.random() % 100 < 35 => {
+                    Some("zombie_roof")
+                }
+                _ => None,
+            };
+            if let Some(cue) = warning {
+                if self.cooldown <= 0. && !self.power_down {
+                    self.line(commands, cue, session.random() % 5);
+                }
+            } else if i != 3 || matches!(current, 1 | 3) {
+                comment.get_or_insert(i);
+            }
+        }
+        if chasing > 2 {
+            comment.get_or_insert(4);
+        }
+        if self.safe >= 4.1 {
+            self.safe -= 4.1;
+            comment.get_or_insert(5);
+        }
+        let (Some(index), Some(owner)) = (comment, passenger) else {
+            return;
+        };
+        self.comment(commands, session, owner, index);
+    }
+    pub(super) fn arriving(
+        &mut self,
+        commands: &mut Commands,
+        session: &mut Session,
+        owner: Entity,
+    ) {
+        self.comment(commands, session, owner, 6);
+    }
+    fn comment(
+        &mut self,
+        commands: &mut Commands,
+        session: &mut Session,
+        owner: Entity,
+        index: usize,
+    ) {
+        if self.passenger_lock > 0. {
             return;
         }
-        let cue =
-            if inside != old_inside && matches!(inside, 1 | 4 | 8) && session.random() % 100 < 20 {
-                "zombie_enter"
-            } else if attached > old_attached
-                && matches!(attached, 1 | 3 | 5)
-                && session.random() % 100 < 35
-            {
-                "zombie_attack"
-            } else if roof > old_roof && matches!(roof, 1 | 4 | 8) && session.random() % 100 < 35 {
-                "zombie_roof"
-            } else {
-                return;
-            };
-        self.line(commands, cue, session.random() % 5);
+        self.passenger_lock = 10.;
+        let (cue, chance) = [
+            ("bus_zom_ent", 25),
+            ("bus_zom_atk", 25),
+            ("bus_zom_roof", 25),
+            ("bus_zom_climb", 30),
+            ("bus_zom_chase", 15),
+            ("bus_zom_none", 40),
+            ("bus_stop", 10),
+        ][index];
+        if self.cooldowns[index] <= 0. && session.random() % 100 < chance {
+            audio::voice(commands, cue, owner);
+            self.cooldowns[index] = if index == 5 { 60. } else { 30. };
+        }
     }
 
     fn idle(&mut self, dt: f32, random: &mut Session) -> &'static str {

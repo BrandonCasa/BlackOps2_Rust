@@ -551,16 +551,34 @@ pub(super) fn move_zombies(
     let mut roof_free = true;
     let mut attached = 0;
     let mut tearing = None;
-    let mut threats = [0; 3];
+    let mut threats = [0; 4];
+    let mut chasing = 0;
     let mut near = false;
-    for (id, zombie, actor, health, ride, ..) in &actors {
+    for (id, zombie, actor, health, ride, _, body_shape, _) in &actors {
         if health.state() != LifeState::ActorAlive {
+            continue;
+        }
+        if bus.at_depot_node && bus.depot.iter().any(|v| v.touches(actor, body_shape)) {
+            impact(
+                &mut queue,
+                owner,
+                id,
+                actor.translation,
+                ImpactSource::Environment("depot_lava_pit".into()),
+                DamageCategory::Crush,
+                health.current().unwrap_or_default().saturating_add(100),
+            );
             continue;
         }
         if let Some(r) = ride {
             let group = match r.phase {
-                Phase::Inside | Phase::ThroughDoor | Phase::Drop | Phase::Climb => 0,
-                Phase::Roof | Phase::TearHatch | Phase::ClimbRoof | Phase::Ascend => 2,
+                Phase::Inside => 0,
+                Phase::Roof | Phase::TearHatch => 2,
+                Phase::ThroughDoor
+                | Phase::Climb
+                | Phase::Ascend
+                | Phase::ClimbRoof
+                | Phase::Drop => 3,
                 _ => 1,
             };
             threats[group] += 1;
@@ -581,10 +599,18 @@ pub(super) fn move_zombies(
             && actor.translation.distance_squared(body.translation) < (350. * INCH).powi(2)
         {
             near = true;
+            chasing += u32::from(zombie.tank_chasing);
         }
     }
-    bus.driver
-        .threats(&mut commands, &mut session, threats, near);
+    bus.driver.threats(
+        &mut commands,
+        &mut session,
+        threats,
+        near,
+        chasing,
+        passenger.then_some(owner),
+        dt,
+    );
     w.tearing = tearing;
     let driving = moving && bus.mph() > 5.;
     if !passenger

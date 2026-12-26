@@ -28,6 +28,7 @@ mod tower;
 mod world;
 
 pub(crate) use jet::Jet;
+pub(crate) use world::WorldState as Lava;
 
 #[derive(Component)]
 pub(crate) struct DenizenAttack {
@@ -38,6 +39,9 @@ pub(crate) struct DenizenAttack {
 
 #[derive(Component)]
 pub(crate) struct Electrified(pub f32);
+
+#[derive(Component)]
+pub(crate) struct LavaBurn(pub f32);
 
 #[derive(Component)]
 pub(crate) struct Blackout(pub f32);

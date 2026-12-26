@@ -109,8 +109,9 @@ pub(super) enum Event {
     Bridge,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) enum Voice {
+    Location(String),
     Ride,
     Tunnel,
     Approaching(&'static str),
@@ -169,6 +170,7 @@ impl Node {
             _ => Event::None,
         };
         let voice = match cue {
+            text if text.starts_with("map_") => Some(Voice::Location(text.to_owned())),
             "vox_ride_generic" | "vox_generic_ride" => Some(Voice::Ride),
             "vox_exit_tunnel" => Some(Voice::Tunnel),
             "vox_forest1" => Some(Voice::Approaching("1forest")),
@@ -316,7 +318,7 @@ impl Route {
         if matches!(node.event, Event::Stop(_)) {
             self.segment = 0.;
         }
-        (node.event, node.voice)
+        (node.event, node.voice.clone())
     }
     pub(super) fn pose(&self) -> Transform {
         let a = &self.nodes[self.cursor];

@@ -107,7 +107,7 @@ def _fit_bus(run, recipe, label, key):
     state = run.use(_site(run, label))
     run.check(_bus(state)[key] and recipe in state["assembly"]["completed"],
               f"The moving vehicle failed to retain {recipe}")
-    if _bus(state)["emp"] < 30:
+    if key != "diner_hatch" and _bus(state)["emp"] < 30:
         _throw(run, "Keep the bus at the depot during the remaining installation work")
         run.wait(lambda s: _bus(s)["emp"] > 60, seconds=4)
     return part["part"]["model"]
@@ -122,6 +122,13 @@ def _take(run, recipe):
 
 
 def _recover(run, device):
+    # Defend the deployed object before stepping into a crowd to claim it.
+    state = run.state()
+    if state["player"]["weapon"] == "weapon.ray_gun_upgraded_zm":
+        threats = [e for e in _alive(state) if e["emerged"] and e["visible"] and e["aim"]
+                   and math.dist(device["position"], e["position"]) < 3]
+        if threats:
+            shoot_at(run.client, threats[0]["entity"], shots=2, label="Defend the device")
     try:
         return run.recover(device)
     except ValidationFailure as error:
@@ -210,6 +217,48 @@ def _defend_bus(run, target, seconds):
         shoot_at(run.client, attacker["entity"], shots=1, label="Defend the passenger aisle")
 
 
+def _repair_window(run, arrival):
+    bus = _bus(arrival)
+    windows = bus["windows"]
+    if all(n == 5 for n in windows["boards"]):
+        return None
+    # Order the two banks of rebuild triggers in bus space. The ECS is free
+    # to move entities to other archetypes as clips and components are added.
+    deck = bus["deck"]
+    forward = [x - y for x, y in zip(deck[::2], bus["position"][::2])]
+    length = math.hypot(*forward)
+    x, z = [v / length for v in forward]
+    handles = [s for s in arrival["map_interactions"] if s["prompt"] == "rebuild bus barrier"]
+    ordered = []
+    for site in handles:
+        dx, dz = [v - w for v, w in zip(site["position"][::2], deck[::2])]
+        ordered.append((x * dz - z * dx > 0, x * dx + z * dz, site))
+    ordered.sort(key=lambda row: row[:2])
+    run.check(len(ordered) == len(windows["boards"]), "Missing repair trigger")
+    accessible = [(right, abs(offset), h) for (right, offset, h), count in
+                  zip(ordered, windows["boards"]) if count < 5]
+    for inward in (0.4, 0.22, 0.56):
+        for right, _, site in sorted(accessible, key=lambda row: row[1]):
+            aim = site["position"]
+            shift = inward if right else -inward
+            point = [aim[0] + shift * z, deck[1], aim[2] - shift * x]
+            try:
+                state = _floor(run, point, radius=0.48, aim=aim)
+            except ValidationFailure as error:
+                if not str(error).startswith("No supporting floor"):
+                    raise
+                continue
+            if state["interaction"]["target"] != site["entity"]:
+                continue
+            focused = next(s for s in state["map_interactions"] if s["entity"] == site["entity"])
+            run.use(focused, stage=False)
+            completed = run.wait(lambda s: _bus(s)["windows"]["repaired"] > windows["repaired"],
+                                 seconds=5)
+            run.capture("tranzit_window_repair")
+            return _bus(completed)["windows"]["repaired"] - windows["repaired"]
+    raise ValidationFailure(f"No damaged window in reach inside the bus: {windows}")
+
+
 def _passenger(run):
     bus = _bus(run.state())
     boarded = _floor(run, bus["deck"], radius=1, aim=bus["driver"])
@@ -238,8 +287,26 @@ def _passenger(run):
             "seconds_aboard": final["ride_seconds"] - bus["ride_seconds"],
             "stops": final["visits"], "scrapes": final["scrapes"],
             "pistol": pistol["weapon"], "before_departure": windows,
-            "windows": final["windows"],
+            "windows": final["windows"], "repaired": _repair_window(run, arrival),
             "kills": arrival["evidence"]["kills"] - boarded["evidence"]["kills"]}
+
+
+def _diner_roof(run):
+    hatch = _fit_bus(run, "bushatch", "install diner roof hatch", "diner_hatch")
+    run.check(not _bus(run.state())["hatch"], "A single hatch opened both roofs")
+    run.use(_site(run, "climb through diner hatch"))
+    run.client.input(92, label="Climb to the roof of the Diner")
+    top = run.state()
+    run.check(top["player"]["feet"][1] > 3.3 and top["player"]["grounded"],
+              "The Diner ladder did not reach the upper deck")
+    buy = next(site for site in top["wall_buys"] if site["weapon"] == "weapon.tazer_knuckles_zm")
+    run.face(buy["position"], label="Inspect the rooftop Galvaknuckles")
+    run.capture("tranzit_diner_roof")
+    after = run.use(dict(buy, prompt="Buy Galvaknuckles"))
+    run.check(after["melee"] == buy["weapon"] and buy["price"] == 6000 and
+              top["round"]["points"] - after["round"]["points"] == 6000,
+              "Could not buy Galvaknuckles on the roof")
+    return dict(hatch=hatch, roof=top["player"]["feet"], melee=after["melee"])
 
 
 def foundation(run):
@@ -255,11 +322,16 @@ def foundation(run):
     run.face(_bus(stalled)["deck"], label="Inspect the stalled vehicle")
     run.capture("tranzit_bus_emp")
     turbine = run.build("turbine")
+    _loadout(run, "weapon.ray_gun_upgraded_zm", "weapon.m14_zm")
     fittings = [
         _fit_bus(run, "cattlecatcher", "attach plow to bus", "plow"),
         _fit_bus(run, "busladder", "attach ladder to bus", "ladder"),
-        _fit_bus(run, "bushatch", "install bus roof hatch", "hatch"),
     ]
+    # These are exclusive uses of the one roof part. A fresh campaign
+    # upgrades the bus. Bringing the Buried card back covers the Diner path.
+    diner = state["profile"]["card"] == "buried"
+    if not diner:
+        fittings.append(_fit_bus(run, "bushatch", "install bus roof hatch", "hatch"))
     run.use(_site(run, "climb bus ladder"))
     run.client.input(92, label="Climb to the roof")
     roof = run.state()
@@ -273,8 +345,9 @@ def foundation(run):
     if stop["open"]:
         run.use(_site(run, "close bus doors"))
     travel = _passenger(run)
+    alternate = _diner_roof(run) if diner else None
     local_doors = _local_doors(run)
-    return dict(bus_parts=fittings, power_doors=local_doors, turbine=turbine,
+    return dict(bus_parts=fittings, diner=alternate, power_doors=local_doors, turbine=turbine,
                 emp_seconds=_bus(stalled)["emp"], trip=travel)
 
 
@@ -399,6 +472,18 @@ def _television(run):
              s["tranzit"]["television"]["cooldown"] == 0, seconds=3)
     state = run.use(_site(run, "listen to the distress signal"), stage=False)
     run.check(state["tranzit"]["television"]["messages"] == 1, "No farmhouse distress signal")
+    # The cross-map return visit also plays each of the four survivor
+    # messages. Respect the full sixty-second retuning delay.
+    if state["profile"]["applied"]:
+        for expected in range(2, 6):
+            state = run.wait(lambda s: s["tranzit"]["television"]["cooldown"] == 0, seconds=65)
+            if not any(s["enabled"] and s["prompt"] == "listen to the distress signal"
+                       for s in state["map_interactions"]):
+                _floor(run, point, radius=0.84, aim=point)
+            state = run.use(_site(run, "listen to the distress signal"))
+            run.check(state["tranzit"]["television"]["messages"] == expected,
+                      f"Distress signal {expected} did not play")
+        run.capture("tranzit_distress_messages")
     return state["tranzit"]["television"]
 
 
@@ -467,7 +552,52 @@ def preparation(run):
     pack = _pack(run)
     _recover(run, device)
     return dict(drinks=drinks, power=reactor, devices=equipment, vaults=vaults, bank=bank, pack=pack,
-                navcard=_navcard(run), teddy_bears=_teddies(run), television=_television(run))
+                navcard=_navcard(run), teddy_bears=_teddies(run), television=_television(run),
+                hazards=_hazards(run))
+
+
+def _hazards(run):
+    _loadout(run, "weapon.ak74u_zm", "weapon.m14_zm")
+    run.client.input(55, label="Prepare a rifle for the Town windows")
+    world = run.state()["tranzit"]["world"]
+    panes = world["intact_glass"]
+    run.check(panes, "No breakable panes in Town")
+    broken = None
+    for pane in sorted(panes, key=lambda p: p[1]):
+        x, y, z = pane
+        for dx, dz in ((3, 0), (-3, 0), (0, 3), (0, -3)):
+            try:
+                _floor(run, [x + dx, y - 2.1, z + dz], radius=1.5, aim=pane)
+            except ValidationFailure as error:
+                if not str(error).startswith("No supporting floor"):
+                    raise
+                continue
+            run.client.input(8, ["fire"], aim=pane, label="Shoot the glass pane")
+            run.client.input(14, aim=pane)
+            if pane not in run.state()["tranzit"]["world"]["intact_glass"]:
+                broken = pane
+                break
+        if broken is not None:
+            break
+    run.check(broken is not None, "No Town window responded to gunfire")
+    run.capture("tranzit_glass")
+    # A shallow seam at Town, a larger pool by the depot and the Diner road.
+    # Probe positions at ground level, away from off-map kill triggers.
+    for point in ([37.389, -1.549, 10.135], [33.96, -1.727, -4.724],
+                  [-170.13, -2.413, -121.184], [-46.355, -1.016, 155.144]):
+        try:
+            _floor(run, point, radius=1.5, aim=[point[0] + 1.4, point[1], point[2]])
+        except ValidationFailure as error:
+            if not str(error).startswith("No supporting floor"):
+                raise
+            continue
+        run.client.input(75, label="Stand in the lava for two burn ticks")
+        observed = run.state()["tranzit"]["world"]
+        if observed["burns"] >= world["burns"] + 2:
+            run.capture("tranzit_lava")
+            return dict(glass=broken, lava=point, burns=observed["burns"] - world["burns"],
+                        morse=observed["morse_pulses"])
+    raise ValidationFailure("No repeated damage from lava contacts")
 
 
 def _shield(run):
@@ -496,7 +626,8 @@ def _remove_claws(run):
 
 
 def _denizens(run):
-    _loadout(run, "weapon.tazer_knuckles_zm")
+    if run.state()["melee"] != "weapon.tazer_knuckles_zm":
+        _loadout(run, "weapon.tazer_knuckles_zm")
     state = run.state()
     before = _fog(state)
     # A riser in the field east of the pylon, outside the lamp's protection.
@@ -722,6 +853,45 @@ def _waves(run, maxis):
             _pylon(run)
 
 
+def _lure(run):
+    """Keep an approach to the middle of the pylon open as the next wave enters."""
+    start = run.state()
+    center = _tower(start)["origin"]
+    deadline = _time(start) + 150
+    last_move = last_clear = _time(start)
+    flank = 2.1
+    kills = start["evidence"]["kills"]
+    while True:
+        state = run.state()
+        now = _time(state)
+        actor = _avo(state)
+        run.check(now < deadline, f"Avogadro could not approach the tower: {actor}")
+        if actor["in_tower"] and actor["state"] in ("chasing", "melee", "ranged"):
+            if _tower(state)["inside"]:
+                return state, state["evidence"]["kills"] - kills
+            _pylon(run)
+            continue
+        if "attachment" in _fog(state):
+            _remove_claws(run)
+            continue
+        # A tight knot of zombies under the tower can close both gaps
+        # between the turbines. Clear it with ordinary Ray Gun shots.
+        guard = [e for e in _alive(state) if e["emerged"] and e["visible"] and e["aim"]
+                 and math.dist(e["position"], center) < 7]
+        if guard and now - last_clear > 6:
+            nearest = min(guard, key=lambda e: math.dist(e["position"], state["player"]["position"]))
+            _supply(run, state)
+            shoot_at(run.client, nearest["entity"], shots=1, label="Clear a path to the turbines")
+            last_clear = now
+            continue
+        if now - last_move > 24:
+            _pylon(run, flank)
+            flank = -flank
+            last_move = now
+            continue
+        run.client.input(9, aim=state["player"]["feet"], label="Prepare to throw below the tower")
+
+
 def _maxis(run):
     _stock(run)
     _waves(run, True)
@@ -733,8 +903,7 @@ def _maxis(run):
     run.capture("tranzit_avogadro")
     # EMP takes one second to detonate. Let him approach until his feet are in
     # the actual pylon brush, then aim at the supporting floor.
-    close = run.wait(lambda s: _avo(s)["in_tower"] and _avo(s)["state"] in ("chasing", "melee"),
-                     seconds=110)
+    close, cleared = _lure(run)
     run.check(_tower(close)["inside"], "Player left the pylon while luring Avogadro")
     _remove_claws(run)
     _throw(run, "Stun Avogadro under the powered pylon")
@@ -752,7 +921,8 @@ def _maxis(run):
         links.append(placed["entity"])
         run.wait(lambda s: any(l["name"] == name and l["powered"]
                                for l in s["tranzit"]["lamps"]), seconds=5)
-    return dict(avogadro=_avo(trapped), tower_sources=tower["maxis"]["sources"], links=links)
+    return dict(avogadro=_avo(trapped), tower_sources=tower["maxis"]["sources"],
+                cleared=cleared, links=links)
 
 
 def _richtofen(run):

@@ -93,6 +93,13 @@ pub(crate) struct Part {
 }
 
 impl Part {
+    pub(super) fn spawn_pose(&self, game: &GameDefinition) -> Option<Transform> {
+        game.sites
+            .iter()
+            .find(|s| s.id == self.source)
+            .map(|s| s.pose)
+    }
+
     fn fits(&self, recipe: Recipe) -> bool {
         self.recipe == recipe
             || (recipe == Recipe::Richtofen
@@ -313,10 +320,23 @@ pub(super) fn spawn_part(
     e
 }
 
+pub(super) fn return_to_spawn(
+    commands: &mut Commands,
+    server: &AssetServer,
+    game: &GameDefinition,
+    item: Part,
+    fallback: Transform,
+) -> Entity {
+    let original = item.spawn_pose(game).unwrap_or(fallback);
+    spawn_part(commands, server, game, item, original)
+}
+
 fn pickup(
     mut commands: Commands,
     mut events: MessageReader<Activated>,
     pieces: Query<(&Part, &Transform)>,
+    lava: Query<&Lava>,
+    on_bus: Res<OnBus>,
     mut assembly: ResMut<Assembly>,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
@@ -333,7 +353,14 @@ fn pickup(
                     transform.translation + Vec3::Y * (previous.drop * INCH - player.height * 0.5);
                 drop.rotation = Quat::from_rotation_y(player.yaw);
             }
-            spawn_part(&mut commands, &server, &game, previous, drop);
+            if lava
+                .single()
+                .is_ok_and(|lava| !lava.safe_drop(&previous.model, drop.translation, on_bus.0))
+            {
+                return_to_spawn(&mut commands, &server, &game, previous, *pose);
+            } else {
+                spawn_part(&mut commands, &server, &game, previous, drop);
+            }
         }
         sound(&mut commands, "zmb_buildable_pickup", pose.translation);
         commands.entity(e).despawn();

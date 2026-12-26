@@ -306,7 +306,7 @@ fn power_doors(
     game: Res<GameDefinition>,
     mut doors: Query<(&mut Door, &Transform, &mut UseSite)>,
     power: Res<Power>,
-    sources: Query<&Transform, Or<(With<Player>, With<Zombie>)>>,
+    sources: Query<(&Transform, &Collider), Or<(With<Player>, With<Zombie>)>>,
     mut access: ResMut<ZoneAccess>,
 ) {
     let dt = time.delta_secs();
@@ -328,10 +328,9 @@ fn power_doors(
             continue;
         }
         if !demand
-            && sources.iter().any(|t| {
-                in_any(&door.hold, t.translation)
-                    || in_any(&door.hold, t.translation + Vec3::Y * 30. * INCH)
-            })
+            && sources
+                .iter()
+                .any(|(pose, body)| door.hold.iter().any(|v| v.touches(pose, body)))
         {
             door.age = 2.;
             continue;
@@ -419,7 +418,7 @@ fn collapse(
     mut commands: Commands,
     mut bridges: Query<&mut Bridge>,
     mut poses: Query<&mut Transform, With<MapBrush>>,
-    players: Query<&Transform, (With<Player>, Without<MapBrush>)>,
+    players: Query<(&Transform, &Collider), (With<Player>, Without<MapBrush>)>,
     mut effects: ResMut<Exploders>,
     time: Res<Time<Fixed>>,
     mut session: ResMut<Session>,
@@ -432,7 +431,7 @@ fn collapse(
     if bridge.elapsed.is_none() {
         if !players
             .iter()
-            .any(|p| bridge.trigger.contains(p.translation))
+            .any(|(p, body)| bridge.trigger.touches(p, body))
         {
             return;
         }
