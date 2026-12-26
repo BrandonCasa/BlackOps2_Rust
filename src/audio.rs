@@ -313,6 +313,10 @@ impl Default for AudioSettings {
     }
 }
 impl AudioSettings {
+    fn can_duck(&self, channel: Channel, control: Option<&SoundControl>) -> bool {
+        self.channel_gain(channel) > 0. && control.is_none_or(|control| control.volume > 0.)
+    }
+
     pub(crate) fn channel_gain(&self, channel: Channel) -> f32 {
         match channel {
             Channel::Music => self.music,
@@ -596,8 +600,58 @@ impl DuckProfile {
         Some(fade.min(spatial))
     }
 }
+#[test]
+fn muting_a_voice_releases_the_mix_without_restarting_its_clock() {
+    let mut settings = AudioSettings {
+        dialogue: 0.,
+        ..default()
+    };
+    let controls = SoundControl {
+        volume: 0.,
+        ..default()
+    };
+    assert!(settings.can_duck(Channel::Effects, None));
+    assert!(!settings.can_duck(Channel::Effects, Some(&controls)));
+
+    let id = Entity::from_raw_u32(1).unwrap();
+    let profile = DuckProfile {
+        name: "log".into(),
+        fades: [1., 1.],
+        delay: 0.,
+        distance: 0.,
+        length: 0.,
+        attenuation: [0.75; 32],
+        filter: [0.5; 32],
+        update_while_paused: false,
+    };
+    let profiles = BTreeMap::from([(1, profile)]);
+    let mut voices = [DuckVoice {
+        entity: id,
+        profile: 1,
+        position: Vec3::ZERO,
+        seconds: 17.,
+        looping: false,
+        playing: true,
+        paused: false,
+        audible: settings.can_duck(Channel::Dialogue, None),
+    }];
+    let mut ducks = NativeDucks::default();
+    ducks.update(&profiles, &voices, Vec3::ZERO, 0.5, false);
+    assert_eq!(ducks.gain(8), 1.);
+    assert_eq!(ducks.filter[8], 1.);
+    settings.dialogue = 0.5;
+    voices[0].audible = settings.can_duck(Channel::Dialogue, None);
+    ducks.update(&profiles, &voices, Vec3::ZERO, 0.5, false);
+    assert_eq!(ducks.active[&id].amount, 1.);
+    voices[0].audible = false;
+    ducks.update(&profiles, &voices, Vec3::ZERO, 0.5, false);
+    assert_eq!(ducks.gain(8), 1.);
+    assert_eq!(ducks.filter[8], 1.);
+}
+
 struct DuckVoice {
     entity: Entity,
+    audible: bool,
     profile: u32,
     position: Vec3,
     seconds: f32,
@@ -704,7 +758,17 @@ impl NativeDucks {
         });
         let mut target = [1_f32; 32];
         let mut filter = [1_f32; 32];
-        for instance in self.active.values() {
+        for (entity, instance) in &mut self.active {
+            // Keep the profile clock in sync so unmuting a long line picks up
+            // at the right point. A muted voice must not leave a release tail.
+            if self
+                .voice_indices
+                .get(entity)
+                .is_some_and(|&index| !voices[index].audible)
+            {
+                instance.amount = 0.;
+                continue;
+            }
             let profile = &profiles[&instance.profile];
             for (target, attenuation) in target.iter_mut().zip(profile.attenuation) {
                 *target = target.min(1. - instance.amount * (1. - attenuation));
@@ -740,6 +804,7 @@ fn cutting_a_pistol_voice_mid_attack_cannot_duck_the_next_sound_more() {
     let id = Entity::from_raw_u32(1).unwrap();
     let profiles = BTreeMap::from([(1, profile)]);
     let shot = DuckVoice {
+        audible: true,
         entity: id,
         profile: 1,
         position: Vec3::ZERO,
@@ -1418,7 +1483,7 @@ fn maintain(
         queries
             .p1()
             .iter()
-            .filter_map(|(entity, sound, semantic, pose, ..)| {
+            .filter_map(|(entity, sound, semantic, pose, .., ctrl)| {
                 let native = &game.audio.aliases[&sound.alias].native[sound.native];
                 let profile = native.duck?;
                 if !native.spatial && game.audio.ducks[&profile].distance > 1.52879e-05 {
@@ -1426,6 +1491,7 @@ fn maintain(
                 }
                 Some(DuckVoice {
                     entity,
+                    audible: settings.can_duck(sound.channel, ctrl),
                     profile,
                     position: positions[&entity].unwrap_or(pose.translation),
                     seconds: native.seconds.unwrap_or(0.) / pitch_speed(sound.speed),
