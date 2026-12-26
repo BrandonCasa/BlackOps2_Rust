@@ -12,6 +12,9 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
+#[cfg(all(windows, feature = "renzora"))]
+mod embedded;
+
 #[derive(Resource, Default)]
 pub(crate) struct LoadingPlayback {
     pub done: bool,
@@ -60,8 +63,31 @@ impl Drop for Video {
     }
 }
 pub struct CinematicPlugin;
+
+/// Scene previews skip the intro on every restart. Playing resets the
+/// playback state so the ending movie can still start normally.
+#[cfg(feature = "renzora")]
+pub(crate) fn skip_scene_intro(app: &mut App) {
+    fn skip(mut playback: ResMut<LoadingPlayback>) {
+        playback.done = true;
+    }
+    app.add_systems(OnEnter(GameState::Loading), skip)
+        .add_systems(OnEnter(GameState::StartingSession), skip);
+}
+
 impl Plugin for CinematicPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(all(windows, feature = "renzora"))]
+        if std::env::args_os().any(|arg| arg == "--embed-parent") {
+            // The current-scene path skips mpv but may still take a while
+            // to stream the map and warm the native renderer.
+            app.add_systems(Startup, embedded::show).add_systems(
+                PostUpdate,
+                embedded::update
+                    .before(bevy::camera::CameraUpdateSystems)
+                    .run_if(any_with_component::<embedded::LoadingSurface>),
+            );
+        }
         app.init_resource::<LoadingPlayback>()
             .add_systems(
                 Update,
@@ -187,6 +213,10 @@ impl Sequence {
         #[cfg(windows)]
         command.creation_flags(0x08000000);
         let player = command.spawn().expect("start mpv cinematic player");
+        // Stop and Restart can terminate the game without running Video::drop.
+        // Alpha8's job handle belongs to this game process, even in the editor.
+        #[cfg(all(windows, feature = "renzora"))]
+        renzora_platform_api::child_process::tie_to_editor(&player, "the Origins movie player");
         Video {
             player,
             pipe,
@@ -324,4 +354,32 @@ fn close(
         window.focused = true;
     }
     commands.insert_resource(bevy::winit::WinitSettings::game());
+}
+
+#[cfg(feature = "renzora")]
+#[test]
+fn scene_play_skips_the_intro_on_restart_but_never_skips_the_ending() {
+    use GameState::{Ending, Loading, Playing, StartingSession};
+
+    for preview in [false, true] {
+        let mut app = App::new();
+        app.add_plugins(CinematicPlugin)
+            .init_schedule(OnEnter(Loading))
+            .init_schedule(OnEnter(StartingSession))
+            .init_schedule(OnEnter(Ending));
+        if preview {
+            skip_scene_intro(&mut app);
+        }
+        let world = app.world_mut();
+        world.run_schedule(OnEnter(Loading));
+        assert_eq!(world.resource::<LoadingPlayback>().done, preview);
+        for _ in 0..2 {
+            world.run_schedule(OnEnter(StartingSession));
+            assert_eq!(world.resource::<LoadingPlayback>().done, preview);
+            world.run_schedule(OnEnter(Playing));
+            assert!(!world.resource::<LoadingPlayback>().done);
+        }
+        world.run_schedule(OnEnter(Ending));
+        assert!(!world.resource::<LoadingPlayback>().done);
+    }
 }

@@ -1,0 +1,273 @@
+--- a/vendor/avian3d/Cargo.toml
++++ b/vendor/avian3d/Cargo.toml
+@@ -324,7 +324,7 @@
+ version = "0.2"
+ 
+ [dependencies.bevy]
+-version = "0.20"
++path = "../../bevy"
+ features = [
+     "std",
+     "bevy_log",
+@@ -332,22 +332,22 @@
+ default-features = false
+ 
+ [dependencies.bevy_curve]
+-version = "0.20"
++path = "../../bevy/crates/bevy_curve"
+ features = ["approx"]
+ 
+ [dependencies.bevy_heavy]
+-version = "0.6"
++path = "../bevy_heavy"
+ 
+ [dependencies.bevy_math]
+-version = "0.20"
++path = "../../bevy/crates/bevy_math"
+ features = ["approx"]
+ 
+ [dependencies.bevy_shape]
+-version = "0.20"
++path = "../../bevy/crates/bevy_shape"
+ features = ["approx"]
+ 
+ [dependencies.bevy_transform_interpolation]
+-version = "0.6"
++path = "../bevy_transform_interpolation"
+ 
+ [dependencies.bitflags]
+ version = "2.5.0"
+@@ -359,7 +359,7 @@
+ version = "1.0"
+ 
+ [dependencies.glam_matrix_extras]
+-version = "0.4"
++path = "../glam_matrix_extras"
+ features = ["bevy_reflect"]
+ 
+ [dependencies.itertools]
+@@ -373,7 +373,7 @@
+ version = "0.4"
+ 
+ [dependencies.parry3d]
+-version = "0.31"
++path = "../parry3d"
+ optional = true
+ 
+ [dependencies.parry3d-f64]
+@@ -395,7 +395,7 @@
+ version = "1.1"
+ 
+ [dev-dependencies.bevy]
+-version = "0.20"
++path = "../../bevy"
+ features = [
+     "3d",
+     "ui",
+@@ -404,7 +404,7 @@
+ ]
+ 
+ [dev-dependencies.bevy_heavy]
+-version = "0.6"
++path = "../bevy_heavy"
+ features = ["approx"]
+ 
+ [dev-dependencies.bevy_mod_debugdump]
+--- a/vendor/avian3d/src/physics_transform/mod.rs
++++ b/vendor/avian3d/src/physics_transform/mod.rs
+@@ -25,7 +25,7 @@
+     },
+     math::Affine3A,
+     prelude::*,
+-    transform::systems::{mark_dirty_trees, propagate_parent_transforms, sync_simple_transforms},
++    transform::systems::{propagate_transforms, sync_simple_transforms},
+ };
+ 
+ /// Manages physics transforms and synchronizes them with [`Transform`].
+@@ -97,8 +97,7 @@
+         app.add_systems(
+             self.schedule,
+             (
+-                mark_dirty_trees,
+-                propagate_parent_transforms,
++                propagate_transforms,
+                 sync_simple_transforms,
+             )
+                 .chain()
+--- a/vendor/bevy_heavy/Cargo.toml
++++ b/vendor/bevy_heavy/Cargo.toml
+@@ -95,20 +95,20 @@
+ optional = true
+ 
+ [dependencies.bevy_math]
+-version = "0.20"
++path = "../../bevy/crates/bevy_math"
+ default-features = false
+ 
+ [dependencies.bevy_reflect]
+-version = "0.20"
++path = "../../bevy/crates/bevy_reflect"
+ optional = true
+ default-features = false
+ 
+ [dependencies.bevy_shape]
+-version = "0.20"
++path = "../../bevy/crates/bevy_shape"
+ default-features = false
+ 
+ [dependencies.glam_matrix_extras]
+-version = "0.4"
++path = "../glam_matrix_extras"
+ features = ["f32"]
+ default-features = false
+ 
+@@ -122,7 +122,7 @@
+ default-features = false
+ 
+ [dev-dependencies.bevy_math]
+-version = "0.20"
++path = "../../bevy/crates/bevy_math"
+ features = [
+     "std",
+     "approx",
+@@ -131,7 +131,7 @@
+ default-features = false
+ 
+ [dev-dependencies.bevy_shape]
+-version = "0.20"
++path = "../../bevy/crates/bevy_shape"
+ features = [
+     "std",
+     "approx",
+--- a/vendor/bevy_transform_interpolation/Cargo.toml
++++ b/vendor/bevy_transform_interpolation/Cargo.toml
+@@ -60,7 +60,7 @@
+ path = "examples/interpolation.rs"
+ 
+ [dependencies.bevy]
+-version = "0.20"
++path = "../../bevy"
+ default-features = false
+ 
+ [dependencies.serde]
+@@ -69,7 +69,7 @@
+ default-features = false
+ 
+ [dev-dependencies.bevy]
+-version = "0.20"
++path = "../../bevy"
+ features = [
+     "2d",
+     "ui",
+--- a/vendor/glamx/Cargo.toml
++++ b/vendor/glamx/Cargo.toml
+@@ -48,7 +48,7 @@
+ ]
+ approx = [
+     "dep:approx",
+-    "glam/approx",
++    "glam/approx-05",
+ ]
+ bytemuck = [
+     "dep:bytemuck",
+@@ -90,13 +90,13 @@
+     "simba/libm_force",
+     "num-traits/libm",
+ ]
+-mint = ["glam/mint"]
++mint = ["glam/mint-05"]
+ nalgebra = ["dep:nalgebra"]
+ nostd-libm = [
+     "simba/libm",
+     "glam/nostd-libm",
+ ]
+-rand = ["glam/rand"]
++rand = ["glam/rand-010"]
+ rkyv = [
+     "dep:rkyv",
+     "glam/rkyv",
+@@ -138,7 +138,7 @@
+ optional = true
+ 
+ [dependencies.glam]
+-version = "0.33.7"
++version = "0.34.2"
+ default-features = false
+ 
+ [dependencies.nalgebra]
+@@ -170,5 +170,5 @@
+ version = "0.5"
+ 
+ [dev-dependencies.glam]
+-version = "0.33"
+-features = ["approx"]
++version = "0.34.2"
++features = ["approx-05"]
+--- a/vendor/glam_matrix_extras/Cargo.toml
++++ b/vendor/glam_matrix_extras/Cargo.toml
+@@ -39,7 +39,7 @@
+ [features]
+ approx = [
+     "dep:approx",
+-    "glam/approx",
++    "glam/approx-05",
+ ]
+ bevy_reflect = [
+     "dep:bevy_reflect",
+@@ -76,11 +76,11 @@
+ default-features = false
+ 
+ [dependencies.bevy_reflect]
+-version = "0.20"
++path = "../../bevy/crates/bevy_reflect"
+ optional = true
+ 
+ [dependencies.glam]
+-version = "0.33.9"
++version = "0.34.2"
+ default-features = false
+ 
+ [dependencies.libm]
+--- a/vendor/parry3d/Cargo.toml
++++ b/vendor/parry3d/Cargo.toml
+@@ -425,7 +425,7 @@
+ default-features = false
+ 
+ [dependencies.glamx]
+-version = "0.3"
++path = "../glamx"
+ features = [
+     "nostd-libm",
+     "i32",
+--- a/vendor/dlss_wgpu/Cargo.toml
++++ b/vendor/dlss_wgpu/Cargo.toml
+@@ -11,7 +11,7 @@
+ [workspace]
+ 
+ [dependencies]
+-wgpu = { version = "30", default-features = false, features = ["vulkan"] }
++wgpu = { version = "31", default-features = false, features = ["vulkan"] }
+ ash = "0.38"
+ uuid = "1"
+ bitflags = "2"
+--- a/vendor/dlss_wgpu/src/neural_rendering.rs
++++ b/vendor/dlss_wgpu/src/neural_rendering.rs
+@@ -422,6 +422,7 @@
+                     format: wgpu::TextureFormat::Rgba16Float,
+                     usage: wgpu::TextureUsages::TEXTURE_BINDING
+                         | wgpu::TextureUsages::STORAGE_BINDING,
++                    texture_binding_view_dimension: None,
+                     view_formats: &[],
+                 })
+                 .create_view(&Default::default())
+--- a/vendor/origins_dlss/src/neural_rendering.rs
++++ b/vendor/origins_dlss/src/neural_rendering.rs
+@@ -145,7 +145,7 @@
+                 .in_set(Core3dSystems::EarlyPostProcess)
+                 .after(super::node::dlss_super_resolution)
+                 .after(super::node::dlss_ray_reconstruction)
+-                .after(crate::taa::temporal_anti_alias),
++                .after(bevy_anti_alias::taa::temporal_anti_alias),
+         );
+ }
+ 

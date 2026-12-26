@@ -1,18 +1,23 @@
+use bevy::prelude::*;
+#[cfg(not(feature = "renzora"))]
 use bevy::{
     asset::{AssetLoader, LoadContext, RenderAssetUsages, io::Reader},
     image::ImageSampler,
-    prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
+#[cfg(not(feature = "renzora"))]
 use resvg::{
     tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform},
     usvg,
 };
+#[cfg(not(feature = "renzora"))]
 use std::io::{Error, ErrorKind};
 
+#[cfg(not(feature = "renzora"))]
 #[derive(Default, TypePath)]
 pub(super) struct SvgLoader;
 
+#[cfg(not(feature = "renzora"))]
 impl AssetLoader for SvgLoader {
     type Asset = Image;
     type Settings = ();
@@ -34,6 +39,7 @@ impl AssetLoader for SvgLoader {
     }
 }
 
+#[cfg(not(feature = "renzora"))]
 fn render(bytes: &[u8]) -> Result<Image, Error> {
     let tree = usvg::Tree::from_data(
         bytes,
@@ -106,6 +112,20 @@ mod tests {
     use super::*;
     use std::{collections::BTreeSet, fs, path::Path};
 
+    #[cfg(feature = "renzora")]
+    fn render(bytes: &[u8]) -> Result<Image, String> {
+        use renzora_svg::{SvgRasterSettings, fonts::base_database, raster};
+
+        let svg = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+        let images = raster::FetchedImages::new();
+        let tree = raster::parse(svg, &images, base_database()).map_err(|e| e.to_string())?;
+        let size = tree.size();
+        let sidecar = crate::hud::svg_profile::sidecar(size.width(), size.height());
+        let settings = SvgRasterSettings::from_toml(&sidecar)?;
+        raster::rasterize(svg, &images, base_database(), &settings, &default())
+            .map_err(|e| e.to_string())
+    }
+
     #[test]
     fn authored_ui_renders_and_matches_catalogs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("gameplay/origins");
@@ -143,13 +163,18 @@ mod tests {
                 "{path:?}"
             );
             let image = render(svg.as_bytes()).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            assert_eq!(
+                image.texture_descriptor.format,
+                bevy::render::render_resource::TextureFormat::Rgba8Unorm,
+                "{path:?}"
+            );
             let data = image.data.unwrap();
             let (w, h) = (
                 image.texture_descriptor.size.width,
                 image.texture_descriptor.size.height,
             );
             let bytes: u32 = (0..image.texture_descriptor.mip_level_count)
-                .map(|level| 4 * (w >> level) * (h >> level))
+                .map(|level| 4 * (w >> level).max(1) * (h >> level).max(1))
                 .sum();
             assert_eq!(data.len(), bytes as usize, "{path:?}");
             let base = &data[..(4 * w * h) as usize];

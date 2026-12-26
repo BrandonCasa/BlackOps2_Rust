@@ -91,6 +91,15 @@ impl AssetLoader for AnimatedModelLoader {
         let definition: ModelDefinition =
             serde_json::from_slice(&bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
         let mut read = async |path: &str| {
+            #[cfg(feature = "renzora")]
+            {
+                let path = bevy::asset::AssetPath::parse(path);
+                let mut reader = context.read_asset(path).await.map_err(Error::other)?;
+                let mut bytes = Vec::new();
+                reader.as_mut().read_to_end(&mut bytes).await?;
+                Ok::<_, Error>(bytes)
+            }
+            #[cfg(not(feature = "renzora"))]
             context
                 .read_asset_bytes(path.to_owned())
                 .await

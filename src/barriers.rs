@@ -1,3 +1,4 @@
+use crate::animation::BlendGraphHandle;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -662,7 +663,7 @@ fn assemble(
     server: Res<AssetServer>,
     mut barriers: ResMut<Barriers>,
     query: SpatialQuery,
-
+    sensors: crate::environment::SceneSensors,
     session: Res<Session>,
 ) {
     if !players.is_empty() {
@@ -670,6 +671,8 @@ fn assemble(
     }
     *barriers = Barriers::default();
     barriers.round = session.round;
+    let actor_floor = crate::environment::actor_solids(&sensors);
+    let player_floor = crate::environment::player_solids(&sensors);
     for (window, d) in definition.content.barriers.iter().enumerate() {
         let Some(p) = definition
             .content
@@ -700,13 +703,9 @@ fn assemble(
             } else {
                 spots[0] + right * d.attack_spacing * if slot == 1 { 1. } else { -1. }
             } + Vec3::Y * (60. * 0.0254);
-            let Some(floor) = query.cast_ray(
-                source,
-                Dir3::NEG_Y,
-                100000. * 0.0254,
-                false,
-                &crate::environment::actor_solids([]),
-            ) else {
+            let Some(floor) =
+                query.cast_ray(source, Dir3::NEG_Y, 100000. * 0.0254, false, &actor_floor)
+            else {
                 panic!(
                     "{}",
                     format!(
@@ -724,7 +723,7 @@ fn assemble(
             Dir3::NEG_Y,
             100000. * 0.0254,
             false,
-            &crate::environment::player_solids([]),
+            &player_floor,
         ) else {
             panic!(
                 "{}",
@@ -1047,7 +1046,7 @@ fn animate(
         &mut Transform,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
 ) {
     let Some(definition) = definition else {

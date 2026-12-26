@@ -262,6 +262,7 @@ pub(crate) fn move_player(
     mut landings: MessageWriter<crate::movement::Landing>,
     #[cfg(feature = "dev-tools")] mut jumps: MessageWriter<crate::movement::Jump>,
     surfaces: Query<&crate::movement::physics::SurfaceFlags>,
+    sensors: crate::environment::SceneSensors,
 ) {
     let prone_edge = std::mem::take(&mut input.prone);
     let (mut jump, fire, melee, reload) = input.take_edges();
@@ -335,7 +336,7 @@ pub(crate) fn move_player(
     let mut collider = collider.clone();
     let tuning = &definition.tuning;
     let dt = time.delta_secs();
-    let filter = crate::environment::player_solids([entity]);
+    let filter = crate::environment::player_solids(std::iter::once(entity).chain(&sensors));
     let m = &tuning.mobility;
     mobility.recovery = (mobility.recovery - dt).max(0.);
     mobility.jump_recovery = (mobility.jump_recovery - dt).max(0.);
@@ -436,9 +437,13 @@ pub(crate) fn move_player(
             crate::movement::Stance::Prone => m.prone_height,
         }
     };
-    if let Some(shape) =
-        player.resize(&mut transform, tuning.radius, desired_height, &slide, &filter)
-    {
+    if let Some(shape) = player.resize(
+        &mut transform,
+        tuning.radius,
+        desired_height,
+        &slide,
+        &filter,
+    ) {
         collider = shape;
         commands.entity(entity).insert(collider.clone());
     }

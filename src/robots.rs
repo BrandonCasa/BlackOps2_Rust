@@ -1,3 +1,4 @@
+use crate::animation::BlendGraphHandle;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -289,10 +290,7 @@ impl Plugin for RobotPlugin {
             .add_observer(ready)
             .add_systems(
                 PostUpdate,
-                follow_sockets
-                    .in_set(crate::animation::AnimationPoseModifiers)
-                    .after(bevy::app::AnimationSystems)
-                    .before(bevy::transform::TransformSystems::Propagate),
+                follow_sockets.in_set(crate::animation::AnimationPoseModifiers),
             )
             .add_systems(
                 OnEnter(GameState::StartingSession),
@@ -317,7 +315,10 @@ impl Plugin for RobotPlugin {
                     .in_set(GameStep::Movement)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 (purge, evacuate)
@@ -677,7 +678,7 @@ fn tick(
     mut animated: Query<(
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
     mut bodies: Query<(Entity, &mut RobotBody, &mut Transform)>,
     feet: Query<&Foot>,
@@ -1201,7 +1202,7 @@ fn foot_presentation(
     mut animated: Query<(
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
     mut feet: Query<(Entity, &mut Foot, &GlobalTransform, &mut Visibility)>,
     targets: Query<(Entity, &FootTarget)>,
@@ -1419,6 +1420,7 @@ fn purge(
 }
 fn select_landing(
     spatial: &SpatialQuery,
+    sensors: &crate::environment::SceneSensors,
     owner: Entity,
     player: &Player,
     occupancy: &Occupancy,
@@ -1426,7 +1428,7 @@ fn select_landing(
     game: &GameDefinition,
 ) -> Option<Vec3> {
     let shape = crate::player::capsule(game.tuning.radius, player.height);
-    let filter = crate::environment::player_solids([owner]);
+    let filter = crate::environment::player_solids(std::iter::once(owner).chain(sensors));
     let clear = |feet: Vec3| {
         !reservations
             .iter()
@@ -1493,6 +1495,7 @@ fn transit(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     spatial: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     mut robots: ResMut<Robots>,
     mut players: Query<(
         Entity,
@@ -1683,6 +1686,7 @@ fn transit(
             TransitPhase::Landing => {
                 if let Some(point) = select_landing(
                     &spatial,
+                    &sensors,
                     owner,
                     &player,
                     &travel.occupancy,

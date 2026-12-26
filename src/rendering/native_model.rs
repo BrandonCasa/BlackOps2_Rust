@@ -1311,6 +1311,167 @@ enum NativeModelFamily {
 }
 
 impl NativeModelFamily {
+    // Model draws always target the native UNORM scene. The display pass
+    // handles conversion for sRGB editor and game-window destinations.
+    fn fragment_entry(self) -> &'static str {
+        match self {
+            Self::Objective => "fragment_objective",
+            Self::ProjectedDecal => "fragment_projected",
+            Self::Cornea => "fragment_source_cornea",
+            Self::SourceCharacter(SourceCharacterProgram::Fritz { cutout: false }) => {
+                "fragment_source_fritz"
+            }
+            Self::SourceCharacter(SourceCharacterProgram::Fritz { cutout: true }) => {
+                "fragment_source_fritz_cutout"
+            }
+            Self::SourceCharacter(SourceCharacterProgram::Ember) => "fragment_source_ember",
+            Self::SourceCharacter(SourceCharacterProgram::Glass) => "fragment_source_glass",
+            Self::SourceCharacter(SourceCharacterProgram::Hair) => "fragment_source_hair",
+            Self::SourceCharacter(SourceCharacterProgram::SkinCutout) => {
+                "fragment_source_skin_cutout"
+            }
+            Self::SourceCharacter(SourceCharacterProgram::ClothEmissive) => {
+                "fragment_source_cloth_emission"
+            }
+            Self::SourceCharacter(SourceCharacterProgram::SkinEmissive) => {
+                "fragment_source_skin_emission"
+            }
+            Self::SourceCharacter(SourceCharacterProgram::RevealEmissive { cutout: false }) => {
+                "fragment_source_reveal_emission"
+            }
+            Self::SourceCharacter(SourceCharacterProgram::RevealEmissive { cutout: true }) => {
+                "fragment_source_reveal_emission_cutout"
+            }
+            Self::Effect(_) => "fragment",
+            Self::SourceLit(SourceLitProgram::BlendedHero) => "fragment_source_blended_hero",
+            Self::SourceLit(SourceLitProgram::GeometricHero) => "fragment_source_geometric_hero",
+            Self::SourceLit(SourceLitProgram::NormalHero) => "fragment_source_normal_hero",
+            Self::SourceLit(SourceLitProgram::CutoutHero) => "fragment_source_cutout_hero",
+            Self::SourceLit(SourceLitProgram::ColorDetail) => "fragment_source_color_detail",
+            Self::SourceLit(SourceLitProgram::CutoutNormalDetail) => {
+                "fragment_source_normal_detail_cutout"
+            }
+            Self::SourceLit(SourceLitProgram::NormalDetail) => "fragment_source_normal_detail",
+            Self::SmokePillar => "fragment_smoke",
+            Self::Flag(true) => "fragment_flag_detail",
+            Self::Flag(false) => "fragment_flag_web",
+            Self::Canopy(true) => "fragment_canopy_quasi",
+            Self::Canopy(false) => "fragment_canopy",
+            Self::RevealDiffuse => "fragment_reveal",
+            Self::MappedOcclusion {
+                detail: true,
+                hero_lighting: false,
+            } => "fragment_weapon_detail",
+            Self::MappedOcclusion { detail: false, .. } => "fragment_mapped_occlusion",
+            Self::MappedOcclusion {
+                detail: true,
+                hero_lighting: true,
+            } => "fragment_weapon_detail_hero",
+            Self::Feather3Layer => "fragment",
+            Self::GeometricSpecular {
+                transparent: false, ..
+            } => "fragment_geometric_specular",
+            Self::GeometricSpecular {
+                transparent: true, ..
+            } => "fragment_geometric_specular_blended",
+            Self::ImplicitSpecular | Self::VertexLitSpecular => "fragment",
+            Self::VertexOcclusion(_) => "fragment_vertex_occlusion",
+            Self::BlendedDiffuse(_) => "fragment_blended_diffuse",
+            Self::GeometricDiffuse(GeometricProgram::Blended(_)) => "fragment_blended_geometric",
+            Self::GeometricDiffuse(GeometricProgram::Diffuse | GeometricProgram::VertexLit) => {
+                "fragment_geometric_diffuse"
+            }
+            Self::GeometricDiffuse(GeometricProgram::AlphaTest) => "fragment_geometric_alpha",
+            Self::GeometricDiffuse(GeometricProgram::VertexOcclusion(_)) => {
+                "fragment_geometric_occlusion"
+            }
+            Self::Diffuse(_) => "fragment_diffuse",
+            Self::AlphaDiffuse => "fragment_alpha_diffuse",
+            Self::NormalSpecular(NormalSpecularProgram::Blended {
+                unattenuated_reflection: false,
+            }) => "fragment_specular_blended",
+            Self::NormalSpecular(NormalSpecularProgram::Blended {
+                unattenuated_reflection: true,
+            }) => "fragment_specular_blended_reflection",
+            Self::NormalSpecular(_) => "fragment_specular",
+            Self::AlphaSpecular(_) => "fragment_alpha_specular",
+            Self::Unlit3Layer {
+                program: Unlit3LayerProgram::Opaque,
+                ..
+            } => "fragment_falloff",
+            Self::Unlit3Layer {
+                program: Unlit3LayerProgram::Coverage,
+                ..
+            } => "fragment_falloff_coverage",
+            Self::Unlit3Layer {
+                program: Unlit3LayerProgram::Alpha,
+                ..
+            } => "fragment_falloff_alpha",
+            Self::Unlit3Layer {
+                program: Unlit3LayerProgram::AlphaNoFalloff,
+                ..
+            } => "fragment_three_alpha",
+            Self::Crystal3Layer(_) => "fragment_crystal",
+            Self::Reticle(NativeReticleProgram::Dynamic) => "fragment_reticle_dynamic",
+            Self::Reticle(NativeReticleProgram::DynamicTwoColor) => "fragment_reticle_two_color",
+            Self::Reticle(NativeReticleProgram::Ui3d) => "fragment_reticle_ui3d",
+            Self::Reticle(NativeReticleProgram::Static) => "fragment_reticle_static",
+            Self::Sonar => "fragment_sonar",
+            Self::OpticLens => "fragment_optic",
+            Self::SingleLayer => "fragment_single",
+            Self::Staff3Layer => "fragment_staff",
+            Self::Camo3Layer => "fragment_camo",
+            Self::PhongEmissive {
+                program: EmissiveProgram::ScriptedGlow,
+                ..
+            } => "fragment_disc",
+            Self::PhongEmissive {
+                program: EmissiveProgram::Alcatraz,
+                ..
+            } => "fragment_emissive",
+            Self::PhongEmissive {
+                program: EmissiveProgram::Transparent,
+                ..
+            } => "fragment_emissive_transparent",
+            Self::PhongEmissive {
+                program: EmissiveProgram::ScriptMulti { alpha_test: true },
+                ..
+            } => "fragment_emissive_multi",
+            Self::PhongEmissive {
+                program: EmissiveProgram::ScriptMulti { alpha_test: false },
+                ..
+            } => "fragment_emissive_multi_opaque",
+            Self::TileBlend {
+                specular: false, ..
+            } => "fragment_diffuse",
+            Self::TileBlend { specular: true, .. } => "fragment_specular",
+            Self::Unlit(NativeModelUnlitProgram::Replace) => "fragment_replace",
+            Self::Unlit(NativeModelUnlitProgram::Multiply) => "fragment_multiply",
+            Self::Unlit(NativeModelUnlitProgram::Blend) => "fragment_blend",
+            Self::Unlit(NativeModelUnlitProgram::ViewmodelAdd) => "fragment_viewmodel_add",
+            Self::Unlit(NativeModelUnlitProgram::ViewmodelSqrtAlpha) => {
+                "fragment_viewmodel_sqrt_alpha"
+            }
+            Self::Unlit(NativeModelUnlitProgram::ViewmodelAlpha) => "fragment_viewmodel_alpha",
+            Self::Unlit(NativeModelUnlitProgram::ViewmodelOpaque) => "fragment_viewmodel_opaque",
+            Self::Unlit(NativeModelUnlitProgram::Add) => "fragment_add",
+            Self::DecalMultiply => "fragment_decal_multiply",
+            Self::DecalAdd => "fragment_decal_add",
+            Self::DetailDiffuse(_) => "fragment_detail_diffuse",
+            Self::FourLayers { fog: false, .. } => "fragment_four_nofog",
+            Self::FourLayers { fog: true, .. } => "fragment_four_fog",
+            Self::ClanTag => "fragment_clan_tag",
+            Self::Flicker => "fragment_flicker",
+            Self::ClothReveal(false) => "fragment_cloth_reveal",
+            Self::ClothReveal(true) => "fragment_cloth_reveal_cutout",
+            Self::Character { skin: false } => "fragment_cloth",
+            Self::Character { skin: true } => "fragment_skin",
+            Self::TransparentPhong { player_icon: false } => "fragment_viewmodel_transparent",
+            Self::TransparentPhong { player_icon: true } => "fragment_player_icon",
+            Self::ZombieEyes => "fragment_eyes",
+        }
+    }
+
     fn draw_matrices(self) -> bool {
         matches!(
             self,
@@ -2646,7 +2807,6 @@ impl ModelPipeline {
 pub(crate) struct ModelPipelineKey {
     animated: bool,
     hybrid: bool,
-    target: TextureFormat,
     samples: u32,
     state: NativeWorldState,
     family: NativeModelFamily,
@@ -2704,533 +2864,6 @@ impl SpecializedRenderPipeline for ModelPipeline {
                 shader_location: 4,
             });
         }
-        let fragment = match (key.family, key.target.is_srgb()) {
-            (NativeModelFamily::Objective, false) => "fragment_objective",
-            (NativeModelFamily::Objective, true) => "fragment_objective_srgb",
-            (NativeModelFamily::ProjectedDecal, false) => "fragment_projected",
-            (NativeModelFamily::ProjectedDecal, true) => "fragment_projected_srgb",
-            (NativeModelFamily::Cornea, false) => "fragment_source_cornea",
-            (NativeModelFamily::Cornea, true) => "fragment_source_cornea_srgb",
-            (
-                NativeModelFamily::SourceCharacter(SourceCharacterProgram::Fritz { cutout: false }),
-                false,
-            ) => "fragment_source_fritz",
-            (
-                NativeModelFamily::SourceCharacter(SourceCharacterProgram::Fritz { cutout: false }),
-                true,
-            ) => "fragment_source_fritz_srgb",
-            (
-                NativeModelFamily::SourceCharacter(SourceCharacterProgram::Fritz { cutout: true }),
-                false,
-            ) => "fragment_source_fritz_cutout",
-            (
-                NativeModelFamily::SourceCharacter(SourceCharacterProgram::Fritz { cutout: true }),
-                true,
-            ) => "fragment_source_fritz_cutout_srgb",
-            (NativeModelFamily::Effect(_), false) => "fragment",
-            (NativeModelFamily::Effect(_), true) => "fragment_srgb",
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::Ember), false) => {
-                "fragment_source_ember"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::Ember), true) => {
-                "fragment_source_ember_srgb"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::Glass), false) => {
-                "fragment_source_glass"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::Glass), true) => {
-                "fragment_source_glass_srgb"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::Hair), false) => {
-                "fragment_source_hair"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::Hair), true) => {
-                "fragment_source_hair_srgb"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::SkinCutout), false) => {
-                "fragment_source_skin_cutout"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::SkinCutout), true) => {
-                "fragment_source_skin_cutout_srgb"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::ClothEmissive), false) => {
-                "fragment_source_cloth_emission"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::ClothEmissive), true) => {
-                "fragment_source_cloth_emission_srgb"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::SkinEmissive), false) => {
-                "fragment_source_skin_emission"
-            }
-            (NativeModelFamily::SourceCharacter(SourceCharacterProgram::SkinEmissive), true) => {
-                "fragment_source_skin_emission_srgb"
-            }
-            (
-                NativeModelFamily::SourceCharacter(SourceCharacterProgram::RevealEmissive {
-                    cutout: false,
-                }),
-                false,
-            ) => "fragment_source_reveal_emission",
-            (
-                NativeModelFamily::SourceCharacter(SourceCharacterProgram::RevealEmissive {
-                    cutout: false,
-                }),
-                true,
-            ) => "fragment_source_reveal_emission_srgb",
-            (
-                NativeModelFamily::SourceCharacter(SourceCharacterProgram::RevealEmissive {
-                    cutout: true,
-                }),
-                false,
-            ) => "fragment_source_reveal_emission_cutout",
-            (
-                NativeModelFamily::SourceCharacter(SourceCharacterProgram::RevealEmissive {
-                    cutout: true,
-                }),
-                true,
-            ) => "fragment_source_reveal_emission_cutout_srgb",
-            (NativeModelFamily::SourceLit(SourceLitProgram::BlendedHero), false) => {
-                "fragment_source_blended_hero"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::BlendedHero), true) => {
-                "fragment_source_blended_hero_srgb"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::GeometricHero), false) => {
-                "fragment_source_geometric_hero"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::GeometricHero), true) => {
-                "fragment_source_geometric_hero_srgb"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::NormalHero), false) => {
-                "fragment_source_normal_hero"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::NormalHero), true) => {
-                "fragment_source_normal_hero_srgb"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::CutoutHero), false) => {
-                "fragment_source_cutout_hero"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::CutoutHero), true) => {
-                "fragment_source_cutout_hero_srgb"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::ColorDetail), false) => {
-                "fragment_source_color_detail"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::ColorDetail), true) => {
-                "fragment_source_color_detail_srgb"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::CutoutNormalDetail), false) => {
-                "fragment_source_normal_detail_cutout"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::CutoutNormalDetail), true) => {
-                "fragment_source_normal_detail_cutout_srgb"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::NormalDetail), false) => {
-                "fragment_source_normal_detail"
-            }
-            (NativeModelFamily::SourceLit(SourceLitProgram::NormalDetail), true) => {
-                "fragment_source_normal_detail_srgb"
-            }
-            (NativeModelFamily::SmokePillar, false) => "fragment_smoke",
-            (NativeModelFamily::SmokePillar, true) => "fragment_smoke_srgb",
-            (NativeModelFamily::Flag(true), false) => "fragment_flag_detail",
-            (NativeModelFamily::Flag(true), true) => "fragment_flag_detail_srgb",
-            (NativeModelFamily::Flag(false), false) => "fragment_flag_web",
-            (NativeModelFamily::Flag(false), true) => "fragment_flag_web_srgb",
-            (NativeModelFamily::Canopy(true), false) => "fragment_canopy_quasi",
-            (NativeModelFamily::Canopy(true), true) => "fragment_canopy_quasi_srgb",
-            (NativeModelFamily::Canopy(false), false) => "fragment_canopy",
-            (NativeModelFamily::Canopy(false), true) => "fragment_canopy_srgb",
-            (NativeModelFamily::RevealDiffuse, false) => "fragment_reveal",
-            (NativeModelFamily::RevealDiffuse, true) => "fragment_reveal_srgb",
-            (
-                NativeModelFamily::MappedOcclusion {
-                    detail: true,
-                    hero_lighting: false,
-                },
-                false,
-            ) => "fragment_weapon_detail",
-            (
-                NativeModelFamily::MappedOcclusion {
-                    detail: true,
-                    hero_lighting: false,
-                },
-                true,
-            ) => "fragment_weapon_detail_srgb",
-            (NativeModelFamily::MappedOcclusion { detail: false, .. }, false) => {
-                "fragment_mapped_occlusion"
-            }
-            (NativeModelFamily::MappedOcclusion { detail: false, .. }, true) => {
-                "fragment_mapped_occlusion_srgb"
-            }
-            (NativeModelFamily::Feather3Layer, false) => "fragment",
-            (NativeModelFamily::Feather3Layer, true) => "fragment_srgb",
-            (
-                NativeModelFamily::GeometricSpecular {
-                    transparent: false, ..
-                },
-                false,
-            ) => "fragment_geometric_specular",
-            (
-                NativeModelFamily::GeometricSpecular {
-                    transparent: false, ..
-                },
-                true,
-            ) => "fragment_geometric_specular_srgb",
-            (
-                NativeModelFamily::GeometricSpecular {
-                    transparent: true, ..
-                },
-                false,
-            ) => "fragment_geometric_specular_blended",
-            (
-                NativeModelFamily::GeometricSpecular {
-                    transparent: true, ..
-                },
-                true,
-            ) => "fragment_geometric_specular_blended_srgb",
-
-            (NativeModelFamily::ImplicitSpecular | NativeModelFamily::VertexLitSpecular, false) => {
-                "fragment"
-            }
-            (NativeModelFamily::ImplicitSpecular | NativeModelFamily::VertexLitSpecular, true) => {
-                "fragment_srgb"
-            }
-            (NativeModelFamily::VertexOcclusion(_), false) => "fragment_vertex_occlusion",
-            (NativeModelFamily::VertexOcclusion(_), true) => "fragment_vertex_occlusion_srgb",
-            (NativeModelFamily::BlendedDiffuse(_), false) => "fragment_blended_diffuse",
-            (NativeModelFamily::BlendedDiffuse(_), true) => "fragment_blended_diffuse_srgb",
-            (NativeModelFamily::GeometricDiffuse(GeometricProgram::Blended(_)), false) => {
-                "fragment_blended_geometric"
-            }
-            (NativeModelFamily::GeometricDiffuse(GeometricProgram::Blended(_)), true) => {
-                "fragment_blended_geometric_srgb"
-            }
-            (NativeModelFamily::Diffuse(_), false) => "fragment_diffuse",
-            (NativeModelFamily::Diffuse(_), true) => "fragment_diffuse_srgb",
-            (NativeModelFamily::AlphaDiffuse, false) => "fragment_alpha_diffuse",
-            (NativeModelFamily::AlphaDiffuse, true) => "fragment_alpha_diffuse_srgb",
-            (
-                NativeModelFamily::GeometricDiffuse(
-                    GeometricProgram::Diffuse | GeometricProgram::VertexLit,
-                ),
-                false,
-            ) => "fragment_geometric_diffuse",
-            (
-                NativeModelFamily::GeometricDiffuse(
-                    GeometricProgram::Diffuse | GeometricProgram::VertexLit,
-                ),
-                true,
-            ) => "fragment_geometric_diffuse_srgb",
-            (NativeModelFamily::GeometricDiffuse(GeometricProgram::AlphaTest), false) => {
-                "fragment_geometric_alpha"
-            }
-            (NativeModelFamily::GeometricDiffuse(GeometricProgram::AlphaTest), true) => {
-                "fragment_geometric_alpha_srgb"
-            }
-            (NativeModelFamily::GeometricDiffuse(GeometricProgram::VertexOcclusion(_)), false) => {
-                "fragment_geometric_occlusion"
-            }
-            (NativeModelFamily::GeometricDiffuse(GeometricProgram::VertexOcclusion(_)), true) => {
-                "fragment_geometric_occlusion_srgb"
-            }
-            (
-                NativeModelFamily::NormalSpecular(NormalSpecularProgram::Blended {
-                    unattenuated_reflection: false,
-                }),
-                false,
-            ) => "fragment_specular_blended",
-            (
-                NativeModelFamily::NormalSpecular(NormalSpecularProgram::Blended {
-                    unattenuated_reflection: false,
-                }),
-                true,
-            ) => "fragment_specular_blended_srgb",
-            (
-                NativeModelFamily::NormalSpecular(NormalSpecularProgram::Blended {
-                    unattenuated_reflection: true,
-                }),
-                false,
-            ) => "fragment_specular_blended_reflection",
-            (
-                NativeModelFamily::NormalSpecular(NormalSpecularProgram::Blended {
-                    unattenuated_reflection: true,
-                }),
-                true,
-            ) => "fragment_specular_blended_reflection_srgb",
-            (NativeModelFamily::NormalSpecular(_), false) => "fragment_specular",
-            (NativeModelFamily::NormalSpecular(_), true) => "fragment_specular_srgb",
-            (NativeModelFamily::AlphaSpecular(_), false) => "fragment_alpha_specular",
-            (NativeModelFamily::AlphaSpecular(_), true) => "fragment_alpha_specular_srgb",
-            (
-                NativeModelFamily::Unlit3Layer {
-                    program: Unlit3LayerProgram::Opaque,
-                    ..
-                },
-                false,
-            ) => "fragment_falloff",
-            (
-                NativeModelFamily::Unlit3Layer {
-                    program: Unlit3LayerProgram::Opaque,
-                    ..
-                },
-                true,
-            ) => "fragment_falloff_srgb",
-            (
-                NativeModelFamily::Unlit3Layer {
-                    program: Unlit3LayerProgram::Coverage,
-                    ..
-                },
-                false,
-            ) => "fragment_falloff_coverage",
-            (
-                NativeModelFamily::Unlit3Layer {
-                    program: Unlit3LayerProgram::Coverage,
-                    ..
-                },
-                true,
-            ) => "fragment_falloff_coverage_srgb",
-            (
-                NativeModelFamily::Unlit3Layer {
-                    program: Unlit3LayerProgram::Alpha,
-                    ..
-                },
-                false,
-            ) => "fragment_falloff_alpha",
-            (
-                NativeModelFamily::Unlit3Layer {
-                    program: Unlit3LayerProgram::Alpha,
-                    ..
-                },
-                true,
-            ) => "fragment_falloff_alpha_srgb",
-            (
-                NativeModelFamily::Unlit3Layer {
-                    program: Unlit3LayerProgram::AlphaNoFalloff,
-                    ..
-                },
-                false,
-            ) => "fragment_three_alpha",
-            (
-                NativeModelFamily::Unlit3Layer {
-                    program: Unlit3LayerProgram::AlphaNoFalloff,
-                    ..
-                },
-                true,
-            ) => "fragment_three_alpha_srgb",
-            (NativeModelFamily::Crystal3Layer(_), false) => "fragment_crystal",
-            (NativeModelFamily::Crystal3Layer(_), true) => "fragment_crystal_srgb",
-            (NativeModelFamily::Reticle(NativeReticleProgram::Dynamic), false) => {
-                "fragment_reticle_dynamic"
-            }
-            (NativeModelFamily::Reticle(NativeReticleProgram::Dynamic), true) => {
-                "fragment_reticle_dynamic_srgb"
-            }
-            (NativeModelFamily::Reticle(NativeReticleProgram::DynamicTwoColor), false) => {
-                "fragment_reticle_two_color"
-            }
-            (NativeModelFamily::Reticle(NativeReticleProgram::DynamicTwoColor), true) => {
-                "fragment_reticle_two_color_srgb"
-            }
-            (NativeModelFamily::Sonar, false) => "fragment_sonar",
-            (NativeModelFamily::Sonar, true) => "fragment_sonar_srgb",
-            (NativeModelFamily::Reticle(NativeReticleProgram::Ui3d), false) => {
-                "fragment_reticle_ui3d"
-            }
-            (NativeModelFamily::Reticle(NativeReticleProgram::Ui3d), true) => {
-                "fragment_reticle_ui3d_srgb"
-            }
-            (NativeModelFamily::Reticle(NativeReticleProgram::Static), false) => {
-                "fragment_reticle_static"
-            }
-            (NativeModelFamily::Reticle(NativeReticleProgram::Static), true) => {
-                "fragment_reticle_static_srgb"
-            }
-            (NativeModelFamily::OpticLens, false) => "fragment_optic",
-            (NativeModelFamily::OpticLens, true) => "fragment_optic_srgb",
-            (NativeModelFamily::SingleLayer, false) => "fragment_single",
-            (NativeModelFamily::SingleLayer, true) => "fragment_single_srgb",
-            (NativeModelFamily::Staff3Layer, false) => "fragment_staff",
-            (NativeModelFamily::Staff3Layer, true) => "fragment_staff_srgb",
-            (NativeModelFamily::Camo3Layer, false) => "fragment_camo",
-            (NativeModelFamily::Camo3Layer, true) => "fragment_camo_srgb",
-            (
-                NativeModelFamily::PhongEmissive {
-                    program: EmissiveProgram::ScriptedGlow,
-                    ..
-                },
-                false,
-            ) => "fragment_disc",
-            (
-                NativeModelFamily::PhongEmissive {
-                    program: EmissiveProgram::ScriptedGlow,
-                    ..
-                },
-                true,
-            ) => "fragment_disc_srgb",
-            (
-                NativeModelFamily::PhongEmissive {
-                    program: EmissiveProgram::Alcatraz,
-                    ..
-                },
-                false,
-            ) => "fragment_emissive",
-            (
-                NativeModelFamily::PhongEmissive {
-                    program: EmissiveProgram::Alcatraz,
-                    ..
-                },
-                true,
-            ) => "fragment_emissive_srgb",
-            (
-                NativeModelFamily::PhongEmissive {
-                    program: EmissiveProgram::Transparent,
-                    ..
-                },
-                false,
-            ) => "fragment_emissive_transparent",
-            (
-                NativeModelFamily::PhongEmissive {
-                    program: EmissiveProgram::Transparent,
-                    ..
-                },
-                true,
-            ) => "fragment_emissive_transparent_srgb",
-            (
-                NativeModelFamily::TileBlend {
-                    specular: false, ..
-                },
-                false,
-            ) => "fragment_diffuse",
-            (
-                NativeModelFamily::TileBlend {
-                    specular: false, ..
-                },
-                true,
-            ) => "fragment_diffuse_srgb",
-            (NativeModelFamily::TileBlend { specular: true, .. }, false) => "fragment_specular",
-            (NativeModelFamily::TileBlend { specular: true, .. }, true) => "fragment_specular_srgb",
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::Replace), false) => {
-                "fragment_replace"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::Replace), true) => {
-                "fragment_replace_srgb"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::Multiply), false) => {
-                "fragment_multiply"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::Multiply), true) => {
-                "fragment_multiply_srgb"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::Blend), false) => "fragment_blend",
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::Blend), true) => {
-                "fragment_blend_srgb"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::ViewmodelAdd), false) => {
-                "fragment_viewmodel_add"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::ViewmodelAdd), true) => {
-                "fragment_viewmodel_add_srgb"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::ViewmodelSqrtAlpha), false) => {
-                "fragment_viewmodel_sqrt_alpha"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::ViewmodelSqrtAlpha), true) => {
-                "fragment_viewmodel_sqrt_alpha_srgb"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::ViewmodelAlpha), false) => {
-                "fragment_viewmodel_alpha"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::ViewmodelAlpha), true) => {
-                "fragment_viewmodel_alpha_srgb"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::ViewmodelOpaque), false) => {
-                "fragment_viewmodel_opaque"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::ViewmodelOpaque), true) => {
-                "fragment_viewmodel_opaque_srgb"
-            }
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::Add), false) => "fragment_add",
-            (NativeModelFamily::Unlit(NativeModelUnlitProgram::Add), true) => "fragment_add_srgb",
-            (NativeModelFamily::DecalMultiply, false) => "fragment_decal_multiply",
-            (NativeModelFamily::DecalMultiply, true) => "fragment_decal_multiply_srgb",
-            (NativeModelFamily::DecalAdd, false) => "fragment_decal_add",
-            (NativeModelFamily::DecalAdd, true) => "fragment_decal_add_srgb",
-            (NativeModelFamily::DetailDiffuse(_), false) => "fragment_detail_diffuse",
-            (NativeModelFamily::DetailDiffuse(_), true) => "fragment_detail_diffuse_srgb",
-            (NativeModelFamily::FourLayers { fog: false, .. }, false) => "fragment_four_nofog",
-            (NativeModelFamily::FourLayers { fog: false, .. }, true) => "fragment_four_nofog_srgb",
-            (NativeModelFamily::FourLayers { fog: true, .. }, false) => "fragment_four_fog",
-            (NativeModelFamily::FourLayers { fog: true, .. }, true) => "fragment_four_fog_srgb",
-            (
-                NativeModelFamily::PhongEmissive {
-                    program: EmissiveProgram::ScriptMulti { alpha_test: true },
-                    ..
-                },
-                false,
-            ) => "fragment_emissive_multi",
-            (
-                NativeModelFamily::PhongEmissive {
-                    program: EmissiveProgram::ScriptMulti { alpha_test: true },
-                    ..
-                },
-                true,
-            ) => "fragment_emissive_multi_srgb",
-            (
-                NativeModelFamily::PhongEmissive {
-                    program: EmissiveProgram::ScriptMulti { alpha_test: false },
-                    ..
-                },
-                false,
-            ) => "fragment_emissive_multi_opaque",
-            (
-                NativeModelFamily::PhongEmissive {
-                    program: EmissiveProgram::ScriptMulti { alpha_test: false },
-                    ..
-                },
-                true,
-            ) => "fragment_emissive_multi_opaque_srgb",
-            (NativeModelFamily::ClanTag, false) => "fragment_clan_tag",
-            (NativeModelFamily::Flicker, false) => "fragment_flicker",
-            (NativeModelFamily::Flicker, true) => "fragment_flicker_srgb",
-            (NativeModelFamily::ClanTag, true) => "fragment_clan_tag_srgb",
-            (NativeModelFamily::ClothReveal(false), false) => "fragment_cloth_reveal",
-            (NativeModelFamily::ClothReveal(false), true) => "fragment_cloth_reveal_srgb",
-            (NativeModelFamily::ClothReveal(true), false) => "fragment_cloth_reveal_cutout",
-            (NativeModelFamily::ClothReveal(true), true) => "fragment_cloth_reveal_cutout_srgb",
-            (NativeModelFamily::Character { skin: false }, false) => "fragment_cloth",
-            (NativeModelFamily::Character { skin: false }, true) => "fragment_cloth_srgb",
-            (NativeModelFamily::Character { skin: true }, false) => "fragment_skin",
-            (NativeModelFamily::Character { skin: true }, true) => "fragment_skin_srgb",
-            (NativeModelFamily::TransparentPhong { player_icon: false }, false) => {
-                "fragment_viewmodel_transparent"
-            }
-            (NativeModelFamily::TransparentPhong { player_icon: false }, true) => {
-                "fragment_viewmodel_transparent_srgb"
-            }
-            (
-                NativeModelFamily::MappedOcclusion {
-                    detail: true,
-                    hero_lighting: true,
-                },
-                false,
-            ) => "fragment_weapon_detail_hero",
-            (
-                NativeModelFamily::MappedOcclusion {
-                    detail: true,
-                    hero_lighting: true,
-                },
-                true,
-            ) => "fragment_weapon_detail_hero_srgb",
-            (NativeModelFamily::TransparentPhong { player_icon: true }, false) => {
-                "fragment_player_icon"
-            }
-            (NativeModelFamily::TransparentPhong { player_icon: true }, true) => {
-                "fragment_player_icon_srgb"
-            }
-            (NativeModelFamily::ZombieEyes, false) => "fragment_eyes",
-            (NativeModelFamily::ZombieEyes, true) => "fragment_eyes_srgb",
-        };
         let shader = if key.family == NativeModelFamily::Objective {
             &self.objective_shader
         } else if key.family == NativeModelFamily::ProjectedDecal {
@@ -3301,9 +2934,9 @@ impl SpecializedRenderPipeline for ModelPipeline {
         }
         let mut fragment = super::hybrid::gbuffer::fragment(
             shader,
-            fragment,
+            key.family.fragment_entry(),
             ColorTargetState {
-                format: key.target,
+                format: super::frame::NATIVE_COLOR_FORMAT,
                 blend: key.state.blend,
                 write_mask: key.state.color_write,
             },
@@ -3469,7 +3102,7 @@ impl RenderAsset for PreparedModelMaterial {
         let mut samplers = Vec::with_capacity(textures.len());
         for ((binding, handle, descriptor), image) in textures.into_iter().zip(gpu_images) {
             assert!(
-                !image.texture_descriptor.format.is_srgb(),
+                !super::is_srgb(image.texture_descriptor.format),
                 "native model binding {binding} image {:?} has {:?}; original encoded UNORM texture reads are required",
                 handle.path(),
                 image.texture_descriptor.format
@@ -4372,19 +4005,24 @@ fn queue_models(
                     scripts,
                     ..
                 } = &mut *uniforms;
-                script_offsets.entry(surface.script_owner).or_insert_with(|| {
-                    let source = script_owners
-                        .0
-                        .get(&surface.script_owner)
-                        .copied()
-                        .unwrap_or_default();
-                    scripts.push(&source)
-                });
+                script_offsets
+                    .entry(surface.script_owner)
+                    .or_insert_with(|| {
+                        let source = script_owners
+                            .0
+                            .get(&surface.script_owner)
+                            .copied()
+                            .unwrap_or_default();
+                        scripts.push(&source)
+                    });
             }
             let object_key = (surface.placement, material.family.atlas());
             if !uniforms.object_offsets.contains_key(&object_key) {
                 let lighting = if material.family.atlas() {
-                    let atlas = atlas.as_deref_mut().expect("original model lighting atlas");
+                    let Some(atlas) = atlas.as_deref_mut() else {
+                        // A new view may be extracted before its lighting is ready.
+                        continue;
+                    };
                     let lighting = if let Some(instance) = surface.geometry.instance() {
                         let Ok(origin) = origins.get(instance) else {
                             continue;
@@ -4446,6 +4084,14 @@ fn queue_models(
                     .draw_matrix_offsets
                     .insert((view.retained_view_entity, surface.placement), offset);
             }
+            let depth_filtering = if material.family.depth() {
+                let Some(view) = effect_view else {
+                    continue;
+                };
+                view.filtering
+            } else {
+                false
+            };
             let pipeline = variants.specialize(
                 &cache,
                 &pipeline,
@@ -4453,14 +4099,10 @@ fn queue_models(
                     animated: super::hybrid::enabled() && surface.geometry.instance().is_some(),
                     hybrid: super::hybrid::enabled()
                         && surface.pass != NativeWorldPass::Translucent,
-                    target: super::frame::NATIVE_COLOR_FORMAT,
                     samples: msaa.samples(),
                     state: surface.state,
                     family: material.family,
-                    depth_filtering: material.family.depth()
-                        && effect_view
-                            .expect("plinth glow requires source floatZ view")
-                            .filtering,
+                    depth_filtering,
                 },
             );
             motion.queue(

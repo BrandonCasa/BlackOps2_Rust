@@ -1,0 +1,19 @@
+// renzora interim bsn v1
+
+// Orbit from the standing eye after settling onto the spawn floor.
+// Keep the camera gizmo behind the initial view.
+entity 4294965210 {
+    bevy_ecs::name::Name: "Origins camera",
+    bevy_transform::components::transform::Transform: (translation:(69.9008,-7.72087,-140.8016),rotation:(0.0,1.0,0.0,0.0),scale:(1.0,1.0,1.0)),
+    renzora::core::components::SceneCamera: (),
+    renzora::core::components::DefaultCamera: (),
+    renzora_scene_api::components::SceneCameraOrbit: (focus:(69.9008,-7.72087,-136.8016),distance:3.0,yaw:3.1415927,pitch:0.0,orthographic:false),
+}
+
+// The editor and game render this level from the native world data.
+entity 4294965209 {
+    bevy_ecs::name::Name: "Origins level",
+    bevy_camera::visibility::Visibility: Inherited,
+    bevy_transform::components::transform::Transform: (translation:(0.0,0.0,0.0),rotation:(0.0,0.0,0.0,1.0),scale:(1.0,1.0,1.0)),
+    origins::LevelPreview: (),
+}

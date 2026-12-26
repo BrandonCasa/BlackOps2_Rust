@@ -1,11 +1,15 @@
 use crate::{GameState, assets::GameDefinition, player::Player};
 use bevy::prelude::*;
+#[cfg(feature = "renzora")]
+use renzora_scene_api::{DefaultCamera, SceneCamera, UiViewCamera};
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;
 pub(crate) use dlss::{GraphicsSupport, reset_history};
 pub(crate) mod fog;
 pub(crate) mod frame;
+#[cfg(feature = "renzora")]
+mod history;
 pub(crate) mod hybrid;
 pub(crate) mod light_grid;
 pub(crate) mod lighting;
@@ -23,6 +27,8 @@ pub(crate) mod native_sonar;
 mod native_vision;
 pub(crate) mod native_water;
 pub(crate) mod native_weapon_view;
+#[cfg(feature = "renzora")]
+pub(crate) mod picking;
 pub(crate) mod reflection;
 pub(crate) mod shadow;
 pub(crate) mod skinning;
@@ -31,6 +37,18 @@ pub(crate) const BASE_FOV_DEGREES: f32 = 55.;
 #[derive(Component)]
 pub struct GameCamera;
 pub(crate) mod animated_models;
+
+// wgpu 30 and 31 expose this check under different names.
+fn is_srgb(format: wgpu::TextureFormat) -> bool {
+    format != format.remove_srgb_suffix()
+}
+
+#[cfg(feature = "renzora")]
+pub(crate) fn release_preview(commands: &mut Commands) {
+    commands.remove_resource::<native_sky::NativeSky>();
+    commands.remove_resource::<native_vision::NativeVision>();
+}
+
 // KTX2 infers D1 for single-row lookup strips, but native materials sample them as 2D.
 fn prepare_single_row_textures(
     mut events: MessageReader<AssetEvent<Image>>,
@@ -51,18 +69,57 @@ pub struct GameRenderingPlugin;
 impl Plugin for GameRenderingPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
+            WorldRenderingPlugin,
+            native_weapon_view::NativeWeaponViewPlugin,
+            native_rangefinder_ui::NativeRangefinderUiPlugin,
+            native_sonar::NativeSonarPlugin,
+            animated_models::AnimatedModelPlugin,
+        ))
+        .add_systems(
+            Update,
+            (
+                camera_follow.before(crate::presentation::PresentationAnimation),
+                dlss::toggle_neural_rendering,
+            ),
+        );
+    }
+}
+
+/// Shared by the interactive editor viewport and the game.
+pub(crate) struct WorldRenderingPlugin;
+impl Plugin for WorldRenderingPlugin {
+    fn build(&self, app: &mut App) {
+        #[cfg(feature = "renzora")]
+        if app
+            .world()
+            .resource::<renzora_project_api::EditorSession>()
+            .is_editor()
+        {
+            history::install(app);
+            app.init_resource::<picking::PickingGeometry>()
+                .add_systems(PostUpdate, picking::retain_geometry);
+        }
+        // The runtime deserializes the project's camera during Startup.
+        #[cfg(feature = "renzora")]
+        app.add_systems(PostStartup, setup).add_systems(
+            PostUpdate,
+            world::apply_scaled_parents
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(models::select_lods)
+                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility)
+                .run_if(any_with_component::<world::ScaledParent>),
+        );
+        #[cfg(not(feature = "renzora"))]
+        app.add_systems(Startup, setup);
+        app.add_plugins((
             dlss::NativeDlssPlugin,
             frame::NativeFramePlugin,
             native::NativeWorldPlugin,
             native_effect::NativeEffectPlugin,
             model_lighting::ModelLightingPlugin,
             native_model::NativeModelPlugin,
-            native_weapon_view::NativeWeaponViewPlugin,
-            native_rangefinder_ui::NativeRangefinderUiPlugin,
             native_sky::NativeSkyPlugin,
-            native_sonar::NativeSonarPlugin,
             skinning::NativeSkinningPlugin,
-            animated_models::AnimatedModelPlugin,
             native_water::NativeWaterPlugin,
         ))
         .add_plugins((
@@ -72,7 +129,6 @@ impl Plugin for GameRenderingPlugin {
             display::NativeDisplayPlugin,
         ))
         .init_resource::<culling::SourceVisibility>()
-        .add_systems(Startup, setup)
         .add_systems(Last, prepare_single_row_textures)
         .add_systems(
             PostUpdate,
@@ -86,13 +142,6 @@ impl Plugin for GameRenderingPlugin {
             PostUpdate,
             culling::filter_visibility
                 .after(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-        )
-        .add_systems(
-            Update,
-            (
-                camera_follow.before(crate::presentation::PresentationAnimation),
-                dlss::toggle_neural_rendering,
-            ),
         )
         .add_systems(
             PostUpdate,
@@ -112,19 +161,81 @@ impl Plugin for GameRenderingPlugin {
         );
     }
 }
+#[cfg(feature = "renzora")]
+type SceneCameras<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, Has<DefaultCamera>, Has<Camera2d>),
+    (With<SceneCamera>, Without<UiViewCamera>),
+>;
+
+/// Match alpha8's active camera selection without attaching Camera3d to a
+/// sprite camera. A SceneCamera without either marker is rehydrated as 3D.
+/// Resolve missing or duplicate defaults only in the running game.
+#[cfg(feature = "renzora")]
+fn runtime_camera(cameras: SceneCameras, mut commands: Commands) -> Entity {
+    let selected = cameras
+        .iter()
+        .filter(|(_, _, sprite)| !*sprite)
+        .min_by_key(|(entity, primary, _)| (!*primary, *entity));
+    let camera = match selected {
+        Some((entity, true, _)) => entity,
+        Some((entity, false, _)) => {
+            warn!("No default 3D camera. Using scene camera {entity} for Origins.");
+            entity
+        }
+        None => {
+            warn!("No 3D scene camera. Creating one for this Origins session.");
+            commands.spawn(SceneCamera).id()
+        }
+    };
+    for (other, primary, _) in &cameras {
+        if other != camera && primary {
+            warn!("Ignoring conflicting default camera {other} for this Origins session.");
+            commands.entity(other).remove::<DefaultCamera>();
+        }
+    }
+    // camera_follow supplies a world pose. The native film and game views
+    // must share the primary window and its full physical extent.
+    commands.entity(camera).remove::<ChildOf>().insert((
+        DefaultCamera,
+        Camera::default(),
+        bevy::camera::RenderTarget::default(),
+        // Alpha8 routes this camera's AA before any scene-wide default. Its
+        // seeded TAA and Origins DLSS both jitter the view and swap the same
+        // HDR targets in EarlyPostProcess. Let the native renderer own AA:
+        // it uses SR or RR, or a single-sample color buffer without DLSS.
+        // Only this Play instance changes. Keep the authored camera intact.
+        renzora_antialiasing::AntiAliasing {
+            enabled: false,
+            ..default()
+        },
+    ));
+    camera
+}
+
 pub(crate) fn setup(
+    #[cfg(feature = "renzora")] session: Res<renzora_project_api::EditorSession>,
+    #[cfg(feature = "renzora")] scene_cameras: SceneCameras,
     mut commands: Commands,
     settings: Res<crate::input::ControlSettings>,
     device: Res<bevy::render::renderer::RenderDevice>,
     gpu: Res<bevy::render::renderer::RenderAdapter>,
-    dlss_supported: Option<Res<bevy::anti_alias::dlss::DlssSuperResolutionSupported>>,
-    reconstruction_supported: Option<Res<bevy::anti_alias::dlss::DlssRayReconstructionSupported>>,
+    dlss_supported: Option<Res<crate::upscale::DlssSuperResolutionSupported>>,
+    reconstruction_supported: Option<Res<crate::upscale::DlssRayReconstructionSupported>>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
-    neural_rendering: Option<
-        Res<bevy::anti_alias::dlss::neural_rendering::DlssNeuralRenderingStatus>,
-    >,
+    neural_rendering: Option<Res<crate::upscale::neural_rendering::DlssNeuralRenderingStatus>>,
 ) {
-    let mut camera = commands.spawn((
+    #[cfg(feature = "renzora")]
+    let mut camera = if session.is_editor() {
+        commands.spawn_empty()
+    } else {
+        let entity = runtime_camera(scene_cameras, commands.reborrow());
+        commands.entity(entity)
+    };
+    #[cfg(not(feature = "renzora"))]
+    let mut camera = commands.spawn_empty();
+    camera.insert((
         Camera3d {
             depth_load_op: bevy::camera::Camera3dDepthLoadOp::Clear(0.),
             ..default()
@@ -160,9 +271,7 @@ pub(crate) fn setup(
         adapter.as_deref(),
         &device,
     );
-    use bevy::anti_alias::dlss::neural_rendering::{
-        DlssNeuralRendering, DlssNeuralRenderingStatus,
-    };
+    use crate::upscale::neural_rendering::{DlssNeuralRendering, DlssNeuralRenderingStatus};
     if matches!(
         neural_rendering.as_deref(),
         Some(DlssNeuralRenderingStatus::Ready)
@@ -212,6 +321,9 @@ fn source_camera_constants(
     let mut sun = world.initial_sun_light();
     sun.diffuse_color = weather.sun_diffuse();
     for (entity, camera, transform, frustum, mut fog, resolved_scene, water) in &mut cameras {
+        if !camera.is_active {
+            continue;
+        }
         let (_, rotation, eye) = transform.to_scale_rotation_translation();
         let eye_native = Vec3::new(eye.x, -eye.z, eye.y) / crate::assets::SOURCE_UNIT_METERS;
         let mut submissions = native_light::OmniSubmissions::default();
@@ -345,4 +457,124 @@ fn source_inverse_view_rows(rotation: Quat) -> [Vec4; 3] {
             .normalize()
             .extend(0.)
     })
+}
+
+#[cfg(all(test, feature = "renzora"))]
+mod camera_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn play_keeps_one_aa_owner_after_scene_routing() {
+        use bevy::{anti_alias::taa::TemporalAntiAliasing, render::camera::TemporalJitter};
+        use renzora_antialiasing::{AntiAliasing, AntiAliasingMethod, AntiAliasingPlugin};
+        use renzora_scene_api::EffectRouting;
+
+        // Exercise alpha8's real PostUpdate router, including its fallback
+        // to the first scene-wide source when the camera has no AA settings.
+        for mode in ["sr", "rr", "native"] {
+            let mut app = App::new();
+            app.add_plugins(AntiAliasingPlugin);
+            let world = app.world_mut();
+            let camera = world
+                .spawn((SceneCamera, DefaultCamera, Camera3d::default()))
+                .id();
+            if mode != "native" {
+                world.entity_mut(camera).insert(AntiAliasing::default());
+            }
+            let game = world.run_system_once(runtime_camera).unwrap();
+            assert_eq!(game, camera);
+            world.entity_mut(game).insert((GameCamera, Msaa::Off));
+            if mode == "sr" {
+                world.entity_mut(game).insert(crate::upscale::Dlss::<
+                    crate::upscale::DlssSuperResolutionFeature,
+                >::default());
+            } else if mode == "rr" {
+                world
+                    .entity_mut(game)
+                    .insert(dlss::RayReconstruction::default());
+            }
+            let global = world
+                .spawn(AntiAliasing {
+                    method: AntiAliasingMethod::Msaa,
+                    ..default()
+                })
+                .id();
+            let other = world
+                .spawn((Camera3d::default(), AntiAliasing::default()))
+                .id();
+            world.insert_resource(EffectRouting {
+                routes: vec![(game, vec![game, global]), (other, vec![other])],
+            });
+            for _ in 0..2 {
+                app.update();
+                let world = app.world();
+                assert!(world.get::<TemporalAntiAliasing>(other).is_some());
+                assert!(world.get::<TemporalAntiAliasing>(game).is_none());
+                assert_eq!(world.get::<Msaa>(game), Some(&Msaa::Off));
+                assert_eq!(
+                    world.get::<TemporalJitter>(game).is_some(),
+                    mode != "native"
+                );
+                assert_eq!(
+                    world.get::<crate::upscale::Dlss>(game).is_some(),
+                    mode == "sr"
+                );
+                assert_eq!(
+                    world.get::<dlss::RayReconstruction>(game).is_some(),
+                    mode == "rr"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn conflicting_defaults_resolve_to_one_3d_game_view() {
+        let mut world = World::new();
+        let sprite = world.spawn((SceneCamera, DefaultCamera, Camera2d)).id();
+        let ui = world.spawn((SceneCamera, DefaultCamera, UiViewCamera)).id();
+        let other = world.spawn((SceneCamera, Camera3d::default())).id();
+        let defaults = [0, 1].map(|_| {
+            world
+                .spawn((SceneCamera, DefaultCamera, Camera3d::default()))
+                .id()
+        });
+        let game = world.run_system_once(runtime_camera).unwrap();
+        assert!(defaults.contains(&game));
+        assert_ne!(game, other);
+        assert_eq!(
+            world
+                .query_filtered::<Entity, (With<DefaultCamera>, Without<UiViewCamera>)>()
+                .single(&world)
+                .unwrap(),
+            game
+        );
+        assert!(world.get::<DefaultCamera>(ui).is_some());
+        assert!(world.get::<Camera2d>(sprite).is_some());
+        assert!(world.get::<Camera3d>(sprite).is_none());
+    }
+
+    #[test]
+    fn missing_default_reuses_an_unhydrated_scene_camera_in_world_space() {
+        let mut world = World::new();
+        let parent = world.spawn(Transform::from_xyz(1., 2., 3.)).id();
+        let scene = world.spawn((SceneCamera, ChildOf(parent))).id();
+        assert_eq!(world.run_system_once(runtime_camera).unwrap(), scene);
+        assert!(world.get::<DefaultCamera>(scene).is_some());
+        assert!(world.get::<ChildOf>(scene).is_none());
+        assert!(world.get::<Camera>(scene).unwrap().is_active);
+    }
+
+    #[test]
+    fn a_2d_only_scene_gets_a_separate_runtime_camera() {
+        let mut world = World::new();
+        let sprite = world.spawn((SceneCamera, DefaultCamera, Camera2d)).id();
+        let game = world.run_system_once(runtime_camera).unwrap();
+        assert_ne!(sprite, game);
+        assert!(world.get::<DefaultCamera>(sprite).is_none());
+        assert!(world.get::<Camera2d>(sprite).is_some());
+        assert!(world.get::<Camera2d>(game).is_none());
+        assert!(world.get::<SceneCamera>(game).is_some());
+        assert_eq!(world.run_system_once(runtime_camera).unwrap(), game);
+    }
 }

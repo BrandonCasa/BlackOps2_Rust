@@ -292,7 +292,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             Ok(true)
         }
         Command::NeuralRendering { enabled } => {
-            use bevy::anti_alias::dlss::neural_rendering::DlssNeuralRendering;
+            use crate::upscale::neural_rendering::DlssNeuralRendering;
             let mut cameras = world
                 .query_filtered::<&mut DlssNeuralRendering, With<crate::rendering::GameCamera>>();
             let mut found = false;
@@ -608,7 +608,10 @@ pub(super) fn look_delta(world: &mut World, target: Vec3) -> Vec2 {
     };
     let direction = (target - player.eye(pose)).normalize_or_zero();
     let yaw = (-direction.x).atan2(-direction.z);
-    let pitch = direction.y.asin().clamp(-85_f32.to_radians(), 85_f32.to_radians());
+    let pitch = direction
+        .y
+        .asin()
+        .clamp(-85_f32.to_radians(), 85_f32.to_radians());
     let (view_yaw, view_pitch, _) = feedback.aim_rotation(player).to_euler(EulerRot::YXZ);
     let dy = (yaw - view_yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
         - std::f32::consts::PI;

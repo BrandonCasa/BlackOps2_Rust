@@ -1,5 +1,8 @@
 use super::{ActorRig, ClientRagdollRequested, Zombie};
-use crate::{GameState, assets::GameDefinition, origins::content::RagdollJointKind};
+use crate::{
+    GameState, animation::BlendGraphHandle, assets::GameDefinition,
+    origins::content::RagdollJointKind,
+};
 use avian3d::dynamics::joints::{JointBasis, joint_graph::JointGraphChange};
 use avian3d::prelude::*;
 use bevy::{animation::AnimatedBy, prelude::*};
@@ -64,26 +67,16 @@ struct ClientPhysicsClock {
     delta: Duration,
 }
 impl ClientPhysicsClock {
-    fn advance(
-        &mut self,
-        elapsed: Option<Duration>,
-        active: bool,
-        paused: bool,
-        speed: f64,
-    ) -> Duration {
-        self.delta = Duration::ZERO;
-        if !active {
-            self.previous = None;
-        } else if paused {
-            self.previous = elapsed;
-        } else if let Some(elapsed) = elapsed {
-            let previous = self.previous.unwrap_or_default();
-            self.previous = Some(elapsed);
-            self.delta = elapsed
+    fn advance(&mut self, elapsed: Duration, active: bool, paused: bool, speed: f64) {
+        let previous = self.previous.unwrap_or_default();
+        self.previous = active.then_some(elapsed);
+        self.delta = if active && !paused {
+            elapsed
                 .saturating_sub(previous)
-                .min(Duration::from_millis(100).mul_f64(speed));
-        }
-        self.delta
+                .min(Duration::from_millis(100).mul_f64(speed))
+        } else {
+            Duration::ZERO
+        };
     }
 }
 #[derive(SystemSet, Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -103,7 +96,8 @@ fn client_clock(
     mut physics: ResMut<Time<Physics>>,
     mut substeps: ResMut<Time<Substeps>>,
     mut count: ResMut<SubstepCount>,
-    mut configured: Local<Option<u32>>,
+    #[cfg(not(feature = "renzora"))] mut configured: Local<Option<u32>>,
+    #[cfg(feature = "renzora")] settings: Res<renzora_physics_api::physics::PhysicsSettings>,
     moving: Query<(), (With<Limb>, Without<Sleeping>)>,
     #[cfg(feature = "dev-tools")] controller: Option<Res<crate::validation::Controller>>,
     #[cfg(feature = "dev-tools")] fixed: Res<Time<Fixed>>,
@@ -116,27 +110,38 @@ fn client_clock(
             | GameState::GameOver
             | GameState::Ending
     );
-    let delta = clock.advance(
-        Some(source.elapsed(&time)),
+    let elapsed = source.elapsed(&time);
+    clock.advance(
+        elapsed,
         active,
         **state == GameState::Paused,
         time.relative_speed_f64(),
     );
     #[cfg(feature = "dev-tools")]
-    let delta = if controller.as_ref().is_some_and(|c| c.stepping()) {
-        clock.previous = Some(source.elapsed(&time));
+    if controller.as_ref().is_some_and(|c| c.stepping()) {
+        clock.previous = Some(elapsed);
         clock.delta = fixed.timestep();
-        clock.delta
-    } else {
-        delta
-    };
+    }
     // All Avian bodies share this solver clock, including during accelerated validation.
+    #[cfg(feature = "renzora")]
+    let base = {
+        // Keep sampling the session above while Renzora holds a load or
+        // pauses simulation. Releasing it must not replay the held time.
+        clock.delta = if settings.is_running() {
+            clock.delta.mul_f64(f64::from(settings.time_scale.max(0.)))
+        } else {
+            Duration::ZERO
+        };
+        settings.substeps.max(1)
+    };
+    #[cfg(not(feature = "renzora"))]
     let base = *configured.get_or_insert(count.0);
+    let delta = clock.delta;
     let steps = if moving.is_empty() || delta.is_zero() {
         base
     } else {
         let rate = 60. * base as f64 / time.relative_speed_f64().max(1.);
-        ((delta.as_secs_f64() * rate - 1e-5).ceil() as u32).clamp(3, (base * 2).max(3))
+        ((delta.as_secs_f64() * rate - 1e-5).ceil() as u32).clamp(3, base.saturating_mul(2).max(3))
     };
     if steps != count.0 {
         count.0 = steps;
@@ -153,6 +158,45 @@ fn advance_clocks(
     physics.pause();
     physics.advance_by(delta);
     substeps.advance_by(delta.div_f64(count as f64));
+}
+
+#[cfg(all(test, feature = "renzora"))]
+#[test]
+fn client_clock_does_not_replay_time_held_by_scene_loading() {
+    use renzora_physics_api::physics::PhysicsSettings;
+    let mut app = App::new();
+    app.init_resource::<crate::session::SessionClock>()
+        .init_resource::<Time<Virtual>>()
+        .init_resource::<Time<Fixed>>()
+        .init_resource::<Time<Physics>>()
+        .init_resource::<Time<Substeps>>()
+        .init_resource::<SubstepCount>()
+        .init_resource::<ClientPhysicsClock>()
+        .insert_resource(State::new(GameState::Playing))
+        .insert_resource(PhysicsSettings {
+            loading: true,
+            time_scale: 0.5,
+            substeps: 4,
+            ..default()
+        })
+        .add_systems(PostUpdate, client_clock);
+    app.world_mut()
+        .resource_mut::<Time<Virtual>>()
+        .advance_by(Duration::from_secs(1));
+    app.update();
+    assert!(app.world().resource::<Time<Physics>>().delta().is_zero());
+    app.world_mut().resource_mut::<PhysicsSettings>().loading = false;
+    app.world_mut()
+        .resource_mut::<Time<Virtual>>()
+        .advance_by(Duration::from_millis(16));
+    app.update();
+    let physics = app.world().resource::<Time<Physics>>();
+    assert!(physics.is_paused());
+    assert_eq!(physics.elapsed(), Duration::from_millis(8));
+    assert_eq!(
+        app.world().resource::<Time<Substeps>>().delta(),
+        Duration::from_millis(2)
+    );
 }
 
 #[derive(Component)]
@@ -176,7 +220,8 @@ pub(crate) struct Limb {
 impl Limb {
     // Include rotation at the scale of the bone so a swinging foot can release the pose.
     fn motion_squared(&self, linear: Vec3, angular: Vec3) -> f32 {
-        linear.length_squared() + angular.length_squared() * (self.length * 0.5 + self.radius).powi(2)
+        linear.length_squared()
+            + angular.length_squared() * (self.length * 0.5 + self.radius).powi(2)
     }
 }
 
@@ -348,7 +393,6 @@ pub(super) fn plugin(app: &mut App) {
             (apply_pose, blend_end_joints)
                 .chain()
                 .in_set(crate::animation::AnimationPoseModifiers)
-                .after(bevy::app::AnimationSystems)
                 .after(PhysicsSystems::Writeback)
                 .after(ClientPhysicsEffects)
                 .after(super::wounded_joints)
@@ -983,7 +1027,7 @@ fn begin(
             }
             commands.entity(entity).remove::<(
                 AnimationPlayer,
-                AnimationGraphHandle,
+                BlendGraphHandle,
                 crate::animation::SceneClips,
             )>();
         }
@@ -1012,7 +1056,12 @@ struct HingeTransition {
 fn align_hinges(
     mut commands: Commands,
     clock: Res<ClientPhysicsClock>,
-    mut joints: Query<(Entity, &mut RevoluteJoint, &mut JointDrive, &mut HingeTransition)>,
+    mut joints: Query<(
+        Entity,
+        &mut RevoluteJoint,
+        &mut JointDrive,
+        &mut HingeTransition,
+    )>,
 ) {
     for (entity, mut hinge, mut drive, mut transition) in &mut joints {
         transition.elapsed += clock.delta.as_secs_f32();

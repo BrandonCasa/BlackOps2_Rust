@@ -1,3 +1,4 @@
+use crate::animation::BlendGraphHandle;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -104,7 +105,10 @@ impl Plugin for VendorPlugin {
             OnEnter(GameState::StartingSession),
             setup.in_set(crate::session::SessionSetup::World),
         )
-        .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+        .add_systems(
+            FixedUpdate,
+            select_interaction.in_set(crate::interactions::SelectInteraction),
+        )
         .add_systems(
             FixedUpdate,
             (
@@ -123,8 +127,6 @@ impl Plugin for VendorPlugin {
             PostUpdate,
             ball_visibility
                 .in_set(crate::animation::AnimationPoseModifiers)
-                .after(bevy::app::AnimationSystems)
-                .before(bevy::transform::TransformSystems::Propagate)
                 .run_if(in_state(GameState::Playing)),
         );
     }
@@ -390,7 +392,7 @@ fn machine_presentation(
         &mut MachineVisual,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
 ) {
     let dt = time.delta_secs();
@@ -541,7 +543,9 @@ fn machine_presentation(
                 crate::audio::SoundSource::attached(entity),
             );
         }
-        if (!cycling || leaving) && let Some(sound) = visual.motor.take() {
+        if (!cycling || leaving)
+            && let Some(sound) = visual.motor.take()
+        {
             crate::audio::fade_out(&mut commands, sound, 1.);
             crate::audio::emit(
                 &mut commands,
@@ -764,18 +768,8 @@ pub(crate) fn interact(
     if !input.use_held {
         state.latched = false;
     }
-    let Ok((
-        owner,
-        _,
-        _,
-        health,
-        perks,
-        mut inventory,
-        drinking,
-        tactical,
-        grenades,
-        mines,
-    )) = players.single_mut()
+    let Ok((owner, _, _, health, perks, mut inventory, drinking, tactical, grenades, mines)) =
+        players.single_mut()
     else {
         return;
     };

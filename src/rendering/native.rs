@@ -1936,7 +1936,7 @@ impl RenderAsset for PreparedNativeMaterial {
         let mut samplers = Vec::with_capacity(textures.len());
         for ((binding, _, sampler), image) in textures.into_iter().zip(gpu_images) {
             assert!(
-                !image.texture_descriptor.format.is_srgb(),
+                !super::is_srgb(image.texture_descriptor.format),
                 "native world inputs must preserve original UNORM shader reads"
             );
             views.push((binding, &image.texture_view));

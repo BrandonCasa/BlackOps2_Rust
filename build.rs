@@ -29,6 +29,8 @@ fn download_reconstruction(out: &std::path::Path) -> std::path::PathBuf {
 }
 
 fn main() {
+    // Only the in-workspace plugin manifest enables the Renzora host.
+    println!("cargo:rustc-check-cfg=cfg(feature, values(\"renzora\"))");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var_os("CARGO_FEATURE_GAME").is_some() {
         let checkout = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());

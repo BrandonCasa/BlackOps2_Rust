@@ -237,6 +237,7 @@ pub(crate) fn advance(
     >,
     mut commands: Commands,
     query: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     mut navigation: ResMut<Navigation>,
     mut population: ResMut<Population>,
     mut evidence: ResMut<RoundEvidence>,
@@ -363,12 +364,13 @@ pub(crate) fn advance(
         let base = admission.position;
         evidence.last_rejection = "supporting floor";
         let lift = definition.tuning.step_height + definition.tuning.physics.ground_probe;
+        let solids = crate::environment::actor_solids(&sensors);
         let floor = query.cast_ray_predicate(
             base + Vec3::Y * lift,
             Dir3::NEG_Y,
             3.9 + lift,
             false,
-            &crate::environment::actor_solids([]),
+            &solids,
             &|entity| admission.rising || (!players.contains(entity) && !enemies.contains(entity)),
         )?;
         if floor.normal.y < 0.5 {
@@ -400,7 +402,7 @@ pub(crate) fn advance(
             &query,
             &shape,
             position,
-            &crate::environment::actor_solids([]),
+            &solids,
             &definition.tuning,
         )?;
         evidence.last_rejection = "health";

@@ -1,2 +1,4 @@
 * text=auto eol=lf
+# Empty context lines in unified diffs contain a single space.
+renzora/*.patch whitespace=-blank-at-eol,-blank-at-eof
 

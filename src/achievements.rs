@@ -11,7 +11,7 @@ pub struct Achievements {
     pending: std::collections::VecDeque<String>,
     ride_start: Option<usize>,
     ride_departed: bool,
-    path: Option<std::path::PathBuf>,
+    pub(crate) path: Option<std::path::PathBuf>,
 }
 #[derive(Default)]
 struct MatchProgress {
@@ -253,7 +253,7 @@ fn notification(
     mut commands: Commands,
     game_state: Res<State<GameState>>,
     state: Res<Achievements>,
-    cameras: Query<Entity, With<crate::rendering::GameCamera>>,
+    cameras: Query<Entity, With<crate::rendering::display::GameUiCamera>>,
     mut text: Query<(&mut crate::hud::native::NativeText, &mut Visibility), With<Toast>>,
 ) {
     if let Ok((mut text, mut visibility)) = text.single_mut() {
@@ -285,4 +285,24 @@ fn notification(
             },
         ));
     }
+}
+
+#[test]
+fn notification_uses_the_film_and_ui_camera() {
+    let mut app = App::new();
+    app.init_resource::<Achievements>()
+        .insert_resource(State::new(GameState::Playing))
+        .add_systems(Update, notification);
+    app.world_mut().spawn(crate::rendering::GameCamera);
+    let ui = app
+        .world_mut()
+        .spawn(crate::rendering::display::GameUiCamera)
+        .id();
+    app.update();
+    let world = app.world_mut();
+    let target = world
+        .query_filtered::<&UiTargetCamera, With<Toast>>()
+        .single(world)
+        .unwrap();
+    assert_eq!(target.0, ui);
 }

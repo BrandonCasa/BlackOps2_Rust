@@ -1,3 +1,4 @@
+use crate::animation::BlendGraphHandle;
 use crate::{
     GameState,
     assets::GameDefinition,
@@ -8,7 +9,7 @@ use crate::{
     rounds::PopulationKind,
 };
 use avian3d::prelude::*;
-use bevy::{prelude::*, world_serialization::WorldInstanceReady};
+use bevy::prelude::*;
 #[derive(Clone, serde::Deserialize)]
 pub struct LureDefinition {
     pub range: f32,
@@ -63,21 +64,15 @@ impl LureEvidence {
 pub struct LureRig {
     pub owner: Entity,
     pub clip: Handle<AnimationClip>,
-    ready: bool,
 }
 impl LureRig {
     pub fn new(owner: Entity, clip: Handle<AnimationClip>) -> Self {
-        Self {
-            owner,
-            clip,
-            ready: false,
-        }
+        Self { owner, clip }
     }
 }
 pub fn install(app: &mut App) {
     app.init_resource::<Attractions>()
         .init_resource::<LureEvidence>()
-        .add_observer(ready)
         .add_observer(retire_target)
         .add_systems(
             FixedUpdate,
@@ -99,6 +94,7 @@ fn project_lures(
     )>,
     enemies: Query<(Entity, &Transform, &Vitality, &PopulationKind), With<crate::enemies::Zombie>>,
     query: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
     players: Query<(), With<crate::player::Player>>,
     mut attractions: ResMut<Attractions>,
 ) {
@@ -134,7 +130,7 @@ fn project_lures(
                 2.,
                 false,
                 &crate::environment::actor_solids([]),
-                &|e| enemies.get(e).is_err() && !players.contains(e),
+                &|e| !enemies.contains(e) && !players.contains(e) && !sensors.contains(e),
             );
             if let Some(hit) = hit
                 && hit.normal.y > 0.65
@@ -244,25 +240,19 @@ fn assign(
     }
     evidence.maximum_attached = evidence.maximum_attached.max(*attached);
 }
-fn ready(event: On<WorldInstanceReady>, mut rigs: Query<&mut LureRig>) {
-    let Ok(mut rig) = rigs.get_mut(event.entity) else {
-        return;
-    };
-    rig.ready = true;
-}
 fn animate(
     state: Res<State<GameState>>,
     mut rigs: Query<(
         &LureRig,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
     grenades: Query<&Grenade>,
     mut assets: crate::animation::ClipAssets,
 ) {
     for (rig, mut clips, mut player, mut graph) in &mut rigs {
-        if !rig.ready || !clips.ready {
+        if !clips.ready {
             continue;
         }
         let Ok(grenade) = grenades.get(rig.owner) else {

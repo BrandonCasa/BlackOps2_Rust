@@ -2,12 +2,12 @@ use super::{
     frame::NativeRenderView, hybrid::HybridOutput, native::NativeWorldScene,
     native_effect::NativeFxFrame,
 };
+use crate::upscale::{
+    Dlss, DlssBiasCurrentColor, DlssPerfQualityMode, DlssRayReconstructionFeature,
+    ViewDlssRayReconstructionTextures,
+};
 mod motion;
 use bevy::{
-    anti_alias::dlss::{
-        Dlss, DlssBiasCurrentColor, DlssPerfQualityMode, DlssRayReconstructionFeature,
-        ViewDlssRayReconstructionTextures,
-    },
     asset::{embedded_asset, load_embedded_asset},
     camera::MainPassResolutionOverride,
     core_pipeline::{
@@ -93,7 +93,7 @@ pub(super) fn configure(
         });
         info!("DLSS Ray Reconstruction: {perf_quality_mode:?}");
     } else {
-        camera.insert(Dlss::<bevy::anti_alias::dlss::DlssSuperResolutionFeature> {
+        camera.insert(Dlss::<crate::upscale::DlssSuperResolutionFeature> {
             perf_quality_mode,
             reset: true,
             ..default()
@@ -160,7 +160,7 @@ pub(crate) fn reset_history(world: &mut World) {
     for mut rr in cameras.iter_mut(world) {
         rr.reset = true;
     }
-    let mut cameras = world.query_filtered::<&mut bevy::anti_alias::dlss::neural_rendering::DlssNeuralRendering, With<super::GameCamera>>();
+    let mut cameras = world.query_filtered::<&mut crate::upscale::neural_rendering::DlssNeuralRendering, With<super::GameCamera>>();
     for mut nr in cameras.iter_mut(world) {
         nr.reset = true;
     }
@@ -169,7 +169,7 @@ pub(crate) fn reset_history(world: &mut World) {
 pub(super) fn toggle_neural_rendering(
     keys: Res<ButtonInput<KeyCode>>,
     mut cameras: Query<
-        &mut bevy::anti_alias::dlss::neural_rendering::DlssNeuralRendering,
+        &mut crate::upscale::neural_rendering::DlssNeuralRendering,
         With<super::GameCamera>,
     >,
 ) {
@@ -330,7 +330,7 @@ struct Reprojection {
 }
 
 #[derive(Component)]
-pub(super) struct DlssInputs {
+pub(crate) struct DlssInputs {
     pipeline: CachedRenderPipelineId,
     source_ids: [Option<TextureViewId>; 7],
     group: [BindGroup; 2],
@@ -462,6 +462,8 @@ fn prepare_inputs(
             dimension: TextureDimension::D2,
             format: TextureFormat::R8Unorm,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            #[cfg(feature = "renzora")]
+            texture_binding_view_dimension: None,
             view_formats: &[],
         };
         let bias = textures.get(&device, descriptor.clone());

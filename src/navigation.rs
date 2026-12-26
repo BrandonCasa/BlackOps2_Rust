@@ -1,3 +1,6 @@
+#[cfg(feature = "renzora")]
+pub mod authoring;
+
 use crate::{
     GameState,
     access::ZoneAccess,
@@ -1143,7 +1146,13 @@ fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
             let next = nav.nodes[976].point;
             let filter = crate::environment::actor_solids([]);
             let obstructed = |from: Vec3, to: Vec3| {
-                blocked_walk_turn(&query, from + Vec3::Y * 0.9144, to + Vec3::Y * 0.9144, 0.381, &filter)
+                blocked_walk_turn(
+                    &query,
+                    from + Vec3::Y * 0.9144,
+                    to + Vec3::Y * 0.9144,
+                    0.381,
+                    &filter,
+                )
             };
             assert_eq!(nav.nearest(feet, &access, true), Some(330));
             assert_eq!(nav.destination(feet, aim, &access), next);

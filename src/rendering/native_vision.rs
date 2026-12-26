@@ -14,7 +14,6 @@ const SOURCE_FILES: [&str; 3] = [
 ];
 const TRANSITION_MS: i32 = 1000;
 
-#[derive(Resource)]
 struct VisionSources([NativeFilmControls; 3]);
 impl VisionSources {
     fn load(root: &Path) -> Self {
@@ -45,6 +44,7 @@ struct Transition {
 
 #[derive(Resource)]
 pub(crate) struct NativeVision {
+    sources: VisionSources,
     pub settings: NativeFilmSettings,
     pub lut: Handle<Image>,
     selected: WeatherKind,
@@ -53,13 +53,14 @@ pub(crate) struct NativeVision {
 }
 impl NativeVision {
     fn new(
-        sources: &VisionSources,
+        sources: VisionSources,
         selected: WeatherKind,
         session: SessionId,
         lut: Handle<Image>,
     ) -> Self {
         Self {
             settings: NativeFilmSettings::ordinary(sources.controls(selected)),
+            sources,
             lut,
             selected,
             session,
@@ -73,19 +74,13 @@ impl NativeVision {
                 .transition
                 .is_some_and(|transition| transition.sampled != now)
     }
-    fn advance(
-        &mut self,
-        sources: &VisionSources,
-        selected: WeatherKind,
-        session: SessionId,
-        now: i32,
-    ) {
+    fn advance(&mut self, selected: WeatherKind, session: SessionId, now: i32) {
         if self.session != session
             || self
                 .transition
                 .is_some_and(|transition| now < transition.sampled)
         {
-            self.settings = NativeFilmSettings::ordinary(sources.controls(selected));
+            self.settings = NativeFilmSettings::ordinary(self.sources.controls(selected));
             self.selected = selected;
             self.session = session;
             self.transition = None;
@@ -94,14 +89,14 @@ impl NativeVision {
         if let Some(transition) = &mut self.transition {
             let elapsed = now - transition.began;
             if elapsed >= TRANSITION_MS {
-                self.settings.controls = sources.controls(self.selected);
+                self.settings.controls = self.sources.controls(self.selected);
                 self.transition = None;
             } else {
                 let fraction = elapsed as f32 / TRANSITION_MS as f32;
                 let weight = (fraction * std::f32::consts::PI * 0.5).sin();
                 self.settings.controls = transition
                     .from
-                    .interpolate(sources.controls(self.selected), weight);
+                    .interpolate(self.sources.controls(self.selected), weight);
                 transition.sampled = now;
             }
         }
@@ -119,8 +114,12 @@ impl NativeVision {
 pub(crate) struct NativeVisionPlugin;
 impl Plugin for NativeVisionPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, load_vision)
-            .add_systems(PostUpdate, update_vision);
+        // The editor adds or removes LaunchOptions in PreUpdate on tab changes.
+        app.add_systems(Update, load_vision.run_if(resource_added::<LaunchOptions>))
+            .add_systems(
+                PostUpdate,
+                update_vision.run_if(resource_exists::<NativeVision>),
+            );
     }
 }
 fn load_vision(
@@ -137,11 +136,9 @@ fn load_vision(
             settings.is_srgb = false;
         })
         .load("images/zm_tomb_lut_win.ktx2");
-    commands.insert_resource(NativeVision::new(&sources, weather.vision, *session, lut));
-    commands.insert_resource(sources);
+    commands.insert_resource(NativeVision::new(sources, weather.vision, *session, lut));
 }
 fn update_vision(
-    sources: Res<VisionSources>,
     mut vision: ResMut<NativeVision>,
     weather: Res<Weather>,
     clock: Res<SessionClock>,
@@ -150,6 +147,6 @@ fn update_vision(
 ) {
     let now = clock.milliseconds(&time);
     if vision.needs_update(weather.vision, *session, now) {
-        vision.advance(&sources, weather.vision, *session, now);
+        vision.advance(weather.vision, *session, now);
     }
 }

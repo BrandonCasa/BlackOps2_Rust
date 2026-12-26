@@ -38,6 +38,14 @@ pub struct VolumeDefinition {
     #[serde(default)]
     pub surface_flags: Vec<u32>,
 }
+/// Avian casts include sensors. Skip authored triggers in movement queries
+/// without changing the layers used by scripts or the game's own sensors.
+#[derive(Component)]
+#[require(Sensor)]
+pub(crate) struct SceneSensor;
+
+pub(crate) type SceneSensors<'w, 's> = Query<'w, 's, Entity, With<SceneSensor>>;
+
 pub fn solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQueryFilter {
     SpatialQueryFilter::from_mask(LayerMask::DEFAULT).with_excluded_entities(excluded)
 }

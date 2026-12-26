@@ -11,7 +11,7 @@ use super::{
     material::MaterialDefinition,
     native::{NativeWorldGeometry, NativeWorldPass, NativeWorldState},
     native_model::{ModelVertexLighting, NativeModelMaterial, NativeModelSurface},
-    world::{WorldSurfaceLighting, source_frame},
+    world::{EditedPlacement, WorldSurfaceLighting, source_frame},
 };
 
 #[derive(Clone, Deserialize)]
@@ -316,12 +316,16 @@ struct BoundLod {
 
 struct ModelDraws {
     geometry: Handle<NativeWorldGeometry>,
+    bounds: Aabb,
     lods: Vec<BoundLod>,
 }
 
 #[derive(Component)]
+#[cfg_attr(feature = "renzora", derive(Clone))]
 pub(crate) struct StaticModelInstance {
-    source_index: u32,
+    pub(crate) source_index: u32,
+    #[cfg(feature = "renzora")]
+    pub(crate) source_pose: Transform,
     primary_light_index: u8,
     vertex_lighting: Handle<ModelVertexLighting>,
     lighting_ranges: [VertexLightingRange; 4],
@@ -336,6 +340,59 @@ pub(crate) struct StaticModelInstance {
 }
 
 impl StaticModelInstance {
+    /// The model, geometry, materials and vertex lighting are immutable. Only
+    /// the draw entities and their current LOD belong to the new placement.
+    #[cfg(feature = "renzora")]
+    pub(super) fn duplicate_surfaces(&mut self, world: &mut World, owner: Entity) {
+        let frame = Transform::from_matrix(source_frame());
+        for entity in &mut self.surfaces {
+            let mut draw = world
+                .get::<NativeModelSurface>(*entity)
+                .expect("model draw")
+                .clone();
+            draw.placement = owner;
+            let lighting = *world
+                .get::<WorldSurfaceLighting>(*entity)
+                .expect("model lighting");
+            let copy = world
+                .spawn((
+                    ChildOf(owner),
+                    frame,
+                    Visibility::Inherited,
+                    self.model.bounds,
+                    lighting,
+                    draw,
+                ))
+                .id();
+            super::world::copy_draw_layers(world, *entity, copy);
+            *entity = copy;
+        }
+    }
+
+    /// In the same local source coordinates as the child draw surfaces.
+    pub(crate) fn bounds(&self) -> Aabb {
+        self.model.bounds
+    }
+
+    /// Pick the same source material passes as the highest detail render LOD,
+    /// independently of the camera's current LOD and visibility.
+    #[cfg(feature = "renzora")]
+    pub(super) fn picking_surfaces(
+        &self,
+    ) -> (
+        AssetId<NativeWorldGeometry>,
+        impl Iterator<Item = (u64, u32, u32)> + '_,
+    ) {
+        let ranges = self.model.lods[0].surfaces.iter().map(|surface| {
+            (
+                surface.vertex_byte_offset,
+                surface.first_index,
+                surface.index_count,
+            )
+        });
+        (self.model.geometry.id(), ranges)
+    }
+
     fn surface(&self, placement: Entity, lod: usize, source: &BoundSurface) -> NativeModelSurface {
         let lighting = self.lighting_ranges[lod];
         NativeModelSurface {
@@ -364,13 +421,14 @@ impl StaticModelInstance {
         }
     }
 
-    fn select(&self, eye: Vec3, fov_scale: f32) -> Option<usize> {
-        let distance = eye.distance(self.origin);
+    fn select(&self, eye: Vec3, fov_scale: f32, edited: Option<&GlobalTransform>) -> Option<usize> {
+        let (origin, scale) = edited.map_or((self.origin, self.scale), source_placement);
+        let distance = eye.distance(origin);
         let adjusted = distance * fov_scale;
         if adjusted >= self.cull_distance {
             return None;
         }
-        let inverse_scale = self.scale.max(1.0).recip();
+        let inverse_scale = scale.max(1.0).recip();
         let adjusted = inverse_scale * adjusted;
         let distance = inverse_scale * distance;
         source_lod(
@@ -379,6 +437,22 @@ impl StaticModelInstance {
             distance,
         )
     }
+}
+
+fn source_placement(transform: &GlobalTransform) -> (Vec3, f32) {
+    let axes = transform.affine().matrix3;
+    let scale = axes
+        .x_axis
+        .length_squared()
+        .max(axes.y_axis.length_squared())
+        .max(axes.z_axis.length_squared())
+        .sqrt();
+    (
+        source_frame()
+            .inverse()
+            .transform_point3(transform.translation()),
+        scale,
+    )
 }
 
 pub(crate) fn source_lod(
@@ -500,6 +574,10 @@ impl LoadedModels {
                 probe_index,
                 Arc::new(ModelDraws {
                     geometry: geometry[model].clone(),
+                    bounds: Aabb::from_min_max(
+                        Vec3::from_array(source.bounds[0]),
+                        Vec3::from_array(source.bounds[1]),
+                    ),
                     lods: source
                         .lods
                         .iter()
@@ -550,12 +628,12 @@ impl LoadedModels {
         let frame = Transform::from_matrix(source_frame());
         for (source_index, placement) in self.definition.static_models.into_iter().enumerate() {
             let model = models[placement.model.as_str()][&placement.reflection_probe_index].clone();
-            let bounds = self.definition.model_geometry[&placement.model].bounds;
             let pose = placement.transform();
             let fixture = super::hybrid::enabled()
                 .then(|| {
                     super::hybrid::Fixture::for_model(
                         &placement.model,
+                        pose,
                         placement.primary_light_index,
                     )
                 })
@@ -577,6 +655,8 @@ impl LoadedModels {
             }
             let mut instance = StaticModelInstance {
                 source_index: source_index as u32,
+                #[cfg(feature = "renzora")]
+                source_pose: pose,
                 primary_light_index: placement.primary_light_index,
                 vertex_lighting: vertex_lighting.clone(),
                 lighting_ranges: placement.vertex_lighting,
@@ -610,10 +690,7 @@ impl LoadedModels {
                             frame,
                             Visibility::Inherited,
                             super::culling::BspSurface::Model(instance.source_index),
-                            Aabb::from_min_max(
-                                Vec3::from_array(bounds[0]),
-                                Vec3::from_array(bounds[1]),
-                            ),
+                            instance.bounds(),
                             WorldSurfaceLighting(lighting),
                             draw,
                         ))
@@ -638,7 +715,14 @@ pub(crate) fn lod_fov_scale(camera: &Camera) -> f32 {
 pub(crate) fn select_lods(
     cameras: Query<(&Camera, &GlobalTransform), With<super::GameCamera>>,
     roots: Query<Ref<NativeModelsRoot>>,
-    mut instances: Query<(Entity, &mut StaticModelInstance)>,
+    mut instances: Query<(Entity, &mut StaticModelInstance), Without<EditedPlacement>>,
+    mut edits: Query<(
+        Entity,
+        &mut StaticModelInstance,
+        Ref<GlobalTransform>,
+        Ref<EditedPlacement>,
+    )>,
+    mut restored: RemovedComponents<EditedPlacement>,
     mut surfaces: Query<&mut NativeModelSurface>,
     mut previous: Local<LodView>,
     visibility: Res<super::culling::SourceVisibility>,
@@ -646,7 +730,10 @@ pub(crate) fn select_lods(
     let Ok((camera, camera_transform)) = cameras.single() else {
         return;
     };
-    if roots.is_empty() {
+    if !camera.is_active || roots.is_empty() {
+        // Edits can be made in a hidden or orthographic tab. Re-evaluate
+        // their detail levels when the perspective viewport resumes.
+        previous.eye = None;
         return;
     }
     let eye = source_frame()
@@ -667,16 +754,15 @@ pub(crate) fn select_lods(
         || roots.iter().any(|root| root.is_added());
     previous.eye = Some(eye);
     previous.fov_scale = Some(fov_scale);
-    if !changed {
-        return;
-    }
-    for (owner, mut instance) in &mut instances {
-        if visibility.models.get(instance.source_index as usize) == Some(&false) {
-            continue;
+    let mut select = |owner: Entity,
+                      mut instance: Mut<StaticModelInstance>,
+                      edit: Option<&GlobalTransform>| {
+        if edit.is_none() && visibility.models.get(instance.source_index as usize) == Some(&false) {
+            return;
         }
-        let selected = instance.select(eye, fov_scale);
+        let selected = instance.select(eye, fov_scale, edit);
         if instance.selected == selected {
-            continue;
+            return;
         }
         for (index, entity) in instance.surfaces.iter().enumerate() {
             let mut draw = surfaces
@@ -691,5 +777,196 @@ pub(crate) fn select_lods(
             }
         }
         instance.selected = selected;
+    };
+    // A stationary editor camera still needs LOD updates during a drag.
+    // Only visit the affected placements in that case.
+    if changed {
+        restored.clear();
+        for (owner, instance) in &mut instances {
+            select(owner, instance, None);
+        }
+    } else {
+        for entity in restored.read() {
+            if let Ok((owner, instance)) = instances.get_mut(entity) {
+                select(owner, instance, None);
+            }
+        }
+    }
+    for (owner, instance, pose, marker) in &mut edits {
+        if changed || pose.is_changed() || marker.is_added() {
+            select(owner, instance, Some(&pose));
+        }
+    }
+}
+
+#[cfg(all(test, feature = "renzora"))]
+pub(crate) use tests::test_instance;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rendering::{GameCamera, culling::SourceVisibility};
+
+    pub(crate) fn test_instance() -> StaticModelInstance {
+        StaticModelInstance {
+            source_index: 0,
+            #[cfg(feature = "renzora")]
+            source_pose: Transform::IDENTITY,
+            primary_light_index: 0,
+            vertex_lighting: default(),
+            lighting_ranges: [VertexLightingRange {
+                byte_offset: 0,
+                vertex_count: 0,
+            }; 4],
+            model: Arc::new(ModelDraws {
+                geometry: default(),
+                bounds: default(),
+                lods: vec![BoundLod {
+                    draw_type: 3,
+                    distance: 50.,
+                    surfaces: vec![],
+                }],
+            }),
+            origin: Vec3::ZERO,
+            scale: 1.,
+            cull_distance: 500.,
+            colors_index: 0,
+            visibility: 0,
+            surfaces: vec![],
+            selected: None,
+        }
+    }
+
+    #[cfg(feature = "renzora")]
+    #[test]
+    fn duplicate_uses_shared_geometry_but_owns_its_draw_and_lod() {
+        use crate::rendering::world::{NativeCopy, duplicate_draw};
+        let mut world = World::new();
+        let root = world.spawn(Transform::IDENTITY).id();
+        let source = world
+            .spawn((
+                ChildOf(root),
+                Transform::IDENTITY,
+                crate::assets::StaticPropRoot,
+            ))
+            .id();
+        let mut instance = test_instance();
+        instance.selected = Some(0);
+        let surface = BoundSurface {
+            pass: NativeWorldPass::Opaque,
+            material_draw_surf: 0,
+            base_vert_index: 0,
+            material: default(),
+            state: NativeWorldState {
+                blend: None,
+                alpha_cutoff: 0,
+                depth_compare: wgpu::CompareFunction::Always,
+                depth_write: true,
+                polygon_offset: 0,
+                cull_mode: None,
+                front_face: wgpu::FrontFace::Ccw,
+                color_write: wgpu::ColorWrites::ALL,
+            },
+            vertex_byte_offset: 0,
+            first_index: 0,
+            index_count: 3,
+        };
+        let draw = world
+            .spawn((
+                ChildOf(source),
+                instance.surface(source, 0, &surface),
+                WorldSurfaceLighting([Vec4::ONE; 3]),
+            ))
+            .id();
+        instance.surfaces.push(draw);
+        world.entity_mut(source).insert(instance);
+        let copy = duplicate_draw(&mut world.commands(), source);
+        let pose = Transform::from_xyz(2., 3., 4.);
+        world.commands().entity(copy).insert(pose);
+        world.flush();
+        let original = world.get::<StaticModelInstance>(source).unwrap();
+        let duplicate = world.get::<StaticModelInstance>(copy).unwrap();
+        assert!(Arc::ptr_eq(&original.model, &duplicate.model));
+        assert!(world.get::<NativeCopy>(copy).is_some());
+        assert!(world.get::<EditedPlacement>(copy).is_some());
+        assert!(world.get::<crate::assets::StaticPropRoot>(copy).is_none());
+        assert_eq!(world.get::<ChildOf>(copy).unwrap().parent(), root);
+        assert_eq!(world.get::<Transform>(copy), Some(&pose));
+        let child = duplicate.surfaces[0];
+        assert_ne!(child, draw);
+        assert_eq!(world.get::<ChildOf>(child).unwrap().parent(), copy);
+        assert_eq!(
+            world.get::<NativeModelSurface>(child).unwrap().placement,
+            copy
+        );
+        world.get_mut::<StaticModelInstance>(copy).unwrap().selected = None;
+        assert_eq!(
+            world.get::<StaticModelInstance>(source).unwrap().selected,
+            Some(0)
+        );
+        world.entity_mut(copy).despawn();
+        assert!(world.get_entity(child).is_err());
+        assert_eq!(
+            world.get::<NativeModelSurface>(draw).unwrap().placement,
+            source
+        );
+    }
+
+    #[test]
+    fn stationary_camera_updates_prop_lod_on_placement_drag_and_undo() {
+        let mut app = App::new();
+        app.init_resource::<SourceVisibility>()
+            .add_systems(Update, select_lods);
+        let camera = app
+            .world_mut()
+            .spawn((GameCamera, Camera::default(), GlobalTransform::IDENTITY))
+            .id();
+        app.world_mut().spawn(NativeModelsRoot { images: vec![] });
+        let instance = test_instance();
+        let owner = app
+            .world_mut()
+            .spawn((instance, GlobalTransform::IDENTITY))
+            .id();
+        let selected = |app: &App| {
+            app.world()
+                .get::<StaticModelInstance>(owner)
+                .unwrap()
+                .selected
+        };
+        app.update();
+        assert_eq!(selected(&app), Some(0));
+        let position = source_frame().transform_point3(Vec3::X * 100.);
+        let distant = GlobalTransform::from_translation(position);
+        app.world_mut()
+            .entity_mut(owner)
+            .insert((EditedPlacement, distant));
+        app.update();
+        assert_eq!(selected(&app), None);
+        app.world_mut()
+            .entity_mut(owner)
+            .insert(GlobalTransform::from(
+                Transform::from_translation(position).with_scale(Vec3::new(1., 4., 1.)),
+            ));
+        app.update();
+        assert_eq!(selected(&app), Some(0));
+        app.world_mut().entity_mut(owner).insert(distant);
+        app.update();
+        assert_eq!(selected(&app), None);
+        app.world_mut()
+            .entity_mut(owner)
+            .remove::<EditedPlacement>()
+            .insert(GlobalTransform::IDENTITY);
+        app.update();
+        assert_eq!(selected(&app), Some(0));
+
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = false;
+        app.world_mut()
+            .entity_mut(owner)
+            .insert((EditedPlacement, distant));
+        app.update();
+        assert_eq!(selected(&app), Some(0));
+        app.world_mut().get_mut::<Camera>(camera).unwrap().is_active = true;
+        app.update();
+        assert_eq!(selected(&app), None);
     }
 }

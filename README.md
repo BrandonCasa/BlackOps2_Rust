@@ -1,13 +1,9 @@
 # Origins
 
-A Rust recreation of **Black Ops II Zombies: Origins** using Bevy and Avian.
-Windows x64 / Vulkan. Active development; full visual parity is complete.
-Most gameplay systems are complete. Easter egg is fully playable end to end.
-
-**How it works:** export your BO2 installation into `target/assets`, then run the
-Rust game. Bevy handles the app, assets, and rendering; Avian handles physics;
-gameplay plugins reproduce Origins mechanics on a 60 Hz fixed schedule.
-The repository pins its Bevy fork in `vendor/bevy` and dependencies in `Cargo.lock`.
+A Rust recreation of **Black Ops II Zombies: Origins** for Windows x64 / Vulkan.
+The development target is **Renzora r1-alpha8**. The Origins Runtime plugin
+runs the game systems in Renzora's app, on its Bevy fork. The old standalone
+host remains available for comparisons during the migration.
 
 ## Features
 
@@ -22,7 +18,8 @@ See [validation progress](tools/ee_validator/README.md) for tested gameplay chec
 ## Setup
 
 Install Git, PowerShell 7, Rust via rustup, and Visual Studio's C++ build tools
-with the Windows SDK. `rust-toolchain.toml` pins Rust **1.99.0**.
+with the Windows SDK. The repository pins Rust **1.99.0** for the build tool
+and standalone host. Renzora's workspace selects **1.100.0** through rustup.
 
 The build also needs **DLSS SDK 310.9.1**, **Vulkan SDK**, and **LLVM/Clang**.
 Set their locations in your Visual Studio Developer PowerShell:
@@ -66,14 +63,165 @@ Edit the SVGs in `gameplay/origins/ui/`. The UI entries in `game.json` and
 overlays and texture masks on their original paths when drawing them as shapes
 would lose detail. The rangefinder uses a separate two-state SVG atlas.
 
-Bevy loads SVGs through resvg on demand and caches the resulting textures with
-filtered mip levels. Author outlines with a viewBox and explicit dimensions.
+Renzora loads SVGs through its built-in loader. `cargo origins stage` writes
+the adjacent `.svg.toml` settings for raster size, alpha and mip levels.
+Author outlines with a viewBox and explicit dimensions.
 Use paths for lettering and keep the font atlas aligned to its 512 × 1024 design
-grid. Run `cargo test --locked --features dev-tools --lib hud::svg` to render and
+grid. Run `cargo origins test hud::svg` to render and
 check the set. For a custom asset root, copy `ui/`, `game.json` and `weapons.json`
 together from `target/assets/` after building.
 
-## Build and run
+## Build and run with Renzora
+
+After exporting the game, run `cargo origins play` at the repository root.
+Use `cargo origins editor` to open the same project in the editor. Play starts
+the game in a separate Renzora process. The focused perspective viewport
+draws the level with the game's Rust renderer. It reads the same graphics
+settings and uses the same world and model shaders, lighting, sky, water,
+map effects and film passes. The editor controls the camera and viewport
+resolution. The player, weapon, HUD and scripted events start in Play.
+Hide **Origins level** to work with just the authored scene objects.
+Other views, including orthographic views, keep Renzora's regular renderer.
+Renzora's grid can be visible through the broken roof at spawn. Use
+**Ctrl+G** in the viewport to toggle the grid when comparing lighting.
+
+Ray tracing defaults to **Off**. Select the level in the hierarchy and open
+**Origins Preview**. **Active RT** shows what the viewport is using.
+**Preview RT** defaults to **Follow game**, which includes any quality you
+saved in the game. **Scene Play RT** shows what Play Current Scene will use.
+Choose Off, Balanced, Quality or Ultra on supported
+hardware and click **Play Current Scene** to compare. Restart the editor
+to change the viewport's ray tracing mode. Brightness updates live.
+These preferences stay local to the project. **Reset Preview** returns to
+the game's settings. **Play Game** uses the normal game settings.
+
+For a one-launch override in PowerShell, run
+`cmd /c "set ORIGINS_RENDERER=quality&& cargo origins editor"`.
+This takes precedence over the inspector. Use `original` for Off, or
+`balanced`, `quality` or `ultra`.
+
+### Editing a Zombies level
+
+The first map opens the **Origins** workspace from **Scene**. Hierarchy and
+Assets share the left column. The full-height viewport shares the center with
+Game, and Inspector, History and Console share the right column. Switch back
+to **Scene** for your saved layout. Renzora resets plugin layouts on restart.
+
+1. Create an empty scene and choose **Origins Zombies** in the hierarchy.
+   Save it in `scenes/`. To start from your existing edits, use **Save As**
+   on the open map. Keep one level entity and one default camera.
+   Select a prop or a surface in the perspective viewport, or expand
+   the level in the hierarchy and search by model or material name.
+   The number after the name is its
+   index in the original level. The **Map Mesh** inspector shows the source
+   kind and index even after a rename.
+2. Use **W**, **E** and **R** for move, rotate and scale. The gizmo acts on
+   the whole prop across detail levels, or on a single world surface around
+   its centre. The hierarchy eye hides it while editing. Play follows
+   Renzora's `editor_hidden_in_game` project setting for the eye. Set
+   **Visibility** to Hidden for an object that should be hidden in both.
+   Duplicate a prop or surface to make an independent copy.
+   **Reset local pose** returns its transform to the
+   source values relative to the current parent. Use **Ctrl+Z** to undo.
+   To recover a deleted original after reopening the map, select the level,
+   choose the source under **Deleted Meshes** and click **Restore from export**.
+   This brings back the exported object. Use Undo to recover earlier edits.
+3. The flag button at the bottom of the hierarchy selects `player_start` and
+   moves the viewport to it. Move the marker to set the starting position
+   at the player's feet. Rotate around Y to set the starting direction.
+   **Player Start** shows the world coordinates, heading and whether the
+   player can stand there. A blocked, invalid or ambiguous start falls back
+   to the exported spawn in Play. **Reset from export** restores the flag.
+4. Select **Edit zombie paths** to edit walk nodes and their connections.
+   See the [path editing guide](docs/renzora-navigation.md) for how to add
+   routes, move points and check which directions zombies can follow.
+5. From the arrow beside **Play**, choose **Play Current Scene** to test the
+   open scene without the intro. **Play Game** starts the boot scene with
+   the cinematic. Both save before launching. An untitled map opens Save As.
+   Cancel the dialog to keep editing. With the live link active, Play Current
+   Scene keeps settings changes and achievements in memory for that session.
+   Play Game uses your normal profile. The game runs in a separate
+   process embedded in the **Game** panel on Windows by default. **Stop**
+   restores the editing layout. **Simulate** waits for map collision and
+   runs editor physics. Use Play for the player, zombies and scripts.
+   A scene without a level marker runs as an ordinary Renzora scene when
+   you choose **Play Current Scene**.
+
+The level expands from the local export. The scene stores edited placements,
+their groups, deletions, the player start and changes to zombie paths.
+It does not copy the triangle data. Keep the same source level when sharing
+edits. The exported collision, navigation, lightmaps, triggers and quest
+logic are separate data. Moving a visual mesh leaves the original collision
+in place. For a new static obstacle, select the moved object or copy and
+choose **Map Mesh → Add mesh collider**. A mesh shape uses the object's
+geometry. Use a primitive or a convex shape for a dynamic body.
+**Show simulated shapes** compares the selected mesh with its original
+location. Blue outlines the original bounds. White shows simulated shapes.
+Amber shows nearby triangles from the shared collision mesh. The editor
+limits this overlay on dense surfaces. Hiding a mesh leaves its collider
+active. Avoid a rotated collider under nonuniform parent scale because
+the physics shape cannot follow shear.
+Use separate collision layers for triggers so weapon and spawn checks
+don't treat them as solid obstacles. A variation still uses Origins
+gameplay and the Origins export.
+
+The scene directory links back to `renzora/scenes`. Editor changes to
+`target/assets/project.toml` stay local until copied into `renzora/project.toml`.
+
+| Command | Purpose |
+| --- | --- |
+| `cargo origins prepare` | Fetch the pinned alpha8 source in `target/renzora`, register the plugin and check workspace wiring. |
+| `cargo origins check` | Type-check the Rust game and its tests against Renzora. |
+| `cargo origins test` | Run the runtime and editor plugins' Rust tests. Append a test name to filter. |
+| `cargo origins smoke` | Run the exported level through the opening cinematic and capture gameplay with Renzora's profiler. |
+| `cargo origins stage` | Refresh authored data and link the scene directory into `target/assets`. |
+| `cargo origins dist` | Build the editor and game host with `cargo renzora dist` and stage the DLSS libraries. |
+| `cargo origins play` or `cargo origins editor` | Prepare, stage, build and launch. Additional arguments go to Renzora. |
+
+The first build needs internet access, Git, Windows' curl and tar, and space
+for a full engine build. The plugin is compiled into this distribution.
+To reuse it after a build and stage, run
+`target\renzora\dist\windows-x64\renzora.exe --no-editor --project target\assets`.
+Use the loose project for now. Some of the game loaders and the cinematic
+player still need real files on disk, so packing everything in an rpak is
+unsupported.
+
+The smoke test takes about four minutes after compilation. Leave it running
+until the game exits. It checks that Origins enters gameplay, the profiler
+records frames and `target/origins-smoke-*/end.png` shows a visible image.
+Inspect the image for the level, weapon and HUD. The log and capture stay local.
+
+### Developing the runtime
+
+- Follow Renzora's [workspace plugin guide](https://renzora.com/docs/r1-alpha8/extending/plugins).
+  The manifest is `renzora/renzora_origins/Cargo.toml`. Its `src` and `gameplay`
+  directories are junctions back to this checkout. Edit the originals. The
+  build tool runs `cargo renzora sync` and checks the generated plugin list and the Bevy dependency
+  with `cargo renzora sync --check` and `cargo renzora check-bevy`.
+- Both hosts configure Vulkan and glTF in `src/lib.rs` before renderer creation.
+  `src/renzora.rs` selects the Origins project and installs the same 60 Hz game
+  systems as the standalone host. The editor can load a scene without running a match.
+  The renderer attaches to the default scene camera in `renzora/scenes/origins.bsn`.
+- Give new gameplay entities a Bevy `Name`. Alpha8 removes unnamed transforms
+  after two frames. The runtime labels late-loaded model roots and uses
+  `HideInHierarchy` for internal helpers, leaving named bones intact.
+- Renzora owns the audio device. The room mixer submits stereo samples through
+  its feed API. Keep `physics.backend_3d = "avian3d"` in the Origins project.
+  Renzora's [backend interface](https://renzora.com/docs/r1-alpha8/extending/physics-backends)
+  connects editor bodies, queries and commands to the game's simulation.
+  The ragdoll solver needs to adjust impulses between substeps and restitution.
+- `renzora/engine.patch` contains host setup and editor viewport fixes.
+  `vendor.patch` adapts the locked Avian dependencies and the project's Vulkan
+  DLSS code to alpha8. `lock.patch` pins the resulting engine dependency graph.
+  The build tool checks the engine revision and crate checksums. On an update
+  it uses the previous patches to apply the difference to the pinned engine.
+  If a local change overlaps, review the reported files in `target/renzora`.
+  Changes made only in that checkout won't travel with a pull request.
+- The [live editor smoke test](tools/origins/tests/README.md) uses the
+  optional MCP plugin and a disposable copy of the project. Keep the
+  tracked scenes out of that test.
+
+## Standalone reference build
 
 Run these from the repository root after configuring the SDK paths:
 
@@ -95,6 +243,8 @@ Cinematics need `<asset-root>/../tools/mpv/mpv.exe`, staged by the exporter.
 
 | Path | Purpose |
 | --- | --- |
+| `renzora/`, `src/renzora.rs`, `src/renzora/` | Renzora project, runtime and physics integration. |
+| `tools/origins/` | Rust implementation of `cargo origins`. |
 | `src/lib.rs`, `src/gameplay.rs` | Plugins, states, gameplay scheduling. |
 | `gameplay/origins/` | Authored definitions and source values. |
 | `src/origins/`, `src/assets.rs` | Source bindings, loading, collision. |

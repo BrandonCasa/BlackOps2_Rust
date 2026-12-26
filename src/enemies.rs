@@ -1,3 +1,4 @@
+use crate::animation::BlendGraphHandle;
 use crate::hit_regions::SkeletalReady as ActorReady;
 use crate::{
     GameState,
@@ -960,9 +961,7 @@ impl Plugin for EnemyPlugin {
                     follow_sockets,
                 )
                     .chain()
-                    .in_set(crate::animation::AnimationPoseModifiers)
-                    .after(bevy::app::AnimationSystems)
-                    .before(bevy::transform::TransformSystems::Propagate),
+                    .in_set(crate::animation::AnimationPoseModifiers),
             )
             .add_observer(ready);
     }
@@ -1069,7 +1068,7 @@ fn clone_animation(
         &ActorRig,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
 ) {
     for mut clone in &mut clones {
@@ -1125,6 +1124,7 @@ pub(crate) fn lifecycle(
     mut impacts: ResMut<crate::damage::DamageQueue>,
     mut barriers: ResMut<crate::barriers::Barriers>,
     goals: Query<(&EnemyGoal, Option<&crate::buildables::ShieldAggro>)>,
+    sensors: crate::environment::SceneSensors,
 ) {
     let mut pending_landings = PendingLandings::default();
     let (effects, mut session) = effects;
@@ -1145,8 +1145,9 @@ pub(crate) fn lifecycle(
             positions.push((entity, pose.translation));
         }
     }
-    let sight_filter = crate::environment::solids([]);
-    let mut actor_filter = crate::environment::actor_solids([]);
+    let sight_filter = crate::environment::solids(&sensors);
+    let mut actor_filter = crate::environment::actor_solids(&sensors);
+    let mut previous_body = None;
     for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
         &mut enemies
     {
@@ -1165,8 +1166,11 @@ pub(crate) fn lifecycle(
         if !ready {
             continue;
         }
-        // Landing, ground probes and sliding all ignore only the current body.
-        actor_filter.excluded_entities.clear();
+        // Keep scene sensors out of sight and motion queries. Swap just the
+        // actor exclusion instead of rebuilding both sets for every zombie.
+        if let Some(previous) = previous_body.replace(entity) {
+            actor_filter.excluded_entities.remove(&previous);
+        }
         actor_filter.excluded_entities.insert(entity);
         let mut landing_position = |shape: &Collider, end: Vec3, half_height: f32, wait: f32| {
             let occupied = |p: Vec3| {
@@ -1188,7 +1192,9 @@ pub(crate) fn lifecycle(
                     end,
                     half_height,
                     &actor_filter,
-                    &crate::environment::actor_solids([entity, player_entity]),
+                    &crate::environment::actor_solids(
+                        [entity, player_entity].into_iter().chain(&sensors),
+                    ),
                     &navigation,
                     &access,
                     &occupied,
@@ -1559,6 +1565,7 @@ pub(crate) fn lifecycle(
                 |l| l.position,
             )
         };
+
         let visible = |from: Vec3, to: Vec3| {
             let delta = to - from;
             Dir3::new(delta).ok().is_some_and(|d| {
@@ -1717,7 +1724,8 @@ pub(crate) fn lifecycle(
                         let world = crate::environment::actor_solids(
                             [entity, player_entity]
                                 .into_iter()
-                                .chain(positions.iter().map(|(e, _)| *e)),
+                                .chain(positions.iter().map(|(e, _)| *e))
+                                .chain(&sensors),
                         );
                         crate::navigation::blocked_walk_turn(
                             &query,
@@ -1923,7 +1931,8 @@ pub(crate) fn lifecycle(
                         let ground = crate::environment::actor_solids(
                             [entity, player_entity]
                                 .into_iter()
-                                .chain(positions.iter().map(|(other, _)| *other)),
+                                .chain(positions.iter().map(|(other, _)| *other))
+                                .chain(&sensors),
                         );
                         motion.ground_endpoints(
                             transform.translation,
@@ -2053,6 +2062,7 @@ pub(crate) fn lifecycle(
         } else if moving && direction != Vec3::ZERO {
             transform.rotation = Quat::from_rotation_y((-direction.z).atan2(direction.x));
         }
+
         let grounded = actor_grounded(
             &slide,
             shape,
@@ -2740,7 +2750,7 @@ fn animate(
         &ActorRig,
         &mut crate::animation::SceneClips,
         &mut AnimationPlayer,
-        &mut AnimationGraphHandle,
+        &mut BlendGraphHandle,
     )>,
 ) {
     let Some(definition) = definition else { return };

@@ -563,7 +563,6 @@ impl EffectPipeline {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct EffectPipelineKey {
     program: NativeEffectProgram,
-    target: TextureFormat,
     samples: u32,
     depth_filtering: bool,
     outdoor_filtering: bool,
@@ -574,10 +573,6 @@ impl SpecializedRenderPipeline for EffectPipeline {
     type Key = EffectPipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        assert!(
-            !key.target.is_srgb(),
-            "native zfeather requires encoded RGB blending in a non-sRGB main attachment"
-        );
         let stencil = key
             .state
             .stencil
@@ -750,7 +745,7 @@ impl SpecializedRenderPipeline for EffectPipeline {
                     .into(),
                 ),
                 targets: vec![Some(ColorTargetState {
-                    format: key.target,
+                    format: super::frame::NATIVE_COLOR_FORMAT,
                     blend: Some(key.state.blend),
                     write_mask: ColorWrites::ALL,
                 })],
@@ -804,7 +799,7 @@ impl RenderAsset for PreparedEffectMaterial {
             return Err(PrepareAssetError::RetryNextUpdate(source));
         };
         assert!(
-            !image.texture_descriptor.format.is_srgb(),
+            !super::is_srgb(image.texture_descriptor.format),
             "native zfeather color input must preserve original encoded texture reads"
         );
         assert!(
@@ -944,7 +939,7 @@ fn prepare_effect_groups(
             .and_then(|outdoor| images.get(outdoor.image.id()).map(|image| (outdoor, image)))
         {
             assert!(
-                !image.texture_descriptor.format.is_srgb(),
+                !super::is_srgb(image.texture_descriptor.format),
                 "original outdoor height requires UNORM numeric reads"
             );
             if !prepared_cloud.is_some_and(|prepared| {
@@ -979,7 +974,7 @@ fn prepare_effect_groups(
             "native zfeather requires the resolved single-sample floatZ image"
         );
         assert!(
-            !image.texture_descriptor.format.is_srgb(),
+            !super::is_srgb(image.texture_descriptor.format),
             "native floatZ must preserve original numeric depth reads"
         );
         let sample_type = image
@@ -1079,6 +1074,8 @@ fn queue_effects(
         let Some(visible) = visible.get::<NativeEffectDraw>() else {
             continue;
         };
+        let depth_ready = images.get(effect_view.float_z).is_some();
+        let cloud_filter = cloud_view.map(|view| filtering(&view.sampler));
         for (&entity, &main_entity) in visible.iter_visible() {
             let Ok(draw) = draws.get(entity) else {
                 continue;
@@ -1092,12 +1089,16 @@ fn queue_effects(
                 continue;
             };
             let cloud = material.program.cloud();
-            if ((material.program.cloud_outdoor() || material.program.outdoor())
-                && cloud_view.is_none())
-                || (!material.program.cloud_outdoor() && images.get(effect_view.float_z).is_none())
-            {
+            let cloud_outdoor = material.program.cloud_outdoor();
+            if !cloud_outdoor && !depth_ready {
                 continue;
             }
+            let outdoor_filter = if cloud_outdoor || material.program.outdoor() {
+                let Some(filter) = cloud_filter else { continue };
+                filter
+            } else {
+                false
+            };
             assert!(
                 geometry.layout
                     == if cloud {
@@ -1130,16 +1131,14 @@ fn queue_effects(
                 &pipeline,
                 EffectPipelineKey {
                     program: material.program,
-                    target: super::frame::NATIVE_COLOR_FORMAT,
                     samples: msaa.samples(),
-                    depth_filtering: if material.program.cloud_outdoor() {
-                        filtering(&cloud_view.expect("cloud view selected").sampler)
+                    depth_filtering: if cloud_outdoor {
+                        outdoor_filter
                     } else {
                         effect_view.filtering
                     },
                     state,
-                    outdoor_filtering: material.program.outdoor()
-                        && filtering(&cloud_view.expect("outdoor view selected").sampler),
+                    outdoor_filtering: material.program.outdoor() && outdoor_filter,
                 },
             );
             let item = Transparent3d {

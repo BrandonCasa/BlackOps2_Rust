@@ -222,6 +222,8 @@ fn ensure_atlas(
             | TextureUsages::TEXTURE_BINDING
             | TextureUsages::COPY_SRC
             | TextureUsages::COPY_DST,
+        #[cfg(feature = "renzora")]
+        texture_binding_view_dimension: None,
         view_formats: &[],
     });
     if let Some(old) = atlas {

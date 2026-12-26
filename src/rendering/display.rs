@@ -181,7 +181,7 @@ impl SpecializedRenderPipeline for DisplayPipeline {
             fragment: Some(FragmentState {
                 shader: self.shader.clone(),
                 entry_point: Some(
-                    if format.is_srgb() {
+                    if super::is_srgb(format) {
                         "fragment_srgb"
                     } else {
                         "fragment_unorm"
@@ -221,7 +221,10 @@ fn prepare_display(
     film_pipeline: Res<NativeFilmPipeline>,
     mut pipeline: ResMut<DisplayPipeline>,
     mut variants: ResMut<SpecializedRenderPipelines<DisplayPipeline>>,
-    mut views: Query<(Entity, &ViewTarget, Option<&mut PreparedDisplay>), With<GameUiCamera>>,
+    mut views: Query<
+        (Entity, Option<&ViewTarget>, Option<&mut PreparedDisplay>),
+        With<GameUiCamera>,
+    >,
 ) {
     if pipeline.fullscreen.is_none() {
         pipeline.fullscreen = Some(fullscreen.clone());
@@ -232,7 +235,7 @@ fn prepare_display(
         pipeline.controls.write_buffer(&device, &queue);
     }
     for (entity, target, previous) in &mut views {
-        let Some((settings, lut)) = request.vision else {
+        let (Some(target), Some((settings, lut))) = (target, request.vision) else {
             if previous.is_some() {
                 commands.entity(entity).remove::<PreparedDisplay>();
             }

@@ -271,24 +271,75 @@ impl Plugin for NativeFxPlugin {
             OnEnter(GameState::Loading),
             load_catalog.after(crate::assets::begin_load),
         );
-        app.add_systems(
-            OnEnter(GameState::StartingSession),
-            map::spawn.in_set(crate::session::SessionSetup::World),
-        );
-        app.add_systems(
-            Update,
-            (map::activate, spawn, animate, decal::fade)
-                .chain()
-                .run_if(in_state(GameState::Playing)),
-        );
-        app.add_systems(
-            PostUpdate,
-            object_constants
-                .after(bevy::transform::TransformSystems::Propagate)
-                .after(bevy::camera::CameraUpdateSystems),
-        );
+        install_map_effects(app, GameState::Playing);
     }
 }
+
+#[cfg(feature = "renzora")]
+pub(crate) fn install_preview(app: &mut App) {
+    app.add_systems(
+        Update,
+        load_catalog.run_if(resource_added::<crate::assets::LaunchOptions>),
+    );
+    install_map_effects(app, GameState::StartingSession);
+}
+
+#[cfg(feature = "renzora")]
+pub(crate) fn release_preview(commands: &mut Commands) {
+    commands.remove_resource::<Catalog>();
+    commands.remove_resource::<decal::Materials>();
+    commands.remove_resource::<material::Materials>();
+    commands.remove_resource::<cloud::Geometry>();
+}
+
+fn install_map_effects(app: &mut App, active: GameState) {
+    app.add_systems(
+        OnEnter(GameState::StartingSession),
+        map::spawn.in_set(crate::session::SessionSetup::World),
+    );
+    let effects = (map::activate, spawn, animate, decal::fade)
+        .chain()
+        .run_if(in_state(active));
+    #[cfg(feature = "renzora")]
+    let effects = if active == GameState::StartingSession {
+        effects.run_if(preview_camera_ready)
+    } else {
+        effects
+    };
+    app.add_systems(Update, effects);
+    app.add_systems(
+        PostUpdate,
+        object_constants
+            .after(bevy::transform::TransformSystems::Propagate)
+            .after(bevy::camera::CameraUpdateSystems),
+    );
+}
+
+// The editor can open a hidden map or an orthographic tab. Directional
+// sprites need the native camera constants, first written in PostUpdate.
+#[cfg(feature = "renzora")]
+fn preview_camera_ready(
+    cameras: Query<
+        &Camera,
+        (
+            With<crate::rendering::GameCamera>,
+            With<crate::rendering::native::NativeWorldScene>,
+        ),
+    >,
+) -> bool {
+    cameras.iter().any(|camera| camera.is_active)
+}
+
+#[cfg(all(test, feature = "renzora"))]
+#[test]
+fn preview_waits_for_native_camera_constants() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut world = World::new();
+    world.spawn((Camera3d::default(), crate::rendering::GameCamera));
+    assert!(!world.run_system_once(preview_camera_ready).unwrap());
+}
+
 fn load_catalog(
     mut commands: Commands,
     options: Res<crate::assets::LaunchOptions>,
@@ -333,7 +384,10 @@ fn emit_child(
     parent: Entity,
 ) -> Entity {
     commands
-        .spawn((emitter_bundle(name.into(), pose, None), EffectParent(parent)))
+        .spawn((
+            emitter_bundle(name.into(), pose, None),
+            EffectParent(parent),
+        ))
         .id()
 }
 
@@ -410,17 +464,18 @@ fn integer_range(range: Range, catalog: &Catalog, seed: u64, offset: i32) -> f32
 fn spawn(
     mut commands: Commands,
     time: Res<Time>,
-    catalog: Option<Res<Catalog>>,
+    catalog: Res<Catalog>,
+    mixer: Option<Res<crate::audio::Mixer>>,
     server: Res<AssetServer>,
-    materials: Res<material::Materials>,
-    native_materials: Res<Assets<NativeEffectMaterial>>,
+    (materials, native_materials): (Res<material::Materials>, Res<Assets<NativeEffectMaterial>>),
     cloud_geometry: Res<cloud::Geometry>,
     outdoor: Option<Res<NativeOutdoorMap>>,
-    lighting: (
+    (models, lighting, weather, cameras, fixtures): (
         Res<crate::rendering::model_lighting::ModelLightingSource>,
         Res<lighting::Source>,
         Res<crate::environment::weather::Weather>,
         Query<&GlobalTransform, With<crate::rendering::GameCamera>>,
+        Query<(&GlobalTransform, &crate::rendering::hybrid::Fixture)>,
     ),
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
     mut decals: (
@@ -442,14 +497,12 @@ fn spawn(
     transforms: (bevy::transform::helper::TransformHelper, Query<&Transform>),
     particles: Query<&Owned>,
     mut occupied: Local<EntityHashSet>,
-    fixtures: Query<(&GlobalTransform, &crate::rendering::hybrid::Fixture)>,
 ) {
-    let Some(catalog) = catalog else {
-        return;
-    };
+    // Preview has no game mixer to consume sound requests from looping FX.
+    let audio = mixer.is_some();
     occupied.clear();
     occupied.extend(particles.iter().map(|owner| owner.0));
-    let eye = lighting.3.iter().next().map(GlobalTransform::translation);
+    let eye = cameras.iter().next().map(GlobalTransform::translation);
     for (entity, mut emitter, local, parented, stopped, source, viewmodel) in &mut emitters {
         if stopped {
             if !occupied.contains(&entity) {
@@ -461,9 +514,7 @@ fn spawn(
             emitter.elapsed += time.delta_secs();
             if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
                 commands.entity(entity).despawn();
-            } else if viewmodel
-                && let Ok(pose) = transforms.0.compute_global_transform(entity)
-            {
+            } else if viewmodel && let Ok(pose) = transforms.0.compute_global_transform(entity) {
                 emitter.previous = Some(pose.compute_transform());
             }
             continue;
@@ -501,13 +552,11 @@ fn spawn(
         emitter.advance(time.delta_secs());
         if emitter.next.is_empty() {
             let traced_beam = emitter.name == "maps/zombie_tomb/fx_tomb_light_md"
-                && fixtures.iter().any(|(pose, fixture)| {
-                    fixture.matches_beam(pose, parent.translation)
-                });
+                && fixtures
+                    .iter()
+                    .any(|(pose, fixture)| fixture.matches_beam(pose, parent.translation));
             if effect.flags & 1 != 0 {
-                emitter.lighting = lighting
-                    .1
-                    .sample(&lighting.0, &lighting.2, parent.translation);
+                emitter.lighting = lighting.sample(&models, &weather, parent.translation);
             }
             let start_ms = *emitter
                 .start_ms
@@ -519,9 +568,14 @@ fn spawn(
             for e in &effect.elements {
                 let delay = integer_range(e.delay_ms, &catalog, emitter.seed, 12) * 0.001;
                 let limit = match e.spawn {
-                    _ if traced_beam && e.visuals.iter().flatten().any(|v| {
-                        v.material.as_deref() == Some("gfx_fxt_light_ray_spot")
-                    }) => 0,
+                    _ if traced_beam
+                        && e.visuals
+                            .iter()
+                            .flatten()
+                            .any(|v| v.material.as_deref() == Some("gfx_fxt_light_ray_spot")) =>
+                    {
+                        0
+                    }
                     Spawn::Loop { count, .. } => count,
                     Spawn::Once { count } => {
                         integer_range(count, &catalog, emitter.seed, 13).max(0.) as u32
@@ -538,10 +592,14 @@ fn spawn(
             eye.map(|eye| eye.distance_squared(parent.translation) / (0.0254 * 0.0254));
         for (i, e) in effect.elements.iter().enumerate() {
             // Near-camera refraction can sample outside the scene texture.
-            if emitter.name.starts_with("maps/zombie_tomb/fx_tomb_perk_one_inch_punch")
+            if emitter
+                .name
+                .starts_with("maps/zombie_tomb/fx_tomb_perk_one_inch_punch")
                 && camera_distance.is_some_and(|d| d < 64. * 64.)
                 && e.visuals.iter().flatten().any(|v| {
-                    v.material.as_deref().is_some_and(|name| name.contains("fx_distortion"))
+                    v.material
+                        .as_deref()
+                        .is_some_and(|name| name.contains("fx_distortion"))
                 })
             {
                 emitter.counts[i] = emitter.limits[i];
@@ -631,7 +689,7 @@ fn spawn(
                 } else {
                     Quat::from_euler(EulerRot::YXZ, -angles[1], angles[0], -angles[2])
                 };
-                if let Some(alias) = &e.spawn_sound {
+                if audio && let Some(alias) = &e.spawn_sound {
                     crate::audio::emit(
                         &mut commands,
                         alias.trim_start_matches(','),
@@ -670,7 +728,7 @@ fn spawn(
                     continue;
                 }
                 if e.kind == 10 {
-                    if let Some(alias) = visual.and_then(|v| v.sound.as_ref()) {
+                    if audio && let Some(alias) = visual.and_then(|v| v.sound.as_ref()) {
                         crate::audio::emit(
                             &mut commands,
                             alias.trim_start_matches(','),
@@ -1248,11 +1306,12 @@ fn animate(
         }
         let mut pose = *transform;
         let previous_position = pose.translation;
-        pose.translation = p.initial.translation + if e.follows_emitter() {
-            displacement * p.initial.scale + emitter.previous.unwrap().translation
-        } else {
-            displacement
-        };
+        pose.translation = p.initial.translation
+            + if e.follows_emitter() {
+                displacement * p.initial.scale + emitter.previous.unwrap().translation
+            } else {
+                displacement
+            };
         let gravity = e.gravity.sample(channel(&catalog, p.seed, 9)) * 20.32;
         pose.translation.y -= gravity * p.age * p.age * 0.5;
         let uncollided_position = pose.translation;

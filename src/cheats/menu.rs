@@ -11,8 +11,7 @@ use bevy::{
     text::{EditableText, TextCursorStyle},
     ui::Pressed,
     ui_widgets::{
-        Activate, Button, ControlOrientation, ScrollArea, ScrollIntoView, Scrollbar,
-        ScrollbarThumb, TextInput,
+        Activate, Button, ControlOrientation, ScrollArea, Scrollbar, ScrollbarThumb, TextInput,
     },
 };
 
@@ -119,6 +118,7 @@ pub(super) fn install(app: &mut App) {
                 filter,
                 refresh,
                 styles,
+                #[cfg(not(feature = "renzora"))]
                 reveal_focus,
             )
                 .chain()
@@ -610,71 +610,214 @@ fn rebuild(
         commands.entity(root).despawn();
     }
     *built = Some(menu.category);
-    commands.spawn((MenuRoot, UiTargetCamera(camera), GlobalZIndex(200), TabGroup::modal(),
-        Node { position_type: PositionType::Absolute, width: percent(100.), height: percent(100.),
-            align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() },
-        BackgroundColor(Color::srgba(0.005, 0.008, 0.012, 0.85)),
-    )).with_children(|root| {
-        root.spawn((Node { width: vw(92.), max_width: units(1100.), height: vh(90.),
-            padding: UiRect::all(units(20.)), flex_direction: FlexDirection::Column,
-            row_gap: units(16.), border: UiRect::all(px(1.)), border_radius: BorderRadius::all(units(8.)), ..default() },
-            BackgroundColor(Color::srgb(0.025, 0.035, 0.045)),
-            BorderColor::all(Color::srgb(0.23, 0.29, 0.32)),
-        )).with_children(|panel| {
-            panel.spawn(Node { align_items: AlignItems::Center, justify_content: JustifyContent::SpaceBetween, flex_shrink: 0., ..default() })
-                .with_children(|header| {
-                    header.spawn(text("ORIGINS  /  SANDBOX", 27.));
-                    header.spawn(button("Close", Click::Close, 0)).insert(Node { width: units(125.), height: units(40.), ..button_node() });
-                });
-            panel.spawn(Node { flex_grow: 1., min_height: px(0.), column_gap: units(18.), ..default() })
-                .with_children(|body| {
-                    body.spawn(Node { width: units(205.), flex_shrink: 0., flex_direction: FlexDirection::Column,
-                        row_gap: units(8.), ..default() }).with_children(|sidebar| {
-                        for (index, category) in [Category::Cheats, Category::Weapons, Category::Spawns].into_iter().enumerate() {
-                            sidebar.spawn(button(category.title(), Click::Category(category), index as i32 + 1));
-                        }
+    commands
+        .spawn((
+            MenuRoot,
+            UiTargetCamera(camera),
+            GlobalZIndex(200),
+            TabGroup::modal(),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100.),
+                height: percent(100.),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.005, 0.008, 0.012, 0.85)),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Node {
+                    width: vw(92.),
+                    max_width: units(1100.),
+                    height: vh(90.),
+                    padding: UiRect::all(units(20.)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: units(16.),
+                    border: UiRect::all(px(1.)),
+                    border_radius: BorderRadius::all(units(8.)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.025, 0.035, 0.045)),
+                BorderColor::all(Color::srgb(0.23, 0.29, 0.32)),
+            ))
+            .with_children(|panel| {
+                panel
+                    .spawn(Node {
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        flex_shrink: 0.,
+                        ..default()
+                    })
+                    .with_children(|header| {
+                        header.spawn(text("ORIGINS  /  SANDBOX", 27.));
+                        header.spawn(button("Close", Click::Close, 0)).insert(Node {
+                            width: units(125.),
+                            height: units(40.),
+                            ..button_node()
+                        });
                     });
-                    body.spawn(Node { flex_grow: 1., min_width: px(0.), flex_direction: FlexDirection::Column,
-                        row_gap: units(8.), ..default() }).with_children(|content| {
-                        content.spawn(text(menu.category.title(), 22.));
-                        content.spawn(text("Search", 12.));
-                        content.spawn((Search, TextInput, EditableText { allow_newlines: false, ..default() },
-                            TextLayout::no_wrap(), TextCursorStyle::default(), TabIndex(4),
-                            TextFont::from_font_size(FontSize::Vh(16. / 7.2)), TextColor(Color::srgb(0.92, 0.95, 0.96)),
-                            Node { height: units(40.), flex_shrink: 0., padding: UiRect::all(units(9.)),
-                                border: UiRect::all(px(1.)), border_radius: BorderRadius::all(units(4.)), ..default() },
-                            BorderColor::all(Color::srgb(0.27, 0.34, 0.38)),
-                            BackgroundColor(Color::srgb(0.045, 0.06, 0.075)),
-                        ));
-                        content.spawn((ResultCount, text(format!("{} items", rows.len()), 12.)));
-                        content.spawn((NoResults, text("No matches", 16.),
-                            Node { display: Display::None, padding: UiRect::all(units(16.)), ..default() }));
-                        content.spawn(Node { display: Display::Grid, flex_grow: 1., min_height: px(0.),
-                            grid_template_columns: vec![RepeatedGridTrack::flex(1, 1.), RepeatedGridTrack::auto(1)],
-                            grid_template_rows: vec![RepeatedGridTrack::flex(1, 1.)], column_gap: units(8.), ..default() })
-                            .with_children(|frame| {
-                                let scroll = frame.spawn((ScrollArea, Node { flex_direction: FlexDirection::Column,
-                                    min_height: px(0.), overflow: Overflow::scroll_y(), row_gap: units(5.),
-                                    padding: UiRect::right(units(3.)), ..default() },
-                                )).with_children(|list| {
-                                    for (index, (label, action)) in rows.into_iter().enumerate() {
-                                        let id = match &action { Action::Weapon(id) => id.as_str(), Action::Spawn(spawn) => spawn.label(), _ => "" };
-                                        let mut row = list.spawn((button(&label, Click::Action(action.clone()), 10 + index as i32),
-                                            Row { index, search: format!("{label} {id}").to_lowercase() }));
-                                        if index == 0 { row.insert(AutoFocus); }
-                                    }
-                                }).id();
-                                frame.spawn((Node { width: units(12.), ..default() },
-                                    Scrollbar::new(scroll, ControlOrientation::Vertical, 24.),
-                                    BackgroundColor(Color::srgb(0.04, 0.06, 0.07)),
-                                )).with_child((ScrollbarThumb { border_radius: BorderRadius::all(units(6.)), ..default() },
-                                    Hovered::default(), BackgroundColor(Color::srgb(0.28, 0.40, 0.44))));
-                            });
+                panel
+                    .spawn(Node {
+                        flex_grow: 1.,
+                        min_height: px(0.),
+                        column_gap: units(18.),
+                        ..default()
+                    })
+                    .with_children(|body| {
+                        body.spawn(Node {
+                            width: units(205.),
+                            flex_shrink: 0.,
+                            flex_direction: FlexDirection::Column,
+                            row_gap: units(8.),
+                            ..default()
+                        })
+                        .with_children(|sidebar| {
+                            for (index, category) in
+                                [Category::Cheats, Category::Weapons, Category::Spawns]
+                                    .into_iter()
+                                    .enumerate()
+                            {
+                                sidebar.spawn(button(
+                                    category.title(),
+                                    Click::Category(category),
+                                    index as i32 + 1,
+                                ));
+                            }
+                        });
+                        body.spawn(Node {
+                            flex_grow: 1.,
+                            min_width: px(0.),
+                            flex_direction: FlexDirection::Column,
+                            row_gap: units(8.),
+                            ..default()
+                        })
+                        .with_children(|content| {
+                            content.spawn(text(menu.category.title(), 22.));
+                            content.spawn(text("Search", 12.));
+                            content.spawn((
+                                Search,
+                                TextInput,
+                                EditableText {
+                                    allow_newlines: false,
+                                    ..default()
+                                },
+                                TextLayout::no_wrap(),
+                                TextCursorStyle::default(),
+                                TabIndex(4),
+                                TextFont::from_font_size(FontSize::Vh(16. / 7.2)),
+                                TextColor(Color::srgb(0.92, 0.95, 0.96)),
+                                Node {
+                                    height: units(40.),
+                                    flex_shrink: 0.,
+                                    padding: UiRect::all(units(9.)),
+                                    border: UiRect::all(px(1.)),
+                                    border_radius: BorderRadius::all(units(4.)),
+                                    ..default()
+                                },
+                                BorderColor::all(Color::srgb(0.27, 0.34, 0.38)),
+                                BackgroundColor(Color::srgb(0.045, 0.06, 0.075)),
+                            ));
+                            content
+                                .spawn((ResultCount, text(format!("{} items", rows.len()), 12.)));
+                            content.spawn((
+                                NoResults,
+                                text("No matches", 16.),
+                                Node {
+                                    display: Display::None,
+                                    padding: UiRect::all(units(16.)),
+                                    ..default()
+                                },
+                            ));
+                            content
+                                .spawn(Node {
+                                    display: Display::Grid,
+                                    flex_grow: 1.,
+                                    min_height: px(0.),
+                                    grid_template_columns: vec![
+                                        RepeatedGridTrack::flex(1, 1.),
+                                        RepeatedGridTrack::auto(1),
+                                    ],
+                                    grid_template_rows: vec![RepeatedGridTrack::flex(1, 1.)],
+                                    column_gap: units(8.),
+                                    ..default()
+                                })
+                                .with_children(|frame| {
+                                    let scroll = frame
+                                        .spawn((
+                                            ScrollArea,
+                                            Node {
+                                                flex_direction: FlexDirection::Column,
+                                                min_height: px(0.),
+                                                overflow: Overflow::scroll_y(),
+                                                row_gap: units(5.),
+                                                padding: UiRect::right(units(3.)),
+                                                ..default()
+                                            },
+                                        ))
+                                        .with_children(|list| {
+                                            for (index, (label, action)) in
+                                                rows.into_iter().enumerate()
+                                            {
+                                                let id = match &action {
+                                                    Action::Weapon(id) => id.as_str(),
+                                                    Action::Spawn(spawn) => spawn.label(),
+                                                    _ => "",
+                                                };
+                                                let mut row = list.spawn((
+                                                    button(
+                                                        &label,
+                                                        Click::Action(action.clone()),
+                                                        10 + index as i32,
+                                                    ),
+                                                    Row {
+                                                        index,
+                                                        search: format!("{label} {id}")
+                                                            .to_lowercase(),
+                                                    },
+                                                ));
+                                                if index == 0 {
+                                                    row.insert(AutoFocus);
+                                                }
+                                            }
+                                        })
+                                        .id();
+                                    frame
+                                        .spawn((
+                                            Node {
+                                                width: units(12.),
+                                                ..default()
+                                            },
+                                            Scrollbar::new(
+                                                scroll,
+                                                ControlOrientation::Vertical,
+                                                24.,
+                                            ),
+                                            BackgroundColor(Color::srgb(0.04, 0.06, 0.07)),
+                                        ))
+                                        .with_child((
+                                            ScrollbarThumb {
+                                                border_radius: BorderRadius::all(units(6.)),
+                                                ..default()
+                                            },
+                                            Hovered::default(),
+                                            BackgroundColor(Color::srgb(0.28, 0.40, 0.44)),
+                                        ));
+                                });
+                        });
                     });
-                });
-            panel.spawn((Notice, text("", 13.), Node { display: Display::None, flex_shrink: 0., ..default() }));
+                panel.spawn((
+                    Notice,
+                    text("", 13.),
+                    Node {
+                        display: Display::None,
+                        flex_shrink: 0.,
+                        ..default()
+                    },
+                ));
+            });
         });
-    });
 }
 
 fn units(value: f32) -> Val {
@@ -864,11 +1007,13 @@ fn styles(
         }
     }
 }
+// Alpha8's UiPlugin already scrolls rows into view on FocusCause::Navigated.
+#[cfg(not(feature = "renzora"))]
 fn reveal_focus(mut commands: Commands, focus: Res<InputFocus>, rows: Query<(), With<Row>>) {
     if focus.is_changed()
         && let Some(entity) = focus.get()
         && rows.contains(entity)
     {
-        commands.trigger(ScrollIntoView { entity });
+        commands.trigger(bevy::ui_widgets::ScrollIntoView { entity });
     }
 }
