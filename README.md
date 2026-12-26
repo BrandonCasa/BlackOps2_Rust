@@ -102,6 +102,11 @@ This takes precedence over the inspector. Use `original` for Off, or
 
 ### Editing a Zombies level
 
+The first map opens the **Origins** workspace from **Scene**. Hierarchy and
+Assets share the left column. The full-height viewport shares the center with
+Game, and Inspector, History and Console share the right column. Switch back
+to **Scene** for your saved layout. Renzora resets plugin layouts on restart.
+
 1. Create an empty scene and choose **Origins Zombies** in the hierarchy.
    Save it in `scenes/`. To start from your existing edits, use **Save As**
    on the open map. Keep one level entity and one default camera.

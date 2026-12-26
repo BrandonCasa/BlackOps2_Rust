@@ -21,6 +21,10 @@ use renzora_shell_api::{
     DocTabKind, DocumentTabState,
     undo::{UndoContext, UndoStacks},
 };
+use renzora_ui::{
+    dock::DockTree,
+    workspace::{PendingWorkspaces, WorkspaceRequest, WorkspaceSwitch},
+};
 use std::any::TypeId;
 
 #[derive(Default)]
@@ -106,7 +110,50 @@ impl Plugin for OriginsEditorPlugin {
         );
         // The project can load after the editor plugin bundle.
         app.init_resource::<SceneStarterRegistry>()
-            .add_systems(Update, register_starter);
+            .add_systems(Update, register_starter)
+            .add_systems(
+                PostUpdate,
+                open_map_workspace.run_if(any_with_component::<LevelPreview>),
+            );
+    }
+}
+
+// Wait for the shell to publish its saved layouts before registering ours.
+// A plugin workspace replaces a saved workspace of the same name in alpha8.
+fn open_map_workspace(
+    switch: Option<ResMut<WorkspaceSwitch>>,
+    pending: Option<ResMut<PendingWorkspaces>>,
+    mut opened: Local<bool>,
+) {
+    const NAME: &str = "Origins";
+    let (Some(mut switch), Some(mut pending)) = (switch, pending) else {
+        return;
+    };
+    if *opened || switch.names.is_empty() {
+        return;
+    }
+    if !switch.names.iter().any(|name| name == NAME) {
+        if !pending.0.iter().any(|request| request.name == NAME) {
+            pending.0.push(WorkspaceRequest {
+                name: NAME.into(),
+                hidden: false,
+                tree: DockTree::horizontal(
+                    DockTree::tabs(&["hierarchy", "assets"]),
+                    DockTree::horizontal(
+                        DockTree::tabs(&["viewport", "game"]),
+                        DockTree::tabs(&["inspector", "history", "console"]),
+                        0.72,
+                    ),
+                    0.18,
+                ),
+            });
+        }
+        return;
+    }
+    // Only take over the default scene view. Honor a manual switch thereafter.
+    *opened = true;
+    if switch.active.as_deref() == Some("Scene") && switch.requested.is_none() {
+        switch.requested = Some(NAME.into());
     }
 }
 
@@ -241,6 +288,44 @@ mod tests {
     mod history;
 
     use super::*;
+
+    #[test]
+    fn map_workspace_waits_for_the_shell_and_switches_only_once() {
+        let mut app = App::new();
+        app.init_resource::<PendingWorkspaces>()
+            .init_resource::<WorkspaceSwitch>()
+            .add_systems(Update, open_map_workspace);
+        app.update();
+        assert!(app.world().resource::<PendingWorkspaces>().0.is_empty());
+        let mut ribbon = app.world_mut().resource_mut::<WorkspaceSwitch>();
+        ribbon.names.push("Scene".into());
+        ribbon.active = Some("Scene".into());
+        app.update();
+        let layouts = app.world_mut().resource_mut::<PendingWorkspaces>().drain();
+        assert_eq!(layouts.len(), 1);
+        let mut visible = std::collections::HashSet::new();
+        layouts[0].tree.active_tab_ids(&mut visible);
+        assert_eq!(
+            visible,
+            ["hierarchy", "viewport", "inspector"]
+                .map(String::from)
+                .into()
+        );
+        app.world_mut()
+            .resource_mut::<WorkspaceSwitch>()
+            .names
+            .push(layouts[0].name.clone());
+        app.update();
+        let mut ribbon = app.world_mut().resource_mut::<WorkspaceSwitch>();
+        assert_eq!(ribbon.take_request().as_deref(), Some("Origins"));
+        app.update();
+        assert!(
+            app.world()
+                .resource::<WorkspaceSwitch>()
+                .requested
+                .is_none()
+        );
+    }
 
     #[test]
     fn starter_builds_a_map_and_flag_navigates_without_moving_the_player() {
