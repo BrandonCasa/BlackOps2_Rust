@@ -118,8 +118,7 @@ fn spare_change(
     machines: Query<(
         Entity,
         &Transform,
-        Option<&crate::interactions::Usable>,
-        Option<&crate::stations::Station>,
+        AnyOf<(&crate::interactions::Usable, &crate::stations::Station)>,
     )>,
 ) {
     let Ok((owner, player, pose, health)) = players.single() else {
@@ -128,7 +127,7 @@ fn spare_change(
     if !player.prone || health.state() != crate::life::LifeState::Standing {
         return;
     }
-    for (entity, location, usable, station) in &machines {
+    for (entity, location, (usable, station)) in &machines {
         let eligible = usable.is_some_and(|u| {
             matches!(
                 u.source.action,
