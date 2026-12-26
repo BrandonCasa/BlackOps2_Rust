@@ -342,9 +342,9 @@ struct SurfaceEdit {
 }
 
 impl RigidScene {
-    /// Split only at edited surfaces. A hidden surface keeps its BLAS cached
-    /// but contributes no instance, so dragging and visibility toggles only
-    /// update the top-level structure.
+    /// Split only where visible geometry changes. Every entry in meshes
+    /// allocates a BLAS, so a hidden range must not create one merely to
+    /// reserve its slot. The original streams stay available for unhide.
     fn append(
         &mut self,
         geometry: &RayGeometry,
@@ -352,6 +352,7 @@ impl RigidScene {
         edits: &mut [SurfaceEdit],
     ) {
         let mut batch = |range: Range<usize>, pose| {
+            let Some(rows) = pose else { return };
             if range.is_empty() {
                 return;
             }
@@ -360,13 +361,16 @@ impl RigidScene {
                 mesh: geometry.0.clone(),
                 range,
             });
-            if let Some(rows) = pose {
-                self.instances.push((key, rows));
-            }
+            self.instances.push((key, rows));
         };
         edits.sort_unstable_by_key(|edit| edit.slot);
         let mut start = 0;
         for group in edits.chunk_by(|a, b| a.slot == b.slot) {
+            // Hidden copies leave the source untouched and must not break a
+            // contiguous source batch into multiple GPU allocations.
+            if group.iter().all(|edit| edit.copy && edit.pose.is_none()) {
+                continue;
+            }
             let slot = group[0].slot;
             batch(start..slot, transform);
             // A copy adds a new instance of the same BLAS. Only an explicit
@@ -813,7 +817,7 @@ mod tests {
             Some(original),
             &mut [source(2, None), source(0, Some(moved))],
         );
-        assert_eq!(edited.meshes.len(), 4);
+        assert_eq!(edited.meshes.len(), 3);
         assert!(!edited.meshes.contains_key(&clean.instances[0].0));
         let spans: Vec<_> = edited
             .instances
@@ -833,12 +837,49 @@ mod tests {
             &mut [source(0, Some(original)), source(2, Some(moved))],
         );
         assert_eq!(revealed.instances.len(), 4);
+        assert_eq!(revealed.meshes.len(), 4);
+        let hidden = geometry.0.id(&(2..3));
+        assert!(!edited.meshes.contains_key(&hidden));
+        assert!(revealed.meshes.contains_key(&hidden));
         assert!(
-            revealed
+            edited
                 .meshes
                 .keys()
-                .all(|key| edited.meshes.contains_key(key))
+                .all(|key| revealed.meshes.contains_key(key))
         );
+    }
+
+    #[test]
+    fn hidden_bsp_group_allocates_only_for_visible_copies_and_can_be_restored() {
+        let mut mesh = Mesh::new(default());
+        let mut hidden = Vec::new();
+        for slot in 0..128 {
+            mesh.world_surface(&[0; 108], &[0, 0, 1, 0, 2, 0], 0, 0, 3, None);
+            hidden.push(source(slot, None));
+        }
+        let geometry = mesh.finish().unwrap();
+        let original = rows(source_frame());
+        let moved = rows(Mat4::from_translation(Vec3::Y) * source_frame());
+        let mut scene = RigidScene::default();
+        scene.append(&geometry, Some(original), &mut hidden);
+        assert!(scene.meshes.is_empty());
+        assert!(scene.instances.is_empty());
+
+        hidden.push(SurfaceEdit { slot: 37, pose: Some(moved), copy: true });
+        scene.append(&geometry, Some(original), &mut hidden);
+        assert_eq!(scene.meshes.len(), 1);
+        assert_eq!(scene.instances, [(geometry.0.id(&(37..38)), moved)]);
+
+        // Restore all sources and hide the copy. The original geometry
+        // should again occupy one contiguous batch.
+        let mut restored = RigidScene::default();
+        restored.append(
+            &geometry,
+            Some(original),
+            &mut [SurfaceEdit { slot: 37, pose: None, copy: true }],
+        );
+        assert_eq!(restored.meshes.len(), 1);
+        assert_eq!(restored.instances, [(geometry.0.id(&(0..128)), original)]);
     }
 
     #[test]

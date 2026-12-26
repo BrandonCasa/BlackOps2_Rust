@@ -236,6 +236,40 @@ pub(crate) struct WorldSurfaceColor(pub(crate) Vec4);
 #[derive(Component, Clone, Copy)]
 pub(crate) struct EditedPlacement;
 
+/// Native draws live under an identity root, separate from the authored
+/// hierarchy. Non-uniform scaling above a rotated mesh can introduce shear,
+/// which a single local Transform cannot represent.
+#[cfg(feature = "renzora")]
+#[derive(Component)]
+pub(crate) struct ScaledParent(pub(crate) GlobalTransform);
+
+/// Apply the exact parent matrix after Bevy propagates the ordinary local
+/// transforms. A BSP or water surface is its own draw. A prop owns one level
+/// of material surfaces, each with its own source coordinate frame.
+#[cfg(feature = "renzora")]
+pub(crate) fn apply_scaled_parents(
+    mut owners: Query<
+        (&ScaledParent, &Transform, &mut GlobalTransform, Option<&Children>),
+        Or<(Changed<ScaledParent>, Changed<GlobalTransform>)>,
+    >,
+    mut surfaces: Query<
+        (&Transform, &mut GlobalTransform),
+        (With<WorldSurfaceLighting>, Without<ScaledParent>),
+    >,
+) {
+    for (parent, local, mut global, children) in &mut owners {
+        let pose = parent.0 * *local;
+        global.set_if_neq(pose);
+        if let Some(children) = children {
+            for child in children.iter() {
+                if let Ok((frame, mut surface)) = surfaces.get_mut(child) {
+                    surface.set_if_neq(pose * *frame);
+                }
+            }
+        }
+    }
+}
+
 /// An extra visual instance. Copies do not participate in source indexing
 /// or drive the gameplay systems attached to an original map prop.
 #[derive(Component)]
