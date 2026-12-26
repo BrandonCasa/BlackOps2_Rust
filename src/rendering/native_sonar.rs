@@ -1,7 +1,6 @@
 use super::{
     animated_models::{AnimatedModel, AnimatedModelInstance},
     frame::{NATIVE_DEPTH_FORMAT, NativeRenderView},
-    material::MaterialDefinition,
     native::{NativeWorldScene, NativeWorldState},
     native_model::{ModelGeometry, NativeModelSurface},
     skinning::{PreparedAnimatedModel, PreparedSkin},
@@ -43,8 +42,6 @@ pub(crate) struct SonarAttachment {
 }
 #[derive(Resource, Deserialize)]
 pub(crate) struct SonarAttachmentSources(pub BTreeMap<String, SonarAttachment>);
-#[derive(Resource)]
-struct SonarThermalSources(BTreeMap<String, MaterialDefinition>);
 
 #[derive(Component)]
 pub(crate) struct NativeSonarActor {
@@ -492,21 +489,6 @@ fn load_sources(mut commands: Commands, options: Res<crate::assets::LaunchOption
         "Original MMS attachment fields required"
     );
     commands.insert_resource(sources);
-    let thermal = [
-        "mc/mtl_c_zom_zombie_head_n_therm",
-        "mc/mtl_c_gen_insidemouth_thermal",
-        "mc/mtl_gen_eye_cornea_thermal_s",
-        "mc/mtl_gen_eye_iris_thermal",
-    ]
-    .into_iter()
-    .map(|name| {
-        let path = options.asset_root.join(format!("materials/{name}.json"));
-        let source = MaterialDefinition::read(&path)
-            .unwrap_or_else(|error| panic!("MMS actor thermal input: {error}"));
-        (name.to_owned(), source)
-    })
-    .collect();
-    commands.insert_resource(SonarThermalSources(thermal));
 }
 fn attach_actors(
     mut commands: Commands,
@@ -602,12 +584,12 @@ fn bind_surfaces(
     mut commands: Commands,
     server: Res<AssetServer>,
     models: Res<Assets<AnimatedModel>>,
-    thermal_sources: Res<SonarThermalSources>,
+    options: Res<crate::assets::LaunchOptions>,
     mut materials: ResMut<Assets<SonarMaterial>>,
     views: Query<(), With<NativeSonarView>>,
     surfaces: Query<(Entity, &NativeModelSurface, &NativeSonarSurfaceOwner), Without<SonarSurface>>,
     mut shared: Local<Option<(Handle<SonarMaterial>, Handle<SonarMaterial>)>>,
-    mut cache: Local<HashMap<(AssetId<AnimatedModel>, String), Handle<SonarMaterial>>>,
+    mut cache: Local<HashMap<String, Handle<SonarMaterial>>>,
 ) {
     if views.is_empty() {
         return;
@@ -633,16 +615,19 @@ fn bind_surfaces(
         };
         let source = &model_asset.definition.lods[*lod].surfaces[*index];
         let original = &model_asset.materials[&source.material_file];
-        let key = (model.id(), source.material_file.clone());
-        let thermal = cache
-            .entry(key)
-            .or_insert_with(|| {
-                original
-                    .sonar_material(&server, &thermal_sources.0)
-                    .unwrap_or_else(|e| panic!("MMS thermal material {}: {e}", source.material))
-                    .map_or_else(|| solid.clone(), |material| materials.add(material))
-            })
-            .clone();
+        let thermal = match original.thermal_material() {
+            None => solid.clone(),
+            Some(name) => cache
+                .entry(name.to_owned())
+                .or_insert_with(|| {
+                    let path = options.asset_root.join(format!("materials/{name}.json"));
+                    let material = super::material::MaterialDefinition::read(&path)
+                        .and_then(|input| input.sonar_material(&server))
+                        .unwrap_or_else(|e| panic!("MMS thermal material {name}: {e}"));
+                    materials.add(material)
+                })
+                .clone(),
+        };
         commands.entity(entity).insert(SonarSurface {
             actor: actor.0,
             thermal,

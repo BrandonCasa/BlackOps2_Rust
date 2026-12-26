@@ -136,6 +136,10 @@ fn client_clock(
     };
     #[cfg(not(feature = "renzora"))]
     let base = *configured.get_or_insert(count.0);
+    // Validator speed may change between input batches. Its configured
+    // solver count is independent of transient ragdoll substep adjustments.
+    #[cfg(all(feature = "dev-tools", not(feature = "renzora")))]
+    let base = controller.as_ref().map_or(base, |c| c.substeps);
     let delta = clock.delta;
     let steps = if moving.is_empty() || delta.is_zero() {
         base
@@ -450,6 +454,9 @@ struct FatalHit {
     head: bool,
 }
 
+#[derive(Component)]
+pub(crate) struct LaunchVelocity(pub Vec3);
+
 fn fatal_hits(
     mut commands: Commands,
     mut deaths: MessageReader<crate::damage::EnemyDeath>,
@@ -729,6 +736,7 @@ fn begin(
             Option<&crate::combat_effects::Wounds>,
             Option<&DeathBlasts>,
             Option<&crate::cheats::physics::LivingRagdoll>,
+            Option<&LaunchVelocity>,
         ),
         (With<ClientRagdollRequested>, Without<PhysicalRagdoll>),
     >,
@@ -737,7 +745,7 @@ fn begin(
     rest: Query<&crate::animation::RestPose>,
     previous: Query<&GlobalTransform>,
 ) {
-    for (owner, zombie, root, last_root, children, hit, wounds, blasts, living) in &actors {
+    for (owner, zombie, root, last_root, children, hit, wounds, blasts, living, launch) in &actors {
         if (zombie.action != super::EnemyAnimation::Death && living.is_none())
             || wounds.is_some_and(|w| w.shattered || w.disintegrated)
         {
@@ -817,8 +825,9 @@ fn begin(
             let rotation = pose.rotation * mirror(bone.mirror);
             let (local_velocity, mut angular_velocity) = sample_velocity(old, pose, elapsed);
             let arm = rotation * Vec3::X * half_length;
-            let mut velocity =
-                zombie.velocity.clamp_length_max(9.) + local_velocity + angular_velocity.cross(arm);
+            let carry = launch.map_or_else(|| zombie.velocity.clamp_length_max(9.), |v| v.0);
+            let mut velocity = carry + local_velocity + angular_velocity.cross(arm);
+            let speed = launch.map_or(25., |v| v.0.length().max(25.));
             let mut impulse = Vec3::ZERO;
             if let Some(blasts) = blasts {
                 for blast in &blasts.0 {
@@ -889,10 +898,10 @@ fn begin(
                         NoAutoCenterOfMass,
                     ),
                     (
-                        LinearVelocity(velocity.clamp_length_max(25.)),
+                        LinearVelocity(velocity.clamp_length_max(speed)),
                         AngularVelocity(angular_velocity.clamp_length_max(24.)),
                         MaxAngularSpeed(30.),
-                        MaxLinearSpeed(32.),
+                        MaxLinearSpeed(speed.max(32.)),
                         AngularDamping(0.65),
                         LinearDamping(0.08),
                         SleepThreshold {

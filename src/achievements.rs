@@ -75,16 +75,29 @@ impl Plugin for AchievementPlugin {
             .add_systems(OnEnter(GameState::StartingSession), reset)
             .add_systems(
                 FixedUpdate,
-                observe
+                advance_notification
                     .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
             )
             .add_systems(Update, notification);
+        if crate::maps::is_origins(app) {
+            app.add_systems(
+                FixedUpdate,
+                observe
+                    .after(advance_notification)
+                    .in_set(GameStep::Rewards)
+                    .run_if(in_state(GameState::Playing)),
+            );
+        }
     }
 }
 fn load(mut state: ResMut<Achievements>) {
-    state.path = std::env::var_os("LOCALAPPDATA")
-        .map(|p| std::path::PathBuf::from(p).join("Origins/achievements.json"));
+    state.path = std::env::var_os("ORIGINS_VALIDATOR_REPORT")
+        .map(|p| std::path::PathBuf::from(p).join("achievements.json"))
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA")
+                .map(|p| std::path::PathBuf::from(p).join("Origins/achievements.json"))
+        });
     if let Some(path) = &state.path {
         match std::fs::read(path).and_then(|b| serde_json::from_slice(&b).map_err(Into::into)) {
             Ok(earned) => state.earned = earned,
@@ -107,7 +120,7 @@ fn reset(mut state: ResMut<Achievements>) {
     state.notification.clear();
     state.notification_seconds = 0.;
 }
-fn earn(state: &mut Achievements, id: &str, name: &str) {
+pub(crate) fn earn(state: &mut Achievements, id: &str, name: &str) {
     if state.earned.contains(id) {
         return;
     }
@@ -177,8 +190,17 @@ fn transient_save_errors_retry_without_repeating_achievement_toasts() {
     std::fs::remove_dir(root).unwrap();
 }
 
+fn advance_notification(time: Res<Time<Fixed>>, mut state: ResMut<Achievements>) {
+    retry_save(&mut state, time.delta_secs());
+    state.notification_seconds = (state.notification_seconds - time.delta_secs()).max(0.);
+    if state.notification_seconds == 0. {
+        state.notification = state.pending.pop_front().unwrap_or_default();
+        if !state.notification.is_empty() {
+            state.notification_seconds = 6.;
+        }
+    }
+}
 fn observe(
-    time: Res<Time<Fixed>>,
     mut state: ResMut<Achievements>,
     quest: Res<crate::quests::MainQuest>,
     crafting: Res<crate::crafting::Crafting>,
@@ -201,14 +223,6 @@ fn observe(
         With<Player>,
     >,
 ) {
-    retry_save(&mut state, time.delta_secs());
-    state.notification_seconds = (state.notification_seconds - time.delta_secs()).max(0.);
-    if state.notification_seconds == 0. {
-        state.notification = state.pending.pop_front().unwrap_or_default();
-        if !state.notification.is_empty() {
-            state.notification_seconds = 6.;
-        }
-    }
     let player = players.single().ok();
     let aboard = player.is_some_and(|(_, _, support, health)| {
         tank.entity.is_some()

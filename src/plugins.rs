@@ -45,8 +45,6 @@ impl PluginGroup for ZombiesPlugins {
             .add(crate::enemies::EnemyPlugin)
             .add(crate::powerups::PowerupPlugin)
             .add(crate::stations::StationPlugin)
-            .add(crate::crafting::CraftingPlugin)
-            .add(crate::buildables::BuildablePlugin)
     }
 }
 
@@ -55,6 +53,8 @@ pub(crate) struct OriginsPlugins;
 impl PluginGroup for OriginsPlugins {
     fn build(self) -> PluginGroupBuilder {
         PluginGroupBuilder::start::<Self>()
+            .add(crate::crafting::CraftingPlugin)
+            .add(crate::buildables::BuildablePlugin)
             .add(crate::environment::EnvironmentPlugin)
             .add(crate::generators::GeneratorPlugin)
             .add(crate::quests::QuestPlugin)
@@ -92,6 +92,7 @@ impl Plugin for RoundPlugin {
                 (
                     crate::rounds::advance
                         .in_set(GameStep::Rounds)
+                        .run_if(crate::maps::rounds_active)
                         .run_if(crate::cheats::rounds_active),
                     crate::economy::record_downs
                         .after(GameStep::PlayerLife)

@@ -5,6 +5,7 @@ use bevy::{
         primitives::Aabb,
         visibility::{NoFrustumCulling, VisibleEntities},
     },
+    ecs::schedule::FixedBitSet,
     prelude::*,
 };
 use serde::Deserialize;
@@ -79,7 +80,7 @@ impl VisibilityWorld {
     }
 
     fn validate(&self) {
-        assert!(!self.cells.is_empty() && self.cells.len() <= 64);
+        assert!(!self.cells.is_empty(), "Missing source visibility cells");
         assert_eq!(self.surface_bounds.len(), self.surface_count);
         assert_eq!(self.model_bounds.len(), self.model_count);
         let valid_bounds = |b: &Bounds| {
@@ -129,7 +130,7 @@ impl VisibilityWorld {
             );
             for portal in &cell.portals {
                 assert!(portal.cell < self.cells.len());
-                assert!((3..=128).contains(&portal.vertices.len()));
+                assert!((3..=255).contains(&portal.vertices.len()));
                 assert!(portal.plane.is_finite() && portal.vertices.iter().all(|v| v.is_finite()));
                 assert!(portal.hull_axes.iter().all(|v| v.is_finite()));
                 assert!(valid_bounds(&portal.bounds));
@@ -140,10 +141,16 @@ impl VisibilityWorld {
                 .iter()
                 .all(|&i| surfaces[usize::from(i)])
         );
+        // A BSP can retain props outside all its leaf lists (four in zm_highrise).
+        // Like unsorted world surfaces, these never acquire a DPVS visibility bit.
+        let unlinked = models.iter().filter(|&&linked| !linked).count();
         assert!(
-            models.iter().all(|v| *v),
-            "Original static models missing from DPVS trees"
+            models.is_empty() || unlinked < models.len(),
+            "No original static models in DPVS trees"
         );
+        if unlinked != 0 {
+            debug!("{unlinked} static models outside the source DPVS trees");
+        }
         assert!(
             self.occluders
                 .iter()
@@ -260,7 +267,7 @@ fn hull(points: &mut Vec<Vec2>, output: &mut Vec<Vec2>) {
 #[derive(Default)]
 struct PortalHull {
     points: Vec<Vec2>,
-    ancestors: u64,
+    ancestors: FixedBitSet,
     depth: usize,
     queued: bool,
 }
@@ -279,6 +286,9 @@ pub(crate) struct SourceVisibility {
     portals: Vec<PortalHull>,
     portal_offsets: Vec<usize>,
     queue: VecDeque<(usize, usize)>,
+    ancestors: FixedBitSet,
+    flood_visited: FixedBitSet,
+    flood_stack: Vec<usize>,
     polygon: Vec<Vec3>,
     clipped: Vec<Vec3>,
     merged: Vec<Vec2>,
@@ -362,7 +372,9 @@ impl SourceVisibility {
         }
         let base = self.base;
         if let Some(cell) = cell {
-            self.walk(world, cell, &base, 0, 0, false);
+            self.ancestors.grow(world.cells.len());
+            self.ancestors.clear();
+            self.walk(world, cell, &base, 0, false);
             while let Some((owner, index)) = self.queue.pop_front() {
                 let slot = self.portal_offsets[owner] + index;
                 self.portals[slot].queued = false;
@@ -375,15 +387,9 @@ impl SourceVisibility {
                     }));
                 let (volume, large) = self.portal_volume();
                 let state = &self.portals[slot];
-                let (depth, ancestors) = (state.depth, state.ancestors);
-                self.walk(
-                    world,
-                    portal.cell,
-                    &volume,
-                    ancestors,
-                    depth + 1,
-                    !large && depth >= 2,
-                );
+                let depth = state.depth;
+                self.ancestors.clone_from(&state.ancestors);
+                self.walk(world, portal.cell, &volume, depth + 1, !large && depth >= 2);
             }
         } else {
             for cell in 0..world.cells.len() {
@@ -432,19 +438,16 @@ impl SourceVisibility {
         world: &VisibilityWorld,
         cell: usize,
         volume: &Volume,
-        ancestors: u64,
         depth: usize,
         flood: bool,
     ) {
-        let bit = 1u64 << cell;
-        if ancestors & bit != 0 {
+        if self.ancestors.put(cell) {
             return;
         }
-        let ancestors = ancestors | bit;
         self.cells[cell] = true;
         self.tree(world, cell, 0, volume);
         for (index, portal) in world.cells[cell].portals.iter().enumerate() {
-            if ancestors & (1 << portal.cell) != 0 || self.occluded(&portal.bounds) {
+            if self.ancestors.contains(portal.cell) || self.occluded(&portal.bounds) {
                 continue;
             }
             self.portal_visits += 1;
@@ -462,7 +465,7 @@ impl SourceVisibility {
                     normal.dot(point - a) * normal.dot(center - a) >= 0.
                 });
                 if inside {
-                    self.walk(world, portal.cell, volume, ancestors, depth + 1, false);
+                    self.walk(world, portal.cell, volume, depth + 1, false);
                 }
                 continue;
             }
@@ -478,12 +481,12 @@ impl SourceVisibility {
                 continue;
             }
             if flood {
-                self.flood(world, portal.cell, volume, ancestors);
+                self.flood(world, portal.cell, volume);
             } else {
                 let slot = self.portal_offsets[cell] + index;
                 let state = &mut self.portals[slot];
                 let first = state.points.is_empty();
-                let new_path = !first && state.ancestors & ancestors != state.ancestors;
+                let new_path = !first && !state.ancestors.is_subset(&self.ancestors);
                 let contained = !first
                     && self.polygon.iter().all(|p| {
                         let p = Vec2::new(portal.hull_axes[0].dot(*p), portal.hull_axes[1].dot(*p));
@@ -506,11 +509,11 @@ impl SourceVisibility {
                 );
                 hull(&mut self.merged, &mut self.convex);
                 state.points.clone_from(&self.convex);
-                state.ancestors = if first {
-                    ancestors
+                if first {
+                    state.ancestors.clone_from(&self.ancestors);
                 } else {
-                    state.ancestors & ancestors
-                };
+                    state.ancestors.intersect_with(&self.ancestors);
+                }
                 state.depth = if first { depth } else { state.depth.min(depth) };
                 if !state.queued {
                     state.queued = true;
@@ -518,21 +521,18 @@ impl SourceVisibility {
                 }
             }
         }
+        self.ancestors.remove(cell);
     }
 
-    fn flood(&mut self, world: &VisibilityWorld, cell: usize, volume: &Volume, mut visited: u64) {
-        let mut pending = [0usize; 64];
-        let mut count = 1;
-        pending[0] = cell;
-        visited |= 1 << cell;
-        while count > 0 {
-            count -= 1;
-            let cell = pending[count];
+    fn flood(&mut self, world: &VisibilityWorld, cell: usize, volume: &Volume) {
+        self.flood_visited.clone_from(&self.ancestors);
+        self.flood_visited.insert(cell);
+        self.flood_stack.push(cell);
+        while let Some(cell) = self.flood_stack.pop() {
             self.cells[cell] = true;
             self.tree(world, cell, 0, volume);
             for portal in &world.cells[cell].portals {
-                let bit = 1 << portal.cell;
-                if visited & bit != 0
+                if self.flood_visited.contains(portal.cell)
                     || portal.plane.truncate().dot(self.eye.unwrap()) + portal.plane.w > 0.125
                 {
                     continue;
@@ -546,9 +546,8 @@ impl SourceVisibility {
                     std::mem::swap(&mut self.polygon, &mut self.clipped);
                 }
                 if !self.polygon.is_empty() {
-                    visited |= bit;
-                    pending[count] = portal.cell;
-                    count += 1;
+                    self.flood_visited.insert(portal.cell);
+                    self.flood_stack.push(portal.cell);
                 }
             }
         }
@@ -558,12 +557,11 @@ impl SourceVisibility {
         let mut min = Vec2::ONE;
         let mut max = -Vec2::ONE;
         let mut large = false;
-        let mut projected = [Vec2::ZERO; 128];
-        assert!(
-            self.polygon.len() <= projected.len(),
-            "Original clipped portal hull capacity"
-        );
-        for (point, output) in self.polygon.iter().zip(&mut projected) {
+        // Clipping and merging several paths can add vertices to a source portal.
+        let mut first = Vec2::ZERO;
+        let mut previous = Vec2::ZERO;
+        let mut area = 0.;
+        for (index, point) in self.polygon.iter().enumerate() {
             let clip = self.clip * point.extend(1.);
             // Source clip W and its 1/8-inch guard are in inches.
             if clip.w < 0.125 {
@@ -572,15 +570,18 @@ impl SourceVisibility {
                 large = true;
                 break;
             }
-            *output = clip.truncate().truncate() / clip.w;
-            min = min.min(*output);
-            max = max.max(*output);
+            let projected = clip.truncate().truncate() / clip.w;
+            if index == 0 {
+                first = projected;
+            } else {
+                area += previous.perp_dot(projected);
+            }
+            previous = projected;
+            min = min.min(projected);
+            max = max.max(projected);
         }
         if !large && (max - min).element_product() * 0.25 >= 0.02 {
-            let points = &projected[..self.polygon.len()];
-            let area: f32 = (0..points.len())
-                .map(|i| points[i].perp_dot(points[(i + 1) % points.len()]))
-                .sum();
+            area += previous.perp_dot(first);
             large = area.abs() * 0.125 >= 0.02;
         }
         let mut volume = Volume::default();
@@ -749,6 +750,56 @@ mod tests {
             model_bounds: vec![],
             cells: vec![],
             occluders: vec![],
+        }
+    }
+
+    #[test]
+    fn large_portal_graph_keeps_distinct_ancestors_and_floods_the_whole_cell_set() {
+        let mut world = test_world(0);
+        world.surface_count = 0;
+        let bounds = [[-1., -1., 0.], [1., 1., 6.]];
+        world.cells = (0..140)
+            .map(|_| Cell {
+                bounds,
+                trees: vec![Tree {
+                    bounds,
+                    children: [0; 2],
+                    surfaces: [0; 2],
+                    models: vec![],
+                }],
+                portals: vec![],
+            })
+            .collect();
+        let mut link = |owner: usize, cell, z: f32| {
+            world.cells[owner].portals.push(Portal {
+                cell,
+                plane: Vec4::new(0., 0., 1., -z),
+                bounds: [[-0.05, -0.05, z], [0.05, 0.05, z]],
+                vertices: vec![
+                    Vec3::new(-0.05, -0.05, z),
+                    Vec3::new(0.05, -0.05, z),
+                    Vec3::new(0.05, 0.05, z),
+                    Vec3::new(-0.05, 0.05, z),
+                ],
+                hull_axes: [Vec3::X, Vec3::Y],
+            });
+        };
+        link(0, 64, 1.);
+        link(64, 128, 2.);
+        link(128, 0, 3.);
+        link(128, 1, 3.);
+        link(1, 2, 4.);
+        for cell in 3..140 {
+            if !matches!(cell, 64 | 128) {
+                link(2, cell, 5.);
+            }
+        }
+        world.validate();
+        let mut visible = SourceVisibility::default();
+        for _ in 0..2 {
+            visible.update(&world, Some(0), Vec3::ZERO, Mat4::IDENTITY, Vec3::Z);
+            assert!(visible.cells.iter().all(|shown| *shown));
+            assert_eq!(visible.tree_visits, 140);
         }
     }
 

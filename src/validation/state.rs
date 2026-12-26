@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 
 #[derive(Default, Serialize)]
 pub(super) struct Evidence {
+    pub pauses: u32,
     pub hits: u64,
     pub kills: u64,
     pub landings: u64,
@@ -133,7 +134,8 @@ fn ragdolls(world: &mut World) -> Value {
                 mesh_gap = Some(f32::max(mesh_gap.unwrap_or(0.), gap));
             }
         }
-        let vortex = world.get::<crate::staff_fields::VortexVictim>(owner)
+        let vortex = world
+            .get::<crate::staff_fields::VortexVictim>(owner)
             .and_then(|victim| world.get::<Transform>(victim.field));
         rows.push(
             json!({"owner":owner.to_bits(),"age":body.age(),"bones":bones,
@@ -196,6 +198,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             "health": h.current(), "life": format!("{:?}", h.state()),
             "platform": support.and_then(|s| s.entity).map(Entity::to_bits),
             "shovel": digger.is_some_and(|d| d.shovel), "inventory": owned,
+            "perks":world.get::<crate::solo_revive::PerkInventory>(entity).map(|v| &v.owned),
             "weapon": inventory.active().map(|w| &w.definition.0),
         });
         (Some(player), firing)
@@ -225,12 +228,18 @@ pub(super) fn snapshot(world: &mut World) -> Value {
                 json!({"entity":e.to_bits(),"target":target,"position":t.translation.to_array()})
             }),
     );
+    let tray = crate::stations::pack_tray(
+        world
+            .get_resource::<crate::maps::MapId>()
+            .copied()
+            .unwrap_or_default(),
+    );
     targets.extend(
         world
             .query::<(Entity, &crate::stations::Station, &Transform, &crate::animation::SceneClips)>()
             .iter(world)
             .filter(|(_, station, _, clips)| matches!(station, crate::stations::Station::PackAPunch) && clips.ready)
-            .map(|(e, _, t, _)| json!({"entity":e.to_bits(),"target":{"kind":"pack_a_punch"},"position":t.transform_point(crate::stations::PACK_TRAY).to_array()})),
+            .map(|(e, _, t, _)| json!({"entity":e.to_bits(),"target":{"kind":"pack_a_punch"},"position":t.transform_point(tray).to_array()})),
     );
     targets.extend(world.query::<(Entity,&crate::interactions::Usable,&Transform)>().iter(world).filter_map(|(e,u,t)| {
         let target = match &u.source.action {
@@ -315,7 +324,8 @@ pub(super) fn snapshot(world: &mut World) -> Value {
     result["process_id"] = json!(std::process::id());
     if let Some(mut firing) = firing {
         firing["shots"] = json!(session.shots);
-        firing["voices"] = json!(world
+        firing["voices"] =
+            json!(world
             .query::<(&crate::audio::PlayingSound, &crate::audio::SemanticPlayback)>()
             .iter(world)
             .filter(|(sound, playback)| playback.accepted && sound.alias.starts_with("wpn_"))
@@ -527,6 +537,8 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             });
         result["tank"] = json!({"entity":tank.entity.map(Entity::to_bits),"phase":format!("{:?}",tank.phase),"station":tank.station,"trips":tank.trips,"timer":tank.timer,"position":pose.map(|p|p.translation.to_array()),"rotation":pose.map(|p|p.rotation.to_array()),"model_scale":model_scale});
     }
+    crate::maps::inspect(world, &mut result);
+    result["renderer"] = crate::rendering::hybrid::inspect();
     result
 }
 
@@ -547,13 +559,15 @@ pub(super) struct Overlay;
 pub(super) fn overlay(
     mut commands: Commands,
     controller: Res<Controller>,
+    map: Res<crate::maps::MapId>,
     cameras: Query<Entity, With<crate::rendering::display::GameUiCamera>>,
     mut text: Query<&mut Text, With<Overlay>>,
     mut previous: Local<String>,
 ) {
     let label = format!(
-        "ORIGINS PLAYTHROUGH  |  session {:?}\n{}{}",
-        controller.session,
+        "{} PLAYTHROUGH  |  session {}\n{}{}",
+        map.title().to_uppercase(),
+        controller.session.unwrap_or_default(),
         controller.label,
         if controller.paused {
             "\nPAUSED  |  BRP resume / step / abort"

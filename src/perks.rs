@@ -103,7 +103,7 @@ impl PerkEvidence {
 pub struct PerkPlugin;
 impl Plugin for PerkPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(vendors::VendorPlugin);
+        if crate::maps::is_origins(app) {app.add_plugins(vendors::VendorPlugin);}
         app.init_resource::<PerkEvidence>()
             .init_resource::<FiringEvidence>()
             .add_observer(machines::ready)
@@ -250,7 +250,7 @@ fn update_inventory(
             .perks
             .iter()
             .any(|p| p.third_weapon && perks.owned.contains(&p.id));
-        if (inventory.capacity() == 3) != enabled {
+        if inventory.capacity() != 4 && (inventory.capacity() == 3) != enabled {
             let removed = inventory.set_third_slot(enabled, &game.content.weapons);
             evidence.record(serde_json::json!({"event":"weapon_capacity_changed","owner":owner.to_bits(),"capacity":inventory.capacity(),"removed":removed.map(|w|w.definition.0)}));
         }

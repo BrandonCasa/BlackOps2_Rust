@@ -381,6 +381,9 @@ impl NativeFilmPipeline {
                     sampler(SamplerBindingType::Filtering),
                     texture_2d(TextureSampleType::Float { filterable: true }),
                     texture_2d(TextureSampleType::Float { filterable: true }),
+                    uniform_buffer::<NativeFilmEffects>(false),
+                    texture_2d(TextureSampleType::Float { filterable: true }),
+                    texture_2d(TextureSampleType::Float { filterable: true }),
                 ),
             ),
         );
@@ -439,6 +442,20 @@ impl NativeFilmPipeline {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub(crate) struct NativeFilmEffects {
+    pub warp: Vec4,
+    pub screen: Vec4,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FilmInputs<'a> {
+    pub authored: &'a GpuImage,
+    pub overlay: [&'a TextureView; 2],
+    pub effects: NativeFilmEffects,
+    pub settings: NativeFilmSettings,
+}
+
 #[derive(Component)]
 pub(crate) struct NativeFilmView {
     scene_extent: UVec2,
@@ -450,6 +467,8 @@ pub(crate) struct NativeFilmView {
     passes: [BindGroup; 7],
     controls: UniformBuffer<BloomConstants>,
     film: UniformBuffer<FilmConstants>,
+    effects: UniformBuffer<NativeFilmEffects>,
+    overlay: [TextureViewId; 2],
     lut_group: BindGroup,
     apply_group: BindGroup,
     lut_dirty: bool,
@@ -462,9 +481,14 @@ impl NativeFilmView {
         pipeline: &NativeFilmPipeline,
         input: &TextureView,
         scene_extent: UVec2,
-        authored: &GpuImage,
-        settings: NativeFilmSettings,
+        assets: FilmInputs<'_>,
     ) -> Result<Self, String> {
+        let FilmInputs {
+            authored,
+            settings,
+            overlay,
+            ..
+        } = assets;
         validate_inputs(scene_extent, authored, settings)?;
         let sizes = bloom_extents(scene_extent, device.limits().max_texture_dimension_2d);
         let bloom = std::array::from_fn(|i| {
@@ -510,7 +534,9 @@ impl NativeFilmView {
         let mut film = UniformBuffer::from(settings.lut_constants());
         film.write_buffer(device, queue);
         let lut_group = lut_group(device, pipeline, authored, &film);
-        let apply_group = apply_group(device, pipeline, input, &bloom[2], &lut);
+        let mut effects = UniformBuffer::from(assets.effects);
+        effects.write_buffer(device, queue);
+        let apply_group = apply_group(device, pipeline, input, &bloom[2], &lut, &effects, overlay);
         Ok(Self {
             scene_extent,
             input: input.id(),
@@ -521,6 +547,8 @@ impl NativeFilmView {
             passes,
             controls,
             film,
+            effects,
+            overlay: overlay.map(TextureView::id),
             lut_group,
             apply_group,
             lut_dirty: true,
@@ -534,9 +562,14 @@ impl NativeFilmView {
         pipeline: &NativeFilmPipeline,
         input: &TextureView,
         scene_extent: UVec2,
-        authored: &GpuImage,
-        settings: NativeFilmSettings,
+        assets: FilmInputs<'_>,
     ) -> Result<(), String> {
+        let FilmInputs {
+            authored,
+            settings,
+            overlay,
+            effects,
+        } = assets;
         if settings != self.settings
             || scene_extent != self.scene_extent
             || authored.texture_view.id() != self.authored
@@ -547,15 +580,7 @@ impl NativeFilmView {
             && bloom_extents(scene_extent, device.limits().max_texture_dimension_2d)[0].x
                 != self.bloom[0].texture().width()
         {
-            *self = Self::new(
-                device,
-                queue,
-                pipeline,
-                input,
-                scene_extent,
-                authored,
-                settings,
-            )?;
+            *self = Self::new(device, queue, pipeline, input, scene_extent, assets)?;
             return Ok(());
         }
         if settings.controls != self.settings.controls || scene_extent != self.scene_extent {
@@ -577,9 +602,24 @@ impl NativeFilmView {
             self.lut_group = lut_group(device, pipeline, authored, &self.film);
             self.lut_dirty = true;
         }
+        if effects != *self.effects.get() {
+            self.effects.set(effects);
+            self.effects.write_buffer(device, queue);
+        }
         if input.id() != self.input {
             self.passes[0] = bloom_group(device, pipeline, input, &self.controls, None);
-            self.apply_group = apply_group(device, pipeline, input, &self.bloom[2], &self.lut);
+        }
+        if input.id() != self.input || overlay.map(TextureView::id) != self.overlay {
+            self.overlay = overlay.map(TextureView::id);
+            self.apply_group = apply_group(
+                device,
+                pipeline,
+                input,
+                &self.bloom[2],
+                &self.lut,
+                &self.effects,
+                overlay,
+            );
         }
         self.scene_extent = scene_extent;
         self.input = input.id();
@@ -650,26 +690,26 @@ fn validate_inputs(
         return Err("native film requires a nonempty source view".into());
     }
     let d = &authored.texture_descriptor;
-    if d.size
-        != (Extent3d {
-            width: 1024,
-            height: 64,
-            depth_or_array_layers: 1,
-        })
+    if d.size.width != 1024
+        || !matches!(d.size.height, 64 | 96)
+        || d.size.depth_or_array_layers != 1
         || d.format != TextureFormat::Rgba8Unorm
         || d.dimension != TextureDimension::D2
         || d.sample_count != 1
         || d.mip_level_count != 1
     {
         return Err(
-            "native film requires the actual 1024x64, single-mip RGBA8_UNORM source LUT".into(),
+            "native film requires a 1024-wide RGBA8_UNORM source LUT with two or three 32-row banks".into(),
         );
     }
-    if settings.lut_banks.iter().any(|bank| *bank >= 2)
+    if settings
+        .lut_banks
+        .iter()
+        .any(|bank| *bank >= d.size.height / 32)
         || !settings.lut_weight.is_finite()
         || !(0.0..=1.0).contains(&settings.lut_weight)
     {
-        return Err("native film LUT selection is outside its two source banks".into());
+        return Err("native film LUT selection is outside its source banks".into());
     }
     let c = settings.lut_constants();
     let source = settings.controls;
@@ -780,11 +820,21 @@ fn apply_group(
     input: &TextureView,
     bloom: &TextureView,
     lut: &TextureView,
+    effects: &UniformBuffer<NativeFilmEffects>,
+    [layer, detail]: [&TextureView; 2],
 ) -> BindGroup {
     device.create_bind_group(
         "native final film inputs",
         &pipeline.apply_layout,
-        &BindGroupEntries::sequential((input, &pipeline.sampler, bloom, lut)),
+        &BindGroupEntries::sequential((
+            input,
+            &pipeline.sampler,
+            bloom,
+            lut,
+            effects.binding().unwrap(),
+            layer,
+            detail,
+        )),
     )
 }
 fn draw(

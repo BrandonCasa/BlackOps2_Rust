@@ -6,10 +6,20 @@ use bevy::prelude::*;
 #[derive(Component)]
 pub(crate) struct PackCamo;
 
+type Material = (NativeModelMaterial, NativeWorldState);
+
+#[derive(serde::Deserialize)]
+struct Binding {
+    material: String,
+    constants: [f32;4],
+    normal: bool,
+    specular: bool,
+}
+
 #[derive(Resource)]
 pub(crate) struct PackMaterials {
-    crystal: (NativeModelMaterial, NativeWorldState),
-    metal: (NativeModelMaterial, NativeWorldState),
+    materials: std::collections::HashMap<String, Material>,
+    overrides: std::collections::HashMap<String, Binding>,
 }
 
 pub(super) fn install(app: &mut App) {
@@ -19,25 +29,27 @@ pub(super) fn install(app: &mut App) {
 fn load(
     mut commands: Commands,
     options: Res<crate::assets::LaunchOptions>,
+    map: Res<crate::maps::MapId>,
     server: Res<AssetServer>,
 ) {
-    let read = |name: &str| {
-        MaterialDefinition::read(&options.asset_root.join("materials/mc").join(name))
-            .and_then(|definition| definition.model(&server, Handle::default()))
-            .unwrap_or_else(|error| panic!("Origins Pack-a-Punch material: {error}"))
+    let mut pack = PackMaterials { materials: default(), overrides: default() };
+    let names: std::collections::BTreeSet<_> = if *map == crate::maps::MapId::Origins {
+        ["mc/mtl_weapon_camo_3layer","mc/mtl_weapon_camo_zmb_dlc4_alt"].into_iter().map(str::to_owned).collect()
+    } else {
+        pack.overrides = crate::origins::read(&options.asset_root.join("pack_camos.json"));
+        pack.overrides.values().map(|binding|binding.material.clone()).collect()
     };
-    commands.insert_resource(PackMaterials {
-        crystal: read("mtl_weapon_camo_3layer.json"),
-        metal: read("mtl_weapon_camo_zmb_dlc4_alt.json"),
-    });
+    for name in names {
+        let material = MaterialDefinition::read(&options.asset_root.join("materials").join(format!("{name}.json")))
+            .and_then(|definition| definition.model(&server, Handle::default()))
+            .unwrap_or_else(|error| panic!("{} Pack-a-Punch material {name}: {error}", map.title()));
+        pack.materials.insert(name, material);
+    }
+    commands.insert_resource(pack);
 }
 
 pub(crate) fn assets_ready(server: &AssetServer, materials: &PackMaterials) -> bool {
-    materials
-        .crystal
-        .0
-        .images()
-        .chain(materials.metal.0.images())
+    materials.materials.values().flat_map(|m|m.0.images())
         .all(|image| image == &Handle::default() || server.is_loaded_with_dependencies(image.id()))
 }
 
@@ -49,15 +61,16 @@ impl PackMaterials {
         server: &AssetServer,
         probe: Handle<Image>,
     ) -> Result<(NativeModelMaterial, NativeWorldState), String> {
-        let Some((alternate, mut params)) = parameters(name) else {
+        let (key,mut params,normal,specular) = if self.overrides.is_empty() {
+            let Some((alternate, params)) = parameters(name) else {return original.model(server, probe);};
+            let key = if alternate {"mc/mtl_weapon_camo_zmb_dlc4_alt"} else {"mc/mtl_weapon_camo_3layer"};
+            (key,params,true,alternate)
+        } else if let Some(binding)=self.overrides.get(name) {
+            (binding.material.as_str(),Vec4::from_array(binding.constants),binding.normal,binding.specular)
+        } else {
             return original.model(server, probe);
         };
-        let (mut material, state) = if alternate {
-            &self.metal
-        } else {
-            &self.crystal
-        }
-        .clone();
+        let (mut material, state)=self.materials[key].clone();
         let NativeModelMaterial::Camo3Layer {
             textures,
             weapon_normal_map,
@@ -69,9 +82,11 @@ impl PackMaterials {
             unreachable!("Pack-a-Punch material selection")
         };
         textures.reflection_probe = probe;
-        (*weapon_normal_map, *weapon_normal_sampler) =
-            original.texture(server, "normalMap", "normalMap")?;
-        if alternate {
+        if normal {
+            (*weapon_normal_map, *weapon_normal_sampler) =
+                original.texture(server, "normalMap", "normalMap")?;
+        }
+        if specular {
             (textures.layer3_map, textures.layer3_sampler) =
                 original.texture(server, "specularMap", "specularMap")?;
         }

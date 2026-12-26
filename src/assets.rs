@@ -9,6 +9,7 @@ use bevy::{
 };
 
 use crate::GameState;
+use crate::maps::MapId;
 
 pub(crate) const SOURCE_UNIT_METERS: f32 = 0.0254;
 
@@ -61,17 +62,33 @@ pub struct LaunchOptions {
 
 impl LaunchOptions {
     pub fn parse(mut args: impl Iterator<Item = OsString>) -> Self {
-        let asset_root = if args.any(|argument| argument == "--asset-root") {
-            PathBuf::from(args.next().expect("--asset-root requires a directory"))
-        } else {
-            let executable = std::env::current_exe().expect("Origins executable path");
-            executable
+        let mut root = None;
+        let mut map = None;
+        while let Some(arg) = args.next() {
+            if arg == "--asset-root" {
+                root = Some(PathBuf::from(args.next().expect("--asset-root requires a directory")));
+            } else if arg == "--map" {
+                let name = args.next().expect("--map requires a map name");
+                map = Some(MapId::parse(&name.to_string_lossy())
+                    .expect("--map must be origins, tranzit, dierise or buried"));
+            }
+        }
+        let mut asset_root = root.unwrap_or_else(|| {
+            std::env::current_exe().expect("Game executable path")
                 .ancestors()
                 .skip(1)
                 .map(|parent| parent.join("assets"))
-                .find(|path| path.join("game.json").is_file())
+                .find(|path| map.unwrap_or_default().root(path).join("game.json").is_file())
                 .expect("Place the assets directory beside the executable or its profile directory")
-        };
+        });
+        if let Some(id) = map {
+            if MapId::at(&asset_root) != id {
+                asset_root = id.root(&asset_root);
+            }
+            assert!(asset_root.join("world.json").is_file() && MapId::at(&asset_root) == id,
+                "Missing {} export at {}. Run pwsh -File tools/export_assets.ps1 -Map {}",
+                id.title(), asset_root.display(), id.key());
+        }
         Self { asset_root }
     }
 }
@@ -196,6 +213,8 @@ pub(crate) struct StaticPropRoot;
 
 #[derive(serde::Deserialize)]
 struct WorldMetadata {
+    #[serde(rename = "baseName")]
+    zone: String,
     #[serde(flatten)]
     models: crate::rendering::models::StaticModelDefinition,
     #[serde(flatten)]
@@ -281,9 +300,10 @@ pub(crate) fn begin_load(
     release_world(&mut commands);
     let root = options.asset_root.clone();
     let task = bevy::tasks::IoTaskPool::get().spawn(async move {
-        info!("Origins asset root: {}", root.display());
+        info!("Zombies asset root: {}", root.display());
         let definition = GameDefinition::load_from_root(&root);
         let metadata: WorldMetadata = crate::origins::read(&root.join(&definition.world_metadata));
+        assert_eq!(metadata.zone, definition.map.zone(), "World and gameplay exports disagree at {}", root.display());
         metadata.fog.validate();
         let coefficient_path = root.join(&metadata.light_grid.coefficients_file);
         let coefficient_bytes = std::fs::read(&coefficient_path).unwrap_or_else(|error| {
@@ -363,7 +383,7 @@ pub(crate) fn native_scene<'a>(game: &'a GameDefinition, model: &str) -> Option<
     game.content
         .presentations
         .iter()
-        .find(|presentation| presentation.id.0 == actor)
+        .find(|presentation| presentation.id.0.eq_ignore_ascii_case(&actor))
         .and_then(|presentation| presentation.scene.as_ref())
 }
 
@@ -377,7 +397,7 @@ fn spawn_collision(commands: &mut Commands, server: &AssetServer, definition: &G
         })
         .load(definition.collision_scene.clone());
     commands.spawn((
-        Name::new("Origins map collision"),
+        Name::new(format!("{} map collision", definition.map.title())),
         WorldAssetRoot(handle),
         MapRoot,
         Visibility::Hidden,

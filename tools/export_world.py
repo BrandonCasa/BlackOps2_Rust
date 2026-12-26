@@ -1,5 +1,4 @@
 """Thin invocation of unmodified upstream APIs; no decoding/conversion implementation."""
-import os
 import json
 import shutil
 import sys
@@ -11,20 +10,20 @@ assets = Path(sys.argv[1])
 work_root = assets.parent
 sys.path.insert(0, sys.argv[2])
 from scripts.cod import backends
-from scripts.cod.files import read_json
-from scripts.cod import shell, brushmodels, gameobjects, metadata
+from scripts.cod import shell, metadata
+from map_collision import export_collision
 from scripts.cod.volumes import hull_faces, hull_points
 from scripts.cod.materials import classify_materials, material_file_stem, surface_images
 
-manifest_path = work_root / "origins-collision-work/gw/maps/mp/zm_tomb.d3dbsp.gfxworld.json"
-manifest = read_json(str(manifest_path))
-clip = read_json(str(assets / "clipmap.json"))
-ents = str(work_root / "origins-collision-work/ents/maps/mp/zm_tomb.d3dbsp.ents")
-facts = gameobjects.facts_from_ents("zm_tomb", ents, "t6")
-placements = brushmodels.preflight(manifest, clip, os.path.exists(ents), ents, facts)
+zone = Path(sys.argv[3])
+work = work_root / "collision-work"
+backend = backends.for_fastfile(str(zone))
+manifest_path, manifest, clip, ents, placements = export_collision(zone, work, assets, backend)
+if zone.stem != "zm_tomb":
+    from map_navigation import write_partitions
+    write_partitions(clip, work / "clip", assets)
 matroot = work_root / "world-base-work/mat/materials"
-zone = Path(sys.argv[3]) / "zm_tomb.ff"
-backends.for_fastfile(str(zone)).dump(str(zone), str(matroot.parent), "material")
+backend.dump(str(zone), str(matroot.parent), "material")
 used = {surface["material"] for surface in manifest["surfaces"] if "material" in surface}
 names = {str(path.relative_to(matroot))[:-5] for path in matroot.rglob("*.json")}
 colormap, decal, drop, states = classify_materials(str(matroot), names, "t6")
@@ -60,17 +59,15 @@ for index in sorted({index for model in clip["cmodels"][1:] for index in model.g
 (assets / "brush_hulls.json").write_text(json.dumps(hulls), encoding="utf-8")
 print("External movable brush hulls", len(hulls), flush=True)
 
-backend = backends.for_fastfile(str(zone))
-work = work_root / "origins-collision-work"
 backend.dump(str(zone), str(work / "raw"), "rawfile")
 backend.dump(str(zone), str(work / "path"), "pathdata")
-metadata_out = work_root / "origins-metadata"
+metadata_out = work_root / "metadata"
 metadata_out.mkdir(parents=True, exist_ok=True)
-metadata_path, _ = metadata.write_metadata(str(metadata_out), "zm_tomb", "t6", ents,
-    str(work / "raw"), str(work / "ents/zone_source/zm_tomb.zone"))
+metadata_path, _ = metadata.write_metadata(str(metadata_out), zone.stem, "t6", ents,
+    str(work / "raw"), str(work / "ents/zone_source" / (zone.stem + ".zone")))
 shutil.copyfile(metadata_path, assets / "entities.json")
 pathdata = list((work / "path").rglob("*.pathdata.json"))
 if len(pathdata) != 1:
-    raise SystemExit(f"Expected one external Origins PATHDATA JSON, found {len(pathdata)}")
+    raise SystemExit(f"Expected one {zone.stem} PATHDATA JSON, found {len(pathdata)}")
 shutil.copyfile(pathdata[0], assets / "pathdata.json")
 print("External entity metadata and native PATHDATA staged", flush=True)

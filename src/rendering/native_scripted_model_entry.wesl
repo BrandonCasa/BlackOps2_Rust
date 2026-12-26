@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{NativeOutput, native_output};
+import package::rendering::native_gbuffer::{NativeOutput, native_output, primary_direction};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_weapon_model_optic::native_optic_fragment;
 import package::rendering::native_weapon_model_staff::native_staff_fragment;
@@ -116,6 +116,22 @@ fn source(input: Varyings) -> NativeScriptedVaryings {
         input.reflection_correction, input.grid_correction);
 }
 
+// Grid visibility belongs to the selected light. In the lit omni/spot
+// techniques the material's diffuse and specular lobes use its direction
+// and distance falloff in place of the sun (char_skin_56a4d01).
+fn lit_view(vertex: vec3<f32>) -> NativeModelScriptedScene {
+    var lighting = view;
+    if object.primary[0].w > 0.0 {
+        lighting.sun_diffuse = vec4<f32>(0.0);
+        @if(!HYBRID && !TRACED_MATERIAL) {
+            let direct = primary_direction(object.primary, vertex);
+            lighting.sun_position = vec4<f32>(direct.direction, 0.0);
+            lighting.sun_diffuse = vec4<f32>(object.primary[1].rgb * direct.weight, 0.0);
+        }
+    }
+    return lighting;
+}
+
 fn source_parallax(input: ParallaxVaryings) -> NativeScriptedVaryings {
     return NativeScriptedVaryings(input.clip_position, input.fog_color, input.eye_fog,
         input.color, input.normal, input.tangent_sign, input.uv, vec4<f32>(0.0),
@@ -129,13 +145,13 @@ fn shade_crystal(input: ParallaxVaryings) -> vec4<f32> {
 }
 
 fn shade_camo(input: Varyings) -> vec4<f32> {
-    return native_model_camo_fragment(source(input), scene, view, parallax, camo,
+    return native_model_camo_fragment(source(input), scene, lit_view(input.eye_fog.xyz), parallax, camo,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
         weapon_normal, weapon_normal_sampler, probe, probe_sampler, model_lighting, model_lighting_sampler);
 }
 
 fn shade_disc(input: Varyings) -> vec4<f32> {
-    return native_model_phong_emissive_fragment(source(input), scene, view, scripts.vectors[3], disc, false,
+    return native_model_phong_emissive_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts.vectors[3], disc, false,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
@@ -170,7 +186,7 @@ fn fragment_eyes(input: EyeVaryings) -> NativeOutput { return native_output(shad
 fn fragment_eyes_srgb(input: EyeVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_eyes(input)); }
 
 fn shade_emissive(input: Varyings, transparent: bool) -> vec4<f32> {
-    return native_model_phong_emissive_fragment(source(input), scene, view,
+    return native_model_phong_emissive_fragment(source(input), scene, lit_view(input.eye_fog.xyz),
         vec4<f32>(disc.gloss_push.y), disc, transparent,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
@@ -368,7 +384,7 @@ fn fragment_falloff_coverage(input: FalloffVaryings) -> NativeOutput { return na
 fn fragment_falloff_coverage_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 1u)); }
 
 fn shade_character(input: Varyings, controls: vec3<f32>) -> vec4<f32> {
-    return native_model_phong_fragment(source(input), scene, view, scripts.vectors[0].x, controls, false,
+    return native_model_phong_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts.vectors[0].x, controls, false,
         input0, sampler0, input1, sampler1, input2, sampler2,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
@@ -382,7 +398,7 @@ fn fragment_skin(input: Varyings) -> NativeOutput { return native_output(shade_c
 fn fragment_skin_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_character(input, phong_controls.xyz)); }
 
 fn shade_player_icon(input: Varyings) -> vec4<f32> {
-    return native_model_player_icon_fragment(source(input), scene, view, phong_controls.xyz,
+    return native_model_player_icon_fragment(source(input), scene, lit_view(input.eye_fog.xyz), phong_controls.xyz,
         input0, sampler0, input1, sampler1, input2, sampler2,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
@@ -392,7 +408,7 @@ fn fragment_player_icon(input: Varyings) -> NativeOutput { return native_output(
 fn fragment_player_icon_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_player_icon(input)); }
 
 fn shade_viewmodel_transparent(input: Varyings) -> vec4<f32> {
-    return native_model_phong_fragment(source(input), scene, view, 0.0, phong_controls.xyz, true,
+    return native_model_phong_fragment(source(input), scene, lit_view(input.eye_fog.xyz), 0.0, phong_controls.xyz, true,
         input0, sampler0, input1, sampler1, input2, sampler2,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
@@ -402,7 +418,7 @@ fn fragment_viewmodel_transparent(input: Varyings) -> NativeOutput { return nati
 fn fragment_viewmodel_transparent_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_viewmodel_transparent(input)); }
 
 fn shade_flicker(input: Varyings) -> vec4<f32> {
-    return native_model_flicker_fragment(source(input), scene, view, scripts, flicker,
+    return native_model_flicker_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts, flicker,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
@@ -412,7 +428,7 @@ fn fragment_flicker(input: Varyings) -> NativeOutput { return native_output(shad
 fn fragment_flicker_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_flicker(input)); }
 
 fn shade_emissive_multi(input: Varyings, alpha_test: bool) -> vec4<f32> {
-    return native_model_emissive_multi_fragment(source(input), scene, view, scripts, disc, alpha_test,
+    return native_model_emissive_multi_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts, disc, alpha_test,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
@@ -447,7 +463,7 @@ fn fragment_clan_tag(input: Varyings) -> NativeOutput { return native_output(sha
 fn fragment_clan_tag_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_clan_tag(input)); }
 
 fn shade_cloth_reveal(input: Varyings, alpha_test: bool) -> vec4<f32> {
-    return native_model_cloth_reveal_fragment(source(input), scene, view, scripts, cloth_reveal, alpha_test,
+    return native_model_cloth_reveal_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts, cloth_reveal, alpha_test,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
@@ -462,22 +478,22 @@ fn fragment_cloth_reveal_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> 
 
 @group(2) @binding(26) var<uniform> source_character: NativeSourceCharacterConstants;
 fn shade_source_hair(input: Varyings) -> vec4<f32> {
-    return native_character_hair(source(input), scene, view, source_character,
+    return native_character_hair(source(input), scene, lit_view(input.eye_fog.xyz), source_character,
         input0, sampler0, input1, sampler1, input2, sampler2,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 fn shade_source_skin_cutout(input: Varyings) -> vec4<f32> {
-    return native_character_skin_cutout(source(input), scene, view, scripts, source_character,
+    return native_character_skin_cutout(source(input), scene, lit_view(input.eye_fog.xyz), scripts, source_character,
         input0, sampler0, input1, sampler1, input2, sampler2,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 fn shade_source_character_emission(input: Varyings) -> vec4<f32> {
-    return native_character_emission(source(input), scene, view, scripts, source_character,
+    return native_character_emission(source(input), scene, lit_view(input.eye_fog.xyz), scripts, source_character,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 fn shade_source_reveal_emission(input: Varyings, cutout: bool) -> vec4<f32> {
-    return native_character_reveal_emission(source(input), scene, view, scripts, source_character, cutout,
+    return native_character_reveal_emission(source(input), scene, lit_view(input.eye_fog.xyz), scripts, source_character, cutout,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3, weapon_normal, weapon_normal_sampler,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
@@ -550,13 +566,13 @@ fn vertex_source_glass(input: VertexInput) -> CharacterExtendedVaryings {
     return character_extended(data, vec4<f32>(emission_uv, 0.0, 0.0));
 }
 fn shade_source_ember(input: CharacterExtendedVaryings) -> vec4<f32> {
-    return native_character_ember(character_source(input), input.extra.x, scene, view, scripts, source_character,
+    return native_character_ember(character_source(input), input.extra.x, scene, lit_view(input.eye_fog.xyz), scripts, source_character,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
         weapon_normal, weapon_normal_sampler, character_reveal, character_reveal_sampler,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 fn shade_source_glass(input: CharacterExtendedVaryings) -> vec4<f32> {
-    return native_character_glass(character_source(input), input.extra.xy, scene, view, source_character,
+    return native_character_glass(character_source(input), input.extra.xy, scene, lit_view(input.eye_fog.xyz), source_character,
         input0, sampler0, input1, sampler1, input2, sampler2,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
@@ -570,7 +586,7 @@ fn fragment_source_glass(input: CharacterExtendedVaryings) -> NativeOutput { ret
 fn fragment_source_glass_srgb(input: CharacterExtendedVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_glass(input)); }
 
 fn shade_source_fritz(input: Varyings, cutout: bool) -> vec4<f32> {
-    return native_character_fritz(source(input), scene, view, scripts, source_character, cutout,
+    return native_character_fritz(source(input), scene, lit_view(input.eye_fog.xyz), scripts, source_character, cutout,
         input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
         weapon_normal, weapon_normal_sampler, character_reveal, character_reveal_sampler,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
@@ -625,7 +641,7 @@ fn shade_staff(input: ParallaxVaryings) -> vec4<f32> {
 struct NativeModelSingleLayerConstants { source: array<vec4<f32>, 4> }
 @group(2) @binding(25) var<uniform> single: NativeModelSingleLayerConstants;
 fn shade_optic(input: Varyings) -> vec4<f32> {
-    return native_optic_fragment(source(input), scene, view, optic_controls, input0, sampler0,
+    return native_optic_fragment(source(input), scene, lit_view(input.eye_fog.xyz), optic_controls, input0, sampler0,
         input1, sampler1, input2, sampler2, input3, sampler3, model_lighting,
         model_lighting_sampler, probe, probe_sampler);
 }

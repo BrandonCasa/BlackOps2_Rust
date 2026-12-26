@@ -59,15 +59,24 @@ def checkpoint(client, stage):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--map", choices=("origins", "tranzit", "dierise", "buried"), default="origins")
+    parser.add_argument("--side", choices=("maxis", "richtofen"), help="Story branch for the three Victis maps")
     parser.add_argument("--start-at", choices=STARTS, default="foundation")
     parser.add_argument("--setup-only", action="store_true", help="Check prerequisites and pause before the selected step")
-    parser.add_argument("--until", choices=ROUTE)
+    parser.add_argument("--until", choices=(*ROUTE, "rendering", "stations", "collectibles", "equipment", "ejection"))
     parser.add_argument("--seed", type=lambda s: int(s, 0), default=0xB02)
     parser.add_argument("--speed", type=int, choices=range(1, 11), default=2, help="Gameplay speed from 1x through 10x; ending playback remains at 1x")
     parser.add_argument("--port", type=int, default=15702)
     parser.add_argument("--exe", type=Path, default=REPO / "target/debug/origins.exe")
     parser.add_argument("--assets", type=Path, default=REPO / "target/assets")
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--profile", type=Path, help="Shared Victis validation save in a test directory")
+    parser.add_argument("--renderer", choices=("original", "balanced", "quality", "ultra"),
+                        help="Require the selected rendering path and record its GPU counters")
+    parser.add_argument("--dlss", choices=("off", "dlaa", "quality", "balanced", "performance", "ultra_performance"),
+                        help="Select a resolution for the isolated rendering check (default off)")
+    parser.add_argument("--ray-reconstruction", action="store_true", help="Require DLSS Ray Reconstruction")
+    parser.add_argument("--quit", action="store_true", help="Close this run's process after saving its report")
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--background", action="store_true", help="Render and capture without showing or focusing the game window")
     parser.add_argument("--watchdog-probe", action="store_true", help=argparse.SUPPRESS)
@@ -76,11 +85,47 @@ def main():
         parser.error("--port must be between 1 and 65535")
     if not 0 <= args.seed < 2**64:
         parser.error("--seed must be an unsigned 64-bit integer")
+    if args.map != "origins" and (args.setup_only or args.start_at != "foundation" or
+            args.until == "generators-tank" or (args.until == "combat" and args.map not in ("dierise", "buried"))):
+        parser.error("Victis routes start in one fresh session, without Origins checkpoints")
+    if args.map == "origins" and (args.side or args.profile):
+        parser.error("--side and --profile select Victis campaign options")
     if args.setup_only and (args.start_at == "foundation" or args.until):
         parser.error("--setup-only requires a checkpoint and cannot be combined with --until")
     first = "finale" if args.start_at in FINALE_STAGES else args.start_at
     until = args.until or ("foundation" if first == "foundation" else "finale")
-    if until == "combat":
+    if until == "rendering":
+        if first != "foundation" or args.side or args.profile:
+            parser.error("Rendering checks use a fresh match and an isolated save")
+        args.renderer = args.renderer or "balanced"
+        args.dlss = args.dlss or "off"
+        if args.ray_reconstruction and (args.renderer == "original" or args.dlss == "off"):
+            parser.error("Ray Reconstruction requires ray tracing and a DLSS resolution")
+        steps = ("rendering",)
+    elif args.dlss or args.ray_reconstruction:
+        parser.error("--dlss and --ray-reconstruction require --until rendering")
+    elif until == "equipment":
+        if args.map != "tranzit":
+            parser.error("Equipment and lava checks require TranZit")
+        steps = ("equipment",)
+    elif until == "collectibles":
+        if args.map == "origins":
+            parser.error("Origins side secrets are part of the original route")
+        steps = ("collectibles",)
+    elif until == "ejection":
+        if args.map != "dierise":
+            parser.error("Ejection checks require Die Rise")
+        steps = ("ejection",)
+    elif until == "stations":
+        if args.map != "dierise":
+            parser.error("Moving-machine checks require Die Rise")
+        steps = ("foundation", "stations")
+    elif args.map in ("dierise", "buried") and until == "combat":
+        steps = ("combat",)
+    elif args.map != "origins":
+        route = ("foundation", "preparation", "upgrades", "finale")
+        steps = route[:route.index(until) + 1]
+    elif until == "combat":
         if first != "foundation":
             parser.error("Combat requires a fresh match")
         steps = ("combat",)
@@ -117,6 +162,20 @@ def main():
             with (report / "build.log").open("wb") as log:
                 subprocess.run(["cargo", "build", "--features", "dev-tools", "--locked"], cwd=REPO, stdout=log, stderr=subprocess.STDOUT, check=True)
         env = os.environ.copy()
+        if args.renderer:
+            env["ORIGINS_RENDERER"] = args.renderer
+        if until == "rendering":
+            settings = report / "Origins/settings.json"
+            settings.parent.mkdir()
+            settings.write_text(json.dumps(dict(version=2, renderer=args.renderer, dlss=args.dlss,
+                                                ray_reconstruction=args.ray_reconstruction)), encoding="utf-8")
+            env.update(LOCALAPPDATA=str(report), ORIGINS_VALIDATOR_PROFILE=str(report / "victis.json"))
+            result["proves"] = "Renderer selection, completed frames and the recorded image checks"
+        if args.profile:
+            profile = args.profile.resolve()
+            if os.getenv("LOCALAPPDATA") and profile == (Path(os.environ["LOCALAPPDATA"]) / "Origins/victis.json").resolve():
+                raise ValidationFailure("Use a separate profile for BRP validation")
+            env["ORIGINS_VALIDATOR_PROFILE"] = str(profile)
         if args.background:
             env["ORIGINS_VALIDATOR_BACKGROUND"] = "1"
         env.update(ORIGINS_VALIDATOR_REPORT=str(report), ORIGINS_VALIDATOR_SEED=str(args.seed), ORIGINS_VALIDATOR_PORT=str(args.port),
@@ -124,7 +183,7 @@ def main():
                    DISABLE_VULKAN_OW_OBS_CAPTURE="1", DISABLE_VK_LAYER_reshade_1="1")
         output = (report / "game.log").open("wb")
         flags = subprocess.CREATE_NO_WINDOW if args.background and os.name == "nt" else 0
-        process = subprocess.Popen([str(exe), "--asset-root", str(assets)], cwd=REPO, env=env,
+        process = subprocess.Popen([str(exe), "--asset-root", str(assets), "--map", args.map], cwd=REPO, env=env,
                                    stdout=output, stderr=subprocess.STDOUT, creationflags=flags)
         client.process_id = process.pid
         (report / "process.json").write_text(json.dumps({"pid": process.pid, "exe": str(exe), "port": args.port}), encoding="utf-8")
@@ -146,16 +205,45 @@ def main():
         client.session = state["session"]
         if state["speed"] != args.speed:
             raise ValidationFailure(f"Gameplay speed is {state['speed']}, expected {args.speed}")
+        result["map"] = args.map
+        if state.get("map") != args.map:
+            raise ValidationFailure(f"Loaded {state.get('map')} instead of {args.map}")
+        if args.renderer:
+            result["renderer"] = state.get("renderer")
+            if not result["renderer"] or result["renderer"]["mode"] != args.renderer:
+                raise ValidationFailure(f"Expected {args.renderer}, got {result['renderer']}")
         result["increments"] = {}
+        run = None
+        if args.map != "origins" and until != "rendering":
+            from map_run import MapRun
+            run = MapRun(client, args.map, args.side or "maxis")
+            result.update(session=run.session, side=run.side, skipped=[], assists=run.assists)
         if args.start_at != "foundation":
             checkpoint(client, args.start_at)
         if not args.setup_only:
             for name in steps:
                 print(f"Running {name}; report: {report}", flush=True)
-                if first == "finale":
+                if name == "rendering":
+                    from rendering import rendering
+                    result["increments"][name] = rendering(client, args.dlss, args.ray_reconstruction)
+                elif run:
+                    result["increments"][name] = run.milestone(name)
+                elif first == "finale":
                     result["increments"][name] = finale(client, args.start_at)
                 else:
                     result["increments"][name] = ROUTE[name](client)
+        if args.renderer:
+            result["renderer"] = client.state()["renderer"]
+            gpu = result["renderer"]
+            if gpu["mode"] != args.renderer or (args.renderer != "original" and
+                any(gpu[k] <= 0 for k in ("completed_frames", "rigid_instances", "skinned_instances", "unique_blas"))):
+                raise ValidationFailure(f"Incomplete {args.renderer} rendering evidence: {gpu}")
+        if run:
+            state = run.state()
+            # Finish pauses the game for inspection. Only count earlier pauses.
+            if "pauses" in state["evidence"]:
+                result["pauses"] = state["evidence"]["pauses"]
+                run.check(not result["pauses"], "Victis playthrough was paused before completion")
         client.send({"op": "finish"}, label=f"Milestone {milestone} complete: inspect scene")
         result["status"] = "passed"
     except BaseException as error:
@@ -171,6 +259,22 @@ def main():
             result["recovery_error"] = str(recovery)
     finally:
         client.beat_stop()
+        if args.quit and process is not None:
+            if process.poll() is None:
+                try:
+                    state = client.state()
+                    if state["process_id"] != process.pid:
+                        raise ValidationFailure("Lost the owned BRP endpoint")
+                    client.session = state["session"]
+                    client.send({"op": "quit"}, wait=False, allow_failure=True)
+                    process.wait(timeout=15)
+                except Exception as shutdown:
+                    result["shutdown_error"] = str(shutdown)
+                    process.terminate()
+                    process.wait(timeout=10)
+            result["exit_code"] = process.returncode
+            if process.returncode and result["status"] == "passed":
+                result.update(status="failed", error=f"Game exited with code {process.returncode}")
         if output:
             output.close()
         (report / "summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

@@ -12,7 +12,8 @@ pub(crate) struct WorldFogDefinition {
     world_fog_volume_planes: Vec<[f32; 4]>,
     world_fog_modifier_volumes: Vec<FogModifier>,
     world_fog_modifier_volume_planes: Vec<[f32; 4]>,
-    exposure_volumes: Vec<serde::de::IgnoredAny>,
+    exposure_volumes: Vec<ExposureVolume>,
+    exposure_volume_planes: Vec<[f32; 4]>,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +45,7 @@ struct WorldFog {
 #[serde(rename_all = "camelCase")]
 struct FogVolume {
     control: u32,
+    control_ex: u32,
     fog_transition_time: f32,
     volume_world_fog: WorldFog,
 }
@@ -54,7 +56,17 @@ struct FogModifier {
     control: u32,
     transition_time: f32,
     depth_scale: f32,
+    height_scale: f32,
     color_adjust: [f32; 4],
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExposureVolume {
+    control: u32,
+    exposure: f32,
+    feather_range: f32,
+    feather_adjust: f32,
 }
 
 impl WorldFogDefinition {
@@ -68,11 +80,7 @@ impl WorldFogDefinition {
     pub(crate) fn validate(&self) {
         assert!(
             !self.world_fog_volumes.is_empty(),
-            "Origins requires its authored world fog volumes"
-        );
-        assert!(
-            self.exposure_volumes.is_empty(),
-            "Origins source exposure volumes changed; native exposure selection is required"
+            "Missing authored world fog volumes"
         );
         for volume in &self.world_fog_volumes {
             validate_planes(volume.control, &self.world_fog_volume_planes);
@@ -80,6 +88,22 @@ impl WorldFogDefinition {
         for volume in &self.world_fog_modifier_volumes {
             validate_planes(volume.control, &self.world_fog_modifier_volume_planes);
         }
+        for volume in &self.exposure_volumes {
+            validate_planes(volume.control, &self.exposure_volume_planes);
+            assert!(volume.exposure.is_finite(), "Invalid source exposure");
+            assert_eq!(
+                (volume.feather_range, volume.feather_adjust),
+                (0., 0.),
+                "Unsupported feathered exposure volume"
+            );
+        }
+    }
+
+    fn exposure(&self, eye: Vec3) -> f32 {
+        self.exposure_volumes
+            .iter()
+            .find(|volume| contains(volume.control, &self.exposure_volume_planes, eye))
+            .map_or(self.sun.exposure, |volume| volume.exposure)
     }
 
     fn fog(&self, index: Option<usize>) -> (WorldFog, f32) {
@@ -94,6 +118,7 @@ impl WorldFogDefinition {
             let modifier = &self.world_fog_modifier_volumes[index];
             ModifierFactors {
                 depth_scale: modifier.depth_scale,
+                height_scale: modifier.height_scale,
                 color_adjust: Vec4::from_array(modifier.color_adjust),
             }
         })
@@ -146,7 +171,7 @@ impl WorldFog {
 
     fn write_scene(self, modifier: ModifierFactors, eye: Vec3, scene: &mut NativeWorldScene) {
         let depth = (self.half_dist * modifier.depth_scale).max(1.).recip();
-        let height = self.half_height.max(1.).recip();
+        let height = (self.half_height * modifier.height_scale).max(1.).recip();
         let density = 1.0_f32.min(depth * 100.).max(depth);
         let ln2 = std::f32::consts::LN_2;
         let at_eye = (depth / density).ln() - height * (eye.z - self.base_height) * ln2;
@@ -192,18 +217,21 @@ impl WorldFog {
 #[derive(Clone, Copy)]
 struct ModifierFactors {
     depth_scale: f32,
+    height_scale: f32,
     color_adjust: Vec4,
 }
 
 impl ModifierFactors {
     const IDENTITY: Self = Self {
         depth_scale: 1.,
+        height_scale: 1.,
         color_adjust: Vec4::ONE,
     };
 
     fn blend(self, target: Self, weight: f32) -> Self {
         Self {
             depth_scale: self.depth_scale * (1. - weight) + target.depth_scale * weight,
+            height_scale: self.height_scale * (1. - weight) + target.height_scale * weight,
             color_adjust: self.color_adjust * (1. - weight) + target.color_adjust * weight,
         }
     }
@@ -214,6 +242,7 @@ pub(crate) struct CameraFog(Option<FogHistory>);
 
 struct FogHistory {
     previous_eye: Vec3,
+    script_id: u32,
     fog_target: Option<usize>,
     fog_start_ms: i32,
     fog_start: WorldFog,
@@ -225,6 +254,10 @@ struct FogHistory {
 }
 
 impl CameraFog {
+    pub(super) fn script_id(&self) -> u32 {
+        self.0.as_ref().map_or(0, |h| h.script_id)
+    }
+
     pub(crate) fn write_scene(
         &mut self,
         world: &WorldFogDefinition,
@@ -247,6 +280,7 @@ impl CameraFog {
                 )
         });
         let (fog, fog_rate) = world.fog(fog_target);
+        let script_id = fog_target.map_or(0, |index| world.world_fog_volumes[index].control_ex);
         let modifier = world.modifier(modifier_target);
         let snap = reset
             || self.0.as_ref().is_none_or(|history| {
@@ -255,6 +289,7 @@ impl CameraFog {
         if snap {
             self.0 = Some(FogHistory {
                 previous_eye: eye_native,
+                script_id,
                 fog_target,
                 fog_start_ms: now_ms,
                 fog_start: fog,
@@ -269,6 +304,7 @@ impl CameraFog {
         }
         let history = self.0.as_mut().expect("Camera fog initialized above");
         history.previous_eye = eye_native;
+        history.script_id = script_id;
 
         let modifier_current = history.modifier_start.blend(
             world.modifier(history.modifier_target),
@@ -296,7 +332,7 @@ impl CameraFog {
             .fog_current
             .write_scene(modifier_current, eye_native, scene);
 
-        let exposure = 2.0_f64.powf(f64::from(world.sun.exposure + 2.)) as f32;
+        let exposure = 2.0_f64.powf(f64::from(world.exposure(eye_native) + 2.)) as f32;
         scene.hdr_control0 = Vec4::new(exposure.recip(), 0., exposure, exposure);
     }
 }

@@ -1,4 +1,4 @@
-use super::{BOX_POSITIONS, BoxPose, BoxVisual, Station, Stations};
+use super::{BoxPose, BoxVisual, Station, Stations};
 use crate::{native_fx, powerups::PowerupEffects};
 use bevy::prelude::*;
 use std::time::Duration;
@@ -18,6 +18,7 @@ fn marker_rotation() -> Quat {
 pub(super) fn present(
     mut commands: Commands,
     time: Res<Time>,
+    map: Option<Res<crate::maps::MapId>>,
     stations: Res<Stations>,
     effects: Res<PowerupEffects>,
     sites: Query<&Transform, With<Station>>,
@@ -28,7 +29,7 @@ pub(super) fn present(
         // for its outstanding prize even if the sale has just ended.
         let here = visual.pose != BoxPose::Leaving
             && (visual.index == stations.normal_box
-                || visual.index >= BOX_POSITIONS.len()
+                || visual.index >= stations.sites
                 || effects.fire_sale > 0.
                 || stations
                     .boxes
@@ -64,7 +65,11 @@ pub(super) fn present(
         {
             *marker = Marker::Beam(native_fx::attach(
                 &mut commands,
-                "maps/zombie_tomb/fx_tomb_marker",
+                match map.as_deref().copied().unwrap_or_default() {
+                    crate::maps::MapId::Origins => "maps/zombie_tomb/fx_tomb_marker",
+                    crate::maps::MapId::DieRise => "maps/zombie/fx_zmb_highrise_marker",
+                    _ => "maps/zombie/fx_zmb_tranzit_marker",
+                },
                 site,
                 Transform::from_rotation(marker_rotation()),
             ));

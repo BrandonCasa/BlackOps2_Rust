@@ -269,11 +269,9 @@ impl TacticalInventory {
         &mut self,
         weapon: &crate::origins::content::WeaponDefinition,
     ) -> Result<(), EquipmentError> {
-        let tuning = weapon
-            .throwable
-            .as_ref()
-            .filter(|t| t.slot == ThrowableSlot::Tactical)
-            .ok_or(EquipmentError::Unsupported)?;
+        if !weapon.tactical() {
+            return Err(EquipmentError::Unsupported);
+        }
         if self.busy() {
             return Err(EquipmentError::Busy);
         }
@@ -284,7 +282,17 @@ impl TacticalInventory {
         {
             return Err(EquipmentError::Full);
         }
-        self.0 = Some(GrenadeInventory::new(weapon.id.clone(), tuning));
+        self.0 = Some(match weapon.throwable.as_ref() {
+            Some(tuning) => GrenadeInventory::new(weapon.id.clone(), tuning),
+            None => GrenadeInventory {
+                definition: weapon.id.clone(),
+                count: 1,
+                capacity: 1,
+                state: ThrowState::Ready,
+                held: false,
+                recovery: 0.,
+            },
+        });
         Ok(())
     }
 }
@@ -320,6 +328,7 @@ pub struct Grenade {
     curve: f32,
     random: u64,
     contacts: u32,
+    next_safety_check: Option<f32>,
     rest_normal: Vec3,
     pub lure_active: bool,
 }
@@ -445,6 +454,7 @@ pub(crate) fn dig_grenade(
             curve: 0.,
             random: owner.to_bits(),
             contacts: 0,
+            next_safety_check: Some(0.25),
             rest_normal: Vec3::ZERO,
             lure_active: false,
         },
@@ -555,6 +565,7 @@ pub struct EquipmentEvidence {
     pub thrown: u32,
     pub cooked_off: u32,
     pub bounces: u32,
+    pub duds: u32,
     pub detonations: u32,
     pub obstructed: u32,
     pub self_impacts: u32,
@@ -864,6 +875,7 @@ pub(crate) fn throw_input(
                             curve: 0.,
                             random: seed,
                             contacts: 0,
+                            next_safety_check: Some(0.25),
                             rest_normal: Vec3::ZERO,
                             lure_active: false,
                         },
@@ -1100,6 +1112,7 @@ pub(crate) fn flight(
     time: Res<Time<Fixed>>,
     definition: Res<GameDefinition>,
     mut grenades: Query<(Entity, &mut Grenade, &mut Transform)>,
+    lava: Query<&crate::maps::Lava>,
     targets: Query<(), (With<Vitality>, With<Transform>, Without<Grenade>)>,
     poses: Query<(&Transform, &GlobalTransform, Has<ChildOf>), Without<Grenade>>,
     surfaces: Query<(
@@ -1125,6 +1138,8 @@ pub(crate) fn flight(
         let Some(tuning) = weapon.throwable.as_ref() else {
             continue;
         };
+        let contacts = grenade.contacts;
+        let settled = grenade.settled();
         let motion_dt = grenade.advance_time(time.delta_secs(), tuning.native_launch.is_some());
         if let GrenadeMotion::Attached {
             target,
@@ -1341,6 +1356,31 @@ pub(crate) fn flight(
                 }
             }
         }
+        // The map script polls every 250 ms and on bounce/stationary.
+        // A dud may finish rolling, but cannot attract or detonate.
+        if let Some(next) = grenade.next_safety_check
+            && (contacts != grenade.contacts
+                || !settled && grenade.settled()
+                || grenade.elapsed >= next)
+            && let Ok(lava) = lava.single()
+        {
+            if lava.lava_at(transform.translation) {
+                grenade.next_safety_check = None;
+                grenade.lure_active = false;
+                grenade.remaining = 3.;
+                evidence.duds += 1;
+                evidence.record(serde_json::json!({"event":"dud","entity":entity.to_bits(),
+                    "position":transform.translation.to_array(),"flight_seconds":grenade.elapsed}));
+            } else {
+                grenade.next_safety_check = Some(grenade.elapsed + 0.25);
+            }
+        }
+        if grenade.next_safety_check.is_none() {
+            if grenade.remaining <= 0. {
+                commands.entity(entity).despawn();
+            }
+            continue;
+        }
         if (weapon.lure.is_some() || weapon.id.0 == "weapon.beacon_zm")
             && !grenade.lure_active
             && matches!(grenade.motion, GrenadeMotion::Resting)
@@ -1424,6 +1464,13 @@ pub(crate) fn resolve_blasts(
             continue;
         }
         let center = blast.center;
+        if blast.definition.0 == "weapon.emp_grenade_zm" {
+            commands.write_message(crate::maps::EmpPulse {
+                owner: blast.owner,
+                center,
+                radius: 420. * crate::assets::SOURCE_UNIT_METERS,
+            });
+        }
         if let Some(weapon) = game
             .content
             .weapons

@@ -82,6 +82,7 @@ struct Lightmap {
 
 pub(crate) struct LoadedWorld {
     definition: WorldDrawDefinition,
+    projectors: super::projectors::Masks,
     sky: super::native_sky::LoadedSky,
     geometry: NativeWorldGeometry,
     materials: BTreeMap<String, MaterialDefinition>,
@@ -205,8 +206,11 @@ impl WorldDrawDefinition {
             sun_casters, "Validated original world shadow inputs"
         );
         let sky = self.sky.load(root);
+        let projectors =
+            super::projectors::Masks::load(root, &self.primary_lights, &self.light_definitions);
         LoadedWorld {
             definition: self,
+            projectors,
             sky,
             geometry,
             materials,
@@ -472,8 +476,11 @@ impl LoadedWorld {
             server,
         )
         .unwrap_or_else(|error| panic!("Original water lighting: {error}"));
+        commands.insert_resource(self.projectors);
         commands.insert_resource(crate::native_fx::lighting::Source {
             primary: world.primary_lights,
+            sun: sun.diffuse_color.truncate(),
+            sun_index: world.sun_primary_light_index,
         });
         for image in water_lights.images() {
             images.entry(image.id()).or_insert_with(|| image.clone());
@@ -731,6 +738,8 @@ impl LoadedWorld {
 }
 
 pub(crate) fn object_constants(
+    map: Option<Res<crate::maps::MapId>>,
+    lights: Option<Res<crate::native_fx::lighting::Source>>,
     camera: Query<
         (&GlobalTransform, &bevy::camera::visibility::VisibleEntities),
         With<super::GameCamera>,
@@ -741,6 +750,8 @@ pub(crate) fn object_constants(
         Option<&WorldSurfaceColor>,
         Option<&mut NativeWorldObject>,
         Option<&mut ModelSourceObject>,
+        Option<&NativeWorldSurface>,
+        Option<&super::native_model::NativeModelSurface>,
     )>,
     mut commands: Commands,
 ) {
@@ -750,6 +761,9 @@ pub(crate) fn object_constants(
     let inverse_frame = source_frame().inverse();
     let eye = inverse_frame.transform_point3(camera.translation());
     let to_eye = Mat4::from_translation(-eye) * inverse_frame;
+    let primary = lights
+        .as_deref()
+        .filter(|_| !crate::maps::origins_only(map));
     let model_class = std::any::TypeId::of::<super::native_model::NativeModelSurface>();
     for (class, &entity) in [
         std::any::TypeId::of::<NativeWorldSurface>(),
@@ -759,16 +773,32 @@ pub(crate) fn object_constants(
     .into_iter()
     .flat_map(|class| visible.iter(class).map(move |entity| (class, entity)))
     {
-        let Ok((transform, lighting, color, object, model)) = surfaces.get_mut(entity) else {
+        let Ok((transform, lighting, color, object, model, bsp, placement)) =
+            surfaces.get_mut(entity)
+        else {
             continue;
         };
         let matrix = to_eye * transform.to_matrix();
+        let primary = primary
+            .and_then(|source| {
+                // Bits 44..52 identify the authored primary in both static draw
+                // keys. Water already binds its own native projected light.
+                let key = bsp
+                    .map(|s| s.sort_key)
+                    .or_else(|| placement.map(|s| s.sort_key.0))?;
+                let index = ((key >> 44) & 255) as usize;
+                source.primary.get(index).map(|light| (index, light))
+            })
+            .map_or([Vec4::ZERO; 4], |(index, light)| {
+                super::native_light::primary_rows(index, light, eye)
+            });
         let constants = NativeWorldObject {
             world_rows: std::array::from_fn(|i| matrix.row(i)),
             reflection_lighting_sh0: lighting.0[0],
             reflection_lighting_sh1: lighting.0[1],
             reflection_lighting_sh2: lighting.0[2],
             color: color.map_or(Vec4::ONE, |color| color.0),
+            primary,
         };
         if let Some(mut object) = object {
             object.set_if_neq(constants);

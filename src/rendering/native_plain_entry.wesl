@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{NativeOutput, native_output, capture_diffuse};
+import package::rendering::native_gbuffer::{NativeOutput, primary_output, capture_diffuse};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world_layers::{NativeWorldRevealMaterial, native_world_layer_reveal_weight};
 import package::rendering::native_world::{
@@ -189,17 +189,20 @@ fn shade_geometric_specular(input: GeometricSpecularVaryings, blended: bool) -> 
 
 @fragment
 fn fragment_diffuse(input: DiffuseVaryings) -> NativeOutput {
-    return native_output(shade_diffuse(input, false, false));
+    return primary_output(shade_diffuse(input, false, false),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_specular(input: SpecularVaryings) -> NativeOutput {
-    return native_output(shade_specular(input, false, false));
+    return primary_output(shade_specular(input, false, false),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_geometric_specular(input: GeometricSpecularVaryings) -> NativeOutput {
-    return native_output(shade_geometric_specular(input, false));
+    return primary_output(shade_geometric_specular(input, false),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @vertex
@@ -245,45 +248,54 @@ fn shade_geometric_diffuse(input: GeometricSpecularVaryings, blended: bool) -> v
 
 @fragment
 fn fragment_geometric_diffuse(input: GeometricSpecularVaryings) -> NativeOutput {
-    return native_output(shade_geometric_diffuse(input, false));
+    return primary_output(shade_geometric_diffuse(input, false),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_diffuse_cutout(input: DiffuseVaryings) -> NativeOutput {
-    return native_output(shade_diffuse(input, true, false));
+    return primary_output(shade_diffuse(input, true, false),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 @fragment
 fn fragment_specular_cutout(input: SpecularVaryings) -> NativeOutput {
-    return native_output(shade_specular(input, true, false));
+    return primary_output(shade_specular(input, true, false),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_specular_blend(input: SpecularVaryings) -> NativeOutput {
-    return native_output(shade_specular(input, false, true));
+    return primary_output(shade_specular(input, false, true),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 // Fog and lit RGB both use opacity before square-root encoding.
 @fragment
 fn fragment_diffuse_blend(input: DiffuseVaryings) -> NativeOutput {
-    return native_output(shade_diffuse(input, false, true));
+    return primary_output(shade_diffuse(input, false, true),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 @fragment
 fn fragment_geometric_diffuse_blend(input: GeometricSpecularVaryings) -> NativeOutput {
-    return native_output(shade_geometric_diffuse(input, true));
+    return primary_output(shade_geometric_diffuse(input, true),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 @fragment
 fn fragment_geometric_specular_blend(input: GeometricSpecularVaryings) -> NativeOutput {
-    return native_output(shade_geometric_specular(input, true));
+    return primary_output(shade_geometric_specular(input, true),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_specular_reveal(input: SpecularVaryings) -> NativeOutput {
-    return native_output(shade_specular_reveal(input));
+    return primary_output(shade_specular_reveal(input),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_diffuse_reveal(input: DiffuseVaryings) -> NativeOutput {
-    return native_output(shade_diffuse_reveal(input));
+    return primary_output(shade_diffuse_reveal(input),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 fn shade_geometric_gloss(input: GeometricSpecularVaryings) -> vec4<f32> {
@@ -291,4 +303,5 @@ fn shade_geometric_gloss(input: GeometricSpecularVaryings) -> vec4<f32> {
         color_map, color_sampler, lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 @fragment
-fn fragment_geometric_gloss(input: GeometricSpecularVaryings) -> NativeOutput { return native_output(shade_geometric_gloss(input)); }
+fn fragment_geometric_gloss(input: GeometricSpecularVaryings) -> NativeOutput { return primary_output(shade_geometric_gloss(input),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }

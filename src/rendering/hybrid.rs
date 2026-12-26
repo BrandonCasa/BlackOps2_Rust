@@ -60,6 +60,49 @@ pub(crate) fn enabled() -> bool {
     active_mode() != Mode::Original
 }
 
+#[cfg(feature = "dev-tools")]
+#[derive(Clone, Copy, Default, serde::Serialize)]
+struct SceneStats {
+    tlas_instances: usize,
+    unique_blas: usize,
+    rigid_instances: usize,
+    model_instances: usize,
+    skinned_instances: usize,
+    camera_only_models: usize,
+    hidden_models: usize,
+    pending_models: usize,
+    edited_surfaces: usize,
+    materials: usize,
+    builds: u64,
+}
+
+#[cfg(feature = "dev-tools")]
+#[derive(Default, serde::Serialize)]
+struct TraceStats {
+    completed_frames: u64,
+    spatial_denoise: bool,
+    weapon_resolves: u64,
+    size: [u32; 2],
+    #[serde(flatten)]
+    scene: SceneStats,
+}
+
+#[cfg(feature = "dev-tools")]
+static TRACES: std::sync::LazyLock<std::sync::Mutex<TraceStats>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(feature = "dev-tools")]
+pub(super) fn weapon_resolved() {
+    TRACES.lock().unwrap().weapon_resolves += 1;
+}
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn inspect() -> serde_json::Value {
+    let mut data = serde_json::to_value(&*TRACES.lock().unwrap()).unwrap();
+    data["mode"] = serde_json::json!(active_mode());
+    data
+}
+
 pub(super) struct HybridPlugin;
 
 impl Plugin for HybridPlugin {
@@ -141,7 +184,9 @@ pub(crate) fn supported(device: &RenderDevice, adapter: &RenderAdapterInfo) -> b
         && limits.max_blas_geometry_count > 0
         && limits.max_blas_primitive_count > 0
         && limits.max_tlas_instance_count > 0
-        && limits.max_bindings_per_bind_group >= 15
+        && limits.max_bindings_per_bind_group >= 19
+        && limits.max_uniform_buffers_per_shader_stage >= 2
+        && limits.max_samplers_per_shader_stage >= 1
         && limits.max_storage_buffers_per_shader_stage >= 6
         && limits.max_sampled_textures_per_shader_stage >= 6
         && limits.max_storage_textures_per_shader_stage >= 1
@@ -210,6 +255,7 @@ struct Light {
     position_radius: Vec4,
     rgb_inner: Vec4,
     direction_outer: Vec4,
+    projector: Vec4,
     shell: f32,
     inv_falloff_sq: f32,
     beam_length: f32,
@@ -245,6 +291,7 @@ struct FixedLights {
     lights: Vec<Light>,
     fixture_count: usize,
     has_source: bool,
+    source_projection: bool,
 }
 
 impl FixedLights {
@@ -275,7 +322,18 @@ impl FixedLights {
                     position_radius: axes(l.origin).extend(l.radius) * SOURCE_UNIT_METERS,
                     // Primary lights without a matched fixture have no source dimensions.
                     emitter_radius: 0.04,
-                    rgb_inner: l.diffuse_color.with_w(l.cos_half_fov_inner),
+                    rgb_inner: l
+                        .diffuse_color
+                        .with_w(if self.source_projection && l.kind == 2 {
+                            super::native_light::projector_slot(index, l)
+                        } else {
+                            l.cos_half_fov_inner
+                        }),
+                    projector: if self.source_projection && l.kind == 2 {
+                        l.a_ab_b
+                    } else {
+                        Vec4::ZERO
+                    },
                     direction_outer: if l.kind == 2 {
                         axes(-l.dir).extend(l.cos_half_fov_outer)
                     } else {
@@ -375,6 +433,7 @@ impl FixedLights {
 }
 
 fn extract_lights(
+    map: Extract<Option<Res<crate::maps::MapId>>>,
     source: Extract<Option<Res<crate::native_fx::lighting::Source>>>,
     fixtures: Extract<Query<(&GlobalTransform, &Fixture, &InheritedVisibility)>>,
     changed: Extract<
@@ -404,12 +463,26 @@ fn extract_lights(
             .as_ref()
             .is_some_and(|w| w.presented == WeatherKind::Rain),
     );
-    let rebuild = fixed.fixture_count != fixtures.iter().len()
+    let projected = map
+        .as_deref()
+        .is_some_and(|m| *m != crate::maps::MapId::Origins);
+    let rebuild = fixed.source_projection != projected
+        || fixed.fixture_count != fixtures.iter().len()
         || fixed.has_source != source.is_some()
         || source.as_ref().is_some_and(|s| s.is_changed())
         || !changed.is_empty();
     if rebuild {
+        fixed.source_projection = projected;
         fixed.rebuild(source.as_deref(), fixtures.iter());
+        // Preserve the authored Origins fixture pass. The Victis primary
+        // lights use the source attenuation distance, including cubemap lamps.
+        if !projected {
+            for light in &mut fixed.lights {
+                if light.beam_length == 0. {
+                    light.inv_falloff_sq = 0.;
+                }
+            }
+        }
         output.beams.clear();
         output
             .beams
@@ -440,8 +513,25 @@ fn extract_lights(
                 .clamp(Vec2::ZERO, Vec2::splat(31.))
                 .as_uvec2()
         };
-        let lo = cell(pos - radius);
-        let hi = cell(pos + radius);
+        let (lo, hi) = if light.projector.y > 0. {
+            // The source far plane is axial. Bound the apex and projected
+            // base, including corners outside a sphere of the same radius.
+            let outer = light.direction_outer.w;
+            let tangent = (1. - outer * outer).max(0.).sqrt() / outer.max(1e-6);
+            let aperture = light.projector.yw();
+            let extent = if light.rgb_inner.w.round() == 100. {
+                aperture.max_element()
+            } else {
+                aperture.length()
+            };
+            let axis = light.direction_outer.xz();
+            let base = pos + axis * radius;
+            let width = (Vec2::ONE - axis * axis).max(Vec2::ZERO).map(f32::sqrt)
+                * (radius * tangent * extent);
+            (cell(pos.min(base - width)), cell(pos.max(base + width)))
+        } else {
+            (cell(pos - radius), cell(pos + radius))
+        };
         for y in lo.y..=hi.y {
             for x in lo.x..=hi.x {
                 cells[(32 * y + x) as usize].push(light);
@@ -479,6 +569,7 @@ struct TraceView {
     fog_consts: Vec4,
     fog_sun: Vec4,
     fog_fade: Vec4,
+    render_size: UVec2,
     beam_tiles: [UVec4; 32],
     beams: [Light; 32],
 }
@@ -539,6 +630,8 @@ pub(super) struct Pipelines {
     indirect_layout: BindGroupLayout,
     trace: ComputePipeline,
     trace_layout: BindGroupLayout,
+    denoise: ComputePipeline,
+    denoise_layout: BindGroupLayout,
     composite: RenderPipeline,
     composite_layout: BindGroupLayout,
 }
@@ -546,7 +639,14 @@ pub(super) struct Pipelines {
 fn create_pipelines(mut commands: Commands, device: Res<RenderDevice>) {
     let module = device.create_and_validate_shader_module(ShaderModuleDescriptor {
         label: Some("Origins hybrid lighting"),
-        source: ShaderSource::Wgsl(include_str!("hybrid/trace.wgsl").into()),
+        source: ShaderSource::Wgsl(
+            concat!(
+                include_str!("hybrid/trace.wgsl"),
+                "\n",
+                include_str!("native_projector.wesl")
+            )
+            .into(),
+        ),
     });
     let compute = |name| {
         device.create_compute_pipeline(&RawComputePipelineDescriptor {
@@ -560,6 +660,7 @@ fn create_pipelines(mut commands: Commands, device: Res<RenderDevice>) {
     };
     let indirect = compute("bounce");
     let trace = compute("trace");
+    let denoise = compute("denoise");
     let module = device.create_and_validate_shader_module(ShaderModuleDescriptor {
         label: Some("Origins native transparency input"),
         source: ShaderSource::Wgsl(include_str!("hybrid/composite.wgsl").into()),
@@ -593,6 +694,8 @@ fn create_pipelines(mut commands: Commands, device: Res<RenderDevice>) {
         indirect_layout: indirect.get_bind_group_layout(0).into(),
         indirect,
         trace_layout: trace.get_bind_group_layout(0).into(),
+        denoise_layout: denoise.get_bind_group_layout(0).into(),
+        denoise,
         composite_layout: composite.get_bind_group_layout(0).into(),
         trace,
         composite,
@@ -767,6 +870,7 @@ fn prepare(
                 SOURCE_UNIT_METERS.recip(),
                 0.,
             ),
+            render_size: size,
             ..default()
         };
         uniforms.bin_beams(matrix, &lights.beams);
@@ -800,6 +904,7 @@ pub(super) fn trace(
     scene: Res<scene::RayScene>,
     materials: Res<materials::HitMaterials>,
     lights: Res<Lighting>,
+    masks: Res<super::projectors::Prepared>,
     mut ctx: RenderContext,
 ) {
     let (color, depth, Some(mut out)) = view.into_inner() else {
@@ -838,6 +943,14 @@ pub(super) fn trace(
         .depth_stencil_views()
         .depth_only_view()
         .expect("native depth aspect");
+    // Before trace populates the current history it can hold the quarter-rate
+    // raw samples. RR consumes them directly and skips our spatial resolve.
+    let spatial_denoise = out.uniforms.get().options.w == 0.;
+    let raw = if spatial_denoise {
+        &out.history[out.index]
+    } else {
+        &out.samples
+    };
     let indirect = device.create_bind_group(
         "Origins indirect lighting",
         &pipelines.indirect_layout,
@@ -845,6 +958,7 @@ pub(super) fn trace(
             (0, tlas.as_binding()),
             (1, out.uniforms.binding().unwrap()),
             (2, depth),
+            (3, &color.image.default_view),
             (4, &gbuffer.normal.default_view),
             (5, &gbuffer.albedo.default_view),
             (6, &out.hdr.default_view),
@@ -853,7 +967,10 @@ pub(super) fn trace(
             (11, atlas),
             (12, triangles.as_entire_binding()),
             (13, lights.grid.binding().unwrap()),
-            (14, out.samples.as_entire_binding()),
+            (14, raw.as_entire_binding()),
+            (16, &masks.view),
+            (17, &masks.sampler),
+            (18, masks.table.binding().unwrap()),
         )),
     );
     let group = device.create_bind_group(
@@ -874,37 +991,63 @@ pub(super) fn trace(
             (12, triangles.as_entire_binding()),
             (13, lights.grid.binding().unwrap()),
             (14, out.samples.as_entire_binding()),
+            (16, &masks.view),
+            (17, &masks.sampler),
+            (18, masks.table.binding().unwrap()),
         )),
     );
     if !out.history_valid {
         encoder.clear_buffer(&out.cache, 0, None);
     }
-    // The direct pass shifts the filter tile by up to seven pixels per axis.
-    for (label, pipeline, inputs, size, tile) in [
-        (
-            "Origins indirect lighting",
-            &pipelines.indirect,
-            &indirect,
-            out.size,
-            16,
-        ),
-        (
-            "Origins direct lighting and resolve",
-            &pipelines.trace,
-            &group,
-            out.size + UVec2::splat(7),
-            8,
-        ),
-    ] {
-        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
-            label: Some(label),
-            timestamp_writes: None,
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, inputs, &[]);
-        pass.dispatch_workgroups(size.x.div_ceil(tile), size.y.div_ceil(tile), 1);
-    }
+    let mut dispatch =
+        |label, pipeline: &ComputePipeline, inputs: &BindGroup, size: UVec2, tile| {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
+                label: Some(label),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, inputs, &[]);
+            pass.dispatch_workgroups(size.x.div_ceil(tile), size.y.div_ceil(tile), 1);
+        };
     let size = out.size;
+    dispatch(
+        "Origins indirect lighting",
+        &pipelines.indirect,
+        &indirect,
+        size,
+        16,
+    );
+    if spatial_denoise {
+        let inputs = device.create_bind_group(
+            "Origins spatial indirect resolve",
+            &pipelines.denoise_layout,
+            &BindGroupEntries::with_indices((
+                (1, out.uniforms.binding().unwrap()),
+                (14, out.samples.as_entire_binding()),
+                (15, raw.as_entire_binding()),
+            )),
+        );
+        dispatch(
+            "Origins spatial indirect resolve",
+            &pipelines.denoise,
+            &inputs,
+            size,
+            16,
+        );
+    }
+    // Only the native shadow filter shifts workgroups over tile boundaries.
+    let padded = if spatial_denoise {
+        size + UVec2::splat(7)
+    } else {
+        size
+    };
+    dispatch(
+        "Origins direct lighting and resolve",
+        &pipelines.trace,
+        &group,
+        padded,
+        8,
+    );
     let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
         label: Some("Origins hybrid to source transparency"),
         color_attachments: &[Some(color.attachment())],
@@ -914,6 +1057,17 @@ pub(super) fn trace(
     pass.set_bind_group(0, &out.composite, &[]);
     pass.set_viewport(0., 0., size.x as f32, size.y as f32, 0., 1.);
     pass.draw(0..3, 0..1);
+    #[cfg(feature = "dev-tools")]
+    {
+        let stats = scene.stats;
+        pass.on_submitted_work_done(move || {
+            let mut state = TRACES.lock().unwrap();
+            state.completed_frames += 1;
+            state.spatial_denoise = spatial_denoise;
+            state.size = size.to_array();
+            state.scene = stats;
+        });
+    }
     out.rendered = true;
 }
 
@@ -954,6 +1108,8 @@ mod tests {
         let mut fixed = FixedLights::default();
         let visible = InheritedVisibility::VISIBLE;
         let source = Source {
+            sun: Vec3::ZERO,
+            sun_index: 255,
             primary: vec![
                 PrimaryLightDefinition {
                     dir: Vec3::X,
@@ -1031,6 +1187,8 @@ mod tests {
         let visible = InheritedVisibility::VISIBLE;
         let lens = Vec3::Y * (7.2 * 1.5 * SOURCE_UNIT_METERS);
         let source = Source {
+            sun: Vec3::ZERO,
+            sun_index: 255,
             primary: vec![
                 PrimaryLightDefinition {
                     kind: 1,
@@ -1104,6 +1262,8 @@ mod tests {
                 Fixture::for_model("p6_zm_tm_portable_lantern_on", Transform::IDENTITY, binding)
                     .unwrap();
             let source = Source {
+                sun: Vec3::ZERO,
+                sun_index: 255,
                 primary: vec![light],
             };
             let mut fixed = FixedLights::default();

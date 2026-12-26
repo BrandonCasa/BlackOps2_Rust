@@ -571,6 +571,7 @@ fn spawn_room_play(mut game: GameDefinition, floor: Vec3) -> App {
         zone,
         position: floor.into(),
         rising: false,
+        falling: false,
         find_flesh: false,
         yaw: 0.,
         desired_origin: None,

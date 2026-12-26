@@ -67,13 +67,13 @@ impl MineInventory {
 pub struct PlantedMine {
     pub owner: Entity,
     pub definition: WeaponId,
-    profile: MineDefinition,
+    pub(crate) profile: MineDefinition,
     pub unsafe_plant: bool,
 }
 
 // A mine either watches its trigger volume or counts down to a blast.
 #[derive(Component)]
-struct MineSensor(Collider);
+pub(crate) struct MineSensor(Collider);
 
 #[derive(Component)]
 struct MineFuse(f32);
@@ -187,6 +187,8 @@ fn place(
     sensors: crate::environment::SceneSensors,
     server: Res<AssetServer>,
     mines: Query<&PlantedMine>,
+    lava: Query<&crate::maps::Lava>,
+    bodies: Query<&Collider>,
     mut players: Query<(
         Entity,
         &Player,
@@ -250,7 +252,13 @@ fn place(
                 .iter()
                 .filter(|m| m.owner == owner && !m.unsafe_plant)
                 .count();
-            let unsafe_plant = owned >= profile.limit as usize;
+            let unsafe_plant = owned >= profile.limit as usize
+                || lava.single().is_ok_and(|lava| {
+                    lava.lava_at(position)
+                        || bodies
+                            .get(owner)
+                            .is_ok_and(|shape| lava.touching(pose, shape))
+                });
             let Some(scene) = definition
                 .content
                 .presentations

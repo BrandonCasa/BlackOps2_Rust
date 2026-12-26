@@ -1,5 +1,5 @@
 use super::native::{self, Canvas, NativeText, SafeAnchor, rect};
-use crate::{GameState, assets::GameDefinition, gameplay::Session, player::Player};
+use crate::{GameState, assets::GameDefinition, gameplay::Session, maps::MapId, player::Player};
 use bevy::prelude::*;
 
 #[derive(Component)]
@@ -27,6 +27,8 @@ pub(super) enum Field {
 struct Ammo;
 #[derive(Component)]
 struct RoundMarks;
+#[derive(Component)]
+struct InfiniteRound;
 #[derive(Component)]
 struct RoundDigit;
 #[derive(Component)]
@@ -68,6 +70,8 @@ struct HudCache {
     round: u32,
     previous_round: u32,
     drawn_round: u32,
+    round_fade: f32,
+    infinity_alpha: f32,
     ammo: String,
     perks: Vec<String>,
     points: Option<u32>,
@@ -108,6 +112,8 @@ impl Plugin for OriginsHudPlugin {
                 .chain(),
         );
         super::scoreboard::install(app);
+        super::victis::install(app);
+        super::vulture::install(app);
         super::widgets::install(app);
     }
 }
@@ -138,6 +144,15 @@ fn setup(
         ))
         .with_children(|parent| {
             parent.spawn((RoundMarks, SafeAnchor::left(0.), rect(0., 624., 192., 96.)));
+            if game.map == MapId::Buried {
+                parent.spawn((
+                    InfiniteRound,
+                    SafeAnchor::left(0.),
+                    native::image(&game, &server, "chalk_infinity"),
+                    rect(0., 624., 85., 42.5),
+                    Visibility::Hidden,
+                ));
+            }
             parent.spawn((
                 Field::Round,
                 RoundDigit,
@@ -193,23 +208,53 @@ fn setup(
                 SafeAnchor::right(1152.),
                 rect(1152., 577., 128., 128.),
             ));
+            let dial = match game.map {
+                MapId::Origins | MapId::Buried => {
+                    let (bar, dial) = if game.map == MapId::Buried {
+                        ("hud_buried_dpad_bar", "hud_buried_dpad")
+                    } else {
+                        ("hud_tomb_dpad_bar", "hud_tomb_dpad")
+                    };
+                    parent.spawn((
+                        native::image(&game, &server, bar),
+                        SafeAnchor::right(960.),
+                        rect(960., 673., 256., 16.),
+                    ));
+                    dial
+                }
+                MapId::TranZit | MapId::DieRise => {
+                    parent.spawn((
+                        ImageNode {
+                            color: Color::linear_rgba(0.27, 0.002, 0.001, 0.9),
+                            ..native::image(&game, &server, "hud_dpad_blood")
+                        },
+                        ZIndex(-2),
+                        SafeAnchor::right(942.),
+                        rect(942., 577., 256., 128.),
+                    ));
+                    "lui_dpad_circle"
+                }
+            };
             parent.spawn((
-                native::image(&game, &server, "hud_tomb_dpad_bar"),
-                SafeAnchor::right(960.),
-                rect(960., 673., 256., 16.),
-            ));
-            parent.spawn((
-                native::image(&game, &server, "hud_tomb_dpad"),
+                native::image(&game, &server, dial),
+                ZIndex(if game.map == MapId::Origins { 0 } else { -1 }),
                 SafeAnchor::right(1152.),
                 rect(1152., 577., 128., 128.),
             ));
+            if game.map != MapId::Origins {
+                super::victis::equipment(parent, &game, &server);
+            }
             parent.spawn((
                 PerkRow,
                 SafeAnchor::left(10.),
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(10.),
-                    top: px(535.),
+                    top: px(match game.map {
+                        MapId::Buried => 540.,
+                        MapId::TranZit | MapId::DieRise => 580.,
+                        MapId::Origins => 535.,
+                    }),
                     column_gap: px(8.),
                     height: px(36.),
                     ..default()
@@ -255,6 +300,9 @@ fn setup(
                 ("helmet", "zom_hud_helmet_gold", 1250., 555., 30., 30.),
                 ("tablet", "zm_hud_icon_oneinch_dirty", 0., 574., 50., 50.),
             ] {
+                if game.map != MapId::Origins && !matches!(key, "lethal" | "tactical" | "mine") {
+                    continue;
+                }
                 let count = match key {
                     "lethal" => 4,
                     "tactical" => 3,
@@ -262,6 +310,11 @@ fn setup(
                     _ => 1,
                 };
                 for index in 0..count {
+                    let left = if key == "mine" && game.map != MapId::Origins {
+                        super::victis::EQUIPMENT_X - (count - index) as f32 * width
+                    } else {
+                        x - index as f32 * width
+                    };
                     parent.spawn((
                         Equipment {
                             key,
@@ -269,11 +322,11 @@ fn setup(
                             image_name: name,
                         },
                         SafeAnchor {
-                            x: x - index as f32 * width,
+                            x: left,
                             side: if key == "tablet" { -1. } else { 1. },
                         },
                         native::image(&game, &server, name),
-                        rect(x - index as f32 * width, y, width, height),
+                        rect(left, y, width, height),
                         Visibility::Hidden,
                     ));
                 }
@@ -410,7 +463,12 @@ fn update(
             }
             Field::Points => session.points.to_string(),
             Field::Character => {
-                ["Dempsey", "Nikolai", "Richtofen", "Takeo"][session.character.min(3)].into()
+                let names = if game.map == MapId::Origins {
+                    ["Dempsey", "Nikolai", "Richtofen", "Takeo"]
+                } else {
+                    ["Russman", "Stuhlinger", "Misty", "Marlton"]
+                };
+                names[session.character.min(3)].into()
             }
             Field::Weapon => weapon.map_or("", |w| w.name.as_str()).to_uppercase(),
             Field::Prompt => {
@@ -478,14 +536,11 @@ fn update(
             ),
             "tactical" => (
                 tactical.0.is_some(),
-                if tactical
-                    .0
-                    .as_ref()
-                    .is_some_and(|t| t.definition.0.contains("beacon"))
-                {
-                    "hud_homing_beacon"
-                } else {
-                    "hud_cymbal_monkey"
+                match tactical.0.as_ref().map(|t| t.definition.0.as_str()) {
+                    Some("weapon.emp_grenade_zm") => "hud_empgrenade_32",
+                    Some("weapon.time_bomb_zm") => "zm_hud_icon_time_bomb",
+                    Some(id) if id.contains("beacon") => "hud_homing_beacon",
+                    _ => "hud_cymbal_monkey",
                 },
             ),
             "mine" => (mines.definition.is_some(), "hud_claymore_32"),
@@ -623,7 +678,7 @@ fn reload_hint_requires_a_low_magazine_that_can_accept_rounds() {
     assert!(!needs_reload(&inventory, dual));
 }
 
-fn localized<'a>(game: &'a GameDefinition, key: &str, fallback: &'a str) -> &'a str {
+pub(super) fn localized<'a>(game: &'a GameDefinition, key: &str, fallback: &'a str) -> &'a str {
     game.content
         .localized_strings
         .iter()
@@ -634,6 +689,9 @@ fn localized<'a>(game: &'a GameDefinition, key: &str, fallback: &'a str) -> &'a 
 fn icons(
     mut commands: Commands,
     game: Option<Res<GameDefinition>>,
+    buried: Option<Res<crate::maps::BuriedVision>>,
+    heat: crate::rendering::native_weapon_view::WeaponHeat,
+    mut meters: ResMut<Assets<super::vulture::Meter>>,
     server: Res<AssetServer>,
     session: Res<Session>,
     state: Res<State<GameState>>,
@@ -659,7 +717,10 @@ fn icons(
     effects: Res<crate::powerups::PowerupEffects>,
     time: Res<Time>,
     mut powerups: Query<(&Powerup, &mut Visibility, &mut ImageNode, &mut Node)>,
-    mut digits: Query<(&AmmoDigit, &mut ImageNode), Without<Powerup>>,
+    mut digits: Query<
+        (&AmmoDigit, Option<&mut ImageNode>, Option<&mut NativeText>),
+        Without<Powerup>,
+    >,
 ) {
     if **state != GameState::Playing {
         return;
@@ -675,13 +736,26 @@ fn icons(
         };
     }
     let weapon = inventory.definition(&game.content.weapons);
+    let heated = inventory.active().and_then(|held| heat.current(held));
     let ammo = inventory.active().map_or(String::new(), |held| {
+        if let Some((amount, _)) = heated {
+            return (amount as u32).to_string();
+        }
         let magazine = held.left_magazine.map_or_else(
             || held.magazine.to_string(),
             |left| format!("{left}|{}", held.magazine),
         );
         format!("{magazine}/{}", weapon.map_or(0, |w| inventory.reserve(w)))
     });
+    let infinite_round = game.map == MapId::Buried && buried.is_some_and(|b| b.noir);
+    let dt = time.delta_secs();
+    if infinite_round {
+        cache.round_fade = (cache.round_fade + 2. * dt).min(1.);
+        cache.infinity_alpha = (cache.infinity_alpha + dt).min(1.);
+    } else {
+        cache.round_fade = (cache.round_fade - dt).max(0.);
+        cache.infinity_alpha = (cache.infinity_alpha - 2. * dt).max(0.);
+    }
     let new_round = session.round != cache.round;
     if new_round {
         cache.previous_round = cache.round;
@@ -724,32 +798,52 @@ fn icons(
         }
         commands.entity(root).with_children(|parent| {
             if is_ammo.is_some() {
-                let mut x = 20.;
-                let mut small = true;
+                let mut x = if heated.is_some() { 10. } else { 20. };
+                let mut small = heated.is_none();
                 for c in ammo.chars().rev() {
                     let stock = small;
                     if c == '/' {
                         small = false;
                     }
-                    let (name, width) = match c {
-                        '/' => ("hud_tomb_zom_num_slash".into(), 24.),
-                        '|' => ("hud_tomb_zom_num_line".into(), 32.),
-                        _ => (
-                            format!("hud_tomb_zom_num_{c}"),
-                            if stock { 24. } else { 32. },
-                        ),
+                    let width = if stock { 24. } else { 32. };
+                    let top = if heated.is_some() {
+                        56.
+                    } else if stock {
+                        53.
+                    } else {
+                        41.
                     };
-                    parent.spawn((
-                        AmmoDigit(!stock && c != '|'),
-                        native::image(&game, &server, &name),
-                        rect(
-                            x - width,
-                            if stock { 53. } else { 41. },
-                            width,
-                            if stock { 48. } else { 64. },
-                        ),
-                    ));
-                    x -= if stock { 16.5 } else { 22. };
+                    let node = rect(x - width, top, width, width * 2.);
+                    let mut digit = parent.spawn((AmmoDigit(!stock && c != '|'), node));
+                    if matches!(game.map, MapId::TranZit | MapId::DieRise) {
+                        digit.insert(NativeText {
+                            style: "extraBig",
+                            ..NativeText::new(c.to_string(), width * 1.75).centered()
+                        });
+                    } else {
+                        let family = if game.map == MapId::Buried {
+                            "buried"
+                        } else {
+                            "tomb"
+                        };
+                        let suffix = match c {
+                            '/' => "slash".to_owned(),
+                            '|' => "line".to_owned(),
+                            _ => c.to_string(),
+                        };
+                        digit.insert(native::image(
+                            &game,
+                            &server,
+                            &format!("hud_{family}_zom_num_{suffix}"),
+                        ));
+                    }
+                    x -= if heated.is_some() {
+                        24.
+                    } else if stock {
+                        16.5
+                    } else {
+                        22.
+                    };
                 }
             } else if round.is_some() && display_round <= 10 {
                 for (index, count) in [display_round.min(5), display_round.saturating_sub(5)]
@@ -757,8 +851,13 @@ fn icons(
                     .enumerate()
                     .filter(|(_, count)| *count > 0)
                 {
+                    let family = if game.map == MapId::Origins {
+                        "chalkmarks_hellcatraz"
+                    } else {
+                        "chalkmarks"
+                    };
                     parent.spawn((
-                        native::image(&game, &server, &format!("chalkmarks_hellcatraz_{count}")),
+                        native::image(&game, &server, &format!("{family}_{count}")),
                         rect(index as f32 * 96., 0., 96., 96.),
                     ));
                 }
@@ -772,7 +871,7 @@ fn icons(
                         .and_then(|p| p.icon.as_ref())
                         .and_then(|id| game.content.ui_assets.iter().find(|a| a.id == *id))
                     {
-                        parent.spawn((
+                        let mut icon = parent.spawn((
                             ImageNode::new(native::load_image(&server, asset)),
                             Node {
                                 width: px(36.),
@@ -780,6 +879,11 @@ fn icons(
                                 ..default()
                             },
                         ));
+                        if game.map == MapId::Buried && id == "perk.vulture_aid" {
+                            icon.with_children(|parent| {
+                                super::vulture::spawn(parent, &game, &server, &mut meters);
+                            });
+                        }
                     }
                 }
             }
@@ -826,19 +930,32 @@ fn icons(
             },
         );
     }
-    let low = inventory.active().is_some_and(|w| {
-        weapon.is_some_and(|d| {
-            w.magazine as f32
-                <= d.magazine as f32 * d.hud.as_ref().map_or(0.25, |h| h.low_ammo_fraction)
-        })
-    });
-    for (digit, mut image) in &mut digits {
+    let low = heated.map_or_else(
+        || {
+            inventory.active().is_some_and(|w| {
+                weapon.is_some_and(|d| {
+                    w.magazine as f32
+                        <= d.magazine as f32 * d.hud.as_ref().map_or(0.25, |h| h.low_ammo_fraction)
+                })
+            })
+        },
+        |(_, overheated)| overheated,
+    );
+    for (digit, image, label) in &mut digits {
         let red = if digit.0 && low {
             1. - (time.elapsed_secs() % 1. - 0.5).abs() * 2.
         } else {
             0.
         };
-        image.color = Color::linear_rgb(1., 1. - red, 1. - red);
+        let color = Color::linear_rgb(1., 1. - red, 1. - red);
+        if let Some(mut image) = image {
+            image.color = color;
+        }
+        if let Some(mut label) = label
+            && label.color != color
+        {
+            label.color = color;
+        }
     }
 }
 
@@ -852,6 +969,7 @@ fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
         .insert_resource(State::new(GameState::Playing))
         .init_resource::<Session>()
         .init_resource::<crate::powerups::PowerupEffects>()
+        .init_asset::<super::vulture::Meter>()
         .insert_resource(HudCache {
             player: Some(Entity::PLACEHOLDER),
             perks: vec!["old".into()],
@@ -872,6 +990,7 @@ fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
             eye_height: 1.6,
         },
         crate::weapons::WeaponInventory::default(),
+        crate::solo_revive::PerkInventory::default(),
     ));
     let perks = world.spawn(PerkRow).id();
     let ammo = world.spawn(Ammo).id();
@@ -893,7 +1012,8 @@ fn round_animation(
     >,
     mut title: Query<&mut NativeText, (With<RoundTitle>, Without<RoundDigit>)>,
     children: Query<&Children, With<RoundMarks>>,
-    mut chalks: Query<&mut ImageNode, Without<AmmoDigit>>,
+    mut infinity: Query<(&mut Visibility, &mut ImageNode), With<InfiniteRound>>,
+    mut chalks: Query<&mut ImageNode, (Without<AmmoDigit>, Without<InfiniteRound>)>,
 ) {
     let age = cache.round_age;
     let fall = if cache.round_first {
@@ -915,6 +1035,15 @@ fn round_animation(
     } else {
         1.
     };
+    let alpha = alpha * (1. - cache.round_fade);
+    for (mut visible, mut image) in &mut infinity {
+        if cache.infinity_alpha > 0. {
+            image.color.set_alpha(cache.infinity_alpha);
+            visible.set_if_neq(Visibility::Inherited);
+        } else {
+            visible.set_if_neq(Visibility::Hidden);
+        }
+    }
     let rgb = if switching && age < pulses {
         [1.; 3]
     } else {
@@ -1217,10 +1346,12 @@ fn powerup_notices(
 fn visibility(
     state: Res<State<GameState>>,
     input: Res<crate::input::GameInput>,
+    power: Option<Res<crate::maps::Power>>,
     mut roots: Query<&mut Visibility, With<HudRoot>>,
 ) {
+    let jammed = power.is_some_and(|power| power.jammed > 0.);
     for mut visible in &mut roots {
-        *visible = if **state == GameState::Playing && !input.scoreboard {
+        *visible = if **state == GameState::Playing && !input.scoreboard && !jammed {
             Visibility::Inherited
         } else {
             Visibility::Hidden

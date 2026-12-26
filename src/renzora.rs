@@ -168,7 +168,8 @@ impl Plugin for OriginsPlugin {
         let asset_root = project.path.clone();
         app.add_plugins(physics::OriginsPhysicsPlugin::Gameplay);
         info!("Origins runtime loading {}", asset_root.display());
-        app.insert_resource(crate::cinematics::Cinematics::load(&asset_root))
+        app.insert_resource(crate::maps::MapId::at(&asset_root))
+            .insert_resource(crate::cinematics::Cinematics::load(&asset_root))
             .insert_resource(crate::assets::LaunchOptions { asset_root })
             .add_plugins(origins_dlss::DlssPlugin);
         preview::install(app);

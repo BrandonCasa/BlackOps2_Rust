@@ -1,0 +1,363 @@
+{
+  "start": [
+    "zone_green_start",
+    "zone_orange_level3a",
+    "zone_green_level3d",
+    "zone_blue_level2a",
+    "zone_orange_elevator_shaft_middle_1",
+    "zone_orange_elevator_shaft_middle_2",
+    "zone_green_level1",
+    "zone_green_level2a",
+    "zone_green_level2b",
+    "zone_green_level3a",
+    "zone_green_level3b",
+    "zone_green_level3c",
+    "zone_blue_level1a",
+    "zone_blue_level1b",
+    "zone_blue_level2b",
+    "zone_blue_level2c",
+    "zone_blue_level4b",
+    "zone_blue_level4c",
+    "zone_blue_level5",
+    "zone_orange_elevator_shaft_top",
+    "zone_orange_level3b"
+  ],
+  "links": [
+    [
+      "zone_green_start",
+      "zone_green_level1",
+      "green_start_door"
+    ],
+    [
+      "zone_green_start",
+      "zone_green_escape_pod",
+      "always_on"
+    ],
+    [
+      "zone_green_escape_pod",
+      "zone_green_escape_pod_ground",
+      "always_on"
+    ],
+    [
+      "zone_blue_level4a",
+      "zone_green_escape_pod_ground",
+      "always_on"
+    ],
+    [
+      "zone_blue_level5",
+      "zone_green_escape_pod_ground",
+      "always_on"
+    ],
+    [
+      "zone_green_level1",
+      "zone_green_level2a",
+      "always_on"
+    ],
+    [
+      "zone_green_level1",
+      "zone_green_level2b",
+      "always_on"
+    ],
+    [
+      "zone_green_level2a",
+      "zone_green_level2b",
+      "green_level2_door2"
+    ],
+    [
+      "zone_green_level2a",
+      "zone_green_level3b",
+      "always_on"
+    ],
+    [
+      "zone_green_level2b",
+      "zone_green_level3a",
+      "always_on"
+    ],
+    [
+      "zone_green_level3a",
+      "zone_green_level3d",
+      "always_on"
+    ],
+    [
+      "zone_orange_level1",
+      "zone_green_level3d",
+      "always_on"
+    ],
+    [
+      "zone_green_level3b",
+      "zone_green_level3c",
+      "green_level3_door2"
+    ],
+    [
+      "zone_orange_level1",
+      "zone_orange_level2",
+      "always_on"
+    ],
+    [
+      "zone_orange_elevator_shaft_bottom",
+      "zone_orange_level3a",
+      "always_on"
+    ],
+    [
+      "zone_orange_level3a",
+      "zone_orange_level3b",
+      "zone_orange_level3a_to_level3b"
+    ],
+    [
+      "zone_blue_level5",
+      "zone_blue_level4b",
+      "blocker_blue_level_4_to_5"
+    ],
+    [
+      "zone_blue_level4a",
+      "zone_blue_level4b",
+      "blue_level4_door2"
+    ],
+    [
+      "zone_blue_level4a",
+      "zone_blue_level4c",
+      "blue_level4_door1"
+    ],
+    [
+      "zone_blue_level2a",
+      "zone_blue_level2b",
+      "blue_level2_door1"
+    ],
+    [
+      "zone_blue_level2b",
+      "zone_blue_level1a",
+      "blue_level2_door2"
+    ],
+    [
+      "zone_blue_level1a",
+      "zone_blue_level1b",
+      "always_on"
+    ],
+    [
+      "zone_blue_level1a",
+      "zone_blue_level1c",
+      "always_on"
+    ],
+    [
+      "zone_blue_level2a",
+      "zone_blue_level2c",
+      "blocker_blue_level2a_to_level2c"
+    ],
+    [
+      "zone_blue_level1b",
+      "zone_blue_level2d",
+      "always_on"
+    ],
+    [
+      "zone_blue_level2d",
+      "zone_blue_level2c",
+      "blocker_blue_level1b_to_level2c"
+    ],
+    [
+      "zone_green_level3b",
+      "zone_blue_level1c",
+      "always_on"
+    ],
+    [
+      "zone_blue_elev",
+      "zone_blue_level2a",
+      "always_on"
+    ]
+  ],
+  "weapons": {
+    "m1911_zm": {
+      "upgrade": "m1911_upgraded_zm",
+      "price": 50
+    },
+    "python_zm": {
+      "upgrade": "python_upgraded_zm",
+      "price": 50
+    },
+    "judge_zm": {
+      "upgrade": "judge_upgraded_zm",
+      "price": 50
+    },
+    "kard_zm": {
+      "upgrade": "kard_upgraded_zm",
+      "price": 50
+    },
+    "fiveseven_zm": {
+      "upgrade": "fiveseven_upgraded_zm",
+      "price": 50
+    },
+    "beretta93r_zm": {
+      "upgrade": "beretta93r_upgraded_zm",
+      "price": 1000
+    },
+    "fivesevendw_zm": {
+      "upgrade": "fivesevendw_upgraded_zm",
+      "price": 50
+    },
+    "ak74u_zm": {
+      "upgrade": "ak74u_upgraded_zm",
+      "price": 1200
+    },
+    "mp5k_zm": {
+      "upgrade": "mp5k_upgraded_zm",
+      "price": 1000
+    },
+    "qcw05_zm": {
+      "upgrade": "qcw05_upgraded_zm",
+      "price": 50
+    },
+    "pdw57_zm": {
+      "upgrade": "pdw57_upgraded_zm",
+      "price": 1000
+    },
+    "870mcs_zm": {
+      "upgrade": "870mcs_upgraded_zm",
+      "price": 1500
+    },
+    "rottweil72_zm": {
+      "upgrade": "rottweil72_upgraded_zm",
+      "price": 500
+    },
+    "saiga12_zm": {
+      "upgrade": "saiga12_upgraded_zm",
+      "price": 50
+    },
+    "srm1216_zm": {
+      "upgrade": "srm1216_upgraded_zm",
+      "price": 50
+    },
+    "m14_zm": {
+      "upgrade": "m14_upgraded_zm",
+      "price": 500
+    },
+    "saritch_zm": {
+      "upgrade": "saritch_upgraded_zm",
+      "price": 50
+    },
+    "m16_zm": {
+      "upgrade": "m16_gl_upgraded_zm",
+      "price": 1200
+    },
+    "xm8_zm": {
+      "upgrade": "xm8_upgraded_zm",
+      "price": 50
+    },
+    "type95_zm": {
+      "upgrade": "type95_upgraded_zm",
+      "price": 50
+    },
+    "tar21_zm": {
+      "upgrade": "tar21_upgraded_zm",
+      "price": 50
+    },
+    "galil_zm": {
+      "upgrade": "galil_upgraded_zm",
+      "price": 50
+    },
+    "fnfal_zm": {
+      "upgrade": "fnfal_upgraded_zm",
+      "price": 50
+    },
+    "dsr50_zm": {
+      "upgrade": "dsr50_upgraded_zm",
+      "price": 50
+    },
+    "barretm82_zm": {
+      "upgrade": "barretm82_upgraded_zm",
+      "price": 50
+    },
+    "svu_zm": {
+      "upgrade": "svu_upgraded_zm",
+      "price": 1000
+    },
+    "rpd_zm": {
+      "upgrade": "rpd_upgraded_zm",
+      "price": 50
+    },
+    "hamr_zm": {
+      "upgrade": "hamr_upgraded_zm",
+      "price": 50
+    },
+    "frag_grenade_zm": {
+      "upgrade": null,
+      "price": 250
+    },
+    "sticky_grenade_zm": {
+      "upgrade": null,
+      "price": 250
+    },
+    "claymore_zm": {
+      "upgrade": null,
+      "price": 1000
+    },
+    "usrpg_zm": {
+      "upgrade": "usrpg_upgraded_zm",
+      "price": 50
+    },
+    "m32_zm": {
+      "upgrade": "m32_upgraded_zm",
+      "price": 50
+    },
+    "an94_zm": {
+      "upgrade": "an94_upgraded_zm",
+      "price": 1200
+    },
+    "cymbal_monkey_zm": {
+      "upgrade": null,
+      "price": 2000
+    },
+    "ray_gun_zm": {
+      "upgrade": "ray_gun_upgraded_zm",
+      "price": 10000
+    },
+    "knife_ballistic_zm": {
+      "upgrade": "knife_ballistic_upgraded_zm",
+      "price": 10
+    },
+    "knife_ballistic_bowie_zm": {
+      "upgrade": "knife_ballistic_bowie_upgraded_zm",
+      "price": 10
+    },
+    "knife_ballistic_no_melee_zm": {
+      "upgrade": "knife_ballistic_no_melee_upgraded_zm",
+      "price": 10
+    },
+    "tazer_knuckles_zm": {
+      "upgrade": null,
+      "price": 100
+    },
+    "slipgun_zm": {
+      "upgrade": null,
+      "price": 10
+    },
+    "raygun_mark2_zm": {
+      "upgrade": "raygun_mark2_upgraded_zm",
+      "price": 10000
+    }
+  },
+  "box": [
+    "python_zm",
+    "judge_zm",
+    "kard_zm",
+    "fiveseven_zm",
+    "fivesevendw_zm",
+    "qcw05_zm",
+    "saiga12_zm",
+    "srm1216_zm",
+    "saritch_zm",
+    "xm8_zm",
+    "type95_zm",
+    "tar21_zm",
+    "galil_zm",
+    "fnfal_zm",
+    "dsr50_zm",
+    "barretm82_zm",
+    "rpd_zm",
+    "hamr_zm",
+    "usrpg_zm",
+    "m32_zm",
+    "cymbal_monkey_zm",
+    "ray_gun_zm",
+    "knife_ballistic_zm",
+    "raygun_mark2_zm"
+  ]
+}

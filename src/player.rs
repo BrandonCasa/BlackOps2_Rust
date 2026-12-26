@@ -38,6 +38,9 @@ pub struct Player {
 #[derive(Component)]
 pub(crate) struct PreviousEye(pub Vec3);
 
+#[derive(Component)]
+pub(crate) struct MovementScale(pub f32);
+
 fn remember_eye(mut players: Query<(&Player, &Transform, &mut PreviousEye)>) {
     for (player, pose, mut previous) in &mut players {
         previous.0 = player.eye(pose);
@@ -98,6 +101,25 @@ impl Plugin for PlayerPlugin {
     }
 }
 
+pub(crate) fn starting_weapons(definition: &GameDefinition) -> crate::weapons::WeaponInventory {
+    let mut inventory = crate::weapons::WeaponInventory::default();
+    let starter = if definition.map == crate::maps::MapId::Origins {
+        "weapon.c96_zm"
+    } else {
+        "weapon.m1911_zm"
+    };
+    if let Some(weapon) = definition
+        .content
+        .weapons
+        .iter()
+        .find(|w| w.id.0 == starter)
+    {
+        let _ = inventory.grant(weapon);
+        inventory.equip_new(weapon);
+    }
+    inventory
+}
+
 fn spawn_player(
     mut commands: Commands,
     definition: Res<GameDefinition>,
@@ -108,16 +130,7 @@ fn spawn_player(
     }
     let (spawn, yaw, pitch) = (definition.spawn, definition.yaw, 0.);
     let height = definition.tuning.standing_height;
-    let mut inventory = crate::weapons::WeaponInventory::default();
-    if let Some(weapon) = definition
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.c96_zm")
-    {
-        let _ = inventory.grant(weapon);
-        inventory.equip_new(weapon);
-    }
+    let inventory = starting_weapons(&definition);
     let Ok(vitality) = Vitality::human(
         definition.player_health.maximum,
         definition.player_health.maximum,
@@ -154,6 +167,7 @@ fn spawn_player(
         ),
         Transform::from_translation(Vec3::from_array(spawn) + Vec3::Y * (height * 0.5)),
         PreviousEye(Vec3::from_array(spawn) + Vec3::Y * definition.tuning.eye_height),
+        Visibility::Inherited,
         Name::new("Player"),
     ));
 }
@@ -205,9 +219,10 @@ pub(crate) fn look(
     definition: Option<Res<GameDefinition>>,
     settings: Res<crate::input::ControlSettings>,
     mut players: Query<(&mut Player, &crate::weapons::WeaponInventory)>,
+    transition: Query<(), With<crate::maps::WhosWhoTransition>>,
     state: Res<State<GameState>>,
 ) {
-    if **state != GameState::Playing {
+    if **state != GameState::Playing || !transition.is_empty() {
         input.look = Vec2::ZERO;
         return;
     }
@@ -238,6 +253,7 @@ pub(crate) fn move_player(
             With<crate::robots::StompReaction>,
             With<crate::robots::RobotTransit>,
             With<crate::tank::TankRescue>,
+            With<crate::maps::WhosWhoTransition>,
         )>,
     >,
     mut players: Query<(
@@ -255,7 +271,11 @@ pub(crate) fn move_player(
         &crate::equipment::TacticalInventory,
         &crate::mines::MineInventory,
         &crate::environment::TerrainMotion,
-        &crate::panzer::CapturedByPanzer,
+        (
+            &crate::panzer::CapturedByPanzer,
+            Has<crate::maps::DenizenAttack>,
+            Option<&MovementScale>,
+        ),
     )>,
     mut commands: Commands,
     slide: MoveAndSlide,
@@ -292,7 +312,7 @@ pub(crate) fn move_player(
         tactical,
         mines,
         terrain,
-        captured,
+        (captured, denizen, scale),
     )) = players.single_mut()
     else {
         return;
@@ -502,7 +522,7 @@ pub(crate) fn move_player(
         .or_else(|| ground.map(|hit| hit.entity))
         .and_then(|entity| surfaces.get(entity).ok())
         .map_or(0, |surface| surface.0);
-    let slick = surface_flags & 2 != 0;
+    let slick = terrain.slick || surface_flags & 2 != 0;
     let feet = transform.translation - Vec3::Y * player.height * 0.5;
     if mobility.airborne && player.grounded && !launch_dive {
         let height = (mobility.peak - feet.y).max(0.);
@@ -657,6 +677,8 @@ pub(crate) fn move_player(
     }
     actions.sprint = sprint.sprinting;
     let movement_scale = terrain.scale
+        * if denizen { 0.5 } else { 1. }
+        * scale.map_or(1., |scale| scale.0)
         * inventory
             .definition(&definition.content.weapons)
             .map_or(1., |weapon| {

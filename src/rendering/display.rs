@@ -1,6 +1,8 @@
 use super::{
     frame::NativeEncodedScene,
-    native_film::{NativeFilmPipeline, NativeFilmSettings, NativeFilmView},
+    native_film::{
+        FilmInputs, NativeFilmEffects, NativeFilmPipeline, NativeFilmSettings, NativeFilmView,
+    },
     native_vision::NativeVision,
 };
 use bevy::{
@@ -120,6 +122,8 @@ fn spawn_ui_camera(mut commands: Commands) {
 struct DisplayRequest {
     first_frame: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     vision: Option<(NativeFilmSettings, AssetId<Image>)>,
+    effects: NativeFilmEffects,
+    overlay: Option<[AssetId<Image>; 2]>,
     brightness_offset: Vec4,
 }
 fn extract_display(
@@ -132,6 +136,12 @@ fn extract_display(
     request.vision = source
         .as_ref()
         .map(|vision| (vision.settings, vision.lut.id()));
+    request.effects = source
+        .as_ref()
+        .map_or_else(NativeFilmEffects::default, |v| v.effects);
+    request.overlay = source
+        .as_ref()
+        .and_then(|v| v.overlay().map(|pair| pair.each_ref().map(Handle::id)));
     request.brightness_offset = source_brightness_offset(settings.brightness);
 }
 fn suppress_ui_blit(mut views: Query<&mut ExtractedCamera, With<GameUiCamera>>) {
@@ -251,6 +261,21 @@ fn prepare_display(
             }
             continue;
         };
+        let overlay = if let Some([color, detail]) = request.overlay {
+            let (Some(color), Some(detail)) = (images.get(color), images.get(detail)) else {
+                continue;
+            };
+            [&color.texture_view, &detail.texture_view]
+        } else {
+            // The overlay branch is disabled on maps without these effects.
+            [&authored.texture_view; 2]
+        };
+        let assets = FilmInputs {
+            authored,
+            overlay,
+            effects: request.effects,
+            settings,
+        };
         assert_eq!(
             target.main_texture_format(),
             TextureFormat::Rgba8Unorm,
@@ -280,8 +305,7 @@ fn prepare_display(
                     &film_pipeline,
                     &encoded.image.default_view,
                     encoded.size,
-                    authored,
-                    settings,
+                    assets,
                 )
                 .unwrap_or_else(|error| panic!("required native film input: {error}"));
             if previous.output_pipeline == output_pipeline
@@ -305,8 +329,7 @@ fn prepare_display(
                 &film_pipeline,
                 &encoded.image.default_view,
                 encoded.size,
-                authored,
-                settings,
+                assets,
             )
             .unwrap_or_else(|error| panic!("required native film input: {error}"));
             commands.entity(entity).insert(PreparedDisplay {

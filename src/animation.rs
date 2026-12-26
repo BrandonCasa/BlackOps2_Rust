@@ -20,7 +20,7 @@ use bevy::{
     ecs::system::SystemParam,
     mesh::skinning::SkinnedMesh,
     prelude::*,
-    world_serialization::WorldInstanceReady,
+    world_serialization::{WorldAssetRoot, WorldInstanceReady},
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -278,15 +278,30 @@ pub(crate) struct SceneJoints<'w, 's> {
     poses: Query<'w, 's, &'static Transform>,
     skins: Query<'w, 's, &'static SkinnedMesh>,
     players: Query<'w, 's, (), With<AnimationPlayer>>,
+    roots: Query<'w, 's, (), With<WorldAssetRoot>>,
 }
 impl SceneJoints<'_, '_> {
     pub fn bind(&self, owner: Entity, commands: &mut Commands) {
-        let joints: HashSet<_> = self
-            .children
-            .iter_descendants(owner)
-            .filter_map(|entity| self.skins.get(entity).ok())
-            .flat_map(|skin| skin.joints.iter().copied())
-            .collect();
+        let mut joints = HashSet::new();
+        let mut stack = vec![owner];
+        while let Some(root) = stack.pop() {
+            let Ok(children) = self.children.get(root) else {
+                continue;
+            };
+            for entity in children.iter() {
+                // Models fitted to a vehicle own their own skeleton and playback clock.
+                if self.roots.contains(entity) {
+                    continue;
+                }
+                stack.push(entity);
+                if let Ok(skin) = self.skins.get(entity) {
+                    joints.extend(skin.joints.iter().copied());
+                }
+                if self.players.contains(entity) {
+                    commands.entity(entity).remove::<AnimationPlayer>();
+                }
+            }
+        }
         let mut path = Vec::new();
         for &joint in &joints {
             path.extend(
@@ -306,14 +321,33 @@ impl SceneJoints<'_, '_> {
                 ),
             ));
         }
-        for entity in self
-            .children
-            .iter_descendants(owner)
-            .filter(|entity| self.players.contains(*entity))
-        {
-            commands.entity(entity).remove::<AnimationPlayer>();
-        }
     }
+}
+
+#[test]
+fn binding_a_parent_leaves_nested_model_players_intact() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let bus = world.spawn(SceneClips::default()).id();
+    let imported = world.spawn((ChildOf(bus), AnimationPlayer::default())).id();
+    let driver = world
+        .spawn((
+            ChildOf(imported),
+            WorldAssetRoot(default()),
+            SceneClips::default(),
+        ))
+        .id();
+    let driver_node = world
+        .spawn((ChildOf(driver), AnimationPlayer::default()))
+        .id();
+    world
+        .run_system_once(move |mut commands: Commands, joints: SceneJoints| {
+            joints.bind(bus, &mut commands);
+        })
+        .unwrap();
+    assert!(world.get::<AnimationPlayer>(imported).is_none());
+    assert!(world.get::<AnimationPlayer>(driver).is_some());
+    assert!(world.get::<AnimationPlayer>(driver_node).is_some());
 }
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]

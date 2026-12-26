@@ -14,7 +14,7 @@ use bevy::prelude::*;
 #[derive(Component)]
 pub struct Usable {
     pub source: InteractionPlacement,
-    door_triggers: Vec<String>,
+    pub(crate) door_triggers: Vec<String>,
 }
 #[derive(Resource, Default)]
 pub struct InteractionFocus {
@@ -23,7 +23,7 @@ pub struct InteractionFocus {
     pub hold_seconds: f32,
     pub prompt: String,
     pub rejection: Option<InteractionRejection>,
-    latched: bool,
+    pub(crate) latched: bool,
     native_trigger: Option<Entity>,
     pub accepted: u32,
 }
@@ -357,7 +357,7 @@ fn assemble(
             Visibility::Inherited,
         ));
         if let InteractionAction::Perk { perk } = &source.action {
-            if source.source_trigger.is_some() {
+            if source.source_trigger.is_some() || definition.map != crate::maps::MapId::Origins {
                 if let Some(profile) = definition.content.perks.iter().find(|p| p.id == *perk) {
                     entity.insert(crate::perks::PerkMachine::new(perk.clone()));
                     entity.with_children(|parent| {
@@ -409,6 +409,17 @@ fn assemble(
             }
         }
         if let InteractionAction::Weapon { weapon, .. } = &source.action {
+            if definition.map != crate::maps::MapId::Origins {
+                let trigger = entity.id();
+                crate::maps::walls::place(
+                    &mut commands,
+                    &definition,
+                    &server,
+                    trigger,
+                    &source.placement.0,
+                );
+                continue;
+            }
             let scene = definition
                 .content
                 .weapons
@@ -493,11 +504,18 @@ fn solo_wall_discounts_keep_the_box_b23r_refill_price() {
     assert_eq!(sites, [3, 2]);
 }
 
+pub(crate) fn perk_use_point(transform: &Transform) -> Vec3 {
+    transform.translation + Vec3::Y + transform.rotation * Vec3::new(0., 0., 0.8)
+}
+
 fn select_interaction(
     search: Res<InteractionSearch>,
     definition: Res<GameDefinition>,
     query: SpatialQuery,
-    targets: Query<(Entity, &Usable, &Transform), Without<Player>>,
+    targets: Query<
+        (Entity, &Usable, &Transform),
+        (Without<Player>, Without<crate::maps::Inaccessible>),
+    >,
     players: Query<(
         &Transform,
         &Collider,
@@ -608,9 +626,7 @@ fn select_interaction(
                 }
                 crate::generators::use_point(transform.translation, origin, source.reach)
             }
-            InteractionAction::Perk { .. } => {
-                transform.translation + Vec3::Y + transform.rotation * Vec3::new(0., 0., 0.8)
-            }
+            InteractionAction::Perk { .. } => perk_use_point(transform),
             _ => transform.translation,
         };
         if let Some(score) = search.visible(&query, endpoint, source.reach, 0.85, 0.12) {
@@ -645,7 +661,7 @@ pub(crate) fn interact(
     mut access: ResMut<crate::access::ZoneAccess>,
     mut barriers: ResMut<crate::barriers::Barriers>,
     mut generators: ResMut<crate::generators::Generators>,
-    (native_triggers, mut trigger_queue, mut native_flags): (
+    (native_triggers, mut trigger_queue, mut native_flags, power): (
         Query<(
             Entity,
             &crate::environment::triggers::MapTrigger,
@@ -655,6 +671,7 @@ pub(crate) fn interact(
         )>,
         ResMut<crate::environment::triggers::TriggerQueue>,
         MessageWriter<crate::access::ZoneFlagSet>,
+        Option<Res<crate::maps::Power>>,
     ),
 ) {
     let use_key = settings.label(crate::input::Action::Interact);
@@ -691,7 +708,7 @@ pub(crate) fn interact(
         focus.rejection = Some(InteractionRejection::Downed);
         return;
     }
-    let Some((entity, usable, _)) = selected else {
+    let Some((entity, usable, pose)) = selected else {
         return;
     };
     let origin = search.eye;
@@ -707,6 +724,15 @@ pub(crate) fn interact(
         InteractionAction::Perk { perk } => definition.content.perks.iter().find(|p| p.id == *perk),
         _ => None,
     };
+    if let Some(power) = power.as_ref()
+        && let Some(perk) = perk
+        && !power.perk_online(&perk.id, pose.translation)
+    {
+        focus.prompt = "Turn on the power first".into();
+        focus.rejection = Some(InteractionRejection::NoPower);
+        focus.progress = 0.;
+        return;
+    }
     if usable
         .source
         .generator
@@ -1001,14 +1027,18 @@ pub(crate) fn interact(
     focus.progress = 0.;
 
     let result = session.purchase(cost, || {
-        if weapon.mine.is_some() {
-            mines.receive(weapon)?;
-        } else if weapon.throwable.is_some() {
-            let result = if weapon
-                .throwable
-                .as_ref()
-                .is_some_and(|t| t.slot == crate::equipment::ThrowableSlot::Tactical)
+        if weapon.melee_upgrade() {
+            if inventory
+                .melee_definition(&definition.content.weapons)
+                .is_some_and(|w| w.damage >= weapon.damage)
             {
+                return Err(InteractionRejection::Unavailable);
+            }
+            inventory.set_melee_override(Some(weapon.id.clone()));
+        } else if weapon.mine.is_some() {
+            mines.receive(weapon)?;
+        } else if weapon.throwable.is_some() || weapon.tactical() {
+            let result = if weapon.tactical() {
                 tactical.receive(weapon)
             } else {
                 grenades.receive(weapon)
@@ -1049,6 +1079,9 @@ pub(crate) fn interact(
                 crate::audio::SoundSource::attached(player_entity),
             );
             crate::audio::voice(&mut commands, "wall_buy", player_entity);
+            if definition.map != crate::maps::MapId::Origins {
+                crate::maps::walls::purchased(&mut commands, entity);
+            }
             None
         }
         Err(error) => Some(error),

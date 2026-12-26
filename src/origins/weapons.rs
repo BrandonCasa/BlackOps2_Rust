@@ -166,8 +166,8 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         })?)
         .map_err(|error| format!("Invalid hands source bindings: {error}"))?;
     let hands = hands
-        .get("dempsey")
-        .ok_or("Required named Dempsey source hand clip bindings absent")?;
+        .get(game.map.characters()[0])
+        .ok_or_else(|| format!("{} hand clip bindings missing", game.map.title()))?;
     let tracks: BTreeMap<String, SourceClip> =
         super::read(&root.join("source-viewmodel-clips.json"));
     for weapon in &mut catalog.weapons {

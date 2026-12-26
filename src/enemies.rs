@@ -255,6 +255,15 @@ fn native_bounds(
 }
 
 #[derive(Component)]
+pub(crate) struct ScriptRate(pub f32);
+
+impl ScriptRate {
+    fn scale(rate: Option<&Self>) -> f32 {
+        rate.map_or(1., |rate| rate.0.clamp(0.01, 4.))
+    }
+}
+
+#[derive(Component)]
 #[require(
     RigidBody::Kinematic,
     CustomPositionIntegration,
@@ -289,6 +298,7 @@ pub struct Zombie {
     last_target: Vec3,
     route_revision: u32,
     stuck: Option<(Vec2, f32)>,
+    path_watch: Option<(Vec3, f32)>,
     traversal: Option<TraversalMotion>,
     traversal_clip: Option<String>,
     landing: f32,
@@ -315,6 +325,7 @@ impl Zombie {
         self.barrier_action = None;
         self.barrier_post = None;
         self.stuck = None;
+        self.path_watch = None;
         self.stunned = 0.;
         self.landing = 0.;
         self.barrier_wait = 0.;
@@ -353,6 +364,7 @@ impl Zombie {
             last_target: position,
             route_revision: u32::MAX,
             stuck: None,
+            path_watch: None,
             traversal: None,
             traversal_clip: None,
             landing: 0.,
@@ -366,7 +378,10 @@ impl Zombie {
             eye_spawn: eyes::EyeSpawn::Ordinary,
         }
     }
-    fn scripted_motion(&self) -> bool {
+    pub(crate) fn traversal_start(&self) -> Option<Vec3> {
+        self.traversal.as_ref().map(|motion| motion.start)
+    }
+    pub(crate) fn scripted_motion(&self) -> bool {
         self.traversal.is_some() || self.tear.is_some() || self.barrier_action.is_some()
     }
     pub(crate) fn needs_reroute(&mut self, before: Vec3, after: Vec3, dt: f32) -> bool {
@@ -392,6 +407,28 @@ impl Zombie {
                 self.action,
                 EnemyAnimation::Traverse | EnemyAnimation::Landing
             )
+    }
+    fn stalled_seconds(&mut self, feet: Vec3, elapsed: f32) -> f32 {
+        if self.tear.is_some()
+            || self.barrier_action.is_some()
+            || self.action == EnemyAnimation::Attack
+        {
+            self.path_watch = None;
+            return 0.;
+        }
+        // A failed route can repeatedly alternate between two attempted turns.
+        // Only apply the escape distance after ordinary local rerouting fails.
+        let Some((last, waiting)) = self.path_watch.as_mut() else {
+            self.path_watch = Some((feet, 0.));
+            return 0.;
+        };
+        if feet.distance_squared(*last) >= 0.5_f32.powi(2) {
+            *last = feet;
+            *waiting = 0.;
+            return 0.;
+        }
+        *waiting += elapsed;
+        *waiting
     }
     pub fn knockdown(&mut self, seconds: f32) {
         self.stunned = self.stunned.max(seconds);
@@ -496,6 +533,28 @@ impl Zombie {
         self.eye_spawn = eyes::EyeSpawn::Dug;
         self
     }
+    pub(crate) fn scripted_traverse(
+        &mut self,
+        origin: Vec3,
+        rotation: Quat,
+        alias: &str,
+        profile: &crate::origins::content::EnemyTraversalDefinition,
+    ) {
+        let [_, x, y, z] = *profile
+            .motion
+            .last()
+            .expect("scripted motion has a landing");
+        self.traversal = Some(TraversalMotion {
+            start: origin,
+            end: origin + rotation * Vec3::new(x, y, z),
+            alias: alias.into(),
+            rotation,
+            profile: 0,
+        });
+        self.traversal_clip = profile.animation.0.rsplit('.').next().map(str::to_owned);
+        self.transition(EnemyAnimation::Traverse);
+    }
+
     pub(crate) fn dug(mut self) -> Self {
         self.eye_spawn = eyes::EyeSpawn::Dug;
         self
@@ -649,7 +708,9 @@ impl Zombie {
         game.content.animations.get(index)
     }
     fn animation_name<'a>(&'a self, enemy: &'a EnemyDefinition) -> Option<&'a str> {
-        if let Some(name) = self.tank_animation.as_deref() {
+        if self.action == EnemyAnimation::Attack && enemy.family == "ghost" {
+            Some("ai_zombie_ghost_pointdrain")
+        } else if let Some(name) = self.tank_animation.as_deref() {
             Some(name)
         } else if matches!(self.action, EnemyAnimation::Traverse | EnemyAnimation::Tear) {
             self.traversal_clip.as_deref()
@@ -668,6 +729,24 @@ impl Zombie {
                 .and_then(|id| id.0.rsplit('.').next())
         }
     }
+}
+
+#[test]
+fn blocked_entrance_timeout_resets_on_progress_and_attacks() {
+    let mut zombie = Zombie::new(
+        Vec3::ZERO,
+        ContentId("enemy.zombie".into()),
+        crate::rounds::Gait::Walk,
+    );
+    zombie.transition(EnemyAnimation::Traverse);
+    assert!(!zombie.completed_emerging());
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+    assert_eq!(zombie.stalled_seconds(Vec3::X * 0.05, 10.), 10.);
+    assert_eq!(zombie.stalled_seconds(Vec3::X, 10.), 0.);
+    assert_eq!(zombie.stalled_seconds(Vec3::X, 10.), 10.);
+    assert_eq!(zombie.stalled_seconds(Vec3::X, 10.), 20.);
+    zombie.transition(EnemyAnimation::Attack);
+    assert_eq!(zombie.stalled_seconds(Vec3::X, 10.), 0.);
 }
 
 #[test]
@@ -1110,11 +1189,13 @@ pub(crate) fn lifecycle(
             Has<ActorReady>,
             &mut crate::combat_effects::Wounds,
             &crate::lures::LureTarget,
+            Option<&ScriptRate>,
         ),
         (
             Without<Player>,
             Without<crate::panzer::Panzer>,
             Without<crate::tank::TankMotion>,
+            Without<crate::maps::BoardingBus>,
             Without<crate::quest_recovery::Pilot>,
             Without<crate::cheats::physics::LivingRagdoll>,
         ),
@@ -1148,9 +1229,19 @@ pub(crate) fn lifecycle(
     let sight_filter = crate::environment::solids(&sensors);
     let mut actor_filter = crate::environment::actor_solids(&sensors);
     let mut previous_body = None;
-    for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
-        &mut enemies
+    for (
+        entity,
+        mut zombie,
+        mut transform,
+        shape,
+        vitality,
+        ready,
+        mut wounds,
+        lure_target,
+        rate,
+    ) in &mut enemies
     {
+        let dt = dt * ScriptRate::scale(rate);
         let Some(enemy) = definition
             .content
             .enemies
@@ -1539,13 +1630,16 @@ pub(crate) fn lifecycle(
             continue;
         }
         let entrance = zombie.source_entrance.clone();
-        let lure = entrance.is_none().then_some(lure_target.0).flatten();
+        let ghost = enemy.family == "ghost";
+        let lure = (!ghost && entrance.is_none())
+            .then_some(lure_target.0)
+            .flatten();
         if zombie.lure != lure.map(|l| l.bomb) {
             zombie.lure = lure.map(|l| l.bomb);
             zombie.navigation = 0.;
             zombie.transition(EnemyAnimation::Idle);
         }
-        let assigned = (lure.is_none() && entrance.is_none())
+        let assigned = (!ghost && lure.is_none() && entrance.is_none())
             .then(|| goals.get(entity).ok())
             .flatten();
         let goal = assigned.map(|(goal, _)| goal);
@@ -1585,6 +1679,22 @@ pub(crate) fn lifecycle(
             target - transform.translation
         };
         let melee_distance = melee_delta.length();
+        if ghost {
+            if !ignored && melee_distance < 60. * 0.0254 && visible(transform.translation, target) {
+                zombie.transition(EnemyAnimation::Attack);
+                transform.rotation = Quat::from_rotation_y((-melee_delta.z).atan2(melee_delta.x));
+                zombie.velocity = Vec3::ZERO;
+                continue;
+            }
+            if zombie.action == EnemyAnimation::Attack {
+                zombie.transition(EnemyAnimation::Idle);
+            }
+            zombie.gait = if melee_distance > 144. * 0.0254 {
+                crate::rounds::Gait::Run
+            } else {
+                crate::rounds::Gait::Walk
+            };
+        }
         let stop_check = zombie.combat_clip(enemy).is_some_and(|clip| {
             clip.stops.iter().any(|time| {
                 *time > zombie.elapsed - dt * wounds.movement_scale() && *time <= zombie.elapsed
@@ -1602,7 +1712,8 @@ pub(crate) fn lifecycle(
         {
             zombie.transition(EnemyAnimation::Idle);
         }
-        if lure.is_none()
+        if !ghost
+            && lure.is_none()
             && entrance.is_none()
             && !wounds.melee_disabled()
             && !ignored
@@ -2743,6 +2854,7 @@ fn animate(
         &crate::combat_effects::Wounds,
         Has<ragdoll::PhysicalRagdoll>,
         Option<Ref<ClientRagdollRequested>>,
+        Option<&ScriptRate>,
     )>,
     panzers: Query<&crate::panzer::Panzer>,
     mut assets: crate::animation::ClipAssets,
@@ -2758,7 +2870,7 @@ fn animate(
         if !rig.ready || !rig.attached {
             continue;
         }
-        let Ok((zombie, wounds, physical, requested)) = enemies.get(rig.owner) else {
+        let Ok((zombie, wounds, physical, requested, rate)) = enemies.get(rig.owner) else {
             continue;
         };
         if physical
@@ -2811,7 +2923,7 @@ fn animate(
         let rate = if panzer.is_some() || wounds.shattered {
             1.
         } else {
-            wounds.movement_scale()
+            wounds.movement_scale() * ScriptRate::scale(rate)
         };
         let blend = if rig.presentation.0 == "actor.c_zom_mech_claw"
             && name == "ai_zombie_mech_grapple_arm_open_idle"
@@ -2915,6 +3027,25 @@ struct DistanceClock {
     remaining: f32,
 }
 
+fn tracking_range(map: crate::maps::MapId, crawler: bool) -> (f32, f32) {
+    use crate::maps::MapId;
+    let (distance, height) = match map {
+        MapId::Origins => (1520., 1000.),
+        MapId::TranZit => (1500., f32::INFINITY),
+        MapId::DieRise => (1000., 500.),
+        MapId::Buried => (if crawler { 2400. } else { 1600. }, 600.),
+    };
+    ((distance * 0.0254_f32).powi(2), height * 0.0254)
+}
+
+fn buried_group(zone: &str) -> u8 {
+    match zone {
+        "zone.start" | "zone.start_lower" => 1,
+        "zone.mansion_backyard" | "zone.maze" | "zone.maze_staircase" => 2,
+        _ => 0,
+    }
+}
+
 fn replace_distant(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -2936,11 +3067,13 @@ fn replace_distant(
     players: Query<(Entity, &Player, &Transform), Without<Zombie>>,
     query: SpatialQuery,
     volumes: Query<&crate::access::ZoneSensor>,
+    access: Res<crate::access::ZoneAccess>,
     mut session: ResMut<crate::gameplay::Session>,
     definition: Res<GameDefinition>,
     mut barriers: ResMut<crate::barriers::Barriers>,
     mut evidence: ResMut<crate::rounds::RoundEvidence>,
 ) {
+    use crate::maps::MapId;
     for hit in hits.read() {
         if let Ok((_, mut zombie, _, _, _)) = enemies.get_mut(hit.impact.target) {
             zombie.known_damage |= hit.impact.source.player_attributed();
@@ -2949,22 +3082,31 @@ fn replace_distant(
     let Ok((entity, player, body)) = players.single() else {
         return;
     };
+    let map = definition.map;
+    let interval = if map == MapId::Buried { 0.4 } else { 10. };
     if clock.player != Some(entity) {
         clock.player = Some(entity);
-        clock.remaining = 10.;
+        clock.remaining = interval;
     }
     clock.remaining -= time.delta_secs();
     if clock.remaining > 0. {
         return;
     }
-    clock.remaining += 10.;
+    clock.remaining += interval;
     evidence.distance_checks += 1;
-    let tunnel = query.shape_intersections(
-        &Collider::sphere(0.03), body.translation - Vec3::Y * player.height * 0.5,
-        Quat::IDENTITY, &SpatialQueryFilter::from_mask(crate::access::ZONE_SENSOR_LAYER),
-    ).into_iter().any(|entity| matches!(volumes.get(entity),
-        Ok(sensor)
-        if matches!(sensor.zone.0.as_str(), "zone.air_stairs" | "zone.bolt_stairs" | "zone.fire_stairs" | "zone.ice_stairs")));
+    let tunnel = map == MapId::Origins
+        && access.occupied.iter().any(|z| {
+            matches!(
+                z.0.as_str(),
+                "zone.air_stairs" | "zone.bolt_stairs" | "zone.fire_stairs" | "zone.ice_stairs"
+            )
+        });
+    let occupied = access
+        .occupied
+        .iter()
+        .fold(0, |mask, z| mask | buried_group(&z.0));
+    let zone_probe = (map == MapId::Buried).then(|| Collider::sphere(0.03));
+    let zone_filter = SpatialQueryFilter::from_mask(crate::access::ZONE_SENSOR_LAYER);
     let fov = crate::rendering::BASE_FOV_DEGREES.to_radians();
     let forward = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z;
     let origin = body.translation - Vec3::Y * player.height * 0.5;
@@ -2972,26 +3114,73 @@ fn replace_distant(
         .iter()
         .filter(|(_, _, _, health, _)| health.state() == LifeState::ActorAlive)
         .count();
-    for (entity, zombie, pose, health, kind) in &mut enemies {
+    let shaft = map == MapId::DieRise
+        && access
+            .occupied
+            .iter()
+            .any(|z| z.0.starts_with("zone.orange_elevator_shaft"));
+    for (entity, mut zombie, pose, health, kind) in &mut enemies {
         if health.state() != LifeState::ActorAlive
             || *kind != crate::rounds::PopulationKind::Ordinary
             || zombie.stunned > 0.
-            || zombie.spawn_anchor.is_some()
-            || zombie.traversal.as_ref().is_some_and(|m| m.alias == "rise")
         {
             continue;
         }
-        let delta = pose.translation - Vec3::Y * 0.85 - origin;
+        let stalled = if map == MapId::Origins {
+            0.
+        } else {
+            zombie.stalled_seconds(pose.translation, interval)
+        };
+        // _zm_spawner's failed entrance timeout includes blocked spawn landings.
+        let failed_entry = !zombie.completed_emerging() && stalled >= 20.;
+        if !failed_entry
+            && (zombie.spawn_anchor.is_some()
+                || zombie.traversal.as_ref().is_some_and(|m| m.alias == "rise"))
+        {
+            continue;
+        }
+        let Some(enemy) = definition
+            .content
+            .enemies
+            .iter()
+            .find(|e| e.id == zombie.definition)
+        else {
+            continue;
+        };
+        let feet = pose.translation - body_center(enemy, zombie.crawler);
+        let delta = feet - origin;
         let distance = delta.length_squared();
-        let radius = 38.608_f32.powi(2);
-        if (distance < radius * if tunnel { 2.25 } else { 1. } && delta.y.abs() < 25.4)
+        let (radius, height) = if matches!(map, MapId::DieRise | MapId::Buried)
+            && zombie.completed_emerging()
+            && stalled >= 2.
+        {
+            let (distance, height) = if shaft { (500., 200.) } else { (800., 300.) };
+            ((distance * 0.0254_f32).powi(2), height * 0.0254)
+        } else {
+            tracking_range(map, zombie.crawler)
+        };
+        let near = (distance < radius * if tunnel { 2.25 } else { 1. } && delta.y.abs() < height)
             || (distance < radius * 3.
-                && forward.dot(delta.normalize_or_zero()) >= (fov * 0.4).cos())
+                && forward.dot(delta.normalize_or_zero()) >= (fov * 0.4).cos());
+        if near
+            && !failed_entry
+            && !zone_probe.as_ref().is_some_and(|probe| {
+                query
+                    .shape_intersections(probe, feet, Quat::IDENTITY, &zone_filter)
+                    .into_iter()
+                    .any(|e| {
+                        volumes
+                            .get(e)
+                            .is_ok_and(|s| buried_group(&s.zone.0) & !occupied != 0)
+                    })
+            })
         {
             continue;
         }
         let current = health.current().unwrap_or(0);
-        let unknown_damage = !zombie.known_damage && current < health.maximum();
+        let unknown_damage = matches!(map, MapId::Origins | MapId::TranZit)
+            && !zombie.known_damage
+            && current < health.maximum();
         let replace =
             unknown_damage || living + session.pending as usize > 24 || current >= health.maximum();
         evidence.retired += 1;

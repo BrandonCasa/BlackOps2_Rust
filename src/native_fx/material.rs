@@ -1,9 +1,12 @@
 use std::{collections::BTreeMap, path::Path};
 
-use bevy::{prelude::*, render::render_resource::*};
+use bevy::{asset::uuid_handle, prelude::*, render::render_resource::*};
 use serde::Deserialize;
 
-use crate::rendering::{material::image, native_effect::*};
+use crate::{
+    maps::MapId,
+    rendering::{material::image, native_effect::*},
+};
 
 #[derive(Resource)]
 pub(super) struct Materials(BTreeMap<String, Result<Handle<NativeEffectMaterial>, String>>);
@@ -63,21 +66,73 @@ struct SourceConstant {
     width: usize,
     name: String,
 }
-fn source_programs() -> &'static [SourceProgram] {
-    static PROGRAMS: std::sync::LazyLock<Vec<SourceProgram>> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../gameplay/origins/fx_shaders.json"))
-            .expect("Original particle shader contracts")
-    });
-    &PROGRAMS
+
+struct Programs {
+    contracts: Vec<SourceProgram>,
+    shader: Option<Handle<Shader>>,
+}
+
+impl Programs {
+    fn load(map: MapId, shaders: &mut Assets<Shader>) -> Self {
+        // The pipeline cache outlives editor previews. Keep one module identity
+        // per level because entry point indices are local to its contract.
+        let (handle, contract, source): (Handle<Shader>, _, _) = match map {
+            MapId::Origins => {
+                return Self {
+                    contracts: serde_json::from_str(include_str!(
+                        "../../gameplay/origins/fx_shaders.json"
+                    ))
+                    .expect("Original particle shader contracts"),
+                    shader: None,
+                };
+            }
+            MapId::DieRise => (
+                uuid_handle!("22d6abf2-4aab-41d5-9eb8-6f0adc686b22"),
+                include_str!("../../gameplay/dierise/fx_shaders.json"),
+                include_str!("../rendering/maps/dierise_fx.wesl"),
+            ),
+            MapId::TranZit => (
+                uuid_handle!("8b366635-f5cf-4608-8081-32015cf3087d"),
+                include_str!("../../gameplay/tranzit/fx_shaders.json"),
+                include_str!("../rendering/maps/tranzit_fx.wesl"),
+            ),
+            MapId::Buried => (
+                uuid_handle!("5c242de6-ca99-4304-9ca0-6b990dc82f99"),
+                include_str!("../../gameplay/buried/fx_shaders.json"),
+                include_str!("../rendering/maps/buried_fx.wesl"),
+            ),
+        };
+        let contracts: Vec<SourceProgram> =
+            serde_json::from_str(contract).expect("Map particle shader contracts");
+        assert!(
+            contracts.len() <= 256 && !contracts.is_empty(),
+            "Invalid particle shader contract count"
+        );
+        let module = format!(
+            "embedded://{}/rendering/{}_fx.wesl",
+            env!("CARGO_CRATE_NAME"),
+            map.zone()
+        );
+        shaders
+            .insert(handle.id(), Shader::from_wesl(source, module))
+            .expect("Map particle shader");
+        Self {
+            contracts,
+            shader: Some(handle),
+        }
+    }
 }
 
 impl Materials {
     pub(super) fn load<'a>(
         root: &Path,
+        map: MapId,
         names: impl Iterator<Item = &'a String>,
         server: &AssetServer,
+        shaders: &mut Assets<Shader>,
         materials: &mut Assets<NativeEffectMaterial>,
     ) -> Self {
+        let programs = Programs::load(map, shaders);
         Self(
             names
                 .map(|name| {
@@ -86,7 +141,7 @@ impl Materials {
                         .join(format!("{}.json", name.replace('*', "_")));
                     let definition: Definition = crate::origins::read(&path);
                     let result = definition
-                        .bind(server)
+                        .bind(server, &programs)
                         .map(|material| materials.add(material))
                         .map_err(|error| {
                             format!("Original FX material {name} ({}): {error}", path.display())
@@ -106,7 +161,11 @@ impl Materials {
 }
 
 impl Definition {
-    fn bind(&self, server: &AssetServer) -> Result<NativeEffectMaterial, String> {
+    fn bind(
+        &self,
+        server: &AssetServer,
+        programs: &Programs,
+    ) -> Result<NativeEffectMaterial, String> {
         if self.game != "t6" || self.kind != "material" || self.version != 1 {
             return Err("requires the original T6 material.v1 record".into());
         }
@@ -142,7 +201,8 @@ impl Definition {
             "particlecloud_zwwzq468" => NativeEffectProgram::CloudVertical,
             "particlecloud_zqe90390" => NativeEffectProgram::CloudOutdoorAdditive,
             _ => {
-                let Some((index, source)) = source_programs()
+                let Some((index, source)) = programs
+                    .contracts
                     .iter()
                     .enumerate()
                     .find(|(_, source)| source.family == self.technique_set)
@@ -244,6 +304,7 @@ impl Definition {
         }
         let cull_mode = match state.get("cullFace").and_then(|v| v.as_str()) {
             Some("back") => Some(Face::Back),
+            Some("front") => Some(Face::Front),
             Some("none") => None,
             other => return Err(format!("port source cullFace={other:?}")),
         };
@@ -279,7 +340,7 @@ impl Definition {
             (None, Some(_)) => return Err("original back stencil has no front state".into()),
         };
         let source = if let NativeEffectProgram::Source { index, .. } = program {
-            Some(&source_programs()[usize::from(index)])
+            Some(&programs.contracts[usize::from(index)])
         } else {
             None
         };
@@ -433,6 +494,7 @@ impl Definition {
         };
         Ok(NativeEffectMaterial {
             program,
+            source_shader: source.and(programs.shader.clone()),
             color_map: image(server, &texture.image),
             color_sampler: texture.sampler_state.descriptor()?,
             feather_parms,

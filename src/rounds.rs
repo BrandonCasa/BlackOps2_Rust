@@ -368,7 +368,7 @@ pub(crate) fn advance(
         .content
         .enemies
         .iter()
-        .filter(|e| e.family == "german")
+        .filter(|e| if definition.map == crate::maps::MapId::Origins { e.family == "german" } else {e.character_index.is_some()})
         .collect();
     let replacement = replacements
         .iter()
@@ -443,12 +443,13 @@ pub(crate) fn advance(
             .character_group
             .clone();
         let counts = characters.groups.entry(group).or_default();
-        let minimum = *counts.iter().min()?;
-        let choices: Vec<_> = counts
-            .iter()
-            .enumerate()
-            .filter(|(_, count)| **count == minimum)
-            .map(|(index, _)| index)
+        let indices: std::collections::BTreeSet<_> = variants.iter()
+            .filter(|enemy| enemy.archetype == archetype)
+            .filter_map(|enemy| enemy.character_index.map(usize::from))
+            .collect();
+        let minimum = indices.iter().map(|&index| counts[index]).min()?;
+        let choices: Vec<_> = indices.into_iter()
+            .filter(|&index| counts[index] == minimum)
             .collect();
         let index = *choices.get(session.random() as usize % choices.len())?;
         let choices: Vec<_> = variants

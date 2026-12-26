@@ -29,6 +29,31 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             attachment,
         } => {
             require_playing(state)?;
+            let game = world.resource::<crate::assets::GameDefinition>();
+            if game.map != crate::maps::MapId::Origins
+                && let Some(weapon) = game.content.weapons.iter().find(|w| w.id.0 == *active)
+                && (weapon.tactical() || weapon.melee_upgrade())
+            {
+                if secondary.is_some() || attachment.is_some() {
+                    return Err("Attachments or a secondary cannot accompany equipment".into());
+                }
+                let weapon = weapon.clone();
+                if weapon.tactical() {
+                    world
+                        .query_filtered::<&mut crate::equipment::TacticalInventory, With<Player>>()
+                        .single_mut(world)
+                        .map_err(|e| e.to_string())?
+                        .receive(&weapon)
+                        .map_err(|e| format!("{e:?}"))?;
+                } else {
+                    world
+                        .query_filtered::<&mut WeaponInventory, With<Player>>()
+                        .single_mut(world)
+                        .map_err(|e| e.to_string())?
+                        .set_melee_override(Some(weapon.id.clone()));
+                }
+                return Ok(true);
+            }
             let inventory = loadout(
                 world.resource(),
                 active,
@@ -73,6 +98,18 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
                 crate::frontend::FrontendAction::StartSolo
             });
             Ok(false)
+        }
+        Command::Speed { value } => {
+            require_playing(state)?;
+            let controller = world.resource::<Controller>();
+            if !controller.owns_input()
+                || controller.active.is_some()
+                || !controller.queue.is_empty()
+            {
+                return Err("Speed requires a playing validator session between inputs".into());
+            }
+            super::set_speed(world, Some(*value));
+            Ok(true)
         }
         Command::Pause => {
             pause(world);
@@ -168,6 +205,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
         }
         Command::Abort => {
             pause(world);
+            super::set_speed(world, None);
             if state == GameState::Paused {
                 // Step or Resume may already have queued Playing this frame.
                 world.resource_mut::<NextState<GameState>>().reset();
@@ -198,6 +236,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
                 return Err("Finish requires a healthy run with no queued input".into());
             }
             pause(world);
+            super::set_speed(world, None);
             super::cancel_opportunities(world);
             let mut c = world.resource_mut::<Controller>();
             c.session = None;
@@ -358,7 +397,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
 fn rejected_start_does_not_take_over_a_paused_match() {
     let mut world = World::new();
     world.insert_resource(State::new(GameState::Paused));
-    world.insert_resource(Controller::new(0, default()));
+    world.insert_resource(Controller::new(0, default(), 1, 1));
     let request = Request {
         session: 1,
         id: 1,
@@ -481,9 +520,10 @@ fn abort_disarms_pending_step() {
         .init_resource::<ControlMenu>()
         .init_resource::<GameInput>()
         .init_resource::<NextState<GameState>>()
+        .init_resource::<avian3d::prelude::SubstepCount>()
         .insert_resource(State::new(GameState::Paused));
     let world = app.world_mut();
-    let mut controller = Controller::new(0, default());
+    let mut controller = Controller::new(0, default(), 1, 1);
     controller.paused = true;
     controller.session = Some(1);
     world.insert_resource(controller);

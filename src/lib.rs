@@ -45,6 +45,7 @@ pub mod interactions;
 pub mod life;
 pub mod lures;
 pub mod main_quest;
+pub mod maps;
 pub mod mines;
 pub mod movement;
 mod native_fx;
@@ -116,6 +117,7 @@ pub enum GameState {
 pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     let log = run_log::RunLog::open().expect("Create the game run log");
     let options = assets::LaunchOptions::parse(arguments);
+    let map = maps::MapId::at(&options.asset_root);
     let cinematics = cinematics::Cinematics::load(&options.asset_root);
     // Debug glTF loader frames need extra stack space.
     bevy::tasks::IoTaskPool::get_or_init(|| {
@@ -134,7 +136,7 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     app.insert_resource(cinematics)
         .insert_resource(bevy::winit::WinitSettings::game());
     let asset_root = options.asset_root.to_string_lossy().into_owned();
-    app.insert_resource(options);
+    app.insert_resource(options).insert_resource(map);
     let default_plugins =
         configure_renderer(&mut app, &mut render_settings, DefaultPlugins.build());
     app.add_plugins(
@@ -155,7 +157,7 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
             })
             .set(WindowPlugin {
                 primary_window: Some(Window {
-                    title: "Origins".into(),
+                    title: map.title().into(),
                     mode: bevy::window::WindowMode::BorderlessFullscreen(
                         bevy::window::MonitorSelection::Primary,
                     ),
@@ -213,8 +215,12 @@ fn install_game(app: &mut App) {
     app.init_state::<GameState>()
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .add_plugins(plugins::GamePlugins)
-        .add_plugins(plugins::ZombiesPlugins)
-        .add_plugins(plugins::OriginsPlugins);
+        .add_plugins(plugins::ZombiesPlugins);
+    if maps::is_origins(app) {
+        app.add_plugins(plugins::OriginsPlugins);
+    } else {
+        app.add_plugins(maps::ScenarioPlugin);
+    }
 
     #[cfg(feature = "dev-tools")]
     validation::install(app);

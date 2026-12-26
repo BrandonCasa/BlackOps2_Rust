@@ -90,6 +90,21 @@ pub struct WeaponDefinition {
 }
 
 impl WeaponDefinition {
+    pub(crate) fn tactical(&self) -> bool {
+        self.id.0 == "weapon.time_bomb_zm"
+            || self
+                .throwable
+                .as_ref()
+                .is_some_and(|t| t.slot == crate::equipment::ThrowableSlot::Tactical)
+    }
+
+    pub(crate) fn melee_upgrade(&self) -> bool {
+        matches!(
+            self.id.0.as_str(),
+            "weapon.tazer_knuckles_zm" | "weapon.bowie_knife_zm"
+        )
+    }
+
     pub(crate) fn staff_tier(&self) -> Option<u32> {
         let (element, variant) = self.id.0.strip_prefix("weapon.staff_")?.split_once('_')?;
         if !matches!(element, "air" | "fire" | "water" | "lightning") {
@@ -757,6 +772,10 @@ impl PerkDefinition {
             || self.explosive_protection
             || self.fall_protection
             || self.dive.is_some()
+            || matches!(
+                self.id.0.as_str(),
+                "perk.whos_who" | "perk.vulture_aid"
+            )
     }
 }
 #[derive(Clone, Copy, Deserialize)]

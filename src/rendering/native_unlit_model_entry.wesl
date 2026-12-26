@@ -24,7 +24,7 @@ struct Varyings {
 fn vertex_unlit(input: Input) -> Varyings {
     let output = native_world_position_fog(
         NativeWorldGeometricVertexInput(input.position, input.color, input.uv, vec3<f32>(0.0), vec2<f32>(0.0)),
-        scene.world, NativeWorldObject(object.world_rows, vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(1.0)));
+        scene.world, NativeWorldObject(object.world_rows, vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(1.0), object.primary));
     return Varyings(output.clip_position, input.color, vec3<f32>(input.uv, output.normal_fog.w), output.fog_color);
 }
 @vertex

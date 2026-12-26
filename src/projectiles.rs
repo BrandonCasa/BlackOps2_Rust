@@ -13,6 +13,7 @@ const FIRE_SHOT_INTERVAL: f32 = 0.35;
 #[derive(Clone, Copy)]
 enum Flight {
     Standard,
+    Dud,
     WindCone { cosine: f32, damage: u32 },
     LightningBall { range: f32 },
 }
@@ -25,6 +26,7 @@ pub(crate) struct WeaponProjectile {
     velocity: Vec3,
     remaining: f32,
     trail: Option<Entity>,
+    loop_sound: Option<Entity>,
     traveled: f32,
     detonate: bool,
 }
@@ -125,6 +127,15 @@ fn spawn_one(
         .projectile_trail
         .as_deref()
         .map(|effect| crate::native_fx::follow(commands, effect, entity, pose));
+    let loop_sound = weapon.mechanics.projectile_loop.as_ref().and_then(|alias| {
+        let source = crate::audio::SoundSource::attached(entity);
+        if alias == "wpn_waterstaff_impact" {
+            crate::audio::emit(commands, alias.clone(), source);
+            None
+        } else {
+            Some(crate::audio::emit_loop(commands, alias.clone(), source))
+        }
+    });
     commands.entity(entity).insert((
         WeaponProjectile {
             owner,
@@ -133,6 +144,7 @@ fn spawn_one(
             velocity,
             remaining: weapon.mechanics.projectile_lifetime,
             trail,
+            loop_sound,
             traveled: 0.,
             detonate: false,
         },
@@ -140,20 +152,15 @@ fn spawn_one(
         pose,
         Name::new(format!("Projectile {}", weapon.id.0)),
     ));
-    if let Some(alias) = &weapon.mechanics.projectile_loop {
-        let source = crate::audio::SoundSource::attached(entity);
-        if alias == "wpn_waterstaff_impact" {
-            crate::audio::emit(commands, alias.clone(), source);
-        } else {
-            crate::audio::emit_loop(commands, alias.clone(), source);
-        }
-    }
 }
 #[derive(Message, Clone)]
 pub struct ProjectileImpact {
     pub owner: Entity,
     pub weapon: WeaponId,
     pub point: Vec3,
+    pub direction: Dir3,
+    pub normal: Vec3,
+    pub target: Option<(Entity, crate::weapons::HitRegion)>,
 }
 pub struct ProjectilePlugin;
 impl Plugin for ProjectilePlugin {
@@ -393,11 +400,19 @@ pub(crate) fn flight(
     mut environment_hits: MessageWriter<crate::environment::support::EnvironmentalHit>,
     mut impacts: MessageWriter<ProjectileImpact>,
     mut shape: Local<Option<Collider>>,
+    lava: Query<&crate::maps::Lava>,
+    mut equipment: ResMut<crate::equipment::EquipmentEvidence>,
 ) {
     for (entity, mut projectile, mut pose) in &mut projectiles {
         let weapon = &game.content.weapons[projectile.weapon_index];
         let dt = time.delta_secs().min(projectile.remaining.max(0.));
         projectile.remaining -= time.delta_secs();
+        if matches!(projectile.flight, Flight::Dud) {
+            if projectile.remaining <= 0. {
+                commands.entity(entity).despawn();
+            }
+            continue;
+        }
         let direction = Dir3::new(projectile.velocity).unwrap_or(Dir3::NEG_Z);
         pose.rotation = Quat::from_rotation_arc(Vec3::X, *direction);
         let gravity_step = if weapon.mechanics.projectile_bounce
@@ -447,11 +462,31 @@ pub(crate) fn flight(
         let actor_distance = actor.map_or(f32::INFINITY, |hit| hit.hit.distance);
         let environment_distance = environment.map_or(f32::INFINITY, |(_, distance)| distance);
         let impact_distance = solid_distance.min(actor_distance).min(environment_distance);
+        if weapon.mechanics.weapon_class.as_deref() == Some("grenade")
+            && let Ok(lava) = lava.single()
+        {
+            let elapsed = weapon.mechanics.projectile_lifetime - projectile.remaining;
+            let sample = (elapsed * 4.).floor() != ((elapsed - dt) * 4.).floor();
+            let contact = pose.translation + *direction * distance.min(impact_distance);
+            if (impact_distance.is_finite() || sample) && lava.lava_at(contact) {
+                pose.translation = contact;
+                if let Some(trail) = projectile.trail.take() {
+                    crate::native_fx::finish_trail(&mut commands, trail, *pose);
+                }
+                if let Some(sound) = projectile.loop_sound.take() {
+                    crate::audio::fade_out(&mut commands, sound, 0.05);
+                }
+                projectile.flight = Flight::Dud;
+                projectile.remaining = 3.;
+                equipment.duds += 1;
+                continue;
+            }
+        }
         let wind_blast = matches!(projectile.flight, Flight::WindCone { .. });
         if !wind_blast && !projectile.detonate {
             crate::environment::support::trace_damage(
                 &trigger_targets,
-                &query,
+                (game.map == crate::maps::MapId::Origins).then_some(&query),
                 &mut environment_hits,
                 projectile.owner,
                 &weapon.id,
@@ -517,11 +552,6 @@ pub(crate) fn flight(
             commands.entity(entity).despawn();
             continue;
         }
-        impacts.write(ProjectileImpact {
-            owner: projectile.owner,
-            weapon: weapon.id.clone(),
-            point: center,
-        });
         let actor_impact = actor.is_some()
             && actor_distance <= solid_distance
             && actor_distance <= environment_distance;
@@ -537,6 +567,21 @@ pub(crate) fn flight(
         } else {
             solid.map_or(-*direction, |hit| hit.normal1)
         };
+        let target = if actor_impact {
+            actor.map(|hit| (hit.target, hit.hit.region))
+        } else if environment_distance <= solid_distance {
+            environment.map(|(entity, _)| (entity, crate::weapons::HitRegion::None))
+        } else {
+            solid.map(|hit| (hit.entity, crate::weapons::HitRegion::None))
+        };
+        impacts.write(ProjectileImpact {
+            owner: projectile.owner,
+            weapon: weapon.id.clone(),
+            point: center,
+            direction,
+            normal,
+            target,
+        });
         let surface = if actor_impact {
             if actor.is_some_and(|hit| {
                 armor
@@ -720,6 +765,7 @@ fn a_bounced_launcher_round_explodes_without_a_second_direct_hit_trace() {
     .init_resource::<crate::session::SessionId>()
     .init_resource::<crate::damage::DamageQueue>()
     .init_resource::<crate::equipment::BlastQueue>()
+    .init_resource::<crate::equipment::EquipmentEvidence>()
     .add_message::<crate::environment::support::EnvironmentalHit>()
     .add_message::<ProjectileImpact>();
     app.finish();
@@ -742,6 +788,7 @@ fn a_bounced_launcher_round_explodes_without_a_second_direct_hit_trace() {
                 velocity: Vec3::X * speed * 0.5,
                 remaining: 1.,
                 trail: None,
+                loop_sound: None,
                 traveled: 5.,
                 detonate,
             },

@@ -479,6 +479,8 @@ pub(in crate::rendering) struct RayScene {
     pub(super) rigid_material_count: usize,
     pub(super) rigid_revision: u32,
     instance_count: usize,
+    #[cfg(feature = "dev-tools")]
+    pub(super) stats: super::SceneStats,
 }
 
 #[derive(Default)]
@@ -680,6 +682,12 @@ pub(super) fn build(
         scene.tlas = None;
         return;
     }
+    #[cfg(feature = "dev-tools")]
+    {
+        scene.stats.camera_only_models = animated.viewmodels;
+        scene.stats.hidden_models = animated.hidden;
+        scene.stats.pending_models = animated.pending();
+    }
     if !rigid.dirty && !animated.changed && count == scene.instance_count && scene.tlas.is_some() {
         return;
     }
@@ -739,6 +747,20 @@ pub(super) fn build(
         tlas[count..scene.instance_count].fill(None);
     }
     scene.instance_count = count;
+    #[cfg(feature = "dev-tools")]
+    {
+        scene.stats = super::SceneStats {
+            tlas_instances: count,
+            unique_blas: rigid.meshes.len() + animated.blas_count(),
+            rigid_instances: rigid.instances.len(),
+            model_instances: animated.instances.len(),
+            skinned_instances: animated.skinned_count,
+            edited_surfaces: rigid.edits,
+            materials: scene.materials.len(),
+            builds: scene.stats.builds + 1,
+            ..scene.stats
+        };
+    }
     context
         .command_encoder()
         .build_acceleration_structures([], [&*tlas]);

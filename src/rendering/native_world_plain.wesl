@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss};
+import package::rendering::native_gbuffer::{capture_primary_visibility, capture_diffuse, capture_gloss, capture_reflectance};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
     NativeWorldScene, NativeWorldObject, NativeWorldVertexInput, NativeWorldVaryings,
@@ -140,6 +140,7 @@ fn native_world_diffuse_fragment(
     let other_uv = fma(lm_uv.xyxy, vec4<f32>(1.0, 0.3333333432674408, 1.0, 0.3333333432674408),
         vec4<f32>(0.0, 0.3333333432674408, 0.0, 0.6666666865348816));
     let direction_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.zw);
+    capture_primary_visibility(direction_sample.a);
     let directional_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.xy);
     let light_direction = fma(direction_sample.rgb, vec3<f32>(2.0), vec3<f32>(-1.0));
     let cosine = clamp(dot(light_direction, normal), 0.0, 1.0);
@@ -185,6 +186,7 @@ fn native_world_plain_specular_reflection(
         vec4<f32>(1.0416667461395264, 0.4749999940395355, 0.018229199573397636, 0.25),
         vec4<f32>(0.0, 0.0, -0.015625, 0.75));
     let specular = specular_sample.rgb * specular_sample.rgb;
+    capture_reflectance(specular);
     let response_a = fma(coefficients.x, min(fresnel, coefficients.y), coefficients.z);
     let factor = clamp(fma(specular, vec3<f32>(coefficients.w - response_a), vec3<f32>(response_a)),
         vec3<f32>(0.0), vec3<f32>(1.0));
@@ -209,6 +211,7 @@ fn native_world_plain_specular_lighting(
         vec4<f32>(0.0, 0.3333333432674408, 0.0, 0.6666666865348816));
     let directional_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.xy);
     let direction_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.zw);
+    capture_primary_visibility(direction_sample.a);
     let light_direction = fma(direction_sample.rgb, vec3<f32>(2.0), vec3<f32>(-1.0));
     let directional = (1.0 / (directional_sample.a + 9.999999974752427e-07)) * directional_sample.rgb;
     let diffuse_light = fma(directional, vec3<f32>(clamp(dot(light_direction, normal), 0.0, 1.0)), ambient);

@@ -191,9 +191,78 @@ impl super::triggers::TriggerState {
     }
 }
 
+/// Clip a resolved actor trace against level geometry. Actor hitboxes have
+/// already supplied the distance limit, so the movement hull cannot shorten
+/// a clear shot past a shoulder or between an actor's legs.
+pub fn clip_shot(
+    spatial: &SpatialQuery,
+    attacker: Entity,
+    origin: Vec3,
+    direction: Dir3,
+    range: f32,
+    actor: impl Fn(Entity) -> bool,
+) -> f32 {
+    spatial
+        .cast_ray_predicate(
+            origin,
+            direction,
+            range,
+            true,
+            &super::solids([attacker]),
+            &|target| !actor(target),
+        )
+        .map_or(range, |hit| hit.distance.min(range))
+}
+
+#[test]
+fn shot_passes_a_missed_movement_hull_but_stops_at_a_hitbox_or_wall() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        PhysicsPlugins::new(PostUpdate),
+        bevy::asset::AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+    ))
+    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_secs_f32(1. / 64.),
+    ));
+    app.finish();
+    let shooter = app.world_mut().spawn_empty().id();
+    let hull = app
+        .world_mut()
+        .spawn((
+            RigidBody::Static,
+            Collider::capsule(0.4, 1.),
+            Transform::from_xyz(2., 0., 0.),
+        ))
+        .id();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(0.5, 3., 3.),
+        Transform::from_xyz(5., 0., 0.),
+    ));
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(move |query: SpatialQuery| {
+            let ray = |hit, ignore_hull| {
+                clip_shot(&query, shooter, Vec3::ZERO, Dir3::X, hit, |e| {
+                    ignore_hull && e == hull
+                })
+            };
+            // A switch at three metres is reachable only through the gap.
+            assert!((ray(8., false) - 1.6).abs() < 0.001);
+            assert!((ray(8., true) - 4.75).abs() < 0.001);
+            assert!((ray(1.85, true) - 1.85).abs() < 0.001);
+        })
+        .unwrap();
+}
+
 pub fn trace_damage(
     targets: &DamageTriggerTargets,
-    spatial: &SpatialQuery,
+    spatial: Option<&SpatialQuery>,
     hits: &mut MessageWriter<EnvironmentalHit>,
     attacker: Entity,
     weapon: &crate::origins::WeaponId,
@@ -204,8 +273,11 @@ pub fn trace_damage(
     direction: Dir3,
     range: f32,
 ) {
+    // Legacy traces without a confirmed world distance still need the cast.
     let range = spatial
-        .cast_ray(origin, direction, range, true, &super::solids([attacker]))
+        .and_then(|query| {
+            query.cast_ray(origin, direction, range, true, &super::solids([attacker]))
+        })
         .map_or(range, |hit| hit.distance.min(range));
     for (target, shape, pose, state, _) in targets {
         if !state.enabled || state.contents & 0x400000 == 0 {

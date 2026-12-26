@@ -37,6 +37,9 @@ pub(super) enum Command {
         arrival_entity: Option<u64>,
         arrival_radius: Option<f32>,
     },
+    Speed {
+        value: u32,
+    },
     Pause,
     Resume,
     Step,
@@ -132,6 +135,9 @@ impl Command {
                 {
                     return Err("Arrival entity requires a world point and radius".into());
                 }
+            }
+            Self::Speed { value } if !(1..=10).contains(value) => {
+                return Err("Validator speed must be from 1 to 10".into());
             }
             Self::Teleport { feet } if !feet.iter().all(|n| n.is_finite()) => {
                 return Err("Teleport coordinates must be finite".into());

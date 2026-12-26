@@ -15,10 +15,11 @@ struct State {
 }
 
 pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
+    let machine = format!("{}_basic",game.map.zone());
     let states: BTreeMap<String, State> =
-        read(&root.join("actors/zm_tomb_basic/source-states.json"));
+        read(&root.join(format!("actors/{machine}/source-states.json")));
     let tracks: BTreeMap<String, ClipTrack> =
-        read(&root.join("actors/zm_tomb_basic/source-tracks.json"));
+        read(&root.join(format!("actors/{machine}/source-tracks.json")));
     let action = |name: &str| -> Result<BarrierActorClip, String> {
         let track = tracks
             .get(name)
@@ -85,7 +86,7 @@ pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         .flat_map(|(_, state)| state.clips.iter().map(|(_, name)| name.as_str()))
         .collect();
     let scenes: Vec<Scene> = read(&root.join("source-actor-clips.json"));
-    for scene in scenes.iter().filter(|s| s.machine == "zm_tomb_basic") {
+    for scene in scenes.iter().filter(|s| s.machine == machine) {
         let skeleton = ContentId(format!("actor.{}", scene.model));
         for name in &required {
             let path = scene

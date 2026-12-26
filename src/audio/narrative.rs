@@ -64,6 +64,7 @@ pub(super) fn install(app: &mut App) {
             FixedUpdate,
             events
                 .after(GameStep::Rounds)
+                .run_if(crate::maps::origins_only)
                 .run_if(in_state(GameState::Playing)),
         );
 }

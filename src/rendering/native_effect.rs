@@ -251,6 +251,7 @@ pub struct NativeEffectState {
 #[derive(Asset, TypePath, Clone)]
 pub struct NativeEffectMaterial {
     pub program: NativeEffectProgram,
+    pub source_shader: Option<Handle<Shader>>,
     pub color_map: Handle<Image>,
     pub color_sampler: SamplerDescriptor<'static>,
     pub feather_parms: Vec4,
@@ -563,6 +564,7 @@ impl EffectPipeline {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct EffectPipelineKey {
     program: NativeEffectProgram,
+    source_shader: Option<Handle<Shader>>,
     samples: u32,
     depth_filtering: bool,
     outdoor_filtering: bool,
@@ -585,7 +587,7 @@ impl SpecializedRenderPipeline for EffectPipeline {
             .unwrap_or_default();
         let cloud = key.program.cloud();
         let shader = if matches!(key.program, NativeEffectProgram::Source { .. }) {
-            &self.source_shader
+            key.source_shader.as_ref().unwrap_or(&self.source_shader)
         } else if cloud {
             &self.cloud_shader
         } else {
@@ -775,6 +777,7 @@ impl SpecializedRenderPipeline for EffectPipeline {
 
 struct PreparedEffectMaterial {
     program: NativeEffectProgram,
+    source_shader: Option<Handle<Shader>>,
     bind_group: BindGroup,
     state: NativeEffectState,
 }
@@ -851,6 +854,7 @@ impl RenderAsset for PreparedEffectMaterial {
         };
         Ok(Self {
             program: source.program,
+            source_shader: source.source_shader,
             bind_group,
             state: source.state,
         })
@@ -1131,6 +1135,7 @@ fn queue_effects(
                 &pipeline,
                 EffectPipelineKey {
                     program: material.program,
+                    source_shader: material.source_shader.clone(),
                     samples: msaa.samples(),
                     depth_filtering: if cloud_outdoor {
                         outdoor_filter

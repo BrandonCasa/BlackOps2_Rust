@@ -62,6 +62,8 @@ pub struct SpawnDefinition {
     pub position: [f32; 3],
     pub rising: bool,
     #[serde(default)]
+    pub falling: bool,
+    #[serde(default)]
     pub find_flesh: bool,
     #[serde(default)]
     pub yaw: f32,
@@ -97,6 +99,8 @@ pub struct DoorVisual {
     pub position: [f32; 3],
     pub yaw: f32,
     pub offset: [f32; 3],
+    #[serde(default)]
+    pub turn: f32,
 }
 #[derive(Resource, Default)]
 pub struct ZoneAccess {
@@ -182,6 +186,8 @@ pub(crate) struct DoorProp {
     pub(crate) connection: ContentId,
     start: Vec3,
     offset: Vec3,
+    yaw: f32,
+    turn: f32,
     age: f32,
 }
 #[derive(Resource, Default)]
@@ -575,6 +581,8 @@ fn assemble(
                         connection: door.connection.clone(),
                         start: Vec3::from_array(p.position),
                         offset: Vec3::from_array(p.offset),
+                        yaw:p.yaw,
+                        turn:p.turn,
                         age: 0.,
                     },
                     WorldAssetRoot(server.load(scene.clone())),
@@ -637,6 +645,7 @@ fn opening(
             (t - 0.125) * (4. / 3.)
         };
         transform.translation = prop.start + prop.offset * ease;
+        transform.rotation = Quat::from_rotation_y(prop.yaw + prop.turn*ease);
         if door.debris {
             commands.entity(entity).despawn();
             evidence.animated += 1;

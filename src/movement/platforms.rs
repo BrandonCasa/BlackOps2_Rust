@@ -60,7 +60,11 @@ pub(crate) fn sync(
             &ColliderAabbMargin,
             Option<&CollisionMargin>,
         ),
-        (With<MovingPlatform>, Changed<Transform>),
+        (
+            Or<(With<MovingPlatform>, With<crate::maps::OnVehicle>)>,
+            Without<ColliderDisabled>,
+            Changed<Transform>,
+        ),
     >,
     mut physics: PhysicsTransformHelper,
     mut trees: ResMut<ColliderTrees>,
@@ -70,6 +74,9 @@ pub(crate) fn sync(
 ) {
     // FixedUpdate runs before Avian syncs transforms in PostUpdate.
     for (entity, shape, key, mut bounds, mut enlarged, margin, collision_margin) in &mut platforms {
+        if *key == ColliderTreeProxyKey::PLACEHOLDER {
+            continue;
+        }
         let (position, rotation) = physics
             .update_physics_transform(entity)
             .expect("Moving platform physics pose");
@@ -90,6 +97,7 @@ pub(crate) fn sync(
 
 pub(crate) fn carry(
     time: Res<Time<Fixed>>,
+    passengers: Query<Entity, With<crate::maps::OnVehicle>>,
     platforms: Query<&Transform, (With<MovingPlatform>, Without<Player>)>,
     mut players: Query<
         (
@@ -131,7 +139,12 @@ pub(crate) fn carry(
             displacement / time.delta_secs().max(0.00001),
             time.delta(),
             &MoveAndSlideConfig::default(),
-            &crate::environment::player_solids([entity, platform].into_iter().chain(&sensors)),
+            &crate::environment::player_solids(
+                [entity, platform]
+                    .into_iter()
+                    .chain(&sensors)
+                    .chain(&passengers),
+            ),
             |_| MoveAndSlideHitResponse::Accept,
         );
         if result
@@ -149,6 +162,7 @@ pub(crate) fn carry(
 fn track(
     query: SpatialQuery,
     sensors: crate::environment::SceneSensors,
+    passengers: Query<Entity, With<crate::maps::OnVehicle>>,
     platforms: Query<&Transform, (With<MovingPlatform>, Without<Player>)>,
     mut players: Query<(Entity, &Player, &Collider, &Transform, &mut PlatformSupport)>,
 ) {
@@ -168,7 +182,9 @@ fn track(
             Quat::IDENTITY,
             Dir3::NEG_Y,
             &ShapeCastConfig::from_max_distance(0.3),
-            &crate::environment::player_solids(std::iter::once(entity).chain(&sensors)),
+            &crate::environment::player_solids(
+                std::iter::once(entity).chain(&sensors).chain(&passengers),
+            ),
         );
         let Some((hit, platform)) =
             hit.and_then(|hit| platforms.get(hit.entity).ok().map(|pose| (hit, pose)))
