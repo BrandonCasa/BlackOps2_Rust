@@ -426,6 +426,7 @@ enum UpgradePhase {
 #[derive(Resource)]
 pub struct Stations {
     pub normal_box: usize,
+    pub(crate) sloth_locked: bool,
     pub moves: u32,
     pub uses: u32,
     pub purchases: u32,
@@ -443,6 +444,7 @@ impl Default for Stations {
     fn default() -> Self {
         Self {
             normal_box: 0,
+            sloth_locked: false,
             moves: 0,
             uses: 0,
             purchases: 0,
@@ -459,6 +461,52 @@ impl Default for Stations {
     }
 }
 impl Stations {
+    pub(crate) fn sloth_box(&self, index: usize) -> Option<bool> {
+        if index >= self.sites {
+            return None;
+        }
+        match self.boxes.get(index)? {
+            BoxPhase::Idle => Some(false),
+            BoxPhase::Reward { .. } => Some(true),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sloth_lock(&mut self, index: usize) -> bool {
+        if self.normal_box != index || self.sloth_box(index) != Some(false) {
+            return false;
+        }
+        // The native lock disables relocation for the rest of the match.
+        self.sloth_locked = true;
+        true
+    }
+
+    pub(crate) fn sloth_reroll(
+        &mut self,
+        index: usize,
+        session: &mut Session,
+        game: &GameDefinition,
+        inventory: &crate::weapons::WeaponInventory,
+        tactical: &crate::equipment::TacticalInventory,
+    ) -> bool {
+        let Some(BoxPhase::Reward { owner, normal, .. }) = self.boxes.get(index) else {
+            return false;
+        };
+        let candidates = box_candidates(game, inventory, tactical, session.round, false);
+        let Some(weapon) = roll(&candidates, session) else {
+            return false;
+        };
+        self.boxes[index] = BoxPhase::Rolling {
+            owner: *owner,
+            weapon,
+            remaining: BOX_ROLL,
+            normal: *normal,
+            teddy: false,
+            refund: 0,
+        };
+        true
+    }
+
     pub(crate) fn pack_busy(&self) -> bool {
         !matches!(self.upgrade, UpgradePhase::Idle)
     }
@@ -969,6 +1017,7 @@ pub(crate) fn interact(
     definition: Res<GameDefinition>,
     beacons: Res<crate::tablets::TabletProgress>,
     power: Option<Res<crate::maps::Power>>,
+    assembly: Option<Res<crate::maps::Assembly>>,
     reserved: Query<(), With<crate::actions::HandReservation>>,
     effects: Res<crate::powerups::PowerupEffects>,
     generators: Res<crate::generators::Generators>,
@@ -1003,9 +1052,17 @@ pub(crate) fn interact(
         stations.latched = input.use_held;
         return;
     }
-    let Some((entity, &station, _)) = focus.target.and_then(|e| targets.get(e).ok()) else {
+    let Some((entity, &station, pose)) = focus.target.and_then(|e| targets.get(e).ok()) else {
         return;
     };
+    if power
+        .as_ref()
+        .is_some_and(|power| power.disabled(pose.translation))
+    {
+        focus.prompt = "Power interrupted".into();
+        focus.rejection = Some(InteractionRejection::NoPower);
+        return;
+    }
     let sale = effects.fire_sale > 0.;
     let key = settings.label(crate::input::Action::Interact);
     let offhand_busy = tactical.busy()
@@ -1069,7 +1126,10 @@ pub(crate) fn interact(
                     } else {
                         50
                     };
-                    let teddy = index < stations.sites && !sale && session.random() % 100 < chance;
+                    let teddy = index < stations.sites
+                        && !stations.sloth_locked
+                        && !sale
+                        && session.random() % 100 < chance;
                     crate::audio::emit(
                         &mut commands,
                         "music_chest",
@@ -1098,7 +1158,7 @@ pub(crate) fn interact(
                     };
                     focus.prompt = format!("Press {key} to take {}", d.name);
                     if pressed && !take_busy && owner == player_entity {
-                        let accepted = if d.throwable.is_some() {
+                        let accepted = if d.tactical() {
                             tactical.receive(d).is_ok()
                         } else {
                             inventory.receive(d).is_ok()
@@ -1123,7 +1183,19 @@ pub(crate) fn interact(
         }
         Station::PackAPunch => match stations.upgrade.clone() {
             UpgradePhase::Idle => {
-                if power.as_ref().is_some_and(|power| !power.on) {
+                if definition.map == crate::maps::MapId::TranZit
+                    && assembly
+                        .as_ref()
+                        .is_none_or(|a| !a.built(crate::maps::Recipe::Pack))
+                {
+                    focus.prompt = "Build the Pack-a-Punch machine first".into();
+                    focus.rejection = Some(InteractionRejection::Unavailable);
+                    return;
+                }
+                if power
+                    .as_ref()
+                    .is_some_and(|power| !power.local(pose.translation))
+                {
                     focus.prompt = "Turn on the power first".into();
                     focus.rejection = Some(InteractionRejection::NoPower);
                     return;

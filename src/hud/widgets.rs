@@ -59,7 +59,10 @@ pub(super) fn install(app: &mut App) {
     load_internal_asset!(app, CAPTURE_SHADER, "capture.wgsl", Shader::from_wgsl);
     app.add_plugins(UiMaterialPlugin::<CaptureProgress>::default())
         .init_resource::<WidgetState>()
-        .add_systems(Update, (setup, update).chain());
+        .add_systems(
+            Update,
+            (setup, update).chain().run_if(crate::maps::origins_only),
+        );
 }
 fn full() -> Node {
     Node {

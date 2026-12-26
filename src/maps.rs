@@ -1,11 +1,19 @@
 mod assembly;
+mod devices;
 mod interaction;
 mod motion;
 mod movers;
 pub(crate) use movers::MoverShapes;
+mod buried;
 mod dierise;
+mod exchange;
 mod power;
+mod profile;
+pub(crate) use buried::BuriedVision;
+pub(crate) use profile::{Profile, Side};
+mod tranzit;
 pub(crate) use assembly::{Assembly, Part, Recipe};
+pub(crate) use tranzit::{DenizenAttack, Electrified};
 
 use crate::{
     GameState,
@@ -22,6 +30,7 @@ pub(crate) struct Site {
     pub id: u32,
     pub pose: Transform,
     pub fields: std::collections::BTreeMap<String, String>,
+    pub collider: Option<avian3d::prelude::Collider>,
 }
 
 impl Site {
@@ -81,6 +90,13 @@ fn sound(commands: &mut Commands, alias: &str, point: Vec3) {
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct UseMap;
+
+#[derive(Message, Clone, Copy)]
+pub(crate) struct EmpPulse {
+    pub owner: Entity,
+    pub center: Vec3,
+    pub radius: f32,
+}
 
 #[derive(Component)]
 pub(crate) struct Inaccessible;
@@ -167,24 +183,41 @@ impl MapId {
 pub(crate) struct Power {
     pub on: bool,
     pub turbines: Vec<Vec3>,
+    pub jammed: f32,
+    outages: Vec<(Vec3, f32, f32)>,
 }
 
 impl Power {
+    pub fn disabled(&self, point: Vec3) -> bool {
+        self.outages
+            .iter()
+            .any(|(origin, radius, _)| origin.distance_squared(point) < radius * radius)
+    }
+
+    pub fn supplied(&self, point: Vec3) -> bool {
+        self.turbines
+            .iter()
+            .any(|origin| origin.distance_squared(point) <= (335. * INCH).powi(2))
+    }
+
     pub fn local(&self, point: Vec3) -> bool {
-        self.on
-            || self
-                .turbines
-                .iter()
-                .any(|origin| origin.distance_squared(point) <= (160.0f32 * 0.0254).powi(2))
+        !self.disabled(point) && (self.on || self.supplied(point))
     }
 
     pub fn perk_online(&self, id: &crate::origins::PerkId, point: Vec3) -> bool {
-        id.0 == "perk.quick_revive" || self.local(point)
+        (id.0 == "perk.quick_revive" && !self.disabled(point)) || self.local(point)
     }
 }
 
 #[derive(Resource, Default)]
 pub(crate) struct OnBus(pub bool);
+
+#[derive(Resource, Default)]
+pub(crate) struct SuspendRounds(pub bool);
+
+pub(crate) fn rounds_active(paused: Option<Res<SuspendRounds>>) -> bool {
+    paused.is_none_or(|paused| !paused.0)
+}
 
 pub(crate) fn is_origins(app: &App) -> bool {
     app.world()
@@ -201,7 +234,12 @@ impl Plugin for ScenarioPlugin {
     fn build(&self, app: &mut App) {
         // Shared combat, movement and presentation read these even in the absence
         // of the corresponding level scripts.
-        app.init_resource::<crate::generators::Generators>()
+        app.add_message::<EmpPulse>()
+            .add_systems(
+                crate::session::SessionTeardown,
+                crate::session::clear::<EmpPulse>,
+            )
+            .init_resource::<crate::generators::Generators>()
             .init_resource::<crate::generators::GeneratorRaids>()
             .init_resource::<crate::quests::MainQuest>()
             .init_resource::<crate::tank::Tank>()
@@ -216,6 +254,7 @@ impl Plugin for ScenarioPlugin {
             .init_resource::<crate::crafting::Crafting>()
             .init_resource::<crate::buildables::BuildableState>()
             .init_resource::<OnBus>()
+            .init_resource::<SuspendRounds>()
             .init_resource::<Power>()
             .add_plugins((
                 crate::environment::EnvironmentPlugin,
@@ -231,8 +270,13 @@ impl Plugin for ScenarioPlugin {
             .add_plugins((
                 interaction::Plugin,
                 assembly::Plugin,
+                devices::Plugin,
                 power::Plugin,
+                profile::Plugin,
                 dierise::Plugin,
+                buried::Plugin,
+                tranzit::Plugin,
+                exchange::Plugin,
             ))
             .add_systems(Update, movers::animate.run_if(in_state(GameState::Playing)))
             .add_systems(
@@ -240,6 +284,7 @@ impl Plugin for ScenarioPlugin {
                 (
                     crate::session::reset::<Power>,
                     crate::session::reset::<OnBus>,
+                    crate::session::reset::<SuspendRounds>,
                 )
                     .in_set(crate::session::SessionSetup::Prepare),
             );
@@ -251,15 +296,35 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     use serde_json::json;
     let map = world.get_resource::<MapId>().copied().unwrap_or_default();
     result["map"] = json!(map);
-    if map == MapId::DieRise {
-        dierise::inspect(world, result);
+    match map {
+        MapId::DieRise => dierise::inspect(world, result),
+        MapId::TranZit => tranzit::inspect(world, result),
+        MapId::Buried => buried::inspect(world, result),
+        MapId::Origins => return,
     }
-    if map == MapId::Origins {
-        return;
+    if let Ok((inventory, tactical)) = world
+        .query_filtered::<(
+            &crate::weapons::WeaponInventory,
+            &crate::equipment::TacticalInventory,
+        ), With<crate::player::Player>>()
+        .single(world)
+    {
+        let game = world.resource::<GameDefinition>();
+        result["melee"] = json!(
+            inventory
+                .melee_definition(&game.content.weapons)
+                .map(|w| &w.id)
+        );
+        result["tactical"] = json!(tactical.0.as_ref().map(
+            |t| json!({"weapon":t.definition,"count":t.count,"capacity":t.capacity,"busy":t.busy()})
+        ));
     }
+    exchange::inspect(world, result);
+    profile::inspect(world, result);
+    devices::inspect(world, result);
     result["assembly"] = json!(world.get_resource::<Assembly>());
     if let Some(power) = world.get_resource::<Power>() {
-        result["power"] = json!({"on":power.on,"turbines":power.turbines.iter().map(|p|p.to_array()).collect::<Vec<_>>()});
+        result["power"] = json!({"on":power.on, "jammed":power.jammed, "outages":power.outages, "turbines":power.turbines.iter().map(|p|p.to_array()).collect::<Vec<_>>()});
     }
     let sites=world.query::<(Entity,&UseSite,&Transform,Option<&Part>,Option<&assembly::Bench>)>()
         .iter(world).map(|(e,s,t,part,bench)|json!({

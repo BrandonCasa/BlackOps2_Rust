@@ -29,6 +29,31 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             attachment,
         } => {
             require_playing(state)?;
+            let game = world.resource::<crate::assets::GameDefinition>();
+            if game.map != crate::maps::MapId::Origins
+                && let Some(weapon) = game.content.weapons.iter().find(|w| w.id.0 == *active)
+                && (weapon.tactical() || weapon.melee_upgrade())
+            {
+                if secondary.is_some() || attachment.is_some() {
+                    return Err("Attachments or a secondary cannot accompany equipment".into());
+                }
+                let weapon = weapon.clone();
+                if weapon.tactical() {
+                    world
+                        .query_filtered::<&mut crate::equipment::TacticalInventory, With<Player>>()
+                        .single_mut(world)
+                        .map_err(|e| e.to_string())?
+                        .receive(&weapon)
+                        .map_err(|e| format!("{e:?}"))?;
+                } else {
+                    world
+                        .query_filtered::<&mut WeaponInventory, With<Player>>()
+                        .single_mut(world)
+                        .map_err(|e| e.to_string())?
+                        .set_melee_override(Some(weapon.id.clone()));
+                }
+                return Ok(true);
+            }
             let inventory = loadout(
                 world.resource(),
                 active,

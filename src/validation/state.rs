@@ -530,6 +530,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         result["tank"] = json!({"entity":tank.entity.map(Entity::to_bits),"phase":format!("{:?}",tank.phase),"station":tank.station,"trips":tank.trips,"timer":tank.timer,"position":pose.map(|p|p.translation.to_array()),"rotation":pose.map(|p|p.rotation.to_array()),"model_scale":model_scale});
     }
     crate::maps::inspect(world, &mut result);
+    result["renderer"] = crate::rendering::hybrid::inspect();
     result
 }
 

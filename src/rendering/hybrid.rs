@@ -60,6 +60,39 @@ pub(crate) fn enabled() -> bool {
     active_mode() != Mode::Original
 }
 
+#[cfg(feature = "dev-tools")]
+#[derive(Clone, Copy, Default, serde::Serialize)]
+struct SceneStats {
+    tlas_instances: usize,
+    unique_blas: usize,
+    rigid_instances: usize,
+    model_instances: usize,
+    skinned_instances: usize,
+    edited_surfaces: usize,
+    materials: usize,
+    builds: u64,
+}
+
+#[cfg(feature = "dev-tools")]
+#[derive(Default, serde::Serialize)]
+struct TraceStats {
+    completed_frames: u64,
+    size: [u32; 2],
+    #[serde(flatten)]
+    scene: SceneStats,
+}
+
+#[cfg(feature = "dev-tools")]
+static TRACES: std::sync::LazyLock<std::sync::Mutex<TraceStats>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(feature = "dev-tools")]
+pub(crate) fn inspect() -> serde_json::Value {
+    let mut data = serde_json::to_value(&*TRACES.lock().unwrap()).unwrap();
+    data["mode"] = serde_json::json!(active_mode());
+    data
+}
+
 pub(super) struct HybridPlugin;
 
 impl Plugin for HybridPlugin {
@@ -914,6 +947,16 @@ pub(super) fn trace(
     pass.set_bind_group(0, &out.composite, &[]);
     pass.set_viewport(0., 0., size.x as f32, size.y as f32, 0., 1.);
     pass.draw(0..3, 0..1);
+    #[cfg(feature = "dev-tools")]
+    {
+        let stats = scene.stats;
+        pass.on_submitted_work_done(move || {
+            let mut state = TRACES.lock().unwrap();
+            state.completed_frames += 1;
+            state.size = size.to_array();
+            state.scene = stats;
+        });
+    }
     out.rendered = true;
 }
 

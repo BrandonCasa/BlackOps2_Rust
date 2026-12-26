@@ -31,6 +31,7 @@ recipes! {
     Hatch=>("bushatch","Roof Hatch"),
     Ladder=>("busladder","Bus Ladder"),
     Lantern=>("buried_sq_oillamp","Lantern"),
+    Tpo=>("buried_sq_tpo_switch","Switch"),
     Maxis=>("buried_sq_bt_m_tower","Signal Amplifier"),
     Richtofen=>("buried_sq_bt_r_tower","Satellite Array"),
     Resonator=>("subwoofer_zm","Subsurface Resonator"),
@@ -50,6 +51,7 @@ impl Recipe {
             | Self::Ladder
             | Self::Hatch
             | Self::Lantern
+            | Self::Tpo
             | Self::Candy
             | Self::Chalk
             | Self::Booze => None,
@@ -85,12 +87,21 @@ pub(crate) struct Part {
     radius: f32,
     height: f32,
     drop: f32,
-    slot: usize,
+    pub(super) slot: usize,
     #[serde(default)]
     pub source: u32,
 }
 
 impl Part {
+    fn fits(&self, recipe: Recipe) -> bool {
+        self.recipe == recipe
+            || (recipe == Recipe::Richtofen
+                && matches!(
+                    self.model.as_str(),
+                    "p6_zm_bu_sq_antenna" | "p6_zm_bu_sq_wire_spool"
+                ))
+    }
+
     fn title(&self) -> &str {
         match self.model.as_str() {
             "t6_wpn_lmg_rpd_world" => "RPD",
@@ -120,7 +131,7 @@ pub(crate) struct Assembly {
     pub taken: BTreeSet<Recipe>,
     pub durability: f32,
     #[serde(skip)]
-    required: BTreeMap<Recipe, usize>,
+    pub(super) required: BTreeMap<Recipe, usize>,
     #[serde(skip)]
     sound: Option<Entity>,
     #[serde(skip)]
@@ -134,18 +145,19 @@ impl Assembly {
         self.attached.iter().any(|item| item.model == model)
     }
     pub fn carrying(&self, recipe: Recipe) -> bool {
-        self.held.iter().flatten().any(|item| item.recipe == recipe)
+        self.held.iter().flatten().any(|item| item.fits(recipe))
     }
     pub fn take(&mut self, recipe: Recipe) -> Option<Part> {
         self.held
             .iter_mut()
-            .find(|p| p.as_ref().is_some_and(|p| p.recipe == recipe))?
+            .find(|p| p.as_ref().is_some_and(|p| p.fits(recipe)))?
             .take()
     }
     pub fn attach(&mut self, recipe: Recipe) -> bool {
-        let Some(item) = self.take(recipe) else {
+        let Some(mut item) = self.take(recipe) else {
             return false;
         };
+        item.recipe = recipe;
         self.attached.push(item);
         if self.attached.iter().filter(|p| p.recipe == recipe).count() == self.required[&recipe] {
             self.completed.insert(recipe);
@@ -157,7 +169,7 @@ impl Assembly {
 #[derive(Component)]
 pub(super) struct Bench {
     pub recipe: Recipe,
-    result: Option<Entity>,
+    pub(super) result: Option<Entity>,
 }
 
 pub(super) struct Plugin;
@@ -184,6 +196,18 @@ impl bevy::app::Plugin for Plugin {
     }
 }
 
+impl MapId {
+    pub(crate) fn parts(self) -> Vec<Part> {
+        let source = match self {
+            Self::DieRise => include_str!("../../gameplay/dierise/parts.json"),
+            Self::TranZit => include_str!("../../gameplay/tranzit/parts.json"),
+            Self::Buried => include_str!("../../gameplay/buried/parts.json"),
+            Self::Origins => return Vec::new(),
+        };
+        serde_json::from_str(source).expect("valid part definitions")
+    }
+}
+
 fn setup(
     mut commands: Commands,
     server: Res<AssetServer>,
@@ -191,17 +215,13 @@ fn setup(
     mut session: ResMut<Session>,
     mut assembly: ResMut<Assembly>,
 ) {
-    let source = match game.map {
-        MapId::DieRise => include_str!("../../gameplay/dierise/parts.json"),
-        MapId::TranZit => include_str!("../../gameplay/tranzit/parts.json"),
-        MapId::Buried => include_str!("../../gameplay/buried/parts.json"),
-        _ => return,
-    };
-    let definitions: Vec<Part> = serde_json::from_str(source).expect("valid part definitions");
     let mut bus_locations = Vec::<Vec3>::new();
-    for part in definitions {
+    for part in game.map.parts() {
         let recipe = part.recipe;
         *assembly.required.entry(recipe).or_default() += 1;
+        if recipe != Recipe::Richtofen && part.fits(Recipe::Richtofen) {
+            *assembly.required.entry(Recipe::Richtofen).or_default() += 1;
+        }
         let target = format!("{}_{}", recipe.key(), part.model);
         let upgrade = matches!(recipe, Recipe::Hatch | Recipe::Ladder | Recipe::Plow);
         let mut candidates: Vec<_> = game
@@ -218,14 +238,18 @@ fn setup(
         let count = match (game.map, recipe) {
             (MapId::DieRise, Recipe::Keys) => 4,
             (_, Recipe::Chalk) => candidates.len(),
-            (_, Recipe::Lantern) => 0,
+            (_, Recipe::Lantern | Recipe::Tpo) => 0,
             _ => 1,
         };
         for _ in 0..count {
             if candidates.is_empty() {
                 break;
             }
-            let site = candidates.swap_remove(session.random() as usize % candidates.len());
+            let pick = candidates
+                .iter()
+                .position(|p| p.get("script_forcespawn") == "1")
+                .unwrap_or_else(|| session.random() as usize % candidates.len());
+            let site = candidates.swap_remove(pick);
             if upgrade {
                 bus_locations.push(site.pose.translation);
             }
@@ -336,7 +360,7 @@ fn refresh(assembly: Res<Assembly>, mut benches: Query<(&Bench, &mut UseSite)>) 
                 .filter(|part| part.recipe == recipe)
                 .count();
             site.hint(format!(
-                "{} • Parts {count}/{}",
+                "{} â€¢ Parts {count}/{}",
                 recipe.title(),
                 assembly.required[&recipe]
             ));

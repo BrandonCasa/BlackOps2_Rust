@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<defs>
+<linearGradient id="brass" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#e1c192"/><stop offset="0.2" stop-color="#fff2c3"/><stop offset="0.4" stop-color="#b39061"/><stop offset="0.6" stop-color="#806348"/><stop offset="0.8" stop-color="#432e26"/><stop offset="1" stop-color="#92704d"/></linearGradient>
+<linearGradient id="iron" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#d5b79c"/><stop offset="0.2" stop-color="#695858"/><stop offset="0.4" stop-color="#393036"/><stop offset="0.6" stop-color="#423539"/><stop offset="0.8" stop-color="#26222e"/><stop offset="1" stop-color="#151521"/></linearGradient>
+<linearGradient id="dark" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#86746f"/><stop offset="0.25" stop-color="#493940"/><stop offset="0.5" stop-color="#382831"/><stop offset="0.75" stop-color="#171722"/><stop offset="1" stop-color="#100e16"/></linearGradient>
+<linearGradient id="rose" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#f7ded1"/><stop offset="0.25" stop-color="#cda992"/><stop offset="0.5" stop-color="#a67864"/><stop offset="0.75" stop-color="#704b3d"/><stop offset="1" stop-color="#432c2b"/></linearGradient>
+<linearGradient id="shaft" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#392b2d"/><stop offset="0.2" stop-color="#705856"/><stop offset="0.4" stop-color="#b7a997"/><stop offset="0.6" stop-color="#f3dbb1"/><stop offset="0.8" stop-color="#9e8771"/><stop offset="1" stop-color="#412e2d"/></linearGradient>
+</defs>
+<g transform="matrix(1.012 0 0 1.013 -0.394 -0.306)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M2 37Q3 28 19 20L22 14Q28 9 37 10L46 4Q56 1 59 14L55 22Q65 33 62 42L47 55Q37 63 22 58Q-1 49 2 37Z" fill="url(#dark)" stroke="#120e11" stroke-width="2.65"/>
+<path d="M31 14L47 5Q55 4 58 15L50 25 35 21Z" fill="url(#iron)" stroke="#120e11" stroke-width="1.35"/>
+<path d="M39 15L48 8 54 14 47 20Z" fill="url(#rose)" stroke="#120e11" stroke-width="1.35"/>
+<ellipse cx="32" cy="34" rx="13.77" ry="8.7" fill="url(#brass)" stroke="#120e11" stroke-width="1.9"/>
+<path d="M22 19L42 18 41 36Q35 42 24 37Z" fill="url(#shaft)" stroke="#120e11" stroke-width="1.35"/>
+<path d="M25 21L32 19 31 38 25 35Z" fill="url(#dark)" opacity="0.9"/>
+<ellipse cx="32" cy="18.9" rx="12.6" ry="6.73" fill="url(#rose)" stroke="#120e11" stroke-width="1.72"/>
+<ellipse cx="32" cy="18.7" rx="6.13" ry="3.15" fill="url(#dark)" stroke="#786052" stroke-width="1.02"/>
+<path d="M30 16L27 19 30 21M36 17L38 19" fill="none" stroke="#d6b78a" stroke-width="0.91"/>
+<path d="M20 22C-6 35 4 50 27 55Q42 58 57 42" fill="none" stroke="#120e11" stroke-width="4.8"/>
+<path d="M20 22C-6 35 4 50 27 55Q42 58 57 42" fill="none" stroke="#e1bc90" stroke-width="2.77"/>
+<path d="M20 22C-6 35 4 50 27 55Q42 58 57 42" fill="none" stroke="#fff5ce" stroke-width="1.11" opacity="0.86"/>
+<path d="M18 26Q7 38 24 43Q45 50 56 44Q66 39 49 23" fill="none" stroke="#120e11" stroke-width="4.8"/>
+<path d="M18 26Q7 38 24 43Q45 50 56 44Q66 39 49 23" fill="none" stroke="#e1bc90" stroke-width="2.77"/>
+<path d="M18 26Q7 38 24 43Q45 50 56 44Q66 39 49 23" fill="none" stroke="#fff5ce" stroke-width="1.11" opacity="0.86"/>
+<path d="M20 24Q-4 40 31 54Q41 58 55 49" fill="none" stroke="#120e11" stroke-width="4.8"/>
+<path d="M20 24Q-4 40 31 54Q41 58 55 49" fill="none" stroke="#d6b78a" stroke-width="2.77"/>
+<path d="M20 24Q-4 40 31 54Q41 58 55 49" fill="none" stroke="#fff5ce" stroke-width="1.11" opacity="0.86"/>
+<path d="M46 27Q54 43 34 55" fill="none" stroke="#120e11" stroke-width="4.8"/>
+<path d="M46 27Q54 43 34 55" fill="none" stroke="#e1bc90" stroke-width="2.77"/>
+<path d="M46 27Q54 43 34 55" fill="none" stroke="#fff5ce" stroke-width="1.11" opacity="0.86"/>
+<path d="M40 25L39 35M23 35L26 37M45 12L50 14" fill="none" stroke="#fff5ce" stroke-width="1.19"/>
+<path d="M34 26L34 32M48 8L52 10M22 16L27 14M33 23L40 21" fill="none" stroke="#ffffef" stroke-width="0.61" opacity="0.72"/>
+<path d="M40 16L42 17M37 34L38 30M48 13L46 15M16 29L15 32" fill="none" stroke="#332629" stroke-width="0.72" opacity="0.67"/>
+</g>
+</svg>

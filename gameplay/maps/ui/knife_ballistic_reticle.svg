@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<g transform="matrix(1 0 0 1 -0.04 0.03)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 31.48H24.5M39 31.48H59" fill="none" stroke="#000000" stroke-width="4.68" opacity="0.12" stroke-linecap="butt" stroke-linejoin="miter"/>
+<path d="M5 31.48H24.5M39 31.48H59" fill="none" stroke="#000000" stroke-width="2.9" opacity="0.33" stroke-linecap="butt" stroke-linejoin="miter"/>
+<path d="M5 31.48H24.5M39 31.48H59" fill="none" stroke="#aeaead" stroke-width="1.08" opacity="0.92" stroke-linecap="butt" stroke-linejoin="miter"/>
+<path d="M5 30.47H24M39.5 30.47H59" fill="none" stroke="#545454" stroke-width="1.01" opacity="0.89" stroke-linecap="butt" stroke-linejoin="miter"/>
+<path d="M27.9 25Q21.2 31.4 27.9 38M35.7 25Q42.7 31.4 35.7 38" fill="none" stroke="#000000" stroke-width="4.63" opacity="0.12" stroke-linecap="butt" stroke-linejoin="miter"/>
+<path d="M27.9 25Q21.2 31.4 27.9 38M35.7 25Q42.7 31.4 35.7 38" fill="none" stroke="#000000" stroke-width="2.85" opacity="0.33" stroke-linecap="butt" stroke-linejoin="miter"/>
+<path d="M27.9 25Q21.2 31.4 27.9 38M35.7 25Q42.7 31.4 35.7 38" fill="none" stroke="#d6d6d6" stroke-width="1.03" stroke-linecap="butt" stroke-linejoin="miter"/>
+<ellipse cx="31.65" cy="31.14" rx="2.54" ry="2.54" fill="#000000" opacity="0.43"/>
+<ellipse cx="31.65" cy="31.14" rx="1.27" ry="1.27" fill="#aaaaaa"/>
+<ellipse cx="31.65" cy="31.1" rx="0.75" ry="0.75" fill="#efefef"/>
+</g>
+</svg>

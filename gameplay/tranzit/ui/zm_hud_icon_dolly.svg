@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<defs>
+<linearGradient id="steel" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#ffefd0"/><stop offset="0.2" stop-color="#c5aa8a"/><stop offset="0.4" stop-color="#6a5a58"/><stop offset="0.6" stop-color="#3d3742"/><stop offset="0.8" stop-color="#434755"/><stop offset="1" stop-color="#7d8080"/></linearGradient>
+<linearGradient id="bone" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#fffff3"/><stop offset="0.25" stop-color="#fae8c9"/><stop offset="0.5" stop-color="#d5bd9c"/><stop offset="0.75" stop-color="#9a856c"/><stop offset="1" stop-color="#776460"/></linearGradient>
+<linearGradient id="iron" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#d5b79c"/><stop offset="0.2" stop-color="#695858"/><stop offset="0.4" stop-color="#393036"/><stop offset="0.6" stop-color="#423539"/><stop offset="0.8" stop-color="#26222e"/><stop offset="1" stop-color="#151521"/></linearGradient>
+<linearGradient id="dark" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#86746f"/><stop offset="0.25" stop-color="#493940"/><stop offset="0.5" stop-color="#382831"/><stop offset="0.75" stop-color="#171722"/><stop offset="1" stop-color="#100e16"/></linearGradient>
+</defs>
+<g transform="matrix(0.943 0 0 1.002 3.244 -1.124)" stroke-linecap="round" stroke-linejoin="round">
+<g transform="translate(19 1)">
+<path d="M0 48L0 6Q2 -1 7 0Q11 1 11 7L11 47 8 47 8 8Q8 2 5 3Q3 4 3 8L3 50Z" fill="url(#dark)" stroke="#120e11" stroke-width="2.15"/>
+<path d="M.9 46L1 7Q1 2 5 1M9 6L9 42" fill="none" stroke="#786052" stroke-width="1.1"/>
+<path d="M1 10L1 29M3 3L5 2M10 21L10 28" fill="none" stroke="#ffffef" stroke-width="0.61" opacity="0.72"/>
+</g>
+<path d="M20 42L38 49 46 57 41 63 20 50Z" fill="url(#bone)" stroke="#120e11" stroke-width="2.42"/>
+<path d="M23 46L37 51 44 57 41 61 23 49Z" fill="#fff5ce" opacity="0.66"/>
+<path d="M21 44L37 51 36 54 21 48Z" fill="url(#iron)" stroke="#120e11" stroke-width="1.35"/>
+<path d="M22 44L36 50" fill="none" stroke="#fff5ce" stroke-width="1.1"/>
+<g transform="translate(21 11)">
+<path d="M0 0L16 4v3L0 3Z" fill="url(#steel)" stroke="#120e11" stroke-width="1.35"/>
+<path d="M1 1L12 4" fill="none" stroke="#fff5ce" stroke-width="1" opacity="0.79"/>
+</g>
+<g transform="translate(27 27)">
+<path d="M0 0L13 6v3L0 3Z" fill="url(#steel)" stroke="#120e11" stroke-width="1.35"/>
+<path d="M1 1L12 6" fill="none" stroke="#fff5ce" stroke-width="1" opacity="0.79"/>
+</g>
+<g transform="translate(27 33)">
+<path d="M0 0L13 7v3L0 3Z" fill="url(#steel)" stroke="#120e11" stroke-width="1.35"/>
+<path d="M1 1L12 7" fill="none" stroke="#fff5ce" stroke-width="1" opacity="0.79"/>
+</g>
+<g transform="translate(21 39)">
+<path d="M0 0L13 8v3L0 3Z" fill="url(#steel)" stroke="#120e11" stroke-width="1.35"/>
+<path d="M1 1L12 8" fill="none" stroke="#fff5ce" stroke-width="1" opacity="0.79"/>
+</g>
+<g transform="translate(34.3 3)">
+<path d="M0 48L0 6Q2 -1 7 0Q11 1 11 7L11 47 8 47 8 8Q8 2 5 3Q3 4 3 8L3 50Z" fill="url(#dark)" stroke="#120e11" stroke-width="2.15"/>
+<path d="M.9 46L1 7Q1 2 5 1M9 6L9 42" fill="none" stroke="#786052" stroke-width="1.1"/>
+<path d="M1 10L1 29M3 3L5 2M10 21L10 28" fill="none" stroke="#ffffef" stroke-width="0.61" opacity="0.72"/>
+</g>
+<path d="M34 40L36 41 36 61 33 60Z" fill="url(#iron)" stroke="#332629" stroke-width="0.83"/>
+<path d="M34 7L34 58M21 13L21 42" fill="none" stroke="#d6b78a" stroke-width="0.79"/>
+<path d="M37 58L41 61 45 57" fill="none" stroke="#fff5ce" stroke-width="1.03"/>
+<ellipse cx="35" cy="55" rx="0.91" ry="0.91" fill="url(#iron)" stroke="#120e11" stroke-width="0.68"/><path d="M34.6178 55.3276l0.8463 -0.7735" fill="none" stroke="#d6b78a" stroke-width="0.62"/>
+<ellipse cx="22" cy="41" rx="0.88" ry="0.88" fill="url(#iron)" stroke="#120e11" stroke-width="0.68"/><path d="M21.6304 41.3168l0.8184 -0.748" fill="none" stroke="#d6b78a" stroke-width="0.62"/>
+<path d="M22 48L28 52M39 55L41 56M34 23L36 24M32 31L34 31" fill="none" stroke="#332629" stroke-width="0.72" opacity="0.67"/>
+</g>
+</svg>

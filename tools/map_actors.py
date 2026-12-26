@@ -53,13 +53,19 @@ def prop_bindings(models, clips):
         "p6_anim_zm_hr_elevator_common": "v_zombie_elevator_",
         "p6_anim_zm_hr_elevator_freight": "v_zombie_elevator_",
         "veh_t6_civ_bus_zombie": "v_zombie_bus_",
+        "p6_anim_zm_bus_driver": "ai_zombie_bus_driver_",
+        "fxanim_zom_bus_interior_mod": "fxanim_zom_bus_interior_",
         "p6_anim_zm_buildable_turbine": "o_zombie_buildable_turbine_",
         "p6_anim_zm_buildable_tramplesteam": "o_zombie_buildable_tramplesteam_",
         "p6_anim_zm_bu_cell_door": "o_zombie_sloth_",
         "p6_anim_zm_bu_maze_switch": "o_zombie_maze_switch_",
+        "c_zom_zombie_buried_ghost_woman_fb": "ai_zombie_ghost_",
         "t6_wpn_zmb_monkey_bomb_world": "o_monkey_bomb_",
+        "t6_wpn_zmb_chopper": "o_zmb_chopper_slice_",
     }
     for model in models:
+        if model.startswith("fxanim_") and model.endswith("_mod"):
+            prefixes[model] = model.removesuffix("_mod") + "_"
         if model.startswith("p6_anim_zm_barricade_board_"):
             prefixes[model] = "o_zombie_bus_board_" if "_bus_" in model else "o_zombie_board_"
     return {model: sorted(c for c in clips if c.startswith(prefix))

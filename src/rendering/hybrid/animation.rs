@@ -160,6 +160,15 @@ pub(super) struct AnimatedBlas {
     poses: HashMap<(BufferId, usize), CachedPose>,
     pub(super) instances: Vec<(Blas, Mat4, Arc<[MaterialKey]>, Arc<[Vec<u32>]>)>,
     pub(super) changed: bool,
+    #[cfg(feature = "dev-tools")]
+    pub(super) skinned_count: usize,
+}
+
+#[cfg(feature = "dev-tools")]
+impl AnimatedBlas {
+    pub(super) fn blas_count(&self) -> usize {
+        self.poses.len()
+    }
 }
 
 fn extract(
@@ -204,8 +213,14 @@ pub(super) fn build(
         poses,
         instances,
         changed,
+        #[cfg(feature = "dev-tools")]
+        skinned_count,
     } = &mut *scene;
     *changed = false;
+    #[cfg(feature = "dev-tools")]
+    {
+        *skinned_count = 0;
+    }
     let limits = context.render_device().limits();
     let mut count = 0;
     let mut pending = Vec::new();
@@ -235,6 +250,10 @@ pub(super) fn build(
                 AccelerationStructureFlags::PREFER_FAST_TRACE,
             )
         } else {
+            #[cfg(feature = "dev-tools")]
+            {
+                *skinned_count += 1;
+            }
             (
                 skin.vertices.id(),
                 skin.pose_revision,

@@ -255,6 +255,15 @@ fn native_bounds(
 }
 
 #[derive(Component)]
+pub(crate) struct ScriptRate(pub f32);
+
+impl ScriptRate {
+    fn scale(rate: Option<&Self>) -> f32 {
+        rate.map_or(1., |rate| rate.0.clamp(0.01, 4.))
+    }
+}
+
+#[derive(Component)]
 #[require(
     RigidBody::Kinematic,
     CustomPositionIntegration,
@@ -366,7 +375,7 @@ impl Zombie {
             eye_spawn: eyes::EyeSpawn::Ordinary,
         }
     }
-    fn scripted_motion(&self) -> bool {
+    pub(crate) fn scripted_motion(&self) -> bool {
         self.traversal.is_some() || self.tear.is_some() || self.barrier_action.is_some()
     }
     pub(crate) fn needs_reroute(&mut self, before: Vec3, after: Vec3, dt: f32) -> bool {
@@ -649,7 +658,9 @@ impl Zombie {
         game.content.animations.get(index)
     }
     fn animation_name<'a>(&'a self, enemy: &'a EnemyDefinition) -> Option<&'a str> {
-        if let Some(name) = self.tank_animation.as_deref() {
+        if self.action == EnemyAnimation::Attack && enemy.family == "ghost" {
+            Some("ai_zombie_ghost_pointdrain")
+        } else if let Some(name) = self.tank_animation.as_deref() {
             Some(name)
         } else if matches!(self.action, EnemyAnimation::Traverse | EnemyAnimation::Tear) {
             self.traversal_clip.as_deref()
@@ -1110,6 +1121,7 @@ pub(crate) fn lifecycle(
             Has<ActorReady>,
             &mut crate::combat_effects::Wounds,
             &crate::lures::LureTarget,
+            Option<&ScriptRate>,
         ),
         (
             Without<Player>,
@@ -1148,9 +1160,19 @@ pub(crate) fn lifecycle(
     let sight_filter = crate::environment::solids(&sensors);
     let mut actor_filter = crate::environment::actor_solids(&sensors);
     let mut previous_body = None;
-    for (entity, mut zombie, mut transform, shape, vitality, ready, mut wounds, lure_target) in
-        &mut enemies
+    for (
+        entity,
+        mut zombie,
+        mut transform,
+        shape,
+        vitality,
+        ready,
+        mut wounds,
+        lure_target,
+        rate,
+    ) in &mut enemies
     {
+        let dt = dt * ScriptRate::scale(rate);
         let Some(enemy) = definition
             .content
             .enemies
@@ -1539,13 +1561,14 @@ pub(crate) fn lifecycle(
             continue;
         }
         let entrance = zombie.source_entrance.clone();
-        let lure = entrance.is_none().then_some(lure_target.0).flatten();
+        let ghost = enemy.family == "ghost";
+        let lure = (!ghost && entrance.is_none()).then_some(lure_target.0).flatten();
         if zombie.lure != lure.map(|l| l.bomb) {
             zombie.lure = lure.map(|l| l.bomb);
             zombie.navigation = 0.;
             zombie.transition(EnemyAnimation::Idle);
         }
-        let assigned = (lure.is_none() && entrance.is_none())
+        let assigned = (!ghost && lure.is_none() && entrance.is_none())
             .then(|| goals.get(entity).ok())
             .flatten();
         let goal = assigned.map(|(goal, _)| goal);
@@ -1585,6 +1608,22 @@ pub(crate) fn lifecycle(
             target - transform.translation
         };
         let melee_distance = melee_delta.length();
+        if ghost {
+            if !ignored && melee_distance < 60. * 0.0254 && visible(transform.translation, target) {
+                zombie.transition(EnemyAnimation::Attack);
+                transform.rotation = Quat::from_rotation_y((-melee_delta.z).atan2(melee_delta.x));
+                zombie.velocity = Vec3::ZERO;
+                continue;
+            }
+            if zombie.action == EnemyAnimation::Attack {
+                zombie.transition(EnemyAnimation::Idle);
+            }
+            zombie.gait = if melee_distance > 144. * 0.0254 {
+                crate::rounds::Gait::Run
+            } else {
+                crate::rounds::Gait::Walk
+            };
+        }
         let stop_check = zombie.combat_clip(enemy).is_some_and(|clip| {
             clip.stops.iter().any(|time| {
                 *time > zombie.elapsed - dt * wounds.movement_scale() && *time <= zombie.elapsed
@@ -1602,7 +1641,8 @@ pub(crate) fn lifecycle(
         {
             zombie.transition(EnemyAnimation::Idle);
         }
-        if lure.is_none()
+        if !ghost
+            && lure.is_none()
             && entrance.is_none()
             && !wounds.melee_disabled()
             && !ignored
@@ -2743,6 +2783,7 @@ fn animate(
         &crate::combat_effects::Wounds,
         Has<ragdoll::PhysicalRagdoll>,
         Option<Ref<ClientRagdollRequested>>,
+        Option<&ScriptRate>,
     )>,
     panzers: Query<&crate::panzer::Panzer>,
     mut assets: crate::animation::ClipAssets,
@@ -2758,7 +2799,7 @@ fn animate(
         if !rig.ready || !rig.attached {
             continue;
         }
-        let Ok((zombie, wounds, physical, requested)) = enemies.get(rig.owner) else {
+        let Ok((zombie, wounds, physical, requested, rate)) = enemies.get(rig.owner) else {
             continue;
         };
         if physical
@@ -2811,7 +2852,7 @@ fn animate(
         let rate = if panzer.is_some() || wounds.shattered {
             1.
         } else {
-            wounds.movement_scale()
+            wounds.movement_scale() * ScriptRate::scale(rate)
         };
         let blend = if rig.presentation.0 == "actor.c_zom_mech_claw"
             && name == "ai_zombie_mech_grapple_arm_open_idle"

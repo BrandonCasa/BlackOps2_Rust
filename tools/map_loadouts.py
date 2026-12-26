@@ -179,7 +179,7 @@ def enemies(level):
 ACTIONS = {
     "idle": "idleAnim", "idle_empty": "emptyIdleAnim", "last_shot": "lastShotAnim",
     "rechamber": "rechamberAnim", "ads_fire": "adsFireAnim", "ads_last_shot": "adsLastShotAnim",
-    "ads_rechamber": "adsRechamberAnim", "prime": "pullbackAnim", "fire": "fireAnim",
+    "ads_rechamber": "adsRechamberAnim", "prime": "holdFireAnim", "fire": "fireAnim",
     "reload": "reloadAnim", "reload_empty": "reloadEmptyAnim", "reload_start": "reloadStartAnim",
     "reload_end": "reloadEndAnim", "equip": "raiseAnim", "unequip": "dropAnim",
     "melee": "meleeAnim", "sprint_enter": "sprintInAnim", "sprint_loop": "sprintLoopAnim",
@@ -191,6 +191,27 @@ for suffix, empty in (("", ""), ("_empty", "Empty")):
         ACTIONS["prone_" + key + suffix] = f"crawl{empty}{direction}Anim"
     for key, direction in (("enter", "in"), ("loop", "loop"), ("leave", "out")):
         ACTIONS["dive_" + key + suffix] = "dtp" + suffix + "_" + direction
+
+
+def emp_grenade(info, template):
+    # Material indices match the engine's collision surface table.
+    surfaces = ("Default Bark Brick Carpet Cloth Concrete Dirt Flesh Foliage Glass Grass Gravel Ice "
+                "Metal Mud Paper Plaster Rock Sand Snow Water Wood Asphalt Ceramic Plastic Rubber "
+                "Cushion Fruit PaintedMetal RiotShield Slush Player").split()
+
+    def bounce(axis):
+        return [float(info.get(axis + name + "Bounce") or 0.) for name in surfaces]
+
+    return dict(
+        slot="tactical", initial=int(info["clipSize"]), capacity=int(info["maxAmmo"]), round_award=0,
+        prime_seconds=float(info["holdFireTime"]), throw_seconds=float(info["fireTime"]),
+        release_delay=float(info["fireDelay"]), fuse_seconds=float(info["fuseTime"]),
+        speed=float(info["projectileSpeed"]) * INCH, up_speed=float(info["projectileSpeedUp"]) * INCH,
+        radius=float(info["explosionRadius"]) * INCH, inner_radius=0.,
+        inner_damage=int(info["explosionInnerDamage"]), outer_damage=int(info["explosionOuterDamage"]),
+        tangent_bounce=bounce("parallel"), normal_bounce=bounce("perpendicular"),
+        collision_radius=template["throwable"]["collision_radius"],
+        cook_in_hand=info.get("cookOffHold") == "1", sticky=False)
 
 
 def weapon_mechanics(info, spec, mechanics, reserve, penetration, impacts):
@@ -281,6 +302,10 @@ def weapons(level):
         mechanics = weapon.setdefault("mechanics", {})
         if name not in templates:
             weapon_mechanics(info, spec, mechanics, starting, penetration, impacts)
+        if name == "emp_grenade_zm":
+            frag = templates["frag_grenade_zm"]
+            mechanics["projectile_clipmask"] = frag["mechanics"]["projectile_clipmask"]
+            weapon["throwable"] = emp_grenade(info, frag)
         upgrade = level.rules["weapons"].get(name, {}).get("upgrade")
         dual = info.get("DualWieldWeapon")
         damage = int(spec["damage"]["max"])
@@ -312,6 +337,8 @@ def weapons(level):
         presentation = dict(id=gun, scene=source["scene"], sounds=[], animations=[])
         for action, field in ACTIONS.items():
             clip = info.get(field, "").lower()
+            if action == "prime" and not clip:
+                clip = info.get("pullbackAnim", "").lower()
             path = source["clip_bindings"].get(clip) or hands.get(clip)
             if not path or clip not in clips or not clips[clip]["frames"]:
                 continue

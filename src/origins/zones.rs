@@ -146,6 +146,7 @@ pub(crate) fn bind(
                     id: entity.id,
                     pose: entity.pose()?,
                     fields: entity.source(),
+                    collider: None,
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -183,6 +184,36 @@ pub(crate) fn bind(
         serde_json::from_slice(clip).map_err(|e| format!("Invalid external clipmap: {e}"))?;
     let hulls: BTreeMap<String, Hull> =
         serde_json::from_slice(hulls).map_err(|e| format!("Invalid external brush hulls: {e}"))?;
+    // Scripted zones and mover clips share the same model-space brushes.
+    for site in &mut game.sites {
+        let Some(model) = site.fields.get("model").and_then(|v| v.strip_prefix('*')) else {
+            continue;
+        };
+        let index = model
+            .parse::<usize>()
+            .map_err(|_| format!("invalid site model {model}"))?;
+        let Some(model) = clip.cmodels.get(index) else {
+            return Err(format!("missing site model {index}"));
+        };
+        let mut pieces = Vec::with_capacity(model.brushes.len());
+        for brush in &model.brushes {
+            let hull = hulls
+                .get(&brush.to_string())
+                .ok_or_else(|| format!("missing site hull {brush}"))?;
+            let vertices: Vec<_> = hull
+                .vertices
+                .iter()
+                .copied()
+                .map(Vec3::from_array)
+                .collect();
+            if let Some(shape) = avian3d::prelude::Collider::convex_hull(&vertices) {
+                pieces.push((Vec3::ZERO, Quat::IDENTITY, shape));
+            }
+        }
+        if !pieces.is_empty() {
+            site.collider = Some(avian3d::prelude::Collider::compound(pieces));
+        }
+    }
     let mut triggers = Vec::new();
     let mut ownership = Vec::new();
     let mut volumes = Vec::new();

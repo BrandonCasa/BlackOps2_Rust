@@ -14,7 +14,7 @@ use bevy::prelude::*;
 #[derive(Component)]
 pub struct Usable {
     pub source: InteractionPlacement,
-    door_triggers: Vec<String>,
+    pub(crate) door_triggers: Vec<String>,
 }
 #[derive(Resource, Default)]
 pub struct InteractionFocus {
@@ -1013,14 +1013,18 @@ pub(crate) fn interact(
     focus.progress = 0.;
 
     let result = session.purchase(cost, || {
-        if weapon.mine.is_some() {
-            mines.receive(weapon)?;
-        } else if weapon.throwable.is_some() {
-            let result = if weapon
-                .throwable
-                .as_ref()
-                .is_some_and(|t| t.slot == crate::equipment::ThrowableSlot::Tactical)
+        if weapon.melee_upgrade() {
+            if inventory
+                .melee_definition(&definition.content.weapons)
+                .is_some_and(|w| w.damage >= weapon.damage)
             {
+                return Err(InteractionRejection::Unavailable);
+            }
+            inventory.set_melee_override(Some(weapon.id.clone()));
+        } else if weapon.mine.is_some() {
+            mines.receive(weapon)?;
+        } else if weapon.throwable.is_some() || weapon.tactical() {
+            let result = if weapon.tactical() {
                 tactical.receive(weapon)
             } else {
                 grenades.receive(weapon)

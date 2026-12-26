@@ -1,5 +1,5 @@
 use super::native::{self, Canvas, NativeText, SafeAnchor, rect};
-use crate::{GameState, assets::GameDefinition, gameplay::Session, player::Player};
+use crate::{GameState, assets::GameDefinition, gameplay::Session, maps::MapId, player::Player};
 use bevy::prelude::*;
 
 #[derive(Component)]
@@ -108,6 +108,7 @@ impl Plugin for OriginsHudPlugin {
                 .chain(),
         );
         super::scoreboard::install(app);
+        super::victis::install(app);
         super::widgets::install(app);
     }
 }
@@ -193,16 +194,40 @@ fn setup(
                 SafeAnchor::right(1152.),
                 rect(1152., 577., 128., 128.),
             ));
+            let dial = match game.map {
+                MapId::Origins | MapId::Buried => {
+                    let (bar, dial) = if game.map == MapId::Buried {
+                        ("hud_buried_dpad_bar", "hud_buried_dpad")
+                    } else {
+                        ("hud_tomb_dpad_bar", "hud_tomb_dpad")
+                    };
+                    parent.spawn((
+                        native::image(&game, &server, bar),
+                        SafeAnchor::right(960.),
+                        rect(960., 673., 256., 16.),
+                    ));
+                    dial
+                }
+                MapId::TranZit | MapId::DieRise => {
+                    parent.spawn((
+                        ImageNode {
+                            color: Color::linear_rgba(0.27, 0.002, 0.001, 0.9),
+                            ..native::image(&game, &server, "hud_dpad_blood")
+                        },
+                        SafeAnchor::right(942.),
+                        rect(942., 577., 256., 128.),
+                    ));
+                    "lui_dpad_circle"
+                }
+            };
             parent.spawn((
-                native::image(&game, &server, "hud_tomb_dpad_bar"),
-                SafeAnchor::right(960.),
-                rect(960., 673., 256., 16.),
-            ));
-            parent.spawn((
-                native::image(&game, &server, "hud_tomb_dpad"),
+                native::image(&game, &server, dial),
                 SafeAnchor::right(1152.),
                 rect(1152., 577., 128., 128.),
             ));
+            if game.map != MapId::Origins {
+                super::victis::equipment(parent, &game, &server);
+            }
             parent.spawn((
                 PerkRow,
                 SafeAnchor::left(10.),
@@ -255,6 +280,9 @@ fn setup(
                 ("helmet", "zom_hud_helmet_gold", 1250., 555., 30., 30.),
                 ("tablet", "zm_hud_icon_oneinch_dirty", 0., 574., 50., 50.),
             ] {
+                if game.map != MapId::Origins && !matches!(key, "lethal" | "tactical" | "mine") {
+                    continue;
+                }
                 let count = match key {
                     "lethal" => 4,
                     "tactical" => 3,
@@ -411,7 +439,12 @@ fn update(
             }
             Field::Points => session.points.to_string(),
             Field::Character => {
-                ["Dempsey", "Nikolai", "Richtofen", "Takeo"][session.character.min(3)].into()
+                let names = if game.map == MapId::Origins {
+                    ["Dempsey", "Nikolai", "Richtofen", "Takeo"]
+                } else {
+                    ["Marlton", "Misty", "Russman", "Stuhlinger"]
+                };
+                names[session.character.min(3)].into()
             }
             Field::Weapon => weapon.map_or("", |w| w.name.as_str()).to_uppercase(),
             Field::Prompt => {
@@ -482,14 +515,11 @@ fn update(
             ),
             "tactical" => (
                 tactical.0.is_some(),
-                if tactical
-                    .0
-                    .as_ref()
-                    .is_some_and(|t| t.definition.0.contains("beacon"))
-                {
-                    "hud_homing_beacon"
-                } else {
-                    "hud_cymbal_monkey"
+                match tactical.0.as_ref().map(|t| t.definition.0.as_str()) {
+                    Some("weapon.emp_grenade_zm") => "hud_empgrenade_32",
+                    Some("weapon.time_bomb_zm") => "zm_hud_icon_time_bomb",
+                    Some(id) if id.contains("beacon") => "hud_homing_beacon",
+                    _ => "hud_cymbal_monkey",
                 },
             ),
             "mine" => (mines.definition.is_some(), "hud_claymore_32"),
@@ -607,7 +637,10 @@ fn icons(
     effects: Res<crate::powerups::PowerupEffects>,
     time: Res<Time>,
     mut powerups: Query<(&Powerup, &mut Visibility, &mut ImageNode, &mut Node)>,
-    mut digits: Query<(&AmmoDigit, &mut ImageNode), Without<Powerup>>,
+    mut digits: Query<
+        (&AmmoDigit, Option<&mut ImageNode>, Option<&mut NativeText>),
+        Without<Powerup>,
+    >,
 ) {
     if **state != GameState::Playing {
         return;
@@ -677,24 +710,31 @@ fn icons(
                     if c == '/' {
                         small = false;
                     }
-                    let (name, width) = match c {
-                        '/' => ("hud_tomb_zom_num_slash".into(), 24.),
-                        '|' => ("hud_tomb_zom_num_line".into(), 32.),
-                        _ => (
-                            format!("hud_tomb_zom_num_{c}"),
-                            if stock { 24. } else { 32. },
-                        ),
-                    };
-                    parent.spawn((
-                        AmmoDigit(!stock && c != '|'),
-                        native::image(&game, &server, &name),
-                        rect(
-                            x - width,
-                            if stock { 53. } else { 41. },
-                            width,
-                            if stock { 48. } else { 64. },
-                        ),
-                    ));
+                    let width = if stock { 24. } else { 32. };
+                    let node = rect(x - width, if stock { 53. } else { 41. }, width, width * 2.);
+                    let mut digit = parent.spawn((AmmoDigit(!stock && c != '|'), node));
+                    if matches!(game.map, MapId::TranZit | MapId::DieRise) {
+                        digit.insert(NativeText {
+                            style: "extraBig",
+                            ..NativeText::new(c.to_string(), width * 1.75).centered()
+                        });
+                    } else {
+                        let family = if game.map == MapId::Buried {
+                            "buried"
+                        } else {
+                            "tomb"
+                        };
+                        let suffix = match c {
+                            '/' => "slash".to_owned(),
+                            '|' => "line".to_owned(),
+                            _ => c.to_string(),
+                        };
+                        digit.insert(native::image(
+                            &game,
+                            &server,
+                            &format!("hud_{family}_zom_num_{suffix}"),
+                        ));
+                    }
                     x -= if stock { 16.5 } else { 22. };
                 }
             } else if round.is_some() && display_round <= 10 {
@@ -703,8 +743,13 @@ fn icons(
                     .enumerate()
                     .filter(|(_, count)| *count > 0)
                 {
+                    let family = if game.map == MapId::Origins {
+                        "chalkmarks_hellcatraz"
+                    } else {
+                        "chalkmarks"
+                    };
                     parent.spawn((
-                        native::image(&game, &server, &format!("chalkmarks_hellcatraz_{count}")),
+                        native::image(&game, &server, &format!("{family}_{count}")),
                         rect(index as f32 * 96., 0., 96., 96.),
                     ));
                 }
@@ -778,13 +823,21 @@ fn icons(
                 <= d.magazine as f32 * d.hud.as_ref().map_or(0.25, |h| h.low_ammo_fraction)
         })
     });
-    for (digit, mut image) in &mut digits {
+    for (digit, image, label) in &mut digits {
         let red = if digit.0 && low {
             1. - (time.elapsed_secs() % 1. - 0.5).abs() * 2.
         } else {
             0.
         };
-        image.color = Color::linear_rgb(1., 1. - red, 1. - red);
+        let color = Color::linear_rgb(1., 1. - red, 1. - red);
+        if let Some(mut image) = image {
+            image.color = color;
+        }
+        if let Some(mut label) = label
+            && label.color != color
+        {
+            label.color = color;
+        }
     }
 }
 
@@ -1089,10 +1142,12 @@ fn powerup_notices(
 fn visibility(
     state: Res<State<GameState>>,
     input: Res<crate::input::GameInput>,
+    power: Option<Res<crate::maps::Power>>,
     mut roots: Query<&mut Visibility, With<HudRoot>>,
 ) {
+    let jammed = power.is_some_and(|power| power.jammed > 0.);
     for mut visible in &mut roots {
-        *visible = if **state == GameState::Playing && !input.scoreboard {
+        *visible = if **state == GameState::Playing && !input.scoreboard && !jammed {
             Visibility::Inherited
         } else {
             Visibility::Hidden

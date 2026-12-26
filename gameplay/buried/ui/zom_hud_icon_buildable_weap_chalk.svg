@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<defs>
+<linearGradient id="bone" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#fffff3"/><stop offset="0.25" stop-color="#fae8c9"/><stop offset="0.5" stop-color="#d5bd9c"/><stop offset="0.75" stop-color="#9a856c"/><stop offset="1" stop-color="#776460"/></linearGradient>
+<linearGradient id="dark" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#86746f"/><stop offset="0.25" stop-color="#493940"/><stop offset="0.5" stop-color="#382831"/><stop offset="0.75" stop-color="#171722"/><stop offset="1" stop-color="#100e16"/></linearGradient>
+</defs>
+<g transform="matrix(0.983 0 0 0.985 0.664 0.9)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M8 28L9 24 12 18Q13 16 17 17L47 31Q54 37 49 44L43 47 10 33Z" fill="url(#dark)" stroke="#120e11" stroke-width="2.65"/>
+<path d="M9 28L10 24 13 18Q15 16 18 18L47 31 50 39 45 46 41 46 10 32Z" fill="url(#bone)" stroke="#120e11" stroke-width="1.35"/>
+<path d="M9 28L12 20 16 18 48 33 45 35 42 39 41 44Z" fill="#f3f5f3"/>
+<path d="M12 24L15 18 45 32 42 36Z" fill="#ffffef"/>
+<path d="M9 27L42 40 49 38 45 46 41 46 10 32Z" fill="#9aa5ae" opacity="0.67"/>
+<path d="M43 36Q47 31 49 35L51 40 48 44 43 46 40 42Z" fill="#bebdb9" stroke="#786052" stroke-width="0.83"/>
+<path d="M43 42L48 36 50 40 48 44 43 45Z" fill="#91918e"/>
+<g transform="translate(42 49) rotate(12)">
+<path d="M-2 -1L0 -2 2 -1 2 1 -1 2Z" fill="#c2c1c1" stroke="#120e11" stroke-width="1.71"/>
+<path d="M-1 0L0 -1" fill="none" stroke="#ffffef" stroke-width="0.79"/>
+</g>
+<g transform="translate(49 50) rotate(47)">
+<path d="M-2 -1L0 -2 2 -1 2 1 -1 2Z" fill="#c2c1c1" stroke="#120e11" stroke-width="1.71"/>
+<path d="M-1 0L0 -1" fill="none" stroke="#ffffef" stroke-width="0.79"/>
+</g>
+<g transform="translate(55 43) rotate(82)">
+<path d="M-2 -1L0 -2 2 -1 2 1 -1 2Z" fill="#c2c1c1" stroke="#120e11" stroke-width="1.71"/>
+<path d="M-1 0L0 -1" fill="none" stroke="#ffffef" stroke-width="0.79"/>
+</g>
+<path d="M10 27L12 25M18 28L25 32M32 28L41 32M42 39L44 36" fill="none" stroke="#ffffef" stroke-width="0.61" opacity="0.72"/>
+<path d="M14 31L29 38M39 43L40 43M19 21L23 23M16 26L20 28M33 31L37 33" fill="none" stroke="#e7ebec" stroke-width="0.84"/>
+</g>
+</svg>

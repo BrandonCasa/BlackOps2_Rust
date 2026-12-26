@@ -12,6 +12,8 @@ use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
 use bevy::{ecs::query::QueryData, prelude::*, world_serialization::WorldAssetRoot};
 use std::collections::{HashSet, VecDeque};
 
+mod carpenter;
+
 #[derive(Resource, Default)]
 pub struct PowerupEffects {
     pub double_points: f32,
@@ -73,6 +75,7 @@ impl Drops {
         game: &GameDefinition,
         session: &mut Session,
         fire_sale_allowed: bool,
+        carpenter_allowed: bool,
     ) -> Option<usize> {
         for _ in 0..=game.content.powerups.len() {
             if self.cycle.is_empty() {
@@ -94,10 +97,10 @@ impl Drops {
                 self.cycle.swap(position, last);
             }
             let index = self.cycle.pop()?;
-            if PickupKind::from_id(&game.content.powerups[index].id.0) != Some(PickupKind::FireSale)
-                || fire_sale_allowed
-            {
-                return Some(index);
+            match PickupKind::from_id(&game.content.powerups[index].id.0) {
+                Some(PickupKind::FireSale) if !fire_sale_allowed => continue,
+                Some(PickupKind::Carpenter) if !carpenter_allowed => continue,
+                _ => return Some(index),
             }
         }
         None
@@ -161,7 +164,14 @@ impl Plugin for PowerupPlugin {
             .init_resource::<Drops>()
             .add_systems(
                 FixedUpdate,
-                (pickup_fx, tick_effects, tick_pickups, collect, effect_audio)
+                (
+                    pickup_fx,
+                    tick_effects,
+                    tick_pickups,
+                    collect,
+                    carpenter::repair,
+                    effect_audio,
+                )
                     .chain()
                     .in_set(GameStep::Interactions)
                     .run_if(in_state(GameState::Playing)),
@@ -247,6 +257,7 @@ fn pickup_fx(
 // share the same collection rules, even when a reward never enters the drop cycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PickupKind {
+    Carpenter,
     Nuke,
     FullAmmo,
     InstaKill,
@@ -261,6 +272,7 @@ enum PickupKind {
 impl PickupKind {
     fn from_id(id: &str) -> Option<Self> {
         Some(match id {
+            "powerup.carpenter" => Self::Carpenter,
             "powerup.nuke" => Self::Nuke,
             "powerup.full_ammo" => Self::FullAmmo,
             "powerup.insta_kill" => Self::InstaKill,
@@ -282,6 +294,7 @@ impl PickupKind {
     }
     fn callouts(self) -> (Option<&'static str>, &'static str) {
         match self {
+            Self::Carpenter => (Some("powerup_carpenter"), "carpenter"),
             Self::InstaKill => (Some("powerup_insta"), "instakill"),
             Self::FullAmmo => (Some("powerup_ammo"), "maxammo"),
             Self::DoublePoints => (None, "doublepoints"),
@@ -299,6 +312,7 @@ fn supported(definition: &PowerupDefinition) -> bool {
         Some(
             PickupKind::Nuke
                 | PickupKind::FullAmmo
+                | PickupKind::Carpenter
                 | PickupKind::InstaKill
                 | PickupKind::DoublePoints
                 | PickupKind::FireSale
@@ -425,6 +439,7 @@ fn drop_powerups(
     zones: Query<&crate::access::ZoneSensor>,
     stations: Res<crate::stations::Stations>,
     effects: Res<PowerupEffects>,
+    barriers: Res<crate::barriers::Barriers>,
 ) {
     if drops.round != session.round {
         drops.round = session.round;
@@ -486,6 +501,7 @@ fn drop_powerups(
             &definition,
             &mut session,
             stations.moves > 0 && effects.fire_sale <= 0.,
+            carpenter::available(&barriers),
         ) else {
             continue;
         };
@@ -571,6 +587,9 @@ pub(crate) fn collect(
                 continue;
             }
             match kind {
+                PickupKind::Carpenter => {
+                    carpenter::start(&mut commands, &definition, pose.translation);
+                }
                 PickupKind::RandomPerk => {
                     crate::perks::grant_random_perk(
                         &definition,

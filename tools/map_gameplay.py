@@ -131,6 +131,10 @@ class Scenario:
             if (self.root / source["scene"].split("#")[0]).is_file():
                 self.presentations[source["id"]] = source
                 self.content["powerups"].append(item)
+        self.content["powerups"].extend([
+            dict(id="powerup.random_perk", duration=0, presentation="actor.zombie_pickup_perk_bottle"),
+            dict(id="powerup.carpenter", duration=0, presentation="actor.zombie_carpenter"),
+        ])
         self.content["animations"] = [a for a in self.shared["animations"]
                                       if a["skeleton"].startswith("actor.p6_anim_zm_barricade_board_")]
 
@@ -267,6 +271,8 @@ class Scenario:
                 targets[row["target"]].append(row)
         for name, triggers in targets.items():
             primary = triggers[0]
+            if self.key == "tranzit" and primary.get("script_noteworthy") in ("local_electric_door", "electric_door"):
+                continue
             flag = primary.get("script_flag") or "door_" + name
             debris = primary["targetname"] == "zombie_debris"
             if not self.links[flag]:
@@ -314,8 +320,13 @@ class Scenario:
             target = row.get("targetname", "")
             visual = target not in ("atd2_marker_lit", "elevator_dragon_lit", "sq_lantern_symbol")
             solid = (target not in doors and target not in ("elevator_delete", "elevator_mantle",
-                     "ghost_zone_door_clip", "reactor_core_stairs_blocker", "start_platform_delayed_clip")
+                     "ghost_zone_door_clip", "reactor_core_stairs_blocker")
                      and not target.startswith("elevator_"))
+            if self.key == "tranzit" and target in (
+                    "bus_path_blocker", "bus_door_blocker", "trigger_plow", "hatch_mantle",
+                    "hatch_clip", "ladder_mantle", "plow_clip", "cow_catcher_path_blocker",
+                    "diner_hatch_mantle"):
+                solid = False
             ident = f'brush.native.{row["id"]}'
             model = self.models[index]
             box = model["bounds"]
@@ -392,15 +403,39 @@ class Scenario:
     def ui(self):
         directory = self.root / "ui"
         directory.mkdir(exist_ok=True)
+        catalog = self.content["ui_assets"]
         for row in self.shared["ui_assets"]:
             if row["path"].endswith(".svg"):
+                if row["id"].startswith(("ui.tomb_", "ui.hud_tomb_", "ui.waypoint_arrow_tomb",
+                                         "ui.zm_capture_meter_", "ui.zm_hud_icon_",
+                                         "ui.zom_hud_craftable_", "ui.chalkmarks_hellcatraz_")):
+                    continue
                 shutil.copyfile(ORIGINS / row["path"], self.root / row["path"])
             elif not (self.root / row["path"]).with_suffix(".dds").exists() and not (self.root / row["path"]).exists():
                 continue
-            self.content["ui_assets"].append(row)
-        for path in sorted((GAMEPLAY / "maps" / "ui").glob("*.svg")):
-            shutil.copyfile(path, directory / path.name)
-            self.content["ui_assets"].append(dict(id="ui." + path.stem, path="ui/" + path.name))
+            catalog.append(row)
+        for family in ("maps", self.key):
+            for path in sorted((GAMEPLAY / family / "ui").glob("*.svg")):
+                shutil.copyfile(path, directory / path.name)
+                catalog.append(dict(id="ui." + path.stem, path="ui/" + path.name))
+        catalog.append(dict(id="ui.hud_40mmgrenade", path="ui/hud_40mmgrenade_32x32.svg"))
+        loading, menu = {
+            "tranzit": ("loadscreen_transit_classic", "loadscreen_transit_classic"),
+            "dierise": ("loadscreen_dierise", "menu_zm_map_highrise_large"),
+            "buried": ("loadscreen_buried_zclassic_processing", "menu_zm_map_buried_large"),
+        }[self.key]
+        for name, image in (("loadscreen", loading), ("menu_map", menu)):
+            catalog.append(dict(id="ui." + name, path=f"images/{image}.ktx2"))
+        weapons = load(self.root / "weapons.json")
+        ids = [row["id"] for row in catalog + weapons["ui_assets"]]
+        if len(ids) != len(set(ids)):
+            raise ValueError(f"Duplicate HUD images for {self.key}")
+        required = {"ui." + row["icon"] for row in load(GAMEPLAY / self.key / "parts.json")}
+        required.update(p["icon"] for p in self.content["perks"] if p.get("icon"))
+        required.update(w["hud"][field] for w in weapons["weapons"] for field in ("center", "side")
+                        if w.get("hud") and w["hud"].get(field))
+        if missing := required.difference(ids):
+            raise ValueError(f"Missing {self.key} HUD images: {sorted(missing)}")
 
     def write(self):
         from map_loadouts import weapons, enemies

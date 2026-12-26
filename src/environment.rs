@@ -67,6 +67,7 @@ pub struct Footstep {
 #[derive(Component)]
 pub struct TerrainMotion {
     pub muddy: bool,
+    pub slick: bool,
     pub scale: f32,
     pub clock: f32,
 }
@@ -74,6 +75,7 @@ impl Default for TerrainMotion {
     fn default() -> Self {
         Self {
             muddy: false,
+            slick: false,
             scale: 1.,
             clock: 0.,
         }
@@ -108,12 +110,17 @@ impl Plugin for EnvironmentPlugin {
             .register_required_components::<Player, hazards::BoundaryMonitor>()
             .add_systems(
                 OnEnter(GameState::StartingSession),
-                (triggers::spawn, spawn, hazards::spawn.run_if(crate::maps::origins_only))
+                (
+                    triggers::spawn,
+                    spawn,
+                    hazards::spawn.run_if(crate::maps::origins_only),
+                )
                     .in_set(crate::session::SessionSetup::World),
             )
             .add_systems(
                 FixedUpdate,
-                (hazards::boundaries, hazards::damage).run_if(crate::maps::origins_only)
+                (hazards::boundaries, hazards::damage)
+                    .run_if(crate::maps::origins_only)
                     .in_set(GameStep::Combat)
                     .run_if(in_state(GameState::Playing)),
             )
@@ -134,8 +141,8 @@ impl Plugin for EnvironmentPlugin {
             app.add_plugins((weather::WeatherPlugin, digging::DiggingPlugin));
         } else {
             app.init_resource::<weather::Weather>()
-               .init_resource::<digging::Digging>()
-               .add_message::<digging::DigWeaponShared>();
+                .init_resource::<digging::Digging>()
+                .add_message::<digging::DigWeaponShared>();
         }
     }
 }

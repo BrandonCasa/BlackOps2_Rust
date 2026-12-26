@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<defs>
+<linearGradient id="brass" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#e1c192"/><stop offset="0.2" stop-color="#fff2c3"/><stop offset="0.4" stop-color="#b39061"/><stop offset="0.6" stop-color="#806348"/><stop offset="0.8" stop-color="#432e26"/><stop offset="1" stop-color="#92704d"/></linearGradient>
+<linearGradient id="iron" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#d5b79c"/><stop offset="0.2" stop-color="#695858"/><stop offset="0.4" stop-color="#393036"/><stop offset="0.6" stop-color="#423539"/><stop offset="0.8" stop-color="#26222e"/><stop offset="1" stop-color="#151521"/></linearGradient>
+<linearGradient id="mahogany" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#9c7d6b"/><stop offset="0.25" stop-color="#664939"/><stop offset="0.5" stop-color="#8e6341"/><stop offset="0.75" stop-color="#65422d"/><stop offset="1" stop-color="#372020"/></linearGradient>
+<linearGradient id="rose" x1=".24" y1="0" x2=".61" y2="1"><stop offset="0" stop-color="#f7ded1"/><stop offset="0.25" stop-color="#cda992"/><stop offset="0.5" stop-color="#a67864"/><stop offset="0.75" stop-color="#704b3d"/><stop offset="1" stop-color="#432c2b"/></linearGradient>
+</defs>
+<g transform="matrix(1.009 0 0 1 -0.188 -0.32)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 19L32 10 61 20 57 33 54 34 54 26 30 41 30 55 26 57 25 55 25 41 9 26 10 33 7 34Z" fill="url(#iron)" stroke="#120e11" stroke-width="2.65"/>
+<path d="M4 19L32 11 60 20 27 41Z" fill="url(#rose)" stroke="#332629" stroke-width="1.21"/>
+<path d="M8 20L33 13 54 20 27 37Z" fill="url(#mahogany)" opacity="0.92"/>
+<path d="M6 20L27 39 55 21M25 39L26 55M7 25L8 31" fill="none" stroke="#d6b78a" stroke-width="1.42"/>
+<g>
+<path d="M8 21L35 12" fill="none" stroke="#332629" stroke-width="0.97" opacity="0.91"/>
+<path d="M9 21L36 12" fill="none" stroke="#d6b78a" stroke-width="0.55" opacity="0.71"/>
+</g>
+<g>
+<path d="M11 23.77L38.76 13.48" fill="none" stroke="#332629" stroke-width="0.97" opacity="0.91"/>
+<path d="M12 23.77L39.76 13.48" fill="none" stroke="#d6b78a" stroke-width="0.55" opacity="0.71"/>
+</g>
+<g>
+<path d="M14 26.54L42.52 14.96" fill="none" stroke="#332629" stroke-width="0.97" opacity="0.91"/>
+<path d="M15 26.54L43.52 14.96" fill="none" stroke="#d6b78a" stroke-width="0.55" opacity="0.71"/>
+</g>
+<g>
+<path d="M17 29.31L46.28 16.44" fill="none" stroke="#332629" stroke-width="0.97" opacity="0.91"/>
+<path d="M18 29.31L47.28 16.44" fill="none" stroke="#d6b78a" stroke-width="0.55" opacity="0.71"/>
+</g>
+<g>
+<path d="M20 32.08L50.04 17.92" fill="none" stroke="#332629" stroke-width="0.97" opacity="0.91"/>
+<path d="M21 32.08L51.04 17.92" fill="none" stroke="#d6b78a" stroke-width="0.55" opacity="0.71"/>
+</g>
+<g>
+<path d="M23 34.85L53.8 19.4" fill="none" stroke="#332629" stroke-width="0.97" opacity="0.91"/>
+<path d="M24 34.85L54.8 19.4" fill="none" stroke="#d6b78a" stroke-width="0.55" opacity="0.71"/>
+</g>
+<path d="M12 25L36 19 41 17 28 32 27 38Z" fill="#fff5ce" opacity="0.18"/>
+<path d="M9 20L19 17M25 34L38 27M27 42L27 49M15 27L19 30M46 24L52 21M12 22L16 21" fill="none" stroke="#ffffef" stroke-width="0.61" opacity="0.72"/>
+<path d="M21 26L30 22M34 22L38 21M25 37L32 33M48 20L52 19M31 13L26 16" fill="none" stroke="#332629" stroke-width="0.72" opacity="0.67"/>
+<ellipse cx="8" cy="20" rx="0.92" ry="0.92" fill="url(#brass)" stroke="#120e11" stroke-width="0.72"/><path d="M7.56 20l.64-.46" fill="none" stroke="#fff5ce" stroke-width="0.6"/>
+<ellipse cx="27.6" cy="37.5" rx="1.04" ry="1.04" fill="url(#brass)" stroke="#120e11" stroke-width="0.72"/><path d="M27.16 37.5l.64-.46" fill="none" stroke="#fff5ce" stroke-width="0.6"/>
+<ellipse cx="55" cy="20" rx="0.91" ry="0.91" fill="url(#brass)" stroke="#120e11" stroke-width="0.72"/><path d="M54.56 20l.64-.46" fill="none" stroke="#fff5ce" stroke-width="0.6"/>
+<ellipse cx="32" cy="13" rx="0.87" ry="0.87" fill="url(#brass)" stroke="#120e11" stroke-width="0.72"/><path d="M31.56 13l.64-.46" fill="none" stroke="#fff5ce" stroke-width="0.6"/>
+</g>
+</svg>

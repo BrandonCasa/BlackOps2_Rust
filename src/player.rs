@@ -38,6 +38,9 @@ pub struct Player {
 #[derive(Component)]
 pub(crate) struct PreviousEye(pub Vec3);
 
+#[derive(Component)]
+pub(crate) struct MovementScale(pub f32);
+
 fn remember_eye(mut players: Query<(&Player, &Transform, &mut PreviousEye)>) {
     for (player, pose, mut previous) in &mut players {
         previous.0 = player.eye(pose);
@@ -109,8 +112,16 @@ fn spawn_player(
     let (spawn, yaw, pitch) = (definition.spawn, definition.yaw, 0.);
     let height = definition.tuning.standing_height;
     let mut inventory = crate::weapons::WeaponInventory::default();
-    let starter = if definition.map == crate::maps::MapId::Origins { "weapon.c96_zm" } else { "weapon.m1911_zm" };
-    if let Some(weapon) = definition.content.weapons.iter().find(|w| w.id.0 == starter)
+    let starter = if definition.map == crate::maps::MapId::Origins {
+        "weapon.c96_zm"
+    } else {
+        "weapon.m1911_zm"
+    };
+    if let Some(weapon) = definition
+        .content
+        .weapons
+        .iter()
+        .find(|w| w.id.0 == starter)
     {
         let _ = inventory.grant(weapon);
         inventory.equip_new(weapon);
@@ -252,7 +263,11 @@ pub(crate) fn move_player(
         &crate::equipment::TacticalInventory,
         &crate::mines::MineInventory,
         &crate::environment::TerrainMotion,
-        &crate::panzer::CapturedByPanzer,
+        (
+            &crate::panzer::CapturedByPanzer,
+            Has<crate::maps::DenizenAttack>,
+            Option<&MovementScale>,
+        ),
     )>,
     mut commands: Commands,
     slide: MoveAndSlide,
@@ -289,7 +304,7 @@ pub(crate) fn move_player(
         tactical,
         mines,
         terrain,
-        captured,
+        (captured, denizen, scale),
     )) = players.single_mut()
     else {
         return;
@@ -499,7 +514,7 @@ pub(crate) fn move_player(
         .or_else(|| ground.map(|hit| hit.entity))
         .and_then(|entity| surfaces.get(entity).ok())
         .map_or(0, |surface| surface.0);
-    let slick = surface_flags & 2 != 0;
+    let slick = terrain.slick || surface_flags & 2 != 0;
     let feet = transform.translation - Vec3::Y * player.height * 0.5;
     if mobility.airborne && player.grounded && !launch_dive {
         let height = (mobility.peak - feet.y).max(0.);
@@ -654,6 +669,8 @@ pub(crate) fn move_player(
     }
     actions.sprint = sprint.sprinting;
     let movement_scale = terrain.scale
+        * if denizen { 0.5 } else { 1. }
+        * scale.map_or(1., |scale| scale.0)
         * inventory
             .definition(&definition.content.weapons)
             .map_or(1., |weapon| {

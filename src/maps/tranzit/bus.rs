@@ -1,0 +1,468 @@
+use super::*;
+use crate::movement::platforms::PlatformSupport;
+use route::{Event, Route, Stop, Voice};
+
+mod driver;
+mod fittings;
+mod route;
+
+const BUS: &str = "veh_t6_civ_bus_zombie";
+
+pub(super) fn install(app: &mut App) {
+    app.add_systems(
+        OnEnter(GameState::StartingSession),
+        setup.in_set(SessionSetup::World),
+    )
+    .add_systems(
+        FixedUpdate,
+        (
+            (driver::respond, drive, fittings::carry)
+                .chain()
+                .in_set(GameStep::Movement)
+                .before(crate::movement::platforms::sync),
+            (riders, fittings::refresh)
+                .chain()
+                .after(GameStep::Movement)
+                .before(crate::interactions::SelectInteraction),
+            fittings::use_controls.in_set(UseMap),
+            (fittings::collision, driver::animate)
+                .chain()
+                .after(GameStep::Interactions)
+                .before(GameStep::Combat),
+            fittings::collisions.in_set(GameStep::Combat),
+        )
+            .run_if(in_state(GameState::Playing)),
+    )
+    .add_systems(
+        PostUpdate,
+        fittings::bones
+            .in_set(crate::animation::AnimationPoseModifiers)
+            .run_if(in_state(GameState::Playing)),
+    );
+}
+
+#[derive(Component)]
+pub(super) struct Bus {
+    id: Entity,
+    interior: Entity,
+    route: Route,
+    stop: Option<Stop>,
+    waits: [f32; 5],
+    dwell: f32,
+    early: f32,
+    grace: f32,
+    initial: bool,
+    visits: [u32; 5],
+    moving_for: f32,
+    emp: f32,
+    emp_pending: f32,
+    no_windows: Vec<Volume>,
+    overhead: Vec<Volume>,
+    overhead_cd: f32,
+    opened: bool,
+    door_cd: f32,
+    changes: u32,
+    shape: fittings::Shape,
+    diner_hatch: bool,
+    driver: driver::Driver,
+    engine: Option<Entity>,
+    passenger_loop: Option<Entity>,
+    lava_loop: Option<Entity>,
+    passenger_time: f32,
+    lights: [Option<Entity>; 7],
+    signal: f32,
+    enter_left: bool,
+    scrapes: u32,
+    plowed: u32,
+}
+
+fn setup(
+    mut commands: Commands,
+    game: Res<GameDefinition>,
+    server: Res<AssetServer>,
+    mut session: ResMut<Session>,
+) {
+    let source = game.site("the_bus");
+    let id = source.spawn(&mut commands, &game, &server);
+    let interior = prop(
+        &mut commands,
+        &game,
+        &server,
+        "fxanim_zom_bus_interior_mod",
+        Transform::from_translation(inches(145.27, 0., 20.)),
+    );
+    commands
+        .entity(interior)
+        .insert((ChildOf(id), ScriptAnimation::default()));
+    let driver = driver::spawn(&mut commands, &game, &server, id, &source.pose);
+    let shape = fittings::Shape::default();
+    let mut bus = Bus {
+        id,
+        interior,
+        driver,
+        shape,
+        route: Route::load(&game),
+        waits: std::array::from_fn(|_| 40. + (session.random() % 140) as f32),
+        stop: None,
+        initial: true,
+        visits: [0; 5],
+        dwell: 0.,
+        early: 0.,
+        grace: 0.,
+        moving_for: 0.,
+        emp: 0.,
+        emp_pending: 0.,
+        no_windows: volumes(&game, "bus_ignore_windows"),
+        overhead: volumes(&game, "bus_knock_off"),
+        overhead_cd: 0.,
+        opened: false,
+        door_cd: 0.,
+        changes: 0,
+        diner_hatch: false,
+        engine: None,
+        passenger_loop: None,
+        lava_loop: None,
+        passenger_time: 0.,
+        lights: default(),
+        signal: 0.,
+        enter_left: false,
+        scrapes: 0,
+        plowed: 0,
+    };
+    bus.engine(&mut commands, Some("zmb_bus_start_move"), 0.);
+    commands.entity(id).insert((
+        bus,
+        movers::platform(shape.collider(&game)),
+        ScriptAnimation::default(),
+    ));
+    fittings::spawn(&mut commands, &game, &source.pose);
+}
+
+impl Bus {
+    pub(super) fn disable(&mut self, commands: &mut Commands, seconds: f32) {
+        self.emp_pending = self.emp_pending.max(seconds);
+        self.engine(commands, None, 0.5);
+        self.sfx(commands, "zmb_bus_emp_shutdown");
+    }
+    pub(super) fn mph(&self) -> f32 {
+        self.route.mph
+    }
+
+    pub(super) fn bridge(&mut self, commands: &mut Commands, line: u32) {
+        self.driver.line(commands, "bridge_collapse", line);
+    }
+    fn sfx(&self, commands: &mut Commands, alias: &str) {
+        audio::emit(commands, alias, SoundSource::attached(self.id));
+    }
+    fn engine(&mut self, commands: &mut Commands, alias: Option<&str>, fade: f32) {
+        if let Some(previous) = self.engine.take() {
+            audio::fade_out(commands, previous, fade)
+        }
+        self.engine =
+            alias.map(|alias| audio::emit_loop(commands, alias, SoundSource::attached(self.id)));
+    }
+    fn toggle_doors(&mut self, commands: &mut Commands) {
+        self.opened = !self.opened;
+        self.door_cd = 1.;
+        self.changes += 1;
+        self.sfx(
+            commands,
+            if self.opened {
+                "zmb_bus_door_open"
+            } else {
+                "zmb_bus_door_close"
+            },
+        );
+    }
+    fn signal(&mut self, left: bool) {
+        self.enter_left = left;
+        self.signal = 8.;
+    }
+    fn depart(&mut self, commands: &mut Commands, stop: Stop) {
+        self.stop = None;
+        self.route.depart(stop);
+        self.grace = 0.;
+        self.moving_for = 0.;
+        self.sfx(commands, "zmb_bus_horn_leave");
+        self.engine(commands, Some("zmb_bus_start_move"), 2.);
+    }
+    fn schedule(&mut self, commands: &mut Commands, access: &ZoneAccess, on: bool, dt: f32) {
+        let Some(stop) = self.stop else { return };
+        if self.initial {
+            if !access.flags.contains("OnPriDoorYar")
+                && !access.flags.contains("OnPriDoorYar2")
+                && !access.open.iter().any(|c| {
+                    c.0.starts_with("connection.OnPriDoorYar.")
+                        || c.0.starts_with("connection.OnPriDoorYar2.")
+                })
+            {
+                return;
+            }
+            self.initial = false;
+        }
+        self.dwell += dt;
+        if self.grace > 0. {
+            self.grace -= dt;
+            if self.grace <= 0. {
+                self.depart(commands, stop);
+            }
+            return;
+        }
+        if self.dwell >= 15. && on {
+            self.early += dt;
+        } else {
+            self.early = 0.;
+        }
+        if self.dwell >= self.waits[stop as usize] || self.early >= 6. {
+            self.grace = 10.;
+            self.signal(true);
+            self.engine(commands, Some("zmb_bus_start_idle"), 0.05);
+            self.sfx(commands, "zmb_bus_horn_warn");
+        }
+    }
+    fn arrive(&mut self, commands: &mut Commands, stop: Stop, nearby: bool) {
+        if !self.initial && (!nearby || self.driver.skip) {
+            if nearby {
+                self.driver.skip = false
+            }
+            self.route.depart(stop);
+            return;
+        }
+        self.stop = Some(stop);
+        self.visits[stop as usize] += 1;
+        self.route.pause();
+        self.dwell = 0.;
+        self.early = 0.;
+        self.moving_for = 0.;
+        self.sfx(commands, "zmb_bus_horn_leave");
+        self.sfx(commands, "zmb_bus_stop_move");
+        self.sfx(commands, "zmb_bus_car_scrape");
+        self.engine(commands, None, 3.);
+        if !self.initial {
+            self.driver.arrival(commands, stop.arrival());
+        }
+    }
+    fn headlamps(&mut self, commands: &mut Commands) {
+        let enabled = self.emp <= 2. && self.emp_pending <= 0.;
+        let flash = self.grace > 0. && (10. - self.grace) % 5. < 2.5;
+        let brake = self.stop.is_some() && (self.dwell < 5. || (self.dwell - 5.) % 1.6 < 0.8);
+        let turn = self.signal > 0. && self.signal % 2. < 1.;
+        let front = inches(382.1, 0., 59.1);
+        let controls = [
+            (true, "headlight", front),
+            (true, "flare", front),
+            (flash, "flashing_lights", inches(376., 0., 131.4)),
+            (brake, "brakelights", inches(-91., 0., 76.7)),
+            (
+                turn && self.enter_left,
+                "turnsignal_left",
+                inches(373.5, 62.9, 46.1),
+            ),
+            (
+                turn && !self.enter_left,
+                "turnsignal_right",
+                inches(373.5, -62.9, 46.1),
+            ),
+            (self.lava_loop.is_some(), "fire_driving", Vec3::ZERO),
+        ];
+        for (slot, (active, kind, point)) in self.lights.iter_mut().zip(controls) {
+            if active && (enabled || kind == "fire_driving") {
+                if slot.is_none() {
+                    let name = if kind == "flare" {
+                        "lens_flares/fx_lf_zmb_tranzit_bus_headlight".to_owned()
+                    } else {
+                        format!("maps/zombie/fx_zmb_tranzit_bus_{kind}")
+                    };
+                    let mut pose = Transform::from_translation(point);
+                    if kind == "brakelights" {
+                        pose.rotate_y(std::f32::consts::PI)
+                    }
+                    *slot = Some(native_fx::attach(commands, name, self.id, pose));
+                }
+            } else if let Some(entity) = slot.take() {
+                native_fx::stop(commands, entity)
+            }
+        }
+    }
+    fn event(&mut self, commands: &mut Commands, event: Event, access: &ZoneAccess, rider: bool) {
+        match event {
+            Event::Stop(stop) => self.arrive(commands, stop, rider || stop.nearby(access)),
+            Event::Signal(left) => self.signal(left),
+            Event::Arriving => {
+                self.sfx(commands, "zmb_bus_horn_leave");
+                self.signal(false);
+            }
+            Event::Bridge => self.driver.arrival(commands, "bridge"),
+            Event::Scrape => {
+                self.scrapes += 1;
+                self.sfx(commands, "zmb_bus_car_scrape");
+            }
+            Event::Fog => {
+                native_fx::attach(
+                    commands,
+                    "maps/zombie/fx_zmb_tranzit_bus_fog_intersect",
+                    self.id,
+                    Transform::from_translation(inches(382.1, 0., 59.1)),
+                );
+            }
+            Event::Lava(on) => {
+                if let Some(sound) = self.lava_loop.take() {
+                    audio::fade_out(commands, sound, 0.25)
+                }
+                if on {
+                    self.lava_loop = Some(audio::emit_loop(
+                        commands,
+                        "zmb_bus_lava_wheels_loop",
+                        SoundSource::attached(self.id),
+                    ));
+                }
+            }
+            Event::None => {}
+        }
+    }
+}
+
+fn drive(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    mut buses: Query<(&mut Bus, &mut Transform)>,
+    access: Res<ZoneAccess>,
+    on: Res<OnBus>,
+    mut emp: MessageReader<EmpPulse>,
+    mut session: ResMut<Session>,
+) {
+    let Ok((mut bus, mut pose)) = buses.single_mut() else {
+        return;
+    };
+    let dt = time.delta_secs();
+    bus.signal = (bus.signal - dt).max(0.);
+    bus.door_cd = (bus.door_cd - dt).max(0.);
+    for pulse in emp.read() {
+        let rear = pose.translation.xz();
+        let front = pose.transform_point(inches(275., 0., 0.)).xz();
+        if rear
+            .distance_squared(pulse.center.xz())
+            .min(front.distance_squared(pulse.center.xz()))
+            >= pulse.radius.powi(2)
+        {
+            continue;
+        }
+        bus.disable(&mut commands, 90.);
+    }
+    if bus.emp_pending > 0.
+        && (bus.stop.is_some()
+            || !in_any(&bus.no_windows, pose.transform_point(inches(140., 0., 60.))))
+    {
+        bus.emp = bus.emp.max(bus.emp_pending);
+        bus.emp_pending = 0.;
+    }
+    if bus.emp > 0. {
+        bus.emp = (bus.emp - dt).max(0.);
+        if bus.emp == 0. {
+            bus.sfx(&mut commands, "zmb_bus_horn_leave");
+            bus.moving_for = 0.;
+            bus.engine(&mut commands, Some("zmb_bus_start_move"), 0.5);
+        }
+    }
+    if bus.stop.is_some() {
+        if bus.emp == 0. {
+            bus.schedule(&mut commands, &access, on.0, dt)
+        }
+    } else {
+        let disabled = bus.emp > 0.;
+        let (event, voice) = bus.route.advance(dt, disabled);
+        *pose = bus.route.pose();
+        if !disabled {
+            let first = bus.moving_for < 7.;
+            bus.moving_for += dt;
+            if first && bus.moving_for >= 7. {
+                bus.engine(&mut commands, Some("zmb_bus_exterior_loop"), 3.);
+            }
+        }
+        bus.event(&mut commands, event, &access, on.0);
+        if let Some(voice) = voice
+            && !disabled
+        {
+            match voice {
+                Voice::Ride => bus
+                    .driver
+                    .line(&mut commands, "ride_generic", session.random() % 5),
+                Voice::Tunnel if bus.route.laps == 1 => {
+                    bus.driver.line(&mut commands, "exit_tunnel1", 0)
+                }
+                Voice::Approaching(area) => bus.driver.arrival(&mut commands, area),
+                _ => {}
+            }
+        }
+    }
+    bus.headlamps(&mut commands);
+}
+
+fn riders(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    mut buses: Query<(&mut Bus, &Transform)>,
+    mut on: ResMut<OnBus>,
+    players: Query<(&Transform, &Player, &PlatformSupport)>,
+) {
+    let (Ok((mut bus, pose)), Ok((player_pose, player, support))) =
+        (buses.single_mut(), players.single())
+    else {
+        return;
+    };
+    let point = local(
+        pose,
+        player_pose.translation - Vec3::Y * player.height * 0.5,
+    ) / INCH;
+    let on_board = support.entity == Some(bus.id)
+        || ((-86.0..378.).contains(&point.x)
+            && point.z.abs() < 60.
+            && (29.0..196.).contains(&point.y));
+    if on_board {
+        bus.passenger_time += time.delta_secs()
+    }
+    if on_board != on.0 {
+        on.0 = on_board;
+        if on_board {
+            bus.passenger_loop = Some(audio::emit_loop(
+                &mut commands,
+                "zmb_bus_interior_loop",
+                SoundSource::attached(bus.id),
+            ));
+        } else if let Some(id) = bus.passenger_loop.take() {
+            audio::fade_out(&mut commands, id, 0.5)
+        }
+        if bus.emp <= 0. && bus.driver.cooldown <= 0. {
+            bus.driver.line(
+                &mut commands,
+                if on_board {
+                    "player_enter"
+                } else {
+                    "player_exit"
+                },
+                0,
+            );
+        }
+    }
+}
+
+#[cfg(feature = "dev-tools")]
+pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
+    use serde_json::json;
+    let Ok((bus, pose)) = world.query::<(&Bus, &Transform)>().single(world) else {
+        return;
+    };
+    let point = |x, y, z| pose.transform_point(inches(x, y, z)).to_array();
+    result["bus"] = json!({
+        "id":bus.id.to_bits(),"position":pose.translation.to_array(),"driver":point(327.,36.5,86.),
+        "deck":point(110.,0.,41.),"roof":point(110.,0.,154.),"door":point(58.,-77.,67.),
+        "node":bus.route.index(),"laps":bus.route.laps.saturating_sub(1),"mph":bus.route.mph,
+        "metres":bus.route.travelled,"stopped":bus.stop,"visits":bus.visits,
+        "waiting_for_exit":bus.initial,"dwell":bus.dwell,"grace":bus.grace,
+        "passenger":world.resource::<OnBus>().0,"ride_seconds":bus.passenger_time,
+        "open":bus.opened,"door_changes":bus.changes,"locked":bus.driver.locked(),
+        "driver_hits":bus.driver.hits,"emp":bus.emp,"diner_hatch":bus.diner_hatch,
+        "ladder":bus.shape.ladder,"plow":bus.shape.plow,"hatch":bus.shape.hatch,
+        "scrapes":bus.scrapes,"plowed":bus.plowed
+    });
+}

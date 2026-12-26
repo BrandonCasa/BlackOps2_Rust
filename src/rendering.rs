@@ -35,6 +35,9 @@ pub(crate) mod shadow;
 pub(crate) mod skinning;
 pub(crate) mod world;
 pub(crate) const BASE_FOV_DEGREES: f32 = 55.;
+#[derive(Component, Clone, Copy, Default)]
+pub(crate) struct AmplifierCharge(pub f32);
+
 #[derive(Component)]
 pub struct GameCamera;
 pub(crate) mod animated_models;

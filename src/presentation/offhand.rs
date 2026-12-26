@@ -57,8 +57,8 @@ pub(super) fn owned(
     if let Some(id) = &mines.definition {
         ids.push(id.clone());
     }
-    if buildables.is_some_and(|e| e.shield_health > 0) {
-        ids.push(WeaponId("weapon.tomb_shield_zm".into()));
+    if let Some(e) = buildables.filter(|e| e.shield_health > 0) {
+        ids.push(shield_id(e));
     }
     if let Some(drink) = drinking {
         ids.push(drink.bottle.clone());
@@ -166,12 +166,23 @@ pub(crate) fn selection(
         )),
     })
 }
+fn shield_id(equipment: &crate::crafting::BuildableInventory) -> WeaponId {
+    WeaponId(
+        if equipment.owned.contains("riotshield_zm") {
+            "weapon.riotshield_zm"
+        } else {
+            "weapon.tomb_shield_zm"
+        }
+        .into(),
+    )
+}
+
 pub(super) fn buildable_selection(
     equipment: Option<&crate::crafting::BuildableInventory>,
 ) -> Option<Selection> {
     let equipment = equipment.filter(|e| e.shield_held)?;
     Some(Selection {
-        weapon: WeaponId("weapon.tomb_shield_zm".into()),
+        weapon: shield_id(equipment),
         action: if equipment.shield_attack > 0. {
             WeaponAnimation::Melee
         } else {

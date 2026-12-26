@@ -2,14 +2,14 @@ use crate::origins::content::{ContentId, FirePattern, WeaponDefinition, WeaponId
 use bevy::prelude::*;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AmmoSnapshot {
     pub weapon: OwnedWeapon,
     pub reserve: u32,
     pub reserve_capacity: u32,
     pub magazine_capacity: u32,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct OwnedWeapon {
     pub definition: WeaponId,
     pub magazine: u32,

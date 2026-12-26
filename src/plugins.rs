@@ -92,6 +92,7 @@ impl Plugin for RoundPlugin {
                 (
                     crate::rounds::advance
                         .in_set(GameStep::Rounds)
+                        .run_if(crate::maps::rounds_active)
                         .run_if(crate::cheats::rounds_active),
                     crate::economy::record_downs
                         .after(GameStep::PlayerLife)

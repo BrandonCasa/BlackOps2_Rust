@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<g transform="matrix(1.045 0 0 1.007 -1.01 -0.772)" stroke-linecap="round" stroke-linejoin="round">
+<path d="M3 6V15" fill="none" stroke="#0a0a0c" stroke-width="2.84"/><path d="M3 6V15" fill="none" stroke="#c6c6c6" stroke-width="1.07"/>
+<path d="M8 0V7" fill="none" stroke="#0a0a0c" stroke-width="2.84"/><path d="M8 0V7" fill="none" stroke="#c6c6c6" stroke-width="1.07"/>
+<path d="M15 0V10" fill="none" stroke="#0a0a0c" stroke-width="2.84"/><path d="M15 0V10" fill="none" stroke="#c6c6c6" stroke-width="1.07"/>
+<path d="M22 0V11" fill="none" stroke="#0a0a0c" stroke-width="2.84"/><path d="M22 0V11" fill="none" stroke="#c6c6c6" stroke-width="1.07"/>
+<path d="M28 1V9" fill="none" stroke="#0a0a0c" stroke-width="2.84"/><path d="M28 1V9" fill="none" stroke="#c6c6c6" stroke-width="1.07"/>
+<path d="M2 21L10 20 11 17 8 14 8 10 13 11 16 15 18 19 20 20 22 15 27 12 29 13 23 21 25 21 27 19Q31 20 30 24Q29 27 25 26L25 28 30 28 30 30H23L17 27 14 24 10 23 6 25 4 25Z" fill="#cecece" stroke="#0a0a0c" stroke-width="1.1" fill-rule="evenodd"/>
+<path d="M10 11L13 14M4 23L10 22M26 21L28 21M20 20L23 16" fill="none" stroke="#f3f3f3" stroke-width="0.66"/>
+</g>
+</svg>

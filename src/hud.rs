@@ -8,6 +8,7 @@ mod scoreboard;
 mod svg;
 #[cfg(all(feature = "renzora", test))]
 mod svg_profile;
+mod victis;
 mod widgets;
 
 #[derive(Component)]

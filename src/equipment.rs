@@ -232,11 +232,9 @@ impl TacticalInventory {
         &mut self,
         weapon: &crate::origins::content::WeaponDefinition,
     ) -> Result<(), EquipmentError> {
-        let tuning = weapon
-            .throwable
-            .as_ref()
-            .filter(|t| t.slot == ThrowableSlot::Tactical)
-            .ok_or(EquipmentError::Unsupported)?;
+        if !weapon.tactical() {
+            return Err(EquipmentError::Unsupported);
+        }
         if self.busy() {
             return Err(EquipmentError::Busy);
         }
@@ -247,7 +245,17 @@ impl TacticalInventory {
         {
             return Err(EquipmentError::Full);
         }
-        self.0 = Some(GrenadeInventory::new(weapon.id.clone(), tuning));
+        self.0 = Some(match weapon.throwable.as_ref() {
+            Some(tuning) => GrenadeInventory::new(weapon.id.clone(), tuning),
+            None => GrenadeInventory {
+                definition: weapon.id.clone(),
+                count: 1,
+                capacity: 1,
+                state: ThrowState::Ready,
+                held: false,
+                recovery: 0.,
+            },
+        });
         Ok(())
     }
 }
@@ -1373,6 +1381,13 @@ pub(crate) fn resolve_blasts(
             continue;
         }
         let center = blast.center;
+        if blast.definition.0 == "weapon.emp_grenade_zm" {
+            commands.write_message(crate::maps::EmpPulse {
+                owner: blast.owner,
+                center,
+                radius: 420. * crate::assets::SOURCE_UNIT_METERS,
+            });
+        }
         if let Some(weapon) = game
             .content
             .weapons

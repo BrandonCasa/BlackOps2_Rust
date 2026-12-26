@@ -348,6 +348,9 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             animation.path = label.clone();
             animation.seconds = seconds;
             animation.notifications = notifications;
+            if game.map != crate::maps::MapId::Origins {
+                animation.root_motion = track.motion()?;
+            }
         }
     }
     bind_scripted(game, root)?;
@@ -384,7 +387,14 @@ fn bind_scripted(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
     let required: Vec<_> = if game.map == crate::maps::MapId::Origins {
         origins.to_vec()
     } else {
-        models.iter().filter(|m| !m.tracks.is_empty() && (m.model.starts_with("p6_anim_zm_") || m.model == "veh_t6_civ_bus_zombie")).map(|m|m.model.as_str()).collect()
+        models
+            .iter()
+            .filter(|m| {
+                !m.tracks.is_empty()
+                    && (m.model.starts_with("p6_anim_zm_") || m.model == "veh_t6_civ_bus_zombie")
+            })
+            .map(|m| m.model.as_str())
+            .collect()
     };
     for model in required {
         let source = models

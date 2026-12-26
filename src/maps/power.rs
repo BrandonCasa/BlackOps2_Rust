@@ -18,7 +18,41 @@ impl bevy::app::Plugin for Plugin {
             OnEnter(GameState::StartingSession),
             setup.in_set(SessionSetup::World),
         )
-        .add_systems(FixedUpdate, (operate, move_reactor).chain().in_set(UseMap));
+        .add_systems(
+            FixedUpdate,
+            (operate, move_reactor, outages).chain().in_set(UseMap),
+        );
+    }
+}
+
+pub(super) fn outages(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut power: ResMut<Power>,
+    mut events: MessageReader<EmpPulse>,
+    players: Query<&Transform, With<crate::player::Player>>,
+    mut zombies: Query<(&Transform, &mut crate::enemies::Zombie)>,
+) {
+    let dt = time.delta_secs();
+    power.jammed = (power.jammed - dt).max(0.);
+    power.outages.retain_mut(|(_, _, remaining)| {
+        *remaining -= dt;
+        *remaining > 0.
+    });
+    for pulse in events.read() {
+        power.outages.push((pulse.center, pulse.radius, 90.));
+        if players
+            .iter()
+            .any(|p| p.translation.distance_squared(pulse.center) < pulse.radius.powi(2))
+        {
+            power.jammed = 90.;
+        }
+        for (pose, mut zombie) in &mut zombies {
+            if pose.translation.distance_squared(pulse.center) <= (600. * INCH).powi(2) {
+                zombie.knockdown(20.);
+                sound(&mut commands, "zmb_zombie_go_inert", pose.translation);
+            }
+        }
     }
 }
 
@@ -26,8 +60,8 @@ const SWITCH_TIME: f32 = 0.3;
 const CORE_TIME: f32 = 30.;
 
 #[derive(Component)]
-struct Switch {
-    elapsed: Option<f32>,
+pub(super) struct Switch {
+    pub(super) elapsed: Option<f32>,
     closing: f32,
     sound: Option<Entity>,
     core: Option<Vec3>,
