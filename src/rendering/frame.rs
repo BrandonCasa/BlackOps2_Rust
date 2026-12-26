@@ -666,16 +666,13 @@ impl NativeFramePipeline {
             }),
             output_layout: BindGroupLayoutDescriptor::new(
                 "native encoded scene output",
-                &[BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: false },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                }],
+                &BindGroupLayoutEntries::sequential(
+                    ShaderStages::FRAGMENT,
+                    (
+                        binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
+                        binding_types::texture_2d(TextureSampleType::Float { filterable: false }),
+                    ),
+                ),
             ),
             fullscreen: None,
         }
@@ -685,7 +682,7 @@ impl NativeFramePipeline {
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum NativeFrameKey {
     Depth { multisampled: bool },
-    Encode,
+    Encode { weapon: bool },
 }
 
 impl SpecializedRenderPipeline for NativeFramePipeline {
@@ -700,17 +697,21 @@ impl SpecializedRenderPipeline for NativeFramePipeline {
                 TextureFormat::R32Float,
                 vec![ShaderDefVal::Bool("MULTISAMPLED".into(), multisampled)],
             ),
-            NativeFrameKey::Encode => (
+            NativeFrameKey::Encode { weapon } => (
                 &self.output_layout,
                 &self.output_shader,
                 "fragment",
                 NATIVE_COLOR_FORMAT,
-                vec![],
+                vec![ShaderDefVal::Bool("WEAPON".into(), weapon)],
             ),
         };
+        let mut layout = vec![layout.clone()];
+        if matches!(key, NativeFrameKey::Encode { weapon: true }) {
+            layout.push(super::dlss::weapon_detail_layout());
+        }
         RenderPipelineDescriptor {
             label: Some("native frame transfer".into()),
-            layout: vec![layout.clone()],
+            layout,
             vertex: self
                 .fullscreen
                 .as_ref()
@@ -742,7 +743,7 @@ pub struct PreparedNativeFrame {
 }
 
 struct SceneEncode {
-    pipeline: CachedRenderPipelineId,
+    pipelines: [CachedRenderPipelineId; 2],
     groups: [(TextureViewId, BindGroup); 2],
 }
 
@@ -808,14 +809,17 @@ fn prepare_frame_groups(
             &BindGroupEntries::single(depth_view),
         );
         let encode = dlss.then(|| SceneEncode {
-            pipeline: variants.specialize(&cache, &pipeline, NativeFrameKey::Encode),
-            groups: views.map(|view| {
+            pipelines: [false, true].map(|weapon| {
+                variants.specialize(&cache, &pipeline, NativeFrameKey::Encode { weapon })
+            }),
+            // DLSS reads one side of the HDR pair and writes its result to the other.
+            groups: [0, 1].map(|index| {
                 (
-                    view.id(),
+                    views[index].id(),
                     device.create_bind_group(
                         "native encoded scene",
                         &cache.get_bind_group_layout(&pipeline.output_layout),
-                        &BindGroupEntries::single(view),
+                        &BindGroupEntries::sequential((views[index], views[index ^ 1])),
                     ),
                 )
             }),
@@ -948,22 +952,33 @@ fn encode_scene(
             &ViewTarget,
             &PreparedNativeFrame,
             &ExtractedView,
+            &NativeSceneColor,
+            &ViewDepthStencilTexture,
             Option<&super::dlss::DlssInputs>,
         ),
         With<NativeRenderView>,
     >,
     opaque: Res<ViewBinnedRenderPhases<Opaque3d>>,
+    models: super::native_model::ModelOrderedRenderer,
     encoded: Option<ResMut<NativeEncodedScene>>,
     cache: Res<PipelineCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, prepared, view, dlss) = view.into_inner();
+    let (target, prepared, view, color, depth, dlss) = view.into_inner();
     let Some(mut encoded) = encoded else { return };
     let pass = if let Some(encode) = &prepared.encode {
-        if !dlss.is_some_and(|inputs| inputs.rendered) {
+        let Some(inputs) = dlss.filter(|inputs| inputs.rendered_input.is_some()) else {
             return;
-        }
-        let Some(pipeline) = cache.get_render_pipeline(encode.pipeline) else {
+        };
+        let weapon = inputs.weapon_detail.as_ref().filter(|_| {
+            // Neural Rendering can replace this texture after the upscale.
+            inputs.rendered_input == Some(target.main_texture_other_view().id())
+                && models.weapon_ready(&cache)
+                && cache.get_render_pipeline(encode.pipelines[1]).is_some()
+        });
+        let Some(pipeline) =
+            cache.get_render_pipeline(encode.pipelines[usize::from(weapon.is_some())])
+        else {
             return;
         };
         let Some((_, group)) = encode
@@ -973,7 +988,7 @@ fn encode_scene(
         else {
             return;
         };
-        Some((pipeline, group))
+        Some((pipeline, group, weapon))
     } else {
         None
     };
@@ -986,9 +1001,23 @@ fn encode_scene(
                     .all(|(key, _)| cache.get_render_pipeline(key.pipeline).is_some())
         });
     }
-    let Some((pipeline, bind_group)) = pass else {
+    let Some((pipeline, bind_group, weapon)) = pass else {
         return;
     };
+    if weapon.is_some() {
+        // DLSS consumed the source color and depth. Reuse both full-size
+        // attachments to evaluate the visible weapon materials at display density.
+        let mut material = color.attachment();
+        material.ops.load = LoadOp::Clear(default());
+        depth.attachment.prepare_for_new_frame();
+        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("Native weapon materials"),
+            color_attachments: &[Some(material)],
+            depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
+            ..default()
+        });
+        models.draw_weapon(view, &cache, &mut pass);
+    }
     let attachments = [Some(RenderPassColorAttachment {
         view: &encoded.image.default_view,
         depth_slice: None,
@@ -1010,5 +1039,10 @@ fn encode_scene(
         });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, bind_group, &[]);
+    if let Some(weapon) = weapon {
+        pass.set_bind_group(1, weapon, &[]);
+        #[cfg(feature = "dev-tools")]
+        pass.on_submitted_work_done(super::hybrid::weapon_resolved);
+    }
     pass.draw(0..3, 0..1);
 }

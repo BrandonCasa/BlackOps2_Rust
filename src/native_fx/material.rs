@@ -73,10 +73,10 @@ struct Programs {
 }
 
 impl Programs {
-    fn load(root: &Path, map: MapId, shaders: &mut Assets<Shader>) -> Self {
+    fn load(map: MapId, shaders: &mut Assets<Shader>) -> Self {
         // The pipeline cache outlives editor previews. Keep one module identity
         // per level because entry point indices are local to its contract.
-        let handle: Handle<Shader> = match map {
+        let (handle, contract, source): (Handle<Shader>, _, _) = match map {
             MapId::Origins => {
                 return Self {
                     contracts: serde_json::from_str(include_str!(
@@ -86,18 +86,28 @@ impl Programs {
                     shader: None,
                 };
             }
-            MapId::DieRise => uuid_handle!("22d6abf2-4aab-41d5-9eb8-6f0adc686b22"),
-            MapId::TranZit => uuid_handle!("8b366635-f5cf-4608-8081-32015cf3087d"),
-            MapId::Buried => uuid_handle!("5c242de6-ca99-4304-9ca0-6b990dc82f99"),
+            MapId::DieRise => (
+                uuid_handle!("22d6abf2-4aab-41d5-9eb8-6f0adc686b22"),
+                include_str!("../../gameplay/dierise/fx_shaders.json"),
+                include_str!("../rendering/maps/dierise_fx.wesl"),
+            ),
+            MapId::TranZit => (
+                uuid_handle!("8b366635-f5cf-4608-8081-32015cf3087d"),
+                include_str!("../../gameplay/tranzit/fx_shaders.json"),
+                include_str!("../rendering/maps/tranzit_fx.wesl"),
+            ),
+            MapId::Buried => (
+                uuid_handle!("5c242de6-ca99-4304-9ca0-6b990dc82f99"),
+                include_str!("../../gameplay/buried/fx_shaders.json"),
+                include_str!("../rendering/maps/buried_fx.wesl"),
+            ),
         };
-        let contracts: Vec<SourceProgram> = crate::origins::read(&root.join("fx_shaders.json"));
+        let contracts: Vec<SourceProgram> =
+            serde_json::from_str(contract).expect("Map particle shader contracts");
         assert!(
             contracts.len() <= 256 && !contracts.is_empty(),
             "Invalid particle shader contract count"
         );
-        let path = root.join("native_fx_source.wesl");
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         let module = format!(
             "embedded://{}/rendering/{}_fx.wesl",
             env!("CARGO_CRATE_NAME"),
@@ -122,7 +132,7 @@ impl Materials {
         shaders: &mut Assets<Shader>,
         materials: &mut Assets<NativeEffectMaterial>,
     ) -> Self {
-        let programs = Programs::load(root, map, shaders);
+        let programs = Programs::load(map, shaders);
         Self(
             names
                 .map(|name| {

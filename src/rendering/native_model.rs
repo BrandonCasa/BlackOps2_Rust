@@ -172,6 +172,7 @@ struct NativeModelScriptedScene {
 #[derive(Default, Clone, Copy, ShaderType)]
 struct NativeModelScriptInputs {
     vectors: [Vec4; 4],
+    weapon3: Vec4,
 }
 
 #[derive(Clone, Copy, ShaderType)]
@@ -1903,7 +1904,7 @@ struct NativeModelScene {
     target_size: Vec4,
 }
 
-/// cb3 occupies 176 bytes before dynamic-offset alignment.
+/// cb3 and the four primary-light rows still fit one 256-byte offset.
 #[derive(ShaderType)]
 struct NativeModelObject {
     world_rows: [Vec4; 4],
@@ -1914,6 +1915,7 @@ struct NativeModelObject {
     reflection_lighting_sh0: Vec4,
     reflection_lighting_sh1: Vec4,
     reflection_lighting_sh2: Vec4,
+    primary: [Vec4; 4],
 }
 
 pub(crate) struct NativeModelPlugin;
@@ -2457,7 +2459,7 @@ impl ModelPipeline {
             object_layout: BindGroupLayoutDescriptor::new(
                 "native model object",
                 &BindGroupLayoutEntries::single(
-                    ShaderStages::VERTEX,
+                    ShaderStages::VERTEX_FRAGMENT,
                     uniform_buffer::<NativeModelObject>(true),
                 ),
             ),
@@ -2832,6 +2834,7 @@ pub(crate) struct ModelPipelineKey {
     map_shader: Option<Handle<Shader>>,
     animated: bool,
     hybrid: bool,
+    traced_material: bool,
     samples: u32,
     state: NativeWorldState,
     family: NativeModelFamily,
@@ -2974,6 +2977,13 @@ impl SpecializedRenderPipeline for ModelPipeline {
             fragment
                 .shader_defs
                 .push(bevy::shader::ShaderDefVal::Bool("ANIMATED".into(), true));
+        }
+        if key.traced_material {
+            // The non-MRT display pass gets its direct light from the ray resolve.
+            fragment.shader_defs.push(bevy::shader::ShaderDefVal::Bool(
+                "TRACED_MATERIAL".into(),
+                true,
+            ));
         }
         RenderPipelineDescriptor {
             label: Some("T6 original light-probe static model".into()),
@@ -3605,6 +3615,8 @@ impl RenderAsset for PreparedModelMaterial {
 #[derive(Resource, Default)]
 struct ModelUniforms {
     scenes: DynamicUniformBuffer<NativeModelScene>,
+    weapon_scene: Option<u32>,
+    weapon_draws: Vec<(Entity, CachedRenderPipelineId)>,
     scripted_scenes: DynamicUniformBuffer<NativeModelScriptedScene>,
     objects: DynamicUniformBuffer<NativeModelObject>,
     scripts: DynamicUniformBuffer<NativeModelScriptInputs>,
@@ -3640,9 +3652,13 @@ fn extract_script_owners(
                 Vec4::ZERO
             }
         });
-        owners
-            .0
-            .insert(entity.into(), NativeModelScriptInputs { vectors });
+        owners.0.insert(
+            entity.into(),
+            NativeModelScriptInputs {
+                vectors,
+                ..default()
+            },
+        );
     }
 }
 
@@ -3930,6 +3946,7 @@ fn queue_models(
         Res<RenderAssets<PreparedAnimatedModel>>,
         Query<&PreparedSkin>,
         Query<&DynamicLightingOrigin>,
+        Res<super::native_light::FrameLights>,
     ),
     materials: Res<RenderAssets<PreparedModelMaterial>>,
     views: Query<(
@@ -3939,6 +3956,7 @@ fn queue_models(
         &Msaa,
         &NativeWorldScene,
         Option<&ExtractedEffectView>,
+        Option<&bevy::camera::MainPassResolutionOverride>,
     )>,
     surfaces: Query<(&ExtractedNativeModelSurface, &ModelSourceObject)>,
     atlas: Option<ResMut<ModelLightingAtlas>>,
@@ -3949,7 +3967,7 @@ fn queue_models(
     mut queued: Local<HashMap<RetainedViewEntity, Vec<MainEntity>>>,
     mut ordered: ResMut<NativeOrderedDraws>,
 ) {
-    let (mut motion, geometries, animated, skins, origins) = geometry_inputs;
+    let (mut motion, geometries, animated, skins, origins, lights) = geometry_inputs;
     queued.retain(|view, entities| {
         let Some(phase) = phases.get_mut(view) else {
             return false;
@@ -3960,6 +3978,8 @@ fn queue_models(
         true
     });
     uniforms.scenes.clear();
+    uniforms.weapon_scene = None;
+    uniforms.weapon_draws.clear();
     uniforms.scripted_scenes.clear();
     uniforms.objects.clear();
     uniforms.scripts.clear();
@@ -3973,7 +3993,7 @@ fn queue_models(
     let draw_function = draw_functions
         .read()
         .id::<(SetItemPipeline, DrawNativeModel)>();
-    for (view, visible, target, msaa, scene, effect_view) in &views {
+    for (view, visible, target, msaa, scene, effect_view, resolution) in &views {
         let Some(phase) = phases.get_mut(&view.retained_view_entity) else {
             continue;
         };
@@ -3987,15 +4007,23 @@ fn queue_models(
                 ..*scene
             },
         ];
-        let scene_offsets = scenes.map(|world| {
-            let width = target.main_texture().width() as f32;
-            let height = target.main_texture().height() as f32;
-            uniforms.scenes.push(&NativeModelScene {
-                world,
-                lighting_lookup_scale: lighting_lookup_scale(),
-                target_size: Vec4::new(width, height, width.recip(), height.recip()),
-            })
-        });
+        let size = UVec2::new(
+            target.main_texture().width(),
+            target.main_texture().height(),
+        );
+        let target_size = size.as_vec2();
+        let model_scene = |world| NativeModelScene {
+            world,
+            lighting_lookup_scale: lighting_lookup_scale(),
+            target_size: Vec4::new(
+                target_size.x,
+                target_size.y,
+                target_size.x.recip(),
+                target_size.y.recip(),
+            ),
+        };
+        let scene_offsets = scenes.map(|world| uniforms.scenes.push(&model_scene(world)));
+        let upscale = resolution.is_some_and(|res| res.0.cmplt(size).any());
         uniforms
             .scene_offsets
             .insert(view.retained_view_entity, scene_offsets);
@@ -4055,16 +4083,20 @@ fn queue_models(
                 script_offsets
                     .entry(surface.script_owner)
                     .or_insert_with(|| {
-                        let source = script_owners
+                        let mut source = script_owners
                             .0
                             .get(&surface.script_owner)
                             .copied()
                             .unwrap_or_default();
+                        if let Some(inputs) = weapon_owners.0.get(&surface.placement) {
+                            source.weapon3.x = inputs.heat;
+                        }
                         scripts.push(&source)
                     });
             }
             let object_key = (surface.placement, material.family.atlas());
             if !uniforms.object_offsets.contains_key(&object_key) {
+                let mut primary = source_object.primary;
                 let lighting = if material.family.atlas() {
                     let Some(atlas) = atlas.as_deref_mut() else {
                         // A new view may be extracted before its lighting is ready.
@@ -4076,7 +4108,12 @@ fn queue_models(
                         };
                         atlas
                             .touch_dynamic_grid(surface.placement, origin.0, frame.0)
-                            .map(|(lighting, _)| lighting)
+                            .map(|(lighting, index)| {
+                                if let Some(rows) = lights.0.get(usize::from(index)) {
+                                    primary = *rows;
+                                }
+                                lighting
+                            })
                     } else {
                         atlas
                             .touch(
@@ -4105,6 +4142,7 @@ fn queue_models(
                     reflection_lighting_sh0: source_object.reflection_lighting_sh0,
                     reflection_lighting_sh1: source_object.reflection_lighting_sh1,
                     reflection_lighting_sh2: source_object.reflection_lighting_sh2,
+                    primary,
                 });
                 uniforms.object_offsets.insert(object_key, offset);
             }
@@ -4139,20 +4177,46 @@ fn queue_models(
             } else {
                 false
             };
-            let pipeline = variants.specialize(
-                &cache,
-                &pipeline,
-                ModelPipelineKey {
-                    map_shader: material.map_shader.clone(),
-                    animated: super::hybrid::enabled() && surface.geometry.instance().is_some(),
-                    hybrid: super::hybrid::enabled()
-                        && surface.pass != NativeWorldPass::Translucent,
-                    samples: msaa.samples(),
-                    state: surface.state,
-                    family: material.family,
-                    depth_filtering,
-                },
-            );
+            let key = ModelPipelineKey {
+                map_shader: material.map_shader.clone(),
+                animated: super::hybrid::enabled() && surface.geometry.instance().is_some(),
+                hybrid: super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent,
+                traced_material: false,
+                samples: msaa.samples(),
+                state: surface.state,
+                family: material.family,
+                depth_filtering,
+            };
+            if upscale
+                && surface.viewmodel
+                && surface.pass != NativeWorldPass::Translucent
+                && surface.state.blend.is_none()
+                && surface.state.depth_write
+                && !surface.state.color_write.is_empty()
+                && !material.family.depth()
+                && !material.family.draw_matrices()
+            {
+                if uniforms.weapon_scene.is_none() {
+                    let world = NativeWorldScene {
+                        view_projection_rows: viewmodel_projection(motion.unjittered_projection()),
+                        texture_mip_scale: 1.,
+                        ..*scene
+                    };
+                    uniforms.weapon_scene = Some(uniforms.scenes.push(&model_scene(world)));
+                }
+                let material_pass = variants.specialize(
+                    &cache,
+                    &pipeline,
+                    ModelPipelineKey {
+                        hybrid: false,
+                        animated: false,
+                        traced_material: key.hybrid,
+                        ..key.clone()
+                    },
+                );
+                uniforms.weapon_draws.push((entity, material_pass));
+            }
+            let pipeline = variants.specialize(&cache, &pipeline, key);
             motion.queue(
                 &cache,
                 entity,
@@ -4277,6 +4341,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawNativeModel {
                 .and_then(|e| skins.get_inner(e).ok()),
             lighting.into_inner(),
             depth,
+            None,
             pass,
         )
     }
@@ -4340,6 +4405,7 @@ fn draw_model<'w>(
         &'w PreparedEffectView,
         &'w DynamicUniformIndex<NativeFxFrame>,
     )>,
+    scene_override: Option<u32>,
     pass: &mut TrackedRenderPass<'w>,
 ) -> RenderCommandResult {
     let Some(material) = materials.get(surface.material) else {
@@ -4365,7 +4431,7 @@ fn draw_model<'w>(
     else {
         return RenderCommandResult::Skip;
     };
-    let scene_offset = scene_offsets[usize::from(surface.viewmodel)];
+    let scene_offset = scene_override.unwrap_or(scene_offsets[usize::from(surface.viewmodel)]);
     if material.family == NativeModelFamily::ProjectedDecal {
         let Some((depth, frame)) = depth else {
             return RenderCommandResult::Skip;
@@ -4460,6 +4526,27 @@ pub(crate) struct ModelOrderedRenderer<'w, 's> {
 }
 
 impl ModelOrderedRenderer<'_, '_> {
+    pub(super) fn weapon_ready(&self, cache: &PipelineCache) -> bool {
+        self.uniforms.weapon_scene.is_some()
+            && self
+                .uniforms
+                .weapon_draws
+                .iter()
+                .all(|&(_, id)| cache.get_render_pipeline(id).is_some())
+    }
+
+    pub(super) fn draw_weapon<'a>(
+        &'a self,
+        view: &ExtractedView,
+        cache: &'a PipelineCache,
+        pass: &mut TrackedRenderPass<'a>,
+    ) {
+        for &(entity, id) in &self.uniforms.weapon_draws {
+            pass.set_render_pipeline(cache.get_render_pipeline(id).unwrap());
+            self.draw_scene(entity, view, None, self.uniforms.weapon_scene, pass);
+        }
+    }
+
     pub(crate) fn draw<'a>(
         &'a self,
         entity: Entity,
@@ -4468,6 +4555,20 @@ impl ModelOrderedRenderer<'_, '_> {
             &'a PreparedEffectView,
             &'a DynamicUniformIndex<NativeFxFrame>,
         )>,
+        pass: &mut TrackedRenderPass<'a>,
+    ) {
+        self.draw_scene(entity, view, depth, None, pass);
+    }
+
+    fn draw_scene<'a>(
+        &'a self,
+        entity: Entity,
+        view: &ExtractedView,
+        depth: Option<(
+            &'a PreparedEffectView,
+            &'a DynamicUniformIndex<NativeFxFrame>,
+        )>,
+        scene_override: Option<u32>,
         pass: &mut TrackedRenderPass<'a>,
     ) {
         if let Ok(surface) = self.surfaces.get(entity) {
@@ -4485,6 +4586,7 @@ impl ModelOrderedRenderer<'_, '_> {
                     .and_then(|e| self.skins.get(e).ok()),
                 &self.lighting,
                 depth,
+                scene_override,
                 pass,
             );
         }

@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{capture_diffuse};
+import package::rendering::native_gbuffer::{capture_primary_visibility, capture_diffuse};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{NativeWorldScene, NativeWorldObject, NativeWorldVertexInput};
 import package::rendering::native_world_layers::{
@@ -177,6 +177,7 @@ struct NativeWorldDiffuseLayerVaryings {
     tangent: vec3<f32>,
     blend_uv: vec4<f32>,
     normal_transform: vec4<f32>,
+    eye_to_vertex: vec3<f32>,
 }
 
 fn native_world_diffuse_layer_vertex(
@@ -186,7 +187,7 @@ fn native_world_diffuse_layer_vertex(
     let world = native_world_diffuse_vertex(primary, scene, object);
     return NativeWorldDiffuseLayerVaryings(world.clip_position, world.uv_lightmap,
         world.normal_fog, world.fog_color, world.bitangent, world.tangent,
-        vec4<f32>(primary.color.rg, layer_uv), normal_transform);
+        vec4<f32>(primary.color.rg, layer_uv), normal_transform, world.eye_to_vertex);
 }
 
 fn native_world_diffuse_layer_normal(
@@ -212,6 +213,7 @@ fn native_world_diffuse_layer_lighting(
     let other_uv = fma(uv.xyxy, vec4<f32>(1.0, 0.3333333432674408, 1.0, 0.3333333432674408),
         vec4<f32>(0.0, 0.3333333432674408, 0.0, 0.6666666865348816));
     let direction_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.zw);
+    capture_primary_visibility(direction_sample.a);
     let directional_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.xy);
     let direction = fma(direction_sample.rgb, vec3<f32>(2.0), vec3<f32>(-1.0));
     let cosine = clamp(dot(direction, normal), 0.0, 1.0);

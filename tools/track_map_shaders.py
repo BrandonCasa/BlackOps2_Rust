@@ -1,0 +1,102 @@
+"""Track the translated WESL, sharing identical programs across maps."""
+
+import argparse
+import collections
+import json
+from pathlib import Path
+
+from map_shaders import RENDERING, common_source, validate
+from zombie_maps import MAPS
+
+SOURCES = RENDERING / "maps"
+CATALOGS = RENDERING.parents[1] / "gameplay"
+LEVELS = sorted(set(MAPS) - {"origins"})
+
+
+def text(path):
+    return path.read_text(encoding="utf-8")
+
+
+def write(path, content):
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def check(level, assets, report):
+    directory = CATALOGS / level
+    modules = json.loads(text(directory / "shader_modules.json"))
+    coverage = json.loads(text(report / "map-shaders.json"))
+    if modules.keys() != coverage.keys():
+        raise ValueError(f"{level} material families differ from the tracked shader catalog")
+    if json.loads(text(assets / "fx_shaders.json")) != json.loads(text(directory / "fx_shaders.json")):
+        raise ValueError(f"{level} effect bindings differ from the tracked contracts")
+    if text(assets / "native_fx_source.wesl") != text(SOURCES / f"{level}_fx.wesl"):
+        raise ValueError(f"{level} effects differ from the tracked WESL")
+    header = common_source()
+    for family, source in modules.items():
+        records = coverage[family]["materials"]
+        if not records:
+            raise ValueError(f"No material references {family}")
+        program = None
+        for record in records:
+            material = json.loads(text(assets / record))
+            if material["techniqueSet"] != family or not material.get("sourceProgram"):
+                raise ValueError(f"Missing {family} shader binding in {record}")
+            if program is not None and program != material["sourceProgram"]:
+                raise ValueError(f"Inconsistent {family} shader layout in {record}")
+            program = material["sourceProgram"]
+            validate(material, program)
+        translated = assets / "shaders" / (family + ".wesl")
+        if text(translated) != header + text(SOURCES / source):
+            raise ValueError(f"{translated} differs from the checked-in program {source}")
+    return len(modules)
+
+
+def refresh(library, reports):
+    # Every staged module has the same prefix assembled from the renderer's WESL
+    # declarations. Keep those definitions in one place in the repository.
+    header = common_source()
+    programs = collections.defaultdict(list)
+    for level in LEVELS:
+        assets = library / level
+        for family in json.loads(text(reports / level / "map-shaders.json")):
+            path = assets / "shaders" / f"{family}.wesl"
+            module = text(path)
+            if not module.startswith(header):
+                raise ValueError(f"Re-export {path} after changing the renderer declarations")
+            programs[module[len(header):]].append((level, family))
+
+    catalogs = {level: {} for level in LEVELS}
+    paths = set()
+    for source, uses in programs.items():
+        levels = {level for level, _ in uses}
+        folder = "shared" if len(levels) > 1 else min(levels)
+        family = min(name for _, name in uses)
+        relative = f"{folder}/{family}.wesl"
+        if relative in paths:
+            raise ValueError(f"Distinct material programs share the path {relative}")
+        paths.add(relative)
+        write(SOURCES / relative, source)
+        for level, name in uses:
+            catalogs[level][name] = relative
+    for level, modules in catalogs.items():
+        write(CATALOGS / level / "shader_modules.json", json.dumps(modules, indent=2, sort_keys=True) + "\n")
+        write(CATALOGS / level / "fx_shaders.json", text(library / level / "fx_shaders.json"))
+        write(SOURCES / f"{level}_fx.wesl", text(library / level / "native_fx_source.wesl"))
+    for folder in [*LEVELS, "shared"]:
+        for path in (SOURCES / folder).glob("*.wesl"):
+            if path.relative_to(SOURCES).as_posix() not in paths:
+                print(f"Obsolete material program, check before removing: {path}")
+    print(f"Tracked {len(programs)} unique material shaders and {len(catalogs)} effect modules")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--library", type=Path, default=Path("target/assets/levels"))
+    parser.add_argument("--reports", type=Path, default=Path("target/reports"))
+    parser.add_argument("--write", action="store_true", help="Refresh the tracked ports from all three complete exports")
+    args = parser.parse_args()
+    if args.write:
+        refresh(args.library, args.reports)
+    for key in LEVELS:
+        print(f"Verified {key}", check(key, args.library / key, args.reports / key))

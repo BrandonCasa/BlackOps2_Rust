@@ -2,7 +2,7 @@ use super::native_film::{NativeFilmControls, NativeFilmEffects, NativeFilmSettin
 use crate::{
     assets::LaunchOptions,
     environment::weather::{Weather, WeatherKind},
-    maps::{Blackout, BuriedVision, Electrified, MapId, Power, WhosWhoVision},
+    maps::{Blackout, BuriedVision, Electrified, LavaBurn, MapId, Power, WhosWhoVision},
     session::{SessionClock, SessionId},
 };
 use bevy::{image::ImageLoaderSettings, prelude::*};
@@ -100,7 +100,8 @@ pub(crate) struct NativeVision {
     sources: VisionSources,
     pub settings: NativeFilmSettings,
     pub lut: Handle<Image>,
-    pub overlay: Option<[Handle<Image>; 2]>,
+    overlay: Option<[Handle<Image>; 2]>,
+    burn: Option<[Handle<Image>; 2]>,
     pub effects: NativeFilmEffects,
     selected: usize,
     session: SessionId,
@@ -113,16 +114,25 @@ impl NativeVision {
         session: SessionId,
         lut: Handle<Image>,
         overlay: Option<[Handle<Image>; 2]>,
+        burn: Option<[Handle<Image>; 2]>,
     ) -> Self {
         Self {
             settings: NativeFilmSettings::ordinary(sources.controls(selected)),
             sources,
             lut,
             overlay,
+            burn,
             effects: default(),
             selected,
             session,
             transition: None,
+        }
+    }
+    pub fn overlay(&self) -> Option<&[Handle<Image>; 2]> {
+        if self.effects.screen.z < 0. {
+            self.burn.as_ref()
+        } else {
+            self.overlay.as_ref()
         }
     }
     fn needs_update(&self, selected: usize, session: SessionId, now: i32) -> bool {
@@ -224,12 +234,20 @@ fn load_vision(
         _ => None,
     }
     .map(|files| files.map(load));
+    let burn = (*map == MapId::TranZit).then(|| {
+        [
+            "images/fullscreen_fire.ktx2",
+            "images/flamethrower_fx_distortion_heat.ktx2",
+        ]
+        .map(load)
+    });
     commands.insert_resource(NativeVision::new(
         sources,
         selected,
         *session,
         load(lut_file),
         overlay,
+        burn,
     ));
 }
 fn update_vision(
@@ -240,6 +258,8 @@ fn update_vision(
     buried: Option<Res<BuriedVision>>,
     whos_who: Option<Res<WhosWhoVision>>,
     electrified: Query<&Electrified>,
+    burning: Query<&LavaBurn>,
+    mut overlay_fade: Local<Option<(SessionId, f32, i32)>>,
     blackout: Query<&Blackout>,
     cameras: Query<(&Camera, &super::fog::CameraFog), With<super::GameCamera>>,
     clock: Res<SessionClock>,
@@ -295,11 +315,26 @@ fn update_vision(
             duration = 1000;
         }
     } else if *map == MapId::TranZit {
-        if let Ok(status) = electrified.single()
-            && status.0 > 0.
-        {
-            effects.screen.y = now as f32 * 0.001;
-            effects.screen.z = (status.0 / 0.5).min(1.);
+        // Both overlays share the 4x4 flame shader. The Avogadro's
+        // electrification takes priority over lava while both are active.
+        let active = if electrified.single().is_ok_and(|status| status.0 > 0.) {
+            Some(1.)
+        } else if burning.single().is_ok_and(|status| status.0 > 0.) {
+            Some(-1.)
+        } else {
+            None
+        };
+        if let Some(sign) = active {
+            *overlay_fade = Some((*session, sign, now));
+        }
+        if let Some((id, sign, last)) = *overlay_fade {
+            let age = now - last;
+            if id == *session && (0..500).contains(&age) {
+                effects.screen.y = now as f32 * 0.001;
+                effects.screen.z = sign * (1. - age as f32 / 500.);
+            } else {
+                *overlay_fade = None;
+            }
         }
         if let Ok(fade) = blackout.single() {
             effects.screen.w = -fade.0.clamp(0., 1.);

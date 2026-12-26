@@ -10,12 +10,12 @@ struct FilmEffects {
 @group(0) @binding(5) var overlay_color: texture_2d<f32>;
 @group(0) @binding(6) var overlay_detail: texture_2d<f32>;
 
-fn shock_frame(uv: vec2<f32>, frame: u32) -> vec3<f32> {
+fn flame_frame(uv: vec2<f32>, frame: u32) -> vec3<f32> {
     let cell = vec2<f32>(f32(frame & 3u), f32((frame >> 2u) & 3u));
     return textureSampleLevel(overlay_color, linear_clamp, (uv + cell) * 0.25, 0.0).rgb;
 }
 
-fn electric(uv: vec2<f32>, original: vec3<f32>) -> vec3<f32> {
+fn flame_distortion(uv: vec2<f32>, original: vec3<f32>) -> vec3<f32> {
     let t = effects.screen.y;
     let heat_uv = fract(uv + vec2<f32>(0.0, t));
     let heat = textureSampleLevel(overlay_detail, linear_clamp, heat_uv, 0.0).xy;
@@ -23,8 +23,8 @@ fn electric(uv: vec2<f32>, original: vec3<f32>) -> vec3<f32> {
     let feedback = textureSampleLevel(scene, linear_clamp, moved, 0.0).rgb;
     let frame = t * 15.0;
     let current = u32(frame);
-    let layer = mix(shock_frame(uv, current), shock_frame(uv, current + 1u), fract(frame));
-    return mix(original, saturate(feedback + layer), effects.screen.z);
+    let layer = mix(flame_frame(uv, current), flame_frame(uv, current + 1u), fract(frame));
+    return mix(original, saturate(feedback + layer), abs(effects.screen.z));
 }
 
 fn afterlife_mask(center: vec2<f32>, offset: vec2<f32>, phase: f32, step: f32) -> f32 {
@@ -92,8 +92,8 @@ struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32
             + textureSampleLevel(scene, linear_clamp, source_uv - b, 0.0).rgb;
         encoded = pair * 0.25 + halo * 0.125;
     }
-    if effects.screen.z > 0.0 {
-        encoded = electric(source_uv, encoded);
+    if effects.screen.z != 0.0 {
+        encoded = flame_distortion(source_uv, encoded);
     } else if effects.screen.x < 0.0 {
         encoded = afterlife(source_uv, encoded);
     }

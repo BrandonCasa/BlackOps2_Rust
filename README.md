@@ -56,6 +56,41 @@ It verifies the export before copying it into `target/assets`. See
 `target/reports/asset-coverage.json` for counts and `target/reports` for stage logs.
 Run the same command again after cleaning `target`. Game files stay local.
 
+### TranZit, Die Rise and Buried
+
+Export one or more installed maps with PowerShell 7. Origins stays the default.
+
+```powershell
+./tools/export_assets.ps1 -Map tranzit,dierise,buried
+cargo origins stage --map dierise
+cargo run --locked --features dev-tools -- --map dierise
+```
+
+Use the same map names in each command. Each export has its own directory in
+`target/assets/levels` and report in `target/reports/<map>/asset-coverage.json`.
+Use `-GameplayOnly` after a full export to refresh gameplay data and SVGs.
+
+The material and effects shaders for these maps live in `src/rendering/maps`.
+`gameplay/<map>/shader_modules.json` maps each material family to a WESL program.
+Programs with identical source share a file. Each runtime file gets the common
+renderer declarations from `tools/map_shaders.py` before its program body.
+The exporter compares the generated code and effects bindings with Git.
+After changing the translator, regenerate all three sets with `tools/map_shaders.py`
+and refresh the tracked programs with `python tools/track_map_shaders.py --write`.
+Run it without `--write` to check the three staged sets.
+
+To run one complete assisted route, use a standalone dev-tools build.
+
+```powershell
+python tools/ee_validator/run.py --map dierise --side maxis --until finale --background --quit
+```
+
+Choose `maxis` or `richtofen`. Add `--renderer original`, `balanced`, `quality` or
+`ultra` to require a specific renderer. Add `--profile <test-save-path>` to
+carry Navcards and tower progress between test sessions. Otherwise each run
+gets a separate save. The route uses assisted travel, loadouts, points and
+invulnerability and reports the completed interactions and milestones.
+
 ### HUD artwork
 
 Edit the SVGs in `gameplay/origins/ui/`. The UI entries in `game.json` and

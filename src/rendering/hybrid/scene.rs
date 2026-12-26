@@ -682,6 +682,12 @@ pub(super) fn build(
         scene.tlas = None;
         return;
     }
+    #[cfg(feature = "dev-tools")]
+    {
+        scene.stats.camera_only_models = animated.viewmodels;
+        scene.stats.hidden_models = animated.hidden;
+        scene.stats.pending_models = animated.pending();
+    }
     if !rigid.dirty && !animated.changed && count == scene.instance_count && scene.tlas.is_some() {
         return;
     }
@@ -752,6 +758,7 @@ pub(super) fn build(
             edited_surfaces: rigid.edits,
             materials: scene.materials.len(),
             builds: scene.stats.builds + 1,
+            ..scene.stats
         };
     }
     context

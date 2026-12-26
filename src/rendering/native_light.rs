@@ -1,5 +1,70 @@
 use super::native::NativeOmniLights;
-use bevy::prelude::*;
+use bevy::{prelude::*, render::Extract};
+
+/// Animated model draws select their primary through the live lighting grid,
+/// after extraction. Cache just the packed rows needed by that draw pass.
+#[derive(Resource, Default)]
+pub(super) struct FrameLights(pub Vec<[Vec4; 4]>);
+
+pub(super) fn extract_frame_lights(
+    map: Extract<Option<Res<crate::maps::MapId>>>,
+    source: Extract<Option<Res<crate::native_fx::lighting::Source>>>,
+    cameras: Extract<Query<&GlobalTransform, With<super::GameCamera>>>,
+    mut table: ResMut<FrameLights>,
+) {
+    table.0.clear();
+    if map
+        .as_deref()
+        .is_none_or(|id| *id == crate::maps::MapId::Origins)
+    {
+        return;
+    }
+    let (Some(source), Ok(camera)) = (source.as_deref(), cameras.single()) else {
+        return;
+    };
+    let eye = super::world::source_frame()
+        .inverse()
+        .transform_point3(camera.translation());
+    table
+        .0
+        .extend(source.primary.iter().map(|light| primary_rows(light, eye)));
+}
+
+/// The Victis maps use integral degrees of signed roll (-120 through 520)
+/// and integer percentages of roundness. Both retain exact authored precision
+/// in one float, leaving four full floats for the asymmetric aperture axes.
+pub(super) fn projector_control(light: &super::native_water::PrimaryLightDefinition) -> f32 {
+    (100.0 * light.roundness).round() + light.angle.z.to_degrees() / 2048.0
+}
+
+/// Per-draw cb0[77..89] data for the Victis omnidirectional and spot
+/// techniques. The shader takes camera-relative coordinates in source inches.
+pub(super) fn primary_rows(
+    light: &super::native_water::PrimaryLightDefinition,
+    eye: Vec3,
+) -> [Vec4; 4] {
+    if !matches!(light.kind, 2 | 5) || light.radius <= 0. {
+        return [Vec4::ZERO; 4];
+    }
+    // Omnidirectional emitters also carry the editor's default spot FOV.
+    // Zero both cone rows so the raster shader only projects true spots.
+    let (cone, axes) = if light.kind == 2 {
+        let cos = light.cos_half_fov_outer;
+        let scale = cos / (1. - cos * cos).max(1e-12).sqrt();
+        (
+            (-light.dir * scale).extend(projector_control(light)),
+            light.a_ab_b,
+        )
+    } else {
+        (Vec4::ZERO, Vec4::ZERO)
+    };
+    [
+        (light.origin - eye).extend(light.radius),
+        light.diffuse_color.with_w(light.d_attenuation),
+        cone,
+        axes,
+    ]
+}
 
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct FxOmniLight {

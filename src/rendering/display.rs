@@ -139,11 +139,9 @@ fn extract_display(
     request.effects = source
         .as_ref()
         .map_or_else(NativeFilmEffects::default, |v| v.effects);
-    request.overlay = source.as_ref().and_then(|v| {
-        v.overlay
-            .as_ref()
-            .map(|pair| pair.each_ref().map(Handle::id))
-    });
+    request.overlay = source
+        .as_ref()
+        .and_then(|v| v.overlay().map(|pair| pair.each_ref().map(Handle::id)));
     request.brightness_offset = source_brightness_offset(settings.brightness);
 }
 fn suppress_ui_blit(mut views: Query<&mut ExtractedCamera, With<GameUiCamera>>) {

@@ -180,6 +180,7 @@ pub struct NativeWorldObject {
     pub reflection_lighting_sh1: Vec4,
     pub reflection_lighting_sh2: Vec4,
     pub color: Vec4,
+    pub primary: [Vec4; 4],
 }
 
 #[derive(Clone)]
@@ -1095,6 +1096,7 @@ impl Plugin for NativeWorldPlugin {
                 RenderAssetPlugin::<PreparedNativeMaterial, GpuImage>::default(),
                 RenderAssetPlugin::<PreparedNativeGeometry>::default(),
             ));
+        load_shader_library!(app, "native_projector.wesl");
         load_shader_library!(app, "native_gbuffer.wesl");
         load_shader_library!(app, "native_world.wesl");
         load_shader_library!(app, "native_world_wallbuy.wesl");
@@ -1140,6 +1142,11 @@ impl Plugin for NativeWorldPlugin {
             })
             .init_resource::<SpecializedRenderPipelines<NativePipeline>>()
             .init_resource::<NativeUniformGroups>()
+            .init_resource::<super::native_light::FrameLights>()
+            .add_systems(
+                bevy::render::ExtractSchedule,
+                super::native_light::extract_frame_lights,
+            )
             .init_resource::<NativeOrderedDraws>()
             .add_render_command::<Opaque3d, (SetItemPipeline, DrawNativeWorld)>()
             .add_systems(
@@ -1466,7 +1473,7 @@ impl NativePipeline {
             object_layout: BindGroupLayoutDescriptor::new(
                 "native world object",
                 &BindGroupLayoutEntries::single(
-                    ShaderStages::VERTEX,
+                    ShaderStages::VERTEX_FRAGMENT,
                     uniform_buffer::<NativeWorldObject>(true),
                 ),
             ),
@@ -2510,6 +2517,7 @@ fn retained_draw_data_tracks_changes_and_removal() {
         reflection_lighting_sh1: Vec4::Y,
         reflection_lighting_sh2: Vec4::Z,
         color: Vec4::ONE,
+        primary: [Vec4::ZERO; 4],
     };
     let model = app.world_mut().spawn(ModelSourceObject(object)).id();
     app.update();

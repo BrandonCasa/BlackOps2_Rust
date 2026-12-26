@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss};
+import package::rendering::native_gbuffer::{capture_primary_visibility, capture_diffuse, capture_gloss};
 
 struct NativeOmniLights {
     position_x: vec4<f32>,
@@ -54,6 +54,7 @@ struct NativeWorldObject {
     reflection_lighting_sh1: vec4<f32>,
     reflection_lighting_sh2: vec4<f32>,
     color: vec4<f32>,
+    primary: array<vec4<f32>, 4>,
 }
 
 struct NativeWorldVertexInput {
@@ -204,6 +205,7 @@ fn native_world_fragment(
         vec4<f32>(0.0, 0.3333333432674408, 0.0, 0.6666666865348816));
     let directional_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.xy);
     let direction_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.zw);
+    capture_primary_visibility(direction_sample.a);
     let light_direction = fma(direction_sample.rgb, vec3<f32>(2.0), vec3<f32>(-1.0));
     let directional = directional_sample.rgb / (directional_sample.a + 9.999999974752427e-07);
     let diffuse_light = fma(directional, vec3<f32>(clamp(dot(light_direction, normal), 0.0, 1.0)), ambient);

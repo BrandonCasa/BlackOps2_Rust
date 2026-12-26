@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{capture_diffuse, capture_emission, capture_gloss};
+import package::rendering::native_gbuffer::{capture_primary_visibility, capture_diffuse, capture_emission, capture_gloss};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{NativeWorldScene, NativeWorldObject,
     NativeWorldVertexInput, native_world_vertex};
@@ -78,6 +78,7 @@ fn native_ember_fragment(input: NativeEmberVaryings, scene: NativeWorldScene,
         vec4<f32>(1.0, 0.3333333432674408, 1.0, 0.3333333432674408),
         vec4<f32>(0.0, 0.3333333432674408, 0.0, 0.6666666865348816));
     let direction_sample = textureSample(lightmap, lightmap_sampler, other_uv.zw);
+    capture_primary_visibility(direction_sample.a);
     let directional_sample = textureSample(lightmap, lightmap_sampler, other_uv.xy);
     let direction = fma(direction_sample.rgb, vec3<f32>(2.0), vec3<f32>(-1.0));
     let sunlight = direction_sample.a * light.sun_diffuse.xyz;

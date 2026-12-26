@@ -329,6 +329,24 @@ struct Reprojection {
     eye: Vec4,
 }
 
+pub(super) fn weapon_detail_layout() -> BindGroupLayoutDescriptor {
+    let color = || texture_2d(TextureSampleType::Float { filterable: false });
+    BindGroupLayoutDescriptor::new(
+        "Native weapon resolve",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                uniform_buffer::<Reprojection>(false),
+                color(),
+                texture_depth_2d(),
+                color(),
+                texture_depth_2d(),
+                color(),
+            ),
+        ),
+    )
+}
+
 #[derive(Component)]
 pub(crate) struct DlssInputs {
     pipeline: CachedRenderPipelineId,
@@ -341,7 +359,8 @@ pub(crate) struct DlssInputs {
     reactive: [CachedTexture; 2],
     index: usize,
     frame: u32,
-    pub(super) rendered: bool,
+    pub(super) rendered_input: Option<TextureViewId>,
+    pub(super) weapon_detail: Option<BindGroup>,
     jitter: Vec2,
 }
 
@@ -389,10 +408,9 @@ fn prepare_inputs(
         let Some(before) = images.get(native_depth.resolved_scene) else {
             continue;
         };
-        let history_valid = previous
-            .as_ref()
-            .is_some_and(|p| p.rendered && p.frame == frame.0.wrapping_sub(1) && p.size == size.0)
-            && !history_reset(dlss);
+        let history_valid = previous.as_ref().is_some_and(|p| {
+            p.rendered_input.is_some() && p.frame == frame.0.wrapping_sub(1) && p.size == size.0
+        }) && !history_reset(dlss);
         let view_from_world = view.world_from_view.to_matrix().inverse();
         let clip_from_world = view.clip_from_view * view_from_world;
         let mut projection = view.clip_from_view;
@@ -411,13 +429,13 @@ fn prepare_inputs(
                 .0
                 .as_vec2()
                 .extend(if history_valid { 1. } else { 0. })
-                .extend(0.),
+                .extend(f32::from(hdr.is_some())),
             jitter_delta: previous
                 .as_ref()
                 .filter(|_| history_valid)
                 .map_or(Vec2::ZERO, |p| jitter.offset - p.jitter)
-                .extend(0.)
-                .extend(0.),
+                .extend(jitter.offset.x)
+                .extend(jitter.offset.y),
             eye: view.world_from_view.translation().extend(1.),
         };
         let depth = depth
@@ -433,7 +451,10 @@ fn prepare_inputs(
             hdr.map(|view| view.id()),
             guides.map(|(gbuffer, _)| gbuffer.normal.default_view.id()),
             guides.map(|(gbuffer, _)| gbuffer.albedo.default_view.id()),
-            guides.map(|(_, depth)| depth.default_view.id()),
+            prepass
+                .depth
+                .as_ref()
+                .map(|depth| depth.texture.default_view.id()),
         ];
         if let Some(mut previous) = previous.filter(|previous| previous.source_ids == ids) {
             previous.uniforms.set(data);
@@ -442,7 +463,7 @@ fn prepare_inputs(
             previous.size = size.0;
             previous.index = traced_guides.map_or(previous.index ^ 1, |out| out.index);
             previous.frame = frame.0;
-            previous.rendered = false;
+            previous.rendered_input = None;
             previous.jitter = jitter.offset;
             continue;
         }
@@ -527,6 +548,20 @@ fn prepare_inputs(
                 &entries,
             )
         });
+        let weapon_detail = prepass.depth.as_ref().map(|guide| {
+            device.create_bind_group(
+                "Native weapon resolve",
+                &cache.get_bind_group_layout(&weapon_detail_layout()),
+                &BindGroupEntries::sequential((
+                    uniforms.binding().unwrap(),
+                    source,
+                    depth,
+                    &before.texture_view,
+                    &guide.texture.default_view,
+                    hdr.unwrap_or(&before.texture_view),
+                )),
+            )
+        });
         commands.entity(entity).insert((
             DlssBiasCurrentColor(bias.default_view.clone()),
             DlssInputs {
@@ -540,7 +575,8 @@ fn prepare_inputs(
                 reactive,
                 index: traced_guides.map_or(0, |out| out.index),
                 frame: frame.0,
-                rendered: false,
+                rendered_input: None,
+                weapon_detail,
                 jitter: jitter.offset,
             },
         ));
@@ -609,5 +645,5 @@ fn write_inputs(
     pass.set_bind_group(0, &inputs.group[inputs.index], &[]);
     pass.draw(0..3, 0..1);
     drop(pass);
-    inputs.rendered = true;
+    inputs.rendered_input = Some(output.destination.id());
 }

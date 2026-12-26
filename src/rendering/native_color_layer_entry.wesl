@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{NativeOutput, native_output};
+import package::rendering::native_gbuffer::{NativeOutput, primary_output};
 import package::rendering::native_world::{
     NativeWorldScene, NativeWorldObject, NativeWorldVertexInput,
 };
@@ -82,15 +82,18 @@ fn shade_add(input: Varyings) -> vec4<f32> {
 
 @fragment
 fn fragment_multiply(input: Varyings) -> NativeOutput {
-    return native_output(shade_multiply(input));
+    return primary_output(shade_multiply(input),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_blend(input: Varyings) -> NativeOutput {
-    return native_output(shade_blend(input));
+    return primary_output(shade_blend(input),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_add(input: Varyings) -> NativeOutput {
-    return native_output(shade_add(input));
+    return primary_output(shade_add(input),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }

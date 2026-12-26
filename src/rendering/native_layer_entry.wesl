@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{NativeOutput, native_output};
+import package::rendering::native_gbuffer::{NativeOutput, primary_output};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
     NativeWorldScene, NativeWorldObject, NativeWorldVertexInput,
@@ -106,23 +106,28 @@ fn shade_specular(input: Varyings) -> vec4<f32> {
 
 @fragment
 fn fragment(input: Varyings) -> NativeOutput {
-    return native_output(shade(input, false));
+    return primary_output(shade(input, false),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_reveal(input: Varyings) -> NativeOutput {
-    return native_output(shade_reveal(input));
+    return primary_output(shade_reveal(input),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_reveal_specular(input: Varyings) -> NativeOutput {
-    return native_output(shade_reveal_specular(input));
+    return primary_output(shade_reveal_specular(input),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
 fn fragment_specular(input: Varyings) -> NativeOutput {
-    return native_output(shade_specular(input));
+    return primary_output(shade_specular(input),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
-fn fragment_selected(input: Varyings) -> NativeOutput { return native_output(shade(input, true)); }
+fn fragment_selected(input: Varyings) -> NativeOutput { return primary_output(shade(input, true),
+        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }

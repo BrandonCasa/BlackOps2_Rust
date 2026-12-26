@@ -1,0 +1,387 @@
+[
+  {
+    "family": "distortion_81587199",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [
+      {
+        "offset": 36,
+        "width": 4,
+        "name": "distortionScale"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "common_zm/shader_bin/vs_pimp_shader_distortion_8a309e22.hlsl.cso",
+        "sha256": "e49e0c42438a333079f62a1e11a09e57b1790ef8eca1d072ed8296562c2efd90"
+      },
+      "ps": {
+        "source": "common_zm/shader_bin/ps_pimp_shader_distortion_bc84c0df.hlsl.cso",
+        "sha256": "931575af16e95d78eb3786a1e74a2a711705e23bc102d50885d96783362617be"
+      }
+    },
+    "distortion": true,
+    "superflare": false
+  },
+  {
+    "family": "effect_23712j0e",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [],
+    "shaders": {
+      "vs": {
+        "source": "zm_transit_patch/shader_bin/vs_pimp_shader_debugperformance_58ec9b48.hlsl.cso",
+        "sha256": "75473c29b877ca4abee156d58e8b42861915cfafbf48ddfd54e035ceeb7ea526"
+      },
+      "ps": {
+        "source": "zm_transit/shader_bin/ps_pimp_shader_vertcolorsimple_f2596e70.hlsl.cso",
+        "sha256": "6b37c3a35f42101a2a869385a6e28f9320d2b073ebc689fb162698a8239f1945"
+      }
+    },
+    "distortion": false,
+    "superflare": false
+  },
+  {
+    "family": "effect_26z423jf",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [
+      {
+        "offset": 8,
+        "width": 4,
+        "name": "falloffBeginColor"
+      },
+      {
+        "offset": 12,
+        "width": 4,
+        "name": "falloffEndColor"
+      },
+      {
+        "offset": 4,
+        "width": 4,
+        "name": "falloffParms"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "zm_transit/shader_bin/vs_pimp_shader_effectsimple_e3e1ef14.hlsl.cso",
+        "sha256": "25165629ce64216e5cd23c34ceb60ec2342c61089e7119b74aa76c16e192342e"
+      },
+      "ps": {
+        "source": "so_zclassic_zm_transit/shader_bin/ps_pimp_shader_effectsimple_18ca01f6.hlsl.cso",
+        "sha256": "64dd111520c84f19397e859b7bf310a32c3d95698f015b3963d249ae80b0d4ec"
+      }
+    },
+    "distortion": false,
+    "superflare": false
+  },
+  {
+    "family": "effect_276zq33q",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [
+      {
+        "offset": 0,
+        "width": 4,
+        "name": "featherParms"
+      },
+      {
+        "offset": 20,
+        "width": 4,
+        "name": "alphaDissolveParms"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "zm_transit_patch/shader_bin/vs_pimp_shader_zfeather_5656248b.hlsl.cso",
+        "sha256": "d43886277a2b8950a4b53722eaba1e50d82758b91f7a371ad03b720290aa5237"
+      },
+      "ps": {
+        "source": "zm_transit/shader_bin/ps_pimp_shader_zfeather_a78c2121.hlsl.cso",
+        "sha256": "0ca354f469f8fc5d0d56b04eed8ec5809f86ea1bfb38d9ce61288d491d8100f7"
+      }
+    },
+    "distortion": false,
+    "superflare": false
+  },
+  {
+    "family": "effect_50q42feu",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [
+      {
+        "offset": 8,
+        "width": 4,
+        "name": "falloffBeginColor"
+      },
+      {
+        "offset": 12,
+        "width": 4,
+        "name": "falloffEndColor"
+      },
+      {
+        "offset": 4,
+        "width": 4,
+        "name": "falloffParms"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "zm_transit_patch/shader_bin/vs_pimp_shader_effectsimple_f02aca4b.hlsl.cso",
+        "sha256": "5f8a1c842a77c03f507abe2a14c093e4c75a2d86569fb973d5f9ea53313e4654"
+      },
+      "ps": {
+        "source": "zm_transit_patch/shader_bin/ps_pimp_shader_effectsimple_8788956c.hlsl.cso",
+        "sha256": "043a0b83b6f60d10d8e7258e55fe41dfb69e8dc5078873773ce0ada2bf07fd6b"
+      }
+    },
+    "distortion": false,
+    "superflare": false
+  },
+  {
+    "family": "effect_530q2459",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [
+      {
+        "offset": 8,
+        "width": 4,
+        "name": "falloffBeginColor"
+      },
+      {
+        "offset": 12,
+        "width": 4,
+        "name": "falloffEndColor"
+      },
+      {
+        "offset": 4,
+        "width": 4,
+        "name": "falloffParms"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "common_zm/shader_bin/vs_pimp_shader_effectsimple_ee9b2f2a.hlsl.cso",
+        "sha256": "a0a845c314e59458b08385ff06ea74f6bb9317e228d52f952067aba3e7dbf876"
+      },
+      "ps": {
+        "source": "common_zm/shader_bin/ps_pimp_shader_effectsimple_f0f4081a.hlsl.cso",
+        "sha256": "cd8e3fe14138576d489f6f7a77a8531cfe691004a2b4e05c4bed0a89b64a287d"
+      }
+    },
+    "distortion": false,
+    "superflare": false
+  },
+  {
+    "family": "effect_5f6f0490",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [
+      {
+        "offset": 0,
+        "width": 4,
+        "name": "featherParms"
+      },
+      {
+        "offset": 20,
+        "width": 4,
+        "name": "alphaDissolveParms"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "patch_zm/shader_bin/vs_pimp_shader_zfeather_a0389359.hlsl.cso",
+        "sha256": "cea339653e1c035ccef602a52c7371e1fefcd91eb5286ca1ac4532338806d1aa"
+      },
+      "ps": {
+        "source": "common_zm/shader_bin/ps_pimp_shader_zfeather_5a08d980.hlsl.cso",
+        "sha256": "47f24d6139b8a59976f1e3bbf8b6f3e82ae71fe02c229e249c77fc94852524ab"
+      }
+    },
+    "distortion": false,
+    "superflare": false
+  },
+  {
+    "family": "effect_7104842q",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [
+      {
+        "offset": 8,
+        "width": 4,
+        "name": "falloffBeginColor"
+      },
+      {
+        "offset": 0,
+        "width": 4,
+        "name": "featherParms"
+      },
+      {
+        "offset": 12,
+        "width": 4,
+        "name": "falloffEndColor"
+      },
+      {
+        "offset": 4,
+        "width": 4,
+        "name": "falloffParms"
+      },
+      {
+        "offset": 20,
+        "width": 4,
+        "name": "alphaDissolveParms"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "common_zm/shader_bin/vs_pimp_shader_zfeather_954b5d74.hlsl.cso",
+        "sha256": "cbef0f7ec8e2828e41ff90fcae58d6a885bd5ea13fbdd4a1dd3a9002261674a3"
+      },
+      "ps": {
+        "source": "common_zm/shader_bin/ps_pimp_shader_zfeather_b1400bd7.hlsl.cso",
+        "sha256": "2629a6ff8e0a6a97dad23955437db669cec981e58b696718e51e6b110536a6ee"
+      }
+    },
+    "distortion": false,
+    "superflare": false
+  },
+  {
+    "family": "effect_86w8qf66",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [
+      {
+        "offset": 20,
+        "width": 4,
+        "name": "alphaDissolveParms"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "so_zclassic_zm_transit/shader_bin/vs_pimp_shader_effectsimple_18ca01f6.hlsl.cso",
+        "sha256": "31cb8ef4afce3a831f8d9789816d114a92aa4a8d2d9dc10a3d0d7e6fcbf977ad"
+      },
+      "ps": {
+        "source": "common_zm/shader_bin/ps_pimp_shader_effectsimple_8dbad563.hlsl.cso",
+        "sha256": "81dc9e553bae61e83f2cdbc78d25b59f068271245e6f960631805aaac05bd441"
+      }
+    },
+    "distortion": false,
+    "superflare": false
+  },
+  {
+    "family": "effect_ej431eje",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [],
+    "shaders": {
+      "vs": {
+        "source": "zm_transit_patch/shader_bin/vs_pimp_shader_debugperformance_58ec9b48.hlsl.cso",
+        "sha256": "75473c29b877ca4abee156d58e8b42861915cfafbf48ddfd54e035ceeb7ea526"
+      },
+      "ps": {
+        "source": "zm_transit_patch/shader_bin/ps_pimp_shader_effectsimple_8788956c.hlsl.cso",
+        "sha256": "043a0b83b6f60d10d8e7258e55fe41dfb69e8dc5078873773ce0ada2bf07fd6b"
+      }
+    },
+    "distortion": false,
+    "superflare": false
+  },
+  {
+    "family": "effect_q01e8072",
+    "textures": [
+      "colorMap"
+    ],
+    "constants": [
+      {
+        "offset": 0,
+        "width": 4,
+        "name": "featherParms"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "patch_zm/shader_bin/vs_pimp_shader_zfeather_a0389359.hlsl.cso",
+        "sha256": "cea339653e1c035ccef602a52c7371e1fefcd91eb5286ca1ac4532338806d1aa"
+      },
+      "ps": {
+        "source": "common_zm/shader_bin/ps_pimp_shader_zfeather_abd2dc2a.hlsl.cso",
+        "sha256": "35d9bb81c96a691020e7940f5bcc5fde4464316ab73a0cadee6f3492ad9695c2"
+      }
+    },
+    "distortion": false,
+    "superflare": false
+  },
+  {
+    "family": "sw4_3d_superflare_zmb_bus_headlight_q1z4q6zz",
+    "textures": [
+      "GrimeMap",
+      "SpriteMap"
+    ],
+    "constants": [
+      {
+        "offset": 52,
+        "width": 1,
+        "name": "FlareIntensity"
+      },
+      {
+        "offset": 53,
+        "width": 1,
+        "name": "FlareScale"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "so_zclassic_zm_transit/shader_bin/vs_pimp_shader_sw4_3d_superflare_zmb_bus_headlight_9552e091.hlsl.cso",
+        "sha256": "fbfc4b5aaa586bfc64ccf670dd60d7e50e84af4e1ca80792c07714f155e5a0ad"
+      },
+      "ps": {
+        "source": "so_zclassic_zm_transit/shader_bin/ps_pimp_shader_sw4_3d_superflare_zmb_safety_4d2a8b3b.hlsl.cso",
+        "sha256": "503cd8c07a3ef63dd0bab0d51795c17c4cedbcc492e7374e8015ed2156063df0"
+      }
+    },
+    "distortion": false,
+    "superflare": true
+  },
+  {
+    "family": "sw4_3d_superflare_zmb_safety_8028w1j5",
+    "textures": [
+      "GrimeMap",
+      "SpriteMap"
+    ],
+    "constants": [
+      {
+        "offset": 52,
+        "width": 1,
+        "name": "FlareIntensity"
+      },
+      {
+        "offset": 53,
+        "width": 1,
+        "name": "FlareScale"
+      }
+    ],
+    "shaders": {
+      "vs": {
+        "source": "so_zclassic_zm_transit/shader_bin/vs_pimp_shader_sw4_3d_superflare_zmb_safety_29e66399.hlsl.cso",
+        "sha256": "80f49581bca51675c009a0af58ddb94cbdcd3183dcecde3b145d20d97534ab54"
+      },
+      "ps": {
+        "source": "so_zclassic_zm_transit/shader_bin/ps_pimp_shader_sw4_3d_superflare_zmb_safety_4d2a8b3b.hlsl.cso",
+        "sha256": "503cd8c07a3ef63dd0bab0d51795c17c4cedbcc492e7374e8015ed2156063df0"
+      }
+    },
+    "distortion": false,
+    "superflare": true
+  }
+]

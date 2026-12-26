@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss};
+import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss, capture_specular_occlusion};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_model::{
     NativeModelScene, NativeModelObject, NativeModelVaryings,
@@ -49,7 +49,7 @@ fn native_model_geometric_vertex_lighting(
             input.packed_normal, vec2<f32>(0.0)),
         scene.world,
         NativeWorldObject(object.world_rows, object.reflection_lighting_sh0,
-            object.reflection_lighting_sh1, object.reflection_lighting_sh2, vec4<f32>(1.0)),
+            object.reflection_lighting_sh1, object.reflection_lighting_sh2, vec4<f32>(1.0), object.primary),
     );
     let normal = world.normal_fog.xyz;
     let squared_yz = normal.yz * normal.yz;
@@ -185,6 +185,7 @@ fn native_model_specular_lighting(
     colored: vec3<f32>,
     model_lighting: texture_3d<f32>, model_lighting_sampler: sampler,
 ) -> vec3<f32> {
+    capture_specular_occlusion(occlusion.occlusion_amount.x);
     let reflection = (reflected * occlusion.occlusion_amount.y)
         * input.reflection_correction;
     let irradiance = native_model_atlas_irradiance(normal,
@@ -234,6 +235,7 @@ fn native_model_blended_specular_fragment(
     let specular = sample_material(scene.world.texture_mip_scale, specular_map, specular_sampler, input.uv);
     let reflected = native_world_plain_specular_reflection(input.eye_to_vertex.xyz,
         normal, specular, reflection_probe, reflection_sampler);
+    capture_specular_occlusion(occlusion.occlusion_amount.x);
     var reflection = (reflected * occlusion.occlusion_amount.y) * input.reflection_correction;
     let colored = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv) * input.color;
     if unattenuated_reflection {
@@ -340,6 +342,7 @@ fn native_model_geometric_specular_fragment(
     let specular = sample_material(scene.world.texture_mip_scale, specular_map, specular_sampler, input.uv);
     let reflected = native_world_plain_specular_reflection(input.eye_to_vertex.xyz,
         normal, specular, probe, probe_sampler);
+    capture_specular_occlusion(occlusion.occlusion_amount.x);
     let reflection = (reflected * occlusion.occlusion_amount.y) * input.reflection_correction;
     let irradiance = (native_model_atlas_irradiance(normal, input.grid_coords_and_vis.xyz,
         scene, atlas, atlas_sampler) * occlusion.occlusion_amount.z) * input.grid_correction;

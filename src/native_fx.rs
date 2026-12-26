@@ -3,6 +3,7 @@ mod combat;
 pub(crate) mod decal;
 mod geometry;
 mod impact;
+mod light_mixer;
 pub(crate) mod lighting;
 mod map;
 mod material;
@@ -289,6 +290,7 @@ pub(crate) fn install_preview(app: &mut App) {
 
 #[cfg(feature = "renzora")]
 pub(crate) fn release_preview(commands: &mut Commands) {
+    commands.remove_resource::<light_mixer::Lights>();
     commands.remove_resource::<Catalog>();
     commands.remove_resource::<decal::Materials>();
     commands.remove_resource::<material::Materials>();
@@ -303,7 +305,15 @@ fn install_map_effects(app: &mut App, active: GameState) {
             map::spawn.in_set(crate::session::SessionSetup::World),
         ),
     );
-    let effects = (map::activate, spawn, animate, decal::fade)
+    let effects = (
+        light_mixer::update
+            .run_if(resource_exists::<light_mixer::Lights>)
+            .run_if(resource_exists::<lighting::Source>),
+        map::activate,
+        spawn,
+        animate,
+        decal::fade,
+    )
         .chain()
         .run_if(in_state(active));
     #[cfg(feature = "renzora")]
@@ -356,6 +366,11 @@ fn load_catalog(
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
 ) {
     let catalog: Catalog = crate::origins::read(&options.asset_root.join("fx_catalog.json"));
+    if *map != crate::maps::MapId::Origins {
+        commands.insert_resource(light_mixer::Lights::load(&options.asset_root));
+    } else {
+        commands.remove_resource::<light_mixer::Lights>();
+    }
     catalog.impacts.validate();
     commands.insert_resource(decal::Materials::load(&options.asset_root, &catalog));
     commands.insert_resource(material::Materials::load(

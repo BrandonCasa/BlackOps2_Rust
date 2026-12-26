@@ -58,6 +58,8 @@ def verify(assets, reports, mpv):
                      "vision/zm_tomb.vision", "vision/zm_tomb_rain.vision", "vision/zm_tomb_snow.vision"):
             require(path)
     else:
+        from track_map_shaders import check as check_shaders
+        check_shaders(key, assets, reports)
         verify_moving_collision(assets / "collision-bevy.glb", game["environment"]["brush_entities"])
         for path in ("stations.json", "pack_camos.json", "path_endpoints.json", "fx_catalog.json",
                      "fx_shaders.json", "native_fx_source.wesl"):

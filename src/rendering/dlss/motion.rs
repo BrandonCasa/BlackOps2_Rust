@@ -104,6 +104,10 @@ impl NativeMotion {
         }
     }
 
+    pub(crate) fn unjittered_projection(&self) -> [Vec4; 4] {
+        std::array::from_fn(|i| self.unjittered.row(i))
+    }
+
     pub(crate) fn begin(
         &mut self,
         view: &ExtractedView,
@@ -319,7 +323,7 @@ pub(super) fn render(
     mut ctx: RenderContext,
 ) {
     let (prepass, inputs) = view.into_inner();
-    if !inputs.rendered {
+    if inputs.rendered_input.is_none() {
         return;
     }
     let (Some(vectors), Some((_, _, group))) = (&prepass.motion_vectors, &motion.group) else {

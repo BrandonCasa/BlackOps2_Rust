@@ -22,8 +22,12 @@ def source(module, symbol):
 def common_source():
     # Keep the exported shaders self-contained. Standalone and editor use
     # different Bevy asset sources, while these uniform contracts are identical.
+    gbuffer = (RENDERING / "native_gbuffer.wesl").read_text(encoding="utf-8")
+    projector = "import package::rendering::native_projector::native_projector;"
+    if projector in gbuffer:
+        gbuffer = gbuffer.replace(projector, (RENDERING / "native_projector.wesl").read_text(encoding="utf-8"))
     return (
-        (RENDERING / "native_gbuffer.wesl").read_text(encoding="utf-8")
+        gbuffer
         + source("native_world", "NativeOmniLights")
         + source("native_world", "NativeWorldScene")
         + source("native_world", "sample_material")
@@ -96,6 +100,7 @@ class MapPort(dxbc.Port):
             **{(3, i): f"object.world_rows[{i}]" for i in range(4)},
         })
         bindings = dict(re.findall(r"\b(\w+)\s*=\s*material\.(\w+);", technique))
+        self.occlusion_amount = None
         for name, buffer, component, width in registers(self.text):
             if buffer not in (1, 2):
                 continue
@@ -106,12 +111,19 @@ class MapPort(dxbc.Port):
                 index = constants.setdefault((stage, *key), [])
                 index.append(dict(name=bindings[name], offset=component % 4, width=width))
                 self.dynamic[key] = f"material.values[{list(constants).index((stage, *key))}]"
+                if name == "occlusionAmount":
+                    self.occlusion_amount = self.dynamic[key] + "." + "xyzw"[component % 4]
         self.material_images = set()
         self.albedo_texture = None
+        self.occlusion_texture = None
+        self.specular_textures = set()
         self.color_channels = {}
         self.previous_rsq = None
         self.previous_square = None
         self.captured = set()
+        self.primary_fog = None
+        self.primary_visibility = None
+        self.directional_uv = None
 
     def trace_inputs(self, dest):
         """Track the source pixel shader's linear diffuse, mapped normal and emitted light."""
@@ -135,8 +147,11 @@ class MapPort(dxbc.Port):
         sample = opcode.startswith("sample")
         values = [0] * 4
         if sample:
-            if self.texture_vars[args[1].split(".")[0]] == self.albedo_texture:
+            texture = self.texture_vars[args[1].split(".")[0]]
+            if texture == self.albedo_texture:
                 values = [1, 2, 4, 0]
+            elif texture in self.specular_textures:
+                values = [8, 16, 32, 0]
         else:
             for arg in args:
                 for i, color in enumerate(channels(arg)):
@@ -160,9 +175,16 @@ class MapPort(dxbc.Port):
         if not self.has_probe and self.has_normal and opcode == "mul" and previous_rsq in args:
             self.captured.add("normal")
             return "surface_normal", mask
-        if opcode == "mul" and args[0] == args[1] and [values[i] for i in active] == [1, 2, 4]:
-            self.captured.add("diffuse")
-            return "surface_diffuse", mask
+        if opcode == "mul" and args[0] == args[1]:
+            # The shader squares the combined layers after blending detail and
+            # wear. Take the linear result here, even in the xzw packing.
+            linear_channels = [values[i] for i in active]
+            if linear_channels == [1, 2, 4]:
+                self.captured.add("diffuse")
+                return "surface_diffuse", mask
+            if linear_channels == [8, 16, 32]:
+                self.captured.add("reflectance")
+                return "reflectance", mask
         if opcode == "mad" and mask == "xyz" and args[2] == register + ".xyzx" and (
             (args[0] == args[1] and args[0].startswith("r")) or
             (self.has_heat and args[1].startswith("r") and self.previous_square == args[0])
@@ -210,12 +232,35 @@ class MapPort(dxbc.Port):
             self.lines.append(f"    capture_gloss(1.0 - ({level}) * 0.25);")
         before = self.temp
         guide = None
-        if self.stage == "ps":
+        opcode, args = self.instruction
+        if self.stage == "vs":
+            # This is the animated, camera-relative position just before projection.
+            if opcode == "dp4" and args[1] == "cb0[36].xyzw":
+                self.lines.append(f"    let primary_vertex = ({self.operand(args[0])}).xyz;")
+                self.captured.add("position")
+            if opcode == "mad" and dest.startswith("o") and dest.endswith(".w") and args[-1] == "l(1.000000)":
+                self.primary_fog = dest
+            if dest.startswith("o") and args[0].startswith("cb3[4]."):
+                # Some techniques replace grid visibility with the vertex light alpha.
+                self.primary_visibility = dest.split(".")[0] + ".w"
+        else:
             guide = self.trace_inputs(dest)
-            opcode, args = self.instruction
+            # The directional row occupies the last third of the lightmap. Its
+            # sample order varies and many shaders overwrite the alpha immediately.
+            if opcode == "mad" and "0.666667" in args[2] and "0.333333" in args[2]:
+                self.directional_uv = dest.split(".")[0] + ".zwzz"
             self.previous_square = args[0] if opcode == "mul" and args[0] == args[1] else None
         super().write(dest, expression)
-        if guide:
+        if sample and args[0] == self.directional_uv and args[1] == "t13.xyzw":
+            self.lines.append(f"    capture_primary_visibility(instruction_{before}.a);")
+            self.captured.add("visibility")
+        if sample and sample[1] == self.occlusion_texture:
+            # The lit omni and spot passes use red for the specular lobe.
+            # Green is the independent reflection probe occlusion.
+            self.lines.append(f"    capture_specular_occlusion(instruction_{before}.r);")
+        if guide and guide[0] == "reflectance":
+            self.lines.append(f"    capture_reflectance(instruction_{before}.{guide[1]});")
+        elif guide:
             self.lines.append(f"    {guide[0]} = instruction_{before}.{guide[1]};")
         elif sample and sample[1] == self.albedo_texture and "diffuse" not in self.captured:
             self.lines.append(f"    surface_diffuse = instruction_{before}.rgb * instruction_{before}.rgb;")
@@ -292,6 +337,10 @@ def texture_bindings(ps, technique, layout):
                 textures.append(slot)
                 if slot != "lightmapSamplerSecondary":
                     ps.material_images.add(variable)
+                    if "specular" in slot.lower():
+                        ps.specular_textures.add(variable)
+                    if slot == "occlusionMap":
+                        ps.occlusion_texture = variable
                     if not ps.albedo_texture:
                         ps.albedo_texture = variable
         if dimension not in ("2d", "3d", "cube"):
@@ -339,9 +388,20 @@ def module(family, records, technique, model, header):
     if len(constants) > 32 or len(textures) > (8 if model else 10):
         raise ValueError("Material exceeds native binding capacity")
     varyings = [i for i in vs.outputs if i != vs.output_builtin and f"input.v{i}" in pixel]
+    primary = "unlit" not in family and (vs.primary_visibility is not None or "lightmapSamplerSecondary" in textures)
+    if ps.specular_textures and "reflectance" not in ps.captured:
+        raise ValueError(f"Missing linear specular color in {family}")
+    if primary and not (vs.primary_fog and "position" in vs.captured):
+        raise ValueError(f"Missing primary light vertex or fog in {family}")
+    if primary and not model and "visibility" not in ps.captured:
+        raise ValueError(f"Missing directional lightmap sample in {family}")
     header += "struct SourceVaryings {\n    @builtin(position) position: vec4<f32>,\n"
     for i in varyings:
         header += f"    @location({i}) v{i}: vec4<f32>,\n"
+    if primary:
+        header += "    @location(13) primary: vec4<f32>,\n"
+        if model:
+            header += "    @location(14) visibility: f32,\n"
     header += """    @location(12) geometric_normal: vec3<f32>,
 }
 @vertex fn vertex(input: SourceVertex) -> SourceVaryings {
@@ -349,6 +409,10 @@ def module(family, records, technique, model, header):
     vert += f"\n    var result: SourceVaryings;\n    result.position = o{vs.output_builtin};\n"
     for i in varyings:
         vert += f"    result.v{i} = o{i};\n"
+    if primary:
+        vert += f"    result.primary = vec4<f32>(primary_vertex, {vs.primary_fog});\n"
+        if model:
+            vert += f"    result.visibility = {vs.primary_visibility};\n"
     vert += """    let decoded = select(2.0 * input.normal.xyz, 2.0 * input.normal.xyz - vec3<f32>(2.0),
         input.normal.xyz >= vec3<f32>(0.5));
     result.geometric_normal = vec3<f32>(dot(decoded, object.world_rows[0].xyz),
@@ -366,7 +430,14 @@ def module(family, records, technique, model, header):
 """
     if "Layer1Map" in textures or any(name in family for name in ("char_avogadro_main", "zombie_eyes", "digits_ammo")):
         pixel += "    capture_emission(o0.rgb);\n"
-    pixel += "    return native_output(o0);\n}\n"
+    if primary:
+        visibility = "input.visibility" if model else "1.0"
+        if ps.occlusion_amount:
+            pixel += f"    capture_specular_occlusion({ps.occlusion_amount});\n"
+        pixel += f"    return primary_output(o0, object.primary, input.primary.xyz, input.primary.w, {visibility}, {ps.scene}.hdr_control0.x);\n"
+    else:
+        pixel += "    return native_output(o0);\n"
+    pixel += "}\n"
     return header + vert + pixel, dict(layout=layout, textures=textures, constants=list(constants.values()))
 
 

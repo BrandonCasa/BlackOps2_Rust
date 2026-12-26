@@ -6,6 +6,7 @@ use crate::rendering::{
     skinning::{self, PreparedAnimatedModel, PreparedSkin, SkinLod},
 };
 use bevy::{
+    camera::visibility::RenderLayers,
     core_pipeline::schedule::camera_driver,
     platform::collections::HashMap,
     prelude::*,
@@ -162,6 +163,10 @@ pub(super) struct AnimatedBlas {
     pub(super) changed: bool,
     #[cfg(feature = "dev-tools")]
     pub(super) skinned_count: usize,
+    #[cfg(feature = "dev-tools")]
+    pub(super) viewmodels: usize,
+    #[cfg(feature = "dev-tools")]
+    pub(super) hidden: usize,
 }
 
 #[cfg(feature = "dev-tools")]
@@ -169,27 +174,53 @@ impl AnimatedBlas {
     pub(super) fn blas_count(&self) -> usize {
         self.poses.len()
     }
+
+    pub(super) fn pending(&self) -> usize {
+        self.inputs.len() - self.instances.len()
+    }
 }
 
 fn extract(
     mut scene: ResMut<AnimatedBlas>,
     draws: Extract<Query<(RenderEntity, &AnimatedDraws, &InheritedVisibility)>>,
-    surfaces: Extract<Query<(&GlobalTransform, &InheritedVisibility)>>,
+    surfaces: Extract<
+        Query<(
+            &GlobalTransform,
+            &InheritedVisibility,
+            Option<&RenderLayers>,
+        )>,
+    >,
 ) {
     scene.inputs.clear();
+    #[cfg(feature = "dev-tools")]
+    {
+        scene.hidden = 0;
+        scene.viewmodels = 0;
+    }
+    let viewmodel = RenderLayers::layer(1);
     for (entity, draw, visible) in &draws {
-        if !visible.get() {
-            continue;
-        }
         let Some(geometry) = &draw.ray_geometry else {
             continue;
         };
-        let Some((transform, visibility)) =
+        let Some((transform, visibility, layers)) =
             draw.surfaces.first().and_then(|&e| surfaces.get(e).ok())
         else {
             continue;
         };
-        if !visibility.get() || transform.affine().matrix3.determinant() == 0.0 {
+        if !visible.get() || !visibility.get() || transform.affine().matrix3.determinant() == 0.0 {
+            #[cfg(feature = "dev-tools")]
+            {
+                scene.hidden += 1;
+            }
+            continue;
+        }
+        // The first-person projection is camera-relative. Its visible pixels
+        // receive traced light, but its mesh is not a physical world occluder.
+        if layers.is_some_and(|layers| layers.intersects(&viewmodel)) {
+            #[cfg(feature = "dev-tools")]
+            {
+                scene.viewmodels += 1;
+            }
             continue;
         }
         scene.inputs.push(Instance {
@@ -215,6 +246,7 @@ pub(super) fn build(
         changed,
         #[cfg(feature = "dev-tools")]
         skinned_count,
+        ..
     } = &mut *scene;
     *changed = false;
     #[cfg(feature = "dev-tools")]

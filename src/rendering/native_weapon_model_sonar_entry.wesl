@@ -27,7 +27,7 @@ struct Varyings {
 @vertex fn vertex_sonar(input: Input) -> Varyings {
     let output = native_world_position_fog(
         NativeWorldGeometricVertexInput(input.position, vec4<f32>(1.0), input.uv, vec3<f32>(0.0), vec2<f32>(0.0)),
-        scene.world, NativeWorldObject(object.world_rows, vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(1.0)));
+        scene.world, NativeWorldObject(object.world_rows, vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(1.0), object.primary));
     return Varyings(output.clip_position, input.uv, vec4<f32>(output.fog_color, output.normal_fog.w), native_sonar_noise(scene.world.game_time.w).zw);
 }
 fn shade(input: Varyings) -> vec4<f32> {

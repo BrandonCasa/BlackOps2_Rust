@@ -733,6 +733,8 @@ impl LoadedWorld {
 }
 
 pub(crate) fn object_constants(
+    map: Option<Res<crate::maps::MapId>>,
+    lights: Option<Res<crate::native_fx::lighting::Source>>,
     camera: Query<
         (&GlobalTransform, &bevy::camera::visibility::VisibleEntities),
         With<super::GameCamera>,
@@ -743,6 +745,8 @@ pub(crate) fn object_constants(
         Option<&WorldSurfaceColor>,
         Option<&mut NativeWorldObject>,
         Option<&mut ModelSourceObject>,
+        Option<&NativeWorldSurface>,
+        Option<&super::native_model::NativeModelSurface>,
     )>,
     mut commands: Commands,
 ) {
@@ -752,6 +756,9 @@ pub(crate) fn object_constants(
     let inverse_frame = source_frame().inverse();
     let eye = inverse_frame.transform_point3(camera.translation());
     let to_eye = Mat4::from_translation(-eye) * inverse_frame;
+    let primary = lights
+        .as_deref()
+        .filter(|_| !crate::maps::origins_only(map));
     let model_class = std::any::TypeId::of::<super::native_model::NativeModelSurface>();
     for (class, &entity) in [
         std::any::TypeId::of::<NativeWorldSurface>(),
@@ -761,16 +768,31 @@ pub(crate) fn object_constants(
     .into_iter()
     .flat_map(|class| visible.iter(class).map(move |entity| (class, entity)))
     {
-        let Ok((transform, lighting, color, object, model)) = surfaces.get_mut(entity) else {
+        let Ok((transform, lighting, color, object, model, bsp, placement)) =
+            surfaces.get_mut(entity)
+        else {
             continue;
         };
         let matrix = to_eye * transform.to_matrix();
+        let primary = primary
+            .and_then(|source| {
+                // Bits 44..52 identify the authored primary in both static draw
+                // keys. Water already binds its own native projected light.
+                let key = bsp
+                    .map(|s| s.sort_key)
+                    .or_else(|| placement.map(|s| s.sort_key.0))?;
+                source.primary.get(((key >> 44) & 255) as usize)
+            })
+            .map_or([Vec4::ZERO; 4], |light| {
+                super::native_light::primary_rows(light, eye)
+            });
         let constants = NativeWorldObject {
             world_rows: std::array::from_fn(|i| matrix.row(i)),
             reflection_lighting_sh0: lighting.0[0],
             reflection_lighting_sh1: lighting.0[1],
             reflection_lighting_sh2: lighting.0[2],
             color: color.map_or(Vec4::ONE, |color| color.0),
+            primary,
         };
         if let Some(mut object) = object {
             object.set_if_neq(constants);
