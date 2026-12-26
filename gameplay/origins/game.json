@@ -1285,8 +1285,8 @@
         "action": {
           "kind": "weapon",
           "weapon": "weapon.870mcs_zm",
-          "price": 900,
-          "ammo_price": 450
+          "price": 750,
+          "ammo_price": 380
         },
         "reach": 2.0,
         "hold_seconds": 0.0,
@@ -1363,8 +1363,8 @@
         "action": {
           "kind": "weapon",
           "weapon": "weapon.870mcs_zm",
-          "price": 900,
-          "ammo_price": 450
+          "price": 750,
+          "ammo_price": 380
         },
         "reach": 2.0,
         "hold_seconds": 0.0,
@@ -1415,8 +1415,8 @@
         "action": {
           "kind": "weapon",
           "weapon": "weapon.beretta93r_zm",
-          "price": 1000,
-          "ammo_price": 500
+          "price": 750,
+          "ammo_price": 380
         },
         "reach": 2.0,
         "hold_seconds": 0.0,
@@ -1428,8 +1428,8 @@
         "action": {
           "kind": "weapon",
           "weapon": "weapon.beretta93r_zm",
-          "price": 1000,
-          "ammo_price": 500
+          "price": 750,
+          "ammo_price": 380
         },
         "reach": 2.0,
         "hold_seconds": 0.0,
@@ -1467,8 +1467,8 @@
         "action": {
           "kind": "weapon",
           "weapon": "weapon.870mcs_zm",
-          "price": 900,
-          "ammo_price": 450
+          "price": 750,
+          "ammo_price": 380
         },
         "reach": 2.0,
         "hold_seconds": 0.0,
