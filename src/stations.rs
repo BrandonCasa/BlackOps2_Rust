@@ -13,6 +13,8 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
 
+mod box_bear;
+
 const BOX_POSITIONS: [[f32; 3]; 6] = [
     [9.144, -3.2512, -64.6176],
     [73.66, -9.3472, -140.208],
@@ -203,6 +205,8 @@ pub(crate) fn present_boxes(
         };
         let desired = match phase {
             BoxPhase::Rolling { .. } | BoxPhase::Reward { .. } => BoxPose::Open,
+            // Keep the lid open while the bear spins in front of it.
+            BoxPhase::Relocating { remaining } if *remaining > box_bear::LEAVE => BoxPose::Open,
             BoxPhase::Relocating { .. } => BoxPose::Leaving,
             BoxPhase::Idle | BoxPhase::Closing { .. } => BoxPose::Closed,
         };
@@ -422,6 +426,10 @@ impl Plugin for StationPlugin {
         app.init_resource::<Stations>()
             .add_systems(
                 Update,
+                box_bear::present.run_if(in_state(GameState::Playing)),
+            )
+            .add_systems(
+                Update,
                 (present_boxes, present_pack).run_if(in_state(GameState::Playing)),
             )
             .add_systems(
@@ -519,7 +527,9 @@ fn tick(
                         session.points = session.points.saturating_add(refund);
                         stations.refunds += 1;
                     }
-                    BoxPhase::Relocating { remaining: 7. }
+                    BoxPhase::Relocating {
+                        remaining: box_bear::RELOCATION,
+                    }
                 } else {
                     BoxPhase::Reward {
                         owner,
