@@ -7,7 +7,7 @@ to the simulation, including both legs of the Maxis escort.
 import math
 
 from client import ValidationFailure
-from routes import shoot_at
+from routes import shoot_at, target_of, use_target
 
 
 def _game(state):
@@ -77,7 +77,24 @@ def _place(run, point, *, aim=None, radius=1.25, clear=False):
 def _opening(run):
     start = _game(run.state())
     run.check(not start["catwalk"]["collapsed"], "Opening catwalk already collapsed")
-    _place(run, start["catwalk"]["pos"])
+    wall = next(w for w in run.state()["wall_buys"] if w["weapon"] == "weapon.lsat_zm")
+    # Turn before landing on the platform. The LSAT purchase releases the boards.
+    aim = wall["position"]
+    for feet in run.candidates(aim, aim, wall["reach"]):
+        direction = [end-start for start, end in zip(feet, aim)]
+        direction[1] -= 1.62
+        run.face(_offset(run.state()["player"]["eye"], direction, 4))
+        if _move(run, feet):
+            run.client.send([dict(op="input", ticks=ticks, held=buttons, aim=aim)
+                             for ticks, buttons in ((5, []), (9, ["interact"]), (4, []))],
+                            label="Buy the wall LSAT before the catwalk gives way")
+            break
+    else:
+        raise ValidationFailure("No supporting floor on the LSAT catwalk")
+    state = run.state()
+    if _game(state)["catwalk"]["elapsed"] is None and not _game(state)["catwalk"]["collapsed"]:
+        _place(run, start["catwalk"]["pos"])
+    run.wait(lambda s: s["player"]["weapon"] == "weapon.lsat_zm", seconds=5)
     run.wait(lambda s: _game(s)["catwalk"]["collapsed"], seconds=6)
     run.capture("buried_mine_collapse")
     for point in start["boards"]:
@@ -87,7 +104,28 @@ def _opening(run):
             run.wait(lambda s: point not in _game(s)["boards"], seconds=3)
     state = _game(run.state())
     run.check(state["breaches"] == 7, "Not all three breakaway floors collapsed")
-    return dict(collapsed=state["catwalk"]["collapsed"], floors=len(start["boards"]))
+    return dict(collapsed=state["catwalk"]["collapsed"], floors=len(start["boards"]),
+                purchase=wall["weapon"], price=wall["price"])
+
+
+def _gazebo(run):
+    machine = target_of(run.state(), "pack_a_punch")
+    aim = machine["position"]
+    run.stage(aim, entity=machine["entity"])
+    run.wait(lambda s: s["firing"]["ready"], seconds=5)
+    first = run.state()["round"]
+    deposited = use_target(run.client, machine, "Deposit the wall LSAT")
+    run.check(first["points"] - deposited["round"]["points"] == 5000,
+              "Wrong price for the first Pack-a-Punch upgrade")
+    run.wait(lambda s: s["interaction"]["target"] == machine["entity"]
+             and "collect" in s["interaction"]["prompt"].lower(), seconds=10)
+    run.capture("buried_gazebo")
+    use_target(run.client, machine, "Collect the upgraded LSAT")
+    after = run.wait(lambda s: s["player"]["weapon"] == "weapon.lsat_upgraded_zm", seconds=5)
+    goals = {"ZM_DLC3_FSIRT_AGAINST_THE_WALL", "ZM_DLC3_AWAKEN_THE_GAZEBO"}
+    run.check(goals.issubset(after["achievements"]),
+              f"Missing LSAT and Gazebo rewards: {after['achievements']}")
+    return dict(weapon=after["player"]["weapon"], round=first["number"], goals=sorted(goals))
 
 
 def _exchange(run):
@@ -187,22 +225,38 @@ def _jail(run):
     _place(run, _offset(_sloth(run.state())["position"], [0, 0, -1], 1.8), radius=0.7)
     _give(run, "booze")
     run.wait(lambda s: "jail" in _sloth(s)["barriers"], seconds=10)
+    run.face(_offset(_sloth(run.state())["position"], [0, 1, 0], 1.6))
     run.capture("buried_jailbreak")
     return _sloth(run.state())["barriers"]
 
 
 def foundation(run):
-    return dict(opening=_opening(run), power_seconds=run.power(), bank=_exchange(run),
+    return dict(opening=_opening(run), power_seconds=run.power(), gazebo=_gazebo(run),
+                bank=_exchange(run),
                 jailbreak=_jail(run), town=_town(run), chalk=_assemble_chalk(run))
 
 
 def _lead(run, target):
     current = _place(run, target, radius=1.5)
-    end = _clock(current) + 100
-    while _clock(current) < end:
+    end = _clock(current) + 145
+    checkpoint = _sloth(current)["position"]
+    check_at = _clock(current) + 5
+    while True:
         actor = _sloth(current)
         if actor["phase"] == "Waiting":
             return actor["position"]
+        if _clock(current) >= end:
+            break
+        if _clock(current) >= check_at:
+            if actor["phase"] == "Follow" and math.dist(checkpoint, actor["position"]) < 1.5:
+                # Sloth stops at a horde. A melee nudge triggers his 4-second run.
+                aim = _offset(actor["position"], [0, 1, 0], 1.1)
+                for _ in _ring(run, actor["position"], aim, (0.89, 1.14), clear=False):
+                    run.client.input(18, ("melee",), aim=aim, label="Prompt a run through the horde")
+                    break
+                _place(run, target, radius=1.5)
+            checkpoint = actor["position"]
+            check_at = _clock(current) + 5
         run.client.input(40, aim=actor["position"], label="Lead the giant to the obstacle")
         current = run.state()
     raise ValidationFailure(f"The giant could not follow to {target}: {_sloth(current)}")
@@ -287,12 +341,34 @@ def _piano(run):
     return _game(after)["piano"]["shots"]
 
 
+def _bookcase(run, case):
+    x, y, z = case["point"]
+    points = [[x + dx, y - 1.1, z + dz] for dz in (-1.5, 1.5, -1.92, 1.92, -1, 1)
+              for dx in (0, 0.8, -0.8, 1.5, -1.5)]
+    for feet in _feet(run, points, case["point"]):
+        if abs(feet[1] - y + 1.42) > 0.8 or not _move(run, feet):
+            continue
+        run.face(case["point"], minimum=10)
+        if any(c["point"] == case["point"] and c["opened"]
+               for c in _game(run.state())["bookcases"]):
+            break
+    else:
+        # The upstairs back shelf sits beyond the edge of the mansion's
+        # player volumes. Approach on foot from the covered hallway.
+        if z > -2:
+            _place(run, [76, 6.1, -1.6], aim=[x, y, -1.6], radius=0.3)
+            run.client.input(108, ("forward",), aim=[x, y, -1.6],
+                             label="Walk along the upper shelf corridor")
+            return any(c["point"] == case["point"] and c["opened"]
+                       for c in _game(run.state())["bookcases"])
+        raise ValidationFailure(f"No approach opened bookcase at {case['point']}")
+    return True
+
+
 def _mansion(run):
     _gear(run, "lsat_upgraded")
-    for case in _game(run.state())["bookcases"]:
-        _place(run, case["point"])
-        run.wait(lambda s: any(c["point"] == case["point"] and c["opened"]
-                               for c in _game(s)["bookcases"]), seconds=4)
+    opened = [case["point"] for case in _game(run.state())["bookcases"] if _bookcase(run, case)]
+    run.check(len(opened) >= 2, "The mansion passageways did not open")
     run.wait(lambda s: _game(s)["mansion"]["active"], seconds=5)
     _place(run, [39, 0, -13])
     state = run.state()
@@ -304,7 +380,9 @@ def _mansion(run):
             eye = state["player"]["eye"]
             target = min(actors, key=lambda e: (not e["visible"], math.dist(eye, e["position"])))
             if not target["visible"]:
-                run.stage(target["position"])
+                run.client.input(36, aim=target["position"], label="Wait for the approaching ghost")
+                state = run.state()
+                continue
             shoot_at(run.client, target["entity"], shots=10, label="Clear the mansion raid")
         else:
             run.client.input(14)
@@ -315,7 +393,8 @@ def _mansion(run):
         run.wait(lambda s: not _game(s)["mansion"]["bottle"], seconds=5)
     run.check(not mansion["active"] and mansion["kills"] and mansion["drops"],
               f"No free perk after the raid: {mansion}")
-    return {k: mansion[k] for k in ("raids", "kills", "drops", "stolen", "drains", "next")}
+    return dict(bookcases=opened, **{k: mansion[k] for k in
+                                    ("raids", "kills", "drops", "stolen", "drains", "next")})
 
 
 def _fountain(run):
@@ -331,11 +410,40 @@ def _fountain(run):
     state = _game(run.state())["fountain"]
     run.check(state["water"] == 6 and state["health"] == 0, f"The well did not open: {state}")
     run.capture("buried_maze_well")
-    _place(run, _offset(aim, [1, 0, 0], 2.65), aim=aim)
-    run.client.input(46, ("forward", "jump"), aim=aim, label="Jump into the maze well")
+    for dx, dz in ((1, 0), (0, -1), (-1, 0), (0, 1)):
+        _place(run, _offset(aim, [dx, 0, dz], 2.65), aim=aim)
+        run.client.send([dict(op="input", ticks=38, held=["forward"]),
+                         dict(op="input", ticks=94, held=[])], label="Drop into the maze well")
+        state = run.state()
+        if _game(state)["fountain"]["transits"] or state["player"]["feet"][1] < -1:
+            break
     after = run.wait(lambda s: _game(s)["fountain"]["transits"] > 0, seconds=7)
     run.check(after["player"]["feet"][1] > 28, "Well did not return to the starting mine")
     return dict(transits=_game(after)["fountain"]["transits"], exit=after["player"]["feet"])
+
+
+def _teller(run):
+    state = run.state()
+    wall = next(w for w in state["wall_buys"] if w["weapon"] == "weapon.tazer_knuckles_zm")
+    run.use(dict(wall, prompt="Buy the Galvaknuckles from the chalk wall"))
+    run.wait(lambda s: s["melee"] == wall["weapon"], seconds=5)
+    point = state["exchange"].get("switch", [-7.1882, 0.4572, 5.0292])
+    for radius in (0.72, 1, 1.22):
+        _place(run, _offset(point, [-1, 0, 0], radius), aim=point, radius=0.7)
+        run.client.input(25, ("melee",), aim=point, label="Electrify the teller switch")
+        run.client.input(20)
+        if run.state()["exchange"]["teller"]:
+            break
+    run.check(run.state()["exchange"]["teller"], "The bank transfer teller did not activate")
+    balance = run.state()["round"]["points"]
+    deposit = run.use(_tag(run, "transfer 1,000"))
+    run.check(deposit["exchange"]["pending"] == 1000, "Missing bank transfer cash")
+    run.capture("buried_teller")
+    _place(run, deposit["exchange"].get("cash", [-10.5918, 1.27635, 3.6576]))
+    receipt = run.wait(lambda s: not s["exchange"]["pending"], seconds=5)
+    run.check(not receipt["exchange"]["teller"] and receipt["round"]["points"] >= balance - 100,
+              "The transfer was not collected")
+    return dict(weapon=wall["weapon"], transferred=1000, fee=100)
 
 
 def _table(run):
@@ -411,6 +519,11 @@ def _ring(run, point, aim, radii, *, clear=True):
 
 
 def _set_device(run, recipe, point, aim, radii):
+    state = run.state()
+    if recipe == "turbine" and not state["assembly"]["equipment"]:
+        turbines = [d for d in state["devices"] if d["recipe"] == recipe and d["remaining"] > 0]
+        if turbines:
+            run.recover(max(turbines, key=lambda d: d["remaining"]))
     _take(run, recipe)
     for _ in _ring(run, point, aim, radii):
         try:
@@ -468,9 +581,9 @@ def _amplifiers(run):
 
 
 def preparation(run):
-    return dict(fountain=_fountain(run), mansion=_mansion(run), navcard=_table(run),
-                equipment=_gear_benches(run), tower=_tower(run), amplifiers=_amplifiers(run),
-                piano=_piano(run))
+    return dict(fountain=_fountain(run), piano=_piano(run), mansion=_mansion(run),
+                teller=_teller(run), navcard=_table(run),
+                equipment=_gear_benches(run), tower=_tower(run), amplifiers=_amplifiers(run))
 
 
 def _lantern(run):
@@ -498,9 +611,16 @@ def _lantern(run):
             continue
         run.wait(lambda s: _quest(s)["lantern"]["flight"]["landed"], seconds=4)
         run.capture("buried_fallen_lantern")
-        after = run.use(_tag(run, "pick up the lantern"))
-        run.check(_quest(after)["stage"] == "fuel", "Failed to take the lantern")
-        return _quest(after)["lantern"]
+        site = run.find(lambda s: s["prompt"] == "pick up the lantern")
+        drop = site["position"]
+        for i, _ in enumerate(_ring(run, drop, drop, (0.32, 0.2, 0.43, 0.55, 0.8, 1.05), clear=False)):
+            current = run.state()
+            if i >= 72 or not _quest(current)["lantern"]["flight"]["landed"]:
+                break
+            if current["interaction"]["target"] == site["entity"]:
+                after = run.use(_tag(run, "pick up the lantern"), stage=False)
+                run.check(_quest(after)["stage"] == "fuel", "Failed to take the lantern")
+                return _quest(after)["lantern"]
     raise ValidationFailure(f"Failed to ground the lantern: {_quest(run.state())['lantern']}")
 
 
@@ -508,8 +628,8 @@ def _fuel_maxis(run):
     # Stand in the street with the horde so kills occur inside the 256-inch
     # energy radius. Sloth and powered devices credit the same native trigger.
     arena = [-15.42, 0.12, -3.4]
-    _set_device(run, "turbine", arena, _offset(arena, [0, 1, 0], 1), [4.25, 5.5])
     _set_device(run, "subwoofer_zm", arena, _offset(arena, [0, 1, 0], 1), [3.2, 4.5])
+    _set_device(run, "turbine", arena, _offset(arena, [0, 1, 0], 1), [4.25, 5.5])
     for _ in range(8):
         _place(run, arena)
         state = run.state()
@@ -531,7 +651,8 @@ def _fuel_richtofen(run):
     _gear(run, "lsat_upgraded")
     rooms = _game(run.state())["bookcases"]
     for case in rooms:
-        _place(run, case["point"])
+        if not _bookcase(run, case):
+            continue
         for _ in range(25):
             state = run.state()
             if _quest(state)["lantern"]["fuel"] == 10:
@@ -595,13 +716,15 @@ def _rewind(run, saved):
 
 def _vulture(run):
     state = run.state()
-    if "perk.vulture_aid" in state["player"]["perks"]:
-        return
-    vendor = next(v for v in state["perk_machines"] if v["perk"] == "perk.vulture_aid")
-    run.stage(vendor["position"], entity=vendor["entity"], reach=vendor["reach"])
-    run.client.input(10, ("interact",), aim=vendor["position"], label="Buy Vulture Aid")
-    run.wait(lambda s: "perk.vulture_aid" in s["player"]["perks"], seconds=10)
+    if "perk.vulture_aid" not in state["player"]["perks"]:
+        vendor = next(v for v in state["perk_machines"] if v["perk"] == "perk.vulture_aid")
+        run.stage(vendor["position"], entity=vendor["entity"], reach=vendor["reach"])
+        run.client.input(10, ("interact",), aim=vendor["position"], label="Buy Vulture Aid")
+        run.wait(lambda s: "perk.vulture_aid" in s["player"]["perks"], seconds=10)
+    after = run.wait(lambda s: _game(s)["vulture"]["active"] and
+                     _game(s)["vulture"]["glows"] >= 8, seconds=5)
     run.capture("buried_vulture_aid")
+    return _game(after)["vulture"]
 
 
 def _signs(run):
@@ -685,7 +808,6 @@ def _maxis(run):
 
 def _hunt(run):
     _gear(run, "lsat_upgraded")
-    _vulture(run)
     signs = _signs(run)
     state = run.wait(lambda s: _quest(s)["wisp"]["active"] == "hunt", seconds=8)
     visited = []
@@ -766,7 +888,7 @@ def _levers(run):
 
 
 def upgrades(run):
-    outcomes = dict(lantern=_lantern(run), fuel=_fuel(run))
+    outcomes = dict(lantern=_lantern(run), fuel=_fuel(run), vulture=_vulture(run))
     if run.side == "maxis":
         outcomes.update(wisp=_maxis(run), bells=_bells(run))
     else:
@@ -890,7 +1012,12 @@ def finale(run):
     gallery = _gallery(start)
     run.check(gallery["solo"] and len(gallery["schedule"]) == 84,
               "Missing a Sharpshooter wave")
+    speed = int(start["speed"])
+    if speed != 1:
+        run.client.send(dict(op="speed", value=1), label="Track moving targets at real time")
     lanes = {lane: _shoot_lane(run, lane, i) for i, lane in enumerate(gallery["lanes"])}
+    if speed != 1:
+        run.client.send(dict(op="speed", value=speed), label="Restore launch speed")
     after = run.wait(lambda s: _quest(s)["stage"] == "complete" and len(s["player"]["perks"]) >= 7,
                      seconds=7)
     run.check(_gallery(after)["verified"] == 84 and _gallery(after)["cleared"] == 15,

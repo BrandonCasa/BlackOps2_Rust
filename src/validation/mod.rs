@@ -20,6 +20,9 @@ use std::{
 pub(crate) struct Controller {
     seed: u64,
     report: PathBuf,
+    launch_speed: u32,
+    base_substeps: u32,
+    pub(crate) substeps: u32,
     session: Option<u64>,
     heartbeat: Instant,
     paused: bool,
@@ -40,10 +43,13 @@ pub(crate) struct Controller {
     evidence: state::Evidence,
 }
 impl Controller {
-    fn new(seed: u64, report: PathBuf) -> Self {
+    fn new(seed: u64, report: PathBuf, launch_speed: u32, base_substeps: u32) -> Self {
         Self {
             seed,
             report,
+            launch_speed,
+            base_substeps,
+            substeps: base_substeps * launch_speed,
             session: None,
             heartbeat: Instant::now(),
             paused: false,
@@ -138,13 +144,9 @@ pub(crate) fn install(app: &mut App) {
         (1..=10).contains(&speed),
         "Validator speed must be from 1 to 10"
     );
-    app.world_mut()
-        .resource_mut::<Time<Virtual>>()
-        .set_relative_speed_f64(f64::from(speed));
-    app.world_mut()
-        .resource_mut::<avian3d::prelude::SubstepCount>()
-        .0 *= speed;
-    install_controller(app, Controller::new(seed, report));
+    let base = app.world().resource::<avian3d::prelude::SubstepCount>().0;
+    install_controller(app, Controller::new(seed, report, speed, base));
+    set_speed(app.world_mut(), None);
     app.add_plugins((
         RemotePlugin::default()
             .with_method_main("origins/validator/state", remote_state)
@@ -217,6 +219,19 @@ fn background_validation_keeps_a_render_target_without_activating_it() {
     assert!(!window.focused && !window.visible);
     assert_eq!(window.physical_size(), UVec2::new(1920, 1080));
     assert!(world.get::<Window>(other).unwrap().visible);
+}
+
+// Keep the 60 Hz fixed tick, the authored action timers and the current
+// overstep intact. Only the ratio between virtual and real time changes.
+fn set_speed(world: &mut World, requested: Option<u32>) {
+    let mut c = world.resource_mut::<Controller>();
+    let speed = requested.unwrap_or(c.launch_speed);
+    c.substeps = c.base_substeps * speed;
+    let count = c.substeps;
+    world
+        .resource_mut::<Time<Virtual>>()
+        .set_relative_speed_f64(f64::from(speed));
+    world.resource_mut::<avian3d::prelude::SubstepCount>().0 = count;
 }
 
 fn install_controller(app: &mut App, controller: Controller) {
@@ -443,6 +458,7 @@ fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, S
         && matches!(
             request.action,
             Command::Input { .. }
+                | Command::Speed { .. }
                 | Command::StartAt { .. }
                 | Command::Loadout { .. }
                 | Command::Assist { .. }
@@ -469,7 +485,7 @@ fn validate_request(world: &World, request: &Request) -> Result<Option<Value>, S
 
 #[test]
 fn slow_load_does_not_use_up_the_gameplay_heartbeat_timeout() {
-    let mut controller = Controller::new(0, PathBuf::new());
+    let mut controller = Controller::new(0, PathBuf::new(), 1, 1);
     controller.session = Some(1);
     let initial = controller.heartbeat;
     let ready = initial + Duration::from_secs(15);
@@ -805,6 +821,7 @@ pub(crate) fn fail(world: &mut World, reason: String) {
         return;
     }
     pause(world);
+    set_speed(world, None);
     cancel_opportunities(world);
     {
         let mut c = world.resource_mut::<Controller>();

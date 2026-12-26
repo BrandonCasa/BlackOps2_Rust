@@ -6,7 +6,7 @@ an enemy position, a lamp, an outage, a turbine or a tower owner.
 import math
 
 from client import ValidationFailure
-from routes import shoot_at
+from routes import shoot_at, target_of, use_target
 
 
 EMP = "weapon.emp_grenade_zm"
@@ -101,7 +101,7 @@ def _fit_bus(run, recipe, label, key):
     device = _deploy_at(run, "turbine", door["point"])
     run.wait(lambda s: _door(s, door["target"])["open"], seconds=5)
     state = run.use(part)
-    run.recover(device)
+    _recover(run, device)
     run.check(any(p and p["source"] == part["part"]["source"]
                   for p in state["assembly"]["held"]), f"Failed to collect {recipe}")
     state = run.use(_site(run, label))
@@ -121,8 +121,32 @@ def _take(run, recipe):
     run.check(state["assembly"]["equipment"] == recipe, f"Bench did not provide {recipe}")
 
 
+def _recover(run, device):
+    try:
+        return run.recover(device)
+    except ValidationFailure as error:
+        if not str(error).startswith(("Rejected interaction", "Lost focus", "No reachable staging floor")):
+            raise
+        # An active zombie can cover the recovery point even after restaging.
+        state = run.state()
+        if not any(d["entity"] == device["entity"] for d in state["devices"]):
+            raise
+        if "attachment" in _fog(state):
+            _remove_claws(run)
+        else:
+            threats = [e for e in _alive(state) if e["emerged"] and e["visible"] and e["aim"]
+                       and math.dist(device["position"], e["position"]) < 3]
+            if not threats or math.dist(device["position"], state["player"]["feet"]) > 4:
+                raise
+            shoot_at(run.client, threats[0]["entity"], shots=4, label="Clear the device")
+        return run.recover(device)
+
+
 def _deploy_at(run, recipe, point):
     _take(run, recipe)
+    if recipe == "riotshield_zm":
+        run.client.input(1, ["buildable"], label="Raise the Zombie Shield")
+        run.client.input(18)
     attempted = []
     x, y, z = point
     # A deployment ray can hit a counter or a sloping obstacle even if the
@@ -142,7 +166,7 @@ def _deploy_at(run, recipe, point):
                 continue
             attempted.append(feet)
             try:
-                return run.deploy(recipe)
+                return _shield(run) if recipe == "riotshield_zm" else run.deploy(recipe)
             except ValidationFailure as error:
                 if not str(error).startswith("Could not place"):
                     raise
@@ -166,7 +190,7 @@ def _local_doors(run):
         device = _deploy_at(run, "turbine", door["point"])
         run.wait(lambda s: _door(s, target)["open"], seconds=5)
         opened.append(target)
-        run.recover(device)
+        _recover(run, device)
     return opened
 
 
@@ -191,6 +215,17 @@ def _passenger(run):
     boarded = _floor(run, bus["deck"], radius=1, aim=bus["driver"])
     run.check(_bus(boarded)["passenger"], "The bus did not recognize a passenger on its deck")
     run.capture("tranzit_bus_interior")
+    windows = _bus(boarded)["windows"]
+    run.check(windows["rendered"] >= sum(windows["boards"]),
+              f"An intact window plank has no animation binding: {windows}")
+    pistol = next(w for w in boarded["wall_buys"] if w["weapon"] == "weapon.beretta93r_zm")
+    run.check(pistol["enabled"] and pistol["price"] == 1000, "B23R ceiling purchase unavailable")
+    run.face(pistol["position"], label="Look up at the B23R above the aisle")
+    before = run.state()
+    bought = run.use(dict(pistol, prompt="Buy the B23R aboard the bus"), stage=False)
+    run.check(before["round"]["points"] - bought["round"]["points"] == 1000,
+              "Incorrect price for the B23R")
+    run.wait(lambda s: s["player"]["weapon"] == pistol["weapon"], seconds=5)
     _loadout(run, "weapon.ray_gun_upgraded_zm", "weapon.m14_zm")
     departure = _defend_bus(run, lambda b: b["mph"] > 5, 140)
     run.check(_bus(departure)["passenger"], "Lost platform support while departing the depot")
@@ -202,7 +237,7 @@ def _passenger(run):
     return {"distance_m": final["metres"] - bus["metres"],
             "seconds_aboard": final["ride_seconds"] - bus["ride_seconds"],
             "stops": final["visits"], "scrapes": final["scrapes"],
-            "before_departure": _bus(boarded)["windows"],
+            "pistol": pistol["weapon"], "before_departure": windows,
             "windows": final["windows"],
             "kills": arrival["evidence"]["kills"] - boarded["evidence"]["kills"]}
 
@@ -230,6 +265,8 @@ def foundation(run):
     roof = run.state()
     run.check(_bus(roof)["passenger"] and roof["player"]["feet"][1] > _bus(roof)["deck"][1] + 2,
               "Ladder did not reach the roof")
+    run.check(not any(w["enabled"] and w["weapon"] == "weapon.beretta93r_zm"
+                      for w in roof["wall_buys"]), "B23R is reachable through the roof")
     run.capture("tranzit_roof")
     stop = _bus(run.state())
     run.check(stop["stopped"] == "depot", "Bus left before boarding")
@@ -285,21 +322,48 @@ def _exchange(run):
     return dict(deposit=1000, withdrawal=900, stored=stored["exchange"]["stored"])
 
 
+def _at_table(run, site):
+    # Approach the west leg from under the pylon. Standing on the other
+    # side exposes the player to a Denizen during the three-second build.
+    x, y, z = site["position"]
+    for dz in (0, 0.8, -0.8, 1.3, -1.3):
+        state = _floor(run, [x + 1.35, y - 1.45, z + dz], radius=0.75, aim=site["position"])
+        if state["interaction"]["target"] == site["entity"] and not _fog(state)["in_fog"]:
+            return run.use(site, stage=False)
+    raise ValidationFailure("Cannot reach the Navcard Table from inside the pylon")
+
+
+def _table(run):
+    parts = [s for s in run.state()["map_interactions"]
+             if s["part"] and s["part"]["recipe"] == "sq_common"]
+    run.check(len(parts) == 4, "Missing Navcard Table components")
+    for part in parts:
+        source = part["part"]["source"]
+        held = run.use(part)["assembly"]["held"]
+        run.check(any(p and p["source"] == source for p in held), "Failed to carry a table part")
+        assembled = _at_table(run, run.find(lambda s: s["bench"] == "sq_common"))["assembly"]
+        run.check(any(p["source"] == source for p in assembled["attached"]),
+                  f"Missing Navcard Table component {source}")
+    run.check("sq_common" in assembled["completed"], "Navcard Table still incomplete")
+    run.capture("built_sq_common")
+    return [s["part"]["model"] for s in parts]
+
+
 def _navcard(run):
     state = run.state()
     table = "persistent"
     if "sq_common" not in state["assembly"]["completed"]:
-        table = run.build("sq_common", take=False)
+        table = _table(run)
     profile = run.state()["profile"]
     if not profile["applied"] and profile["card"] == "buried":
-        profile = run.use(_site(run, "insert Navcard"))["profile"]
+        profile = _at_table(run, _site(run, "insert Navcard"))["profile"]
         run.check(profile["applied"], "The Buried Navcard was rejected")
     if profile["card"] != "tranzit":
         state = run.use(run.find(lambda s: s["enabled"] and s["prompt"].endswith("TranZit Navcard")))
         profile = state["profile"]
         run.check(profile["card"] == "tranzit", "Could not carry the TranZit Navcard")
     if not profile["applied"]:
-        state = run.use(_site(run, "insert Navcard"))
+        state = _at_table(run, _site(run, "insert Navcard"))
         run.check(not state["profile"]["applied"] and state["profile"]["card"] == "tranzit",
                   "The local Navcard must be retained and rejected by this reader")
     return dict(parts=table, card=profile["card"], accepted_buried=profile["applied"])
@@ -338,34 +402,81 @@ def _television(run):
     return state["tranzit"]["television"]
 
 
+def _pack(run):
+    parts = run.build("pap", take=False)
+    run.check(_door(run.state(), "lab_secret_hatch")["open"], "Pack room closed during assembly")
+    machine = target_of(run.state(), "pack_a_punch")
+    run.stage(machine["position"], entity=machine["entity"])
+    before = run.wait(lambda s: s["firing"]["ready"], seconds=5)
+    run.check(before["player"]["weapon"] == "weapon.m14_zm", "Missing the recovered M14")
+    deposited = use_target(run.client, machine, "Upgrade the farmhouse locker rifle")
+    run.check(before["round"]["points"] - deposited["round"]["points"] == 5000,
+              "Incorrect Pack-a-Punch price")
+    run.capture("tranzit_pack_insertion")
+    run.wait(lambda s: s["interaction"]["target"] == machine["entity"]
+             and "collect" in s["interaction"]["prompt"].lower(), seconds=10)
+    run.capture("tranzit_pack_a_punch")
+    use_target(run.client, machine, "Retrieve the upgraded rifle")
+    result = run.wait(lambda s: s["player"]["weapon"] == "weapon.m14_upgraded_zm", seconds=5)
+    return dict(parts=parts, weapon=result["player"]["weapon"])
+
+
+def _happy_hour(run):
+    start = run.state()
+    run.check(not start["power"]["on"], "Perks require isolated turbine power at this stage")
+    machines = {p["perk"]: p for p in start["perk_machines"]}
+    drinks = {}
+    for name, front, price in (("perk.quick_revive", (0, 1, -0.8), 500),
+                               ("perk.speed_cola", (-0.8, 1, 0), 3000)):
+        machine = machines[name]
+        if name == "perk.speed_cola":
+            run.check(not machine["enabled"], "Speed Cola already running without power")
+            device = _deploy_at(run, "turbine", machine["position"])
+        ready = run.wait(lambda s: any(p["enabled"] and p["perk"] == name
+                                       for p in s["perk_machines"]), seconds=5)
+        aim = [v + offset for v, offset in zip(machine["position"], front)]
+        run.stage(machine["position"], aim=aim, entity=machine["entity"], reach=machine["reach"])
+        after = run.use(dict(machine, position=aim, enabled=True, seconds=0,
+                             prompt=f"Drink {name} before powering the reactor"), stage=False)
+        run.check(ready["round"]["points"] - after["round"]["points"] == price,
+                  f"Wrong price for {name}")
+        run.wait(lambda s: name in s["player"]["perks"] and s["firing"]["ready"], seconds=9)
+        drinks[name] = price
+        if name == "perk.speed_cola":
+            _recover(run, device)
+    run.check("ZM_HAPPY_HOUR" in run.state()["tranzit"]["achievements"], "No Happy Hour award")
+    return drinks
+
+
 def preparation(run):
+    drinks = _happy_hour(run)
     reactor = _reactor(run)
     equipment = {}
     for recipe in ("riotshield_zm", "turret", "electric_trap"):
         parts = run.build(recipe)
-        device = _shield(run) if recipe == 'riotshield_zm' else run.deploy(recipe)
+        # Move outside the crowded workbench niche. Both the floor
+        # normal and the placement volume are checked by the device.
+        device = _deploy_at(run, recipe, run.state()["player"]["feet"])
         equipment[recipe] = dict(parts=parts, remaining=device["remaining"],
-                                 durability=run.recover(device))
+                                 durability=_recover(run, device))
     vaults = _blast_vault(run)
     bank = _exchange(run)
     gate = _door(run.state(), "lab_secret_hatch")
     device = _deploy_at(run, "turbine", gate["point"])
     run.wait(lambda s: _door(s, "lab_secret_hatch")["open"], seconds=5)
-    pack = run.build("pap", take=False)
-    run.check(_door(run.state(), "lab_secret_hatch")["open"], "Pack room closed during assembly")
-    run.recover(device)
-    return dict(power=reactor, devices=equipment, vaults=vaults, bank=bank, pack=pack,
+    pack = _pack(run)
+    _recover(run, device)
+    return dict(drinks=drinks, power=reactor, devices=equipment, vaults=vaults, bank=bank, pack=pack,
                 navcard=_navcard(run), teddy_bears=_teddies(run), television=_television(run))
 
 
 def _shield(run):
-    run.client.input(1, ["buildable"], label="Raise the Zombie Shield")
-    run.client.input(18)
-    eye = run.state()["player"]["eye"]
+    player = run.state()["player"]
+    eye = player["eye"]
     for i in range(8):
-        angle = i * math.pi / 4
+        angle = player["yaw"] + i * math.pi / 4
         aim = [eye[0] - 2 * math.sin(angle), eye[1] - 1, eye[2] - 2 * math.cos(angle)]
-        run.client.input(30, aim=aim, label="Prepare to set down the shield")
+        run.face(aim, label="Prepare to set down the shield")
         run.client.input(1, ["buildable", "interact"], aim=aim, label="Set down the shield")
         run.client.input(7, aim=aim)
         device = next((d for d in run.state()["devices"] if d["recipe"] == "riotshield_zm"), None)
@@ -390,10 +501,19 @@ def _denizens(run):
     before = _fog(state)
     # A riser in the field east of the pylon, outside the lamp's protection.
     encounter = [248.844, -5.456, 27.711]
-    _floor(run, encounter)
+    _floor(run, encounter, aim=[240, -3.84, 25])
     run.wait(lambda s: _fog(s)["in_fog"], seconds=3)
-    for _ in range(4):
+    for index in range(4):
         entered = run.wait(lambda s: "attachment" in _fog(s), seconds=24)
+        if not _fog(entered)["near_miss"]:
+            run.capture("tranzit_denizen_hint")
+            # In solo the first scratch makes this Denizen release its grip.
+            # The next one stays attached until defeated with melee.
+            run.wait(lambda s: _fog(s)["near_miss"], seconds=3)
+            continue
+        if index <= 1:
+            run.client.input(40, label="Let the Denizen finish grabbing the player")
+            run.capture("tranzit_denizen")
         if _fog(entered)["escaped"] == before["escaped"]:
             _remove_claws(run)
         if _fog(run.state())["escaped"] > before["escaped"]:
@@ -456,12 +576,17 @@ def _jet(run):
         run.check(_tower(start)["richtofen"]["cold"], "Jet Gun did not enter the tower cold")
     run.client.input(197, ["fire"], label="Bring the Jet Gun up to speed under the tower")
     halfway = run.state()["tranzit"]["jet"]
-    run.check(halfway["spin"] > 0.98 and halfway["heat"] >= 45 and halfway["pulses"] > 0,
-              f"Jet Gun did not pull at full spin: {halfway}")
+    # Sample recorded peaks. BRP may read several frames after the engine
+    # starts coasting, when current heat and spin are already falling.
+    run.check(halfway["peak_spin"] == 1 and halfway["pulses"] > 0,
+              f"Jet Gun did not reach full speed: {halfway}")
+    run.check(abs(halfway["peak_heat"] - 197 * 17 / 60) < 0.3,
+              f"Jet Gun did not heat by 17 units per second: {halfway}")
     run.capture("tranzit_jetgun")
-    run.client.input(180, ["fire"], label="Overheat the Jet Gun at the pylon")
+    run.client.input(197, ["fire"], label="Overheat the Jet Gun at the pylon")
     state = run.wait(lambda s: s["tranzit"]["jet"]["explosions"] == 1, seconds=3)
     jet = state["tranzit"]["jet"]
+    run.check(jet["peak_heat"] == 100, "Jet Gun exploded before heat saturation")
     run.check(jet["scattered"] == 4 and "jetgun_zm" not in state["assembly"]["completed"],
               "The Jet Gun failed to return its four loose parts")
     if run.side == "richtofen":
@@ -603,6 +728,8 @@ def _maxis(run):
     _stock(run)
     tower = _tower(run.state())
     run.check(tower["maxis"]["ready"], "Both tower turbines must be powered before the stun")
+    x, y, z = _avo(run.state())["position"]
+    run.face([x, y + 1.3, z], label="Watch Avogadro approach")
     run.capture("tranzit_avogadro")
     # EMP takes one second to detonate. Let him approach until his feet are in
     # the actual pylon brush, then aim at the supporting floor.
@@ -618,7 +745,7 @@ def _maxis(run):
     run.check(len(chargers) == 2, "Tower devices gone after the pulse")
     links = []
     for device, name in zip(chargers, ("huntershack", "busdepot")):
-        run.recover(device)
+        _recover(run, device)
         lamp = next(l for l in run.state()["tranzit"]["lamps"] if l["name"] == name)
         run.stage(lamp["point"])
         placed = run.deploy("turbine", aim=lamp["point"])
@@ -663,5 +790,7 @@ def finale(run):
                      _tower(s)["rewards"] > 0, seconds=25)
     _pylon(run)
     run.capture(f"tranzit_tower_{run.side}")
-    return dict(branch=branch, tower=_tower(after), profile=after["profile"],
+    earned = after["tranzit"]["achievements"]
+    run.check("ZM_TRANSIT_SIDEQUEST" in earned, "Tower of Babble achievement missing")
+    return dict(branch=branch, tower=_tower(after), profile=after["profile"], achievements=earned,
                 final_round=after["round"]["number"], total_kills=after["evidence"]["kills"])

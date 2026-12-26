@@ -227,12 +227,18 @@ pub(super) fn snapshot(world: &mut World) -> Value {
                 json!({"entity":e.to_bits(),"target":target,"position":t.translation.to_array()})
             }),
     );
+    let tray = crate::stations::pack_tray(
+        world
+            .get_resource::<crate::maps::MapId>()
+            .copied()
+            .unwrap_or_default(),
+    );
     targets.extend(
         world
             .query::<(Entity, &crate::stations::Station, &Transform, &crate::animation::SceneClips)>()
             .iter(world)
             .filter(|(_, station, _, clips)| matches!(station, crate::stations::Station::PackAPunch) && clips.ready)
-            .map(|(e, _, t, _)| json!({"entity":e.to_bits(),"target":{"kind":"pack_a_punch"},"position":t.transform_point(crate::stations::PACK_TRAY).to_array()})),
+            .map(|(e, _, t, _)| json!({"entity":e.to_bits(),"target":{"kind":"pack_a_punch"},"position":t.transform_point(tray).to_array()})),
     );
     targets.extend(world.query::<(Entity,&crate::interactions::Usable,&Transform)>().iter(world).filter_map(|(e,u,t)| {
         let target = match &u.source.action {

@@ -136,6 +136,10 @@ fn client_clock(
     };
     #[cfg(not(feature = "renzora"))]
     let base = *configured.get_or_insert(count.0);
+    // Validator speed may change between input batches. Its configured
+    // solver count is independent of transient ragdoll substep adjustments.
+    #[cfg(all(feature = "dev-tools", not(feature = "renzora")))]
+    let base = controller.as_ref().map_or(base, |c| c.substeps);
     let delta = clock.delta;
     let steps = if moving.is_empty() || delta.is_zero() {
         base

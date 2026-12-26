@@ -28,10 +28,18 @@ def foundation(run):
     run.check(arrival["player"]["platform"] == car["entity"], "Lost platform support during descent")
     drop = car["position"][1] - arrival["player"]["feet"][1]
     run.check(48.8 < drop < 49.3, f"Unexpected freight descent of {drop:.3f} m")
+    viewpoint = [53.94325, 80.3, -18.712688]
+    dragon = [24.6634, 96.52, -1.0922]
+    run.stage(viewpoint, aim=dragon)
+    run.client.input(12, aim=dragon, label="Face the dragon before round two")
+    facing = run.state()
+    run.check("ZM_DLC1_FACING_THE_DRAGON" in facing["achievements"],
+              "Dragon sightline did not register")
+    run.capture("facing_the_dragon")
     power = run.power()
     lifts = run.wait(lambda s: any(c["state"] == "Moving" and c["machine"] not in ("revive","freight")
                                    for c in s["elevators"]), seconds=4)
-    return dict(freight_drop=drop, power_seconds=power,
+    return dict(freight_drop=drop, power_seconds=power, facing_dragon=facing["player"]["feet"],
                 shafts={c["shaft"]: c["machine"] for c in lifts["elevators"]})
 
 
@@ -52,7 +60,19 @@ def preparation(run):
         return next(d for d in s["devices"] if d["entity"] == placed["entity"])
     run.wait(lambda s: device(s)["phase"] == "Ready", seconds=9)
     run.capture("spring_armed")
-    run.client.input(6, ("forward",), label="Step on the compressed Trample Steam")
+    for _ in range(4):
+        state = run.state()
+        if device(state)["passenger_launch"] is not None:
+            break
+        blocker = next((e for e in state["enemies"] if e["life"] == "ActorAlive" and e["head"]
+                        and math.dist(e["position"], state["player"]["position"]) < 1.7), None)
+        if blocker:
+            run.client.send([dict(op="input", ticks=n, held=h, aim_entity=blocker["entity"])
+                             for n, h in ((100, []), (2, ["melee"]), (35, []))],
+                            label="Clear the approach to the launcher")
+            run.face(placed["position"])
+        run.client.input(14, ("forward",), aim=placed["position"],
+                         label="Step on the compressed Trample Steam")
     air = run.wait(lambda s: device(s)["passenger_launch"] is not None, seconds=2)
     launch = device(air)["passenger_launch"]
     run.check(22.4 < launch[1] < 22.6 and 25.9 < math.hypot(*launch) < 26.1,
@@ -182,3 +202,224 @@ def upgrades(run):
     symbols = _symbols(run)
     sniper = _snipe(run)
     return dict(navcard=navcard, symbols=symbols, sniper=sniper)
+
+
+def _ammo(run):
+    state = run.state()
+    if not state["firing"]["magazine"]:
+        run.client.send(dict(op="assist", god=True, ammo=True, doors=False,
+                             points=state["round"]["points"]), label="Refill ammunition")
+    return run.wait(lambda s: s["firing"]["ready"] and s["firing"]["magazine"], seconds=8)
+
+
+def _spin(run):
+    _equip(run, "weapon.slipgun_zm")
+    counts = []
+    for index in range(2):
+        point = _ball(run.state(), index)["perch"]
+        run.stage(point, aim=point)
+        for attempt in range(35):
+            if quest(run.state())["spun"][index] == 20:
+                break
+            before = _ammo(run)
+            run.client.input(2, ("fire",), aim=point, label=f"Sliquify dragon sphere {index + 1}")
+            run.client.input(12, aim=point)
+            if attempt >= 3 and not quest(run.state())["spun"][index]:
+                raise ValidationFailure(f"No Sliquifier hits at {point} from {before['player']['eye']}")
+        n = quest(run.state())["spun"][index]
+        run.check(n == 20, f"Sphere {index} only received {n} shots")
+        counts.append(n)
+        run.capture(f"sliquified_sphere_{index + 1}")
+    return dict(sliquifier_hits=counts)
+
+
+def _spawn_near(run, state, center, *, entrance=None):
+    occupied = state["access"]["occupied"]
+    nearest = min(state["spawn_candidates"], key=lambda p: (
+        p["source"] != entrance, p["zone"] not in occupied, math.dist(center, p["position"])
+    ), default=None)
+    if nearest:
+        run.client.send(dict(op="spawn_choice", candidate=nearest["candidate"]), allow_rejection=True,
+                        label="Favor a permitted spawn in the occupied zone")
+
+
+def _resurrection(run):
+    _equip(run, "weapon.an94_upgraded_zm", "weapon.knife_ballistic_upgraded_zm")
+    room = quest(run.state())["room"]
+    run.stage(room)
+    home = run.state()["player"]["feet"]
+    state = run.state()
+    previous = 0
+    last_attempt = None
+    progress = start = state["control"]["simulation_seconds"]
+    while quest(state)["corpses"] < 15:
+        now = state["control"]["simulation_seconds"]
+        if now - progress > 210 or now - start > 900:
+            raise ValidationFailure(f"Resurrection room stalled at {previous} deaths, round {state['round']}")
+        q = quest(state)
+        if q["corpses"] != previous:
+            progress, previous = now, q["corpses"]
+        alive = [e for e in state["enemies"] if e["emerged"] and e["life"] == "ActorAlive"
+                 and e["visible"] and e["head"] and e["entity"] in q["in_room"]]
+        target = min(alive, key=lambda e: math.dist(e["position"], home), default=None)
+        if target:
+            _ammo(run)
+            shoot_at(run.client, target["entity"], shots=3, head=True,
+                     label=f"Make corpse {previous + 1} in the resurrection room")
+        else:
+            if last_attempt != state["spawning"]["attempts"]:
+                # barricade_orange_level3b_1 feeds the resurrection room.
+                _spawn_near(run, state, home, entrance="spawn.native.3018")
+                last_attempt = state["spawning"]["attempts"]
+            run.client.input(45, label="Wait for the wave to enter the resurrection room")
+        state = run.state()
+    run.capture("fifteen_corpses")
+    _equip(run, "weapon.knife_ballistic_upgraded_zm", "weapon.an94_upgraded_zm")
+    x, y, z = home
+    for target in ([x, y + 0.05, z - 0.7], [x + 1.5, y + 0.05, z]):
+        run.face(target)
+        _ammo(run)
+        run.client.input(3, ("fire",), aim=target, label="Fire the Krauss Refibrillator into the room")
+        run.client.input(45, aim=target)
+        if quest(run.state())["stage"] == "Launchers":
+            break
+    run.check(quest(run.state())["stage"] == "Launchers", "Ballistic knife failed to revive the room")
+    return dict(corpses=quest(state)["corpses"], room=home, round=state["round"]["number"])
+
+
+def _station(run, index):
+    return next(p for p in quest(run.state())["stations"]
+                if p["index"] == index and p["side"] == run.side)
+
+
+def _launcher(run, index):
+    site = _station(run, index)
+    if site["device"] is not None:
+        return site["device"]
+    if run.state()["assembly"]["equipment"] is None:
+        run.use(run.find(lambda s: s["bench"] == "springpad_zm" and s["enabled"]))
+    x, y, z = site["position"]
+    dx, _, dz = site["forward"]
+    for step in (1.2192, 1.0, 1.52, 1.74, 0.75):
+        for lateral in (0, 0.34, -0.34, 0.56, -0.56):
+            px, pz = x - step * dx - lateral * dz, z - step * dz + lateral * dx
+            for height in (0.15, 0.43, -0.18, 0.65):
+                receipt = run.client.send(dict(op="teleport", feet=[px, y + height, pz]),
+                                          allow_rejection=True, label=f"Line up launcher {index + 1}")
+                if receipt["phase"] != "executed":
+                    continue
+                aim = [px + 3 * dx, y + 0.85, pz + 3 * dz]
+                try:
+                    device = run.deploy("springpad_zm", aim=aim)
+                except ValidationFailure as exc:
+                    if not str(exc).startswith("Could not place"):
+                        raise
+                    break
+                accepted = _station(run, index)["device"]
+                if accepted == device["entity"]:
+                    return accepted
+                run.recover(device)
+                break
+    raise ValidationFailure(f"Could not align Trample Steam on {site}")
+
+
+def _generators(run, stations):
+    for i in range(2):
+        ball = _ball(run.state(), i)
+        site = run.find(lambda s: s["entity"] == ball["entity"] and s["enabled"])
+        carried = run.use(site)
+        run.check(quest(carried)["carrying"] == i, f"Lion ball {i} not carried")
+        anchor = _station(run, i)["entity"]
+        target = run.find(lambda s: s["entity"] == anchor and s["enabled"])
+        loaded = run.use(target)
+        run.check(quest(loaded)["generators"][i] and quest(loaded)["carrying"] is None,
+                  f"Orb failed to travel between {stations[i]} and {stations[i ^ 2]}")
+        run.capture(f"generator_pair_{i + 1}")
+    return dict(generators=quest(loaded)["generators"])
+
+
+def _flings(run):
+    start = progress = run.state()["control"]["simulation_seconds"]
+    previous = 0
+    for visit in range(12):
+        state = run.state()
+        if quest(state)["stage"] != "Launchers":
+            break
+        station = _station(run, visit % 4)
+        x, y, z = station["position"]
+        dx, _, dz = station["forward"]
+        for radius in (1.38, 1.75, -1.44, -1.87):
+            feet = [x + radius * dx, y + 0.19, z + radius * dz]
+            if run.client.send(dict(op="teleport", feet=feet), allow_rejection=True,
+                               label="Draw zombies across a launch lane")["phase"] == "executed":
+                break
+        else:
+            continue
+        run.face(station["position"])
+        progress = run.state()["control"]["simulation_seconds"]
+        while True:
+            state = run.state()
+            now = state["control"]["simulation_seconds"]
+            q = quest(state)
+            if q["stage"] != "Launchers":
+                break
+            if q["launched"] != previous:
+                progress, previous = now, q["launched"]
+            if now - progress > 45 or now - start > 720:
+                break
+            if q["positioned"] < 4:
+                for i in range(4):
+                    _launcher(run, i)
+                break
+            if not any(e["life"] == "ActorAlive" for e in state["enemies"]):
+                _spawn_near(run, state, feet)
+            run.client.input(48, label=f"Observe the next zombie launch ({previous} so far)")
+    count = quest(run.state())["launched"]
+    run.check(count >= 16, f"Only {count} zombie launches registered")
+    return dict(launched=count)
+
+
+def _tower(run):
+    state = run.wait(lambda s: quest(s)["stage"] == "Tower", seconds=55)
+    q = quest(state)
+    run.check(q["side"] == run.side, "The tower fired for the wrong branch")
+    run.check(q["fireworks"][int(run.side == "maxis")] == 7, "Incomplete dragon firework sequence")
+    run.capture("dragon_tower")
+    knuckles = "weapon.tazer_knuckles_zm"
+    wall = next(s for s in state["wall_buys"] if s["weapon"] == knuckles and s["enabled"])
+    run.check(wall["price"] == 6000, "Wrong Galvaknuckles price")
+    before = run.stage(wall["position"], entity=wall["entity"], reach=wall["reach"])
+    run.client.input(5, ("interact",), aim=wall["position"], label="Buy the Galvaknuckles")
+    armed = run.wait(lambda s: s["melee"] == knuckles and s["firing"]["ready"], seconds=5)
+    run.check(before["round"]["points"] - armed["round"]["points"] == 6000, "Galvaknuckles cost")
+    order = [tile[0] for tile in sorted(q["tiles"], key=lambda t: t[2])]
+    run.check(len(set(order)) == len({tile[1] for tile in q["tiles"]}) == 4, "Invalid Mahjong clues")
+    for n, wind in enumerate(order, 1):
+        leg = next(p for p in q["legs"] if p["wind"] == wind)
+        point = leg["position"]
+        run.stage(point, aim=point, reach=1.65)
+        for _ in range(2):
+            run.client.input(2, ("melee",), aim=point, label=f"Strike the {wind} leg, tile {n}")
+            run.client.input(55, aim=point)
+            latest = quest(run.state())
+            if latest["attempts"] >= n:
+                break
+        run.check(latest["strikes"] == n and latest["failed_round"] is None,
+                  f"Tower leg {wind} did not advance strike {n}")
+    finish = run.wait(lambda s: quest(s)["stage"] == "Complete", seconds=24)
+    run.check(finish["profile"]["tower"] == run.side, "Missing saved tower progress")
+    run.check("ZM_DLC1_HIGHRISE_SIDEQUEST" in finish["achievements"], "Missing High Maintenance")
+    perks = finish["player"]["perks"]
+    run.check(len(perks) == 6, f"Missing High Maintenance perk reward: {perks}")
+    return dict(winds=order, strikes=4, perks=perks, profile=finish["profile"],
+                achievements=finish["achievements"], fireworks=q["fireworks"])
+
+
+def finale(run):
+    branch = _resurrection(run) if run.side == "maxis" else _spin(run)
+    run.check(quest(run.state())["side"] == run.side, "Wrong branch after the dragon spheres")
+    stations = [_launcher(run, i) for i in range(4)]
+    run.check(quest(run.state())["positioned"] == len(set(stations)) == 4, "Missing Trample Steam")
+    run.capture("four_trample_steams")
+    launch = _generators(run, stations) if run.side == "maxis" else _flings(run)
+    return dict(branch=branch, stations=stations, launch=launch, tower=_tower(run))

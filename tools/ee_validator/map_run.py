@@ -111,18 +111,27 @@ class MapRun:
     def use(self, site, *, stage=True):
         if site.get("hint") or not site.get("enabled", True):
             raise ValidationFailure(f"Interaction is unavailable: {site['prompt']}")
-        aim = site["position"]
-        before = self.state()
-        if stage and before["interaction"]["target"] != site["entity"]:
-            before = self.stage(aim, entity=site["entity"], reach=site.get("reach"))
-        self.check(before["interaction"]["target"] == site["entity"], f"Lost focus on {site['prompt']}")
-        self.client.input(math.ceil(site["seconds"] * 60) + 6, ("interact",), aim=aim,
-                          label=site["prompt"])
-        self.client.input(4, aim=aim)
-        after = self.state()
-        self.check(after["interaction"]["accepted"] > before["interaction"]["accepted"],
-                   f"Rejected interaction with {site['prompt']}: {after['interaction']}")
-        return after
+        for _ in range(3):
+            aim = site["position"]
+            before = self.state()
+            if stage and before["interaction"]["target"] != site["entity"]:
+                before = self.stage(aim, entity=site["entity"], reach=site.get("reach"))
+            self.check(before["interaction"]["target"] == site["entity"], f"Lost focus on {site['prompt']}")
+            self.client.input(math.ceil(site["seconds"] * 60) + 6, ("interact",), aim=aim,
+                              label=site["prompt"])
+            self.client.input(4, aim=aim)
+            after = self.state()
+            focus = after["interaction"]
+            if focus["accepted"] > before["interaction"]["accepted"]:
+                return after
+            # A crossing zombie can occlude a previously visible object during the hold.
+            if not stage or focus["rejection"] or focus["target"] == site["entity"]:
+                break
+            current = next((s for s in after["map_interactions"] if s["entity"] == site["entity"]), None)
+            if not current or not current["enabled"] or current["hint"] or current["prompt"] != site["prompt"]:
+                break
+            site = current
+        raise ValidationFailure(f"Rejected interaction with {site['prompt']}: {focus}")
 
     def build(self, recipe, take=True):
         sites = self.state()["map_interactions"]

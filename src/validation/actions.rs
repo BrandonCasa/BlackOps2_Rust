@@ -92,6 +92,18 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
             });
             Ok(false)
         }
+        Command::Speed { value } => {
+            require_playing(state)?;
+            let controller = world.resource::<Controller>();
+            if !controller.owns_input()
+                || controller.active.is_some()
+                || !controller.queue.is_empty()
+            {
+                return Err("Speed requires a playing validator session between inputs".into());
+            }
+            super::set_speed(world, Some(*value));
+            Ok(true)
+        }
         Command::Pause => {
             pause(world);
             Ok(true)
@@ -182,6 +194,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
         }
         Command::Abort => {
             pause(world);
+            super::set_speed(world, None);
             super::cancel_opportunities(world);
             let mut c = world.resource_mut::<Controller>();
             c.aborted = true;
@@ -205,6 +218,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
                 return Err("Finish requires a healthy run with no queued input".into());
             }
             pause(world);
+            super::set_speed(world, None);
             super::cancel_opportunities(world);
             let mut c = world.resource_mut::<Controller>();
             c.session = None;
