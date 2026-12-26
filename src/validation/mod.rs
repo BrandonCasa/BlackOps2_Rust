@@ -120,7 +120,7 @@ impl Controller {
 
 #[test]
 fn late_movie_controls_are_ignored_after_the_runner_releases_input() {
-    let mut controller = Controller::new(0, default());
+    let mut controller = Controller::new(0, default(), 1, 1);
     controller.request_pause_toggle();
     assert!(controller.controls.is_empty());
     controller.session = Some(5);
@@ -354,7 +354,7 @@ fn completed_inputs_survive_cancel_and_session_changes() {
     let mut world = World::new();
     world.insert_resource(State::new(GameState::Playing));
     world.insert_resource(SessionId(1));
-    let mut controller = Controller::new(0, default());
+    let mut controller = Controller::new(0, default(), 1, 1);
     controller.session = Some(1);
     world.insert_resource(controller);
     for id in 1..=2 {
@@ -841,6 +841,7 @@ fn pause(world: &mut World) {
     {
         let mut c = world.resource_mut::<Controller>();
         c.paused = true;
+        c.evidence.pauses += 1;
         c.suspended = Some(saved);
     }
     world.resource_mut::<Time<Virtual>>().pause();

@@ -21,7 +21,9 @@ VISITS = (
 def verify(visit, side, result, save):
     level, until, card, tables, swipes, count = visit
     if (result["status"] != "passed" or result["exit_code"] or result.get("shutdown_error")
-            or result["map"] != level or result["side"] != side or result["skipped"]):
+            or result["map"] != level or result["side"] != side or result["skipped"]
+            or result["start_at"] != "foundation" or result["requested_milestone"] != until
+            or result.get("pauses")):
         raise ValueError(f"{level} did not finish cleanly")
     stages = result["increments"]
     expected = ["foundation"] if until == "foundation" else ["foundation", "preparation", "upgrades", "finale"]

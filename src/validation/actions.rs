@@ -397,7 +397,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
 fn rejected_start_does_not_take_over_a_paused_match() {
     let mut world = World::new();
     world.insert_resource(State::new(GameState::Paused));
-    world.insert_resource(Controller::new(0, default()));
+    world.insert_resource(Controller::new(0, default(), 1, 1));
     let request = Request {
         session: 1,
         id: 1,
@@ -522,7 +522,7 @@ fn abort_disarms_pending_step() {
         .init_resource::<NextState<GameState>>()
         .insert_resource(State::new(GameState::Paused));
     let world = app.world_mut();
-    let mut controller = Controller::new(0, default());
+    let mut controller = Controller::new(0, default(), 1, 1);
     controller.paused = true;
     controller.session = Some(1);
     world.insert_resource(controller);

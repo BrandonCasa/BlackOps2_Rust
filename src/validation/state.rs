@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 
 #[derive(Default, Serialize)]
 pub(super) struct Evidence {
+    pub pauses: u32,
     pub hits: u64,
     pub kills: u64,
     pub landings: u64,

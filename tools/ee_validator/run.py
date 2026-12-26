@@ -234,6 +234,12 @@ def main():
             if gpu["mode"] != args.renderer or (args.renderer != "original" and
                 any(gpu[k] <= 0 for k in ("completed_frames", "rigid_instances", "skinned_instances", "unique_blas"))):
                 raise ValidationFailure(f"Incomplete {args.renderer} rendering evidence: {gpu}")
+        if run:
+            state = run.state()
+            # Finish pauses the game for inspection. Only count earlier pauses.
+            if "pauses" in state["evidence"]:
+                result["pauses"] = state["evidence"]["pauses"]
+                run.check(not result["pauses"], "Victis playthrough was paused before completion")
         client.send({"op": "finish"}, label=f"Milestone {milestone} complete: inspect scene")
         result["status"] = "passed"
     except BaseException as error:

@@ -787,6 +787,7 @@ fn a_bounced_launcher_round_explodes_without_a_second_direct_hit_trace() {
                 velocity: Vec3::X * speed * 0.5,
                 remaining: 1.,
                 trail: None,
+                loop_sound: None,
                 traveled: 5.,
                 detonate,
             },
