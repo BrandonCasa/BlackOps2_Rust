@@ -90,6 +90,8 @@ def main():
     for start in range(0,len(candidates),64):
         batch = candidates[start:start+64]
         response = client.rpc("origins/validator/jump_probes",[case["request"] for case in batch],timeout=30)
+        if len(response["results"]) != len(batch):
+            raise ValueError(f"Expected {len(batch)} jump results at candidate {start}, got {len(response['results'])}")
         for case,result in zip(batch,response["results"]):
             x,y,z = result["feet"]
             if result["landed"] is not None and not result["blocked"]:
