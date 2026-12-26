@@ -121,6 +121,8 @@ def check(code):
 
 
 def verify(output, info, images):
+    if len(output) < 80 + info.numLevels * 24:
+        raise ValueError("Truncated KTX2 header or level index")
     header = struct.unpack_from("<9I", output, 12)
     type_size = {97: 2, 109: 4, 100: 4}.get(info.vkFormat, 1)
     expected = (info.vkFormat, type_size, info.baseWidth, info.baseHeight,
