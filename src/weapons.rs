@@ -119,6 +119,7 @@ impl FiredRound {
 #[derive(Clone, Default)]
 struct WeaponHand {
     cooldown: f32,
+    reload_requested: bool,
     reload: Option<HandReload>,
     signal: WeaponSignal,
     sequence: u64,
@@ -131,6 +132,78 @@ struct HandReload {
     transfer: f32,
     transferred: bool,
 }
+
+#[test]
+fn dual_reload_waits_only_for_the_hand_still_firing() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let right = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.fivesevendw_zm")
+        .unwrap();
+    let left = right.dual_weapon.as_ref().unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(right).unwrap();
+    inventory.tick(
+        0.,
+        WeaponIntent {
+            pressed: true,
+            ..default()
+        },
+        &weapons,
+    );
+    inventory.tick(
+        right.fire_interval,
+        WeaponIntent {
+            secondary_pressed: true,
+            ..default()
+        },
+        &weapons,
+    );
+    let sequence = inventory.hand_sequence(true);
+    let first = inventory.tick(
+        0.01,
+        WeaponIntent {
+            reload: true,
+            ..default()
+        },
+        &weapons,
+    );
+    assert!(
+        matches!(first.as_slice(), [WeaponEmission::ReloadStarted { weapon, .. }] if weapon == &right.id)
+    );
+    assert_eq!(inventory.hand_signal(false), WeaponSignal::Reload);
+    assert_eq!(inventory.hand_signal(true), WeaponSignal::Fire);
+    assert_eq!(inventory.hand_sequence(true), sequence);
+    let mut interrupted = inventory.clone();
+    let next = inventory.tick(right.fire_interval, default(), &weapons);
+    assert!(
+        matches!(next.as_slice(), [WeaponEmission::ReloadStarted { weapon, .. }] if weapon == left)
+    );
+    assert_eq!(inventory.hand_signal(true), WeaponSignal::Reload);
+    assert!(inventory.tick(0.01, default(), &weapons).is_empty());
+    interrupted.tick(
+        0.01,
+        WeaponIntent {
+            sprint: true,
+            ..default()
+        },
+        &weapons,
+    );
+    assert!(
+        interrupted
+            .tick(right.fire_interval, default(), &weapons)
+            .is_empty()
+    );
+    for hand in [false, true] {
+        assert!(interrupted.hand_reload_timing(hand).is_none());
+    }
+}
+
 #[derive(Component, Clone)]
 pub struct WeaponInventory {
     slots: [Option<OwnedWeapon>; 3],
@@ -1400,12 +1473,18 @@ impl WeaponInventory {
                 hand.signal = WeaponSignal::Idle;
                 hand.sequence = hand.sequence.wrapping_add(1);
             }
+            let requested = std::mem::take(&mut hand.reload_requested) || intent.reload;
             if !interrupted
-                && (intent.reload || (!intent.suspended && *magazine == 0 && hand.cooldown == 0.))
+                && !intent.suspended
+                && (requested || *magazine == 0)
                 && hand.reload.is_none()
                 && *magazine < definition.magazine
                 && pool.rounds > 0
             {
+                if hand.cooldown > 0. {
+                    hand.reload_requested = requested;
+                    continue;
+                }
                 let empty = *magazine == 0;
                 let duration = if empty {
                     definition.mechanics.empty_reload
