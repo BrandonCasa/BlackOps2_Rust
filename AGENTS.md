@@ -12,6 +12,7 @@ Good work preserves the full game while making its implementation simpler, faste
 - Treat frame time, loading time, and memory as part of correctness. Look for repeated scans, per-frame allocations, unnecessary cloning, polling, blocking work, and resources that outlive their use. Make work happen only when needed, over only the data it needs.
 - Prefer eliminating work to making waste more elaborate. Use direct access, existing engine facilities, and clear lifetimes first; add caching or concurrency when a demonstrated bottleneck warrants it. Check performance changes against the affected workload and distinguish measured gains from expected ones.
 - Preserve full-map content, original assets, source values, timing, and implemented mechanics throughout simplification.
+- Prefer Bevy MCP (`bevy_brp`) when it makes gameplay tests easier to repeat, such as setting a loadout or inspecting live game state.
 - Read the finished diff from the next maintainer's perspective. Keep each addition tied to the requested behavior, verify the affected behavior proportionately, and explain the result briefly and accurately.
 
 Apply these principles through implementation choices. Success is the same complete game with less machinery, less wasted work, and smoother play.
