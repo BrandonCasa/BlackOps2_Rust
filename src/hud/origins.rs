@@ -615,7 +615,8 @@ fn icons(
     let (Some(game), Ok((owner, inventory, perks))) = (game, players.single()) else {
         return;
     };
-    if cache.player != Some(owner) {
+    let new_player = cache.player != Some(owner);
+    if new_player {
         *cache = HudCache {
             player: Some(owner),
             ..default()
@@ -660,7 +661,8 @@ fn icons(
         } else {
             false
         };
-        if !changed {
+        // HUD roots outlive the session, even when the new inventory is empty.
+        if !new_player && !changed {
             continue;
         }
         if let Some(children) = children {
@@ -786,6 +788,48 @@ fn icons(
         };
         image.color = Color::linear_rgb(1., 1. - red, 1. - red);
     }
+}
+
+#[test]
+fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .insert_resource(game)
+        .insert_resource(State::new(GameState::Playing))
+        .init_resource::<Session>()
+        .init_resource::<crate::powerups::PowerupEffects>()
+        .insert_resource(HudCache {
+            player: Some(Entity::PLACEHOLDER),
+            perks: vec!["old".into()],
+            ammo: "8/40".into(),
+            ..default()
+        })
+        .add_systems(Update, icons);
+    let world = app.world_mut();
+    world.spawn((
+        Player {
+            yaw: 0.,
+            pitch: 0.,
+            velocity: Vec3::ZERO,
+            height: 1.8,
+            grounded: true,
+            crouched: false,
+            prone: false,
+            eye_height: 1.6,
+        },
+        crate::weapons::WeaponInventory::default(),
+    ));
+    let perks = world.spawn(PerkRow).id();
+    let ammo = world.spawn(Ammo).id();
+    let icons = [perks, ammo].map(|root| world.spawn(ChildOf(root)).id());
+    app.update();
+    assert!(
+        icons
+            .into_iter()
+            .all(|icon| app.world().get_entity(icon).is_err())
+    );
 }
 
 fn round_animation(
