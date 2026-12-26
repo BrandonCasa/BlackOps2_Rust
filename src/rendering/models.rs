@@ -553,7 +553,12 @@ impl LoadedModels {
             let bounds = self.definition.model_geometry[&placement.model].bounds;
             let pose = placement.transform();
             let fixture = super::hybrid::enabled()
-                .then(|| super::hybrid::Fixture::for_model(&placement.model))
+                .then(|| {
+                    super::hybrid::Fixture::for_model(
+                        &placement.model,
+                        placement.primary_light_index,
+                    )
+                })
                 .flatten();
             let owner = commands
                 .spawn((
