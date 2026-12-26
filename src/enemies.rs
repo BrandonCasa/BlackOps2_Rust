@@ -2747,9 +2747,14 @@ fn wounds_visibility(
         }) {
             continue;
         }
+        let left = wounds.lost_leg(true);
+        let right = wounds.lost_leg(false);
         for (disabled, region) in [
             (wounds.headless, crate::weapons::HitRegion::Head),
-            (wounds.crawler, crate::weapons::HitRegion::Leg),
+            (left, crate::weapons::HitRegion::LeftLowerLeg),
+            (left, crate::weapons::HitRegion::LeftFoot),
+            (right, crate::weapons::HitRegion::RightLowerLeg),
+            (right, crate::weapons::HitRegion::RightFoot),
             (wounds.left_arm, crate::weapons::HitRegion::LeftArm),
             (wounds.right_arm, crate::weapons::HitRegion::RightArm),
         ] {
@@ -2847,8 +2852,10 @@ fn wounded_joints(
         for (lost, name) in [
             (wounds.left_arm, "j_shoulder_le"),
             (wounds.right_arm, "j_shoulder_ri"),
-            (wounds.crawler, "j_hip_le"),
-            (wounds.crawler, "j_hip_ri"),
+            // The severed pieces begin at the knee. Keep the thigh and the
+            // intact side available to animation and the ragdoll handoff.
+            (wounds.lost_leg(true), "j_knee_le"),
+            (wounds.lost_leg(false), "j_knee_ri"),
         ] {
             if lost
                 && let Some(entity) = rig.sockets.get(name)
@@ -2856,6 +2863,88 @@ fn wounded_joints(
             {
                 pose.scale = Vec3::ZERO;
             }
+        }
+    }
+}
+
+#[test]
+fn fallback_gibs_remove_only_the_selected_lower_legs() {
+    use crate::combat_effects::{BodyGib, Wounds};
+    use crate::weapons::HitRegion::{
+        LeftFoot, LeftLowerLeg, LeftUpperLeg, Leg, RightFoot, RightLowerLeg, RightUpperLeg,
+    };
+
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut app = App::new();
+    app.insert_resource(game)
+        .add_systems(Update, (wounds_visibility, wounded_joints).chain());
+    for (gib, left, right) in [
+        (BodyGib::LeftLeg, true, false),
+        (BodyGib::RightLeg, false, true),
+        (BodyGib::NoLegs, true, true),
+        (BodyGib::Guts, false, false),
+    ] {
+        let owner = app
+            .world_mut()
+            .spawn(Zombie::new(
+                Vec3::ZERO,
+                ContentId("enemy.fallback".into()),
+                crate::rounds::Gait::Walk,
+            ))
+            .id();
+        let mut wounds = app.world_mut().get_mut::<Wounds>(owner).unwrap();
+        wounds.body_gib = Some(gib);
+        wounds.crawler = left || right;
+        let [hip_left, hip_right, knee_left, knee_right] =
+            std::array::from_fn(|_| app.world_mut().spawn(Transform::IDENTITY).id());
+        app.world_mut().spawn((
+            ActorRig {
+                presentation: ContentId("actor.fallback".into()),
+                replacement: false,
+                primary: true,
+                owner,
+                source: default(),
+                socket: None,
+                socket_entity: None,
+                partial_root: None,
+                ready: true,
+                attached: true,
+                sockets: HashMap::from([
+                    ("j_hip_le".into(), hip_left),
+                    ("j_hip_ri".into(), hip_right),
+                    ("j_knee_le".into(), knee_left),
+                    ("j_knee_ri".into(), knee_right),
+                ]),
+            },
+            Transform::IDENTITY,
+            Visibility::Inherited,
+        ));
+        app.update();
+        let disabled = &app
+            .world()
+            .get::<crate::hit_regions::Hitboxes>(owner)
+            .unwrap()
+            .disabled;
+        assert!(!disabled.contains(&Leg));
+        for (target, removed) in [
+            (LeftUpperLeg, false),
+            (RightUpperLeg, false),
+            (LeftLowerLeg, left),
+            (LeftFoot, left),
+            (RightLowerLeg, right),
+            (RightFoot, right),
+        ] {
+            assert_eq!(disabled.contains(&target), removed);
+        }
+        for (joint, removed) in [
+            (hip_left, false),
+            (hip_right, false),
+            (knee_left, left),
+            (knee_right, right),
+        ] {
+            let scale = app.world().get::<Transform>(joint).unwrap().scale;
+            assert_eq!(scale, if removed { Vec3::ZERO } else { Vec3::ONE });
         }
     }
 }

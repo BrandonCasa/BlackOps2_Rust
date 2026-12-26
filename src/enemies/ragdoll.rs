@@ -571,6 +571,58 @@ fn sample_velocity(old: Transform, pose: Transform, elapsed: f32) -> (Vec3, Vec3
     )
 }
 
+// Cut skins can still carry the knee joint to deform the stump. Its
+// transform is valid, but the lower leg no longer supports the body.
+fn severed(wounds: &crate::combat_effects::Wounds, joint: &str) -> bool {
+    match joint {
+        "j_neck" => wounds.headless,
+        "j_knee_le" => wounds.lost_leg(true),
+        "j_knee_ri" => wounds.lost_leg(false),
+        _ => false,
+    }
+}
+
+#[test]
+fn amputations_keep_both_thighs_and_only_the_remaining_shins() {
+    use crate::combat_effects::{BodyGib, Wounds};
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        enemies: Vec<crate::origins::content::EnemyDefinition>,
+    }
+    let actors: Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/enemies.json"));
+    let profile = actors
+        .enemies
+        .iter()
+        .find(|e| e.id.0 == "enemy.zombie")
+        .unwrap()
+        .ragdoll
+        .as_ref()
+        .unwrap();
+    for (gib, left, right) in [
+        (BodyGib::LeftLeg, false, true),
+        (BodyGib::RightLeg, true, false),
+        (BodyGib::NoLegs, false, false),
+        (BodyGib::Guts, true, true),
+    ] {
+        let mut w = Wounds::default();
+        w.body_gib = Some(gib);
+        let kept: Vec<_> = profile
+            .bones
+            .iter()
+            .filter(|b| !severed(&w, &b.joint))
+            .map(|b| b.joint.as_str())
+            .collect();
+        assert!(
+            kept.contains(&"j_hip_le") && kept.contains(&"j_hip_ri") && kept.contains(&"j_neck")
+        );
+        assert_eq!(kept.contains(&"j_knee_le"), left);
+        assert_eq!(kept.contains(&"j_knee_ri"), right);
+        w.headless = true;
+        assert!(severed(&w, "j_neck"));
+    }
+}
+
 fn begin(
     mut commands: Commands,
     game: Res<GameDefinition>,
@@ -623,7 +675,7 @@ fn begin(
             .bones
             .iter()
             .map(|bone| {
-                if bone.joint == "j_neck" && wounds.is_some_and(|w| w.headless) {
+                if wounds.is_some_and(|w| severed(w, &bone.joint)) {
                     return None;
                 }
                 let &joint = primary

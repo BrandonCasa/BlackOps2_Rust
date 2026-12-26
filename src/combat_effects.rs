@@ -254,6 +254,14 @@ impl Wounds {
     pub fn melee_disabled(&self) -> bool {
         self.burning > 0. || self.wind_pull.is_some()
     }
+    pub(crate) fn lost_leg(&self, left: bool) -> bool {
+        match self.body_gib {
+            Some(BodyGib::LeftLeg) => left,
+            Some(BodyGib::RightLeg) => !left,
+            Some(BodyGib::NoLegs) => true,
+            _ => false,
+        }
+    }
     pub(crate) fn ignite(&mut self, owner: Entity, weapon: WeaponId, burn_damage: u32) {
         if self.burning > 0. || self.disintegrated {
             return;
