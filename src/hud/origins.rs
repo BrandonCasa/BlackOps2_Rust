@@ -969,6 +969,7 @@ fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
         .insert_resource(State::new(GameState::Playing))
         .init_resource::<Session>()
         .init_resource::<crate::powerups::PowerupEffects>()
+        .init_asset::<super::vulture::Meter>()
         .insert_resource(HudCache {
             player: Some(Entity::PLACEHOLDER),
             perks: vec!["old".into()],
@@ -989,6 +990,7 @@ fn a_new_player_clears_the_previous_sessions_perk_and_ammo_icons() {
             eye_height: 1.6,
         },
         crate::weapons::WeaponInventory::default(),
+        crate::solo_revive::PerkInventory::default(),
     ));
     let perks = world.spawn(PerkRow).id();
     let ammo = world.spawn(Ammo).id();

@@ -520,6 +520,7 @@ fn abort_disarms_pending_step() {
         .init_resource::<ControlMenu>()
         .init_resource::<GameInput>()
         .init_resource::<NextState<GameState>>()
+        .init_resource::<avian3d::prelude::SubstepCount>()
         .insert_resource(State::new(GameState::Paused));
     let world = app.world_mut();
     let mut controller = Controller::new(0, default(), 1, 1);

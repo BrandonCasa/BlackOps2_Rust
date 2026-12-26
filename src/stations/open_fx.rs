@@ -25,12 +25,14 @@ pub(super) fn present(
             (BoxPose::Open, None) => {
                 audio::emit(&mut commands, "zmb_hellbox_open", source);
                 let sound = audio::emit_loop(&mut commands, "zmb_hellbox_open_effect", source);
-                let effect = crate::maps::origins_only(map.as_ref().map(Res::clone)).then(|| native_fx::attach(
-                    &mut commands,
-                    "maps/zombie_tomb/fx_tomb_magicbox_open",
-                    owner,
-                    Transform::IDENTITY,
-                ));
+                let effect = crate::maps::origins_only(map.as_ref().map(Res::clone)).then(|| {
+                    native_fx::attach(
+                        &mut commands,
+                        "maps/zombie_tomb/fx_tomb_magicbox_open",
+                        owner,
+                        Transform::IDENTITY,
+                    )
+                });
                 commands.entity(model).insert(Open {
                     effect,
                     sound,
@@ -51,7 +53,9 @@ pub(super) fn present(
                 }
             }
             (pose, Some(open)) => {
-                if let Some(effect) = open.effect {native_fx::stop(&mut commands, effect);}
+                if let Some(effect) = open.effect {
+                    native_fx::stop(&mut commands, effect);
+                }
                 audio::fade_out(&mut commands, open.sound, 1.);
                 if pose == BoxPose::Closed {
                     audio::emit(&mut commands, "zmb_hellbox_close", source);
@@ -94,6 +98,12 @@ mod tests {
         assert_eq!(tick(&mut app, BoxPose::Open, 99), (2, first));
         assert_eq!(tick(&mut app, BoxPose::Open, 1), (3, first));
         assert_eq!(tick(&mut app, BoxPose::Open, 200), (5, first));
+        // Consume the first loop request as the mixer does when playback starts.
+        let started = app
+            .world_mut()
+            .entity_mut(first.unwrap())
+            .take::<audio::SoundRequest>();
+        assert!(started.is_some());
         assert_eq!(tick(&mut app, BoxPose::Closed, 100), (5, None));
         let fade = app.world().get::<audio::SoundFade>(first.unwrap()).unwrap();
         assert!(fade.out);
@@ -104,8 +114,10 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(tick(&mut app, BoxPose::Leaving, 50), (6, None));
         assert_eq!(tick(&mut app, BoxPose::Leaving, 800), (6, None));
-        // Open twice and close once. Departing must not also play a close cue.
+        // The second loop never reached the mixer and is cancelled on departure.
+        assert!(app.world().get_entity(second.unwrap()).is_err());
+        // Two open cues and one close cue remain. Departure has no close cue.
         let world = app.world_mut();
-        assert_eq!(world.query::<&audio::SoundRequest>().iter(world).count(), 5);
+        assert_eq!(world.query::<&audio::SoundRequest>().iter(world).count(), 3);
     }
 }

@@ -765,6 +765,7 @@ fn a_bounced_launcher_round_explodes_without_a_second_direct_hit_trace() {
     .init_resource::<crate::session::SessionId>()
     .init_resource::<crate::damage::DamageQueue>()
     .init_resource::<crate::equipment::BlastQueue>()
+    .init_resource::<crate::equipment::EquipmentEvidence>()
     .add_message::<crate::environment::support::EnvironmentalHit>()
     .add_message::<ProjectileImpact>();
     app.finish();
