@@ -110,6 +110,28 @@ pub struct StaffUpgrades {
     arrivals: Vec<(usize, f32)>,
 }
 impl StaffUpgrades {
+    fn deposit(
+        &mut self,
+        index: usize,
+        snapshot: Option<crate::weapons::AmmoSnapshot>,
+        collector: Option<&mut SoulCollector>,
+    ) {
+        let full = self.charged[index]
+            && snapshot
+                .as_ref()
+                .is_some_and(|s| s.reserve >= s.reserve_capacity);
+        if self.charged[index] {
+            self.deposited[index] = snapshot;
+            self.reload_ready[index] = full;
+        }
+        self.inserted[index] = true;
+        if let Some(collector) = collector {
+            collector.active = !full;
+            collector.collected = 0;
+            collector.required = if self.charged[index] { u32::MAX } else { 20 };
+        }
+    }
+
     pub(crate) fn weapon(&self, index: usize) -> &'static str {
         if self.charged[index] {
             [
@@ -976,16 +998,7 @@ pub(crate) fn interact(
                 if inventory.deposit_active().is_err() {
                     return;
                 }
-                if state.charged[*index] {
-                    state.deposited[*index] = snapshot;
-                    state.reload_ready[*index] = false;
-                }
-                state.inserted[*index] = true;
-                if let Some(mut collector) = collector {
-                    collector.active = true;
-                    collector.collected = 0;
-                    collector.required = if state.charged[*index] { u32::MAX } else { 20 };
-                }
+                state.deposit(*index, snapshot, collector.map(|c| c.into_inner()));
                 if inventory.active().is_none()
                     && let Some(fists) = game
                         .content
@@ -1005,4 +1018,34 @@ pub(crate) fn interact(
     }
     state.latched = true;
     focus.accepted += 1;
+}
+
+#[test]
+fn a_full_upgraded_staff_needs_no_soul_to_retrieve() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let mut state = StaffUpgrades::default();
+    state.charged[0] = true;
+    let staff = weapons.iter().find(|w| w.id.0 == state.weapon(0)).unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(staff).unwrap();
+    inventory.fill_received(staff);
+    let mut snapshot = inventory.ammo_snapshot(staff).unwrap();
+    let mut collector = SoulCollector {
+        radius: 76.2,
+        collected: 0,
+        required: 20,
+        active: false,
+        ordinary_only: true,
+    };
+    state.deposit(0, Some(snapshot.clone()), Some(&mut collector));
+    assert!(state.inserted[0] && state.reload_ready[0]);
+    assert!(!collector.active);
+    snapshot.reserve -= 1;
+    state.deposit(0, Some(snapshot), Some(&mut collector));
+    assert!(collector.active && !state.reload_ready[0]);
 }
