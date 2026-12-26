@@ -52,7 +52,6 @@ impl SoloReviveProfile {
 #[derive(Component, Default)]
 pub struct PerkInventory {
     pub owned: BTreeSet<PerkId>,
-    pub solo_charges: u32,
     pub solo_purchases: u32,
     pub earned_slots: u32,
 }
@@ -65,7 +64,7 @@ impl PerkInventory {
         profile: &SoloReviveProfile,
     ) -> Result<(), crate::interactions::InteractionRejection> {
         use crate::interactions::InteractionRejection;
-        if self.owned.contains(&profile.perk) || self.solo_charges > 0 {
+        if self.owned.contains(&profile.perk) {
             return Err(InteractionRejection::Duplicate);
         }
         if self.solo_purchases >= profile.maximum_purchases {
@@ -79,7 +78,6 @@ impl PerkInventory {
     ) -> Result<(), crate::interactions::InteractionRejection> {
         self.can_buy_solo(profile)?;
         self.owned.insert(profile.perk.clone());
-        self.solo_charges = 1;
         self.solo_purchases += 1;
         Ok(())
     }
@@ -163,13 +161,11 @@ pub(crate) fn eligibility(
 ) {
     for (perks, mut health) in &mut players {
         if health.state() == LifeState::Standing {
-            health.set_player_policy(
-                if perks.solo_charges > 0 && perks.owned.contains(&definition.solo_revive.perk) {
-                    PlayerLethalPolicy::SoloSelfRevive
-                } else {
-                    PlayerLethalPolicy::SoloOrLastEligiblePlayer
-                },
-            );
+            health.set_player_policy(if perks.owned.contains(&definition.solo_revive.perk) {
+                PlayerLethalPolicy::SoloSelfRevive
+            } else {
+                PlayerLethalPolicy::SoloOrLastEligiblePlayer
+            });
         }
     }
 }
@@ -202,8 +198,7 @@ fn begin(
             weapon.id == profile.downed_weapon,
         );
         let backup = std::mem::replace(&mut *inventory, downed);
-        let automatic =
-            perks.solo_charges > 0 && perks.owned.contains(&definition.solo_revive.perk);
+        let automatic = perks.owned.contains(&definition.solo_revive.perk);
         perks.owned.clear();
         let timing = BleedoutTiming::new(
             Duration::from_secs_f32(profile.bleedout_seconds),
@@ -243,7 +238,6 @@ pub(crate) fn finish(
             Entity,
             &mut Vitality,
             &mut SoloEpisode,
-            &mut PerkInventory,
             &mut WeaponInventory,
             &mut Recovery,
         ),
@@ -253,14 +247,14 @@ pub(crate) fn finish(
     mut revived: MessageWriter<PlayerRevived>,
 ) {
     for request in remote.read() {
-        if let Ok((_, _, mut episode, _, _, _)) = players.get_mut(request.player)
+        if let Ok((_, _, mut episode, _, _)) = players.get_mut(request.player)
             && episode.remote.is_none()
         {
             episode.remote = Some((request.reviver, request.method));
             episode.remaining = 0.;
         }
     }
-    for (entity, mut health, mut episode, mut perks, mut inventory, mut recovery) in &mut players {
+    for (entity, mut health, mut episode, mut inventory, mut recovery) in &mut players {
         if health.downed_episode() != Some(episode.episode) {
             continue;
         }
@@ -313,8 +307,6 @@ pub(crate) fn finish(
                 method,
                 zombie_blood: effects.zombie_blood > 0.,
             });
-        } else {
-            perks.solo_charges = perks.solo_charges.saturating_sub(1);
         }
         *recovery = Recovery::default();
         commands.entity(entity).remove::<SoloEpisode>();
@@ -327,4 +319,73 @@ fn retire(mut commands: Commands, players: Query<(Entity, &Vitality, &SoloEpisod
             commands.entity(entity).remove::<SoloEpisode>();
         }
     }
+}
+
+#[test]
+fn a_remote_revive_allows_buying_quick_revive_again() {
+    use std::path::Path;
+
+    #[derive(Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let mut game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
+    let catalog: Catalog = crate::origins::read(Path::new("gameplay/origins/weapons.json"));
+    game.content.weapons = catalog.weapons;
+    let mut perks = PerkInventory::default();
+    perks.buy_solo(&game.solo_revive).unwrap();
+    assert!(perks.can_buy_solo(&game.solo_revive).is_err());
+    let mut health = Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloSelfRevive).unwrap();
+    health.apply(ResolvedDamage::new(100).unwrap()).unwrap();
+    let episode = health.downed_episode().unwrap();
+    let mut app = App::new();
+    app.insert_resource(game)
+        .init_resource::<Time<Fixed>>()
+        .init_resource::<crate::powerups::PowerupEffects>()
+        .add_message::<PlayerDowned>()
+        .add_message::<PlayerRevived>()
+        .add_message::<PlayerDeath>()
+        .add_message::<RemoteRevive>()
+        .add_systems(Update, (begin, finish).chain());
+    let player = app
+        .world_mut()
+        .spawn((
+            Player {
+                yaw: 0.,
+                pitch: 0.,
+                height: 1.8,
+                eye_height: 1.62,
+                grounded: true,
+                crouched: false,
+                prone: false,
+                velocity: Vec3::ZERO,
+            },
+            health,
+            perks,
+            WeaponInventory::default(),
+        ))
+        .id();
+    app.world_mut().write_message(PlayerDowned {
+        target: player,
+        attacker: Entity::PLACEHOLDER,
+        episode,
+    });
+    app.world_mut().write_message(RemoteRevive {
+        player,
+        reviver: Entity::PLACEHOLDER,
+        method: ReviveMethod::Drone,
+    });
+    app.update();
+    let world = app.world();
+    assert_eq!(
+        world.get::<Vitality>(player).unwrap().state(),
+        LifeState::Standing
+    );
+    let perks = world.get::<PerkInventory>(player).unwrap();
+    assert_eq!(perks.solo_purchases, 1);
+    assert!(
+        perks
+            .can_buy_solo(&world.resource::<GameDefinition>().solo_revive)
+            .is_ok()
+    );
 }

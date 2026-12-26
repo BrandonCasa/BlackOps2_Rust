@@ -467,7 +467,6 @@ fn execute(world: &mut World, action: Action) {
             if let Some(mut inventory) = world.get_mut::<crate::solo_revive::PerkInventory>(player)
             {
                 inventory.owned.extend(perks);
-                inventory.solo_charges = inventory.solo_charges.max(1);
             }
         }
         Action::Power => crate::generators::power_all(world),
