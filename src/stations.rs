@@ -258,6 +258,7 @@ pub(crate) fn present_boxes(
         visual.elapsed += time.delta_secs();
     }
 }
+mod open_fx;
 const BOX_WEAPONS: &[&str] = &[
     "hamr_zm",
     "mg08_zm",
@@ -419,6 +420,12 @@ impl Plugin for StationPlugin {
                 setup.in_set(crate::session::SessionSetup::World),
             )
             .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                Update,
+                open_fx::present
+                    .after(present_boxes)
+                    .run_if(in_state(GameState::Playing)),
+            )
             .add_systems(
                 FixedUpdate,
                 (tick, interact)
