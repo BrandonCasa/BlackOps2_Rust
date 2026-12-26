@@ -512,6 +512,7 @@ impl ExtractComponent<RenderApp> for NativeWaterView {
 
 #[derive(Component, Clone, ExtractComponent)]
 #[extract_app(RenderApp)]
+#[extract_component_filter(super::native::ChangedForRender<Self>)]
 #[require(VisibilityClass)]
 #[component(on_add = visibility::add_visibility_class::<NativeWaterSurface>)]
 pub struct NativeWaterSurface {

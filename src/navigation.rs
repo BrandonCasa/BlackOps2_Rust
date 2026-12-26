@@ -3,7 +3,7 @@ use crate::{
     access::ZoneAccess,
     assets::GameDefinition,
     gameplay::{GameStep, Session},
-    origins::{ContentId, NativeNegotiation, NativePathNode, Traversal, ZoneId},
+    origins::{ContentId, NativePathNode, Traversal, ZoneId},
     player::Player,
 };
 use avian3d::prelude::*;
@@ -35,6 +35,13 @@ impl Node {
         })
     }
 }
+// Keep the full endpoint records in the content catalog. Even ordinary walking
+// edges otherwise reserve room for two markers and their eight strings.
+#[derive(Clone, Copy)]
+struct NativeTraversal {
+    yaw: f32,
+    disconnected: bool,
+}
 #[derive(Clone)]
 struct Edge {
     to: usize,
@@ -42,7 +49,7 @@ struct Edge {
     animation: Option<String>,
     blockers: Vec<ContentId>,
     cost: f32,
-    native: Option<NativeNegotiation>,
+    native: Option<NativeTraversal>,
 }
 
 const TRAVERSAL_RADIUS_SQUARED: f32 = 0.8 * 0.8;
@@ -128,6 +135,38 @@ impl Ord for Work {
     }
 }
 #[test]
+fn disconnected_native_markers_stay_blocked_on_the_runtime_graph() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let marker = game
+        .content
+        .navigation_links
+        .iter_mut()
+        .find(|link| link.from.0 == "node.native.2162" && link.to.0 == "node.native.2161")
+        .unwrap()
+        .negotiation
+        .as_mut()
+        .unwrap();
+    marker.disconnect_count = 2;
+    let mut world = World::new();
+    world.insert_resource(game);
+    world.init_resource::<Navigation>();
+    world.run_system_once(reset).unwrap();
+    let nav = world.resource::<Navigation>();
+    let mut access = ZoneAccess::default();
+    access
+        .reachable
+        .extend(nav.nodes.iter().map(|n| n.zone.clone()));
+    let feet = nav.nodes[2162].point.with_y(-5.2832);
+    assert!(
+        nav.traversal(feet, nav.nodes[2161].point, &access)
+            .is_none()
+    );
+}
+
+#[test]
 fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
     use bevy::ecs::system::RunSystemOnce;
 
@@ -158,6 +197,9 @@ fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
         assert_eq!(nav.destination(feet, landing, &access), landing);
         let step = nav.traversal(feet, landing, &access).unwrap();
         assert_eq!(step.alias, alias);
+        if from == 2162 {
+            assert_eq!(step.yaw, std::f32::consts::FRAC_PI_2);
+        }
         assert_eq!(step.start, marker);
         assert_eq!(step.end, landing);
         assert!(nav.traversal(feet + Vec3::Z, landing, &access).is_none());
@@ -360,7 +402,7 @@ impl Navigation {
                 .perk_blocked
                 .values()
                 .any(|paths| paths.contains(&(from, e.to)))
-            && e.native.as_ref().is_none_or(|n| n.disconnect_count == 0)
+            && e.native.is_none_or(|n| !n.disconnected)
             && (matches!(e.traversal, Traversal::Walk) || e.animation.is_some())
             && self.nodes[from].accessible(access)
             && self.nodes[e.to].accessible(access)
@@ -477,7 +519,7 @@ impl Navigation {
                 start: self.nodes[from].point,
                 end: self.nodes[edge.to].point,
                 alias: edge.animation.clone()?,
-                yaw: edge.native.as_ref()?.start.yaw,
+                yaw: edge.native?.yaw,
             })
         })
     }
@@ -584,8 +626,7 @@ impl Navigation {
             alias: edge.animation.clone()?,
             yaw: edge
                 .native
-                .as_ref()
-                .map_or_else(|| (-delta.z).atan2(delta.x), |n| n.start.yaw),
+                .map_or_else(|| (-delta.z).atan2(delta.x), |n| n.yaw),
         })
     }
     pub fn alternate(&self, position: Vec3, target: Vec3, old: Vec3, access: &ZoneAccess) -> Vec3 {
@@ -900,7 +941,10 @@ fn reset(
             animation: source.source_animation.clone(),
             blockers,
             cost,
-            native: source.negotiation.clone(),
+            native: source.negotiation.as_ref().map(|native| NativeTraversal {
+                yaw: native.start.yaw,
+                disconnected: native.disconnect_count != 0,
+            }),
         });
     }
     nav.spawns = definition
