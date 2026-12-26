@@ -17,19 +17,38 @@ const RAGDOLL_ACTIVE_SECONDS: f32 = 0.65;
 const RELEASE_SPEED_SQUARED: f32 = 0.20 * 0.20;
 
 pub(super) fn handoff_time(clip: &crate::origins::content::AnimationDefinition) -> f32 {
-    if let Some(note) = clip
-        .notifications
+    // Death clips without a ragdoll marker run for 35% of their length.
+    clip.notifications
         .iter()
-        .find(|note| matches!(note.event.as_str(), "start_ragdoll" | "die"))
-    {
-        return note.seconds;
+        .find(|note| note.event == "start_ragdoll")
+        .map_or(clip.seconds * 0.35, |note| note.seconds)
+}
+#[test]
+fn unmarked_deaths_run_to_the_fallback_but_authored_handoffs_win() {
+    use crate::origins::content::AnimationDefinition;
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        animations: Vec<AnimationDefinition>,
     }
-    // Unmarked dazed clips first lower j_mainroot to knee height on these 30 Hz frames.
-    match clip.id.0.rsplit('.').next() {
-        Some("ch_dazed_a_death" | "ch_dazed_c_death") => 16. / 30.,
-        Some("ch_dazed_b_death") => 26. / 30.,
-        Some("ch_dazed_d_death") => 28. / 30.,
-        _ => 0.,
+    let catalog: Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/enemies.json"));
+    let handoff = |name: &str| {
+        handoff_time(
+            catalog
+                .animations
+                .iter()
+                .find(|a| a.id.0.rsplit('.').next() == Some(name))
+                .unwrap(),
+        )
+    };
+    for (name, seconds) in [
+        ("ai_zombie_crawl_death_v1", 41. / 30. * 0.35),
+        ("ai_zombie_crawl_death_v2", 1.2 * 0.35),
+        ("ch_dazed_a_death", 64. / 30. * 0.35),
+        ("ai_zombie_firestaff_death_collapse_a", 2.9),
+        ("ai_zombie_mech_death", 1.7),
+    ] {
+        assert!((handoff(name) - seconds).abs() < 0.0001, "{name}");
     }
 }
 
