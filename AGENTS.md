@@ -16,3 +16,11 @@ Good work preserves the full game while making its implementation simpler, faste
 - Read the finished diff from the next maintainer's perspective. Keep each addition tied to the requested behavior, verify the affected behavior proportionately, and explain the result briefly and accurately.
 
 Apply these principles through implementation choices. Success is the same complete game with less machinery, less wasted work, and smoother play.
+
+## Code Review Rules
+
+- Prioritize crashes, memory safety, rendering regressions, gameplay bugs, and significant performance regressions.
+- Flag incorrect asset decoding and GPU resource handling.
+- Only report actionable issues introduced by the PR.
+- Skip formatting, stylistic preferences, and minor refactoring.
+- Keep findings concise.
