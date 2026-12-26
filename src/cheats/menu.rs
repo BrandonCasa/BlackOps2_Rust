@@ -470,17 +470,7 @@ fn execute(world: &mut World, action: Action) {
                 inventory.solo_charges = inventory.solo_charges.max(1);
             }
         }
-        Action::Power => {
-            for site in world
-                .resource_mut::<crate::generators::Generators>()
-                .sites
-                .values_mut()
-            {
-                site.state = crate::generators::GeneratorState::Active;
-                site.progress = 100.;
-                site.age = 0.;
-            }
-        }
+        Action::Power => crate::generators::power_all(world),
         Action::Zones => {
             world.resource_scope(|world, game: Mut<crate::assets::GameDefinition>| {
                 let mut access = world.resource_mut::<crate::access::ZoneAccess>();
