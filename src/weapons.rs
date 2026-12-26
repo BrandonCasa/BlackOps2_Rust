@@ -1623,16 +1623,17 @@ impl WeaponInventory {
         Ok(slot)
     }
     pub(crate) fn equip_from_menu(&mut self, weapon: &WeaponDefinition) {
+        if self.active().is_some_and(|held| held.definition == weapon.id) {
+            return;
+        }
         // An alternate fire mode can temporarily occupy the parent weapon's slot.
         self.restore_staff_mode();
         let owned = self
             .owned()
             .find_map(|(slot, held)| (held.definition == weapon.id).then_some(slot));
         if let Some(slot) = owned {
-            if slot != self.active {
-                self.active = slot;
-                self.equip_new(weapon);
-            }
+            self.active = slot;
+            self.equip_new(weapon);
         } else {
             self.action = WeaponAction::Ready;
             if self.receive(weapon).is_ok() {
