@@ -321,7 +321,7 @@ struct ModelDraws {
 
 #[derive(Component)]
 pub(crate) struct StaticModelInstance {
-    pub(crate) source_index: u32,
+    source_index: u32,
     primary_light_index: u8,
     vertex_lighting: Handle<ModelVertexLighting>,
     lighting_ranges: [VertexLightingRange; 4],
@@ -609,6 +609,7 @@ impl LoadedModels {
                             ChildOf(owner),
                             frame,
                             Visibility::Inherited,
+                            super::culling::BspSurface::Model(instance.source_index),
                             Aabb::from_min_max(
                                 Vec3::from_array(bounds[0]),
                                 Vec3::from_array(bounds[1]),
