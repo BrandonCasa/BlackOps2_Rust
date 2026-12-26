@@ -356,8 +356,9 @@ impl SourceVisibility {
             }
             self.occluders.push(planes);
         }
+        let base = self.base;
         if let Some(cell) = cell {
-            self.walk(world, cell, self.base, 0, 0, false);
+            self.walk(world, cell, &base, 0, 0, false);
             while let Some((owner, index)) = self.queue.pop_front() {
                 let slot = self.portal_offsets[owner] + index;
                 self.portals[slot].queued = false;
@@ -374,7 +375,7 @@ impl SourceVisibility {
                 self.walk(
                     world,
                     portal.cell,
-                    volume,
+                    &volume,
                     ancestors,
                     depth + 1,
                     !large && depth >= 2,
@@ -383,12 +384,12 @@ impl SourceVisibility {
         } else {
             for cell in 0..world.cells.len() {
                 self.cells[cell] = true;
-                self.tree(world, cell, 0, self.base);
+                self.tree(world, cell, 0, &base);
             }
         }
     }
 
-    fn tree(&mut self, world: &VisibilityWorld, cell: usize, index: usize, volume: Volume) {
+    fn tree(&mut self, world: &VisibilityWorld, cell: usize, index: usize, volume: &Volume) {
         self.tree_visits += 1;
         let tree = &world.cells[cell].trees[index];
         if !volume.intersects(&tree.bounds) || self.occluded(&tree.bounds) {
@@ -426,7 +427,7 @@ impl SourceVisibility {
         &mut self,
         world: &VisibilityWorld,
         cell: usize,
-        volume: Volume,
+        volume: &Volume,
         ancestors: u64,
         depth: usize,
         flood: bool,
@@ -515,7 +516,7 @@ impl SourceVisibility {
         }
     }
 
-    fn flood(&mut self, world: &VisibilityWorld, cell: usize, volume: Volume, mut visited: u64) {
+    fn flood(&mut self, world: &VisibilityWorld, cell: usize, volume: &Volume, mut visited: u64) {
         let mut pending = [0usize; 64];
         let mut count = 1;
         pending[0] = cell;
