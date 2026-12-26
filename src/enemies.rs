@@ -677,6 +677,7 @@ pub(crate) struct EnemyAnimationPlayback;
 pub struct EnemyPlugin;
 impl Plugin for EnemyPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(crate::session::SessionTeardown, reset);
         ragdoll::plugin(app);
         gibs::plugin(app);
         app.add_systems(Update, eyes::update.run_if(in_state(GameState::Playing)))

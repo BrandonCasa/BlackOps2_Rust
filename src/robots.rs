@@ -279,6 +279,10 @@ pub(crate) fn reset_session(world: &mut World) {
 }
 impl Plugin for RobotPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (reset_session, crate::session::clear::<RobotStomp>),
+        );
         app.init_resource::<Robots>()
             .add_message::<RobotStomp>()
             .add_message::<FootEvent>()

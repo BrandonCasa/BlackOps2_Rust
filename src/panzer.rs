@@ -555,6 +555,14 @@ pub fn health_for_wave(waves: &PanzerWaves) -> u32 {
 pub struct PanzerPlugin;
 impl Plugin for PanzerPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (
+                crate::session::reset::<PanzerWaves>,
+                crate::session::clear::<PanzerDestroyed>,
+                crate::session::clear::<PanzerClawReleased>,
+            ),
+        );
         app.init_resource::<PanzerWaves>()
             .add_message::<PanzerClawReleased>()
             .add_message::<PanzerDestroyed>()
