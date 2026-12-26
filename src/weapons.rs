@@ -63,6 +63,79 @@ impl WeaponDefinition {
         }
     }
 }
+#[test]
+fn shell_close_keeps_only_the_latest_switch_or_melee() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let gun = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.870mcs_zm")
+        .unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(gun).unwrap();
+    inventory
+        .grant(weapons.iter().find(|w| w.id.0 == "weapon.mp40_zm").unwrap())
+        .unwrap();
+    inventory.slots[0].as_mut().unwrap().magazine -= 1;
+    inventory.tick(
+        0.,
+        WeaponIntent {
+            reload: true,
+            ..default()
+        },
+        &weapons,
+    );
+    inventory.tick(
+        0.,
+        WeaponIntent {
+            pressed: true,
+            ..default()
+        },
+        &weapons,
+    );
+    assert_eq!(inventory.signal, WeaponSignal::ReloadEnd);
+    let sequence = inventory.sequence;
+    inventory.tick(
+        0.1,
+        WeaponIntent {
+            slot: Some(1),
+            ..default()
+        },
+        &weapons,
+    );
+    assert_eq!(inventory.sequence, sequence);
+    let mut back = inventory.clone();
+    let mut melee = inventory.clone();
+    back.tick(
+        0.1,
+        WeaponIntent {
+            cycle: true,
+            ..default()
+        },
+        &weapons,
+    );
+    melee.tick(
+        0.1,
+        WeaponIntent {
+            melee: true,
+            ..default()
+        },
+        &weapons,
+    );
+    for state in [&mut inventory, &mut back, &mut melee] {
+        state.tick(gun.mechanics.reload_end_seconds, default(), &weapons);
+        state.tick(0., default(), &weapons);
+        assert_eq!(state.active().unwrap().magazine, gun.magazine - 1);
+    }
+    assert_eq!(inventory.signal, WeaponSignal::Unequip);
+    assert_eq!(back.signal, WeaponSignal::Idle);
+    assert_eq!(melee.signal, WeaponSignal::Melee);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WeaponAction {
     Ready,
@@ -96,6 +169,39 @@ pub enum ShellPhase {
     Loop,
     End,
 }
+
+#[test]
+fn holding_fire_through_the_first_shell_does_not_reopen_the_reload() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    for id in ["weapon.870mcs_zm", "weapon.ksg_zm"] {
+        let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(gun).unwrap();
+        inventory.slots[0].as_mut().unwrap().magazine = 0;
+        let reserve = inventory.reserve(gun);
+        inventory.tick(0., default(), &weapons);
+        assert_eq!(inventory.signal, WeaponSignal::ReloadStart);
+
+        let trigger = WeaponIntent {
+            held: true,
+            ..default()
+        };
+        inventory.tick(gun.mechanics.reload_start_insert, trigger, &weapons);
+        assert_eq!(inventory.active().unwrap().magazine, 1);
+        assert_eq!(inventory.signal, WeaponSignal::ReloadEnd);
+        inventory.tick(gun.mechanics.reload_end_seconds, trigger, &weapons);
+        let fired = inventory.tick(0.001, trigger, &weapons);
+        assert!(matches!(fired.as_slice(), [WeaponEmission::Shot(weapon)] if weapon == &gun.id));
+        assert_eq!(inventory.active().unwrap().magazine, 0);
+        assert_eq!(inventory.reserve(gun), reserve - 1);
+    }
+}
+
 #[derive(Clone, Default)]
 struct AmmoPool {
     rounds: u32,
@@ -119,6 +225,7 @@ impl FiredRound {
 #[derive(Clone, Default)]
 struct WeaponHand {
     cooldown: f32,
+    reload_requested: bool,
     reload: Option<HandReload>,
     signal: WeaponSignal,
     sequence: u64,
@@ -131,6 +238,78 @@ struct HandReload {
     transfer: f32,
     transferred: bool,
 }
+
+#[test]
+fn dual_reload_waits_only_for_the_hand_still_firing() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let right = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.fivesevendw_zm")
+        .unwrap();
+    let left = right.dual_weapon.as_ref().unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(right).unwrap();
+    inventory.tick(
+        0.,
+        WeaponIntent {
+            pressed: true,
+            ..default()
+        },
+        &weapons,
+    );
+    inventory.tick(
+        right.fire_interval,
+        WeaponIntent {
+            secondary_pressed: true,
+            ..default()
+        },
+        &weapons,
+    );
+    let sequence = inventory.hand_sequence(true);
+    let first = inventory.tick(
+        0.01,
+        WeaponIntent {
+            reload: true,
+            ..default()
+        },
+        &weapons,
+    );
+    assert!(
+        matches!(first.as_slice(), [WeaponEmission::ReloadStarted { weapon, .. }] if weapon == &right.id)
+    );
+    assert_eq!(inventory.hand_signal(false), WeaponSignal::Reload);
+    assert_eq!(inventory.hand_signal(true), WeaponSignal::Fire);
+    assert_eq!(inventory.hand_sequence(true), sequence);
+    let mut interrupted = inventory.clone();
+    let next = inventory.tick(right.fire_interval, default(), &weapons);
+    assert!(
+        matches!(next.as_slice(), [WeaponEmission::ReloadStarted { weapon, .. }] if weapon == left)
+    );
+    assert_eq!(inventory.hand_signal(true), WeaponSignal::Reload);
+    assert!(inventory.tick(0.01, default(), &weapons).is_empty());
+    interrupted.tick(
+        0.01,
+        WeaponIntent {
+            sprint: true,
+            ..default()
+        },
+        &weapons,
+    );
+    assert!(
+        interrupted
+            .tick(right.fire_interval, default(), &weapons)
+            .is_empty()
+    );
+    for hand in [false, true] {
+        assert!(interrupted.hand_reload_timing(hand).is_none());
+    }
+}
+
 #[derive(Component, Clone)]
 pub struct WeaponInventory {
     slots: [Option<OwnedWeapon>; 3],
@@ -233,6 +412,57 @@ pub struct WeaponIntent {
     pub slot: Option<usize>,
     pub ads: bool,
 }
+
+#[test]
+fn switches_follow_the_selected_slot_even_before_the_previous_swap_finishes() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let find = |id: &str| weapons.iter().find(|weapon| weapon.id.0 == id).unwrap();
+    let dual = find("weapon.fivesevendw_zm");
+    let rifle = find("weapon.ak74u_zm");
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(dual).unwrap();
+    inventory.grant(rifle).unwrap();
+    let cycle = WeaponIntent {
+        cycle: true,
+        ..default()
+    };
+    let select = |slot| WeaponIntent {
+        slot: Some(slot),
+        ..default()
+    };
+
+    inventory.tick(0., cycle, &weapons);
+    let mut three = inventory.clone();
+    three.set_third_slot(true, &weapons);
+    three.grant(find("weapon.mp40_zm")).unwrap();
+    three.tick(dual.mechanics.unequip_seconds, cycle, &weapons);
+    assert_eq!(three.active_slot(), 2);
+
+    let sequence = inventory.sequence;
+    inventory.tick(0.01, cycle, &weapons);
+    assert_eq!(inventory.sequence, sequence);
+    inventory.tick(dual.mechanics.unequip_seconds, default(), &weapons);
+    assert_eq!(inventory.active_slot(), 0);
+    assert_eq!(inventory.signal, WeaponSignal::Equip);
+
+    inventory.tick(0.01, select(1), &weapons);
+    let mut cancelled = inventory.clone();
+    cancelled.tick(0.01, select(0), &weapons);
+    cancelled.tick(dual.mechanics.equip_seconds, default(), &weapons);
+    assert_eq!(cancelled.action, WeaponAction::Ready);
+    inventory.tick(dual.mechanics.equip_seconds, default(), &weapons);
+    assert_eq!(inventory.signal, WeaponSignal::Unequip);
+    inventory.tick(dual.mechanics.unequip_seconds, default(), &weapons);
+    assert_eq!(inventory.active_slot(), 1);
+    inventory.tick(rifle.mechanics.equip_seconds, default(), &weapons);
+    assert_eq!(inventory.action, WeaponAction::Ready);
+}
+
 #[derive(Clone, Debug)]
 pub enum InventoryError {
     Full,
@@ -613,6 +843,16 @@ impl WeaponInventory {
         {
             self.zoom_level ^= 1;
         }
+    }
+    pub(crate) fn ads_overlay<'a>(
+        &self,
+        definition: &'a WeaponDefinition,
+    ) -> Option<&'a crate::origins::ContentId> {
+        definition
+            .attachments
+            .get(self.attachment())?
+            .ads_overlay
+            .as_ref()
     }
     pub fn effective_ads_fov(&self, definition: &WeaponDefinition) -> f32 {
         definition
@@ -1400,12 +1640,18 @@ impl WeaponInventory {
                 hand.signal = WeaponSignal::Idle;
                 hand.sequence = hand.sequence.wrapping_add(1);
             }
+            let requested = std::mem::take(&mut hand.reload_requested) || intent.reload;
             if !interrupted
-                && (intent.reload || (!intent.suspended && *magazine == 0 && hand.cooldown == 0.))
+                && !intent.suspended
+                && (requested || *magazine == 0)
                 && hand.reload.is_none()
                 && *magazine < definition.magazine
                 && pool.rounds > 0
             {
+                if hand.cooldown > 0. {
+                    hand.reload_requested = requested;
+                    continue;
+                }
                 let empty = *magazine == 0;
                 let duration = if empty {
                     definition.mechanics.empty_reload
@@ -1657,13 +1903,24 @@ impl WeaponInventory {
             self.pending.pressed |= intent.pressed;
             self.pending.secondary_pressed |= intent.secondary_pressed;
         }
+        let selected = match self.action {
+            WeaponAction::Unequipping {
+                target: Some(slot), ..
+            } => slot,
+            WeaponAction::Equipping { .. }
+            | WeaponAction::ShellReload {
+                phase: ShellPhase::End,
+                ..
+            } => self.pending.slot.unwrap_or(self.active),
+            _ => self.active,
+        };
         let direct_selection = intent.slot.is_some();
-        intent.slot = intent.slot.filter(|&slot| {
-            slot != self.active && slot < self.capacity && self.slots[slot].is_some()
-        });
+        intent.slot = intent
+            .slot
+            .filter(|&slot| slot != selected && slot < self.capacity && self.slots[slot].is_some());
         if !direct_selection && intent.cycle {
             intent.slot = (1..self.capacity)
-                .map(|offset| (self.active + offset) % self.capacity)
+                .map(|offset| (selected + offset) % self.capacity)
                 .find(|&slot| self.slots[slot].is_some());
         }
         intent.cycle = false;
@@ -1769,6 +2026,9 @@ impl WeaponInventory {
                 remaining,
                 duration,
             } => {
+                if let Some(slot) = intent.slot {
+                    self.pending.slot = (slot != self.active).then_some(slot);
+                }
                 if remaining > dt {
                     self.action = WeaponAction::Equipping {
                         remaining: remaining - dt,
@@ -1776,6 +2036,7 @@ impl WeaponInventory {
                     };
                     return emissions;
                 }
+                intent.slot = self.pending.slot.take();
                 self.action = WeaponAction::Ready;
                 self.emit(WeaponSignal::Idle);
             }
@@ -1784,6 +2045,9 @@ impl WeaponInventory {
                 duration,
                 target,
             } => {
+                // Retarget the in-progress drop without restarting its timer.
+                // A missing target means a staff mode change, handled separately.
+                let target = target.map(|slot| intent.slot.unwrap_or(slot));
                 if remaining > dt {
                     self.action = WeaponAction::Unequipping {
                         remaining: remaining - dt,
@@ -1795,9 +2059,11 @@ impl WeaponInventory {
                     .as_ref()
                     .and_then(|w| definitions.iter().find(|d| d.id == w.definition))
                 {
-                    self.restore_staff_mode();
-                    self.active = target;
-                    self.cooldown = 0.;
+                    if target != self.active {
+                        self.restore_staff_mode();
+                        self.active = target;
+                        self.cooldown = 0.;
+                    }
                     let first = self.first_raise(next);
                     let duration = if first {
                         next.mechanics.first_equip_seconds
@@ -1897,13 +2163,26 @@ impl WeaponInventory {
                     self.cancel_action();
                     return emissions;
                 }
+                if phase == ShellPhase::End && (intent.slot.is_some() || intent.melee) {
+                    self.pending = WeaponIntent {
+                        slot: intent.slot.filter(|&slot| slot != self.active),
+                        melee: intent.slot.is_none() && intent.melee,
+                        ..default()
+                    };
+                }
                 let interrupt = intent.slot.is_some()
                     || intent.melee
                     || ((intent.pressed || intent.held)
                         && self.active().is_some_and(|w| w.magazine > 0));
                 if phase != ShellPhase::End && interrupt {
-                    self.pending = intent;
-                    self.pending.pressed |= intent.held;
+                    // Auto-reload was computed before this tick inserted the first shell.
+                    // Only carry the action that interrupted the reload through the close.
+                    self.pending = WeaponIntent {
+                        pressed: intent.pressed || intent.held,
+                        melee: intent.melee,
+                        slot: intent.slot,
+                        ..default()
+                    };
                     self.action = WeaponAction::ShellReload {
                         remaining: definition.mechanics.reload_end_seconds,
                         phase: ShellPhase::End,

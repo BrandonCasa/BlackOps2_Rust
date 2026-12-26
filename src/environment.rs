@@ -74,6 +74,25 @@ impl Default for TerrainMotion {
 pub struct EnvironmentPlugin;
 impl Plugin for EnvironmentPlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (
+                triggers::reset,
+                crate::session::clear::<Footstep>,
+                crate::session::clear::<support::EnvironmentalHit>,
+                crate::session::clear::<digging::DigWeaponShared>,
+            ),
+        );
+        app.add_systems(
+            OnEnter(crate::GameState::StartingSession),
+            (
+                weather::reset,
+                crate::session::reset::<parts::Parts>,
+                crate::session::reset::<digging::Digging>,
+                crate::session::reset::<support::EnvironmentEvidence>,
+            )
+                .in_set(crate::session::SessionSetup::Prepare),
+        );
         triggers::register(app);
         app.add_message::<Footstep>()
             .add_plugins(support::SupportPlugin)
