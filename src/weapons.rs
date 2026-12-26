@@ -618,6 +618,81 @@ pub fn spread_direction(rotation: Quat, degrees: f32, seed: u64) -> Dir3 {
         .unwrap_or(Dir3::NEG_Z)
 }
 
+// Reload markers are authored in milliseconds. Repeated 60 Hz subtraction
+// can leave a few microseconds at a marker and slip a whole simulation tick.
+const RELOAD_EPSILON: f32 = 0.00001;
+
+fn reload_remaining(remaining: f32, dt: f32) -> f32 {
+    if remaining <= dt + RELOAD_EPSILON {
+        0.
+    } else {
+        remaining - dt
+    }
+}
+
+#[test]
+fn reload_clocks_transfer_and_finish_on_authored_fixed_ticks() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let dt = 1. / 60.;
+    // Standard and empty reloads, with and without Speed Cola.
+    for (name, empty, scale, transfer, finish) in [
+        ("weapon.fivesevendw_zm", false, 1., 78, 114),
+        ("weapon.fivesevendw_zm", true, 1., 78, 144),
+        ("weapon.fivesevendw_upgraded_zm", false, 0.5, 39, 57),
+        ("weapon.fivesevendw_upgraded_zm", true, 0.5, 39, 72),
+        ("weapon.ak74u_zm", false, 1., 90, 126),
+        ("weapon.ak74u_zm", true, 1., 168, 168),
+        ("weapon.mg08_zm", true, 0.5, 86, 153),
+        // A per-shell completion is emitted when that shell goes in.
+        ("weapon.m32_zm", false, 1., 132, 132),
+    ] {
+        let weapon = weapons.iter().find(|w| w.id.0 == name).unwrap();
+        let mut inventory = WeaponInventory::default();
+        let slot = inventory.grant(weapon).unwrap();
+        inventory.set_reload_duration_scale(scale);
+        let initial = if empty { 0 } else { weapon.magazine - 1 };
+        let gun = inventory.slots[slot].as_mut().unwrap();
+        gun.magazine = initial;
+        gun.left_magazine = gun.left_magazine.map(|_| initial);
+        inventory.tick(
+            dt,
+            WeaponIntent {
+                reload: true,
+                ..default()
+            },
+            &weapons,
+        );
+        for tick in 1..=finish {
+            let events = inventory.tick(dt, default(), &weapons);
+            let gun = inventory.active().unwrap();
+            let rounds = if tick < transfer {
+                initial
+            } else {
+                weapon.magazine
+            };
+            assert_eq!(gun.magazine, rounds, "{name} tick {tick}");
+            if let Some(left) = gun.left_magazine {
+                assert_eq!(left, rounds, "{name} left tick {tick}");
+            }
+            let completed = events
+                .iter()
+                .filter(|e| matches!(e, WeaponEmission::ReloadCompleted(_)))
+                .count();
+            let hands = if gun.left_magazine.is_some() { 2 } else { 1 };
+            assert_eq!(
+                completed,
+                if tick == finish { hands } else { 0 },
+                "{name} tick {tick}"
+            );
+        }
+    }
+}
+
 impl WeaponInventory {
     pub(crate) fn jump_spread(&mut self) {
         self.spread_amount = (self.spread_amount + 64. / 255.).min(1.);
@@ -1623,9 +1698,10 @@ impl WeaponInventory {
                 hand.sequence = hand.sequence.wrapping_add(1);
             }
             if let Some(reload) = &mut hand.reload {
-                reload.remaining = (reload.remaining - dt / self.reload_duration_scale).max(0.);
+                reload.remaining =
+                    reload_remaining(reload.remaining, dt / self.reload_duration_scale);
                 if !reload.transferred
-                    && reload.duration - reload.remaining + 0.000001 >= reload.transfer
+                    && reload.duration - reload.remaining + RELOAD_EPSILON >= reload.transfer
                 {
                     let transfer = definition
                         .magazine
@@ -2099,11 +2175,7 @@ impl WeaponInventory {
                 empty,
                 mut transferred,
             } => {
-                let remaining = if remaining <= reload_dt + 0.000001 {
-                    0.
-                } else {
-                    remaining - reload_dt
-                };
+                let remaining = reload_remaining(remaining, reload_dt);
                 if !transferred && let Some(timing) = definition.mechanics.reload_transfer_seconds {
                     let duration = if empty {
                         definition.mechanics.empty_reload
@@ -2115,7 +2187,7 @@ impl WeaponInventory {
                     } else {
                         duration
                     };
-                    if duration - remaining + 0.000001 >= transfer {
+                    if duration - remaining + RELOAD_EPSILON >= transfer {
                         self.insert(definition, u32::MAX);
                         transferred = true;
                     }
@@ -2143,7 +2215,7 @@ impl WeaponInventory {
                 phase,
                 mut inserted,
             } => {
-                let remaining = (remaining - reload_dt).max(0.);
+                let remaining = reload_remaining(remaining, reload_dt);
                 let duration = if phase == ShellPhase::Start {
                     definition.mechanics.reload_start_seconds
                 } else {
@@ -2156,7 +2228,7 @@ impl WeaponInventory {
                 };
                 if phase != ShellPhase::End
                     && !inserted
-                    && duration - remaining + 0.000001 >= at.min(duration)
+                    && duration - remaining + RELOAD_EPSILON >= at.min(duration)
                 {
                     self.insert(definition, 1);
                     emissions.push(WeaponEmission::ReloadCompleted(definition.id.clone()));
