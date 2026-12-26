@@ -96,8 +96,8 @@ def verify(assets, reports, mpv):
         images.update(texture["image"] for texture in read(path)["textures"])
     for name in filter(None, images):
         file = assets / "images" / (name.replace("*", "_") + ".ktx2")
-        if not file.is_file():
-            raise FileNotFoundError(f"Missing native texture: {file}")
+        if not file.is_file() or not file.stat().st_size:
+            raise FileNotFoundError(f"Missing or empty native texture: {file}")
     textures = read(reports / "ktx2-repack.json")["textures"]
     native = read(reports / "native-images.json")
     if native["unavailable"] or textures != native["counts"]["images"]:
