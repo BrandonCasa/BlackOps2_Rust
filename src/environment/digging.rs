@@ -513,7 +513,7 @@ fn animate(
 }
 
 fn select_interaction(
-    mut search: ResMut<crate::interactions::InteractionSearch>,
+    search: Res<crate::interactions::InteractionSearch>,
     game: Res<GameDefinition>,
     spatial: SpatialQuery,
     state: Res<Digging>,

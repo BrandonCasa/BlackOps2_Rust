@@ -105,6 +105,14 @@ pub struct DamageQueue(pub Vec<Impact>);
 pub struct DamagePlugin;
 impl Plugin for DamagePlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(
+            crate::session::SessionTeardown,
+            (
+                |mut queue: ResMut<DamageQueue>| queue.0.clear(),
+                crate::session::clear::<DamageApplied>,
+                crate::session::clear::<EnemyDeath>,
+            ),
+        );
         app.add_message::<DamageApplied>()
             .add_message::<EnemyDeath>()
             .init_resource::<DamageQueue>()
