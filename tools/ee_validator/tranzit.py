@@ -53,7 +53,7 @@ def _stock(run):
 def _throw(run, label):
     before = _stock(run)
     feet = run.state()["player"]["feet"]
-    run.client.input(55, aim=feet, label="Aim down at the floor")
+    run.face(feet, label="Aim down at the floor")
     run.client.send([dict(op="input", ticks=ticks, held=keys, aim=feet)
                      for ticks, keys in ((17, ["tactical"]), (25, []))], label=label)
     state = run.state()
@@ -83,7 +83,7 @@ def _floor(run, point, radius=1.3, *, aim=None):
             if request["phase"] == "executed":
                 run.client.input(12, label="Settle at the objective")
                 if aim:
-                    run.client.input(42, aim=aim, label="Face the objective")
+                    run.face(aim, label="Face the objective")
                 return run.state()
         candidates.clear()
     raise ValidationFailure(f"No supporting floor within {radius} m of {point}")
@@ -107,6 +107,9 @@ def _fit_bus(run, recipe, label, key):
     state = run.use(_site(run, label))
     run.check(_bus(state)[key] and recipe in state["assembly"]["completed"],
               f"The moving vehicle failed to retain {recipe}")
+    if _bus(state)["emp"] < 30:
+        _throw(run, "Keep the bus at the depot during the remaining installation work")
+        run.wait(lambda s: _bus(s)["emp"] > 60, seconds=4)
     return part["part"]["model"]
 
 
@@ -120,8 +123,30 @@ def _take(run, recipe):
 
 def _deploy_at(run, recipe, point):
     _take(run, recipe)
-    run.stage(point)
-    return run.deploy(recipe)
+    attempted = []
+    x, y, z = point
+    # A deployment ray can hit a counter or a sloping obstacle even if the
+    # standing capsule itself is clear. Approach from a wider ring in that case.
+    for radius in (0, 3.25, 5.1):
+        for i in range(8 if radius else 1):
+            center = [x + radius * math.cos(i * math.pi / 4), y,
+                      z + radius * math.sin(i * math.pi / 4)]
+            try:
+                staged = run.stage(center, aim=point)
+            except ValidationFailure as error:
+                if not str(error).startswith("No reachable staging floor"):
+                    raise
+                continue
+            feet = staged["player"]["feet"]
+            if math.dist(feet, point) > 7 or any(math.dist(feet, p) < 1.5 for p in attempted):
+                continue
+            attempted.append(feet)
+            try:
+                return run.deploy(recipe)
+            except ValidationFailure as error:
+                if not str(error).startswith("Could not place"):
+                    raise
+    raise ValidationFailure(f"Could not place {recipe} for {point} from {attempted}")
 
 
 def _door(state, target):
@@ -145,22 +170,41 @@ def _local_doors(run):
     return opened
 
 
+def _defend_bus(run, target, seconds):
+    def boarders(s):
+        return [e for e in _alive(s) if e["visible"] and e["emerged"] and e["aim"]
+                and math.dist(e["position"], s["player"]["position"]) < 4.7]
+
+    deadline = _time(run.state()) + seconds
+    while True:
+        state = run.wait(lambda s: target(_bus(s)) or not _bus(s)["passenger"]
+                         or boarders(s) or _time(s) >= deadline, seconds=seconds)
+        if target(_bus(state)) or not _bus(state)["passenger"]:
+            return state
+        run.check(_time(state) < deadline, f"Bus travel stalled at {_bus(state)}")
+        attacker = min(boarders(state), key=lambda e: math.dist(e["position"], state["player"]["position"]))
+        shoot_at(run.client, attacker["entity"], shots=1, label="Defend the passenger aisle")
+
+
 def _passenger(run):
     bus = _bus(run.state())
     boarded = _floor(run, bus["deck"], radius=1, aim=bus["driver"])
     run.check(_bus(boarded)["passenger"], "The bus did not recognize a passenger on its deck")
     run.capture("tranzit_bus_interior")
-    departure = run.wait(lambda s: _bus(s)["mph"] > 5, seconds=140)
+    _loadout(run, "weapon.ray_gun_upgraded_zm", "weapon.m14_zm")
+    departure = _defend_bus(run, lambda b: b["mph"] > 5, 140)
     run.check(_bus(departure)["passenger"], "Lost platform support while departing the depot")
     run.capture("tranzit_bus_departure")
-    arrival = run.wait(lambda s: _bus(s)["stopped"] == "diner" or not _bus(s)["passenger"],
-                       seconds=150)
+    arrival = _defend_bus(run, lambda b: b["stopped"] == "diner", 150)
     final = _bus(arrival)
     run.check(final["stopped"] == "diner" and final["passenger"],
               f"Did not ride through the tunnel to the diner: {final}")
     return {"distance_m": final["metres"] - bus["metres"],
             "seconds_aboard": final["ride_seconds"] - bus["ride_seconds"],
-            "stops": final["visits"], "scrapes": final["scrapes"]}
+            "stops": final["visits"], "scrapes": final["scrapes"],
+            "before_departure": _bus(boarded)["windows"],
+            "windows": final["windows"],
+            "kills": arrival["evidence"]["kills"] - boarded["evidence"]["kills"]}
 
 
 def foundation(run):
@@ -173,6 +217,7 @@ def foundation(run):
     _throw(run, "Shut down the bus at the depot")
     stalled = run.wait(lambda s: _bus(s)["emp"] > 0, seconds=3)
     run.check(_bus(stalled)["emp"] > 86, "Bus did not receive its 90-second shutdown")
+    run.face(_bus(stalled)["deck"], label="Inspect the stalled vehicle")
     run.capture("tranzit_bus_emp")
     turbine = run.build("turbine")
     fittings = [
@@ -231,7 +276,7 @@ def _exchange(run):
     run.client.input(55, label="Prepare a weapon for the farmhouse locker")
     stored = run.use(_site(run, "store weapon"))
     run.check(stored["exchange"]["stored"] == "weapon.m14_zm", "Weapon was not stored")
-    available = run.wait(lambda s: any(p["enabled"] and p["prompt"].startswith("retrieve")
+    available = run.wait(lambda s: s["firing"]["ready"] and any(p["enabled"] and p["prompt"].startswith("retrieve")
                                         for p in s["map_interactions"]), seconds=10)
     recovered = run.use(next(p for p in available["map_interactions"]
                              if p["enabled"] and p["prompt"].startswith("retrieve")))
@@ -392,7 +437,12 @@ def _pylon(run, offset=0):
     x, y, z = _tower(run.state())["origin"]
     # The trigger position is approximately one standing height above the ground.
     for px, pz in ((offset, 0), (offset, 1), (offset, -1), (0, offset)):
-        state = _floor(run, [x + px, y - 1.25, z + pz], radius=1.25, aim=[x, y, z])
+        try:
+            state = _floor(run, [x + px, y - 1.25, z + pz], radius=1.25, aim=[x, y, z])
+        except ValidationFailure as error:
+            if not str(error).startswith("No supporting floor"):
+                raise
+            continue
         if _tower(state)["inside"]:
             return state
     raise ValidationFailure("Could not stand in the central tower volume")

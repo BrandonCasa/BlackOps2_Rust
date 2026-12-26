@@ -93,12 +93,20 @@ class MapRun:
                                        label="Stage on a supported, collision-tested floor")
             if receipt["phase"] != "executed":
                 continue
-            self.client.input(12, label="Settle on the floor")
-            self.client.input(18, aim=aim, label="Inspect the target")
+            self.face(aim, minimum=12, label="Settle and inspect the target")
             state = self.state()
             if entity is None or state["interaction"]["target"] == entity:
                 return state
         raise ValidationFailure(f"No reachable staging floor near {position}, target {entity}")
+
+    def face(self, aim, *, minimum=4, label="Face the target"):
+        player = self.state()["player"]
+        x, y, z = (end - start for start, end in zip(player["eye"], aim))
+        yaw = math.remainder(math.atan2(-x, -z) - player["yaw"], math.tau)
+        pitch = math.atan2(y, math.hypot(x, z)) - player["pitch"]
+        # The live controller limits rotation to 90 degrees per second.
+        ticks = math.ceil(max(abs(yaw), abs(pitch)) * 60 / (math.pi / 2))
+        self.client.input(max(minimum, ticks + 3), aim=aim, label=label)
 
     def use(self, site, *, stage=True):
         if site.get("hint") or not site.get("enabled", True):
@@ -156,7 +164,7 @@ class MapRun:
         for angle in (0, 90, -90, 180, 45, -45, 135, -135):
             a = yaw + math.radians(angle)
             point = aim or [eye[0] - 2 * math.sin(a), eye[1] - 1, eye[2] - 2 * math.cos(a)]
-            self.client.input(10, aim=point, label=f"Face the placement for {recipe}")
+            self.face(point, label=f"Face the placement for {recipe}")
             self.client.input(4, ("buildable",), aim=point, label=f"Deploy {recipe}")
             self.client.input(6, aim=point)
             after = self.state()
