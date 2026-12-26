@@ -28,6 +28,51 @@ pub(crate) fn reset(world: &mut World) {
     world.insert_resource(rewards::CaptureRewards::default());
 }
 
+pub(crate) fn power_all(world: &mut World) {
+    world.resource_scope(|world, mut generators: Mut<Generators>| {
+        world.resource_scope(|world, mut chests: Mut<rewards::CaptureRewards>| {
+            for d in &world.resource::<GameDefinition>().content.generators {
+                if let Some(site) = generators.sites.get_mut(&d.id)
+                    && site.state != GeneratorState::Active
+                {
+                    *site = Capture::powered(d.clip_seconds[6]);
+                    chests.captured(d.number);
+                }
+            }
+        });
+    });
+}
+
+#[test]
+fn forced_power_sets_full_progress_and_preserves_active_refunds() {
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut sites = Generators::default();
+    for d in &game.content.generators {
+        sites.sites.insert(d.id.clone(), Capture::default());
+    }
+    assert_eq!(sites.sites.len(), 6);
+    let mut world = World::new();
+    world.insert_resource(game);
+    world.insert_resource(sites);
+    world.init_resource::<rewards::CaptureRewards>();
+    power_all(&mut world);
+    for site in world.resource_mut::<Generators>().sites.values_mut() {
+        assert_eq!(site.state, GeneratorState::Active);
+        assert_eq!((site.progress, site.source_progress), (1., 100.));
+        assert_eq!(site.pump_clip, Some(1));
+        site.refund = Some(0.5);
+    }
+    power_all(&mut world);
+    assert!(
+        world
+            .resource::<Generators>()
+            .sites
+            .values()
+            .all(|s| s.refund == Some(0.5))
+    );
+}
+
 #[cfg(feature = "dev-tools")]
 pub(crate) fn start_powered(world: &mut World, all: bool) {
     use bevy::ecs::system::RunSystemOnce;
@@ -44,14 +89,8 @@ pub(crate) fn start_powered(world: &mut World, all: bool) {
             .iter()
             .filter(|d| all || d.number == 1)
         {
-            *generators.sites.get_mut(&d.id).expect("Generator site") = Capture {
-                state: GeneratorState::Active,
-                progress: 1.,
-                source_progress: 100.,
-                pump_clip: Some(1),
-                rotation: Some((6, d.clip_seconds[6])),
-                ..default()
-            };
+            *generators.sites.get_mut(&d.id).expect("Generator site") =
+                Capture::powered(d.clip_seconds[6]);
         }
         for mut visual in &mut visuals {
             if generators.powered(&visual.id) {
@@ -118,6 +157,17 @@ impl Default for Capture {
     }
 }
 impl Capture {
+    fn powered(rotation_seconds: f32) -> Self {
+        Self {
+            state: GeneratorState::Active,
+            progress: 1.,
+            source_progress: 100.,
+            pump_clip: Some(1),
+            rotation: Some((6, rotation_seconds)),
+            ..default()
+        }
+    }
+
     fn advance(&mut self, dt: f32, capture_seconds: f32, decay_seconds: f32, inside: bool) {
         self.progress_clock -= dt;
         if self.progress_clock <= 0. {
