@@ -744,6 +744,46 @@ fn tick(
     };
 }
 
+#[test]
+fn alternate_fire_keeps_the_parent_weapon_out_of_the_box() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let root = std::path::Path::new("gameplay/origins");
+    let mut game: GameDefinition = crate::origins::read(&root.join("game.json"));
+    let Catalog { weapons } = crate::origins::read(&root.join("weapons.json"));
+    game.content.weapons = weapons;
+    let candidates = |inv: &WeaponInventory| box_candidates(&game, inv, &default(), 1, false);
+    for (name, attachment) in [("type95", "gl"), ("qcw05", "sf")] {
+        let mut inventory = WeaponInventory::default();
+        let rifle = game
+            .content
+            .weapons
+            .iter()
+            .find(|w| w.id.0 == format!("weapon.{name}_upgraded_zm"))
+            .unwrap();
+        assert!(
+            candidates(&inventory)
+                .iter()
+                .any(|(id, _)| id.0 == format!("weapon.{name}_zm"))
+        );
+        inventory.grant(rifle).unwrap();
+        inventory.set_attachment(&rifle.id, Some(attachment.into()));
+        let expected = candidates(&inventory);
+        assert!(inventory.toggle_staff_mode(&game.content.weapons));
+        inventory.cancel_action();
+        let alternate = inventory.active().unwrap().definition.clone();
+        assert_ne!(alternate, rifle.id);
+        assert_eq!(candidates(&inventory), expected);
+        assert!(matches!(
+            inventory.receive(rifle),
+            Err(crate::weapons::InventoryError::AlreadyOwned)
+        ));
+        assert_eq!(inventory.active().unwrap().definition, alternate);
+    }
+}
+
 fn box_candidates(
     definition: &GameDefinition,
     inventory: &WeaponInventory,
@@ -751,10 +791,9 @@ fn box_candidates(
     round: u32,
     beacon_unlocked: bool,
 ) -> Vec<(WeaponId, u32)> {
-    let ray_owned = inventory.owned().any(|(_, owned)| {
-        owned.definition.0.starts_with("weapon.ray_gun")
-            || owned.definition.0.starts_with("weapon.raygun_mark2")
-    });
+    let ray_owned = inventory
+        .owned_ids()
+        .any(|id| id.0.starts_with("weapon.ray_gun") || id.0.starts_with("weapon.raygun_mark2"));
     BOX_WEAPONS
         .iter()
         .copied()
@@ -765,9 +804,10 @@ fn box_candidates(
                 .weapons
                 .iter()
                 .find(|w| w.id.0.strip_prefix("weapon.").unwrap_or(&w.id.0) == id)?;
-            if inventory.owned().any(|(_, owned)| {
-                owned.definition == weapon.id || weapon.upgraded.as_ref() == Some(&owned.definition)
-            }) {
+            if inventory
+                .owned_ids()
+                .any(|id| *id == weapon.id || weapon.upgraded.as_ref() == Some(id))
+            {
                 return None;
             }
             if ray_owned && matches!(id, "ray_gun_zm" | "raygun_mark2_zm") {

@@ -1178,12 +1178,17 @@ impl WeaponInventory {
             _ => 1.,
         }
     }
+    // Alternate fire replaces the active slot, but its parent is still owned.
+    pub(crate) fn owned_ids(&self) -> impl Iterator<Item = &WeaponId> {
+        self.slots
+            .iter()
+            .flatten()
+            .chain(&self.staff_backup)
+            .chain(&self.alternate_backup)
+            .map(|weapon| &weapon.definition)
+    }
     pub(crate) fn owns_staff(&self, id: &str) -> bool {
-        self.owned().any(|(_, weapon)| weapon.definition.0 == id)
-            || self
-                .staff_backup
-                .as_ref()
-                .is_some_and(|weapon| weapon.definition.0 == id)
+        self.owned_ids().any(|weapon| weapon.0 == id)
     }
     pub(crate) fn store_staff(&mut self, weapon: &OwnedWeapon) {
         if !weapon.definition.0.starts_with("weapon.staff_") {
@@ -1576,6 +1581,9 @@ impl WeaponInventory {
             WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
         ) {
             return Err(InventoryError::Busy);
+        }
+        if self.owned_ids().any(|id| *id == definition.id) {
+            return Err(InventoryError::AlreadyOwned);
         }
         self.restore_staff_mode();
         for slot in &mut self.slots {
