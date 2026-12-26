@@ -2,6 +2,7 @@
 //! share this binary, so only an Origins game session installs the game.
 use bevy::{app::PluginGroupBuilder, prelude::*, render::settings::WgpuSettings};
 use renzora_project_api::{CurrentProject, EditorSession, ProjectConfig};
+use renzora_scene_api::{EditorLocked, MeshInstanceData};
 
 mod physics;
 
@@ -28,10 +29,36 @@ pub fn configure_renderer(
 #[derive(Default)]
 pub struct OriginsPlugin;
 
+/// The editor can display the exported mesh without starting a game. The
+/// runtime draws that geometry with our material passes and visibility data.
+/// Drop just the preview descriptor before alpha8 rehydrates models in Update.
+fn configure_level_preview(
+    mut commands: Commands,
+    session: Res<EditorSession>,
+    project: Option<Res<CurrentProject>>,
+    added: Query<(Entity, &MeshInstanceData), Added<MeshInstanceData>>,
+) {
+    if !project.is_some_and(|p| is_origins(&p.config)) {
+        return;
+    }
+    for (entity, model) in &added {
+        if model.model_path.as_deref() != Some("world.glb") {
+            continue;
+        }
+        if session.is_editor() {
+            // Collision and gameplay positions use the exported origin.
+            commands.entity(entity).insert(EditorLocked);
+        } else {
+            commands.entity(entity).remove::<MeshInstanceData>();
+        }
+    }
+}
+
 impl Plugin for OriginsPlugin {
     fn build(&self, app: &mut App) {
         if app.world().resource::<EditorSession>().is_editor() {
-            app.add_plugins(physics::OriginsPhysicsPlugin);
+            app.add_plugins(physics::OriginsPhysicsPlugin)
+                .add_systems(Update, configure_level_preview);
             return;
         }
         if app
@@ -55,6 +82,7 @@ impl Plugin for OriginsPlugin {
         let asset_root = project.path.clone();
         info!("Origins runtime loading {}", asset_root.display());
         app.add_plugins(physics::OriginsPhysicsPlugin)
+            .add_systems(PostStartup, configure_level_preview)
             .insert_resource(crate::cinematics::Cinematics::load(&asset_root))
             .insert_resource(crate::assets::LaunchOptions { asset_root })
             .add_plugins(origins_dlss::DlssPlugin);
@@ -86,6 +114,8 @@ mod tests {
         let mut app = App::new();
         app.register_type::<Transform>()
             .register_type::<Name>()
+            .register_type::<Visibility>()
+            .register_type::<MeshInstanceData>()
             .register_type::<SceneCamera>()
             .register_type::<DefaultCamera>();
         let world = app.world_mut();
@@ -100,6 +130,21 @@ mod tests {
         let mut cameras =
             world.query_filtered::<&Transform, (With<SceneCamera>, With<DefaultCamera>)>();
         assert!(cameras.single(world).is_ok());
+        let preview = world
+            .query_filtered::<&MeshInstanceData, With<InheritedVisibility>>()
+            .single(world)
+            .unwrap();
+        assert_eq!(preview.model_path.as_deref(), Some("world.glb"));
+        world.spawn(MeshInstanceData {
+            model_path: Some("prop.glb".into()),
+        });
+        app.insert_resource(project)
+            .insert_resource(EditorSession(false))
+            .add_systems(PostStartup, configure_level_preview);
+        app.update();
+        let world = app.world_mut();
+        let prop = world.query::<&MeshInstanceData>().single(world).unwrap();
+        assert_eq!(prop.model_path.as_deref(), Some("prop.glb"));
     }
 
     #[test]

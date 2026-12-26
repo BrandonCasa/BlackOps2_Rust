@@ -7,3 +7,11 @@ entity 4294965210 {
     renzora::core::components::SceneCamera: (),
     renzora::core::components::DefaultCamera: (),
 }
+
+// Full-size level reference for placing entities in the editor.
+entity 4294965209 {
+    bevy_ecs::name::Name: "Origins level preview",
+    bevy_camera::visibility::Visibility: Inherited,
+    bevy_transform::components::transform::Transform: (translation:(0.0,0.0,0.0),rotation:(0.0,0.0,0.0,1.0),scale:(1.0,1.0,1.0)),
+    renzora::core::components::MeshInstanceData: (model_path:Some("world.glb")),
+}

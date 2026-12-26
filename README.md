@@ -74,9 +74,12 @@ together from `target/assets/` after building.
 
 After exporting the game, run `cargo origins play` at the repository root.
 Use `cargo origins editor` to open the same project in the editor. Play starts
-the game in a separate Renzora process. The scene in the editor contains the
-default camera. The custom world, materials, collision and gameplay load at
-runtime from the local export.
+the game in a separate Renzora process. The editor loads a full-size
+`world.glb` reference for placing entities. Play replaces this preview with
+the game's own geometry, materials and collision from the same local export.
+The preview uses standard glTF materials, so lighting and effects differ.
+The scene directory links back to `renzora/scenes`. Editor changes to
+`target/assets/project.toml` stay local until copied into `renzora/project.toml`.
 
 | Command | Purpose |
 | --- | --- |
