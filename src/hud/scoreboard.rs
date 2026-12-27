@@ -303,12 +303,7 @@ fn setup(
                     ));
                     label(
                         parent,
-                        match game.map {
-                            crate::maps::MapId::Origins => "Origins - Excavation Site 64",
-                            crate::maps::MapId::TranZit => "TranZit - Green Run",
-                            crate::maps::MapId::DieRise => "Die Rise - Great Leap Forward",
-                            crate::maps::MapId::Buried => "Buried - Resolution 1295",
-                        },
+                        game.map.full_title(),
                         25.,
                         rect(80., 153.5, 420., 25.),
                         false,

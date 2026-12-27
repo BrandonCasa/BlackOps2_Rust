@@ -300,6 +300,7 @@ fn rebuild(
     mut commands: Commands,
     menu: Res<ControlMenu>,
     font: Res<MenuFont>,
+    map: Res<crate::maps::MapId>,
     settings: Res<ControlSettings>,
     store: Res<SettingsStore>,
     roots: Query<Entity, With<MenuRoot>>,
@@ -372,7 +373,7 @@ fn rebuild(
                     }
                 });
             } else {
-                parent.spawn((MenuItems,menu_text("Origins - Excavation Site 64",28.,&font),
+                parent.spawn((MenuItems,menu_text(map.full_title(),28.,&font),
                     Node {position_type:PositionType::Absolute,left:percent(7.),top:units(86.),..default()}));
             }
             let height = if controls {23.} else {45.};

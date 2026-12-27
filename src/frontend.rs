@@ -1,5 +1,5 @@
-use crate::GameState;
 use crate::hud::native::{self, Canvas, NativeText, rect};
+use crate::{GameState, maps::MapId};
 use bevy::picking::{events::PointerPress, hover::Hovered, pointer::PointerButton};
 use bevy::prelude::*;
 use bevy::ui_widgets::Button as UiButton;
@@ -20,6 +20,10 @@ impl Difficulty {
             Self::Original => "Original",
             Self::Easy => "Easy",
         }
+    }
+
+    fn menu_title(self, map: MapId) -> String {
+        format!("ZOMBIES\n{} - {}", map.title(), self.label()).to_uppercase()
     }
 
     pub fn quests_enabled(self) -> bool {
@@ -107,7 +111,7 @@ fn show(
     state: Res<State<GameState>>,
     difficulty: Res<Difficulty>,
     cameras: Query<Entity, With<crate::rendering::display::GameUiCamera>>,
-    game: Option<Res<crate::assets::GameDefinition>>,
+    game: Res<crate::assets::GameDefinition>,
     server: Res<AssetServer>,
     mut selected: ResMut<FrontendSelection>,
 ) {
@@ -149,7 +153,7 @@ fn show(
         ))
         .with_children(|parent| {
             if !matches!(**state, GameState::GameOver) {
-                if let Some(game) = &game
+                if game.map == MapId::Origins
                     && game
                         .content
                         .ui_assets
@@ -157,13 +161,13 @@ fn show(
                         .any(|asset| asset.id.0 == "ui.menu_zm_map_tomb")
                 {
                     parent.spawn((
-                        native::image(game, &server, "menu_zm_map_tomb"),
+                        native::image(&game, &server, "menu_zm_map_tomb"),
                         rect(665., 86., 430., 530.),
                     ));
                 }
                 parent.spawn((
                     NativeText::new(
-                        format!("ZOMBIES\nORIGINS - {}", difficulty.label().to_uppercase()),
+                        difficulty.menu_title(game.map),
                         42.,
                     ),
                     FrontendRootTitle,
@@ -193,7 +197,11 @@ fn show(
             }
             parent.spawn((
                 NativeText::new(
-                    "ENTER  Select       ESC  Back       Arrow Keys  Navigate",
+                    if **state == GameState::MainMenu {
+                        "ENTER  Select       Arrow Keys  Navigate       1 / 2  Difficulty       ESC  Exit"
+                    } else {
+                        "ENTER  Select       Arrow Keys  Navigate       ESC  Quit to menu"
+                    },
                     18.,
                 ),
                 rect(110., 690., 900., 26.),
@@ -271,6 +279,7 @@ fn apply_actions(
     mut commands: Commands,
     mut actions: MessageReader<FrontendAction>,
     mut difficulty: ResMut<Difficulty>,
+    map: Res<MapId>,
     state: Res<State<GameState>>,
     mut next: ResMut<NextState<GameState>>,
     mut exit: MessageWriter<AppExit>,
@@ -281,7 +290,7 @@ fn apply_actions(
             FrontendAction::SelectDifficulty(value) if **state == GameState::MainMenu => {
                 *difficulty = value;
                 for mut text in &mut title {
-                    text.value = format!("ZOMBIES\nORIGINS - {}", value.label().to_uppercase());
+                    text.value = value.menu_title(*map);
                 }
             }
             FrontendAction::StartSolo if **state == GameState::MainMenu => {

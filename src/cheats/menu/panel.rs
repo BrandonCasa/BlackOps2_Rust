@@ -61,6 +61,7 @@ fn button(click: Click, tab: i32, node: Node) -> impl Bundle {
 pub(super) fn spawn(
     commands: &mut Commands,
     camera: Entity,
+    map: crate::maps::MapId,
     category: Category,
     rows: Vec<(String, Action)>,
     face: &Handle<Font>,
@@ -104,7 +105,7 @@ pub(super) fn spawn(
         ChildOf(panel),
         strip(),
         children![
-            text("ORIGINS", 31., AMBER, face),
+            text(map.title().to_uppercase(), 31., AMBER, face),
             text("CHEAT MENU", 31., Color::WHITE, face),
             (
                 Summary,

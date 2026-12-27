@@ -715,7 +715,14 @@ fn rebuild(
         commands.entity(root).despawn();
     }
     *built = Some(menu.category);
-    panel::spawn(&mut commands, camera, menu.category, rows, &font.0);
+    panel::spawn(
+        &mut commands,
+        camera,
+        game.map,
+        menu.category,
+        rows,
+        &font.0,
+    );
 }
 
 fn search_key(value: &str) -> String {
@@ -966,6 +973,7 @@ mod tests {
         panel::spawn(
             &mut app.world_mut().commands(),
             camera,
+            crate::maps::MapId::Origins,
             Category::Cheats,
             rows,
             &default(),

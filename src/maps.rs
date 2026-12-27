@@ -142,6 +142,15 @@ impl MapId {
         }
     }
 
+    pub(crate) fn full_title(self) -> &'static str {
+        match self {
+            Self::Origins => "Origins - Excavation Site 64",
+            Self::TranZit => "TranZit - Green Run",
+            Self::DieRise => "Die Rise - Great Leap Forward",
+            Self::Buried => "Buried - Resolution 1295",
+        }
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             Self::Origins => "origins",
