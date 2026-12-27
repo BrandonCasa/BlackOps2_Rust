@@ -176,7 +176,9 @@ pub(super) fn use_controls(
                     continue;
                 }
                 bus.toggle_doors(&mut commands);
-                if bus.driver.cooldown <= 0. {
+                if bus.changes == 1 {
+                    bus.driver.line(&mut commands, "near_station1", 0);
+                } else if bus.driver.cooldown <= 0. && session.random() % 100 > 75 {
                     let cue = if bus.opened {
                         "doors_open"
                     } else {

@@ -1089,6 +1089,13 @@ struct NativeVoice<'a> {
     voice_limit: bool,
     announcer: bool,
 }
+fn dialogue_speaker(alias: &str) -> Option<&str> {
+    alias
+        .strip_prefix("vox_")?
+        .split_once('_')
+        .map(|(speaker, _)| speaker)
+}
+
 fn native_limit(
     limit: NativeLimit,
     voices: &[&NativeVoice<'_>],
@@ -1349,10 +1356,18 @@ fn play(
             continue;
         };
         let native = &alias.native[native_index];
-        if native.never_play_twice
-            && mixer
-                .native_played
-                .contains(&(request.alias.clone(), native_index))
+        let speaking = native.channel == Channel::Dialogue
+            && dialogue_speaker(&request.alias).is_some_and(|speaker| {
+                native_voices.iter().any(|voice| {
+                    voice.source.same_emitter(request.source)
+                        && dialogue_speaker(voice.alias) == Some(speaker)
+                })
+            });
+        if speaking
+            || native.never_play_twice
+                && mixer
+                    .native_played
+                    .contains(&(request.alias.clone(), native_index))
         {
             commands.entity(entity).try_despawn();
             events.write(PlaybackEvent {
