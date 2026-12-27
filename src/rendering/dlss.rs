@@ -223,7 +223,14 @@ fn jitter_native_scene(
         let w = scene.view_projection_rows[3];
         scene.view_projection_rows[0] -= w * offset.x;
         scene.view_projection_rows[1] -= w * offset.y;
-        motion.begin(view, &unjittered, &scene, frame.0, history_reset(dlss));
+        motion.begin(
+            view,
+            &unjittered,
+            &scene,
+            frame.0,
+            history_reset(dlss),
+            dlss.1.is_some(),
+        );
         if let Some(mut effects) = effects {
             effects.scene = *scene;
             effects.viewport_size = size.0;
@@ -257,17 +264,15 @@ impl DlssInputPipeline {
                     texture_depth_2d(),
                     uniform_buffer::<Reprojection>(false),
                     sampled(),
-                    sampled(),
                 ),
             );
-            let mut formats = vec![
-                TextureFormat::Rgba16Float,
-                TextureFormat::Rg16Float,
-                TextureFormat::R8Unorm,
-                TextureFormat::R8Unorm,
-            ];
-            if hybrid {
+            let mut formats = vec![TextureFormat::Rgba16Float, TextureFormat::Rg16Float];
+            if !rr {
                 entries = entries.extend_sequential((sampled(),));
+                formats.extend([TextureFormat::R8Unorm, TextureFormat::R8Unorm]);
+            }
+            if hybrid {
+                entries = entries.extend_with_indices(((5, sampled()),));
             }
             if rr {
                 entries = entries.extend_with_indices(((6, sampled()),));
@@ -348,6 +353,13 @@ pub(super) fn weapon_detail_layout() -> BindGroupLayoutDescriptor {
     )
 }
 
+// Only Super Resolution consumes a current-color bias. Ray Reconstruction
+// uses the same two attachment slots for specular albedo and motion.
+struct ReactiveMasks {
+    bias: CachedTexture,
+    reactive: [CachedTexture; 2],
+}
+
 #[derive(Component)]
 pub(crate) struct DlssInputs {
     pipeline: CachedRenderPipelineId,
@@ -356,8 +368,7 @@ pub(crate) struct DlssInputs {
     uniforms: UniformBuffer<Reprojection>,
     previous_clip_from_world: Mat4,
     size: UVec2,
-    bias: CachedTexture,
-    reactive: [CachedTexture; 2],
+    masks: Option<ReactiveMasks>,
     index: usize,
     frame: u32,
     pub(super) rendered_input: Option<TextureViewId>,
@@ -488,8 +499,10 @@ fn prepare_inputs(
             texture_binding_view_dimension: None,
             view_formats: &[],
         };
-        let bias = textures.get(&device, descriptor.clone());
-        let reactive = std::array::from_fn(|_| textures.get(&device, descriptor.clone()));
+        let masks = (!rr).then(|| ReactiveMasks {
+            bias: textures.get(&device, descriptor.clone()),
+            reactive: std::array::from_fn(|_| textures.get(&device, descriptor.clone())),
+        });
         let lit_normals = traced_guides.map(|out| {
             textures.get(
                 &device,
@@ -529,10 +542,12 @@ fn prepare_inputs(
                 depth,
                 uniforms.binding().unwrap(),
                 &before.texture_view,
-                &reactive[index ^ 1].default_view,
             ));
+            if let Some(masks) = &masks {
+                entries = entries.extend_sequential((&masks.reactive[index ^ 1].default_view,));
+            }
             if let Some(hdr) = hdr {
-                entries = entries.extend_sequential((hdr,));
+                entries = entries.extend_with_indices(((5, hdr),));
             }
             if let Some((gbuffer, _)) = guides {
                 entries = entries.extend_with_indices(((6, &gbuffer.normal.default_view),));
@@ -563,24 +578,26 @@ fn prepare_inputs(
                 )),
             )
         });
-        commands.entity(entity).insert((
-            DlssBiasCurrentColor(bias.default_view.clone()),
-            DlssInputs {
-                pipeline: *pipeline_id,
-                source_ids: ids,
-                group,
-                uniforms,
-                previous_clip_from_world: clip_from_world,
-                size: size.0,
-                bias,
-                reactive,
-                index: traced_guides.map_or(0, |out| out.index),
-                frame: frame.0,
-                rendered_input: None,
-                weapon_detail,
-                jitter: jitter.offset,
-            },
-        ));
+        let mut camera = commands.entity(entity);
+        if let Some(masks) = &masks {
+            camera.insert(DlssBiasCurrentColor(masks.bias.default_view.clone()));
+        } else {
+            camera.remove::<DlssBiasCurrentColor>();
+        }
+        camera.insert(DlssInputs {
+            pipeline: *pipeline_id,
+            source_ids: ids,
+            group,
+            uniforms,
+            previous_clip_from_world: clip_from_world,
+            size: size.0,
+            masks,
+            index: traced_guides.map_or(0, |out| out.index),
+            frame: frame.0,
+            rendered_input: None,
+            weapon_detail,
+            jitter: jitter.offset,
+        });
     }
 }
 
@@ -604,17 +621,28 @@ fn write_inputs(
     let (Some(depth), Some(motion)) = (&prepass.depth, &prepass.motion_vectors) else {
         return;
     };
+    let (first, second) = if let Some(masks) = &inputs.masks {
+        (
+            &masks.bias.default_view,
+            &masks.reactive[inputs.index].default_view,
+        )
+    } else if let Some(guides) = guides {
+        (
+            &guides.specular_albedo.default_view,
+            &guides.specular_motion_vectors.default_view,
+        )
+    } else {
+        return;
+    };
     let output = target.post_process_write();
     let attachments = [
-        Some(output.destination),
-        Some(&motion.texture.default_view),
-        Some(&inputs.bias.default_view),
-        Some(&inputs.reactive[inputs.index].default_view),
-        guides.map(|g| &g.specular_albedo.default_view),
-        guides.map(|g| &g.specular_motion_vectors.default_view),
+        output.destination,
+        &motion.texture.default_view,
+        first,
+        second,
     ]
-    .map(|attachment| {
-        attachment.map(|view| RenderPassColorAttachment {
+    .map(|view| {
+        Some(RenderPassColorAttachment {
             view,
             depth_slice: None,
             resolve_target: None,
@@ -628,7 +656,7 @@ fn write_inputs(
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
             label: Some("Origins native DLSS inputs"),
-            color_attachments: &attachments[..if guides.is_some() { 6 } else { 4 }],
+            color_attachments: &attachments,
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: depth.depth_stencil_views().depth_only_view().unwrap(),
                 depth_ops: Some(Operations {

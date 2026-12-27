@@ -5,6 +5,7 @@ use crate::rendering::{
 };
 use bevy::{
     core_pipeline::prepass::ViewPrepassTextures,
+    ecs::entity::EntityHashMap,
     mesh::VertexBufferLayout,
     platform::collections::HashMap,
     prelude::*,
@@ -26,8 +27,24 @@ struct MotionObject {
 struct ObjectHistory {
     frame: u32,
     geometry: (BufferId, u64),
-    absolute: Mat4,
-    clip: Mat4,
+    local: Mat4,
+    viewmodel: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct MotionView {
+    eye: Vec3,
+    projections: [Mat4; 2],
+}
+
+impl MotionView {
+    fn absolute(&self, mut local: Mat4) -> Mat4 {
+        // Native object transforms are affine. Undo the camera translation
+        // without multiplying the three unchanged basis columns.
+        let translation = self.eye.extend(0.) * local.w_axis.w;
+        local.w_axis += translation;
+        local
+    }
 }
 
 struct MotionDraw {
@@ -43,6 +60,7 @@ struct MotionDraw {
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 struct MotionKey {
+    rr: bool,
     stride: u64,
     cull: Option<Face>,
     front: FrontFace,
@@ -53,20 +71,31 @@ pub(crate) struct NativeMotion {
     shader: Handle<Shader>,
     layout: BindGroupLayoutDescriptor,
     pipelines: HashMap<MotionKey, CachedRenderPipelineId>,
-    histories: HashMap<Entity, ObjectHistory>,
+    histories: EntityHashMap<ObjectHistory>,
     objects: DynamicUniformBuffer<MotionObject>,
     draws: Vec<MotionDraw>,
     group: Option<(BufferId, TextureViewId, BindGroup)>,
     active: bool,
+    rr: bool,
     reset: bool,
     frame: u32,
-    eye: Vec3,
-    clip: Mat4,
-    unjittered: Mat4,
+    view: MotionView,
+    previous_view: MotionView,
+    clip: [Mat4; 2],
 }
 
 fn matrix(rows: [Vec4; 4]) -> Mat4 {
     Mat4::from_cols(rows[0], rows[1], rows[2], rows[3]).transpose()
+}
+
+fn projections(rows: [Vec4; 4]) -> [Mat4; 2] {
+    // Recoil can place the weapon inside the world near plane.
+    [
+        matrix(rows),
+        matrix(crate::rendering::native_weapon_view::viewmodel_projection(
+            rows,
+        )),
+    ]
 }
 
 impl NativeMotion {
@@ -86,11 +115,12 @@ impl NativeMotion {
             draws: default(),
             group: None,
             active: false,
+            rr: false,
             reset: true,
             frame: 0,
-            eye: Vec3::ZERO,
-            clip: Mat4::IDENTITY,
-            unjittered: Mat4::IDENTITY,
+            view: default(),
+            previous_view: default(),
+            clip: [Mat4::IDENTITY; 2],
         }
     }
 
@@ -105,7 +135,7 @@ impl NativeMotion {
     }
 
     pub(crate) fn unjittered_projection(&self) -> [Vec4; 4] {
-        std::array::from_fn(|i| self.unjittered.row(i))
+        std::array::from_fn(|i| self.view.projections[0].row(i))
     }
 
     pub(crate) fn begin(
@@ -115,15 +145,20 @@ impl NativeMotion {
         jittered: &NativeWorldScene,
         frame: u32,
         reset: bool,
+        rr: bool,
     ) {
         self.active = true;
+        self.rr = rr;
         self.reset = reset;
+        if self.frame != frame {
+            self.previous_view = self.view;
+        }
         self.frame = frame;
-        self.eye = crate::rendering::world::source_frame()
+        self.view.eye = crate::rendering::world::source_frame()
             .inverse()
             .transform_point3(view.world_from_view.translation());
-        self.clip = matrix(jittered.view_projection_rows);
-        self.unjittered = matrix(scene.view_projection_rows);
+        self.clip = projections(jittered.view_projection_rows);
+        self.view.projections = projections(scene.view_projection_rows);
         self.draws.clear();
         self.objects.clear();
         self.histories
@@ -149,26 +184,17 @@ impl NativeMotion {
         if !self.active || !state.depth_write || state.color_write.is_empty() {
             return;
         }
+        let reactive = reactive && !self.rr;
         let local = matrix(object.world_rows);
-        let absolute = Mat4::from_translation(self.eye) * local;
-        // Recoil can place the weapon inside the world near plane.
-        let projection = |clip: Mat4| {
-            if viewmodel {
-                matrix(crate::rendering::native_weapon_view::viewmodel_projection(
-                    std::array::from_fn(|i| clip.row(i)),
-                ))
-            } else {
-                clip
-            }
-        };
-        let current = projection(self.unjittered) * local;
+        // Most world surfaces need no motion draw. Retain their local pose
+        // and defer both projections until after the stationary check.
         let previous = self.histories.insert(
             entity,
             ObjectHistory {
                 frame: self.frame,
                 geometry: (vertices.id(), offset),
-                absolute,
-                clip: current,
+                local,
+                viewmodel,
             },
         );
         let previous = previous.filter(|previous| {
@@ -178,28 +204,43 @@ impl NativeMotion {
         });
         if skin.is_none()
             && !reactive
-            && previous
-                .as_ref()
-                .is_some_and(|p| p.absolute.abs_diff_eq(absolute, 0.001))
+            && (self.reset
+                || previous.as_ref().is_some_and(|p| {
+                    self.previous_view
+                        .absolute(p.local)
+                        .abs_diff_eq(self.view.absolute(local), 0.001)
+                }))
         {
             return;
         }
-        if self.reset && skin.is_none() && !reactive {
-            return;
-        }
         let fresh = previous.is_none();
+        let camera = usize::from(viewmodel);
+        let current = self.view.projections[camera] * local;
+        let previous = previous.map_or(current, |p| {
+            self.previous_view.projections[usize::from(p.viewmodel)] * p.local
+        });
         let key = MotionKey {
+            rr: self.rr,
             stride,
             cull: state.cull_mode,
             front: state.front_face,
         };
         let pipeline = *self.pipelines.entry(key).or_insert_with(|| {
+            let mut targets = vec![Some(ColorTargetState {
+                format: TextureFormat::Rg16Float,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })];
+            if !key.rr {
+                targets.extend([Some(mask_target()), Some(mask_target())]);
+            }
             cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some("native object motion and reactive coverage".into()),
                 layout: vec![self.layout.clone()],
                 vertex: VertexState {
                     shader: self.shader.clone(),
                     entry_point: Some("vertex".into()),
+                    shader_defs: vec![super::ShaderDefVal::Bool("RR".into(), key.rr)],
                     buffers: vec![
                         VertexBufferLayout {
                             array_stride: stride,
@@ -225,15 +266,8 @@ impl NativeMotion {
                 fragment: Some(FragmentState {
                     shader: self.shader.clone(),
                     entry_point: Some("fragment".into()),
-                    targets: vec![
-                        Some(ColorTargetState {
-                            format: TextureFormat::Rg16Float,
-                            blend: None,
-                            write_mask: ColorWrites::ALL,
-                        }),
-                        Some(mask_target()),
-                        Some(mask_target()),
-                    ],
+                    shader_defs: vec![super::ShaderDefVal::Bool("RR".into(), key.rr)],
+                    targets,
                     ..default()
                 }),
                 primitive: PrimitiveState {
@@ -245,9 +279,9 @@ impl NativeMotion {
             })
         });
         let uniform = self.objects.push(&MotionObject {
-            clip: projection(self.clip) * local,
+            clip: self.clip[camera] * local,
             current,
-            previous: previous.map_or(current, |previous| previous.clip),
+            previous,
             reactive: Vec4::new(if reactive || fresh { 1. } else { 0. }, 0., 0., 0.),
         });
         self.draws.push(MotionDraw {
@@ -332,13 +366,14 @@ pub(super) fn render(
     if motion.draws.is_empty() {
         return;
     }
+    let masks = inputs.masks.as_ref();
     let attachments = [
-        &vectors.texture.default_view,
-        &inputs.bias.default_view,
-        &inputs.reactive[inputs.index].default_view,
+        Some(&vectors.texture.default_view),
+        masks.map(|m| &m.bias.default_view),
+        masks.map(|m| &m.reactive[inputs.index].default_view),
     ]
-    .map(|view| {
-        Some(RenderPassColorAttachment {
+    .map(|attachment| {
+        attachment.map(|view| RenderPassColorAttachment {
             view,
             depth_slice: None,
             resolve_target: None,
@@ -352,7 +387,7 @@ pub(super) fn render(
         .command_encoder()
         .begin_render_pass(&RenderPassDescriptor {
             label: Some("native moving surface velocities"),
-            color_attachments: &attachments,
+            color_attachments: &attachments[..if masks.is_some() { 3 } else { 1 }],
             ..default()
         });
     pass.set_viewport(0., 0., inputs.size.x as f32, inputs.size.y as f32, 0., 1.);

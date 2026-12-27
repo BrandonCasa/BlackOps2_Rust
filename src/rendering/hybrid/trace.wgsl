@@ -12,7 +12,7 @@ struct Light {
     emitter_radius: f32,
 }
 struct LightGrid {
-    cells: array<vec2u, 1024>,
+    cells: array<vec2u, 4096>,
     lights: array<Light>,
 }
 @group(0) @binding(13) var<storage, read> grid: LightGrid;
@@ -48,7 +48,7 @@ struct History {
 @group(0) @binding(5) var albedo_emission: texture_2d<f32>;
 @group(0) @binding(6) var hdr: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(7) var<storage, read> previous: array<History>;
-@group(0) @binding(8) var<storage, read_write> current: array<History>;
+@group(0) @binding(8) var<storage, read_write> current: array<u32>;
 @group(0) @binding(9) var<storage, read_write> cache: array<atomic<u32>>;
 // Color origin, residency/emission slot, cutout threshold (water flag when untextured).
 @group(0) @binding(10) var<storage, read> materials: array<vec4u>;
@@ -201,9 +201,16 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
 fn falloff(light: Light, from_light: vec3f, d: f32) -> vec3f {
     let cone = light.direction_outer;
     if light.projector.y > 0.0 {
-        let z = dot(cone.xyz, from_light) * d;
-        if z <= 0.0 || z >= light.position_radius.w { return vec3f(0); }
-        let scale = cone.w * inverseSqrt(max(1.0 - cone.w * cone.w, 1e-12));
+        let cosine = dot(cone.xyz, from_light);
+        let z = cosine * d;
+        let outer2 = cone.w * cone.w;
+        // Bound even a rolled square by its corner radius before evaluating the cookie.
+        let radius2 = dot(light.projector.yw, light.projector.yw);
+        let bound = outer2 + (1.0 - outer2) * radius2;
+        if z <= 0.0 || z >= light.position_radius.w || cosine * cosine * bound * 1.0005 < outer2 {
+            return vec3f(0);
+        }
+        let scale = cone.w * inverseSqrt(max(1.0 - outer2, 1e-12));
         let ray = vec3f(from_light.x, -from_light.z, from_light.y);
         let forward = vec3f(cone.x, -cone.z, cone.y);
         let shape = projected_light(ray, forward, scale, light.rgb_inner.w, light.projector);
@@ -243,8 +250,8 @@ struct Lamps {
 }
 
 fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
-    let cell = vec2u(clamp(p.xz / 16.0 + 16.0, vec2f(0), vec2f(31)));
-    let span = grid.cells[cell.y * 32u + cell.x];
+    let cell = vec2u(clamp(p.xz / 8.0 + 32.0, vec2f(0), vec2f(63)));
+    let span = grid.cells[cell.y * 64u + cell.x];
     var first: Candidate;
     var second: Candidate;
     var spare: Candidate;
@@ -467,15 +474,28 @@ fn lamp_fog(ndc: vec2f, ray: vec3f, depth_limit: f32) -> vec3f {
     return fog * view.sun_direction.w;
 }
 
+// Full temporal records match History. RR instead writes only the material word.
+fn store_history(index: u32, value: History) {
+    let base = index * 6u;
+    current[base] = bitcast<u32>(value.depth);
+    current[base + 1u] = value.normal_age;
+    current[base + 2u] = value.rg;
+    current[base + 3u] = value.b_lights;
+    current[base + 4u] = value.visibility;
+    current[base + 5u] = value.material;
+}
+
 fn previous_at(pixel: vec2i, size: vec2u, expected_depth: f32, n: vec3f,
     material: vec4f) -> History {
     if any(pixel < vec2i(0)) || any(pixel >= vec2i(size)) {
         return History();
     }
     let h = previous[u32(pixel.y) * size.x + u32(pixel.x)];
+    let old_material = unpack4x8unorm(h.material);
     if abs(h.depth - expected_depth) > max(0.008, expected_depth * 0.008)
         || dot(unpack4x8snorm(h.normal_age).xyz, n) < 0.93
-        || any(abs(unpack4x8unorm(h.material) - material) > vec4f(0.12, 0.12, 0.12, 0.08)) {
+        || (old_material.w < 0.0625) != (material.w < 0.0625)
+        || any(abs(old_material - material) > vec4f(0.12, 0.12, 0.12, 0.08)) {
         return History();
     }
     return h;
@@ -506,17 +526,19 @@ fn unproject(ndc: vec2f, z: f32) -> vec4f {
     return view.world_from_clip * vec4f(ndc, select(1.0, world_z, z > 0.0), 1.0);
 }
 
-fn surface_roughness(origin: vec3f, n: vec3f, value: f32, can_wet: bool) -> f32 {
-    let roughness = clamp(abs(value), 0.04, 1.0);
-    if can_wet && roughness > 0.12 && view.options.z > 0.0 && n.y > 0.0 && visible(origin, UP, MAX_RAY) {
-        return mix(roughness, 0.12, saturate(view.options.z * n.y));
-    }
-    return roughness;
+fn rain_amount(n: vec3f, value: f32, z: f32) -> f32 {
+    // Standing water can collect on scenery. Keep the authored finish on
+    // animated models (negative roughness) and the first-person depth layer.
+    return select(0.0, saturate(view.options.z * n.y), value > 0.12 && z <= 63.0 / 64.0);
+}
+
+fn surface_roughness(value: f32, rain: f32, exposed: bool) -> f32 {
+    return mix(clamp(abs(value), 0.04, 1.0), 0.12, select(0.0, rain, exposed));
 }
 
 struct Incident {
     depth: f32, // Signed view distance. Weapon and world layers can overlap in metres.
-    normal: u32,
+    normal: u32, // snorm XYZ and roughness, negative for rain exposed samples
     diffuse_rg: u32,
     diffuse_b_spec_r: u32,
     spec_gb: u32,
@@ -530,6 +552,21 @@ fn phase() -> vec2u {
     return vec2u(f & 1u, (f ^ (f >> 1u)) & 1u);
 }
 
+fn launch_pixel(tile: vec2u, size: vec2u) -> vec2u {
+    return min(tile * 2u + phase(), size - 1u);
+}
+
+fn rain_exposed(pixel: vec2u, size: vec2u, origin: vec3f) -> bool {
+    // Bounce already tested this exact point. Other pixels keep their own
+    // sky ray so rain doesn't bleed under cover or across silhouettes.
+    let tile = pixel / 2u;
+    if all(pixel == launch_pixel(tile, size)) {
+        let index = tile.y * ((size.x + 1u) / 2u) + tile.x;
+        return unpack4x8snorm(samples[index].normal).w < 0.0;
+    }
+    return visible(origin, UP, MAX_RAY);
+}
+
 fn peak(rgb: vec3f) -> f32 {
     return max(rgb.r, max(rgb.g, rgb.b));
 }
@@ -539,7 +576,7 @@ fn bounce(@builtin(global_invocation_id) gid: vec3u) {
     let size = textureDimensions(hdr);
     let dims = (size + 1u) / 2u;
     if any(gid.xy >= dims) { return; }
-    let pixel = min(gid.xy * 2u + phase(), size - 1u);
+    let pixel = launch_pixel(gid.xy, size);
     let index = gid.y * dims.x + gid.x;
     let nr = textureLoad(normal_roughness, pixel, 0);
     let z = textureLoad(depth, pixel, 0);
@@ -555,7 +592,9 @@ fn bounce(@builtin(global_invocation_id) gid: vec3u) {
     let origin = p + n * BIAS + v * BIAS;
     rng = pcg(index ^ pcg(u32(view.eye_frame.w)));
     let water = nr.w >= 0.0 && nr.w < 0.0625;
-    let roughness = surface_roughness(origin, n, nr.w, !water);
+    let rain = rain_amount(n, nr.w, z);
+    let exposed = rain > 0.0 && visible(origin, UP, MAX_RAY);
+    let roughness = surface_roughness(nr.w, rain, exposed);
     let f0 = select(0.04, 0.02037, water);
     var gi = vec3f(0);
     var reflection: Path;
@@ -603,7 +642,7 @@ fn bounce(@builtin(global_invocation_id) gid: vec3u) {
         gi *= gain;
         reflection.radiance *= mix(1.0, gain, smoothstep(0.12, 0.5, roughness));
     }
-    let guide = pack4x8snorm(vec4f(n, select(roughness, -roughness, water)));
+    let guide = pack4x8snorm(vec4f(n, select(roughness, -roughness, exposed)));
     let receiver = select(1.0, -1.0, z > 63.0 / 64.0) / world.w;
     samples[index] = Incident(receiver, guide,
         pack2x16float(gi.rg), pack2x16float(vec2f(gi.b, reflection.radiance.r)),
@@ -673,7 +712,7 @@ fn denoise(@builtin(global_invocation_id) gid: vec3u) {
             if any(q >= dims) { continue; }
             let tap = noisy[q.y * dims.x + q.x];
             let nr = unpack4x8snorm(tap.normal);
-            if tap.depth * center.depth <= 0.0 || (nr.w < 0.0) != (guide.w < 0.0) { continue; }
+            if tap.depth * center.depth <= 0.0 || (abs(nr.w) < 0.0625) != (rough < 0.0625) { continue; }
             let depth_w = saturate(1.0 - abs(tap.depth - center.depth) * z_scale);
             let dn = 1.0 - saturate(dot(n, normalize(nr.xyz)));
             let distance2 = f32(x*x + y*y);
@@ -721,7 +760,7 @@ fn gather(pixel: vec2u, size: vec2u, depth_z: f32, n: vec3f, roughness: f32,
         let dz = abs(depth_z - sample.depth) / max(0.005, abs(depth_z) * 0.018);
         let dn = saturate(dot(n, nr.xyz));
         let spatial = exp2(-1.5 * dot(delta, delta));
-        let w = select(0.0, spatial, water == (nr.w < 0.0)) * saturate(1.0 - dz) * saturate(2.5 * dn - 1.5);
+        let w = select(0.0, spatial, water == (abs(nr.w) < 0.0625)) * saturate(1.0 - dz) * saturate(2.5 * dn - 1.5);
         let g = w * saturate(1.0 - abs(abs(nr.w) - roughness) * 4.0)
             * saturate(1.0 - (1.0 - dn) * (16.0 - 14.0 * roughness));
         let br = unpack2x16float(sample.diffuse_b_spec_r);
@@ -826,18 +865,19 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     // Camera-only reprojection would smear moving characters without previous poses.
     let animated = nr.w < 0.0;
     let water = !animated && nr.w < 0.0625;
-    let roughness = surface_roughness(origin, n, nr.w, shade && !water);
+    let rain = rain_amount(n, nr.w, z);
+    let exposed = shade && rain > 0.0 && rain_exposed(pixel, size, origin);
+    let roughness = surface_roughness(nr.w, rain, exposed);
     let material = vec4f(surface.rgb, roughness);
-    let prev_clip = view.previous_clip_from_world * vec4f(p, 1);
     var old: History;
-    if !rr && shade && !animated && view.sun_rgb.w > 0.0 && prev_clip.w > 0.0 {
-        let uv = prev_clip.xy / prev_clip.w * vec2f(0.5, -0.5) + 0.5;
-        let coords = vec2i(floor(uv * vec2f(size)));
-        old = previous_at(coords, size, prev_clip.w, n, material);
+    if !rr && shade && !animated && view.sun_rgb.w > 0.0 {
+        let prev_clip = view.previous_clip_from_world * vec4f(p, 1);
+        if prev_clip.w > 0.0 {
+            let uv = prev_clip.xy / prev_clip.w * vec2f(0.5, -0.5) + 0.5;
+            let coords = vec2i(floor(uv * vec2f(size)));
+            old = previous_at(coords, size, prev_clip.w, n, material);
+        }
     }
-    var next: History;
-    next.depth = select(1.0 / world.w, -1.0, animated);
-    next.material = pack4x8unorm(material);
 
     let f0 = select(0.04, 0.02037, water);
     let spec = fresnel(f0, dot(n, v));
@@ -856,18 +896,23 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let b = (full || !a) && unblocked(origin, lights.second, -uv);
     let c = full && !(a && b) && unblocked(origin, lights.spare, -uv.yx);
     let mask = vec4f(f32(sunny), f32(a), f32(b), f32(c));
-    let key = (signature(lights.first) ^ (signature(lights.second) >> 3u)
-        ^ (signature(lights.spare) >> 7u)) & 65535u;
     let receiver = select(1.0, -1.0, z > 63.0 / 64.0) / world.w;
     var visibility = mask;
+    var key = 0u;
     if !rr {
+        key = (signature(lights.first) ^ (signature(lights.second) >> 3u)
+            ^ (signature(lights.spare) >> 7u)) & 65535u;
         visibility = filtered_shadow(vec2i(gid.xy % 8u), select(0.0, receiver, shade), n, key, mask, old);
     }
     if !inside { return; }
     if !shade {
         var skipped: History;
         if valid { skipped.material = pack4x8unorm(vec4f(surface.rgb, abs(nr.w))); }
-        current[index] = skipped;
+        if rr {
+            current[index] = skipped.material;
+        } else {
+            store_history(index, skipped);
+        }
         textureStore(hdr, pixel, vec4f(native_color + fog, 0));
         return;
     }
@@ -875,23 +920,30 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let local = lights.first.rgb * visibility.y + lights.second.rgb * visibility.z + lights.spare.rgb * visibility.w;
     let direct = diffuse * (sun + local) + sun * sun_specular(v, n, roughness, f0);
     let exposure = view.sun_direction.w;
-    let age = old.normal_age >> 24u;
-    let history_rgb = vec3f(unpack2x16float(old.rg), unpack2x16float(old.b_lights).x);
     let path = gather(pixel, size, receiver, n, roughness, diffuse, water);
-    let incoming = path.radiance * (attenuation * exposure);
-    let limit = select(16u, 4u, water);
-    let history_age = min(age + u32(path.valid), limit);
-    let filtered = mix(history_rgb, incoming, f32(path.valid) / f32(max(1u, history_age)));
-    next.rg = pack2x16float(filtered.rg);
-    next.normal_age = pack4x8snorm(vec4f(n, 0)) | (history_age << 24u);
-    next.b_lights = pack2x16float(vec2f(filtered.b, 0.0)) | (key << 16u);
-    next.visibility = pack4x8unorm(visibility);
-    current[index] = next;
+    var indirect = path.radiance * (attenuation * exposure);
+    if rr {
+        // RR owns temporal accumulation. dlss_inputs only reads the shaded roughness.
+        current[index] = pack4x8unorm(material);
+    } else {
+        let age = old.normal_age >> 24u;
+        let history_rgb = vec3f(unpack2x16float(old.rg), unpack2x16float(old.b_lights).x);
+        let limit = select(16u, 4u, water);
+        let history_age = min(age + u32(path.valid), limit);
+        indirect = mix(history_rgb, indirect, f32(path.valid) / f32(max(1u, history_age)));
+        var next: History;
+        next.depth = select(1.0 / world.w, -1.0, animated);
+        next.rg = pack2x16float(indirect.rg);
+        next.normal_age = pack4x8snorm(vec4f(n, 0)) | (history_age << 24u);
+        next.b_lights = pack2x16float(vec2f(indirect.b, 0.0)) | (key << 16u);
+        next.visibility = pack4x8unorm(visibility);
+        next.material = pack4x8unorm(material);
+        store_history(index, next);
+    }
 
     let sun_weight = select(0.0, cosine * visibility.x, z <= 63.0 / 64.0);
     let fill = select(1.0 - 0.55 * sun_weight, transmission, water);
     let base = native_color * mix(1.0, fill, attenuation * (1.0 - surface.a));
-    let indirect = select(filtered, incoming, rr);
     let color = base + fog + (indirect + direct * (exposure * attenuation)) * (1.0 - surface.a);
     textureStore(hdr, pixel, vec4f(color, path.distance));
 }

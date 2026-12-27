@@ -834,35 +834,36 @@ fn prepare_frame_groups(
     }
 }
 
+type DepthResolveView = (
+    &'static NativeDepthImage,
+    &'static PreparedNativeFrame,
+    &'static ExtractedCamera,
+    Option<&'static bevy::camera::MainPassResolutionOverride>,
+);
+
 fn resolve_float_z(
-    view: ViewQuery<(&NativeDepthImage, &PreparedNativeFrame), With<NativeRenderView>>,
+    view: ViewQuery<DepthResolveView, With<NativeRenderView>>,
     images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     ctx: RenderContext,
 ) {
-    let (float_z, prepared) = view.into_inner();
-    resolve_depth(float_z, prepared, &images, &cache, ctx);
+    resolve_depth(view.into_inner(), &images, &cache, ctx);
 }
 
 fn resolve_water_float_z(
-    view: ViewQuery<(
-        &NativeDepthImage,
-        &PreparedNativeFrame,
-        Option<&PreparedWaterView>,
-    )>,
+    view: ViewQuery<(DepthResolveView, Option<&PreparedWaterView>)>,
     images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     ctx: RenderContext,
 ) {
-    let (float_z, prepared, water) = view.into_inner();
+    let (view, water) = view.into_inner();
     if water.is_some_and(PreparedWaterView::has_draws) {
-        resolve_depth(float_z, prepared, &images, &cache, ctx);
+        resolve_depth(view, &images, &cache, ctx);
     }
 }
 
 fn resolve_depth(
-    float_z: &NativeDepthImage,
-    prepared: &PreparedNativeFrame,
+    (float_z, prepared, camera, resolution): QueryItem<'_, '_, DepthResolveView>,
     images: &RenderAssets<GpuImage>,
     cache: &PipelineCache,
     mut ctx: RenderContext,
@@ -892,6 +893,14 @@ fn resolve_depth(
             occlusion_query_set: None,
             multiview_mask: None,
         });
+    // Outside the main pass, the clear already represents infinite depth.
+    if let Some(viewport) =
+        bevy::camera::Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution)
+    {
+        let origin = viewport.physical_position;
+        let size = viewport.physical_size;
+        pass.set_scissor_rect(origin.x, origin.y, size.x, size.y);
+    }
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &prepared.depth_bind_group, &[]);
     pass.draw(0..3, 0..1);

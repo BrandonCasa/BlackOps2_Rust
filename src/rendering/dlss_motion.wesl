@@ -19,8 +19,8 @@ fn vertex(@location(0) position: vec3<f32>, @location(1) previous: vec3<f32>) ->
 }
 struct Output {
     @location(0) motion: vec2<f32>,
-    @location(1) bias: f32,
-    @location(2) reactive: f32,
+    @if(!RR) @location(1) bias: f32,
+    @if(!RR) @location(2) reactive: f32,
 }
 @fragment
 fn fragment(input: VertexOutput) -> Output {
@@ -29,9 +29,14 @@ fn fragment(input: VertexOutput) -> Output {
     // in the tolerance lets hidden hands and attachments overwrite velocity.
     let relative_z = select(z, z - 63.0 / 64.0, z > 63.0 / 64.0);
     if abs(z - input.position.z) > max(relative_z * 0.0001, 0.0000002) { discard; }
-    if input.current.w <= 0.0 || input.previous.w <= 0.0 {
-        return Output(vec2<f32>(0.0), 1.0, 1.0);
+    var output: Output;
+    let valid = input.current.w > 0.0 && input.previous.w > 0.0;
+    if valid {
+        output.motion = (input.current.xy / input.current.w - input.previous.xy / input.previous.w) * vec2<f32>(0.5, -0.5);
     }
-    let velocity = (input.current.xy / input.current.w - input.previous.xy / input.previous.w) * vec2<f32>(0.5, -0.5);
-    return Output(velocity, object.reactive.x, object.reactive.x);
+    @if(!RR) {
+        output.bias = select(1.0, object.reactive.x, valid);
+        output.reactive = output.bias;
+    }
+    return output;
 }
