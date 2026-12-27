@@ -237,6 +237,23 @@ fn ordinary_spawn_uses_floor_hit_while_riser_keeps_its_buried_origin() {
     assert!(buried.abs_diff_eq(Vec3::new(69.9008, -9.5504, -144.6784), 0.0001));
 }
 
+// Keep two native 48-inch clearances along the player's path through
+// the half-second reveal. A barrier entry has its own protected approach.
+fn clear_of_player(delta: Vec3, travel: Vec3) -> bool {
+    let t = (delta.dot(travel) / travel.length_squared().max(f32::EPSILON)).clamp(0., 1.);
+    (delta - travel * t).length_squared() >= (96. * 0.0254_f32).powi(2)
+}
+
+#[test]
+fn a_ground_rise_requires_room_ahead_of_a_running_player() {
+    let sprint = Vec3::X * (285. * 0.0254 * 0.55);
+    assert!(!clear_of_player(Vec3::X * 1.7, Vec3::ZERO));
+    assert!(!clear_of_player(Vec3::X * 5., sprint));
+    assert!(clear_of_player(-Vec3::X * 5., sprint));
+    assert!(clear_of_player(Vec3::Y * 3., sprint));
+    assert!(clear_of_player(Vec3::Z * 3., sprint));
+}
+
 // A vehicle's triangle mesh leaves empty space under the chassis and
 // inside the cabin. Neither is valid ground for an emerging actor.
 fn under_vehicle(pose: &Transform, hull: &Collider, position: Vec3, body: &Collider) -> bool {
@@ -396,9 +413,23 @@ pub(crate) fn advance(
         .min_by_key(|(_, health)| health.sequence);
     let candidate = (|| {
         evidence.last_rejection = "player";
-        players.single().ok()?;
+        let (player, pose) = players.single().ok()?;
+        let player_feet = pose.translation - Vec3::Y * (player.height * 0.5);
+        let travel = player.velocity.with_y(0.) * 0.55;
+        let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
         evidence.last_rejection = "active spawn opportunity";
-        let mut admission = navigation.choose_spawn(&mut session)?.clone();
+        let mut admission = navigation
+            .choose_spawn(&mut session, |spawn| {
+                if !spawn.find_flesh {
+                    return true;
+                }
+                let delta = spawn.position - player_feet;
+                // Prefer outside the forward cone within one second of sprinting.
+                clear_of_player(delta, travel)
+                    && (delta.length_squared() > definition.tuning.sprint_speed.powi(2)
+                        || delta.dot(forward) < std::f32::consts::FRAC_1_SQRT_2 * delta.length())
+            })?
+            .clone();
         let base = admission.position;
         evidence.last_rejection = "supporting floor";
         let lift = definition.tuning.step_height + definition.tuning.physics.ground_probe;
@@ -424,6 +455,10 @@ pub(crate) fn advance(
             base.y + lift - floor.distance,
             definition.tuning.physics.ground_probe,
         );
+        if admission.find_flesh && !clear_of_player(feet - player_feet, travel) {
+            evidence.last_rejection = "player near open spawn";
+            return None;
+        }
         let position = feet + crate::enemies::body_center(source_enemy, false);
         if enemies.iter().any(|(_, health, _, body, zombie)| {
             let delta = body.translation - position;

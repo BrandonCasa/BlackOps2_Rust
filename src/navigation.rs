@@ -109,6 +109,7 @@ pub struct Navigation {
     entrances: Vec<crate::access::SpawnEntranceDefinition>,
     entrance_nodes: HashMap<ContentId, usize>,
     admissions: Vec<usize>,
+    last_spawn: Option<usize>,
     // A fallback's closest reachable node depends on the exact target position.
     cache: HashMap<(usize, usize, bool), (Vec3, Option<Vec3>)>,
     order: VecDeque<(usize, usize, bool)>,
@@ -779,7 +780,11 @@ impl Navigation {
         self.selected_spawn = Some(index);
         Ok(())
     }
-    pub fn choose_spawn(&mut self, session: &mut Session) -> Option<&Admission> {
+    pub fn choose_spawn(
+        &mut self,
+        session: &mut Session,
+        preferred: impl Fn(&Admission) -> bool,
+    ) -> Option<&Admission> {
         let index = self.admissions[session.spawn_index(self.admissions.len())?];
         #[cfg(feature = "dev-tools")]
         let index = self
@@ -787,7 +792,22 @@ impl Navigation {
             .take()
             .filter(|i| self.admissions.contains(i))
             .unwrap_or(index);
-        self.spawns.get(index)
+        // Give a repeated location one more roll. Keep the first choice when
+        // there is no better active site, subject to the final clearance test.
+        let mut chosen = index;
+        if self.last_spawn == Some(index) || !preferred(&self.spawns[index]) {
+            let mut candidates = self
+                .admissions
+                .iter()
+                .copied()
+                .filter(|&i| preferred(&self.spawns[i]));
+            let count = candidates.clone().count();
+            if count > 0 {
+                chosen = candidates.nth(session.random() as usize % count)?;
+            }
+        }
+        self.last_spawn = Some(chosen);
+        self.spawns.get(chosen)
     }
     pub(crate) fn choose_entrance(
         &mut self,
@@ -1084,6 +1104,7 @@ fn reset(
     nav.cache.clear();
     nav.order.clear();
     nav.admissions.clear();
+    nav.last_spawn = None;
     #[cfg(feature = "dev-tools")]
     {
         nav.selected_spawn = None;
