@@ -719,6 +719,7 @@ pub(super) fn build(
     mut scene: ResMut<RayScene>,
 ) {
     if rigid.dirty && !scene.prepare_rigid(&mut context, &assets, &rigid) {
+        rigid.moved.clear();
         return;
     }
     let scene = &mut *scene;
@@ -727,6 +728,7 @@ pub(super) fn build(
     if count > limits.max_tlas_instance_count as usize {
         warn_once!("Ray instance count exceeds the GPU TLAS limit");
         scene.tlas = None;
+        rigid.moved.clear();
         return;
     }
     #[cfg(feature = "dev-tools")]
@@ -757,6 +759,7 @@ pub(super) fn build(
     {
         warn_once!("Ray material table exceeds GPU addressing limits");
         scene.tlas = None;
+        rigid.moved.clear();
         return;
     }
     let recreate = scene
