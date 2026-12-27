@@ -490,7 +490,7 @@ fn storm(
     if let Some(mut summon) = summon {
         if commands.get_entity(summon.handle).is_err()
             || a.state == State::Exiting && a.frame >= a.current(&game).seconds
-            || a.state == State::Returning && a.age >= 1.3
+            || a.state == State::Trapped && !summon.is_added()
         {
             if let Some(sound) = a.sound.take() {
                 audio::fade_out(&mut commands, sound, 0.1);

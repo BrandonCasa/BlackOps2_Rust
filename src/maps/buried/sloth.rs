@@ -1083,6 +1083,12 @@ fn decide(
             if wants && to.length() < 180. * INCH {
                 actor.phase(Mood::Follow);
             } else if done && to.length() > 180. * INCH {
+                // The cell lock now owns his position. Undo must not move him
+                // back outside the closed door.
+                if let Some(summon) = summoned {
+                    commands.entity(summon.handle).try_despawn();
+                    commands.entity(entity).remove::<Summon>();
+                }
                 actor.phase(Mood::Closing);
                 actor.play("cower_2_close_door", false);
                 town.door(&mut commands, &mut brushes, false);
