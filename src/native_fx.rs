@@ -279,6 +279,7 @@ struct Particle {
     cloud: Option<cloud::State>,
     flare: Option<Flare>,
     visible: bool,
+    launcher_haze: bool,
 }
 pub(crate) struct NativeFxPlugin;
 impl Plugin for NativeFxPlugin {
@@ -844,6 +845,7 @@ fn spawn(
                     cloud: None,
                     flare: None,
                     visible,
+                    launcher_haze: false,
                     collision_offset: Vec3::ZERO,
                     collision_velocity: Vec3::ZERO,
                     resting: false,
@@ -946,6 +948,14 @@ fn spawn(
                         let native_material = native_materials
                             .get(&handle)
                             .expect("FX material was inserted during loading");
+                        particle.launcher_haze = viewmodel
+                            && e.kind == 0
+                            && native_material.program.distortion()
+                            && matches!(
+                                emitter.name.as_str(),
+                                "weapon/muzzleflashes/fx_at4_flash_world"
+                                    | "weapon/muzzleflashes_zmb_ug/fx_zmb_muz_usrpg_3p"
+                            );
                         if e.kind == 6 {
                             assert!(
                                 !native_material.program.cloud_outdoor() || outdoor.is_some(),
@@ -1313,6 +1323,17 @@ fn distance_fade(element: &Element, distance: f32) -> f32 {
     };
     first.min(second)
 }
+
+fn launcher_refraction(alpha: f32, depth: f32, radius: f32) -> f32 {
+    // These world flashes double as first-person effects. Limit only heat
+    // distortion whose projected area exceeds the view at the muzzle.
+    if radius <= 0. || depth >= radius {
+        alpha
+    } else {
+        alpha.min(255. * (depth.max(0.) / radius).powi(2))
+    }
+}
+
 fn visual(s: &VisualSample, r: f32, seed: u64, catalog: &Catalog) -> ([f32; 4], Vec2, f32, f32) {
     (
         std::array::from_fn(|i| {
@@ -1673,6 +1694,13 @@ fn animate(
         color[3] *= camera.map_or(1., |camera| {
             distance_fade(e, camera.translation.distance(pose.translation) / 0.0254)
         });
+        if p.launcher_haze
+            && let Some(camera) = camera
+        {
+            let depth = (pose.translation - camera.translation).dot(*camera.forward());
+            let radius = 0.5 * pose.scale.truncate().abs().max_element();
+            color[3] = launcher_refraction(color[3], depth, radius);
+        }
         let color = lighting::pack(color, e.lighting_fraction as u8, emitter.lighting, exposure);
         if let Some(flare) = &mut p.flare {
             draw.sort_center = pose.translation;
@@ -1838,6 +1866,15 @@ fn object_constants(
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+
+    #[test]
+    fn launcher_heat_preserves_distant_and_faint_sprites() {
+        assert_eq!(launcher_refraction(255., 25., 50.), 63.75);
+        assert_eq!(launcher_refraction(40., 25., 50.), 40.);
+        assert_eq!(launcher_refraction(255., 90., 50.), 255.);
+        assert_eq!(launcher_refraction(255., -25., 75.), 0.);
+        assert_eq!(launcher_refraction(0., 0., 0.), 0.);
+    }
 
     #[test]
     fn the_first_sample_is_now_unless_the_effect_has_history() {
