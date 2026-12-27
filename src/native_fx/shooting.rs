@@ -180,10 +180,34 @@ fn boarders_and_riders_share_the_deck_but_street_hits_do_not() {
 }
 
 #[derive(Component, Default)]
-struct Sockets {
-    flash: Option<Entity>,
+pub(crate) struct Sockets {
+    pub(crate) flash: Option<Entity>,
     alternate: Option<Entity>,
-    brass: Option<Entity>,
+    pub(crate) brass: Option<Entity>,
+}
+
+#[derive(SystemParam)]
+pub(crate) struct ViewmodelSockets<'w, 's> {
+    rigs: Query<'w, 's, (&'static Rig, &'static Sockets, &'static Visibility)>,
+}
+
+impl ViewmodelSockets<'_, '_> {
+    pub(crate) fn get(&self, owner: Entity, weapon: &WeaponId, left: bool) -> Option<&Sockets> {
+        self.rigs
+            .iter()
+            .find(|(rig, sockets, visible)| {
+                rig.owner == owner
+                    && rig.ready
+                    && rig.attached
+                    && **visible != Visibility::Hidden
+                    && &rig.weapon == weapon
+                    && rig.left == left
+                    && (sockets.flash.is_some()
+                        || sockets.alternate.is_some()
+                        || sockets.brass.is_some())
+            })
+            .map(|(_, sockets, _)| sockets)
+    }
 }
 
 #[derive(Component)]
@@ -291,7 +315,7 @@ fn bind_sockets(
     }
 }
 
-fn viewmodel_fx(
+pub(crate) fn viewmodel_fx(
     commands: &mut Commands,
     effect: &str,
     tag: Entity,
@@ -363,7 +387,7 @@ fn shots(
     mut events: MessageReader<Shot>,
     catalog: Res<Catalog>,
     game: Res<GameDefinition>,
-    rigs: Query<(&Rig, &Sockets, &Visibility)>,
+    rigs: ViewmodelSockets,
     poses: TransformHelper,
     platforms: ShotPlatforms,
     time: Res<Time<Fixed>>,
@@ -395,20 +419,7 @@ fn shots(
         if muzzle.is_none() && shell.is_none() && tracer.is_none() && shot.trail.is_none() {
             continue;
         }
-        let sockets = rigs
-            .iter()
-            .find(|(rig, sockets, visible)| {
-                rig.owner == shot.owner
-                    && rig.ready
-                    && rig.attached
-                    && **visible != Visibility::Hidden
-                    && rig.weapon == shot.view_weapon
-                    && rig.left == shot.left
-                    && (sockets.flash.is_some()
-                        || sockets.alternate.is_some()
-                        || sockets.brass.is_some())
-            })
-            .map(|(_, sockets, _)| sockets);
+        let sockets = rigs.get(shot.owner, &shot.view_weapon, shot.left);
         let flash = sockets.and_then(|sockets| {
             if effects.alternate_flash {
                 sockets.alternate.or(sockets.flash)
