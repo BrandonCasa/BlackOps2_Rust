@@ -1190,6 +1190,7 @@ pub(crate) fn lifecycle(
             &mut crate::combat_effects::Wounds,
             &crate::lures::LureTarget,
             Option<&ScriptRate>,
+            Has<crate::maps::OnVehicle>,
         ),
         (
             Without<Player>,
@@ -1239,6 +1240,7 @@ pub(crate) fn lifecycle(
         mut wounds,
         lure_target,
         rate,
+        on_vehicle,
     ) in &mut enemies
     {
         let dt = dt * ScriptRate::scale(rate);
@@ -1815,7 +1817,11 @@ pub(crate) fn lifecycle(
         }
         let refresh = zombie.navigation > 0.;
         zombie.navigation -= dt;
-        if zombie.navigation <= 0. {
+        if on_vehicle {
+            // The moving deck crosses world-space stairs, potholes and window links.
+            zombie.destination = target;
+            zombie.navigation = 0.;
+        } else if zombie.navigation <= 0. {
             zombie.navigation = 0.5;
             zombie.destination = if let Some(entrance) = &entrance {
                 navigation.entrance_destination(feet, entrance, &access) + Vec3::Y * half_height
@@ -1849,7 +1855,7 @@ pub(crate) fn lifecycle(
                 ) + Vec3::Y * half_height
             };
         }
-        let step = if ignored || zombie.action == EnemyAnimation::Attack {
+        let step = if on_vehicle || ignored || zombie.action == EnemyAnimation::Attack {
             None
         } else if let Some(entrance) = &entrance {
             navigation
@@ -2200,7 +2206,7 @@ pub(crate) fn lifecycle(
         transform.translation = result.position;
         zombie.velocity = result.projected_velocity;
         if moving {
-            if zombie.needs_reroute(before, transform.translation, dt) {
+            if !on_vehicle && zombie.needs_reroute(before, transform.translation, dt) {
                 zombie.destination = if let Some(entrance) = &entrance {
                     let next = navigation
                         .alternate_entrance(feet, entrance, &access)
