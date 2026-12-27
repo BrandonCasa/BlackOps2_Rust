@@ -132,12 +132,22 @@ fn covered(hit: RayIntersection) -> bool {
     let vertex = alpha.x + dot(alpha.yz - alpha.xx, hit.barycentrics);
     let uv = hit_uv(hit, id) * 64.0 - 0.5;
     let lo = vec2u(vec2i(floor(uv)) + 64) % vec2u(64);
-    let hi = (lo + 1u) % vec2u(64);
+    var taps: vec4f;
+    if all(lo < vec2u(63)) {
+        // Gather exactly at the four-texel corner. Keep the original bilinear weights.
+        let center = vec2f(tile.xy + lo + 1u) / vec2f(textureDimensions(atlas));
+        taps = textureGather(3, atlas, projected_sampler, center).wzxy;
+    } else {
+        // Wrap within this material, never across atlas tiles.
+        let hi = (lo + 1u) % vec2u(64);
+        taps = vec4f(textureLoad(atlas, tile.xy + lo, 0).a,
+            textureLoad(atlas, tile.xy + vec2u(hi.x, lo.y), 0).a,
+            textureLoad(atlas, tile.xy + vec2u(lo.x, hi.y), 0).a,
+            textureLoad(atlas, tile.xy + hi, 0).a);
+    }
     let f = fract(uv);
-    let a = mix(textureLoad(atlas, tile.xy + lo, 0).a,
-        textureLoad(atlas, tile.xy + vec2u(hi.x, lo.y), 0).a, f.x);
-    let b = mix(textureLoad(atlas, tile.xy + vec2u(lo.x, hi.y), 0).a,
-        textureLoad(atlas, tile.xy + hi, 0).a, f.x);
+    let a = mix(taps.x, taps.y, f.x);
+    let b = mix(taps.z, taps.w, f.x);
     let coverage = vertex * mix(a, b, f.y);
     return select(coverage >= 128.0 / 255.0, coverage > 0.0, tile.w == 1u);
 }
@@ -743,8 +753,34 @@ struct Estimate {
     valid: bool,
 }
 
+struct GatherTap {
+    normal: vec4f,
+    diffuse_depth: vec4f,
+    spec_distance: vec4f,
+}
+
+var<workgroup> incident_tile: array<GatherTap, 49>;
+
+fn stage_incident(gid: vec2u, shift: vec2u, size: vec2u) -> vec2i {
+    // An 8x8 group spans four half-resolution samples (five on odd shifts).
+    // Include a one-sample border so the 3x3 gather can stay within this tile.
+    let base = vec2i(gid / 8u * 4u) - vec2i((shift + 1u) / 2u) - 1;
+    let lane = (gid.y % 8u) * 8u + gid.x % 8u;
+    if lane < 49u {
+        let dims = (size + 1u) / 2u;
+        let uv = base + vec2i(vec2u(lane % 7u, lane / 7u));
+        let q = vec2u(clamp(uv, vec2i(0), vec2i(dims) - 1));
+        let s = samples[q.y * dims.x + q.x];
+        let br = unpack2x16float(s.diffuse_b_spec_r);
+        incident_tile[lane] = GatherTap(unpack4x8snorm(s.normal),
+            vec4f(unpack2x16float(s.diffuse_rg), br.x, s.depth),
+            vec4f(br.y, unpack2x16float(s.spec_gb), s.distance));
+    }
+    return base;
+}
+
 fn gather(pixel: vec2u, size: vec2u, depth_z: f32, n: vec3f, roughness: f32,
-    diffuse: vec3f, water: bool) -> Estimate {
+    diffuse: vec3f, water: bool, tile_base: vec2i) -> Estimate {
     let dims = (size + 1u) / 2u;
     let center = (vec2f(pixel) - vec2f(phase())) * 0.5;
     let corner = vec2i(pixel / 2u);
@@ -753,20 +789,20 @@ fn gather(pixel: vec2u, size: vec2u, depth_z: f32, n: vec3f, roughness: f32,
     var weights = vec2f(0);
     var dist = vec2f(0);
     for (var i = 0u; i < 9u; i++) {
-        let q = clamp(corner + vec2i(vec2u(i % 3u, i / 3u)) - 1, vec2i(0), vec2i(dims) - 1);
-        let sample = samples[u32(q.y) * dims.x + u32(q.x)];
-        let nr = unpack4x8snorm(sample.normal);
-        let delta = vec2f(q) - center;
-        let dz = abs(depth_z - sample.depth) / max(0.005, abs(depth_z) * 0.018);
+        let tap = corner + vec2i(vec2u(i % 3u, i / 3u)) - 1;
+        let offset = vec2u(tap - tile_base);
+        let sample = incident_tile[offset.y * 7u + offset.x];
+        let nr = sample.normal;
+        let delta = vec2f(clamp(tap, vec2i(0), vec2i(dims) - 1)) - center;
+        let dz = abs(depth_z - sample.diffuse_depth.w) / max(0.005, abs(depth_z) * 0.018);
         let dn = saturate(dot(n, nr.xyz));
         let spatial = exp2(-1.5 * dot(delta, delta));
         let w = select(0.0, spatial, water == (abs(nr.w) < 0.0625)) * saturate(1.0 - dz) * saturate(2.5 * dn - 1.5);
         let g = w * saturate(1.0 - abs(abs(nr.w) - roughness) * 4.0)
             * saturate(1.0 - (1.0 - dn) * (16.0 - 14.0 * roughness));
-        let br = unpack2x16float(sample.diffuse_b_spec_r);
-        light += vec3f(unpack2x16float(sample.diffuse_rg), br.x) * w;
-        refl += vec3f(br.y, unpack2x16float(sample.spec_gb)) * g;
-        if sample.distance > 0.0 { dist += vec2f(sample.distance, 1) * g; }
+        light += sample.diffuse_depth.rgb * w;
+        refl += sample.spec_distance.rgb * g;
+        if sample.spec_distance.w > 0.0 { dist += vec2f(sample.spec_distance.w, 1) * g; }
         weights += vec2f(w, g);
     }
     let inv = 1.0 / max(weights, vec2f(1e-5));
@@ -899,7 +935,11 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let receiver = select(1.0, -1.0, z > 63.0 / 64.0) / world.w;
     var visibility = mask;
     var key = 0u;
-    if !rr {
+    let tile_base = stage_incident(gid.xy, shift, size);
+    if rr {
+        workgroupBarrier();
+    } else {
+        // filtered_shadow already synchronizes the group.
         key = (signature(lights.first) ^ (signature(lights.second) >> 3u)
             ^ (signature(lights.spare) >> 7u)) & 65535u;
         visibility = filtered_shadow(vec2i(gid.xy % 8u), select(0.0, receiver, shade), n, key, mask, old);
@@ -920,7 +960,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
     let local = lights.first.rgb * visibility.y + lights.second.rgb * visibility.z + lights.spare.rgb * visibility.w;
     let direct = diffuse * (sun + local) + sun * sun_specular(v, n, roughness, f0);
     let exposure = view.sun_direction.w;
-    let path = gather(pixel, size, receiver, n, roughness, diffuse, water);
+    let path = gather(pixel, size, receiver, n, roughness, diffuse, water, tile_base);
     var indirect = path.radiance * (attenuation * exposure);
     if rr {
         // RR owns temporal accumulation. dlss_inputs only reads the shaded roughness.
