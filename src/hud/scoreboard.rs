@@ -429,7 +429,12 @@ fn update(
             Field::Headshots => session.headshots.to_string(),
             Field::GameOver => {
                 if **state == GameState::GameOver {
-                    format!("GAME OVER\nYou Survived {} Rounds", session.round)
+                    let unit = if session.round == 1 {
+                        "Round"
+                    } else {
+                        "Rounds"
+                    };
+                    format!("GAME OVER\nYou Survived {} {unit}", session.round)
                 } else {
                     String::new()
                 }
