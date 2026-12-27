@@ -156,7 +156,6 @@ impl Catwalk {
 pub(super) struct Layout {
     catwalk: Option<Catwalk>,
     chute: Option<Volume>,
-    slide_sound: Option<Entity>,
     shaking: Option<f32>,
     pub(super) fallen: bool,
     pub(super) breaches: u8,
@@ -584,7 +583,7 @@ fn catch_ledge(
 
 fn chute(
     mut commands: Commands,
-    mut layout: ResMut<Layout>,
+    layout: Res<Layout>,
     mut players: Query<
         (
             Entity,
@@ -608,8 +607,8 @@ fn chute(
     let source = SoundSource::attached(id);
     if inside {
         audio::emit(&mut commands, "zmb_slide_start", source);
-        layout.slide_sound = Some(audio::emit_loop(&mut commands, "zmb_slide_loop", source));
-    } else if let Some(sound) = layout.slide_sound.take() {
+        terrain.slide_sound = Some(audio::emit_loop(&mut commands, "zmb_slide_loop", source));
+    } else if let Some(sound) = terrain.slide_sound.take() {
         audio::fade_out(&mut commands, sound, 0.1);
         audio::emit(&mut commands, "zmb_slide_end", source);
     }
