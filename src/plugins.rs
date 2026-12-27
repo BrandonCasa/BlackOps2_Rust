@@ -1,105 +1,101 @@
-//! Game services, Zombies rules and the selected map are composed at startup.
-//! Each group registers plugins once. System sets still determine tick order.
+//! Each group registers its plugins once. System sets still determine tick order.
+
+use crate::{GameState, gameplay::GameStep, rounds};
 use bevy::{app::PluginGroupBuilder, prelude::*};
 
-pub(crate) struct GamePlugins;
-
-impl PluginGroup for GamePlugins {
-    fn build(self) -> PluginGroupBuilder {
-        PluginGroupBuilder::start::<Self>()
-            .add(crate::animation::GameAnimationPlugin)
-            .add(crate::assets::GameAssetsPlugin)
-            .add(crate::input::GameInputPlugin)
-            .add(crate::rendering::GameRenderingPlugin)
-            .add(crate::player::PlayerPlugin)
-            .add(crate::gameplay::GameplayPlugin)
-            .add(crate::cheats::CheatPlugin)
-            .add(crate::damage::DamagePlugin)
-            .add(crate::session::SessionPlugin)
-            .add(crate::frontend::FrontendPlugin)
-            .add(crate::combat_effects::CombatEffectsPlugin)
-            .add(crate::navigation::NavigationPlugin)
-            .add(crate::audio::GameAudioPlugin)
-            .add(crate::player_health::PlayerHealthPlugin)
-            .add(crate::hit_regions::HitRegionsPlugin)
-            .add(crate::equipment::EquipmentPlugin)
-            .add(crate::interactions::InteractionPlugin)
-            .add(crate::presentation::PresentationPlugin)
-            .add(crate::hud::HudPlugin)
-            .add(crate::native_fx::NativeFxPlugin)
-            .add(crate::actions::ActionPlugin)
+macro_rules! group {
+    ($name:ident, $($plugin:path),+) => {
+        pub(crate) struct $name;
+        impl PluginGroup for $name {
+            fn build(self) -> PluginGroupBuilder {
+                PluginGroupBuilder::start::<Self>()$(.add($plugin))+
+            }
+        }
     }
 }
 
-pub(crate) struct ZombiesPlugins;
+group!(
+    GamePlugins,
+    crate::animation::GameAnimationPlugin,
+    crate::assets::GameAssetsPlugin,
+    crate::input::GameInputPlugin,
+    crate::rendering::GameRenderingPlugin,
+    crate::player::PlayerPlugin,
+    crate::gameplay::GameplayPlugin,
+    crate::cheats::CheatPlugin,
+    crate::damage::DamagePlugin,
+    crate::session::SessionPlugin,
+    crate::frontend::FrontendPlugin,
+    crate::combat_effects::CombatEffectsPlugin,
+    crate::navigation::NavigationPlugin,
+    crate::audio::GameAudioPlugin,
+    crate::player_health::PlayerHealthPlugin,
+    crate::hit_regions::HitRegionsPlugin,
+    crate::equipment::EquipmentPlugin,
+    crate::interactions::InteractionPlugin,
+    crate::presentation::PresentationPlugin,
+    crate::hud::HudPlugin,
+    crate::native_fx::NativeFxPlugin,
+    crate::actions::ActionPlugin
+);
 
-impl PluginGroup for ZombiesPlugins {
-    fn build(self) -> PluginGroupBuilder {
-        PluginGroupBuilder::start::<Self>()
-            .add(RoundPlugin)
-            .add(crate::solo_revive::SoloRevivePlugin)
-            .add(crate::perks::PerkPlugin)
-            .add(crate::perk_effects::PerkEffectsPlugin)
-            .add(crate::access::AccessPlugin)
-            .add(crate::barriers::BarrierPlugin)
-            .add(crate::enemies::EnemyPlugin)
-            .add(crate::powerups::PowerupPlugin)
-            .add(crate::stations::StationPlugin)
-    }
-}
+group!(
+    ZombiesPlugins,
+    RoundPlugin,
+    crate::solo_revive::SoloRevivePlugin,
+    crate::perks::PerkPlugin,
+    crate::perk_effects::PerkEffectsPlugin,
+    crate::access::AccessPlugin,
+    crate::barriers::BarrierPlugin,
+    crate::enemies::EnemyPlugin,
+    crate::powerups::PowerupPlugin,
+    crate::stations::StationPlugin
+);
 
-pub(crate) struct OriginsPlugins;
-
-impl PluginGroup for OriginsPlugins {
-    fn build(self) -> PluginGroupBuilder {
-        PluginGroupBuilder::start::<Self>()
-            .add(crate::crafting::CraftingPlugin)
-            .add(crate::buildables::BuildablePlugin)
-            .add(crate::environment::EnvironmentPlugin)
-            .add(crate::generators::GeneratorPlugin)
-            .add(crate::quests::QuestPlugin)
-            .add(crate::tank::TankPlugin)
-            .add(crate::panzer::PanzerPlugin)
-            .add(crate::side_rewards::SideRewardPlugin)
-            .add(crate::side_secrets::SecretPlugin)
-            .add(crate::achievements::AchievementPlugin)
-            .add(crate::portals::PortalPlugin)
-            .add(crate::robots::RobotPlugin)
-            .add(crate::rituals::RitualPlugin)
-            .add(crate::staff_fields::StaffFieldsPlugin)
-            .add(crate::chamber::ChamberPlugin)
-            .add(crate::staff_puzzles::StaffPuzzlePlugin)
-            .add(crate::staff_upgrades::StaffUpgradePlugin)
-            .add(crate::tablets::TabletPlugin)
-            .add(crate::main_quest::MainQuestPlugin)
-            .add(crate::quest_recovery::RecoveryPlugin)
-            .add(crate::finale::FinalePlugin)
-            .add(crate::cinematics::CinematicPlugin)
-    }
-}
+group!(
+    OriginsPlugins,
+    crate::crafting::CraftingPlugin,
+    crate::buildables::BuildablePlugin,
+    crate::environment::EnvironmentPlugin,
+    crate::generators::GeneratorPlugin,
+    crate::quests::QuestPlugin,
+    crate::tank::TankPlugin,
+    crate::panzer::PanzerPlugin,
+    crate::side_rewards::SideRewardPlugin,
+    crate::side_secrets::SecretPlugin,
+    crate::achievements::AchievementPlugin,
+    crate::portals::PortalPlugin,
+    crate::robots::RobotPlugin,
+    crate::rituals::RitualPlugin,
+    crate::staff_fields::StaffFieldsPlugin,
+    crate::chamber::ChamberPlugin,
+    crate::staff_puzzles::StaffPuzzlePlugin,
+    crate::staff_upgrades::StaffUpgradePlugin,
+    crate::tablets::TabletPlugin,
+    crate::main_quest::MainQuestPlugin,
+    crate::quest_recovery::RecoveryPlugin,
+    crate::finale::FinalePlugin,
+    crate::cinematics::CinematicPlugin
+);
 
 struct RoundPlugin;
-
 impl Plugin for RoundPlugin {
     fn build(&self, app: &mut App) {
-        use crate::{GameState, gameplay::GameStep};
-        app.add_message::<crate::rounds::RoundStarted>()
-            .add_message::<crate::rounds::RoundEnding>()
-            .init_resource::<crate::rounds::Population>()
-            .init_resource::<crate::rounds::RoundEvidence>()
-            .add_systems(
-                FixedUpdate,
-                (
-                    crate::rounds::advance
-                        .in_set(GameStep::Rounds)
-                        .run_if(crate::maps::rounds_active)
-                        .run_if(crate::cheats::rounds_active),
-                    crate::economy::record_downs
-                        .after(GameStep::PlayerLife)
-                        .before(GameStep::Rewards),
-                )
-                    .run_if(in_state(GameState::Playing)),
-            );
+        let tick = rounds::advance
+            .in_set(GameStep::Rounds)
+            .run_if(crate::maps::rounds_active)
+            .run_if(crate::cheats::rounds_active);
+        let stats = crate::economy::record_downs
+            .after(GameStep::PlayerLife)
+            .before(GameStep::Rewards);
+        app.add_message::<rounds::RoundStarted>()
+            .add_message::<rounds::RoundEnding>();
+        app.init_resource::<rounds::Population>()
+            .init_resource::<rounds::RoundEvidence>();
+        app.add_systems(
+            FixedUpdate,
+            (tick, stats).run_if(in_state(GameState::Playing)),
+        );
     }
 }
 

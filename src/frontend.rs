@@ -1,11 +1,15 @@
-use crate::GameState;
-use crate::hud::native::{self, Canvas, NativeText, rect};
-use bevy::picking::{events::PointerPress, hover::Hovered, pointer::PointerButton};
-use bevy::prelude::*;
-use bevy::ui_widgets::Button as UiButton;
-
+use crate::{
+    GameState,
+    hud::native::{self, NativeText, rect},
+    rounds::{Gait, RoundProfile},
+};
+use bevy::{
+    picking::{events::PointerPress, hover::Hovered, pointer::PointerButton},
+    prelude::*,
+    ui_widgets::Button,
+};
 #[derive(
-    Resource, Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+    Resource, Default, Debug, Clone, Copy, Eq, PartialEq, serde::Deserialize, serde::Serialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Difficulty {
@@ -16,42 +20,36 @@ pub enum Difficulty {
 
 impl Difficulty {
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Original => "Original",
-            Self::Easy => "Easy",
+        if self.quests_enabled() {
+            "Original"
+        } else {
+            "Easy"
         }
     }
-
     pub fn quests_enabled(self) -> bool {
-        self == Self::Original
+        matches!(self, Self::Original)
     }
-
-    pub fn gait(
-        self,
-        profile: &crate::rounds::RoundProfile,
-        round: u32,
-        random: u32,
-    ) -> crate::rounds::Gait {
-        if self == Self::Original {
-            return profile.gait(round, random);
+    fn heading(self) -> String {
+        format!("ZOMBIES\nORIGINS - {}", self.label().to_uppercase())
+    }
+    pub fn gait(self, p: &RoundProfile, round: u32, random: u32) -> Gait {
+        if self.quests_enabled() {
+            return p.gait(round, random);
         }
-        let base = if round <= 1 {
-            1
-        } else {
-            round.saturating_sub(1).clamp(1, 255) * 2
+        let base = match round {
+            0 | 1 => 1,
+            _ => 2 * (round - 1).min(255),
         };
-        let roll = base.saturating_add(random % profile.speed_random_band);
-        if roll <= profile.gait_thresholds[0] {
-            crate::rounds::Gait::Walk
-        } else if roll <= profile.gait_thresholds[1] {
-            crate::rounds::Gait::Run
-        } else {
-            crate::rounds::Gait::Sprint
+        let speed = base.saturating_add(random % p.speed_random_band);
+        match speed {
+            x if x <= p.gait_thresholds[0] => Gait::Walk,
+            x if x <= p.gait_thresholds[1] => Gait::Run,
+            _ => Gait::Sprint,
         }
     }
 }
 
-#[derive(Message, Clone, Copy)]
+#[derive(Copy, Clone, Message)]
 pub enum FrontendAction {
     StartSolo,
     SelectDifficulty(Difficulty),
@@ -59,270 +57,232 @@ pub enum FrontendAction {
     MainMenu,
     Exit,
 }
-
+use FrontendAction::*;
 #[derive(Component)]
-struct FrontendRoot;
-
+struct Screen;
 #[derive(Component)]
-struct FrontendButton(FrontendAction, usize);
-
-#[derive(Resource, Default)]
-struct FrontendSelection(usize);
-
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Heading;
+#[derive(Component)]
+struct Entry(usize, FrontendAction);
+#[derive(Default, Resource)]
+struct Focus(usize);
+#[derive(Clone, Copy, Debug, SystemSet, Hash, Eq, PartialEq)]
 pub(crate) struct ApplyFrontendActions;
-
 pub struct FrontendPlugin;
-
 impl Plugin for FrontendPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            crate::session::SessionTeardown,
-            crate::session::clear::<FrontendAction>,
-        );
-        app.init_resource::<Difficulty>()
-            .init_resource::<FrontendSelection>()
-            .add_message::<FrontendAction>()
-            .add_observer(buttons)
+        app.add_message::<FrontendAction>()
+            .init_resource::<Focus>()
+            .init_resource::<Difficulty>()
+            .add_observer(click)
+            .add_systems(
+                crate::session::SessionTeardown,
+                crate::session::clear::<FrontendAction>,
+            )
             .add_systems(
                 Update,
-                (
-                    shortcuts,
-                    apply_actions.in_set(ApplyFrontendActions),
-                    selection,
-                )
-                    .chain(),
-            )
-            .add_systems(OnEnter(GameState::MainMenu), show)
-            .add_systems(OnEnter(GameState::GameOver), show)
-            .add_systems(OnEnter(GameState::Ending), show)
-            .add_systems(OnExit(GameState::MainMenu), hide)
-            .add_systems(OnExit(GameState::GameOver), hide)
-            .add_systems(OnExit(GameState::Ending), hide);
+                (keyboard, dispatch.in_set(ApplyFrontendActions), highlight).chain(),
+            );
+        for s in [GameState::MainMenu, GameState::GameOver, GameState::Ending] {
+            app.add_systems(OnEnter(s.clone()), draw)
+                .add_systems(OnExit(s), hide);
+        }
     }
 }
 
-fn show(
-    mut commands: Commands,
-    state: Res<State<GameState>>,
-    difficulty: Res<Difficulty>,
+fn hide(mut cmd: Commands, q: Query<Entity, With<Screen>>) {
+    for id in &q {
+        cmd.entity(id).despawn();
+    }
+}
+
+fn draw(
+    mut cmd: Commands,
     cameras: Query<Entity, With<crate::rendering::display::GameUiCamera>>,
-    game: Option<Res<crate::assets::GameDefinition>>,
+    s: Res<State<GameState>>,
+    d: Res<Difficulty>,
+    mut focus: ResMut<Focus>,
     server: Res<AssetServer>,
-    mut selected: ResMut<FrontendSelection>,
+    game: Option<Res<crate::assets::GameDefinition>>,
 ) {
-    let Ok(camera) = cameras.single() else { return };
-    selected.0 = 0;
-    let rows = match **state {
-        GameState::MainMenu => vec![
-            ("Start solo", FrontendAction::StartSolo),
+    let Ok(cam) = cameras.single() else { return };
+    focus.0 = 0;
+    let main = **s == GameState::MainMenu;
+    let rows: &[(&str, FrontendAction)] = match **s {
+        GameState::MainMenu => &[
+            ("START SOLO", StartSolo),
             (
-                "Original difficulty",
-                FrontendAction::SelectDifficulty(Difficulty::Original),
+                "ORIGINAL DIFFICULTY",
+                SelectDifficulty(Difficulty::Original),
             ),
-            (
-                "Easy difficulty",
-                FrontendAction::SelectDifficulty(Difficulty::Easy),
-            ),
-            ("Exit application", FrontendAction::Exit),
+            ("EASY DIFFICULTY", SelectDifficulty(Difficulty::Easy)),
+            ("EXIT APPLICATION", Exit),
         ],
-        GameState::GameOver => vec![
-            ("Restart", FrontendAction::Restart),
-            ("Quit to menu", FrontendAction::MainMenu),
-            ("Exit application", FrontendAction::Exit),
+        GameState::GameOver => &[
+            ("RESTART", Restart),
+            ("QUIT TO MENU", MainMenu),
+            ("EXIT APPLICATION", Exit),
         ],
         _ => return,
     };
-    commands
+    let bg = if main {
+        Color::linear_rgb(0.015, 0.015, 0.015)
+    } else {
+        Color::NONE
+    };
+    let root = cmd
         .spawn((
-            FrontendRoot,
-            Canvas,
+            Screen,
+            native::Canvas,
+            UiTargetCamera(cam),
             UiTransform::default(),
-            UiTargetCamera(camera),
             GlobalZIndex(110),
+            BackgroundColor(bg),
             rect(0., 0., 1280., 720.),
-            BackgroundColor(if **state == GameState::GameOver {
-                Color::NONE
-            } else {
-                Color::linear_rgb(0.015, 0.015, 0.015)
-            }),
         ))
-        .with_children(|parent| {
-            if !matches!(**state, GameState::GameOver) {
-                if let Some(game) = &game
-                    && game
-                        .content
-                        .ui_assets
-                        .iter()
-                        .any(|asset| asset.id.0 == "ui.menu_zm_map_tomb")
-                {
-                    parent.spawn((
-                        native::image(game, &server, "menu_zm_map_tomb"),
-                        rect(665., 86., 430., 530.),
-                    ));
-                }
-                parent.spawn((
-                    NativeText::new(
-                        format!("ZOMBIES\nORIGINS - {}", difficulty.label().to_uppercase()),
-                        42.,
-                    ),
-                    FrontendRootTitle,
-                    rect(110., 92., 560., 120.),
-                ));
-            }
-            let y = if matches!(**state, GameState::GameOver) {
-                558.
-            } else {
-                264.
-            };
-            for (index, (label, action)) in rows.into_iter().enumerate() {
-                parent
-                    .spawn((
-                        UiButton,
-                        Hovered::default(),
-                        FrontendButton(action, index),
-                        rect(110., y + index as f32 * 38., 480., 34.),
-                        BackgroundColor(Color::NONE),
-                    ))
-                    .with_children(|button| {
-                        button.spawn((
-                            NativeText::new(label.to_uppercase(), 27.),
-                            rect(10., 0., 460., 34.),
-                        ));
-                    });
-            }
-            parent.spawn((
-                NativeText::new(
-                    "ENTER  Select       ESC  Back       Arrow Keys  Navigate",
-                    18.,
-                ),
-                rect(110., 690., 900., 26.),
+        .id();
+    if main {
+        if let Some(g) = game
+            && g.content
+                .ui_assets
+                .iter()
+                .any(|x| x.id.0 == "ui.menu_zm_map_tomb")
+        {
+            cmd.spawn((
+                ChildOf(root),
+                native::image(&g, &server, "menu_zm_map_tomb"),
+                rect(665., 86., 430., 530.),
             ));
-        });
-}
-
-fn hide(mut commands: Commands, roots: Query<Entity, With<FrontendRoot>>) {
-    for root in &roots {
-        commands.entity(root).despawn();
+        }
+        cmd.spawn((
+            ChildOf(root),
+            Heading,
+            rect(110., 92., 560., 120.),
+            NativeText::new(d.heading(), 42.),
+        ));
     }
+    let y = if main { 264. } else { 558. };
+    for (i, &(name, a)) in rows.iter().enumerate() {
+        let row = cmd
+            .spawn((
+                ChildOf(root),
+                Button,
+                Entry(i, a),
+                Hovered::default(),
+                BackgroundColor(Color::NONE),
+                rect(110., y + 38. * i as f32, 480., 34.),
+            ))
+            .id();
+        cmd.spawn((
+            ChildOf(row),
+            rect(10., 0., 460., 34.),
+            NativeText::new(name, 27.),
+        ));
+    }
+    cmd.spawn((
+        ChildOf(root),
+        rect(110., 690., 900., 26.),
+        NativeText::new(
+            "ENTER  Select       ESC  Back       Arrow Keys  Navigate",
+            18.,
+        ),
+    ));
 }
 
-fn buttons(
-    event: On<PointerPress>,
-    buttons: Query<&FrontendButton>,
-    mut actions: MessageWriter<FrontendAction>,
-    mut selected: ResMut<FrontendSelection>,
+fn click(
+    e: On<PointerPress>,
+    q: Query<&Entry>,
+    mut f: ResMut<Focus>,
+    mut send: MessageWriter<FrontendAction>,
 ) {
-    if event.button == PointerButton::Primary
-        && let Ok(button) = buttons.get(event.entity)
-    {
-        selected.0 = button.1;
-        actions.write(button.0);
+    if e.button != PointerButton::Primary {
+        return;
+    }
+    if let Ok(row) = q.get(e.entity) {
+        f.0 = row.0;
+        send.write(row.1);
     }
 }
 
-fn shortcuts(
-    keys: Res<ButtonInput<KeyCode>>,
-    state: Res<State<GameState>>,
-    mut actions: MessageWriter<FrontendAction>,
-    mut selected: ResMut<FrontendSelection>,
-    buttons: Query<&FrontendButton>,
+fn highlight(mut f: ResMut<Focus>, mut q: Query<(&Entry, Ref<Hovered>, &mut BackgroundColor)>) {
+    for (row, h, _) in &q {
+        if h.0 && h.is_changed() {
+            f.0 = row.0
+        }
+    }
+    for (row, _, mut bg) in &mut q {
+        bg.0 = if f.0 != row.0 {
+            Color::NONE
+        } else {
+            Color::linear_rgba(0.85, 0.3, 0.02, 0.8)
+        }
+    }
+}
+
+fn keyboard(
+    k: Res<ButtonInput<KeyCode>>,
+    mut f: ResMut<Focus>,
+    q: Query<&Entry>,
+    s: Res<State<GameState>>,
+    mut send: MessageWriter<FrontendAction>,
 ) {
-    if keys.just_pressed(KeyCode::ArrowUp) && !buttons.is_empty() {
-        selected.0 = (selected.0 + buttons.iter().count() - 1) % buttons.iter().count();
+    use KeyCode::*;
+    let n = q.iter().count();
+    if n > 0 {
+        f.0 = (f.0 + n + k.just_pressed(ArrowDown) as usize - k.just_pressed(ArrowUp) as usize) % n
     }
-    if keys.just_pressed(KeyCode::ArrowDown) && !buttons.is_empty() {
-        selected.0 = (selected.0 + 1) % buttons.iter().count();
-    }
-    let chosen = buttons
-        .iter()
-        .find(|button| button.1 == selected.0)
-        .map(|button| button.0);
-    match **state {
+    let chosen = q.iter().find(|r| r.0 == f.0).map(|r| r.1);
+    let mut press = |key, a| {
+        if k.just_pressed(key) {
+            send.write(a);
+        }
+    };
+    match **s {
         GameState::MainMenu => {
-            if keys.just_pressed(KeyCode::Enter) {
-                actions.write(chosen.unwrap_or(FrontendAction::StartSolo));
-            }
-            if keys.just_pressed(KeyCode::Digit1) {
-                actions.write(FrontendAction::SelectDifficulty(Difficulty::Original));
-            }
-            if keys.just_pressed(KeyCode::Digit2) {
-                actions.write(FrontendAction::SelectDifficulty(Difficulty::Easy));
-            }
-            if keys.just_pressed(KeyCode::Escape) {
-                actions.write(FrontendAction::Exit);
-            }
+            press(Enter, chosen.unwrap_or(StartSolo));
+            press(Digit1, SelectDifficulty(Difficulty::Original));
+            press(Digit2, SelectDifficulty(Difficulty::Easy));
+            press(Escape, Exit);
         }
         GameState::GameOver => {
-            if keys.just_pressed(KeyCode::Enter)
-                && let Some(action) = chosen
-            {
-                actions.write(action);
+            if let Some(a) = chosen {
+                press(Enter, a)
             }
-            if keys.just_pressed(KeyCode::Escape) {
-                actions.write(FrontendAction::MainMenu);
-            }
+            press(Escape, MainMenu)
         }
-        _ => {}
+        _ => (),
     }
 }
 
-fn apply_actions(
-    mut commands: Commands,
-    mut actions: MessageReader<FrontendAction>,
-    mut difficulty: ResMut<Difficulty>,
-    state: Res<State<GameState>>,
+fn dispatch(
+    mut cmd: Commands,
+    mut events: MessageReader<FrontendAction>,
+    s: Res<State<GameState>>,
     mut next: ResMut<NextState<GameState>>,
+    mut d: ResMut<Difficulty>,
+    mut q: Query<&mut NativeText, With<Heading>>,
     mut exit: MessageWriter<AppExit>,
-    mut title: Query<&mut NativeText, With<FrontendRootTitle>>,
 ) {
-    for action in actions.read() {
-        match *action {
-            FrontendAction::SelectDifficulty(value) if **state == GameState::MainMenu => {
-                *difficulty = value;
-                for mut text in &mut title {
-                    text.value = format!("ZOMBIES\nORIGINS - {}", value.label().to_uppercase());
+    for &a in events.read() {
+        match (s.get(), a) {
+            (GameState::MainMenu, SelectDifficulty(v)) => {
+                *d = v;
+                for mut t in &mut q {
+                    t.value = v.heading()
                 }
             }
-            FrontendAction::StartSolo if **state == GameState::MainMenu => {
-                next.set(GameState::StartingSession);
+            (GameState::MainMenu, StartSolo)
+            | (GameState::Paused | GameState::GameOver, Restart) => {
+                next.set(GameState::StartingSession)
             }
-            FrontendAction::Restart
-                if matches!(**state, GameState::Paused | GameState::GameOver) =>
-            {
-                next.set(GameState::StartingSession);
+            (GameState::Paused | GameState::GameOver, MainMenu) => {
+                cmd.queue(crate::session::teardown);
+                next.set(GameState::MainMenu)
             }
-            FrontendAction::MainMenu
-                if matches!(**state, GameState::Paused | GameState::GameOver) =>
-            {
-                commands.queue(crate::session::teardown);
-                next.set(GameState::MainMenu);
-            }
-            FrontendAction::Exit => {
+            (_, Exit) => {
                 exit.write(AppExit::Success);
             }
-            _ => {}
+            _ => (),
         }
-    }
-}
-
-#[derive(Component)]
-struct FrontendRootTitle;
-
-fn selection(
-    mut selected: ResMut<FrontendSelection>,
-    mut buttons: Query<(&FrontendButton, Ref<Hovered>, &mut BackgroundColor)>,
-) {
-    for (button, hovered, _) in &buttons {
-        if hovered.is_changed() && hovered.0 {
-            selected.0 = button.1;
-        }
-    }
-    for (button, _, mut background) in &mut buttons {
-        background.0 = if button.1 == selected.0 {
-            Color::linear_rgba(0.85, 0.3, 0.02, 0.8)
-        } else {
-            Color::NONE
-        };
     }
 }

@@ -1,11 +1,12 @@
 use crate::{
+    environment,
     life::{LifeState, Vitality},
     player::Player,
-    weapons::HitRegion,
+    weapons::HitRegion as R,
 };
 use avian3d::prelude::*;
-use bevy::prelude::*;
-use std::{collections::BTreeSet, sync::OnceLock};
+use bevy::{math::Affine3A, prelude::*};
+use std::sync::OnceLock;
 
 #[derive(Component)]
 pub(crate) struct SkeletalReady;
@@ -17,202 +18,209 @@ pub(crate) struct HitRig {
 }
 pub(crate) struct HitBinding {
     pub id: String,
-    pub region: HitRegion,
+    pub region: R,
     pub joint: Entity,
     pub bounds: [[f32; 3]; 2],
     pub sphere: [f32; 4],
 }
-struct NativeVolume {
-    bone: bevy::math::Affine3A,
-    bounds: [Vec3; 2],
-    sphere: [f32; 4],
+struct JointBox {
+    frame: Affine3A,
+    lo: Vec3,
+    hi: Vec3,
+    center: Vec3,
+    r2: f32,
 }
 pub struct HitVolume {
     pub id: String,
-    pub region: HitRegion,
+    pub region: R,
     pub start: Vec3,
     pub end: Vec3,
-    shape: OnceLock<Collider>,
-    native: Option<NativeVolume>,
+    geometry: OnceLock<Collider>,
+    joint: Option<JointBox>,
 }
-impl HitVolume {
-    fn shape(&self) -> &Collider {
-        self.shape.get_or_init(|| {
-            let native = self.native.as_ref().expect("unbound hit volume");
-            let (scale, rotation, _) = native.bone.to_scale_rotation_translation();
-            let extent = (native.bounds[1] - native.bounds[0]) * scale.abs();
-            Collider::compound(vec![(
-                self.start,
-                rotation,
-                Collider::cuboid(extent.x, extent.y, extent.z),
-            )])
-        })
-    }
-}
-#[derive(Component, Default)]
+
+#[derive(Default, Component)]
 pub struct Hitboxes {
-    pub disabled: Vec<HitRegion>,
+    pub disabled: Vec<R>,
     pub volumes: Vec<HitVolume>,
 }
-#[derive(Clone, Copy)]
+
+#[derive(Copy, Clone)]
 pub struct RegionHit {
-    pub region: HitRegion,
+    pub region: R,
     pub distance: f32,
     pub point: Vec3,
 }
-#[derive(Clone, Copy)]
+
+#[derive(Copy, Clone)]
 pub struct ActorHit {
     pub target: Entity,
     pub hit: RegionHit,
 }
-impl Hitboxes {
-    pub fn humanoid(height: f32, radius: f32) -> Self {
-        let volumes = [
-            (HitRegion::Head, height * 0.35, height * 0.4, radius * 0.6),
-            (HitRegion::Torso, -height * 0.12, height * 0.2, radius),
-            (HitRegion::Leg, -height * 0.4, -height * 0.2, radius * 0.65),
-            (HitRegion::Arm, height * 0.1, height * 0.25, radius * 0.5),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (region, a, b, radius))| {
-            let x = if region == HitRegion::Arm {
-                radius * 2.
-            } else {
-                0.
-            };
-            let start = Vec3::new(x, a, 0.);
-            let end = Vec3::new(x, b, 0.);
-            HitVolume {
-                id: format!("body.{index}"),
-                region,
-                start,
-                end,
-                shape: Collider::capsule_endpoints(radius, start, end).into(),
-                native: None,
+
+impl JointBox {
+    fn intersect(&self, pose: &Transform, from: Vec3, dir: Vec3, len: f32) -> Option<f32> {
+        let world = pose.compute_affine();
+        let local = (world * self.frame).inverse();
+        let p = local.transform_point3(from);
+        let d = local.transform_vector3(dir) * len;
+        let norm = d.length_squared();
+        if norm == 0. {
+            return None;
+        }
+        let t = ((self.center - p).dot(d) / norm).clamp(0., 1.);
+        if (p + d * t).distance_squared(self.center) >= self.r2 {
+            return None;
+        }
+        let contains = |q: Vec3| q.cmpge(self.lo).all() && q.cmple(self.hi).all();
+        if contains(p) {
+            if !contains(p + d) {
+                return None;
             }
-        })
-        .collect();
-        Self {
-            volumes,
-            disabled: Vec::new(),
+            let inv = world.inverse();
+            return (inv
+                .transform_point3(from)
+                .xz()
+                .dot(inv.transform_vector3(dir).xz())
+                < 0.)
+                .then_some(0.);
         }
+        let mut first = 0f32;
+        let mut last = 1f32;
+        for i in 0..3 {
+            let a = self.lo[i] - p[i];
+            let b = self.hi[i] - p[i];
+            if d[i] == 0. {
+                if a > 0. || b < 0. {
+                    return None;
+                }
+                continue;
+            }
+            let (near, far) = if d[i] > 0. { (a, b) } else { (b, a) };
+            first = first.max(near / d[i]);
+            last = last.min(far / d[i]);
+            if first >= last {
+                return None;
+            }
+        }
+        Some(first * len)
     }
-    pub fn panzer() -> Self {
-        let mut boxes = Self::humanoid(2.4, 0.5);
-        boxes.volumes.retain(|v| v.region != HitRegion::Arm);
-        for (region, x) in [(HitRegion::LeftArm, 0.6), (HitRegion::RightArm, -0.6)] {
-            let start = Vec3::new(x, 0.25, 0.);
-            let end = Vec3::new(x, 0.6, 0.);
-            boxes.volumes.push(HitVolume {
-                id: format!("panzer.{region:?}"),
-                region,
-                start,
-                end,
-                shape: Collider::capsule_endpoints(0.2, start, end).into(),
-                native: None,
-            });
-        }
-        let start = Vec3::new(0., 0.4, 0.4);
-        let end = Vec3::new(0., 0.65, 0.4);
-        boxes.volumes.push(HitVolume {
-            id: "panzer.powerplant".into(),
-            region: HitRegion::Powerplant,
+}
+
+impl HitVolume {
+    fn midpoint(&self) -> Vec3 {
+        (self.start + self.end) * 0.5
+    }
+    fn collider(&self) -> &Collider {
+        self.geometry.get_or_init(|| {
+            let b = self.joint.as_ref().expect("unbound hit volume");
+            let (s, q, _) = b.frame.to_scale_rotation_translation();
+            let size = s.abs() * (b.hi - b.lo);
+            let shape = Collider::cuboid(size.x, size.y, size.z);
+            Collider::compound(vec![(self.start, q, shape)])
+        })
+    }
+}
+
+impl Hitboxes {
+    fn capsule(&mut self, id: String, region: R, x: f32, z: f32, a: f32, b: f32, r: f32) {
+        let [start, end] = [a, b].map(|y| Vec3::new(x, y, z));
+        let geometry = OnceLock::from(Collider::capsule_endpoints(r, start, end));
+        self.volumes.push(HitVolume {
+            id,
+            region,
             start,
             end,
-            shape: Collider::capsule_endpoints(0.15, start, end).into(),
-            native: None,
-        });
-        boxes
-    }
-    pub fn nearest_region(&self, transform: &Transform, point: Vec3) -> HitRegion {
-        let local = transform.compute_affine().inverse().transform_point3(point);
-        self.volumes
-            .iter()
-            .filter(|v| !self.disabled_region(v.region))
-            .min_by(|a, b| {
-                ((a.start + a.end) * 0.5)
-                    .distance_squared(local)
-                    .total_cmp(&((b.start + b.end) * 0.5).distance_squared(local))
-            })
-            .map_or(HitRegion::None, |v| v.region)
-    }
-    fn disabled_region(&self, region: HitRegion) -> bool {
-        self.disabled.iter().any(|disabled| {
-            *disabled == region
-                || (*disabled == HitRegion::Head && region.head())
-                || (*disabled == HitRegion::Leg && region.leg())
-                || (*disabled == HitRegion::LeftArm && region.left_arm())
-                || (*disabled == HitRegion::RightArm && region.right_arm())
+            geometry,
+            joint: None,
         })
     }
-    fn occupied_distance(
-        &self,
-        pose: &Transform,
-        origin: Vec3,
-        direction: Dir3,
-        range: f32,
-    ) -> f32 {
-        let intervals = self
-            .volumes
-            .iter()
-            .filter(|v| !self.disabled_region(v.region))
-            .filter_map(|v| {
-                let shape = v.shape();
-                let (start, _) = shape.cast_ray(
-                    pose.translation,
-                    pose.rotation,
-                    origin,
-                    *direction,
-                    range,
-                    true,
-                )?;
-                let end = if shape.contains_point(
-                    pose.translation,
-                    pose.rotation,
-                    origin + *direction * range,
-                ) {
-                    range
-                } else {
-                    let (reverse, _) = shape.cast_ray(
-                        pose.translation,
-                        pose.rotation,
-                        origin + *direction * range,
-                        -*direction,
-                        range,
-                        true,
-                    )?;
-                    range - reverse
-                };
-                (end > start).then_some((start, end))
-            });
-        if self.volumes.iter().any(|volume| volume.native.is_some()) {
-            // Penetration spans gaps between bones.
-            return intervals
-                .fold(None, |span, (start, end)| {
-                    Some(span.map_or((start, end), |(a, b): (f32, f32)| {
-                        (a.min(start), b.max(end))
-                    }))
-                })
-                .map_or(0., |(start, end)| end - start);
+    pub fn humanoid(height: f32, radius: f32) -> Self {
+        let mut set = Self::default();
+        set.capsule(
+            "body.0".into(),
+            R::Head,
+            0.,
+            0.,
+            height * 0.35,
+            height * 0.4,
+            radius * 0.6,
+        );
+        set.capsule(
+            "body.1".into(),
+            R::Torso,
+            0.,
+            0.,
+            height * -0.12,
+            height * 0.2,
+            radius,
+        );
+        set.capsule(
+            "body.2".into(),
+            R::Leg,
+            0.,
+            0.,
+            height * -0.4,
+            height * -0.2,
+            radius * 0.65,
+        );
+        set.capsule(
+            "body.3".into(),
+            R::Arm,
+            radius,
+            0.,
+            height * 0.1,
+            height * 0.25,
+            radius * 0.5,
+        );
+        set
+    }
+    pub fn panzer() -> Self {
+        let mut set = Self::humanoid(2.4, 0.5);
+        set.volumes.pop();
+        for (x, r) in [(0.6, R::LeftArm), (-0.6, R::RightArm)] {
+            set.capsule(format!("panzer.{r:?}"), r, x, 0., 0.25, 0.6, 0.2)
         }
-        let mut intervals: Vec<_> = intervals.collect();
-        intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut total = 0.;
-        let mut previous: Option<(f32, f32)> = None;
-        for (start, end) in intervals {
-            if let Some((a, b)) = previous {
-                if start <= b {
-                    previous = Some((a, b.max(end)));
-                } else {
-                    total += b - a;
-                    previous = Some((start, end));
-                }
-            } else {
-                previous = Some((start, end));
-            }
-        }
-        total + previous.map_or(0., |(a, b)| b - a)
+        set.capsule(
+            "panzer.powerplant".into(),
+            R::Powerplant,
+            0.,
+            0.4,
+            0.4,
+            0.65,
+            0.15,
+        );
+        set
+    }
+    fn enabled(&self) -> impl Iterator<Item = &HitVolume> {
+        self.volumes.iter().filter(|v| {
+            let r = v.region;
+            !self.disabled.iter().any(|&off| {
+                off == r
+                    || match off {
+                        R::Head => r.head(),
+                        R::Leg => r.leg(),
+                        R::LeftArm => r.left_arm(),
+                        R::RightArm => r.right_arm(),
+                        _ => false,
+                    }
+            })
+        })
+    }
+    pub fn nearest_region(&self, transform: &Transform, point: Vec3) -> R {
+        let p = transform.compute_affine().inverse().transform_point3(point);
+        self.enabled()
+            .min_by(|a, b| {
+                p.distance_squared(a.midpoint())
+                    .total_cmp(&p.distance_squared(b.midpoint()))
+            })
+            .map_or(R::None, |v| v.region)
+    }
+    pub fn aim_points(&self, transform: &Transform, region: R) -> impl Iterator<Item = Vec3> + '_ {
+        let matrix = transform.compute_affine();
+        self.volumes.iter().filter_map(move |v| {
+            (v.region == region).then(|| matrix.transform_point3(v.midpoint()))
+        })
     }
     pub fn cast(
         &self,
@@ -221,8 +229,7 @@ impl Hitboxes {
         direction: Dir3,
         range: f32,
     ) -> Option<RegionHit> {
-        self.cast_part(transform, origin, direction, range)
-            .map(|(_, hit)| hit)
+        Some(self.cast_part(transform, origin, direction, range)?.1)
     }
     pub(crate) fn cast_part(
         &self,
@@ -231,94 +238,81 @@ impl Hitboxes {
         direction: Dir3,
         range: f32,
     ) -> Option<(&str, RegionHit)> {
-        self.volumes
-            .iter()
-            .filter(|volume| !self.disabled_region(volume.region))
-            .filter_map(|volume| {
-                let distance = if let Some(native) = &volume.native {
-                    native.cast(transform, origin, direction.as_vec3(), range)
-                } else {
-                    volume
-                        .shape()
-                        .cast_ray(
-                            transform.translation,
-                            transform.rotation,
-                            origin,
-                            direction.as_vec3(),
-                            range,
-                            true,
-                        )
-                        .map(|(distance, _)| distance)
-                }?;
-                Some((
-                    volume.id.as_str(),
+        let mut best: Option<(&str, RegionHit)> = None;
+        for v in self.enabled() {
+            let distance = match &v.joint {
+                Some(b) => b.intersect(transform, origin, *direction, range),
+                None => v
+                    .collider()
+                    .cast_ray(
+                        transform.translation,
+                        transform.rotation,
+                        origin,
+                        *direction,
+                        range,
+                        true,
+                    )
+                    .map(|x| x.0),
+            };
+            if let Some(distance) = distance
+                && best.is_none_or(|(_, h)| distance.total_cmp(&h.distance).is_lt())
+            {
+                best = Some((
+                    &v.id,
                     RegionHit {
-                        region: volume.region,
                         distance,
-                        point: origin + direction.as_vec3() * distance,
+                        region: v.region,
+                        point: origin + *direction * distance,
                     },
                 ))
-            })
-            .min_by(|a, b| a.1.distance.total_cmp(&b.1.distance))
-    }
-    pub fn aim_points(
-        &self,
-        transform: &Transform,
-        region: HitRegion,
-    ) -> impl Iterator<Item = Vec3> + '_ {
-        let affine = transform.compute_affine();
-        self.volumes
-            .iter()
-            .filter(move |v| v.region == region)
-            .map(move |v| affine.transform_point3((v.start + v.end) * 0.5))
-    }
-}
-impl NativeVolume {
-    fn cast(&self, actor: &Transform, origin: Vec3, direction: Vec3, range: f32) -> Option<f32> {
-        let inverse = (actor.compute_affine() * self.bone).inverse();
-        let start = inverse.transform_point3(origin);
-        let delta = inverse.transform_vector3(direction) * range;
-        let center = Vec3::new(self.sphere[0], self.sphere[1], self.sphere[2]);
-        let squared = delta.length_squared();
-        if squared == 0. {
-            return None;
-        }
-        let closest = start + delta * ((center - start).dot(delta) / squared).clamp(0., 1.);
-        if closest.distance_squared(center) >= self.sphere[3] {
-            return None;
-        }
-        let end = start + delta;
-        let inside = |point: Vec3| {
-            (0..3).all(|axis| {
-                point[axis] >= self.bounds[0][axis] && point[axis] <= self.bounds[1][axis]
-            })
-        };
-        if inside(start) {
-            let inverse = actor.compute_affine().inverse();
-            let local_origin = inverse.transform_point3(origin);
-            let local_direction = inverse.transform_vector3(direction);
-            return (inside(end)
-                && local_origin.x * local_direction.x + local_origin.z * local_direction.z < 0.)
-                .then_some(0.);
-        }
-        let mut enter: f32 = 0.;
-        let mut exit: f32 = 1.;
-        for axis in 0..3 {
-            if delta[axis] == 0. {
-                if start[axis] < self.bounds[0][axis] || start[axis] > self.bounds[1][axis] {
-                    return None;
-                }
-            } else {
-                let a = (self.bounds[0][axis] - start[axis]) / delta[axis];
-                let b = (self.bounds[1][axis] - start[axis]) / delta[axis];
-                enter = enter.max(a.min(b));
-                exit = exit.min(a.max(b));
-                if exit <= enter {
-                    return None;
-                }
             }
         }
-        (enter < 1.).then_some(enter * range)
+        best
+    }
+    fn thickness(&self, t: &Transform, p: Vec3, d: Vec3, len: f32) -> f32 {
+        let skeletal = self.volumes.iter().any(|v| v.joint.is_some());
+        let mut spans = Vec::new();
+        let mut lo = f32::INFINITY;
+        let mut hi = 0f32;
+        let q = p + d * len;
+        for v in self.enabled() {
+            let c = v.collider();
+            let Some((a, _)) = c.cast_ray(t.translation, t.rotation, p, d, len, true) else {
+                continue;
+            };
+            let b = if c.contains_point(t.translation, t.rotation, q) {
+                len
+            } else if let Some((back, _)) = c.cast_ray(t.translation, t.rotation, q, -d, len, true)
+            {
+                len - back
+            } else {
+                continue;
+            };
+            if b <= a {
+                continue;
+            }
+            if skeletal {
+                lo = lo.min(a);
+                hi = hi.max(b)
+            } else {
+                spans.push((a, b))
+            }
+        }
+        // Joint boxes count the entire span, capsules count only their union.
+        if skeletal {
+            return (hi - lo).max(0.);
+        }
+        spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+        let mut sum = 0.;
+        lo = 0.;
+        for (a, b) in spans {
+            if a > hi {
+                sum += hi - lo;
+                lo = a
+            }
+            hi = hi.max(b);
+        }
+        sum + (hi - lo)
     }
 }
 pub type RayTargets<'w, 's> = Query<
@@ -332,6 +326,23 @@ pub type RayTargets<'w, 's> = Query<
     ),
     Without<Player>,
 >;
+fn contacts<'a>(
+    actors: &'a RayTargets,
+    owner: Entity,
+    p: Vec3,
+    d: Dir3,
+    len: f32,
+) -> impl Iterator<Item = ActorHit> + 'a {
+    actors.iter().filter_map(move |(target, h, t, b)| {
+        if target == owner || h.state() != LifeState::ActorAlive {
+            return None;
+        }
+        Some(ActorHit {
+            target,
+            hit: b.cast(t, p, d, len)?,
+        })
+    })
+}
 pub fn cast(
     targets: &RayTargets,
     world: &SpatialQuery,
@@ -340,31 +351,307 @@ pub fn cast(
     direction: Dir3,
     range: f32,
 ) -> Option<ActorHit> {
-    let hit = targets
-        .iter()
-        .filter(|(target, health, _, _)| {
-            *target != shooter && health.state() == LifeState::ActorAlive
+    let candidate = contacts(targets, shooter, origin, direction, range)
+        .min_by(|x, y| x.hit.distance.total_cmp(&y.hit.distance))?;
+    let mask = environment::solids([shooter]);
+    let wall = world.cast_ray_predicate(origin, direction, range, true, &mask, &|id| {
+        !targets.contains(id)
+    });
+    wall.is_none_or(|w| w.distance > candidate.hit.distance)
+        .then_some(candidate)
+}
+pub fn melee(
+    targets: &RayTargets,
+    world: &SpatialQuery,
+    shooter: Entity,
+    eye: Vec3,
+    rotation: Quat,
+    range: f32,
+    [width, height]: [f32; 2],
+) -> Option<ActorHit> {
+    let f = rotation * Vec3::NEG_Z;
+    let start = eye - f * (10. * 0.0254);
+    let center = eye + f * range;
+    let right = rotation * Vec3::X;
+    let up = rotation * Vec3::Y;
+    for (u, v) in [
+        (0., 0.),
+        (0.5, 0.),
+        (-0.5, 0.),
+        (0., 0.5),
+        (0., -0.5),
+        (1., 1.),
+        (-1., 1.),
+        (1., -1.),
+        (-1., -1.),
+    ] {
+        let line = center + right * (u * width) + up * (v * height) - start;
+        if let Ok(dir) = Dir3::new(line)
+            && let Some(mut result) = cast(targets, world, shooter, start, dir, line.length())
+        {
+            result.hit.distance = eye.distance(result.hit.point);
+            return Some(result);
+        }
+    }
+    None
+}
+pub type PenetrationSurfaces<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static Collider,
+        &'static GlobalTransform,
+        &'static crate::movement::physics::SurfaceFlags,
+    ),
+>;
+pub struct BulletImpact {
+    pub point: Vec3,
+    pub normal: Vec3,
+    pub surface: u8,
+    pub target: Option<Entity>,
+    pub region: R,
+    pub exit: bool,
+}
+pub struct BulletTrace {
+    pub hits: Vec<(ActorHit, f32)>,
+    pub impacts: Vec<BulletImpact>,
+    pub distance: f32,
+}
+
+impl BulletTrace {
+    fn flesh(&mut self, id: Entity, h: RegionHit, normal: Vec3, exit: bool) {
+        self.impacts.push(BulletImpact {
+            point: h.point,
+            normal,
+            surface: 7,
+            target: Some(id),
+            region: h.region,
+            exit,
         })
-        .filter_map(|(target, _, transform, hitboxes)| {
-            hitboxes
-                .cast(transform, origin, direction, range)
-                .map(|hit| ActorHit { target, hit })
-        })
-        .min_by(|a, b| a.hit.distance.total_cmp(&b.hit.distance))?;
-    let blocker = world.cast_ray_predicate(
-        origin,
-        direction,
-        range,
-        true,
-        &crate::environment::solids([shooter]),
-        &|entity| !targets.contains(entity),
-    );
-    if blocker.is_some_and(|b| b.distance <= hit.hit.distance) {
-        None
-    } else {
-        Some(hit)
     }
 }
+pub fn penetrating(
+    targets: &RayTargets,
+    surfaces: &PenetrationSurfaces,
+    world: &SpatialQuery,
+    shooter: Entity,
+    origin: Vec3,
+    direction: Dir3,
+    range: f32,
+    depths: Option<&[f32; 32]>,
+) -> BulletTrace {
+    let mut sorted: Vec<_> = contacts(targets, shooter, origin, direction, range).collect();
+    sorted.sort_by(|x, y| x.hit.distance.total_cmp(&y.hit.distance));
+    let mut trace = BulletTrace {
+        distance: range,
+        impacts: vec![],
+        hits: vec![],
+    };
+    let mut cursor = 0.;
+    let mut passes = 0;
+    let mut power = 1.;
+    let d = *direction;
+    let mask = environment::solids([shooter]);
+    let at = |s: f32| origin + d * s;
+    for i in 0..=sorted.len() {
+        let next = sorted.get(i);
+        let until = next.map_or(range, |a| a.hit.distance);
+        while cursor < until {
+            let Some(w) = world.cast_ray_predicate(
+                at(cursor),
+                direction,
+                until - cursor,
+                true,
+                &mask,
+                &|id| !targets.contains(id),
+            ) else {
+                break;
+            };
+            cursor += w.distance;
+            trace.distance = cursor;
+            let info = surfaces.get(w.entity).ok();
+            let bits = info.map_or(0, |(_, _, f)| f.0);
+            let surface = ((bits >> 20) & 63) as u8;
+            let mut mark = |s, normal, exit| {
+                if bits & 256 == 0 {
+                    trace.impacts.push(BulletImpact {
+                        surface,
+                        point: at(s),
+                        normal,
+                        exit,
+                        target: None,
+                        region: R::None,
+                    });
+                }
+            };
+            mark(cursor, w.normal, false);
+            let (Some(table), Some((shape, transform, _))) = (depths, info) else {
+                return trace;
+            };
+            let allowance = if surface == 20 {
+                100. * 0.0254
+            } else {
+                table.get(surface as usize).copied().unwrap_or_default()
+            };
+            let cosine = -w.normal.dot(d);
+            if passes >= 5 || allowance <= 0. || cosine < 0.125 {
+                return trace;
+            }
+            let inset = 0.135 * 0.0254 / cosine;
+            let t = transform.compute_transform();
+            let Some((travel, n)) = shape.cast_ray(
+                t.translation,
+                t.rotation,
+                at(cursor + inset),
+                d,
+                range - cursor - inset,
+                false,
+            ) else {
+                return trace;
+            };
+            let width = inset + travel;
+            power -= width.max(0.0254) / allowance;
+            if power <= 0. {
+                return trace;
+            }
+            cursor += width;
+            mark(cursor, n, true);
+            cursor += 0.01 * 0.0254;
+            passes += 1;
+            trace.distance = range;
+        }
+        let Some(&actor) = next else { break };
+        if until < cursor {
+            continue;
+        }
+        trace.hits.push((actor, power));
+        trace.flesh(actor.target, actor.hit, -d, false);
+        if passes >= 5 || depths.is_none() {
+            trace.distance = until;
+            break;
+        }
+        let Ok((_, _, pose, boxes)) = targets.get(actor.target) else {
+            break;
+        };
+        passes += 1;
+        power -= boxes.thickness(pose, origin, d, range).max(0.0254) / (100. * 0.0254);
+        if power <= 0. {
+            trace.distance = until;
+            break;
+        }
+        if let Some(h) = boxes.cast(pose, at(range), -direction, range) {
+            trace.flesh(actor.target, h, d, true)
+        }
+    }
+    trace
+}
+
+#[derive(Default, Resource)]
+pub struct HitEvidence {
+    pub pose_updates: u64,
+    pub bound_volumes: u64,
+    pub regions: std::collections::BTreeSet<String>,
+    pub hits: Vec<serde_json::Value>,
+}
+pub struct HitRegionsPlugin;
+impl Plugin for HitRegionsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<HitEvidence>().add_systems(
+            PostUpdate,
+            sync_joints.after(bevy::transform::TransformSystems::Propagate),
+        );
+    }
+}
+
+fn sync_joints(
+    rigs: Query<&HitRig>,
+    poses: Query<&GlobalTransform>,
+    mut stats: ResMut<HitEvidence>,
+    mut actors: Query<
+        (&GlobalTransform, &mut Hitboxes, Has<crate::panzer::Panzer>),
+        (
+            With<SkeletalReady>,
+            Or<(
+                Without<crate::enemies::ragdoll::PhysicalRagdoll>,
+                With<crate::cheats::physics::LivingRagdoll>,
+            )>,
+        ),
+    >,
+) {
+    let axes = Affine3A::from_scale_rotation_translation(
+        Vec3::splat(1. / crate::assets::SOURCE_UNIT_METERS),
+        Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        Vec3::ZERO,
+    );
+    for rig in &rigs {
+        if rig.bindings.is_empty() {
+            continue;
+        }
+        let Ok((root, mut set, heavy)) = actors.get_mut(rig.owner) else {
+            continue;
+        };
+        let list = &mut set.volumes;
+        if !rig.active {
+            list.retain(|v| rig.bindings.iter().all(|b| b.id != v.id));
+            continue;
+        }
+        let local = root.affine().inverse();
+        let mut cursor = 0;
+        for b in &rig.bindings {
+            let [lo, hi] = b.bounds.map(Vec3::from_array);
+            let Some((frame, start)) = poses.get(b.joint).ok().and_then(|t| {
+                let m = local * t.affine() * axes;
+                let p = m.transform_point3((lo + hi) * 0.5);
+                (p.is_finite() && m.matrix3.determinant() != 0.).then_some((m, p))
+            }) else {
+                list.retain(|v| v.id != b.id);
+                continue;
+            };
+            let [x, y, z, r2] = b.sphere;
+            let joint = Some(JointBox {
+                frame,
+                lo,
+                hi,
+                center: Vec3::new(x, y, z),
+                r2,
+            });
+            let index = if list.get(cursor).is_some_and(|v| v.id == b.id) {
+                Some(cursor)
+            } else {
+                list.iter().position(|v| v.id == b.id)
+            };
+            match index {
+                Some(i) => {
+                    cursor = i + 1;
+                    let v = &mut list[i];
+                    v.geometry.take();
+                    v.joint = joint;
+                    v.end = start;
+                    v.start = start;
+                }
+                None => {
+                    if heavy && b.region == R::Head {
+                        list.retain(|v| v.region == R::Powerplant || v.joint.is_some())
+                    }
+                    list.push(HitVolume {
+                        region: b.region,
+                        id: b.id.clone(),
+                        start,
+                        end: start,
+                        joint,
+                        geometry: OnceLock::new(),
+                    });
+                    stats.regions.insert(format!("{:?}", b.region));
+                    stats.bound_volumes += 1;
+                }
+            }
+            stats.pose_updates += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+use crate::weapons::HitRegion;
 
 #[test]
 fn drone_shots_can_leave_the_shooters_own_hitboxes() {
@@ -410,327 +697,6 @@ fn drone_shots_can_leave_the_shooters_own_hitboxes() {
             },
         )
         .unwrap();
-}
-
-pub fn melee(
-    targets: &RayTargets,
-    world: &SpatialQuery,
-    shooter: Entity,
-    eye: Vec3,
-    rotation: Quat,
-    range: f32,
-    [width, height]: [f32; 2],
-) -> Option<ActorHit> {
-    let forward = rotation * Vec3::NEG_Z;
-    let right = rotation * Vec3::X;
-    let up = rotation * Vec3::Y;
-    let origin = eye - forward * (10. * 0.0254);
-    for [x, y] in [
-        [0., 0.],
-        [0.5, 0.],
-        [-0.5, 0.],
-        [0., 0.5],
-        [0., -0.5],
-        [1., 1.],
-        [-1., 1.],
-        [1., -1.],
-        [-1., -1.],
-    ] {
-        let delta = eye + forward * range + right * (x * width) + up * (y * height) - origin;
-        let Ok(direction) = Dir3::new(delta) else {
-            continue;
-        };
-        if let Some(mut hit) = cast(targets, world, shooter, origin, direction, delta.length()) {
-            hit.hit.distance = hit.hit.point.distance(eye);
-            return Some(hit);
-        }
-    }
-    None
-}
-pub type PenetrationSurfaces<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static Collider,
-        &'static GlobalTransform,
-        &'static crate::movement::physics::SurfaceFlags,
-    ),
->;
-pub struct BulletImpact {
-    pub point: Vec3,
-    pub normal: Vec3,
-    pub surface: u8,
-    pub target: Option<Entity>,
-    pub region: HitRegion,
-    pub exit: bool,
-}
-pub struct BulletTrace {
-    pub hits: Vec<(ActorHit, f32)>,
-    pub impacts: Vec<BulletImpact>,
-    pub distance: f32,
-}
-pub fn penetrating(
-    targets: &RayTargets,
-    surfaces: &PenetrationSurfaces,
-    world: &SpatialQuery,
-    shooter: Entity,
-    origin: Vec3,
-    direction: Dir3,
-    range: f32,
-    depths: Option<&[f32; 32]>,
-) -> BulletTrace {
-    let mut actors: Vec<_> = targets
-        .iter()
-        .filter(|(target, health, _, _)| {
-            *target != shooter && health.state() == LifeState::ActorAlive
-        })
-        .filter_map(|(target, _, pose, boxes)| {
-            boxes
-                .cast(pose, origin, direction, range)
-                .map(|hit| ActorHit { target, hit })
-        })
-        .collect();
-    actors.sort_by(|a, b| a.hit.distance.total_cmp(&b.hit.distance));
-    let mut result = BulletTrace {
-        hits: Vec::new(),
-        impacts: Vec::new(),
-        distance: range,
-    };
-    let mut distance = 0.;
-    let mut penetrations = 0;
-    let mut energy = 1.;
-    for actor in actors.into_iter().map(Some).chain(std::iter::once(None)) {
-        let limit = actor.map_or(range, |actor| actor.hit.distance);
-        while distance < limit {
-            let Some(blocker) = world.cast_ray_predicate(
-                origin + *direction * distance,
-                direction,
-                limit - distance,
-                true,
-                &crate::environment::solids([shooter]),
-                &|entity| !targets.contains(entity),
-            ) else {
-                break;
-            };
-            let entry = distance + blocker.distance;
-            let surface = surfaces
-                .get(blocker.entity)
-                .map_or(0, |(_, _, flags)| ((flags.0 >> 20) & 0x3f) as u8);
-            result.distance = entry;
-            let no_impact = surfaces
-                .get(blocker.entity)
-                .is_ok_and(|(_, _, flags)| flags.0 & 0x100 != 0);
-            if !no_impact {
-                result.impacts.push(BulletImpact {
-                    point: origin + *direction * entry,
-                    normal: blocker.normal,
-                    surface,
-                    target: None,
-                    region: HitRegion::None,
-                    exit: false,
-                });
-            }
-            let Some(depths) = depths else {
-                return result;
-            };
-            if penetrations >= 5 {
-                return result;
-            }
-            let Ok((shape, pose, flags)) = surfaces.get(blocker.entity) else {
-                return result;
-            };
-            let surface = ((flags.0 >> 20) & 0x3f) as usize;
-            let depth = if surface == 20 {
-                100. * 0.0254
-            } else {
-                depths.get(surface).copied().unwrap_or(0.)
-            };
-            if depth <= 0. {
-                return result;
-            }
-            let incidence = -blocker.normal.dot(*direction);
-            if incidence < 0.125 {
-                return result;
-            }
-            let step = 0.135 * 0.0254 / incidence;
-            let pose = pose.compute_transform();
-            let Some((exit, normal)) = shape.cast_ray(
-                pose.translation,
-                pose.rotation,
-                origin + *direction * (entry + step),
-                *direction,
-                range - entry - step,
-                false,
-            ) else {
-                return result;
-            };
-            let thickness = exit + step;
-            energy -= thickness.max(0.0254) / depth;
-            if energy <= 0. {
-                return result;
-            }
-            if !no_impact {
-                result.impacts.push(BulletImpact {
-                    point: origin + *direction * (entry + thickness),
-                    normal,
-                    surface: surface as u8,
-                    target: None,
-                    region: HitRegion::None,
-                    exit: true,
-                });
-            }
-            result.distance = range;
-            penetrations += 1;
-            distance = entry + thickness + 0.01 * 0.0254;
-        }
-        let Some(actor) = actor else { break };
-        if actor.hit.distance < distance {
-            continue;
-        }
-        result.hits.push((actor, energy));
-        result.impacts.push(BulletImpact {
-            point: actor.hit.point,
-            normal: -*direction,
-            surface: 7,
-            target: Some(actor.target),
-            region: actor.hit.region,
-            exit: false,
-        });
-        if depths.is_none() || penetrations >= 5 {
-            result.distance = actor.hit.distance;
-            break;
-        }
-        let Ok((_, _, pose, boxes)) = targets.get(actor.target) else {
-            break;
-        };
-        energy -= boxes
-            .occupied_distance(pose, origin, direction, range)
-            .max(0.0254)
-            / (100. * 0.0254);
-        penetrations += 1;
-        if energy <= 0. {
-            result.distance = actor.hit.distance;
-            break;
-        }
-        if let Some(exit) = boxes.cast(pose, origin + *direction * range, -direction, range) {
-            result.impacts.push(BulletImpact {
-                point: exit.point,
-                normal: *direction,
-                surface: 7,
-                target: Some(actor.target),
-                region: exit.region,
-                exit: true,
-            });
-        }
-    }
-    result
-}
-#[derive(Resource, Default)]
-pub struct HitEvidence {
-    pub pose_updates: u64,
-    pub bound_volumes: u64,
-    pub regions: BTreeSet<String>,
-    pub hits: Vec<serde_json::Value>,
-}
-pub struct HitRegionsPlugin;
-impl Plugin for HitRegionsPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<HitEvidence>().add_systems(
-            PostUpdate,
-            capture.after(bevy::transform::TransformSystems::Propagate),
-        );
-    }
-}
-fn capture(
-    rigs: Query<&HitRig>,
-    joints: Query<&GlobalTransform>,
-    mut actors: Query<
-        (&GlobalTransform, &mut Hitboxes, Has<crate::panzer::Panzer>),
-        (
-            With<SkeletalReady>,
-            Or<(
-                Without<crate::enemies::ragdoll::PhysicalRagdoll>,
-                With<crate::cheats::physics::LivingRagdoll>,
-            )>,
-        ),
-    >,
-    mut evidence: ResMut<HitEvidence>,
-) {
-    for rig in &rigs {
-        if rig.bindings.is_empty() {
-            continue;
-        }
-        let Ok((owner, mut hitboxes, panzer)) = actors.get_mut(rig.owner) else {
-            continue;
-        };
-        if !rig.active {
-            hitboxes
-                .volumes
-                .retain(|volume| !rig.bindings.iter().any(|binding| binding.id == volume.id));
-            continue;
-        }
-        let inverse = owner.affine().inverse();
-        // Each rig normally appends its volumes in binding order. Check the ID
-        // before using that order, since joints can appear late or be removed.
-        let mut next = 0;
-        for binding in &rig.bindings {
-            let Ok(joint) = joints.get(binding.joint) else {
-                hitboxes.volumes.retain(|volume| volume.id != binding.id);
-                continue;
-            };
-            // Bounds use Y-up metres. OAT joint offsets use native inches.
-            let bone = inverse
-                * joint.affine()
-                * bevy::math::Affine3A::from_scale_rotation_translation(
-                    Vec3::splat(1. / crate::assets::SOURCE_UNIT_METERS),
-                    Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
-                    Vec3::ZERO,
-                );
-            let bounds = binding.bounds.map(Vec3::from_array);
-            let center = (bounds[0] + bounds[1]) * 0.5;
-            let start = bone.transform_point3(center);
-            // Native ray tests invert the joint transform. A collapsed joint
-            // must also lose the volume captured before it was hidden.
-            if !start.is_finite() || bone.matrix3.determinant() == 0. {
-                hitboxes.volumes.retain(|volume| volume.id != binding.id);
-                continue;
-            }
-            let native = Some(NativeVolume {
-                bone,
-                bounds,
-                sphere: binding.sphere,
-            });
-            let volumes = &mut hitboxes.volumes;
-            let index = if volumes.get(next).is_some_and(|v| v.id == binding.id) {
-                Some(next)
-            } else {
-                volumes.iter().position(|v| v.id == binding.id)
-            };
-            if let Some(index) = index {
-                next = index + 1;
-                let volume = &mut volumes[index];
-                volume.start = start;
-                volume.end = start;
-                volume.shape.take();
-                volume.native = native;
-            } else {
-                if panzer && binding.region == HitRegion::Head {
-                    volumes.retain(|v| v.native.is_some() || v.region == HitRegion::Powerplant);
-                }
-                volumes.push(HitVolume {
-                    id: binding.id.clone(),
-                    region: binding.region,
-                    start,
-                    end: start,
-                    shape: OnceLock::new(),
-                    native,
-                });
-                evidence.bound_volumes += 1;
-                evidence.regions.insert(format!("{:?}", binding.region));
-            }
-            evidence.pose_updates += 1;
-        }
-    }
 }
 
 #[test]

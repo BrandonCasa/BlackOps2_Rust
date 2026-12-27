@@ -1,56 +1,47 @@
 use crate::{
     GameState,
+    environment::{SceneSensors, player_solids},
     gameplay::GameStep,
     life::{LifeState, Vitality},
-    player::Player,
+    maps::OnVehicle,
+    player::{Player, move_player},
 };
-use avian3d::prelude::*;
 use avian3d::{
     collider_tree::{ColliderTreeProxyKey, ColliderTrees, MovedProxies},
     collision::collider::{ColliderAabbMargin, EnlargedAabb},
+    prelude::*,
 };
 use bevy::prelude::*;
 
 #[derive(Component)]
 pub struct MovingPlatform;
 
-#[derive(Component, Default)]
+#[derive(Default, Component)]
 pub struct PlatformSupport {
     pub entity: Option<Entity>,
-    local_point: Vec3,
-    previous_point: Vec3,
+    anchor: Vec3,
+    last: Vec3,
 }
-
 pub struct PlatformPlugin;
 
 impl Plugin for PlatformPlugin {
     fn build(&self, app: &mut App) {
-        app.register_required_components::<Player, PlatformSupport>()
-            .add_systems(
-                FixedUpdate,
-                sync.in_set(GameStep::Movement)
-                    .before(carry)
-                    .run_if(in_state(GameState::Playing)),
+        app.register_required_components::<Player, PlatformSupport>();
+        app.add_systems(
+            FixedUpdate,
+            (
+                sync.before(carry),
+                carry.before(move_player),
+                track.after(move_player),
             )
-            .add_systems(
-                FixedUpdate,
-                carry
-                    .in_set(GameStep::Movement)
-                    .before(crate::player::move_player)
-                    .run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(
-                FixedUpdate,
-                track
-                    .in_set(GameStep::Movement)
-                    .after(crate::player::move_player)
-                    .run_if(in_state(GameState::Playing)),
-            );
+                .in_set(GameStep::Movement)
+                .run_if(in_state(GameState::Playing)),
+        );
     }
 }
 
 pub(crate) fn sync(
-    mut platforms: Query<
+    mut objects: Query<
         (
             Entity,
             &Collider,
@@ -61,45 +52,44 @@ pub(crate) fn sync(
             Option<&CollisionMargin>,
         ),
         (
-            Or<(With<MovingPlatform>, With<crate::maps::OnVehicle>)>,
+            Or<(With<MovingPlatform>, With<OnVehicle>)>,
             Without<ColliderDisabled>,
             Changed<Transform>,
         ),
     >,
-    mut physics: PhysicsTransformHelper,
+    mut poses: PhysicsTransformHelper,
     mut trees: ResMut<ColliderTrees>,
     mut moved: ResMut<MovedProxies>,
     config: Res<NarrowPhaseConfig>,
-    length_unit: Res<PhysicsLengthUnit>,
+    unit: Res<PhysicsLengthUnit>,
 ) {
-    // FixedUpdate runs before Avian syncs transforms in PostUpdate.
-    for (entity, shape, key, mut bounds, mut enlarged, margin, collision_margin) in &mut platforms {
+    let tolerance = config.contact_tolerance * unit.0;
+    for (id, shape, key, mut aabb, mut fat, padding, extra) in &mut objects {
         if *key == ColliderTreeProxyKey::PLACEHOLDER {
             continue;
         }
-        let (position, rotation) = physics
-            .update_physics_transform(entity)
+        let (p, r) = poses
+            .update_physics_transform(id)
             .expect("Moving platform physics pose");
-        *bounds = shape.aabb(
-            position.0,
-            rotation.0,
-            length_unit.0 * config.contact_tolerance + collision_margin.map_or(0., |m| m.0),
-        );
-        if enlarged.update(&bounds, margin.0) {
-            let tree = trees.tree_for_type_mut(key.tree_type());
-            tree.resize_proxy_aabb(key.id(), enlarged.get().into());
-            if moved.insert(*key) {
-                tree.moved_proxies.push(key.id());
-            }
+        *aabb = shape.aabb(p.0, r.0, tolerance + extra.map_or(0., |x| x.0));
+        if !fat.update(&aabb, padding.0) {
+            continue;
+        }
+        let index = key.id();
+        let tree = trees.tree_for_type_mut(key.tree_type());
+        tree.resize_proxy_aabb(index, fat.get().into());
+        if moved.insert(*key) {
+            tree.moved_proxies.push(index);
         }
     }
 }
+type Decks<'w, 's> = Query<'w, 's, &'static Transform, (With<MovingPlatform>, Without<Player>)>;
 
 pub(crate) fn carry(
     time: Res<Time<Fixed>>,
-    passengers: Query<Entity, With<crate::maps::OnVehicle>>,
-    platforms: Query<&Transform, (With<MovingPlatform>, Without<Player>)>,
-    mut players: Query<
+    riders: Query<Entity, With<OnVehicle>>,
+    decks: Decks,
+    mut people: Query<
         (
             Entity,
             &Vitality,
@@ -110,100 +100,89 @@ pub(crate) fn carry(
         With<Player>,
     >,
     slide: MoveAndSlide,
-    sensors: crate::environment::SceneSensors,
+    sensors: SceneSensors,
 ) {
-    for (entity, health, collider, mut pose, mut support) in &mut players {
-        if !matches!(health.state(), LifeState::Standing | LifeState::Downed) {
-            support.entity = None;
-            continue;
-        }
-        let Some(platform) = support.entity else {
+    for (id, hp, shape, mut pose, mut link) in &mut people {
+        let Some(platform) = link.entity.take() else {
             continue;
         };
-        let Ok(platform_pose) = platforms.get(platform) else {
-            support.entity = None;
+        if !matches!(hp.state(), LifeState::Standing | LifeState::Downed) {
+            continue;
+        }
+        let Ok(deck) = decks.get(platform) else {
             continue;
         };
-        let point = platform_pose
-            .compute_affine()
-            .transform_point3(support.local_point);
-        let displacement = point - support.previous_point;
-        support.previous_point = point;
-        if displacement.length_squared() < 0.0000001 {
+        link.entity = Some(platform);
+        let at = deck.compute_affine().transform_point3(link.anchor);
+        let displacement = at - link.last;
+        link.last = at;
+        if displacement.length_squared() < 1e-7 {
             continue;
         }
-        let result = slide.move_and_slide(
-            collider,
-            pose.translation,
-            Quat::IDENTITY,
-            displacement / time.delta_secs().max(0.00001),
-            time.delta(),
-            &MoveAndSlideConfig::default(),
-            &crate::environment::player_solids(
-                [entity, platform]
-                    .into_iter()
-                    .chain(&sensors)
-                    .chain(&passengers),
-            ),
-            |_| MoveAndSlideHitResponse::Accept,
-        );
-        if result
-            .position
-            .distance_squared(pose.translation + displacement)
-            > 0.0001
-        {
-            debug!(?platform, from=?pose.translation, ?displacement, to=?result.position,
-                "Moving platform carry encountered an obstruction");
+        let filter = player_solids([id, platform].into_iter().chain(&sensors).chain(&riders));
+        let from = pose.translation;
+        let speed = displacement / time.delta_secs().max(1e-5);
+        let to = slide
+            .move_and_slide(
+                shape,
+                from,
+                Quat::IDENTITY,
+                speed,
+                time.delta(),
+                &default(),
+                &filter,
+                |_| MoveAndSlideHitResponse::Accept,
+            )
+            .position;
+        if to.distance_squared(from + displacement) > 1e-4 {
+            debug!(
+                ?platform,
+                ?from,
+                ?displacement,
+                ?to,
+                "Moving platform carry encountered an obstruction"
+            );
         }
-        pose.translation = result.position;
+        pose.translation = to
     }
 }
 
 fn track(
     query: SpatialQuery,
-    sensors: crate::environment::SceneSensors,
-    passengers: Query<Entity, With<crate::maps::OnVehicle>>,
-    platforms: Query<&Transform, (With<MovingPlatform>, Without<Player>)>,
-    mut players: Query<(Entity, &Player, &Collider, &Transform, &mut PlatformSupport)>,
+    sensors: SceneSensors,
+    riders: Query<Entity, With<OnVehicle>>,
+    decks: Decks,
+    mut people: Query<(Entity, &Player, &Collider, &Transform, &mut PlatformSupport)>,
 ) {
-    for (entity, player, collider, pose, mut support) in &mut players {
-        if !player.grounded && (support.entity.is_none() || player.velocity.y > 1e-3) {
-            if let Some(platform) = support.entity {
-                debug!(?platform, position=?pose.translation, velocity=?player.velocity,
-                    "Moving platform support released while airborne");
+    let cast = ShapeCastConfig::from_max_distance(0.3);
+    for (id, p, shape, pose, mut link) in &mut people {
+        let old = link.entity.take();
+        let position = pose.translation;
+        let velocity = p.velocity;
+        if !p.grounded && (old.is_none() || velocity.y > 0.001) {
+            if let Some(platform) = old {
+                debug!(
+                    ?platform,
+                    ?position,
+                    ?velocity,
+                    "Moving platform support released while airborne"
+                )
             }
-            support.entity = None;
             continue;
         }
-        let point = pose.translation;
-        let hit = query.cast_shape(
-            collider,
-            point,
-            Quat::IDENTITY,
-            Dir3::NEG_Y,
-            &ShapeCastConfig::from_max_distance(0.3),
-            &crate::environment::player_solids(
-                std::iter::once(entity).chain(&sensors).chain(&passengers),
-            ),
-        );
-        let Some((hit, platform)) =
-            hit.and_then(|hit| platforms.get(hit.entity).ok().map(|pose| (hit, pose)))
-        else {
-            if let Some(platform) = support.entity {
-                debug!(?platform, position=?pose.translation, velocity=?player.velocity,
-                    floor=?hit.map(|h|(h.entity,h.distance,h.normal1)),
-                    "Moving platform support changed floor");
+        let filter = player_solids(std::iter::once(id).chain(&sensors).chain(&riders));
+        let floor = query.cast_shape(shape, position, Quat::IDENTITY, Dir3::NEG_Y, &cast, &filter);
+        if let Some(h) = floor
+            && let Ok(deck) = decks.get(h.entity)
+        {
+            if p.grounded || old == Some(h.entity) && h.normal1.y >= 0.5 {
+                link.entity = Some(h.entity);
+                link.last = position;
+                link.anchor = deck.compute_affine().inverse().transform_point3(position)
             }
-            support.entity = None;
-            continue;
-        };
-        // A descending platform can briefly outrun an existing rider's ground probe.
-        if !player.grounded && (support.entity != Some(hit.entity) || hit.normal1.y < 0.5) {
-            support.entity = None;
-            continue;
+        } else if let Some(platform) = old {
+            debug!(?platform,?position,?velocity,
+                floor=?floor.map(|h|(h.entity,h.distance,h.normal1)),"Moving platform support changed floor")
         }
-        support.entity = Some(hit.entity);
-        support.local_point = platform.compute_affine().inverse().transform_point3(point);
-        support.previous_point = point;
     }
 }

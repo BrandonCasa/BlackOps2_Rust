@@ -1,28 +1,37 @@
 use crate::{
     GameState,
-    gameplay::{GameStep, SessionEntity},
-    input::GameInput,
-    interactions::InteractionFocus,
+    assets::{GameDefinition, native_scene},
+    audio::{self, PlaybackEvent, PlaybackStatus, SoundSource},
+    buildables::{BuildableState, Drone},
+    environment::{
+        brushes::MapBrush,
+        triggers::{self, MapTrigger, TriggerState},
+    },
+    gameplay::{GameStep, Session, SessionEntity},
+    input::{Action, ControlSettings, GameInput},
+    interactions::{InteractionFocus, InteractionSearch, SelectInteraction},
     life::{LifeState, Vitality},
+    panzer::{self, Panzer, PanzerWaves},
     player::Player,
     quests::{MainQuest, QuestStage},
+    staff_upgrades::{ELEMENTS, RECIPES, WEAPONS},
     weapons::{WeaponAction, WeaponInventory},
 };
+use QuestStage::*;
 use avian3d::prelude::*;
 use bevy::prelude::*;
+const RETURN: [f32; 4] = [3.9, 3.3, 3., 3.6];
 
-const STAFF_RETURN_DELAYS: [f32; 4] = [3.9, 3.3, 3., 3.6];
-
-fn is_seal(
-    game: &crate::assets::GameDefinition,
-    brush: &crate::environment::brushes::MapBrush,
-) -> bool {
-    game.environment.brush_entities.iter().any(|b| {
-        b.id == brush.id
-            && b.source
+fn seal(game: &GameDefinition, b: &MapBrush) -> bool {
+    game.environment
+        .brush_entities
+        .iter()
+        .filter(|v| v.id == b.id)
+        .any(|v| {
+            v.source
                 .get("targetname")
-                .is_some_and(|n| n == "easter_mechzombie_spawn")
-    })
+                .is_some_and(|s| s == "easter_mechzombie_spawn")
+        })
 }
 
 #[cfg(feature = "dev-tools")]
@@ -33,98 +42,88 @@ pub(crate) fn stage_checkpoint(
     rituals_done: bool,
     souls: Option<u32>,
 ) {
-    use QuestStage::*;
-    let recovered = matches!(stage, UpgradeFists | Finale);
-    let seal_open = recovered || stage == RecoverDrone;
+    use crate::{
+        crafting::BuildableInventory,
+        rituals::{IronFists, Rituals, SoulChest},
+        tablets::{Tablet, TabletProgress},
+    };
+    let restored = matches!(stage, UpgradeFists | Finale);
     let mut recovery = world.resource_mut::<crate::quest_recovery::Recovery>();
-    recovery.plane_down = recovered;
-    recovery.pilot_down = recovered;
-    let mut quest = world.resource_mut::<MainQuest>();
-    quest.update_prerequisites(true, true);
-    quest.upgraded.extend(crate::staff_upgrades::ELEMENTS);
-    quest.stage = stage;
+    recovery.pilot_down = restored;
+    recovery.plane_down = restored;
+    let mut q = world.resource_mut::<MainQuest>();
+    q.update_prerequisites(true, true);
+    q.stage = stage;
+    q.upgraded.extend(ELEMENTS);
     if stage == BreakSeal {
-        quest.placed.extend(crate::staff_upgrades::ELEMENTS);
-        world.resource_mut::<QuestProgress>().staff_returns = Some(STAFF_RETURN_DELAYS);
+        q.placed.extend(ELEMENTS);
+        world.resource_mut::<QuestProgress>().returns = Some(RETURN);
     }
-    if !rituals_done && stage == PlaceStaffs {
+    if stage == PlaceStaffs && !rituals_done {
         return;
     }
-    let mut rituals = world.resource_mut::<crate::rituals::Rituals>();
-    rituals.complete = [true; 4];
-    rituals.souls = [30; 4];
+    let mut rituals = world.resource_mut::<Rituals>();
     rituals.chests = 4;
     rituals.claimed[3] = true;
-    for mut visible in world
-        .query_filtered::<&mut Visibility, With<crate::rituals::SoulChest>>()
-        .iter_mut(world)
-    {
-        *visible = Visibility::Hidden;
+    rituals.souls.fill(30);
+    rituals.complete.fill(true);
+    let mut boxes = world.query_filtered::<&mut Visibility, With<SoulChest>>();
+    for mut v in boxes.iter_mut(world) {
+        *v = Visibility::Hidden
     }
-    let mut fists = world.get_mut::<crate::rituals::IronFists>(player).unwrap();
+    let mut fists = world.get_mut::<IronFists>(player).unwrap();
     fists.unlocked = true;
     if stage == Finale {
-        fists.souls = 20;
         fists.upgraded = true;
+        fists.souls = 20
     }
-    let beacon = world
-        .resource::<crate::assets::GameDefinition>()
-        .content
-        .weapons
+    let weapons = &world.resource::<GameDefinition>().content.weapons;
+    let strike = weapons
         .iter()
-        .find(|w| w.id.0 == "weapon.beacon_zm")
+        .find(|v| v.id.0 == "weapon.beacon_zm")
         .expect("Origins G-Strike");
-    let mut tactical = crate::equipment::TacticalInventory::default();
-    tactical.receive(beacon).expect("Origins G-Strike tactical");
-    world.entity_mut(player).insert(tactical);
-    world
-        .get_mut::<crate::tablets::Tablet>(player)
-        .unwrap()
-        .stage = 7;
-    world
-        .resource_mut::<crate::tablets::TabletProgress>()
-        .beacon_unlocked = true;
-    if !seal_open {
+    let mut slot = crate::equipment::TacticalInventory::default();
+    slot.receive(strike).expect("Origins G-Strike tactical");
+    world.entity_mut(player).insert(slot);
+    world.get_mut::<Tablet>(player).unwrap().stage = 7;
+    world.resource_mut::<TabletProgress>().beacon_unlocked = true;
+    if !restored && stage != RecoverDrone {
         return;
     }
-    let mut progress = world.resource_mut::<QuestProgress>();
-    progress.seal_open = true;
-    progress.drone_consumed = true;
-    progress.encounter_spawned = 8;
-    progress.encounter_killed = 8;
-    let mut brushes = world.query::<(Entity, &crate::environment::brushes::MapBrush)>();
-    let game = world.resource::<crate::assets::GameDefinition>();
-    let seals: Vec<_> = brushes
+    let mut state = world.resource_mut::<QuestProgress>();
+    state.encounter_killed = 8;
+    state.encounter_spawned = 8;
+    state.drone_consumed = true;
+    state.seal_open = true;
+    let mut brushes = world.query::<(Entity, &MapBrush)>();
+    let ids: Vec<_> = brushes
         .iter(world)
-        .filter(|(_, b)| is_seal(game, b))
-        .map(|(e, _)| e)
+        .filter_map(|(e, b)| seal(world.resource(), b).then_some(e))
         .collect();
-    for entity in seals {
+    for e in ids {
         world
-            .entity_mut(entity)
-            .insert((Visibility::Hidden, ColliderDisabled));
+            .entity_mut(e)
+            .insert((ColliderDisabled, Visibility::Hidden));
     }
-    let mut buildables = world.resource_mut::<crate::buildables::BuildableState>();
-    buildables.drone_disabled = !recovered;
-    buildables.drone_upgraded = recovered;
-    buildables.drone_cooldown = if recovered { 0. } else { f32::MAX };
-    let mut equipment = world
-        .get_mut::<crate::crafting::BuildableInventory>(player)
-        .unwrap();
-    let drone = "equip_dieseldrone_zm";
-    if recovered {
-        equipment.owned.insert(drone.into());
-        equipment.equipped = Some(drone.into());
+    let mut build = world.resource_mut::<BuildableState>();
+    build.drone_upgraded = restored;
+    build.drone_disabled = !restored;
+    build.drone_cooldown = if restored { 0. } else { f32::MAX };
+    let mut kit = world.get_mut::<BuildableInventory>(player).unwrap();
+    let key = "equip_dieseldrone_zm";
+    kit.equipped = if restored {
+        kit.owned.insert(key.into());
+        Some(key.into())
     } else {
-        equipment.owned.remove(drone);
-        equipment.equipped = equipment.owned.first().cloned();
-    }
-    if let Some(count) = souls {
-        let mut finale = world.resource_mut::<crate::finale::Finale>();
-        finale.souls = count;
-        finale.portal_open = count == 100;
-        finale.portal_active = !finale.portal_open;
-        if finale.portal_open {
+        kit.owned.remove(key);
+        kit.owned.first().cloned()
+    };
+    if let Some(n) = souls {
+        let mut end = world.resource_mut::<crate::finale::Finale>();
+        end.portal_active = n != 100;
+        end.portal_open = n == 100;
+        end.souls = n;
+        if n == 100 {
             world
                 .resource_mut::<MainQuest>()
                 .transition(Finale, Complete);
@@ -138,664 +137,636 @@ pub struct QuestProgress {
     pub drone_consumed: bool,
     pub encounter_spawned: u32,
     pub encounter_killed: u32,
-    drone_step: Option<usize>,
-    drone_pause: f32,
-    stage_delay: Option<f32>,
-    staff_returns: Option<[f32; 4]>,
-    collapse_delay: f32,
-    spawn_timer: f32,
-    latched: bool,
+    path: Option<usize>,
+    pause: f32,
+    delay: Option<f32>,
+    returns: Option<[f32; 4]>,
+    collapse: f32,
+    next: f32,
+    held: bool,
 }
+
 #[derive(Component)]
 pub(crate) enum Target {
     Staff { index: usize, robot: Option<usize> },
     Button(usize),
 }
+
 #[derive(Component, Default)]
 pub(crate) enum ButtonPhase {
     #[default]
     Dormant,
     Start(f32),
-    Sync {
-        sound: Entity,
-        elapsed: f32,
-        accepted: bool,
-    },
     Gap(f32),
-    Await {
-        sound: Entity,
-        elapsed: f32,
+    Voice {
+        first: bool,
+        id: Entity,
+        age: f32,
         accepted: bool,
     },
     Ready,
     Authorized(Entity),
     Cooldown(f32),
 }
+
 pub struct MainQuestPlugin;
+
 impl Plugin for MainQuestPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<QuestProgress>()
-            .add_systems(
-                OnEnter(GameState::StartingSession),
-                setup.in_set(crate::session::SessionSetup::World),
-            )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
-            .add_systems(
-                FixedUpdate,
-                (buttons, interact)
+        app.init_resource::<QuestProgress>();
+        app.add_systems(
+            OnEnter(GameState::StartingSession),
+            install.in_set(crate::session::SessionSetup::World),
+        );
+        app.add_systems(
+            FixedUpdate,
+            (
+                offer.in_set(SelectInteraction),
+                (controls, interact)
                     .chain()
-                    .in_set(GameStep::Interactions)
                     .after(crate::tablets::interact)
+                    .in_set(GameStep::Interactions)
                     .run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(
-                FixedUpdate,
-                progress
-                    .in_set(GameStep::Rewards)
+                advance
                     .after(crate::damage::reward_deaths)
+                    .in_set(GameStep::Rewards)
                     .run_if(in_state(GameState::Playing)),
-            );
+            ),
+        );
     }
 }
-fn setup(
-    mut commands: Commands,
-    mut progress: ResMut<QuestProgress>,
-    game: Res<crate::assets::GameDefinition>,
-    server: Res<AssetServer>,
-    brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
+
+fn install(
+    mut c: Commands,
+    mut state: ResMut<QuestProgress>,
+    g: Res<GameDefinition>,
+    assets: Res<AssetServer>,
+    brushes: Query<(Entity, &MapBrush)>,
 ) {
-    *progress = default();
-    for (entity, brush) in &brushes {
-        if is_seal(&game, brush) {
-            commands
-                .entity(entity)
-                .insert(Visibility::Inherited)
-                .remove::<ColliderDisabled>();
+    *state = default();
+    for (id, b) in &brushes {
+        if seal(&g, b) {
+            c.entity(id)
+                .remove::<ColliderDisabled>()
+                .insert(Visibility::Inherited);
         }
     }
-    let robot_yaw = Quat::from_rotation_y(std::f32::consts::PI);
-    let holder = crate::assets::native_scene(&game, "p6_zm_tm_staff_holder")
-        .expect("Origins quest staff holder");
-    let button =
-        crate::assets::native_scene(&game, "p_rus_alarm_button").expect("Origins G-Strike button");
-    let pedestals = [
-        (0, None, Vec3::new(-0.015748, -19.0373, -4.283202)),
-        (1, Some(2), Vec3::new(-144.878552, 4.0894, 170.043602)),
-        (2, Some(0), Vec3::new(-171.700952, 4.0767, 170.056302)),
-        (3, Some(1), Vec3::new(-158.086552, 4.0894, 170.056302)),
+    let stand = native_scene(&g, "p6_zm_tm_staff_holder").expect("Origins quest staff holder");
+    let key = native_scene(&g, "p_rus_alarm_button").expect("Origins G-Strike button");
+    let yaw = Quat::from_rotation_y(std::f32::consts::PI);
+    let positions = [
+        (-0.015748, -19.0373, -4.283202, None),
+        (-144.878552, 4.0894, 170.043602, Some(2)),
+        (-171.700952, 4.0767, 170.056302, Some(0)),
+        (-158.086552, 4.0894, 170.056302, Some(1)),
     ];
-    for (index, robot, point) in pedestals {
-        commands.spawn((
+    for (index, (x, y, z, robot)) in positions.into_iter().enumerate() {
+        let mut t = Transform::from_xyz(x, y, z);
+        if robot.is_some() {
+            t.rotation = yaw
+        }
+        c.spawn((
             SessionEntity,
-            Target::Staff { index, robot },
-            WorldAssetRoot(server.load(holder.clone())),
-            Transform::from_translation(point)
-                .with_rotation(robot.map_or(Quat::IDENTITY, |_| robot_yaw)),
+            t,
             Visibility::Hidden,
+            Target::Staff { index, robot },
+            WorldAssetRoot(assets.load(stand.clone())),
         ));
     }
-    for (robot, point) in [
-        Vec3::new(-171.704, 4.8768, 170.7261),
-        Vec3::new(-158.0896, 4.8768, 170.688),
-        Vec3::new(-144.8816, 4.8768, 170.7007),
+    for (i, (x, z)) in [
+        (-171.704, 170.7261),
+        (-158.0896, 170.688),
+        (-144.8816, 170.7007),
     ]
     .into_iter()
     .enumerate()
     {
-        commands.spawn((
+        let t = Transform::from_xyz(x, 4.8768, z).with_rotation(yaw);
+        c.spawn((
             SessionEntity,
-            Target::Button(robot),
-            ButtonPhase::default(),
-            WorldAssetRoot(server.load(button.clone())),
-            Transform::from_translation(point).with_rotation(robot_yaw),
+            t,
             Visibility::Hidden,
+            Target::Button(i),
+            ButtonPhase::Dormant,
+            WorldAssetRoot(assets.load(key.clone())),
         ));
     }
 }
-fn progress(
-    mut commands: Commands,
+
+impl QuestProgress {
+    fn countdown(&mut self, dt: f32) -> bool {
+        let Some(t) = &mut self.delay else {
+            return false;
+        };
+        *t -= dt;
+        if *t > 0. {
+            return false;
+        }
+        self.delay = None;
+        true
+    }
+
+    fn guide(&mut self, d: &mut Drone, pos: Vec3, dt: f32) -> bool {
+        let route = [
+            Vec3::new(-70.7136, 8.9408, -15.6464),
+            Vec3::new(-79.4512, 6.9088, -28.2448),
+            Vec3::new(-79.4512, 0.2032, -28.2448),
+        ];
+        if self.path.is_none() {
+            if pos.xz().distance_squared(route[0].xz()) >= 12.7f32.powi(2) {
+                return false;
+            }
+            self.path = Some(0);
+        }
+        if self.pause > 0. {
+            self.pause = (self.pause - dt).max(0.);
+            if self.pause > 0. {
+                return false;
+            }
+            self.path = Some(2);
+        }
+        let i = self.path.unwrap();
+        d.quest_goal = Some(route[i]);
+        d.returning = false;
+        if pos.distance(route[i]) >= 0.5 {
+            return false;
+        }
+        match i {
+            0 => self.path = Some(1),
+            1 => self.pause = 2.,
+            _ => {
+                self.path = None;
+                self.drone_consumed = true;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn advance(
+    mut c: Commands,
     time: Res<Time<Fixed>>,
     mut state: ResMut<QuestProgress>,
-    mut quest: ResMut<MainQuest>,
+    mut q: ResMut<MainQuest>,
     mut strikes: MessageReader<crate::tablets::BeaconStrike>,
     mut deaths: MessageReader<crate::damage::EnemyDeath>,
-    mut drones: Query<(Entity, &mut crate::buildables::Drone, &Transform, &Vitality)>,
-    panzers: Query<(&crate::panzer::Panzer, &Vitality, &Transform)>,
-    mut buildables: ResMut<crate::buildables::BuildableState>,
-    game: Res<crate::assets::GameDefinition>,
-    server: Res<AssetServer>,
-    brushes: Query<(Entity, &crate::environment::brushes::MapBrush)>,
+    mut drones: Query<(Entity, &mut Drone, &Transform, &Vitality)>,
+    enemies: Query<(&Panzer, &Vitality, &Transform)>,
+    mut build: ResMut<BuildableState>,
+    g: Res<GameDefinition>,
+    assets: Res<AssetServer>,
+    brushes: Query<(Entity, &MapBrush)>,
     mut targets: Query<(&Target, &Transform, &mut Visibility)>,
-    spatial: SpatialQuery,
-    triggers: Query<(
-        &crate::environment::triggers::MapTrigger,
-        &crate::environment::triggers::TriggerState,
-    )>,
-    (waves, mut session, generators, crafting): (
-        Res<crate::panzer::PanzerWaves>,
-        ResMut<crate::gameplay::Session>,
+    space: SpatialQuery,
+    triggers: Query<(&MapTrigger, &TriggerState)>,
+    (waves, mut s, grid, craft): (
+        Res<PanzerWaves>,
+        ResMut<Session>,
         Res<crate::generators::Generators>,
         Res<crate::crafting::Crafting>,
     ),
 ) {
-    for (target, _, mut visible) in &mut targets {
-        *visible = if quest.enabled
-            && match target {
-                Target::Staff { index, .. } => {
-                    quest.stage == QuestStage::PlaceStaffs
-                        || state.staff_returns.is_some()
-                            && quest
-                                .placed
-                                .contains(&crate::staff_upgrades::ELEMENTS[*index])
-                }
-                Target::Button(_) => quest.stage == QuestStage::BreakSeal,
-            } {
+    let dt = time.delta_secs();
+    let mut stands = [None; 4];
+    for (target, t, mut v) in &mut targets {
+        let show = match target {
+            Target::Button(_) => q.stage == BreakSeal,
+            Target::Staff { index, .. } => {
+                stands[*index].get_or_insert(t.translation);
+                q.stage == PlaceStaffs
+                    || state.returns.is_some() && q.placed.contains(&ELEMENTS[*index])
+            }
+        };
+        *v = if show && q.enabled {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
     }
-    if !quest.enabled {
+    if !q.enabled {
         strikes.clear();
         deaths.clear();
         return;
     }
-    if quest.stage == QuestStage::UpgradeStaffs {
-        quest.update_prerequisites(
-            crate::staff_upgrades::RECIPES
-                .into_iter()
-                .all(|staff| crafting.crafted.contains(staff)),
-            generators.active_count() == 6,
-        );
+    if q.stage == UpgradeStaffs {
+        let all = RECIPES.into_iter().all(|r| craft.crafted.contains(r));
+        q.update_prerequisites(all, grid.active_count() == 6);
     }
-    if let Some(remaining) = state.staff_returns.as_mut() {
-        for (index, delay) in remaining.iter_mut().enumerate() {
-            let before = *delay;
-            *delay = (*delay - time.delta_secs()).max(0.);
-            if before >= 3. && *delay < 3. {
-                if let Some((_, pose, _)) = targets.iter().find(|(target, _, _)| matches!(target, Target::Staff { index: slot, .. } if *slot == index)) {
-                    crate::audio::emit(&mut commands, "zmb_footprintbox_disappear", crate::audio::SoundSource::World(pose.translation));
-                }
+    if let Some(delays) = &mut state.returns {
+        for (i, t) in delays.iter_mut().enumerate() {
+            let old = *t;
+            *t = (old - dt).max(0.);
+            if old >= 3.
+                && *t < 3.
+                && let Some(pos) = stands[i]
+            {
+                audio::emit(
+                    &mut c,
+                    "zmb_footprintbox_disappear",
+                    SoundSource::World(pos),
+                );
             }
-            if *delay == 0. {
-                quest.placed.remove(&crate::staff_upgrades::ELEMENTS[index]);
+            if *t == 0. {
+                q.placed.remove(&ELEMENTS[i]);
             }
         }
-        if remaining.iter().all(|delay| *delay == 0.) {
-            state.staff_returns = None;
+        if *delays == [0.; 4] {
+            state.returns = None
         }
     }
-    if quest.stage == QuestStage::PlaceStaffs && quest.placed.len() == 4 {
-        if state.stage_delay.is_none() {
-            state.stage_delay = Some(3.1);
-            crate::audio::emit(
-                &mut commands,
+    if q.stage == PlaceStaffs && q.placed.len() == 4 {
+        if state.delay.is_none() {
+            state.delay = Some(3.1);
+            audio::emit(
+                &mut c,
                 "zmb_squest_robot_alarm_high",
-                crate::audio::SoundSource::World(Vec3::new(-0.3556, 22.1234, 0.0254)),
+                SoundSource::World(Vec3::new(-0.3556, 22.1234, 0.0254)),
             );
-        } else if let Some(remaining) = state.stage_delay.as_mut() {
-            *remaining = (*remaining - time.delta_secs()).max(0.);
-            if *remaining == 0. {
-                quest.transition(QuestStage::PlaceStaffs, QuestStage::BreakSeal);
-                state.staff_returns = Some(STAFF_RETURN_DELAYS);
-                state.stage_delay = None;
-            }
+        } else if state.countdown(dt) {
+            q.transition(PlaceStaffs, BreakSeal);
+            state.returns = Some(RETURN);
         }
     }
-    for strike in strikes.read() {
-        if !quest.strike_authorized() || state.seal_open || state.collapse_delay > 0. {
+    for ev in strikes.read() {
+        if state.seal_open || state.collapse > 0. || !q.strike_authorized() {
             continue;
         }
-        let accepted = spatial
-            .shape_intersections(
-                &Collider::sphere(0.254),
-                strike.point + Vec3::Y * 0.3048,
-                Quat::IDENTITY,
-                &SpatialQueryFilter::from_mask(crate::environment::triggers::TRIGGER_LAYER),
-            )
-            .iter()
-            .filter_map(|e| triggers.get(*e).ok())
-            .filter(|(_, state)| state.enabled)
-            .map(|(trigger, _)| trigger)
-            .any(|v| {
-                game.environment
+        let mask = SpatialQueryFilter::from_mask(triggers::TRIGGER_LAYER);
+        let hits = space.shape_intersections(
+            &Collider::sphere(0.254),
+            ev.point + Vec3::Y * 0.3048,
+            Quat::IDENTITY,
+            &mask,
+        );
+        let valid = hits.iter().any(|&id| {
+            let Ok((tag, v)) = triggers.get(id) else {
+                return false;
+            };
+            v.enabled
+                && g.environment
                     .triggers
                     .iter()
-                    .find(|t| t.id == v.0)
-                    .is_some_and(|t| {
-                        t.source
-                            .get("targetname")
-                            .is_some_and(|n| n == "fire_link_damage")
-                    })
-            });
-        if accepted {
-            state.collapse_delay = 3.;
-            crate::audio::emit(
-                &mut commands,
+                    .find(|d| d.id == tag.0)
+                    .and_then(|d| d.source.get("targetname"))
+                    .is_some_and(|key| key == "fire_link_damage")
+        });
+        if valid {
+            state.collapse = 3.;
+            audio::emit(
+                &mut c,
                 "zmb_squest_robot_floor_collapse",
-                crate::audio::SoundSource::World(Vec3::new(-79.248, 4.5974, -28.3464)),
+                SoundSource::World(Vec3::new(-79.248, 4.5974, -28.3464)),
             );
         }
     }
-    if state.collapse_delay > 0. {
-        state.collapse_delay = (state.collapse_delay - time.delta_secs()).max(0.);
-        if state.collapse_delay == 0. {
+    if state.collapse > 0. {
+        state.collapse = (state.collapse - dt).max(0.);
+        if state.collapse == 0. {
             state.seal_open = true;
-            quest.transition(QuestStage::BreakSeal, QuestStage::PanzerEncounter);
-            for (entity, brush) in &brushes {
-                if is_seal(&game, brush) {
-                    commands
-                        .entity(entity)
-                        .insert((Visibility::Hidden, ColliderDisabled));
+            q.transition(BreakSeal, PanzerEncounter);
+            for (e, b) in &brushes {
+                if seal(&g, b) {
+                    c.entity(e).insert((ColliderDisabled, Visibility::Hidden));
                 }
             }
         }
     }
-    if quest.stage != QuestStage::PanzerEncounter {
+    if q.stage != PanzerEncounter {
         deaths.clear();
         return;
     }
     if !state.drone_consumed {
-        let path = [
-            Vec3::new(-70.7136, 8.9408, -15.6464),
-            Vec3::new(-79.4512, 6.9088, -28.2448),
-            Vec3::new(-79.4512, 0.2032, -28.2448),
-        ];
-        for (entity, mut drone, pose, health) in &mut drones {
-            if health.state() != LifeState::ActorAlive {
-                state.drone_step = None;
-                state.drone_pause = 0.;
+        for (id, mut d, t, hp) in &mut drones {
+            if hp.state() != LifeState::ActorAlive {
+                state.path = None;
+                state.pause = 0.;
                 continue;
             }
-            if state.drone_step.is_none()
-                && (pose.translation - path[0]).xz().length_squared() < 12.7_f32.powi(2)
-            {
-                state.drone_step = Some(0);
-            }
-            if let Some(step) = state.drone_step {
-                if state.drone_pause > 0. {
-                    state.drone_pause = (state.drone_pause - time.delta_secs()).max(0.);
-                    if state.drone_pause > 0. {
-                        continue;
-                    }
-                    state.drone_step = Some(2);
-                }
-                let step = state.drone_step.unwrap_or(step);
-                drone.returning = false;
-                drone.quest_goal = Some(path[step]);
-                if pose.translation.distance(path[step]) < 0.5 {
-                    if step == 0 {
-                        state.drone_step = Some(1);
-                    } else if step == 1 {
-                        state.drone_pause = 2.;
-                    } else {
-                        commands.entity(entity).despawn();
-                        buildables.drone = None;
-                        buildables.drone_disabled = true;
-                        buildables.drone_cooldown = f32::MAX;
-                        state.drone_consumed = true;
-                        state.drone_step = None;
-                    }
-                }
+            if state.guide(&mut d, t.translation, dt) {
+                c.entity(id).despawn();
+                build.drone = None;
+                build.drone_disabled = true;
+                build.drone_cooldown = f32::MAX;
             }
         }
     }
-    for death in deaths.read() {
-        if panzers
-            .get(death.0.impact.target)
-            .is_ok_and(|(panzer, _, _)| panzer.quest)
-        {
-            state.encounter_killed += 1;
-            let reward = match state.encounter_killed {
-                4 => Some("full_ammo"),
-                8 => Some("nuke"),
-                _ => None,
-            };
-            if let Some(reward) = reward {
-                crate::powerups::spawn_named(
-                    &mut commands,
-                    &game,
-                    &server,
-                    reward,
-                    panzers
-                        .get(death.0.impact.target)
-                        .map_or(Vec3::new(-79.4512, 3.8354, -28.2448), |(_, _, p)| {
-                            p.translation
-                        }),
-                );
-            }
+    for ev in deaths.read() {
+        let Ok((enemy, _, t)) = enemies.get(ev.0.impact.target) else {
+            continue;
+        };
+        if !enemy.quest {
+            continue;
         }
+        state.encounter_killed += 1;
+        let reward = match state.encounter_killed {
+            4 => "full_ammo",
+            8 => "nuke",
+            _ => continue,
+        };
+        crate::powerups::spawn_named(&mut c, &g, &assets, reward, t.translation);
     }
     if state.drone_consumed && state.encounter_spawned < 8 {
-        state.spawn_timer -= time.delta_secs();
-        let alive = panzers
-            .iter()
-            .filter(|(panzer, health, _)| panzer.quest && health.state() == LifeState::ActorAlive)
-            .count();
-        if state.spawn_timer <= 0. {
-            if alive < 4 {
-                crate::panzer::spawn_quest(
-                    &mut commands,
-                    crate::panzer::health_for_wave(&waves),
+        state.next -= dt;
+        if state.next <= 0. {
+            if enemies
+                .iter()
+                .filter(|(a, h, _)| a.quest && h.state() == LifeState::ActorAlive)
+                .take(4)
+                .count()
+                < 4
+            {
+                panzer::spawn_quest(
+                    &mut c,
+                    panzer::health_for_wave(&waves),
                     state.encounter_spawned as usize % 4,
                 );
                 state.encounter_spawned += 1;
             }
-            state.spawn_timer = 0.5 + session.random() as f32 / u32::MAX as f32 * 0.5;
+            state.next = 0.5 + s.random() as f32 / u32::MAX as f32 * 0.5;
         }
     }
     if state.encounter_killed >= 8 {
-        if let Some(remaining) = state.stage_delay.as_mut() {
-            *remaining -= time.delta_secs();
-            if *remaining <= 0. {
-                quest.transition(QuestStage::PanzerEncounter, QuestStage::RecoverDrone);
-                state.stage_delay = None;
-            }
-        } else {
-            state.stage_delay = Some(0.1);
+        if state.delay.is_none() {
+            state.delay = Some(0.1)
+        } else if state.countdown(dt) {
+            q.transition(PanzerEncounter, RecoverDrone);
         }
     }
 }
-fn buttons(
-    mut commands: Commands,
+
+impl ButtonPhase {
+    fn next(first: bool) -> Self {
+        if first { Self::Gap(0.5) } else { Self::Ready }
+    }
+
+    fn wait(c: &mut Commands, e: Entity, first: bool) -> Self {
+        let cue = if first {
+            "vox_maxi_robot_sync_0"
+        } else {
+            "vox_maxi_robot_await_0"
+        };
+        let id = audio::emit(c, cue, SoundSource::attached(e));
+        Self::Voice {
+            first,
+            id,
+            age: 0.,
+            accepted: false,
+        }
+    }
+}
+
+fn cues(c: &mut Commands, e: Entity, names: [&str; 2]) {
+    for alias in names {
+        audio::emit(c, alias, SoundSource::attached(e));
+    }
+}
+
+fn controls(
+    mut c: Commands,
     time: Res<Time<Fixed>>,
-    quest: Res<MainQuest>,
-    mut events: MessageReader<crate::audio::PlaybackEvent>,
+    q: Res<MainQuest>,
+    mut events: MessageReader<PlaybackEvent>,
     mut buttons: Query<(Entity, &Target, &mut ButtonPhase)>,
 ) {
-    for event in events.read() {
+    use ButtonPhase::*;
+    for ev in events.read() {
         for (_, _, mut phase) in &mut buttons {
-            let next = match *phase {
-                ButtonPhase::Sync { sound, .. } if sound == event.entity => ButtonPhase::Gap(0.5),
-                ButtonPhase::Await { sound, .. } if sound == event.entity => ButtonPhase::Ready,
-                _ => continue,
+            let Voice {
+                first,
+                id,
+                accepted,
+                ..
+            } = &mut *phase
+            else {
+                continue;
             };
-            match event.status {
-                crate::audio::PlaybackStatus::Completed => *phase = next,
-                crate::audio::PlaybackStatus::Accepted => match &mut *phase {
-                    ButtonPhase::Sync { accepted, .. } | ButtonPhase::Await { accepted, .. } => {
-                        *accepted = true;
-                    }
-                    _ => unreachable!(),
-                },
-                crate::audio::PlaybackStatus::Rejected
-                | crate::audio::PlaybackStatus::Cancelled => match &mut *phase {
-                    ButtonPhase::Sync { accepted, .. } | ButtonPhase::Await { accepted, .. } => {
-                        *accepted = false;
-                    }
-                    _ => unreachable!(),
-                },
+            if *id != ev.entity {
+                continue;
+            }
+            if ev.status == PlaybackStatus::Completed {
+                let next = ButtonPhase::next(*first);
+                *phase = next;
+            } else {
+                *accepted = ev.status == PlaybackStatus::Accepted
             }
         }
     }
-    for (entity, target, mut phase) in &mut buttons {
-        if !quest.enabled || quest.stage != QuestStage::BreakSeal {
-            if let ButtonPhase::Authorized(sound) = *phase {
-                commands.entity(sound).try_despawn();
+    let dt = time.delta_secs();
+    for (e, target, mut phase) in &mut buttons {
+        if !q.enabled || q.stage != BreakSeal {
+            if let Authorized(id) = *phase {
+                c.entity(id).try_despawn();
             }
-            *phase = ButtonPhase::Dormant;
+            *phase = Dormant;
             continue;
         }
-        match *phase {
-            ButtonPhase::Dormant => {
-                let Target::Button(robot) = target else {
+        match &mut *phase {
+            Dormant => {
+                let Target::Button(i) = target else {
                     unreachable!()
                 };
-                // Fire links follow robot order 2, 1, 0.
-                *phase = ButtonPhase::Start((2 - *robot) as f32 * 0.1);
+                *phase = Start((2 - *i) as f32 * 0.1);
             }
-            ButtonPhase::Start(mut remaining) => {
-                remaining -= time.delta_secs();
-                *phase = if remaining <= 0. {
-                    ButtonPhase::Sync {
-                        sound: crate::audio::emit(
-                            &mut commands,
-                            "vox_maxi_robot_sync_0",
-                            crate::audio::SoundSource::attached(entity),
-                        ),
-                        elapsed: 0.,
-                        accepted: false,
-                    }
-                } else {
-                    ButtonPhase::Start(remaining)
-                };
+            Start(t) => {
+                *t -= dt;
+                if *t <= 0. {
+                    *phase = ButtonPhase::wait(&mut c, e, true)
+                }
             }
-            ButtonPhase::Gap(mut remaining) => {
-                remaining -= time.delta_secs();
-                *phase = if remaining <= 0. {
-                    ButtonPhase::Await {
-                        sound: crate::audio::emit(
-                            &mut commands,
-                            "vox_maxi_robot_await_0",
-                            crate::audio::SoundSource::attached(entity),
-                        ),
-                        elapsed: 0.,
-                        accepted: false,
-                    }
-                } else {
-                    ButtonPhase::Gap(remaining)
-                };
+            Gap(t) => {
+                *t -= dt;
+                if *t <= 0. {
+                    *phase = ButtonPhase::wait(&mut c, e, false)
+                }
             }
-            ButtonPhase::Authorized(sound) if !quest.strike_authorized() => {
-                commands.entity(sound).try_despawn();
-                crate::audio::emit(
-                    &mut commands,
-                    "zmb_squest_robot_button_deactivate",
-                    crate::audio::SoundSource::attached(entity),
+            Cooldown(t) => {
+                *t -= dt;
+                if *t <= 0. {
+                    *phase = Ready
+                }
+            }
+            Authorized(id) if !q.strike_authorized() => {
+                c.entity(*id).try_despawn();
+                cues(
+                    &mut c,
+                    e,
+                    [
+                        "zmb_squest_robot_button_deactivate",
+                        "vox_maxi_robot_deactivated_0",
+                    ],
                 );
-                crate::audio::emit(
-                    &mut commands,
-                    "vox_maxi_robot_deactivated_0",
-                    crate::audio::SoundSource::attached(entity),
-                );
-                *phase = ButtonPhase::Ready;
+                *phase = Ready;
             }
-            ButtonPhase::Cooldown(mut remaining) => {
-                remaining -= time.delta_secs();
-                *phase = if remaining <= 0. {
-                    ButtonPhase::Ready
-                } else {
-                    ButtonPhase::Cooldown(remaining)
-                };
-            }
-            _ => {}
+            _ => (),
         }
-        // Unknown voice durations release the gate after 5 s. Cancelled voices use that fallback.
-        let syncing = matches!(*phase, ButtonPhase::Sync { .. });
-        if let ButtonPhase::Sync {
-            elapsed, accepted, ..
-        }
-        | ButtonPhase::Await {
-            elapsed, accepted, ..
+        if let Voice {
+            first,
+            age,
+            accepted,
+            ..
         } = &mut *phase
         {
-            *elapsed += time.delta_secs();
-            if !*accepted && *elapsed >= 5. {
-                *phase = if syncing {
-                    ButtonPhase::Gap(0.5)
-                } else {
-                    ButtonPhase::Ready
-                };
+            *age += dt;
+            if *age >= 5. && !*accepted {
+                let next = ButtonPhase::next(*first);
+                *phase = next;
             }
         }
     }
 }
-fn select_interaction(
-    search: Res<crate::interactions::InteractionSearch>,
-    spatial: SpatialQuery,
-    quest: Res<MainQuest>,
+
+fn holding(inv: &WeaponInventory, i: usize) -> bool {
+    let Some(w) = inv.active() else { return false };
+    w.definition.0.strip_suffix("_upgraded_zm") == WEAPONS[i].strip_suffix("_zm")
+}
+
+fn offer(
+    search: Res<InteractionSearch>,
+    space: SpatialQuery,
+    q: Res<MainQuest>,
     robots: Res<crate::robots::Robots>,
-    targets: Query<(Entity, &Target, &Transform)>,
-    buttons: Query<&ButtonPhase>,
-    inventories: Query<&WeaponInventory>,
+    targets: Query<(Entity, &Target, &Transform, Option<&ButtonPhase>)>,
+    inv: Query<&WeaponInventory>,
 ) {
-    if !quest.enabled {
+    if !q.enabled {
         return;
     }
-    let owner = search.owner;
-    let Ok(inventory) = inventories.get(owner) else {
+    let Ok(gear) = inv.get(search.owner) else {
         return;
     };
-    for (entity, target, pose) in targets
-        .iter()
-        .filter(|(target_entity, target, _)| match target {
-            Target::Staff { index, robot } => {
-                quest.stage == QuestStage::PlaceStaffs
-                    && !quest
-                        .placed
-                        .contains(&crate::staff_upgrades::ELEMENTS[*index])
-                    && robot.is_none_or(|i| {
-                        robots
-                            .occupancy
-                            .is_some_and(|o| o.robot == i && o.player == owner)
-                    })
+    let seated = |i| {
+        robots
+            .occupancy
+            .is_some_and(|o| o.player == search.owner && o.robot == i)
+    };
+    for (e, target, t, phase) in &targets {
+        let offset = match *target {
+            Target::Button(i)
+                if q.stage == BreakSeal
+                    && matches!(phase, Some(ButtonPhase::Ready))
+                    && seated(i) =>
+            {
+                0.
             }
-            Target::Button(i) => {
-                quest.stage == QuestStage::BreakSeal
-                    && buttons
-                        .get(*target_entity)
-                        .is_ok_and(|phase| matches!(phase, ButtonPhase::Ready))
-                    && robots
-                        .occupancy
-                        .is_some_and(|o| o.robot == *i && o.player == owner)
-            }
-        })
-    {
-        let height = match target {
-            Target::Staff { index, .. } => {
-                let id = crate::staff_upgrades::WEAPONS[*index].replace("_zm", "_upgraded_zm");
-                if !inventory.active().is_some_and(|w| w.definition.0 == id) {
-                    continue;
-                }
+            Target::Staff { index, robot }
+                if q.stage == PlaceStaffs
+                    && !q.placed.contains(&ELEMENTS[index])
+                    && robot.is_none_or(seated)
+                    && holding(gear, index) =>
+            {
                 0.6
             }
-            Target::Button(_) => 0.,
+            _ => continue,
         };
-        let point = pose.translation + Vec3::Y * height;
-        if let Some(score) = search.visible(&spatial, point, 2.54, 0.7, 0.1) {
-            search.offer(entity, score, false);
+        if let Some(score) =
+            search.visible(&space, t.translation + Vec3::Y * offset, 2.54, 0.7, 0.1)
+        {
+            search.offer(e, score, false)
         }
     }
 }
 
 pub(crate) fn interact(
-    mut commands: Commands,
+    mut c: Commands,
     input: Res<GameInput>,
-    settings: Res<crate::input::ControlSettings>,
+    settings: Res<ControlSettings>,
     mut state: ResMut<QuestProgress>,
-    mut quest: ResMut<MainQuest>,
+    mut q: ResMut<MainQuest>,
     robots: Res<crate::robots::Robots>,
     mut focus: ResMut<InteractionFocus>,
-    game: Res<crate::assets::GameDefinition>,
-    targets: Query<(Entity, &Target, &Transform), Without<Player>>,
+    game: Res<GameDefinition>,
+    targets: Query<&Target, (Without<Player>, With<Transform>)>,
     mut buttons: Query<&mut ButtonPhase>,
-    mut players: Query<(
-        Entity,
-        &Player,
-        &Transform,
-        &Vitality,
-        &mut WeaponInventory,
-        Has<crate::perks::PerkDrinking>,
-        Option<&crate::actions::HandReservation>,
-    )>,
+    mut people: Query<
+        (
+            &Vitality,
+            &mut WeaponInventory,
+            Has<crate::perks::PerkDrinking>,
+            Has<crate::actions::HandReservation>,
+        ),
+        (With<Player>, With<Transform>),
+    >,
 ) {
     if !input.use_held {
-        state.latched = false;
+        state.held = false
     }
-    if !quest.enabled {
+    if !q.enabled {
         return;
     }
-    let Ok((_, _, _, health, mut inventory, drinking, reservation)) =
-        players.single_mut()
-    else {
+    let Ok((hp, mut inv, drink, busy)) = people.single_mut() else {
         return;
     };
-    if health.state() != LifeState::Standing {
+    if hp.state() != LifeState::Standing {
         return;
     }
-    let Some((entity, target, _)) = focus.target.and_then(|e| targets.get(e).ok()) else {
-        return;
+    let Some(e) = focus.target else { return };
+    let Ok(target) = targets.get(e) else { return };
+    let verb = match target {
+        Target::Staff { .. } => "place upgraded staff",
+        Target::Button(_) => "authorize G-Strike",
     };
-    let key = settings.label(crate::input::Action::Interact);
-    focus.prompt = match target {
-        Target::Staff { .. } => format!("Press {key} to place upgraded staff"),
-        Target::Button(_) => format!("Press {key} to authorize G-Strike"),
-    };
-    if !input.use_held
-        || state.latched
-        || drinking
-        || reservation.is_some()
-        || inventory.action != WeaponAction::Ready
-    {
+    focus.prompt = format!("Press {} to {verb}", settings.label(Action::Interact));
+    if !input.use_held || state.held || drink || busy || inv.action != WeaponAction::Ready {
         return;
     }
-    match target {
+    let cue = match *target {
         Target::Staff { index, .. } => {
-            let id = crate::staff_upgrades::WEAPONS[*index].replace("_zm", "_upgraded_zm");
-            if !inventory.active().is_some_and(|w| w.definition.0 == id) {
+            if !holding(&inv, index) {
                 return;
             }
-            let Ok(staff) = inventory.deposit_active() else {
+            let Ok(item) = inv.deposit_active() else {
                 return;
             };
-            inventory.store_staff(&staff);
-            quest.placed.insert(crate::staff_upgrades::ELEMENTS[*index]);
-            if inventory.active().is_none()
-                && let Some(fists) = game
+            inv.store_staff(&item);
+            q.placed.insert(ELEMENTS[index]);
+            if inv.active().is_none()
+                && let Some(w) = game
                     .content
                     .weapons
                     .iter()
                     .find(|w| w.id.0 == "weapon.zombie_fists_zm")
             {
-                let _ = inventory.grant(fists);
+                let _ = inv.grant(w);
             }
+            "zmb_squest_robot_place_staff"
         }
         Target::Button(_) => {
-            let Ok(mut phase) = buttons.get_mut(entity) else {
+            let Ok(mut phase) = buttons.get_mut(e) else {
                 return;
             };
             if !matches!(*phase, ButtonPhase::Ready) {
                 return;
             }
-            if robots.triple_active && quest.authorize_strike() {
-                crate::audio::emit(
-                    &mut commands,
-                    "zmb_squest_robot_button_activate",
-                    crate::audio::SoundSource::attached(entity),
+            *phase = if robots.triple_active && q.authorize_strike() {
+                cues(
+                    &mut c,
+                    e,
+                    [
+                        "zmb_squest_robot_button_activate",
+                        "vox_maxi_robot_activated_0",
+                    ],
                 );
-                crate::audio::emit(
-                    &mut commands,
-                    "vox_maxi_robot_activated_0",
-                    crate::audio::SoundSource::attached(entity),
-                );
-                *phase = ButtonPhase::Authorized(crate::audio::emit_loop(
-                    &mut commands,
+                ButtonPhase::Authorized(audio::emit_loop(
+                    &mut c,
                     "zmb_squest_robot_button_timer",
-                    crate::audio::SoundSource::attached(entity),
-                ));
+                    SoundSource::attached(e),
+                ))
             } else {
-                *phase = ButtonPhase::Cooldown(3.);
-                crate::audio::emit(
-                    &mut commands,
-                    "vox_maxi_robot_abort_0",
-                    crate::audio::SoundSource::attached(entity),
+                cues(
+                    &mut c,
+                    e,
+                    [
+                        "vox_maxi_robot_abort_0",
+                        "zmb_squest_robot_button_deactivate",
+                    ],
                 );
-                crate::audio::emit(
-                    &mut commands,
-                    "zmb_squest_robot_button_deactivate",
-                    crate::audio::SoundSource::attached(entity),
-                );
-            }
+                ButtonPhase::Cooldown(3.)
+            };
+            "zmb_squest_robot_button"
         }
-    }
-    state.latched = true;
+    };
     focus.accepted += 1;
-    crate::audio::emit(
-        &mut commands,
-        match target {
-            Target::Staff { .. } => "zmb_squest_robot_place_staff",
-            Target::Button(_) => "zmb_squest_robot_button",
-        },
-        crate::audio::SoundSource::attached(entity),
-    );
+    state.held = true;
+    audio::emit(&mut c, cue, SoundSource::attached(e));
 }

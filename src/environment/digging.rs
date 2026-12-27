@@ -5,18 +5,22 @@ use super::{
 use crate::{
     GameState,
     assets::GameDefinition,
+    audio, enemies, equipment,
     gameplay::{GameStep, Session, SessionEntity},
+    interactions as ui,
     life::{LifeState, Vitality},
     origins::{ContentId, WeaponId},
     player::Player,
+    powerups,
     weapons::{WeaponAction, WeaponInventory},
 };
-use avian3d::prelude::*;
+use avian3d::prelude::{ColliderDisabled, SpatialQuery};
 use bevy::{prelude::*, world_serialization::WorldAssetRoot};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct DigLocation {
     pub id: String,
     pub position: [f32; 3],
@@ -25,7 +29,8 @@ pub struct DigLocation {
     pub group: String,
     pub initial: bool,
 }
-#[derive(Clone, Deserialize)]
+
+#[derive(Deserialize, Clone)]
 pub struct DigDefinition {
     pub shovels: Vec<DigLocation>,
     pub mounds: Vec<DigLocation>,
@@ -36,7 +41,7 @@ pub struct DigDefinition {
     pub perk_bottle: ContentId,
 }
 
-#[derive(Component, Default, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, Default, Component)]
 #[serde(default)]
 pub struct Digger {
     pub shovel: bool,
@@ -49,7 +54,7 @@ pub struct Digger {
     pub hidden_used: BTreeSet<usize>,
 }
 
-#[derive(Resource, Default, Serialize)]
+#[derive(Serialize, Default, Resource)]
 pub struct Digging {
     pub active: BTreeSet<usize>,
     pub misses: BTreeMap<String, u32>,
@@ -58,7 +63,7 @@ pub struct Digging {
     pub rare_spawned: BTreeSet<String>,
     pub last_prize_rare: bool,
     pub box_moved: bool,
-    pub events: Vec<serde_json::Value>,
+    pub events: Vec<Value>,
     pub expired_weapons: u32,
     pub replenish_round: Option<u32>,
     replenish_delay: f32,
@@ -66,17 +71,9 @@ pub struct Digging {
     spawn_queue: VecDeque<usize>,
     spawn_delay: f32,
 }
-impl Digging {
-    fn record(&mut self, value: serde_json::Value) {
-        if self.events.len() >= 256 {
-            self.events.remove(0);
-        }
-        self.events.push(value);
-    }
-}
 
-#[derive(Component, Clone, Debug, Serialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[derive(Debug, Clone, Serialize, Component)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
 pub enum DigTarget {
     Shovel(usize),
     Mound(usize),
@@ -84,6 +81,7 @@ pub enum DigTarget {
     Weapon(WeaponId),
     Part(ContentId),
 }
+use DigTarget::*;
 #[derive(Component)]
 pub struct RisingPickup {
     pub remaining: f32,
@@ -91,341 +89,384 @@ pub struct RisingPickup {
     pub depth: f32,
     pub duration: f32,
 }
+
+impl RisingPickup {
+    fn new(position: Vec3, depth: f32, duration: f32) -> Self {
+        Self {
+            remaining: duration,
+            position,
+            depth,
+            duration,
+        }
+    }
+}
+
 #[derive(Component)]
 pub struct WeaponTimeout(pub f32);
 #[derive(Component)]
-struct WeaponOrigin {
-    position: Vec3,
-    digger: Entity,
-}
-#[derive(Message, Clone, Copy)]
+struct Origin(Vec3, Entity);
+#[derive(Clone, Copy, Message)]
 pub struct DigWeaponShared {
     pub digger: Entity,
     pub collector: Entity,
 }
+
 #[derive(Component)]
 pub struct PerkSlotBottle {
     pub owner: Entity,
 }
-#[derive(Component)]
-struct SecondGrenade {
-    owner: Entity,
-    position: Vec3,
-    remaining: f32,
-}
-#[derive(Component)]
-struct DigVoice {
-    remaining: f32,
-}
 
+#[derive(Component)]
+struct Followup(Entity, Vec3, f32);
+#[derive(Component)]
+struct Quiet(f32);
 pub struct DiggingPlugin;
 impl Plugin for DiggingPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Digging>()
-            .add_message::<DigWeaponShared>()
             .register_required_components::<Player, Digger>()
-            .add_systems(
-                OnEnter(GameState::StartingSession),
-                spawn.in_set(crate::session::SessionSetup::World),
+            .add_message::<DigWeaponShared>();
+        app.add_systems(
+            OnEnter(GameState::StartingSession),
+            begin.in_set(crate::session::SessionSetup::World),
+        );
+        app.add_systems(FixedUpdate, search.in_set(ui::SelectInteraction));
+        app.add_systems(
+            FixedUpdate,
+            (
+                (refill, update, sink).chain().after(super::weather::tick),
+                collect.after(ui::interact).in_set(GameStep::Interactions),
             )
-            .add_systems(
-                FixedUpdate,
-                (replenish, animate, sink_weapons)
-                    .chain()
-                    .after(super::weather::tick)
-                    .run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
-            .add_systems(
-                FixedUpdate,
-                interact
-                    .in_set(GameStep::Interactions)
-                    .after(crate::interactions::interact)
-                    .run_if(in_state(GameState::Playing)),
-            );
+                .run_if(in_state(GameState::Playing)),
+        );
     }
 }
-fn scene(game: &GameDefinition, id: &ContentId) -> Option<String> {
-    game.content
+
+fn visual(
+    cmd: &mut Commands,
+    assets: &AssetServer,
+    g: &GameDefinition,
+    key: &ContentId,
+    pos: Vec3,
+    q: Quat,
+) -> Entity {
+    let mut e = cmd.spawn((
+        Transform::from_translation(pos).with_rotation(q),
+        Visibility::Inherited,
+        SessionEntity,
+    ));
+    if let Some(path) = g
+        .content
         .presentations
         .iter()
-        .find(|p| p.id == *id)
-        .and_then(|p| p.scene.clone())
-}
-fn visual(
-    commands: &mut Commands,
-    server: &AssetServer,
-    game: &GameDefinition,
-    id: &ContentId,
-    position: Vec3,
-    rotation: Quat,
-) -> Entity {
-    let mut entity = commands.spawn((
-        SessionEntity,
-        Transform::from_translation(position).with_rotation(rotation),
-        Visibility::Inherited,
-    ));
-    if let Some(scene) = scene(game, id) {
-        entity.insert(WorldAssetRoot(server.load(scene)));
+        .find(|p| p.id == *key)
+        .and_then(|p| p.scene.as_ref())
+    {
+        e.insert(WorldAssetRoot(assets.load(path.clone())));
     }
-    entity.id()
+    e.id()
 }
+
 pub(crate) fn mound(
-    commands: &mut Commands,
-    server: &AssetServer,
-    game: &GameDefinition,
-    index: usize,
+    cmd: &mut Commands,
+    assets: &AssetServer,
+    g: &GameDefinition,
+    i: usize,
     hidden: bool,
 ) -> Entity {
-    let d = game.environment.digging.as_ref().unwrap();
-    let spot = if hidden {
-        &d.hidden[index]
+    let d = g.environment.digging.as_ref().unwrap();
+    let (site, key, target) = if hidden {
+        (&d.hidden[i], &d.blood_mound, Hidden(i))
     } else {
-        &d.mounds[index]
+        (&d.mounds[i], &d.mound, Mound(i))
     };
-    let position = Vec3::from_array(spot.position);
-    let entity = visual(
-        commands,
-        server,
-        game,
-        if hidden { &d.blood_mound } else { &d.mound },
-        position - Vec3::Y * 1.016,
-        Quat::from_array(spot.rotation),
+    let pos = Vec3::from(site.position);
+    let e = visual(
+        cmd,
+        assets,
+        g,
+        key,
+        pos - Vec3::Y * 1.016,
+        Quat::from_array(site.rotation),
     );
-    commands.entity(entity).insert((
-        if hidden {
-            DigTarget::Hidden(index)
-        } else {
-            DigTarget::Mound(index)
-        },
-        RisingPickup {
-            remaining: 3.,
-            position,
-            depth: 1.016,
-            duration: 3.,
-        },
-    ));
-    entity
+    cmd.entity(e)
+        .insert((target, RisingPickup::new(pos, 1.016, 3.)));
+    e
 }
+
 pub fn spawn_part(
-    commands: &mut Commands,
-    server: &AssetServer,
-    game: &GameDefinition,
+    cmd: &mut Commands,
+    assets: &AssetServer,
+    g: &GameDefinition,
     parts: &mut Parts,
     id: &ContentId,
-    position: Vec3,
+    pos: Vec3,
 ) -> Option<Entity> {
     if parts.pieces.contains_key(&id.0) {
         return None;
     }
-    let definition = game.environment.parts.iter().find(|p| p.id == *id)?;
-    let entity = visual(
-        commands,
-        server,
-        game,
-        &definition.presentation,
-        position,
-        crate::crafting::pickup_rotation(&id.0, position).expect("dug staff part rotation"),
-    );
-    if !parts.reveal(&id.0, entity) {
-        commands.entity(entity).despawn();
+    let p = g.environment.parts.iter().find(|x| x.id == *id)?;
+    let q = crate::crafting::pickup_rotation(&id.0, pos).expect("dug staff part rotation");
+    let e = visual(cmd, assets, g, &p.presentation, pos, q);
+    if !parts.reveal(&id.0, e) {
+        cmd.entity(e).despawn();
         return None;
     }
-    crate::staff_upgrades::part_glow(commands, entity, &id.0);
-    commands.entity(entity).insert((
-        DigTarget::Part(id.clone()),
-        RisingPickup {
-            remaining: 0.55,
-            position: position + Vec3::Y * 0.8128,
-            depth: 0.8128,
-            duration: 0.55,
-        },
+    crate::staff_upgrades::part_glow(cmd, e, &id.0);
+    cmd.entity(e).insert((
+        Part(id.clone()),
+        RisingPickup::new(pos + Vec3::Y * 0.8128, 0.8128, 0.55),
     ));
-    Some(entity)
+    Some(e)
 }
 
-fn spawn(
-    mut commands: Commands,
-    game: Res<GameDefinition>,
-    server: Res<AssetServer>,
-    mut state: ResMut<Digging>,
-    mut session: ResMut<Session>,
+pub(crate) fn spawn_powerup(
+    cmd: &mut Commands,
+    assets: &AssetServer,
+    g: &GameDefinition,
+    id: &str,
+    pos: Vec3,
+) -> Option<Entity> {
+    let key = format!("powerup.{id}");
+    let definition = g.content.powerups.iter().position(|p| p.id.0 == key)?;
+    let visual_id = g.content.powerups[definition].presentation.as_ref()?;
+    let e = visual(cmd, assets, g, visual_id, pos, Quat::IDENTITY);
+    cmd.entity(e).insert((
+        powerups::Pickup {
+            definition,
+            remaining: 27.1,
+        },
+        RisingPickup::new(pos + Vec3::Y * 1.016, 1.016, 0.6),
+    ));
+    Some(e)
+}
+
+fn pick<T: Copy>(rng: &mut Session, v: &[T]) -> T {
+    v[rng.random() as usize % v.len()]
+}
+
+fn shuffled(rng: &mut Session, n: usize) -> Vec<usize> {
+    let mut v: Vec<_> = (0..n).collect();
+    for limit in (2..=n).rev() {
+        v.swap(limit - 1, rng.random() as usize % limit)
+    }
+    v
+}
+
+fn secret(
+    cmd: &mut Commands,
+    assets: &AssetServer,
+    g: &GameDefinition,
+    rng: &mut Session,
+    p: &mut Digger,
+) {
+    if p.hidden_found >= 4 {
+        return;
+    }
+    let Some(d) = &g.environment.digging else {
+        return;
+    };
+    for i in shuffled(rng, d.hidden.len()) {
+        if p.hidden_used.insert(i) {
+            mound(cmd, assets, g, i, true);
+            break;
+        }
+    }
+}
+
+fn begin(
+    mut cmd: Commands,
+    g: Res<GameDefinition>,
+    assets: Res<AssetServer>,
+    mut s: ResMut<Digging>,
+    mut rng: ResMut<Session>,
     players: Query<(), With<Player>>,
 ) {
+    let Some(d) = &g.environment.digging else {
+        return;
+    };
     if !players.is_empty() {
         return;
     }
-    let Some(d) = &game.environment.digging else {
-        return;
-    };
-    let mut groups: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (i, spot) in d.shovels.iter().enumerate() {
-        groups.entry(&spot.group).or_default().push(i);
+    let mut groups = BTreeMap::new();
+    for (i, x) in d.shovels.iter().enumerate() {
+        groups.entry(&x.group).or_insert_with(Vec::new).push(i)
     }
-    for indices in groups.values() {
-        let i = indices[session.random() as usize % indices.len()];
-        let spot = &d.shovels[i];
-        let entity = visual(
-            &mut commands,
-            &server,
-            &game,
+    for group in groups.values() {
+        let i = pick(&mut rng, group);
+        let x = &d.shovels[i];
+        let e = visual(
+            &mut cmd,
+            &assets,
+            &g,
             &d.shovel,
-            Vec3::from_array(spot.position),
-            Quat::from_array(spot.rotation),
+            x.position.into(),
+            Quat::from_array(x.rotation),
         );
-        commands.entity(entity).insert((
-            DigTarget::Shovel(i),
+        cmd.entity(e).insert((
+            Shovel(i),
             crate::presentation::cues::CueParameters::default(),
         ));
     }
-    for (i, spot) in d.mounds.iter().enumerate() {
-        if spot.initial {
-            state.active.insert(i);
-            mound(&mut commands, &server, &game, i, false);
-        }
+    for (i, _) in d.mounds.iter().enumerate().filter(|(_, x)| x.initial) {
+        s.active.insert(i);
+        mound(&mut cmd, &assets, &g, i, false);
     }
-    for part in &game.environment.parts {
-        if part.dig_zone.is_some() {
-            state.misses.insert(part.id.0.clone(), part.initial_misses);
+    s.misses.extend(
+        g.environment
+            .parts
+            .iter()
+            .filter(|p| p.dig_zone.is_some())
+            .map(|p| (p.id.0.clone(), p.initial_misses)),
+    );
+}
+
+impl Digging {
+    fn log(&mut self, event: Value) {
+        if self.events.len() >= 256 {
+            self.events.remove(0);
         }
+        self.events.push(event);
+    }
+    fn plan(
+        &mut self,
+        g: &GameDefinition,
+        d: &DigDefinition,
+        rng: &mut Session,
+        parts: &Parts,
+        kind: WeatherKind,
+        round: u32,
+    ) {
+        let order = shuffled(rng, d.mounds.len());
+        let capacity = 16usize.saturating_sub(self.active.len());
+        let mut selected = Vec::new();
+        if kind == WeatherKind::Snow {
+            for p in &g.environment.parts {
+                let Some(zone) = &p.dig_zone else { continue };
+                if parts.pieces.contains_key(&p.id.0) || selected.len() >= capacity {
+                    continue;
+                }
+                let mut pool = vec![];
+                let mut count = 0;
+                for (i, x) in d.mounds.iter().enumerate() {
+                    if !x.zone.contains(zone) {
+                        continue;
+                    }
+                    if self.active.contains(&i) || selected.contains(&i) {
+                        count += 1
+                    } else {
+                        pool.push(i)
+                    }
+                }
+                if count < 2 && !pool.is_empty() {
+                    selected.push(pick(rng, &pool))
+                }
+            }
+        } else {
+            rng.random();
+            let limit = capacity.min(if kind == WeatherKind::Rain { 5 } else { 3 });
+            selected.extend(
+                order
+                    .into_iter()
+                    .filter(|i| !self.active.contains(i))
+                    .take(limit),
+            );
+        }
+        self.log(json!({"round":round,"event":"replenishment","selected":selected,"weather":kind}));
+        self.spawn_queue.extend(selected);
+    }
+    fn prize(&mut self, rng: &mut Session, golden: bool, count: u32) -> &'static str {
+        let mut pool = vec!["nuke", "double_points"];
+        if self.box_moved {
+            pool.push("fire_sale")
+        }
+        if golden {
+            pool.extend(["insta_kill", "full_ammo"])
+        }
+        pool.retain(|k| !self.rare_spawned.contains(*k));
+        self.last_prize_rare = self.powerups_this_round + count <= 4
+            && !self.last_prize_rare
+            && !pool.is_empty()
+            && rng.random() % 100 >= 80;
+        let id = if self.last_prize_rare {
+            let k = pick(rng, &pool);
+            self.rare_spawned.insert(k.to_string());
+            k
+        } else if self.bloods_this_round == 0 && rng.random() % 100 > 70 {
+            self.bloods_this_round += 1;
+            "zombie_blood"
+        } else {
+            return "bonus_points_player";
+        };
+        self.powerups_this_round += 1;
+        id
     }
 }
 
-fn replenish(
-    mut commands: Commands,
+fn refill(
+    mut cmd: Commands,
     time: Res<Time<Fixed>>,
     id: Res<crate::session::SessionId>,
-    mut ending: MessageReader<crate::rounds::RoundEnding>,
-    game: Res<GameDefinition>,
+    mut events: MessageReader<crate::rounds::RoundEnding>,
+    g: Res<GameDefinition>,
     weather: Res<Weather>,
-    server: Res<AssetServer>,
-    mut state: ResMut<Digging>,
+    assets: Res<AssetServer>,
+    mut s: ResMut<Digging>,
     parts: Res<Parts>,
-    mut session: ResMut<Session>,
+    mut rng: ResMut<Session>,
     mut players: Query<&mut Digger>,
 ) {
-    let Some(d) = &game.environment.digging else {
+    let Some(d) = &g.environment.digging else {
         return;
     };
-    for event in ending.read() {
-        if event.session != *id {
-            continue;
-        }
-        state.replenish_round = Some(event.round);
-        state.replenish_delay = 2.;
-        state.powerups_this_round = 0;
-        state.bloods_this_round = 0;
-        state.rare_spawned.clear();
-        for mut digger in &mut players {
-            if digger.hidden_wait_round && digger.hidden_found < 4 {
-                digger.hidden_wait_round = false;
-                new_hidden(&mut commands, &server, &game, &mut session, &mut digger);
+    for event in events.read().filter(|e| e.session == *id) {
+        s.rare_spawned.clear();
+        s.bloods_this_round = 0;
+        s.powerups_this_round = 0;
+        s.replenish_delay = 2.;
+        s.replenish_round = Some(event.round);
+        for mut p in &mut players {
+            if p.hidden_found < 4 && p.hidden_wait_round {
+                p.hidden_wait_round = false;
+                secret(&mut cmd, &assets, &g, &mut rng, &mut p)
             }
         }
     }
-    if state.replenish_round.is_some() {
-        state.replenish_delay -= time.delta_secs();
-        if state.replenish_delay <= 0. {
-            let round = state.replenish_round.take().unwrap();
-            let mut indices: Vec<_> = (0..d.mounds.len()).collect();
-            shuffle(&mut indices, &mut session);
-            let max = match weather.kind {
-                WeatherKind::Snow => 0,
-                WeatherKind::Rain => 5,
-                WeatherKind::Clear => 3,
-            };
-            if weather.kind != WeatherKind::Snow {
-                let _solo_replenishment_roll = session.random();
-            }
-            let mut selected = Vec::new();
-            for i in indices {
-                if !state.active.contains(&i)
-                    && selected.len() < max
-                    && state.active.len() + selected.len() <= 15
-                {
-                    selected.push(i);
-                }
-            }
-            if weather.kind == WeatherKind::Snow {
-                for part in &game.environment.parts {
-                    let Some(zone) = &part.dig_zone else {
-                        continue;
-                    };
-                    if parts.pieces.contains_key(&part.id.0) {
-                        continue;
-                    }
-                    let active = state
-                        .active
-                        .iter()
-                        .chain(selected.iter())
-                        .filter(|&&i| d.mounds[i].zone.contains(zone))
-                        .count();
-                    let candidates: Vec<_> = (0..d.mounds.len())
-                        .filter(|i| {
-                            d.mounds[*i].zone.contains(zone)
-                                && !state.active.contains(i)
-                                && !selected.contains(i)
-                        })
-                        .collect();
-                    if active < 2
-                        && !candidates.is_empty()
-                        && state.active.len() + selected.len() <= 15
-                    {
-                        selected.push(candidates[session.random() as usize % candidates.len()]);
-                    }
-                }
-            }
-            state.record(serde_json::json!({"event":"replenishment","round":round,"weather":weather.kind,"selected":selected}));
-            state.spawn_queue.extend(selected);
+    let dt = time.delta_secs();
+    if let Some(round) = s.replenish_round {
+        s.replenish_delay -= dt;
+        if s.replenish_delay <= 0. {
+            s.replenish_round = None;
+            s.plan(&g, d, &mut rng, &parts, weather.kind, round)
         }
     }
-    state.spawn_delay -= time.delta_secs();
-    if state.spawn_delay <= 0.
-        && let Some(i) = state.spawn_queue.pop_front()
+    s.spawn_delay -= dt;
+    if s.spawn_delay <= 0.
+        && let Some(i) = s.spawn_queue.pop_front()
     {
-        state.active.insert(i);
-        mound(&mut commands, &server, &game, i, false);
-        state.spawn_delay = 0.05;
-    }
-}
-fn shuffle(values: &mut [usize], session: &mut Session) {
-    for i in (1..values.len()).rev() {
-        values.swap(i, session.random() as usize % (i + 1));
+        s.spawn_delay = 0.05;
+        s.active.insert(i);
+        mound(&mut cmd, &assets, &g, i, false);
     }
 }
 
-fn new_hidden(
-    commands: &mut Commands,
-    server: &AssetServer,
-    game: &GameDefinition,
-    session: &mut Session,
-    digger: &mut Digger,
-) {
-    let Some(d) = &game.environment.digging else {
-        return;
-    };
-    if digger.hidden_found >= 4 {
-        return;
-    }
-    let mut candidates: Vec<_> = (0..d.hidden.len()).collect();
-    shuffle(&mut candidates, session);
-    if let Some(&i) = candidates.iter().find(|i| !digger.hidden_used.contains(i)) {
-        digger.hidden_used.insert(i);
-        mound(commands, server, game, i, true);
+fn sound(cmd: &mut Commands, g: &GameDefinition, e: Entity, name: &str) {
+    if g.audio.aliases.contains_key(name) {
+        audio::emit(cmd, name, audio::SoundSource::attached(e));
     }
 }
 
-fn animate(
-    mut commands: Commands,
+fn update(
+    mut cmd: Commands,
     time: Res<Time<Fixed>>,
-    game: Res<GameDefinition>,
-    server: Res<AssetServer>,
-    effects: Res<crate::powerups::PowerupEffects>,
-    mut state: ResMut<Digging>,
-    mut session: ResMut<Session>,
+    g: Res<GameDefinition>,
+    assets: Res<AssetServer>,
+    effects: Res<powerups::PowerupEffects>,
+    mut s: ResMut<Digging>,
+    mut rng: ResMut<Session>,
     mut rising: Query<(Entity, &mut RisingPickup, &mut Transform)>,
-    mut weapons: Query<(Entity, &mut WeaponTimeout)>,
-    hidden: Query<(Entity, &DigTarget)>,
+    mut guns: Query<(Entity, &mut WeaponTimeout)>,
+    items: Query<(Entity, &DigTarget)>,
     mut bottles: Query<(Entity, &PerkSlotBottle, &mut Transform), Without<RisingPickup>>,
     mut players: Query<
         (
@@ -434,585 +475,446 @@ fn animate(
             &Vitality,
             &mut crate::solo_revive::PerkInventory,
         ),
-        (Without<PerkSlotBottle>, Without<RisingPickup>),
+        (Without<RisingPickup>, Without<PerkSlotBottle>),
     >,
-    mut grenades: Query<(Entity, &mut SecondGrenade)>,
-    mut voices: Query<(Entity, &mut DigVoice)>,
+    mut extra: Query<(Entity, &mut Followup)>,
+    mut voices: Query<(Entity, &mut Quiet)>,
 ) {
     let dt = time.delta_secs();
-    for (e, mut rise, mut pose) in &mut rising {
-        rise.remaining = (rise.remaining - dt).max(0.);
-        let t = (1. - rise.remaining / rise.duration).clamp(0., 1.);
-        pose.translation = rise.position - Vec3::Y * rise.depth * (1. - t);
-        if rise.remaining == 0. {
-            commands.entity(e).remove::<RisingPickup>();
-            if let Ok((_, DigTarget::Part(_))) = hidden.get(e) {
-                sound(&mut commands, &game, "evt_staff_digup", e);
-                if game.audio.aliases.contains_key("evt_staff_digup_lp") {
-                    crate::audio::emit_loop(
-                        &mut commands,
-                        "evt_staff_digup_lp",
-                        crate::audio::SoundSource::attached(e),
-                    );
-                }
-            }
-        }
-    }
-    for (e, mut timer) in &mut weapons {
-        timer.0 -= dt;
-        if timer.0 <= 0. {
-            commands.entity(e).despawn();
-            state.expired_weapons += 1;
-        }
-    }
-    for (e, target) in &hidden {
-        if matches!(target, DigTarget::Hidden(_)) {
-            commands.entity(e).insert(if effects.zombie_blood > 0. {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
-        }
-    }
-    for (e, bottle, mut pose) in &mut bottles {
-        pose.rotate_y(dt * std::f32::consts::TAU / 5.);
-        if let Ok((player, body, health, mut perks)) = players.get_mut(bottle.owner)
-            && health.state() == LifeState::Standing
-            && (body.translation - Vec3::Y * player.height * 0.5).distance(pose.translation)
-                < 1.6256
-        {
-            perks.earned_slots = (perks.earned_slots + 1).min(4);
-            commands.entity(e).despawn();
-            state.record(
-                serde_json::json!({"event":"perk_slot_collected","limit":perks.purchase_limit()}),
-            );
-        }
-    }
-    for (e, mut grenade) in &mut grenades {
-        grenade.remaining -= dt;
-        if grenade.remaining <= 0. {
-            if session.random() % 2 == 0 {
-                crate::equipment::dig_grenade(
-                    &mut commands,
-                    &server,
-                    &game,
-                    grenade.owner,
-                    grenade.position,
-                    Vec3::new(1.27, 7.62, -1.27),
-                );
-            }
-            commands.entity(e).despawn();
-        }
-    }
-    for (e, mut voice) in &mut voices {
-        voice.remaining -= dt;
-        if voice.remaining <= 0. {
-            commands.entity(e).remove::<DigVoice>();
-        }
-    }
-}
-
-fn select_interaction(
-    search: Res<crate::interactions::InteractionSearch>,
-    game: Res<GameDefinition>,
-    spatial: SpatialQuery,
-    state: Res<Digging>,
-    effects: Res<crate::powerups::PowerupEffects>,
-    players: Query<&Digger>,
-    targets: Query<(Entity, &DigTarget, &Transform, Option<&WeaponTimeout>), Without<RisingPickup>>,
-) {
-    let Ok(digger) = players.get(search.owner) else {
-        return;
-    };
-    if game.environment.digging.is_none() {
-        return;
-    }
-    for (entity, target, pose, timer) in &targets {
-        if timer.is_some_and(|t| t.0 <= 0.) {
+    for (e, mut r, mut t) in &mut rising {
+        r.remaining = (r.remaining - dt).max(0.);
+        let progress = (1. - r.remaining / r.duration).clamp(0., 1.);
+        t.translation = r.position - Vec3::Y * r.depth * (1. - progress);
+        if r.remaining > 0. {
             continue;
         }
-        let point = match target {
-            DigTarget::Shovel(_) if digger.shovel => continue,
-            DigTarget::Shovel(_) => pose.translation + Vec3::Y * 0.8128,
-            DigTarget::Mound(i) if !state.active.contains(i) => continue,
-            DigTarget::Mound(_) => pose.translation + Vec3::Y * 0.508,
-            DigTarget::Hidden(_)
-                if !digger.golden
-                    || effects.zombie_blood <= 0.
-                    || digger.hidden_wait_round
-                    || digger.hidden_found >= 4 =>
-            {
-                continue;
+        cmd.entity(e).remove::<RisingPickup>();
+        if matches!(items.get(e), Ok((_, Part(_)))) {
+            sound(&mut cmd, &g, e, "evt_staff_digup");
+            let name = "evt_staff_digup_lp";
+            if g.audio.aliases.contains_key(name) {
+                audio::emit_loop(&mut cmd, name, audio::SoundSource::attached(e));
             }
-            DigTarget::Hidden(_) => pose.translation + Vec3::Y * 0.508,
-            _ => pose.translation,
+        }
+    }
+    for (e, mut clock) in &mut guns {
+        clock.0 -= dt;
+        if clock.0 <= 0. {
+            s.expired_weapons += 1;
+            cmd.entity(e).despawn();
+        }
+    }
+    let visibility = if effects.zombie_blood > 0. {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for (e, item) in &items {
+        if matches!(item, Hidden(_)) {
+            cmd.entity(e).insert(visibility);
+        }
+    }
+    for (e, b, mut t) in &mut bottles {
+        t.rotate_y(dt * std::f32::consts::TAU / 5.);
+        let Ok((p, x, h, mut perks)) = players.get_mut(b.owner) else {
+            continue;
         };
-
-        let reach = if matches!(target, DigTarget::Shovel(_)) { 1.6256 } else { 2.54 };
-        let min_dot = if matches!(target, DigTarget::Hidden(_)) { -1. } else { 0.85 };
-        if let Some(score) = search.visible(&spatial, point, reach, min_dot, 0.12) {
-            search.offer(entity, score, matches!(target, DigTarget::Mound(_)) && !digger.shovel);
+        let feet = x.translation - Vec3::Y * p.height * 0.5;
+        if h.state() == LifeState::Standing && feet.distance(t.translation) < 1.6256 {
+            perks.earned_slots = 4.min(perks.earned_slots + 1);
+            s.log(json!({"event":"perk_slot_collected","limit":perks.purchase_limit()}));
+            cmd.entity(e).despawn();
+        }
+    }
+    for (e, mut f) in &mut extra {
+        f.2 -= dt;
+        if f.2 > 0. {
+            continue;
+        }
+        if rng.random() % 2 == 0 {
+            equipment::dig_grenade(
+                &mut cmd,
+                &assets,
+                &g,
+                f.0,
+                f.1,
+                Vec3::new(1.27, 7.62, -1.27),
+            );
+        }
+        cmd.entity(e).despawn();
+    }
+    for (e, mut q) in &mut voices {
+        q.0 -= dt;
+        if q.0 <= 0. {
+            cmd.entity(e).remove::<Quiet>();
         }
     }
 }
 
-fn interact(
-    mut commands: Commands,
-    game: Res<GameDefinition>,
+fn sink(mut guns: Query<(&WeaponTimeout, &Origin, &mut Transform)>) {
+    for (time, o, mut t) in &mut guns {
+        let fraction = (1. - time.0 / 12.).clamp(0., 1.);
+        t.translation = o.0 - Vec3::Y * 1.016 * fraction;
+    }
+}
+
+fn search(
+    ui: Res<ui::InteractionSearch>,
+    g: Res<GameDefinition>,
+    space: SpatialQuery,
+    s: Res<Digging>,
+    effects: Res<powerups::PowerupEffects>,
+    players: Query<&Digger>,
+    items: Query<(Entity, &DigTarget, &Transform, Option<&WeaponTimeout>), Without<RisingPickup>>,
+) {
+    if g.environment.digging.is_none() {
+        return;
+    }
+    let Ok(p) = players.get(ui.owner) else { return };
+    for (e, item, t, timeout) in &items {
+        if timeout.is_some_and(|t| t.0 <= 0.) {
+            continue;
+        }
+        let (height, reach, dot) = match item {
+            Shovel(_) if !p.shovel => (0.8128, 1.6256, 0.85),
+            Mound(i) if s.active.contains(i) => (0.508, 2.54, 0.85),
+            Hidden(_)
+                if p.golden
+                    && effects.zombie_blood > 0.
+                    && !p.hidden_wait_round
+                    && p.hidden_found < 4 =>
+            {
+                (0.508, 2.54, -1.)
+            }
+            Part(_) | Weapon(_) => (0., 2.54, 0.85),
+            _ => continue,
+        };
+        if let Some(score) = ui.visible(&space, t.translation + Vec3::Y * height, reach, dot, 0.12)
+        {
+            ui.offer(e, score, !p.shovel && matches!(item, Mound(_)));
+        }
+    }
+}
+
+fn undead(cmd: &mut Commands, g: &GameDefinition, rng: &mut Session, base: Vec3) {
+    let Some(d) = g.content.enemies.iter().find(|x| x.family == "german") else {
+        return;
+    };
+    let pos = base + enemies::body_center(d, false);
+    let gait = g.rounds.gait(rng.round, rng.random());
+    let mut actor = enemies::Zombie::new(pos, d.id.clone(), gait);
+    let rise = d.traversals.get("rise").and_then(|v| v.first());
+    if let Some(profile) = rise {
+        actor = actor.dug_rising(profile, Quat::IDENTITY)
+    }
+    let hp = g.rounds.health(rng.round);
+    let mut e = cmd.spawn((
+        actor,
+        SessionEntity,
+        Transform::from_translation(pos),
+        Visibility::Inherited,
+        enemies::body_shape(d, false),
+        crate::rounds::PopulationKind::Special,
+        Vitality::ordinary_actor(hp, hp).unwrap(),
+    ));
+    if rise.is_some() {
+        e.insert(ColliderDisabled);
+    }
+    let id = e.id();
+    sound(cmd, g, id, "evt_zombie_dig_dirt")
+}
+const GOLD: &str = "zmb_squest_golden_anything";
+fn excavate(
+    cmd: &mut Commands,
+    assets: &AssetServer,
+    g: &GameDefinition,
+    owner: Entity,
+    p: &mut Digger,
+    s: &mut Digging,
+    rng: &mut Session,
+    parts: &mut Parts,
+    zone: &str,
+    snow: bool,
+    base: Vec3,
+    yaw: f32,
+    count: u32,
+) -> (String, &'static str) {
+    let point = base + Vec3::Y * 0.508;
+    for piece in &g.environment.parts {
+        let id = &piece.id;
+        if parts.pieces.contains_key(&id.0)
+            || !piece.dig_zone.as_ref().is_some_and(|z| zone.contains(z))
+        {
+            continue;
+        }
+        let n = s.misses.get(&id.0).copied().unwrap_or(piece.initial_misses);
+        let cutoff = if snow { 100 / (n + 1) } else { 101 };
+        if rng.random() % 100 > cutoff || (n > 3 && cutoff < 100) {
+            spawn_part(cmd, assets, g, parts, id, point);
+            return (id.0.clone(), "dig_staff_part");
+        }
+        s.misses.insert(id.0.clone(), n + 1);
+        break;
+    }
+    let guaranteed = p.qualifying_digs == 0 || p.losing_streak == 3;
+    if guaranteed {
+        p.losing_streak = 0
+    }
+    if p.golden && !p.helmet && rng.random() % 100 >= 95 {
+        p.helmet = true;
+        sound(cmd, g, owner, GOLD);
+        return ("golden_helmet".into(), "");
+    }
+    let odds = match (p.golden, guaranteed) {
+        (true, _) => 70,
+        (_, true) => 100,
+        _ => 50,
+    };
+    let bad = rng.random() % 100 > odds;
+    let first = rng.random() % 2 == 0;
+    if bad {
+        p.losing_streak += 1;
+        if !first {
+            undead(cmd, g, rng, base);
+            return ("zombie".into(), "dig_zombie");
+        }
+        equipment::dig_grenade(cmd, assets, g, owner, point, Vec3::Y * 7.62);
+        if rng.random() % 4 != 0 {
+            cmd.spawn((SessionEntity, Followup(owner, point, 0.3)));
+        }
+        sound(cmd, g, owner, "evt_grenade_digup");
+        return ("grenade".into(), "dig_grenade");
+    }
+    if first {
+        let key = s.prize(rng, p.golden, count);
+        spawn_powerup(cmd, assets, g, key, point);
+        return (
+            key.into(),
+            if key == "bonus_points_player" {
+                "dig_cash"
+            } else {
+                "dig_powerup"
+            },
+        );
+    }
+    let rare = [
+        "dsr50_zm",
+        "srm1216_zm",
+        "claymore_zm",
+        "ak74u_zm",
+        "ksg_zm",
+        "mp40_zm",
+        "mp44_zm",
+    ];
+    let name = if rng.random() % 100 < 90 {
+        pick(rng, &["ballista_zm", "c96_zm", "870mcs_zm"])
+    } else {
+        pick(rng, &rare[..if p.golden { 7 } else { 2 }])
+    };
+    let id = WeaponId(format!("weapon.{name}"));
+    let w = g.content.weapons.iter().find(|x| x.id == id).unwrap();
+    let pos = point + Vec3::Y * 1.016;
+    let e = visual(
+        cmd,
+        assets,
+        g,
+        w.pickup.as_ref().unwrap(),
+        pos,
+        Quat::from_rotation_y(yaw + std::f32::consts::FRAC_PI_2),
+    );
+    cmd.entity(e)
+        .insert((WeaponTimeout(12.), Origin(pos, owner), Weapon(id.clone())));
+    sound(cmd, g, e, "evt_weapon_digup");
+    (id.0, "dig_gun")
+}
+
+fn collect(
+    mut cmd: Commands,
+    g: Res<GameDefinition>,
     input: Res<crate::input::GameInput>,
-    settings: Res<crate::input::ControlSettings>,
-    server: Res<AssetServer>,
-    (mut state, mut shared): (ResMut<Digging>, MessageWriter<DigWeaponShared>),
+    controls: Res<crate::input::ControlSettings>,
+    assets: Res<AssetServer>,
+    (mut s, mut shared): (ResMut<Digging>, MessageWriter<DigWeaponShared>),
     weather: Res<Weather>,
-    drops: Res<crate::powerups::Drops>,
+    drops: Res<powerups::Drops>,
     mut parts: ResMut<Parts>,
-    mut session: ResMut<Session>,
-    targets: Query<
-        (
-            Entity,
-            &DigTarget,
-            &Transform,
-            Option<&RisingPickup>,
-            Option<&WeaponTimeout>,
-            Option<&WeaponOrigin>,
-        ),
-        Without<Player>,
-    >,
+    mut rng: ResMut<Session>,
+    items: Query<(&DigTarget, &Transform, Option<&Origin>), Without<Player>>,
     mut players: Query<(
         Entity,
         &Player,
-        &Transform,
         &Vitality,
         &mut Digger,
         &mut WeaponInventory,
         &mut crate::mines::MineInventory,
-        &crate::equipment::GrenadeInventory,
-        &crate::equipment::TacticalInventory,
+        &equipment::GrenadeInventory,
+        &equipment::TacticalInventory,
         Has<crate::perks::PerkDrinking>,
-        Has<DigVoice>,
+        Has<Quiet>,
     )>,
-    mut focus: ResMut<crate::interactions::InteractionFocus>,
-    mut latch: Local<(Option<Entity>, bool)>,
+    mut ui: ResMut<ui::InteractionFocus>,
+    mut held: Local<Option<Entity>>,
 ) {
-    let Some(d) = &game.environment.digging else {
+    let Some(d) = &g.environment.digging else {
         return;
     };
-    let Ok((
-        owner,
-        player,
-        _,
-        health,
-        mut digger,
-        mut inventory,
-        mut mines,
-        grenades,
-        tactical,
-        drinking,
-        voice_cooldown,
-    )) = players.single_mut()
+    let Ok((owner, player, h, mut p, mut guns, mut mines, grenades, tactical, drink, quiet)) =
+        players.single_mut()
     else {
         return;
     };
-    if latch.0 != Some(owner) {
-        *latch = (Some(owner), false);
+    if !input.use_held || *held != Some(owner) {
+        *held = None
     }
-    if !input.use_held {
-        latch.1 = false;
-    }
-    if health.state() != LifeState::Standing {
+    if h.state() != LifeState::Standing {
         return;
     }
-    let Some((entity, target, pose, _, _, provenance)) = focus.target.and_then(|e| targets.get(e).ok()) else {
+    let Some(e) = ui.target else { return };
+    let Ok((item, t, origin)) = items.get(e) else {
         return;
     };
-    let position = pose.translation;
-    let key = settings.label(crate::input::Action::Interact);
-    focus.prompt = match target {
-        DigTarget::Shovel(_) => format!("Press {key} to take shovel"),
-        DigTarget::Mound(_) if !digger.shovel => "You need a shovel".into(),
-        DigTarget::Mound(_) | DigTarget::Hidden(_) => format!("Press {key} to dig"),
-        DigTarget::Weapon(id) => format!(
-            "Press {key} to take {}",
-            game.content
+    let pos = t.translation;
+    let key = controls.label(crate::input::Action::Interact);
+    ui.prompt = match item {
+        Shovel(_) => format!("Press {key} to take shovel"),
+        Mound(_) if !p.shovel => "You need a shovel".into(),
+        Mound(_) | Hidden(_) => format!("Press {key} to dig"),
+        Part(id) => format!("Press {key} to take {}", crate::crafting::part_name(&id.0)),
+        Weapon(id) => {
+            let name = g
+                .content
                 .weapons
                 .iter()
-                .find(|w| w.id == *id)
-                .map_or(id.0.as_str(), |w| w.name.as_str())
-        ),
-        DigTarget::Part(id) => format!("Press {key} to take {}", crate::crafting::part_name(&id.0)),
+                .find(|x| x.id == *id)
+                .map_or(&id.0, |x| &x.name);
+            format!("Press {key} to take {name}")
+        }
     };
-    if !input.use_held || latch.1 {
+    if !input.use_held || held.is_some() {
         return;
     }
-    latch.1 = true;
-    if inventory.action != WeaponAction::Ready
+    *held = Some(owner);
+    if drink
+        || guns.action != WeaponAction::Ready
         || mines.busy()
         || grenades.busy()
         || tactical.busy()
-        || drinking
     {
-        focus.rejection = Some(crate::interactions::InteractionRejection::Busy);
+        ui.rejection = Some(ui::InteractionRejection::Busy);
         return;
     }
-    match target {
-        DigTarget::Shovel(i) => {
-            digger.shovel = true;
-            commands.entity(entity).despawn();
-            sound(&mut commands, &game, "zmb_craftable_pickup", owner);
-            state.record(serde_json::json!({"event":"shovel","site":i}));
-            dialogue(&mut commands, owner, "pickup_shovel", voice_cooldown);
+    let mut line = "";
+    let event = match item {
+        Shovel(i) => {
+            p.shovel = true;
+            cmd.entity(e).despawn();
+            sound(&mut cmd, &g, owner, "zmb_craftable_pickup");
+            line = "pickup_shovel";
+            json!({"site":i,"event":"shovel"})
         }
-        DigTarget::Mound(i) => {
-            if !digger.shovel {
+        Part(id) => {
+            if !parts.take(&id.0, e, owner) {
                 return;
             }
-            state.active.remove(i);
-            commands.entity(entity).despawn();
-            sound(&mut commands, &game, "evt_dig", owner);
-            let point = position + Vec3::Y * 0.508;
-            let mut part = None;
-            for p in &game.environment.parts {
-                if parts.pieces.contains_key(&p.id.0)
-                    || !p
-                        .dig_zone
-                        .as_ref()
-                        .is_some_and(|z| d.mounds[*i].zone.contains(z))
-                {
-                    continue;
-                }
-                let misses = *state.misses.get(&p.id.0).unwrap_or(&p.initial_misses);
-                let chance = if weather.kind == WeatherKind::Snow {
-                    100 / (misses + 1)
-                } else {
-                    101
-                };
-                if session.random() % 100 > chance || (misses > 3 && chance < 100) {
-                    part = Some(p.id.clone());
-                } else {
-                    state.misses.insert(p.id.0.clone(), misses + 1);
-                }
-                break;
-            }
-            let outcome;
-            if let Some(id) = part {
-                spawn_part(&mut commands, &server, &game, &mut parts, &id, point);
-                outcome = id.0;
-                dialogue(&mut commands, owner, "dig_staff_part", voice_cooldown);
-            } else {
-                let mut good = 50;
-                if digger.qualifying_digs == 0 || digger.losing_streak == 3 {
-                    digger.losing_streak = 0;
-                    good = 100;
-                }
-                if digger.golden {
-                    if !digger.helmet && session.random() % 100 >= 95 {
-                        digger.helmet = true;
-                        sound(&mut commands, &game, "zmb_squest_golden_anything", owner);
-                        state.record(serde_json::json!({"event":"dig","site":i,"outcome":"golden_helmet","count":digger.qualifying_digs}));
-                        focus.accepted += 1;
-                        return;
-                    }
-                    good = 70;
-                }
-                if session.random() % 100 > good {
-                    digger.losing_streak += 1;
-                    if session.random() % 2 == 0 {
-                        crate::equipment::dig_grenade(
-                            &mut commands,
-                            &server,
-                            &game,
-                            owner,
-                            point,
-                            Vec3::Y * 7.62,
-                        );
-                        let extra = session.random() % 4;
-                        if extra != 0 {
-                            commands.spawn((
-                                SessionEntity,
-                                SecondGrenade {
-                                    owner,
-                                    position: point,
-                                    remaining: 0.3,
-                                },
-                            ));
-                        }
-                        sound(&mut commands, &game, "evt_grenade_digup", owner);
-                        outcome = "grenade".into();
-                        dialogue(&mut commands, owner, "dig_grenade", voice_cooldown);
-                    } else {
-                        dug_zombie(&mut commands, &game, &mut session, position);
-                        outcome = "zombie".into();
-                        dialogue(&mut commands, owner, "dig_zombie", voice_cooldown);
-                    }
-                } else if session.random() % 2 == 0 {
-                    outcome = powerup_loot(&mut state, &mut session, &digger, drops.count);
-                    spawn_powerup(&mut commands, &server, &game, &outcome, point);
-                    dialogue(
-                        &mut commands,
-                        owner,
-                        if outcome == "bonus_points_player" {
-                            "dig_cash"
-                        } else {
-                            "dig_powerup"
-                        },
-                        voice_cooldown,
-                    );
-                } else {
-                    let common = ["ballista_zm", "c96_zm", "870mcs_zm"];
-                    let rare = [
-                        "dsr50_zm",
-                        "srm1216_zm",
-                        "claymore_zm",
-                        "ak74u_zm",
-                        "ksg_zm",
-                        "mp40_zm",
-                        "mp44_zm",
-                    ];
-                    let choices: &[&str] = if session.random() % 100 < 90 {
-                        &common
-                    } else {
-                        &rare[..if digger.golden { 7 } else { 2 }]
-                    };
-                    let id = WeaponId(format!(
-                        "weapon.{}",
-                        choices[session.random() as usize % choices.len()]
-                    ));
-                    let weapon = game.content.weapons.iter().find(|w| w.id == id).unwrap();
-                    let entity = visual(
-                        &mut commands,
-                        &server,
-                        &game,
-                        weapon.pickup.as_ref().unwrap(),
-                        point + Vec3::Y * 1.016,
-                        Quat::from_rotation_y(player.yaw + std::f32::consts::FRAC_PI_2),
-                    );
-                    commands.entity(entity).insert((
-                        DigTarget::Weapon(id.clone()),
-                        WeaponTimeout(12.),
-                        WeaponOrigin {
-                            position: point + Vec3::Y * 1.016,
-                            digger: owner,
-                        },
-                    ));
-                    sound(&mut commands, &game, "evt_weapon_digup", entity);
-                    outcome = id.0;
-                    dialogue(&mut commands, owner, "dig_gun", voice_cooldown);
-                }
-            }
-            if !digger.golden {
-                digger.qualifying_digs += 1;
-                if digger.qualifying_digs >= 30 {
-                    digger.golden = true;
-                    new_hidden(&mut commands, &server, &game, &mut session, &mut digger);
-                    sound(&mut commands, &game, "zmb_squest_golden_anything", owner);
-                }
-            }
-            state.record(serde_json::json!({"event":"dig","site":i,"outcome":outcome,"count":digger.qualifying_digs,"losing_streak":digger.losing_streak,"golden":digger.golden}));
+            cmd.entity(e).despawn();
+            sound(&mut cmd, &g, owner, "zmb_craftable_pickup");
+            json!({"id":id.0,"event":"part_collected"})
         }
-        DigTarget::Hidden(i) => {
-            if !digger.shovel {
-                return;
-            }
-            commands.entity(entity).despawn();
-            sound(&mut commands, &game, "evt_dig", owner);
-            let bottle = visual(
-                &mut commands,
-                &server,
-                &game,
-                &d.perk_bottle,
-                position + Vec3::Y * 1.016,
-                Quat::IDENTITY,
-            );
-            commands.entity(bottle).insert(PerkSlotBottle { owner });
-            digger.hidden_found += 1;
-            digger.hidden_wait_round = true;
-            state.record(
-                serde_json::json!({"event":"hidden_dig","site":i,"found":digger.hidden_found}),
-            );
-        }
-        DigTarget::Weapon(id) => {
-            let Some(weapon) = game.content.weapons.iter().find(|w| w.id == *id) else {
+        Weapon(id) => {
+            let Some(w) = g.content.weapons.iter().find(|x| x.id == *id) else {
                 return;
             };
-            let accepted = if let Some(profile) = &weapon.mine {
+            if let Some(m) = &w.mine {
                 if mines.definition.as_ref() == Some(id) {
-                    mines.count = profile.stock;
-                    true
-                } else {
-                    mines.receive(weapon).is_ok()
+                    mines.count = m.stock
+                } else if mines.receive(w).is_err() {
+                    return;
                 }
-            } else if inventory.owned().any(|(_, w)| w.definition == *id) {
-                inventory.refill_weapon(weapon);
-                true
-            } else {
-                inventory.receive(weapon).is_ok()
-            };
-            if !accepted {
+            } else if guns.owned().any(|(_, v)| v.definition == *id) {
+                guns.refill_weapon(w);
+            } else if guns.receive(w).is_err() {
                 return;
             }
-            if let Some(provenance) = provenance
-                && provenance.digger != owner
+            if let Some(o) = origin
+                && o.1 != owner
             {
                 shared.write(DigWeaponShared {
-                    digger: provenance.digger,
                     collector: owner,
+                    digger: o.1,
                 });
             }
-            commands.entity(entity).despawn();
-            crate::audio::binding(
-                &mut commands,
-                &game,
+            cmd.entity(e).despawn();
+            audio::binding(
+                &mut cmd,
+                &g,
                 &format!("{}.purchase", id.0),
-                crate::audio::SoundSource::attached(owner),
+                audio::SoundSource::attached(owner),
             );
-            state.record(serde_json::json!({"event":"weapon_collected","id":id.0}));
+            json!({"id":id.0,"event":"weapon_collected"})
         }
-        DigTarget::Part(id) => {
-            if !parts.take(&id.0, entity, owner) {
+        Hidden(i) | Mound(i) => {
+            if !p.shovel {
                 return;
             }
-            commands.entity(entity).despawn();
-            sound(&mut commands, &game, "zmb_craftable_pickup", owner);
-            state.record(serde_json::json!({"event":"part_collected","id":id.0}));
+            cmd.entity(e).despawn();
+            sound(&mut cmd, &g, owner, "evt_dig");
+            if matches!(item, Hidden(_)) {
+                let b = visual(
+                    &mut cmd,
+                    &assets,
+                    &g,
+                    &d.perk_bottle,
+                    pos + Vec3::Y * 1.016,
+                    Quat::IDENTITY,
+                );
+                cmd.entity(b).insert(PerkSlotBottle { owner });
+                p.hidden_found += 1;
+                p.hidden_wait_round = true;
+                json!({"site":i,"event":"hidden_dig","found":p.hidden_found})
+            } else {
+                s.active.remove(i);
+                let (outcome, voice) = excavate(
+                    &mut cmd,
+                    &assets,
+                    &g,
+                    owner,
+                    &mut p,
+                    &mut s,
+                    &mut rng,
+                    &mut parts,
+                    &d.mounds[*i].zone,
+                    weather.kind == WeatherKind::Snow,
+                    pos,
+                    player.yaw,
+                    drops.count,
+                );
+                line = voice;
+                if !quiet && !line.is_empty() {
+                    audio::voice(&mut cmd, line, owner);
+                    cmd.entity(owner).insert(Quiet(60.));
+                    line = "";
+                }
+                if !p.golden {
+                    p.qualifying_digs += 1;
+                    if p.qualifying_digs >= 30 {
+                        p.golden = true;
+                        secret(&mut cmd, &assets, &g, &mut rng, &mut p);
+                        sound(&mut cmd, &g, owner, GOLD)
+                    }
+                }
+                let mut record =
+                    json!({"site":i,"event":"dig","outcome":outcome,"count":p.qualifying_digs});
+                if outcome != "golden_helmet" {
+                    record["losing_streak"] = p.losing_streak.into();
+                    record["golden"] = p.golden.into();
+                }
+                record
+            }
         }
-    }
-    focus.accepted += 1;
-}
-
-fn sink_weapons(mut pickups: Query<(&WeaponTimeout, &WeaponOrigin, &mut Transform)>) {
-    for (timer, origin, mut pose) in &mut pickups {
-        pose.translation = origin.position - Vec3::Y * 1.016 * (1. - timer.0 / 12.).clamp(0., 1.);
-    }
-}
-
-fn powerup_loot(
-    state: &mut Digging,
-    session: &mut Session,
-    digger: &Digger,
-    drop_count: u32,
-) -> String {
-    let mut rare = vec!["nuke", "double_points"];
-    if state.box_moved && !state.rare_spawned.contains("fire_sale") {
-        rare.push("fire_sale");
-    }
-    if digger.golden {
-        rare.extend(["insta_kill", "full_ammo"]);
-    }
-    rare.retain(|id| !state.rare_spawned.contains(*id));
-    if state.powerups_this_round + drop_count > 4
-        || state.last_prize_rare
-        || rare.is_empty()
-        || session.random() % 100 < 80
-    {
-        state.last_prize_rare = false;
-        if state.bloods_this_round < 1 && session.random() % 100 > 70 {
-            state.bloods_this_round += 1;
-            state.powerups_this_round += 1;
-            "zombie_blood".into()
-        } else {
-            "bonus_points_player".into()
-        }
-    } else {
-        let id = rare[session.random() as usize % rare.len()];
-        state.last_prize_rare = true;
-        state.powerups_this_round += 1;
-        state.rare_spawned.insert(id.into());
-        id.into()
-    }
-}
-
-pub(crate) fn spawn_powerup(
-    commands: &mut Commands,
-    server: &AssetServer,
-    game: &GameDefinition,
-    id: &str,
-    position: Vec3,
-) -> Option<Entity> {
-    let Some((index, definition)) = game
-        .content
-        .powerups
-        .iter()
-        .enumerate()
-        .find(|(_, p)| p.id.0 == format!("powerup.{id}"))
-    else {
-        return None;
     };
-    let Some(presentation) = &definition.presentation else {
-        return None;
-    };
-    let entity = visual(
-        commands,
-        server,
-        game,
-        presentation,
-        position,
-        Quat::IDENTITY,
-    );
-    commands.entity(entity).insert((
-        crate::powerups::Pickup {
-            definition: index,
-            remaining: 27.1,
-        },
-        RisingPickup {
-            remaining: 0.6,
-            position: position + Vec3::Y * 1.016,
-            depth: 1.016,
-            duration: 0.6,
-        },
-    ));
-    Some(entity)
-}
-
-fn dug_zombie(
-    commands: &mut Commands,
-    game: &GameDefinition,
-    session: &mut Session,
-    position: Vec3,
-) {
-    let Some(definition) = game.content.enemies.iter().find(|e| e.family == "german") else {
-        return;
-    };
-    let gait = game.rounds.gait(session.round, session.random());
-    let position = position + crate::enemies::body_center(definition, false);
-    let zombie = crate::enemies::Zombie::new(position, definition.id.clone(), gait);
-    let rise = definition
-        .traversals
-        .get("rise")
-        .and_then(|profiles| profiles.first());
-    let zombie = if let Some(profile) = rise {
-        zombie.dug_rising(profile, Quat::IDENTITY)
-    } else {
-        zombie
-    };
-    let health = game.rounds.health(session.round);
-    let entity = commands
-        .spawn((
-            SessionEntity,
-            zombie,
-            Vitality::ordinary_actor(health, health).unwrap(),
-            crate::rounds::PopulationKind::Special,
-            crate::enemies::body_shape(definition, false),
-            Transform::from_translation(position),
-            Visibility::Inherited,
-        ))
-        .id();
-    if rise.is_some() {
-        commands.entity(entity).insert(ColliderDisabled);
+    s.log(event);
+    if !quiet && !line.is_empty() {
+        audio::voice(&mut cmd, line, owner);
     }
-    sound(commands, game, "evt_zombie_dig_dirt", entity);
-}
-
-fn sound(commands: &mut Commands, game: &GameDefinition, alias: &str, owner: Entity) {
-    if game.audio.aliases.contains_key(alias) {
-        crate::audio::emit(commands, alias, crate::audio::SoundSource::attached(owner));
-    }
-}
-fn dialogue(commands: &mut Commands, owner: Entity, event: &str, cooldown: bool) {
-    if cooldown {
-        return;
-    }
-    crate::audio::voice(commands, event, owner);
-    if event != "pickup_shovel" {
-        commands.entity(owner).insert(DigVoice { remaining: 60. });
-    }
+    ui.accepted += 1;
 }

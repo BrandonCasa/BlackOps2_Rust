@@ -1,27 +1,24 @@
+use super::{Component, DownedExpiry, Entity, ExpiryOutcome, LifeStateError, Vitality};
 use std::time::Duration;
 
-use bevy::prelude::*;
-
-use super::{
-    DamageRoute, DownedExpiry, ExpiryOutcome, LifeStateError, PlayerLethalPolicy, Vitality,
-};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BleedoutClockError {
     ZeroCountdown,
     UnsupportedFractionalCountdown,
     ZeroPollInterval,
     Lifecycle(LifeStateError),
 }
+use BleedoutClockError::*;
+
+impl std::error::Error for BleedoutClockError {}
 
 impl std::fmt::Display for BleedoutClockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
+        std::fmt::Debug::fmt(self, f)
     }
 }
-impl std::error::Error for BleedoutClockError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BleedoutTiming {
     countdown: Duration,
     poll: Duration,
@@ -29,16 +26,12 @@ pub struct BleedoutTiming {
 
 impl BleedoutTiming {
     pub fn new(countdown: Duration, poll: Duration) -> Result<Self, BleedoutClockError> {
-        if countdown.is_zero() {
-            return Err(BleedoutClockError::ZeroCountdown);
+        match (countdown, countdown.subsec_nanos(), poll) {
+            (Duration::ZERO, ..) => Err(ZeroCountdown),
+            (_, 1.., _) => Err(UnsupportedFractionalCountdown),
+            (_, _, Duration::ZERO) => Err(ZeroPollInterval),
+            _ => Ok(Self { countdown, poll }),
         }
-        if countdown.subsec_nanos() != 0 {
-            return Err(BleedoutClockError::UnsupportedFractionalCountdown);
-        }
-        if poll.is_zero() {
-            return Err(BleedoutClockError::ZeroPollInterval);
-        }
-        Ok(Self { countdown, poll })
     }
     pub fn countdown(self) -> Duration {
         self.countdown
@@ -48,12 +41,12 @@ impl BleedoutTiming {
     }
 }
 
-#[derive(Component, Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Component, Debug, Eq, PartialEq)]
 pub struct BleedoutClock {
-    expiry: DownedExpiry,
-    timer: Timer,
-    poll: Duration,
-    retired: bool,
+    event: DownedExpiry,
+    timer: bevy::prelude::Timer,
+    retry: Duration,
+    done: bool,
 }
 
 impl BleedoutClock {
@@ -62,86 +55,66 @@ impl BleedoutClock {
         vitality: Vitality,
         timing: BleedoutTiming,
     ) -> Result<Self, BleedoutClockError> {
-        let expiry = vitality
-            .downed_expiry(target)
-            .map_err(BleedoutClockError::Lifecycle)?;
-        Self::check_coop(vitality)?;
+        let event = vitality.downed_expiry(target).map_err(Lifecycle)?;
+        vitality.can_expire().map_err(Lifecycle)?;
         Ok(Self {
-            expiry,
-            timer: Timer::new(timing.countdown, TimerMode::Once),
-            poll: timing.poll,
-            retired: false,
+            event,
+            timer: bevy::prelude::Timer::new(timing.countdown, bevy::prelude::TimerMode::Once),
+            retry: timing.poll,
+            done: false,
         })
     }
-
-    fn check_coop(vitality: Vitality) -> Result<(), BleedoutClockError> {
-        if matches!(
-            vitality.route,
-            DamageRoute::Human {
-                policy: PlayerLethalPolicy::SoloOrLastEligiblePlayer,
-                ..
-            }
-        ) {
-            return Err(BleedoutClockError::Lifecycle(
-                LifeStateError::UnsupportedPlayerPolicy,
-            ));
-        }
-        Ok(())
-    }
-
     pub fn expiry(&self) -> DownedExpiry {
-        self.expiry
+        self.event
     }
     pub fn is_retired(&self) -> bool {
-        self.retired
+        self.done
     }
     pub fn retire(&mut self) {
-        self.retired = true;
+        self.done = true
     }
-
     pub fn tick(
         &mut self,
         target: Entity,
         vitality: Option<Vitality>,
         delta: Duration,
     ) -> Result<Option<DownedExpiry>, BleedoutClockError> {
-        if target != self.expiry.target() {
-            return Err(BleedoutClockError::Lifecycle(LifeStateError::WrongTarget));
+        if self.event.target != target {
+            return Err(Lifecycle(LifeStateError::WrongTarget));
         }
-        if self.retired {
+        if self.done {
             return Ok(None);
         }
-        let Some(vitality) = vitality else {
-            self.retire();
-            return Err(BleedoutClockError::Lifecycle(LifeStateError::MissingTarget));
-        };
-        if vitality.downed_episode() != Some(self.expiry.episode()) {
-            self.retire();
+        self.done = true;
+        let v = vitality.ok_or(Lifecycle(LifeStateError::MissingTarget))?;
+        if Some(self.event.episode) != v.downed_episode() {
             return Ok(None);
         }
-        if let Err(error) = Self::check_coop(vitality) {
-            self.retire();
-            return Err(error);
-        }
-        self.timer.tick(delta.min(self.timer.remaining()));
-        Ok(self.timer.is_finished().then_some(self.expiry))
+        v.can_expire().map_err(Lifecycle)?;
+        self.done = false;
+        let elapsed = delta.min(self.timer.remaining());
+        self.timer.tick(elapsed);
+        Ok(self.timer.is_finished().then_some(self.event))
     }
-
     pub fn expire(&mut self, target: Entity, vitality: &mut Vitality) -> ExpiryOutcome {
-        if self.retired || !self.timer.is_finished() || target != self.expiry.target() {
-            return ExpiryOutcome::Ignored;
+        use ExpiryOutcome::*;
+        if self.done || self.event.target != target || !self.timer.is_finished() {
+            return Ignored;
         }
-        // Revival can invalidate an expiry between the poll and its delivery.
-        let outcome = vitality
-            .expire_downed(target, self.expiry)
-            .unwrap_or(ExpiryOutcome::Ignored);
-        match outcome {
-            ExpiryOutcome::Deferred(_) => self.timer = Timer::new(self.poll, TimerMode::Once),
-            ExpiryOutcome::Terminated { .. } | ExpiryOutcome::Ignored => self.retire(),
+        let result = vitality
+            .expire_downed(target, self.event)
+            .unwrap_or(Ignored);
+        if matches!(result, Deferred(_)) {
+            self.timer = bevy::prelude::Timer::new(self.retry, bevy::prelude::TimerMode::Once)
+        } else {
+            self.done = true
         }
-        outcome
+        result
     }
 }
+
+#[cfg(test)]
+use super::PlayerLethalPolicy;
 
 #[test]
 fn only_a_due_bleedout_can_end_the_current_downed_episode() {

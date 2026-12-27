@@ -1,26 +1,37 @@
 use crate::{
     assets::GameDefinition,
+    enemies::{self, ActorCorpse},
     gameplay::{Navigation, Session, SessionEntity, Zombie},
     life::{LifeState, Vitality},
     player::Player,
+    quests::QuestStage,
+    session::SessionId,
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Message, Clone, Copy)]
+#[derive(Copy, Clone, Message)]
 pub struct RoundStarted {
-    pub(crate) session: crate::session::SessionId,
+    pub(crate) session: SessionId,
     pub round: u32,
 }
 
-#[derive(Message, Clone, Copy)]
+#[derive(Copy, Clone, Message)]
 pub struct RoundEnding {
-    pub(crate) session: crate::session::SessionId,
+    pub(crate) session: SessionId,
     pub round: u32,
 }
 
-#[derive(Clone, Deserialize)]
+fn corpse_cap() -> u8 {
+    8
+}
+
+fn cadence() -> f32 {
+    0.05
+}
+
+#[derive(Clone, serde::Deserialize)]
 pub struct RoundProfile {
     pub health_start: u32,
     pub health_increase: u32,
@@ -34,9 +45,9 @@ pub struct RoundProfile {
     pub early_population: [f64; 5],
     pub ordinary_cap: u32,
     pub actor_cap: u32,
-    #[serde(default = "native_corpse_limit")]
+    #[serde(default = "corpse_cap")]
     pub corpse_limit: u8,
-    #[serde(default = "native_actor_think_seconds")]
+    #[serde(default = "cadence")]
     pub actor_think_seconds: f32,
     pub spawn_seconds: f32,
     pub spawn_decay: f32,
@@ -48,73 +59,409 @@ pub struct RoundProfile {
     pub speed_random_band: u32,
     pub gait_thresholds: [u32; 2],
 }
-fn native_corpse_limit() -> u8 {
-    8
+
+#[derive(Debug, Eq, PartialEq, Copy, Clone)]
+pub enum Gait {
+    Walk,
+    Run,
+    Sprint,
 }
-fn native_actor_think_seconds() -> f32 {
-    0.05
-}
+
 impl RoundProfile {
     pub fn health(&self, round: u32) -> u32 {
-        let mut health = self.health_start;
-        for r in 2..=round.clamp(1, 255) {
-            let increment = if r >= self.exponential_round {
-                (health as f64 * self.health_multiplier) as u32
-            } else {
+        let mut hp = self.health_start;
+        for level in 2..=round.min(255) {
+            let gain = if level < self.exponential_round {
                 self.health_increase
+            } else {
+                (self.health_multiplier * hp as f64) as u32
             };
-            let Some(next) = health
-                .checked_add(increment)
-                .filter(|v| *v <= i32::MAX as u32)
-            else {
-                return health;
-            };
-            health = next;
+            let next = hp.saturating_add(gain);
+            if next > i32::MAX as u32 {
+                break;
+            }
+            hp = next;
         }
-        health
+        hp
     }
     pub fn population(&self, round: u32) -> u32 {
-        let round = round.clamp(1, 255);
-        let mut multiplier = (round as f64 / self.population_round_divisor as f64).max(1.);
-        if round >= self.population_acceleration_round {
-            multiplier *= round as f64 * self.population_acceleration;
-        }
-        let base = self
-            .population_base
-            .saturating_add((self.solo_population_increment * multiplier) as u32);
-        if round <= self.early_population.len() as u32 {
-            (base as f64 * self.early_population[(round - 1) as usize]) as u32
+        let n = round.clamp(1, 255);
+        let x = n as f64;
+        let factor = if n < self.population_acceleration_round {
+            1.
         } else {
-            base
+            x * self.population_acceleration
+        };
+        let scale = (x / self.population_round_divisor as f64).max(1.) * factor;
+        let count = self
+            .population_base
+            .saturating_add((scale * self.solo_population_increment) as u32);
+        (count as f64
+            * self
+                .early_population
+                .get(n as usize - 1)
+                .copied()
+                .unwrap_or(1.)) as u32
+    }
+    pub fn gait(&self, round: u32, random: u32) -> Gait {
+        let speed = match round {
+            0 | 1 => 1,
+            _ => self.speed_multiplier.saturating_mul(round.min(255) - 1),
+        };
+        let value = speed.saturating_add(random % self.speed_random_band);
+        match self.gait_thresholds {
+            [a, _] if value <= a => Gait::Walk,
+            [_, b] if value <= b => Gait::Run,
+            _ => Gait::Sprint,
         }
     }
     pub fn spawn_delay(&self, round: u32) -> f32 {
-        let mut delay = self.spawn_seconds;
-        for _ in 1..round.clamp(1, 255) {
-            delay *= self.spawn_decay;
-            if delay <= self.minimum_spawn_seconds {
+        let mut t = self.spawn_seconds;
+        for _ in 2..=round.min(255) {
+            t = self.spawn_decay * t;
+            if t <= self.minimum_spawn_seconds {
                 return self.minimum_spawn_seconds;
             }
         }
-        delay
+        t
     }
-    pub fn gait(&self, round: u32, random: u32) -> Gait {
-        let base = if round <= 1 {
-            1
-        } else {
-            round
-                .clamp(1, 255)
-                .saturating_sub(1)
-                .saturating_mul(self.speed_multiplier)
+}
+
+#[derive(Debug, Eq, PartialEq, Default, Copy, Clone, Component)]
+pub enum PopulationKind {
+    #[default]
+    Ordinary,
+    Special,
+    GeneratorDefender,
+}
+
+#[derive(Component)]
+pub struct SpawnZone(pub crate::origins::ZoneId);
+
+#[derive(Default, Resource)]
+pub struct Population {
+    pub ordinary: usize,
+    pub special: usize,
+    pub defenders: usize,
+}
+
+impl Population {
+    pub fn total(&self) -> usize {
+        self.defenders + self.special + self.ordinary
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct ReplacementHealth {
+    pub current: u32,
+    pub sequence: u64,
+}
+
+#[derive(Default, Resource)]
+pub struct RoundEvidence {
+    pub distance_checks: u64,
+    pub retired: u64,
+    pub requeued: u64,
+    pub replacement_admissions: u64,
+    pub attempts: u64,
+    pub failed_admissions: u64,
+    pub last_rejection: &'static str,
+    pub budget_consumed_on_failure: u64,
+    pub peak_ordinary: usize,
+    pub cap_waits: u64,
+    pub transitions: u32,
+    pub intermission_seconds: f32,
+    pub admitted: Vec<serde_json::Value>,
+}
+
+#[derive(Default)]
+pub(crate) struct CharacterSelections {
+    id: Option<SessionId>,
+    seen: bool,
+    usage: BTreeMap<String, [u64; 6]>,
+}
+
+impl Session {
+    pub fn admitted_spawn(&mut self) -> bool {
+        let Some(left) = self.pending.checked_sub(1) else {
+            return false;
         };
-        let roll = base.saturating_add(random % self.speed_random_band);
-        if roll <= self.gait_thresholds[0] {
-            Gait::Walk
-        } else if roll <= self.gait_thresholds[1] {
-            Gait::Run
-        } else {
-            Gait::Sprint
+        self.pending = left;
+        true
+    }
+    pub fn round_complete(&self, living: usize) -> bool {
+        living == 0 && self.pending == 0
+    }
+}
+
+fn once(t: f32) -> Timer {
+    Timer::from_seconds(t, TimerMode::Once)
+}
+
+pub(crate) fn advance(
+    id: Res<SessionId>,
+    time: Res<Time<Fixed>>,
+    game: Res<GameDefinition>,
+    mut run: ResMut<Session>,
+    actors: Query<
+        (
+            &Vitality,
+            &PopulationKind,
+            Has<crate::panzer::Panzer>,
+            &Transform,
+            Option<&Zombie>,
+        ),
+        Without<ActorCorpse>,
+    >,
+    mut cmd: Commands,
+    space: SpatialQuery,
+    sensors: crate::environment::SceneSensors,
+    mut nav: ResMut<Navigation>,
+    mut pop: ResMut<Population>,
+    mut log: ResMut<RoundEvidence>,
+    (mut start, mut end): (MessageWriter<RoundStarted>, MessageWriter<RoundEnding>),
+    players: Query<&Transform, With<Player>>,
+    gen_state: Res<crate::generators::Generators>,
+    queue: Query<(Entity, &ReplacementHealth)>,
+    (quest, waves, robots, mut history, dead, access): (
+        Res<crate::quests::MainQuest>,
+        Res<crate::panzer::PanzerWaves>,
+        Res<crate::robots::Robots>,
+        Local<CharacterSelections>,
+        Query<Entity, With<ActorCorpse>>,
+        Res<crate::access::ZoneAccess>,
+    ),
+) {
+    if history.id != Some(*id) {
+        *history = CharacterSelections {
+            id: Some(*id),
+            ..default()
         }
+    }
+    let p = &game.rounds;
+    let round = run.round;
+    let session = *id;
+    *pop = default();
+    let mut hidden = 0;
+    for (h, k, boss, ..) in &actors {
+        if h.state() != LifeState::ActorAlive {
+            continue;
+        }
+        match k {
+            PopulationKind::Special => {
+                pop.special += 1;
+                hidden += usize::from(boss && waves.awaiting_surface)
+            }
+            PopulationKind::GeneratorDefender => pop.defenders += 1,
+            PopulationKind::Ordinary => pop.ordinary += 1,
+        }
+    }
+    log.peak_ordinary = pop.ordinary.max(log.peak_ordinary);
+    let active = pop.special + pop.ordinary;
+    if let Some(wait) = &mut run.intermission {
+        if !wait.tick(time.delta()).is_finished() {
+            return;
+        }
+        log.transitions += 1;
+        log.intermission_seconds = wait.elapsed_secs();
+        run.spawn_timer = once(p.first_spawn_seconds);
+        run.intermission = None;
+        start.write(RoundStarted { round, session });
+        info!("Round {} begins, budget {}", round, run.pending);
+        return;
+    }
+    if (waves.awaiting_surface || waves.pending == 0) && run.round_complete(active - hidden) {
+        end.write(RoundEnding { round, session });
+        run.round = (round + 1).min(255);
+        run.pending = p.population(run.round);
+        run.intermission = Some(once(p.between_round_seconds));
+        return;
+    }
+    let budget = run.pending;
+    if !run.spawn_timer.tick(time.delta()).is_finished() || budget == 0 {
+        return;
+    }
+    if !history.seen && round == 1 {
+        if players.single().is_err() {
+            return;
+        }
+        start.write(RoundStarted { round, session });
+        history.seen = true
+    }
+    let reserved = gen_state.reserve()
+        + 2 * usize::from(robots.triple_active)
+        + usize::from(quest.enabled && quest.stage == QuestStage::RecoverDrone);
+    let full = active >= (p.ordinary_cap as usize).saturating_sub(reserved);
+    if full || actors.iter().count() + dead.iter().count() >= p.actor_cap as usize {
+        if !full {
+            for e in &dead {
+                cmd.entity(e).despawn();
+            }
+        }
+        run.spawn_timer = once(0.1);
+        log.cap_waits += 1;
+        return;
+    }
+    let delay = p.spawn_delay(round);
+    run.spawn_timer = once(delay);
+    log.attempts += 1;
+    let retry = queue.iter().min_by_key(|(_, r)| r.sequence);
+    let result = (|| {
+        players.single().map_err(|_| "player")?;
+        let mut site = nav
+            .choose_spawn(&mut run)
+            .ok_or("active spawn opportunity")?
+            .clone();
+        let probe = game.tuning.physics.ground_probe;
+        let lift = probe + game.tuning.step_height;
+        let filter = crate::environment::actor_solids(&sensors);
+        let ray = site.position + Vec3::Y * lift;
+        let hit = space
+            .cast_ray_predicate(ray, Dir3::NEG_Y, lift + 3.9, false, &filter, &|e| {
+                site.rising || !(players.contains(e) || actors.contains(e))
+            })
+            .ok_or("supporting floor")?;
+        if hit.normal.y < 0.5 {
+            return Err("floor slope");
+        }
+        let feet = spawn_feet(site.position, site.rising, ray.y - hit.distance, probe);
+        let pool: Vec<_> = game
+            .content
+            .enemies
+            .iter()
+            .filter(|v| match game.map {
+                crate::maps::MapId::Origins => v.family == "german",
+                _ => v.character_index.is_some(),
+            })
+            .collect();
+        let first = *pool.first().ok_or("ordinary enemy definitions")?;
+        let center = feet + enemies::body_center(first, false);
+        for (h, _, _, pose, z) in &actors {
+            if h.state() != LifeState::ActorAlive {
+                continue;
+            }
+            let d = center - pose.translation;
+            if (d.y.abs() < 1. && d.xz().length_squared() < 0.5625)
+                || z.is_some_and(|a| a.reserves(center))
+            {
+                return Err("occupied spawn");
+            }
+        }
+        let collider = enemies::body_shape(first, false);
+        let pos = enemies::resolve_floor_overlap(&space, &collider, center, &filter, &game.tuning)
+            .ok_or("spawn collision")?;
+        let max = p.health(round);
+        let hp = Vitality::ordinary_actor(retry.map_or(max, |(_, r)| r.current), max)
+            .map_err(|_| "health")?;
+        let types: BTreeSet<_> = pool.iter().map(|v| v.archetype.as_str()).collect();
+        let class = types
+            .iter()
+            .nth(run.random() as usize % types.len())
+            .ok_or("archetype")?;
+        let family: Vec<_> = pool.into_iter().filter(|v| v.archetype == *class).collect();
+        let usage = history
+            .usage
+            .entry(family[0].character_group.clone())
+            .or_default();
+        let mut indices: Vec<_> = family.iter().filter_map(|v| v.character_index).collect();
+        indices.sort_unstable();
+        indices.dedup();
+        let low = indices
+            .iter()
+            .map(|&i| usage[i as usize])
+            .min()
+            .ok_or("archetype")?;
+        indices.retain(|&i| usage[i as usize] == low);
+        let index = indices[run.random() as usize % indices.len()];
+        let choices: Vec<_> = family
+            .into_iter()
+            .filter(|v| v.character_index == Some(index))
+            .collect();
+        let v = choices[run.random() as usize % choices.len()];
+        let gates: Vec<_> = game
+            .access
+            .spawners
+            .iter()
+            .filter(|g| g.archetype == v.archetype)
+            .collect();
+        let gate = *gates
+            .get(run.random() as usize % gates.len().max(1))
+            .ok_or("native spawner")?;
+        let route = if site.find_flesh {
+            None
+        } else {
+            Some(
+                nav.choose_entrance(&site, gate, &access, &mut run)
+                    .ok_or("open entrance route")?,
+            )
+        };
+        site.position = feet;
+        let difficulty = run.difficulty;
+        let gait = difficulty.gait(p, round, run.random());
+        Ok((site, gate, route, v, index, pos, collider, hp, gait))
+    })();
+    let (site, gate, route, v, index, pos, collider, hp, gait) = match result {
+        Ok(data) => data,
+        Err(reason) => {
+            log.last_rejection = reason;
+            log.failed_admissions += 1;
+            log.budget_consumed_on_failure += u64::from(run.pending != budget);
+            return;
+        }
+    };
+    log.last_rejection = "none";
+    if !run.admitted_spawn() {
+        return;
+    }
+    history.usage.entry(v.character_group.clone()).or_default()[index as usize] += 1;
+    if let Some((e, _)) = retry {
+        log.replacement_admissions += 1;
+        cmd.entity(e).despawn();
+    }
+    if log.admitted.len() < 256 {
+        log.admitted.push(serde_json::json!({
+            "round": round,
+            "position": pos.to_array(),
+            "time": time.elapsed_secs_f64(),
+            "health": hp.current(),
+            "maximum_health": hp.maximum(),
+            "spawn_delay": delay,
+            "gait": format!("{gait:?}"),
+            "pending_before": budget,
+            "pending_after": run.pending,
+            "spawn_source": site.source,
+            "spawn_zone": site.zone,
+            "rising_source": site.rising
+        }));
+    }
+    let rise =
+        (site.rising && v.traversals.get("rise").is_some_and(|a| !a.is_empty())).then_some(0);
+    let z = Zombie::new(pos, v.id.clone(), gait)
+        .with_locomotion_seed(run.random())
+        .source_spawn(gate, &site, route, rise);
+    let mut actor = cmd.spawn((
+        SessionEntity,
+        Name::new("Original zombie"),
+        Transform::from_translation(pos),
+        Visibility::Hidden,
+        ColliderDisabled,
+        collider,
+        z,
+        hp,
+        SpawnZone(site.zone),
+        PopulationKind::Ordinary,
+    ));
+    if quest.stage == QuestStage::UpgradeFists {
+        actor.insert(crate::finale::FistCandidate::default());
+    }
+}
+
+fn spawn_feet(marker: Vec3, rising: bool, floor_y: f32, clearance: f32) -> Vec3 {
+    if rising {
+        // Buried risers use their authored origin for the emergence animation.
+        marker
+    } else {
+        marker.with_y(floor_y + clearance)
     }
 }
 
@@ -134,72 +481,6 @@ fn spawn_delay_reaches_its_floor_without_undershooting() {
         previous = delay;
     }
     assert_eq!(previous, profile.minimum_spawn_seconds);
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gait {
-    Walk,
-    Run,
-    Sprint,
-}
-#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum PopulationKind {
-    #[default]
-    Ordinary,
-    Special,
-    GeneratorDefender,
-}
-#[derive(Component)]
-pub struct SpawnZone(pub crate::origins::ZoneId);
-#[derive(Resource, Default)]
-pub struct Population {
-    pub ordinary: usize,
-    pub special: usize,
-    pub defenders: usize,
-}
-impl Population {
-    pub fn total(&self) -> usize {
-        self.ordinary + self.special + self.defenders
-    }
-}
-#[derive(Component)]
-pub(crate) struct ReplacementHealth {
-    pub current: u32,
-    pub sequence: u64,
-}
-
-#[derive(Resource, Default)]
-pub struct RoundEvidence {
-    pub distance_checks: u64,
-    pub retired: u64,
-    pub requeued: u64,
-    pub replacement_admissions: u64,
-    pub attempts: u64,
-    pub failed_admissions: u64,
-    pub last_rejection: &'static str,
-    pub budget_consumed_on_failure: u64,
-    pub peak_ordinary: usize,
-    pub cap_waits: u64,
-    pub transitions: u32,
-    pub intermission_seconds: f32,
-    pub admitted: Vec<serde_json::Value>,
-}
-
-#[derive(Default)]
-pub(crate) struct CharacterSelections {
-    session: Option<crate::session::SessionId>,
-    groups: std::collections::BTreeMap<String, [u64; 6]>,
-    round: u32,
-    first_round_started: bool,
-}
-
-fn spawn_feet(marker: Vec3, rising: bool, floor_y: f32, clearance: f32) -> Vec3 {
-    if rising {
-        // Buried risers use their authored origin for the emergence animation.
-        marker
-    } else {
-        marker.with_y(floor_y + clearance)
-    }
 }
 
 #[test]
@@ -235,346 +516,4 @@ fn ordinary_spawn_uses_floor_hit_while_riser_keeps_its_buried_origin() {
     }
     let buried = feet("spawn.35bb494d", -9.3917);
     assert!(buried.abs_diff_eq(Vec3::new(69.9008, -9.5504, -144.6784), 0.0001));
-}
-
-pub(crate) fn advance(
-    session_id: Res<crate::session::SessionId>,
-    time: Res<Time<Fixed>>,
-    definition: Res<GameDefinition>,
-    mut session: ResMut<Session>,
-    enemies: Query<
-        (
-            Has<crate::panzer::Panzer>,
-            &Vitality,
-            &PopulationKind,
-            &Transform,
-            Option<&Zombie>,
-        ),
-        Without<crate::enemies::ActorCorpse>,
-    >,
-    mut commands: Commands,
-    query: SpatialQuery,
-    sensors: crate::environment::SceneSensors,
-    mut navigation: ResMut<Navigation>,
-    mut population: ResMut<Population>,
-    mut evidence: ResMut<RoundEvidence>,
-    events: (MessageWriter<RoundStarted>, MessageWriter<RoundEnding>),
-    players: Query<(&Player, &Transform)>,
-    generators: Res<crate::generators::Generators>,
-    replacements: Query<(Entity, &ReplacementHealth)>,
-    special: (
-        Res<crate::quests::MainQuest>,
-        Res<crate::panzer::PanzerWaves>,
-        Res<crate::robots::Robots>,
-        Local<CharacterSelections>,
-        Query<Entity, With<crate::enemies::ActorCorpse>>,
-        Res<crate::access::ZoneAccess>,
-    ),
-) {
-    let (mut started, mut ending) = events;
-    let (quest, panzer_waves, robots, mut characters, corpses, access) = special;
-    if characters.session != Some(*session_id) {
-        characters.session = Some(*session_id);
-        characters.groups.clear();
-        characters.round = 0;
-        characters.first_round_started = false;
-    }
-    if characters.round != session.round {
-        characters.round = session.round;
-    }
-    *population = default();
-    let mut waiting_panzers = 0;
-    for (panzer, vitality, kind, _, _) in &enemies {
-        if vitality.state() != LifeState::ActorAlive {
-            continue;
-        }
-        match kind {
-            PopulationKind::Ordinary => population.ordinary += 1,
-            PopulationKind::Special => {
-                population.special += 1;
-                waiting_panzers += usize::from(panzer && panzer_waves.awaiting_surface);
-            }
-            PopulationKind::GeneratorDefender => population.defenders += 1,
-        }
-    }
-    evidence.peak_ordinary = evidence.peak_ordinary.max(population.ordinary);
-    let profile = &definition.rounds;
-    if let Some(timer) = session.intermission.as_mut() {
-        timer.tick(time.delta());
-        if timer.is_finished() {
-            evidence.intermission_seconds = timer.elapsed_secs();
-            evidence.transitions += 1;
-            session.intermission = None;
-            session.spawn_timer = Timer::from_seconds(profile.first_spawn_seconds, TimerMode::Once);
-            started.write(RoundStarted {
-                session: *session_id,
-                round: session.round,
-            });
-            info!("Round {} begins, budget {}", session.round, session.pending);
-        }
-        return;
-    }
-    if session.round_complete(population.ordinary + population.special - waiting_panzers)
-        && (panzer_waves.pending == 0 || panzer_waves.awaiting_surface)
-    {
-        ending.write(RoundEnding {
-            session: *session_id,
-            round: session.round,
-        });
-        session.round = (session.round + 1).min(255);
-        session.pending = profile.population(session.round);
-        session.intermission = Some(Timer::from_seconds(
-            profile.between_round_seconds,
-            TimerMode::Once,
-        ));
-        return;
-    }
-    session.spawn_timer.tick(time.delta());
-    if session.pending == 0 || !session.spawn_timer.is_finished() {
-        return;
-    }
-    if session.round == 1 && !characters.first_round_started {
-        if players.single().is_err() {
-            return;
-        }
-        characters.first_round_started = true;
-        started.write(RoundStarted {
-            session: *session_id,
-            round: session.round,
-        });
-    }
-    let reserve = generators.reserve()
-        + usize::from(robots.triple_active) * 2
-        + usize::from(quest.enabled && quest.stage == crate::quests::QuestStage::RecoverDrone);
-    if population.ordinary + population.special
-        >= (profile.ordinary_cap as usize).saturating_sub(reserve)
-    {
-        evidence.cap_waits += 1;
-        session.spawn_timer = Timer::from_seconds(0.1, TimerMode::Once);
-        return;
-    }
-    if enemies.iter().count() + corpses.iter().count() >= profile.actor_cap as usize {
-        for entity in &corpses {
-            commands.entity(entity).despawn();
-        }
-        evidence.cap_waits += 1;
-        session.spawn_timer = Timer::from_seconds(0.1, TimerMode::Once);
-        return;
-    }
-    session.spawn_timer = Timer::from_seconds(profile.spawn_delay(session.round), TimerMode::Once);
-    evidence.attempts += 1;
-    let pending = session.pending;
-    let variants: Vec<_> = definition
-        .content
-        .enemies
-        .iter()
-        .filter(|e| if definition.map == crate::maps::MapId::Origins { e.family == "german" } else {e.character_index.is_some()})
-        .collect();
-    let replacement = replacements
-        .iter()
-        .min_by_key(|(_, health)| health.sequence);
-    let candidate = (|| {
-        evidence.last_rejection = "player";
-        players.single().ok()?;
-        evidence.last_rejection = "active spawn opportunity";
-        let mut admission = navigation.choose_spawn(&mut session)?.clone();
-        let base = admission.position;
-        evidence.last_rejection = "supporting floor";
-        let lift = definition.tuning.step_height + definition.tuning.physics.ground_probe;
-        let solids = crate::environment::actor_solids(&sensors);
-        let floor = query.cast_ray_predicate(
-            base + Vec3::Y * lift,
-            Dir3::NEG_Y,
-            3.9 + lift,
-            false,
-            &solids,
-            &|entity| admission.rising || (!players.contains(entity) && !enemies.contains(entity)),
-        )?;
-        if floor.normal.y < 0.5 {
-            evidence.last_rejection = "floor slope";
-            return None;
-        }
-
-        evidence.last_rejection = "ordinary enemy definitions";
-        let source_enemy = variants.first()?;
-        let feet = spawn_feet(
-            base,
-            admission.rising,
-            base.y + lift - floor.distance,
-            definition.tuning.physics.ground_probe,
-        );
-        let position = feet + crate::enemies::body_center(source_enemy, false);
-        if enemies.iter().any(|(_, health, _, body, zombie)| {
-            let delta = body.translation - position;
-            health.state() == LifeState::ActorAlive
-                && ((delta.xz().length_squared() < 0.5625 && delta.y.abs() < 1.)
-                    || zombie.is_some_and(|z| z.reserves(position)))
-        }) {
-            evidence.last_rejection = "occupied spawn";
-            return None;
-        }
-        let shape = crate::enemies::body_shape(source_enemy, false);
-        evidence.last_rejection = "spawn collision";
-        let position = crate::enemies::resolve_floor_overlap(
-            &query,
-            &shape,
-            position,
-            &solids,
-            &definition.tuning,
-        )?;
-        evidence.last_rejection = "health";
-        let amount = profile.health(session.round);
-        let health = Vitality::ordinary_actor(
-            replacement.map_or(amount, |(_, health)| health.current),
-            amount,
-        )
-        .ok()?;
-        let archetypes: std::collections::BTreeSet<_> = variants
-            .iter()
-            .map(|enemy| enemy.archetype.as_str())
-            .collect();
-        evidence.last_rejection = "archetype";
-        let archetype = *archetypes
-            .iter()
-            .nth(session.random() as usize % archetypes.len().max(1))?;
-        let group = variants
-            .iter()
-            .find(|enemy| enemy.archetype == archetype)?
-            .character_group
-            .clone();
-        let counts = characters.groups.entry(group).or_default();
-        let indices: std::collections::BTreeSet<_> = variants.iter()
-            .filter(|enemy| enemy.archetype == archetype)
-            .filter_map(|enemy| enemy.character_index.map(usize::from))
-            .collect();
-        let minimum = indices.iter().map(|&index| counts[index]).min()?;
-        let choices: Vec<_> = indices.into_iter()
-            .filter(|&index| counts[index] == minimum)
-            .collect();
-        let index = *choices.get(session.random() as usize % choices.len())?;
-        let choices: Vec<_> = variants
-            .iter()
-            .filter(|enemy| {
-                enemy.archetype == archetype && enemy.character_index == Some(index as u8)
-            })
-            .collect();
-        evidence.last_rejection = "character variant";
-        let enemy = choices.get(session.random() as usize % choices.len().max(1))?;
-        let spawners: Vec<_> = definition
-            .access
-            .spawners
-            .iter()
-            .filter(|spawner| spawner.archetype == enemy.archetype)
-            .collect();
-        evidence.last_rejection = "native spawner";
-        let spawner = *spawners.get(session.random() as usize % spawners.len().max(1))?;
-        evidence.last_rejection = "open entrance route";
-        let entrance = if admission.find_flesh {
-            None
-        } else {
-            Some(navigation.choose_entrance(&admission, spawner, &access, &mut session)?)
-        };
-        // Preserve the source marker for entrance selection, then animate to the grounded origin.
-        admission.position = feet;
-        let gait = session
-            .difficulty
-            .gait(profile, session.round, session.random());
-        evidence.last_rejection = "none";
-        Some((
-            position,
-            shape,
-            health,
-            enemy.id.clone(),
-            gait,
-            admission.source.clone(),
-            admission.zone.clone(),
-            admission.rising,
-            admission,
-            spawner.clone(),
-            entrance,
-        ))
-    })();
-    let Some((
-        position,
-        shape,
-        health,
-        identity,
-        gait,
-        spawn_source,
-        spawn_zone,
-        rising,
-        admission,
-        spawner,
-        entrance,
-    )) = candidate
-    else {
-        evidence.failed_admissions += 1;
-        evidence.budget_consumed_on_failure += u64::from(pending != session.pending);
-        return;
-    };
-    if !session.admitted_spawn() {
-        return;
-    }
-    if let Some(enemy) = definition
-        .content
-        .enemies
-        .iter()
-        .find(|enemy| enemy.id == identity)
-        && let Some(index) = enemy.character_index
-    {
-        characters
-            .groups
-            .entry(enemy.character_group.clone())
-            .or_default()[index as usize] += 1;
-    }
-    if let Some((entity, _)) = replacement {
-        commands.entity(entity).despawn();
-        evidence.replacement_admissions += 1;
-    }
-    if evidence.admitted.len() < 256 {
-        evidence.admitted.push(serde_json::json!({"round":session.round,"health":health.current(),"maximum_health":health.maximum(),
-            "gait":format!("{gait:?}"),"time":time.elapsed_secs_f64(),"position":position.to_array(),"spawn_source":spawn_source,"spawn_zone":spawn_zone,"rising_source":rising,
-            "spawn_delay":profile.spawn_delay(session.round),"pending_before":pending,"pending_after":session.pending}));
-    }
-    let rise = rising
-        .then(|| {
-            definition
-                .content
-                .enemies
-                .iter()
-                .find(|e| e.id == identity)
-                .and_then(|e| e.traversals.get("rise"))
-                .and_then(|profiles| profiles.first())
-        })
-        .flatten();
-    let zombie = Zombie::new(position, identity, gait).with_locomotion_seed(session.random());
-    let zombie = zombie.source_spawn(&spawner, &admission, entrance, rise.map(|_| 0));
-    let mut actor = commands.spawn((
-        zombie,
-        shape,
-        health,
-        PopulationKind::Ordinary,
-        SpawnZone(spawn_zone),
-        SessionEntity,
-        Visibility::Hidden,
-        avian3d::prelude::ColliderDisabled,
-        Transform::from_translation(position),
-        Name::new("Original zombie"),
-    ));
-    if quest.stage == crate::quests::QuestStage::UpgradeFists {
-        actor.insert(crate::finale::FistCandidate::default());
-    }
-}
-
-impl Session {
-    pub fn admitted_spawn(&mut self) -> bool {
-        if self.pending == 0 {
-            return false;
-        }
-        self.pending -= 1;
-        true
-    }
-    pub fn round_complete(&self, living: usize) -> bool {
-        self.pending == 0 && living == 0
-    }
 }

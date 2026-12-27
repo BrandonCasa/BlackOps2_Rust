@@ -1,13 +1,15 @@
-use super::VolumeDefinition;
-use crate::{assets::GameDefinition, player::Player};
+use super::{
+    VolumeDefinition,
+    support::{DamageTriggerState, EnvironmentOwner, ShootableEnvironment},
+};
+use crate::{GameState, assets::GameDefinition, gameplay::GameStep, player::Player};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const TRIGGER_LAYER: u32 = 8;
-
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct TriggerDefinition {
     pub id: String,
     pub position: [f32; 3],
@@ -17,8 +19,8 @@ pub struct TriggerDefinition {
     pub shape: TriggerShape,
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "snake_case", tag = "kind")]
 pub enum TriggerShape {
     Convex {
         volumes: Vec<VolumeDefinition>,
@@ -35,144 +37,152 @@ pub enum TriggerShape {
 }
 
 impl TriggerDefinition {
-    fn audio_sensor(&self) -> bool {
-        self.source.get("targetname").is_some_and(|name| {
-            matches!(
-                name.as_str(),
-                "sndBG" | "sndCaptureZone" | "ambient_package"
-            )
-        })
+    fn field(&self, k: &str) -> &str {
+        self.source.get(k).map_or("", String::as_str)
     }
-
+    fn flags(&self) -> u32 {
+        self.field("spawnflags").parse().unwrap_or_default()
+    }
+    fn ambient(&self) -> bool {
+        matches!(
+            self.field("targetname"),
+            "ambient_package" | "sndCaptureZone" | "sndBG"
+        )
+    }
     pub fn removed_at_spawn(&self) -> bool {
-        self.source
-            .get("classname")
-            .is_some_and(|class| matches!(class.as_str(), "trigger_multiple" | "trigger_once"))
-            && self
-                .source
-                .get("spawnflags")
-                .and_then(|flags| flags.parse::<u32>().ok())
-                .is_some_and(|flags| flags & 0x80 != 0)
-            && !self.audio_sensor()
+        self.flags() & 128 != 0
+            && !self.ambient()
+            && matches!(self.field("classname"), "trigger_once" | "trigger_multiple")
+    }
+    pub fn transform(&self) -> Transform {
+        let mut t = Transform::from_translation(self.position.into());
+        if let TriggerShape::Brush { rotation, .. } = &self.shape {
+            t.rotation = Quat::from_array(*rotation)
+        }
+        t
     }
     pub fn collider(&self) -> Option<Collider> {
+        let mut parts = Vec::new();
         match &self.shape {
-            TriggerShape::Brush {
-                volumes,
-                triangle_shapes,
-                ..
-            } => super::brushes::compound(volumes, triangle_shapes),
-            TriggerShape::Convex { volumes } => {
-                let pieces: Option<Vec<_>> = volumes
-                    .iter()
-                    .map(|v| {
-                        Collider::convex_hull(
-                            &v.vertices
-                                .iter()
-                                .copied()
-                                .map(Vec3::from_array)
-                                .collect::<Vec<_>>(),
-                        )
-                        .map(|shape| (Vec3::from_array(v.position), Quat::IDENTITY, shape))
-                    })
-                    .collect();
-                pieces.filter(|p| !p.is_empty()).map(Collider::compound)
-            }
-            TriggerShape::Cylinder { radius, height } => Some(Collider::compound(vec![(
+            TriggerShape::Cylinder { radius, height } => parts.push((
                 Vec3::Y * height * 0.5,
                 Quat::IDENTITY,
                 Collider::cylinder(*radius, *height),
-            )])),
+            )),
+            TriggerShape::Brush {
+                volumes,
+                triangle_shapes,
+                ..
+            } => return super::brushes::compound(volumes, triangle_shapes),
+            TriggerShape::Convex { volumes } => {
+                for v in volumes {
+                    let points: Vec<Vec3> = v.vertices.iter().map(|&p| p.into()).collect();
+                    parts.push((
+                        Vec3::from(v.position),
+                        Quat::IDENTITY,
+                        Collider::convex_hull(&points)?,
+                    ));
+                }
+            }
         }
+        (!parts.is_empty()).then(|| Collider::compound(parts))
     }
-    pub fn transform(&self) -> Transform {
-        let rotation = match &self.shape {
-            TriggerShape::Brush { rotation, .. } => Quat::from_array(*rotation),
-            _ => Quat::IDENTITY,
-        };
-        Transform::from_translation(Vec3::from_array(self.position)).with_rotation(rotation)
+    fn volumes(&self) -> &[VolumeDefinition] {
+        match &self.shape {
+            TriggerShape::Convex { volumes } | TriggerShape::Brush { volumes, .. } => volumes,
+            _ => &[],
+        }
     }
     pub fn interior_points(&self) -> Vec<Vec3> {
-        let origin = Vec3::from_array(self.position);
+        let t = self.transform();
+        let mut result = Vec::new();
+        for v in self.volumes() {
+            let sum = v.vertices.iter().map(|&p| Vec3::from(p)).sum::<Vec3>();
+            result.push(t.transform_point(Vec3::from(v.position) + sum / v.vertices.len() as f32));
+        }
         match &self.shape {
             TriggerShape::Brush {
-                volumes,
-                triangle_shapes,
-                ..
+                triangle_shapes, ..
             } => {
-                let pose = self.transform();
-                volumes
-                    .iter()
-                    .map(|volume| pose.transform_point(volume_center(volume)))
-                    .chain(triangle_shapes.iter().flat_map(|shape| {
-                        shape.indices.iter().map(move |indices| {
-                            pose.transform_point(
-                                (Vec3::from_array(shape.vertices[indices[0] as usize])
-                                    + Vec3::from_array(shape.vertices[indices[1] as usize])
-                                    + Vec3::from_array(shape.vertices[indices[2] as usize]))
-                                    / 3.,
-                            )
-                        })
-                    }))
-                    .collect()
+                for mesh in triangle_shapes {
+                    for tri in &mesh.indices {
+                        let [a, b, c] = tri.map(|i| Vec3::from(mesh.vertices[i as usize]));
+                        result.push(t.transform_point((a + b + c) / 3.));
+                    }
+                }
             }
-            TriggerShape::Convex { volumes } => {
-                volumes.iter().map(|v| origin + volume_center(v)).collect()
+            TriggerShape::Cylinder { height, .. } => {
+                result.push(t.translation + Vec3::Y * height * 0.5)
             }
-            TriggerShape::Cylinder { height, .. } => vec![origin + Vec3::Y * height * 0.5],
+            _ => (),
         }
+        result
     }
     pub fn outside_point(&self) -> Vec3 {
-        let max = match &self.shape {
-            TriggerShape::Brush {
-                volumes,
-                triangle_shapes,
-                ..
-            } => {
-                let rotation = self.transform().rotation;
-                volumes
-                    .iter()
-                    .flat_map(|volume| {
-                        volume.vertices.iter().map(move |vertex| {
-                            rotation
-                                * (Vec3::from_array(volume.position) + Vec3::from_array(*vertex))
-                        })
-                    })
-                    .chain(triangle_shapes.iter().flat_map(|shape| {
-                        shape
-                            .vertices
-                            .iter()
-                            .map(|vertex| rotation * Vec3::from_array(*vertex))
-                    }))
-                    .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max)
+        let t = self.transform();
+        let mut high = Vec3::splat(f32::NEG_INFINITY);
+        for v in self.volumes() {
+            for &p in &v.vertices {
+                high = high.max(t.rotation * (Vec3::from(v.position) + Vec3::from(p)))
             }
-            TriggerShape::Convex { volumes } => volumes
-                .iter()
-                .flat_map(|v| {
-                    v.vertices
-                        .iter()
-                        .map(|p| Vec3::from_array(v.position) + Vec3::from_array(*p))
-                })
-                .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max),
-            TriggerShape::Cylinder { radius, height } => Vec3::new(*radius, *height, *radius),
-        };
-        Vec3::from_array(self.position) + max + Vec3::splat(0.1)
+        }
+        match &self.shape {
+            TriggerShape::Brush {
+                triangle_shapes, ..
+            } => {
+                for mesh in triangle_shapes {
+                    for &p in &mesh.vertices {
+                        high = high.max(t.rotation * Vec3::from(p))
+                    }
+                }
+            }
+            TriggerShape::Cylinder { height, radius } => {
+                high = Vec3::new(*radius, *height, *radius)
+            }
+            _ => (),
+        }
+        t.translation + high + Vec3::splat(0.1)
     }
-}
-
-fn volume_center(volume: &VolumeDefinition) -> Vec3 {
-    Vec3::from_array(volume.position)
-        + volume
-            .vertices
-            .iter()
-            .copied()
-            .map(Vec3::from_array)
-            .sum::<Vec3>()
-            / volume.vertices.len() as f32
+    fn create(&self, commands: &mut Commands) -> Option<Entity> {
+        if self.removed_at_spawn() {
+            return None;
+        }
+        let mut e = commands.spawn((
+            self.collider()?,
+            self.transform(),
+            MapTrigger(self.id.clone()),
+            Sensor,
+            TriggerState::from_definition(self),
+            CollisionLayers::new(TRIGGER_LAYER, LayerMask::NONE),
+            crate::gameplay::SessionEntity,
+        ));
+        if self.field("classname") == "trigger_damage" {
+            e.insert(DamageTriggerState::from_source(&self.source));
+        }
+        Some(e.id())
+    }
 }
 
 #[derive(Component)]
 pub struct MapTrigger(pub String);
+pub type TriggerSites<'w, 's> =
+    Query<'w, 's, (Entity, &'static MapTrigger, &'static Transform), Without<Player>>;
+#[derive(Component)]
+#[relationship(relationship_target=OwnedTriggers)]
+pub struct OwnedTrigger(pub Entity);
+#[derive(Default, Component)]
+#[relationship_target(relationship=OwnedTrigger,linked_spawn)]
+pub struct OwnedTriggers(Vec<Entity>);
+pub fn spawn_owned(
+    commands: &mut Commands,
+    definition: &TriggerDefinition,
+    owner: Entity,
+    category: EnvironmentOwner,
+) -> Option<Entity> {
+    let id = definition.create(commands)?;
+    commands.entity(id).insert((OwnedTrigger(owner), category));
+    Some(id)
+}
 
 pub(super) fn spawn(
     mut commands: Commands,
@@ -182,61 +192,352 @@ pub(super) fn spawn(
     if !existing.is_empty() {
         return;
     }
-    for trigger in &game.environment.triggers {
-        if trigger
-            .source
-            .get("script_noteworthy")
-            .is_some_and(|n| n == "player_volume")
-        {
-            continue;
-        }
-        if game
-            .environment
-            .crafting_benches
-            .iter()
-            .any(|bench| bench.source_trigger == trigger.id && bench.delete_source)
-        {
-            continue;
-        }
-        if trigger.removed_at_spawn() {
-            continue;
-        }
-        if let Some(shape) = trigger.collider() {
-            let mut entity = commands.spawn((
-                MapTrigger(trigger.id.clone()),
-                crate::gameplay::SessionEntity,
-                shape,
-                Sensor,
-                CollisionLayers::new(TRIGGER_LAYER, LayerMask::NONE),
-                trigger.transform(),
-                TriggerState::from_definition(trigger),
-                Name::new(trigger.id.clone()),
-            ));
-            if let Some(owner) = game
-                .environment
-                .ownership
+    let env = &game.environment;
+    for d in &env.triggers {
+        if d.field("script_noteworthy") == "player_volume"
+            || env
+                .crafting_benches
                 .iter()
-                .find(|o| o.id == trigger.id)
-            {
-                entity.insert(owner.owner);
-                if owner.shootable {
-                    entity.insert(super::support::ShootableEnvironment);
-                }
+                .any(|b| b.delete_source && b.source_trigger == d.id)
+        {
+            continue;
+        }
+        let Some(id) = d.create(&mut commands) else {
+            continue;
+        };
+        let mut e = commands.entity(id);
+        e.insert(Name::new(d.id.clone()));
+        if let Some(o) = env.ownership.iter().find(|o| o.id == d.id) {
+            e.insert(o.owner);
+            if o.shootable {
+                e.insert(ShootableEnvironment);
             }
-            if trigger
-                .source
-                .get("classname")
-                .is_some_and(|class| class == "trigger_damage")
-            {
-                entity.insert(super::support::DamageTriggerState::from_source(
-                    &trigger.source,
-                ));
-            }
-            if let Some(boundary) = super::hazards::boundary(trigger) {
-                entity.insert(boundary);
+        }
+        if let Some(b) = super::hazards::boundary(d) {
+            e.insert(b);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Component)]
+pub struct TriggerActor {
+    pub contact_mask: u32,
+    pub client_index: Option<u32>,
+    pub team: Option<u8>,
+    pub touch_callback: bool,
+}
+
+impl Default for TriggerActor {
+    fn default() -> Self {
+        Self {
+            team: None,
+            client_index: Some(0),
+            touch_callback: false,
+            contact_mask: 1 << 30,
+        }
+    }
+}
+
+impl TriggerActor {
+    pub fn sentient() -> Self {
+        Self {
+            team: None,
+            client_index: None,
+            touch_callback: true,
+            contact_mask: 7 << 18,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Component)]
+pub struct TriggerState {
+    pub enabled: bool,
+    pub contents: u32,
+    pub spawnflags: u32,
+    pub excluded_clients: BTreeSet<u32>,
+    pub team: Option<u8>,
+    pub team_inverted: bool,
+    pub automatic: bool,
+    pub touch_callback: bool,
+    pub look_at: bool,
+    pub delete_on_activation: bool,
+}
+
+pub fn contact_contents(flags: u32) -> u32 {
+    ((flags & 7) << 18) | ((flags & 16) >> 1) | ((!flags & 8) << 27)
+}
+
+impl TriggerState {
+    pub fn from_definition(d: &TriggerDefinition) -> Self {
+        let kind = d.field("classname");
+        let mut f = d.flags();
+        let automatic = matches!(
+            kind,
+            "trigger_multiple" | "trigger_once" | "trigger_box" | "trigger_radius"
+        ) && !(f & 128 != 0 && d.ambient());
+        let once = d.field("wait").parse::<f32>().is_ok_and(|w| w <= 0.);
+        if automatic && (once || kind == "trigger_once") {
+            f |= 64
+        }
+        if once && kind == "trigger_damage" {
+            f |= 512
+        }
+        let contents = match kind {
+            "trigger_box_use" => contact_contents(f) | 0x200000,
+            "trigger_radius_use" | "trigger_use" | "trigger_use_touch" => 0x200000,
+            "trigger_damage" => 0x405c0008,
+            "trigger_lookat" => 0x20000000,
+            "trigger_radius" | "trigger_box" if automatic => contact_contents(f) | 0x200000,
+            _ if automatic => contact_contents(f),
+            _ => 0,
+        };
+        Self {
+            contents,
+            automatic,
+            spawnflags: f,
+            enabled: !d.removed_at_spawn(),
+            excluded_clients: default(),
+            team: d.field("teamnum").parse().ok(),
+            team_inverted: false,
+            touch_callback: automatic,
+            look_at: kind == "trigger_lookat",
+            delete_on_activation: automatic && f & 64 != 0,
+        }
+    }
+    pub fn accepts_player(&self, mode: i32) -> bool {
+        self.accepts_actor(&default(), Some(mode))
+    }
+    pub fn accepts_contact(&self, a: &TriggerActor, mode: Option<i32>) -> bool {
+        (a.touch_callback || self.touch_callback) && self.accepts_actor(a, mode)
+    }
+    pub fn accepts_actor(&self, a: &TriggerActor, mode: Option<i32>) -> bool {
+        if !self.enabled
+            || a.contact_mask & self.contents == 0
+            || matches!(mode, Some(2..=6 | 10..))
+        {
+            return false;
+        }
+        if a.client_index
+            .is_some_and(|i| self.excluded_clients.contains(&i))
+        {
+            return false;
+        }
+        match (a.team, self.team) {
+            (Some(x), Some(y)) => (x == y) ^ self.team_inverted,
+            _ => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, EntityEvent)]
+pub struct TriggerActivated {
+    #[event_target]
+    pub trigger: Entity,
+    pub activator: Entity,
+}
+
+#[derive(Debug, Clone, Copy, EntityEvent)]
+pub struct TriggerTouched {
+    #[event_target]
+    pub trigger: Entity,
+    pub activator: Entity,
+}
+type Entry = (TriggerActivated, bool);
+#[derive(Default, Resource)]
+pub struct TriggerQueue {
+    batch: Vec<Entry>,
+    overflow: Vec<Entry>,
+    remove: BTreeSet<Entity>,
+}
+
+impl TriggerQueue {
+    fn schedule(&mut self, event: Entry) {
+        if self.batch.len() < 256 {
+            self.batch.push(event)
+        } else {
+            self.overflow.push(event)
+        }
+    }
+    pub fn push(&mut self, trigger: Entity, activator: Entity) {
+        self.schedule((TriggerActivated { trigger, activator }, false))
+    }
+    pub fn push_once(&mut self, trigger: Entity, activator: Entity) {
+        self.remove.insert(trigger);
+        self.push(trigger, activator)
+    }
+    pub fn push_and_delete(&mut self, trigger: Entity, activator: Entity) {
+        self.schedule((TriggerActivated { trigger, activator }, true))
+    }
+}
+
+impl TriggerActivated {
+    fn live(self, w: &World) -> bool {
+        w.get_entity(self.trigger).is_ok() && w.get_entity(self.activator).is_ok()
+    }
+    fn send(self, w: &mut World, delete: bool) {
+        if self.live(w) {
+            w.trigger(self);
+            if delete {
+                w.commands().entity(self.trigger).try_despawn();
             }
         }
     }
+}
+
+fn overlaps(
+    space: SpatialQuery,
+    actors: Query<
+        (
+            Entity,
+            &Transform,
+            &Collider,
+            &TriggerActor,
+            Option<&crate::access::TriggerClientMode>,
+        ),
+        Without<ColliderDisabled>,
+    >,
+    sites: Query<&TriggerState, Without<ColliderDisabled>>,
+) -> Vec<(TriggerActivated, bool, bool)> {
+    let mut events = vec![];
+    for (activator, t, c, a, m) in &actors {
+        let mask = SpatialQueryFilter::from_mask(TRIGGER_LAYER).with_excluded_entities([activator]);
+        for trigger in space.shape_intersections(c, t.translation, t.rotation, &mask) {
+            if let Ok(s) = sites.get(trigger)
+                && s.accepts_contact(a, m.map(|v| v.0))
+            {
+                events.push((
+                    TriggerActivated { trigger, activator },
+                    s.automatic,
+                    s.delete_on_activation,
+                ));
+            }
+        }
+    }
+    events
+}
+
+pub(crate) fn contacts(w: &mut World) {
+    for (event, auto, once) in w
+        .run_system_cached(overlaps)
+        .expect("Trigger overlap system failed")
+    {
+        if !event.live(w) {
+            continue;
+        }
+        let TriggerActivated { trigger, activator } = event;
+        w.trigger(TriggerTouched { trigger, activator });
+        w.trigger(TriggerTouched {
+            trigger: activator,
+            activator: trigger,
+        });
+        if !auto {
+            continue;
+        }
+        if w.resource::<TriggerQueue>().batch.len() < 256 {
+            w.resource_mut::<TriggerQueue>().push(trigger, activator)
+        } else {
+            event.send(w, false);
+            w.flush();
+        }
+        if once {
+            w.resource_mut::<TriggerQueue>().remove.insert(trigger);
+        }
+    }
+}
+
+fn look(
+    space: SpatialQuery,
+    players: Query<(Entity, &Transform, &Player)>,
+    sites: Query<(Entity, &Collider, &Transform, &TriggerState), Without<ColliderDisabled>>,
+    mut queue: ResMut<TriggerQueue>,
+) {
+    const FAR: f32 = 15000. * 0.0254;
+    for (id, t, p) in &players {
+        let eye = t.translation + Vec3::Y * (p.eye_height - p.height * 0.5);
+        let view = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, 0.);
+        let ray = Dir3::new(view * Vec3::NEG_Z).expect("Player view direction is invalid");
+        let mask = SpatialQueryFilter::from_mask(super::brushes::BRUSH_LAYER | 1u32)
+            .with_excluded_entities([id]);
+        let wall = space.cast_ray(eye, ray, FAR, true, &mask);
+        let mut nearest = None;
+        for (site, c, x, s) in &sites {
+            if !s.enabled || s.contents & 0x2280e803 == 0 {
+                continue;
+            }
+            if let Some((d, _)) = c.cast_ray(x.translation, x.rotation, eye, *ray, FAR, true)
+                && nearest.is_none_or(|(best, _, _)| d.total_cmp(&best).is_lt())
+            {
+                nearest = Some((d, site, s.look_at));
+            }
+        }
+        if let Some((d, site, true)) = nearest
+            && wall.is_none_or(|h| d <= h.distance)
+        {
+            queue.push(site, id)
+        }
+    }
+}
+
+pub(super) fn dispatch(w: &mut World) {
+    let TriggerQueue {
+        mut batch,
+        overflow,
+        mut remove,
+    } = std::mem::take(&mut *w.resource_mut::<TriggerQueue>());
+    for (event, delete) in overflow {
+        event.send(w, delete);
+        w.flush()
+    }
+    loop {
+        let mut seen = BTreeSet::new();
+        let mut i = 0;
+        while i < batch.len() {
+            let (event, delete) = batch[i];
+            if event.live(w) && !seen.insert(event.trigger) {
+                i += 1;
+                continue;
+            }
+            batch.swap_remove(i);
+            event.send(w, delete);
+        }
+        w.flush();
+        remove.append(&mut w.resource_mut::<TriggerQueue>().remove);
+        while let Some(id) = remove.pop_first() {
+            if w.get_entity(id).is_ok() {
+                w.despawn(id);
+            }
+        }
+        w.flush();
+        if batch.is_empty() {
+            return;
+        }
+    }
+}
+
+pub(super) fn register(app: &mut App) {
+    app.init_resource::<TriggerQueue>();
+    app.register_required_components::<Player, TriggerActor>();
+    app.register_required_components_with::<crate::enemies::Zombie, TriggerActor>(
+        TriggerActor::sentient,
+    );
+    app.add_systems(
+        FixedUpdate,
+        (
+            (contacts, look, dispatch)
+                .chain()
+                .after(crate::player::move_player)
+                .before(crate::access::apply_flags)
+                .in_set(GameStep::Movement),
+            dispatch
+                .after(super::support::observe_hits)
+                .in_set(GameStep::Combat),
+        )
+            .run_if(in_state(GameState::Playing)),
+    );
+}
+
+pub(crate) fn reset(w: &mut World) {
+    w.insert_resource(TriggerQueue::default());
 }
 
 #[test]
@@ -270,468 +571,4 @@ fn ambient_rooms_spawn_as_passive_sensors_for_weather_and_reverb() {
         }
     }
     assert!(rooms.is_empty(), "missing ambient rooms: {rooms:?}");
-}
-
-pub type TriggerSites<'w, 's> =
-    Query<'w, 's, (Entity, &'static MapTrigger, &'static Transform), Without<Player>>;
-
-#[derive(Component, Clone, Debug)]
-pub struct TriggerActor {
-    pub contact_mask: u32,
-    pub client_index: Option<u32>,
-    pub team: Option<u8>,
-    pub touch_callback: bool,
-}
-impl Default for TriggerActor {
-    fn default() -> Self {
-        Self {
-            contact_mask: 0x40000000,
-            client_index: Some(0),
-            team: None,
-            touch_callback: false,
-        }
-    }
-}
-impl TriggerActor {
-    pub fn sentient() -> Self {
-        Self {
-            contact_mask: 0x001c0000,
-            client_index: None,
-            team: None,
-            touch_callback: true,
-        }
-    }
-}
-
-#[derive(Component, Clone, Debug)]
-pub struct TriggerState {
-    pub enabled: bool,
-    pub contents: u32,
-    pub spawnflags: u32,
-    pub excluded_clients: BTreeSet<u32>,
-    pub team: Option<u8>,
-    pub team_inverted: bool,
-    pub automatic: bool,
-    pub touch_callback: bool,
-    pub look_at: bool,
-    pub delete_on_activation: bool,
-}
-impl TriggerState {
-    pub fn from_definition(definition: &TriggerDefinition) -> Self {
-        let class = definition
-            .source
-            .get("classname")
-            .map(String::as_str)
-            .unwrap_or("");
-        let mut spawnflags = definition
-            .source
-            .get("spawnflags")
-            .and_then(|flags| flags.parse::<u32>().ok())
-            .unwrap_or(0);
-        let client_sensor = spawnflags & 0x80 != 0 && definition.audio_sensor();
-        let automatic = !client_sensor
-            && matches!(
-                class,
-                "trigger_multiple" | "trigger_once" | "trigger_box" | "trigger_radius"
-            );
-        if automatic
-            && (class == "trigger_once"
-                || definition
-                    .source
-                    .get("wait")
-                    .and_then(|wait| wait.parse::<f32>().ok())
-                    .is_some_and(|wait| wait <= 0.))
-        {
-            spawnflags |= 0x40;
-        }
-        if class == "trigger_damage"
-            && definition
-                .source
-                .get("wait")
-                .and_then(|wait| wait.parse::<f32>().ok())
-                .is_some_and(|wait| wait <= 0.)
-        {
-            spawnflags |= 0x200;
-        }
-        let contents = if automatic {
-            contact_contents(spawnflags)
-                | if matches!(class, "trigger_box" | "trigger_radius") {
-                    0x200000
-                } else {
-                    0
-                }
-        } else if class == "trigger_box_use" {
-            contact_contents(spawnflags) | 0x200000
-        } else if matches!(
-            class,
-            "trigger_use" | "trigger_use_touch" | "trigger_radius_use"
-        ) {
-            0x200000
-        } else if class == "trigger_lookat" {
-            0x20000000
-        } else if class == "trigger_damage" {
-            0x405c0008
-        } else {
-            0
-        };
-        Self {
-            enabled: !definition.removed_at_spawn(),
-            contents,
-            spawnflags,
-            excluded_clients: BTreeSet::new(),
-            team: definition
-                .source
-                .get("teamnum")
-                .and_then(|team| team.parse::<u8>().ok()),
-            team_inverted: false,
-            automatic,
-            touch_callback: automatic,
-            look_at: class == "trigger_lookat",
-            delete_on_activation: automatic && spawnflags & 0x40 != 0,
-        }
-    }
-    pub fn accepts_player(&self, mode: i32) -> bool {
-        self.accepts_actor(&TriggerActor::default(), Some(mode))
-    }
-    pub fn accepts_contact(&self, actor: &TriggerActor, mode: Option<i32>) -> bool {
-        (self.touch_callback || actor.touch_callback) && self.accepts_actor(actor, mode)
-    }
-    pub fn accepts_actor(&self, actor: &TriggerActor, mode: Option<i32>) -> bool {
-        self.enabled
-            && self.contents & actor.contact_mask != 0
-            && mode.is_none_or(|mode| mode < 2 || matches!(mode, 7..=9))
-            && actor
-                .client_index
-                .is_none_or(|client| !self.excluded_clients.contains(&client))
-            && actor
-                .team
-                .zip(self.team)
-                .is_none_or(|(actor, trigger)| (actor == trigger) != self.team_inverted)
-    }
-}
-
-pub fn contact_contents(flags: u32) -> u32 {
-    (if flags & 8 == 0 { 0x40000000 } else { 0 })
-        | (if flags & 1 != 0 { 0x40000 } else { 0 })
-        | (if flags & 2 != 0 { 0x80000 } else { 0 })
-        | (if flags & 4 != 0 { 0x100000 } else { 0 })
-        | (if flags & 16 != 0 { 8 } else { 0 })
-}
-
-#[derive(Component)]
-#[relationship(relationship_target = OwnedTriggers)]
-pub struct OwnedTrigger(pub Entity);
-
-#[derive(Component, Default)]
-#[relationship_target(relationship = OwnedTrigger, linked_spawn)]
-pub struct OwnedTriggers(Vec<Entity>);
-
-pub fn spawn_owned(
-    commands: &mut Commands,
-    definition: &TriggerDefinition,
-    owner: Entity,
-    category: super::support::EnvironmentOwner,
-) -> Option<Entity> {
-    if definition.removed_at_spawn() {
-        return None;
-    }
-    let mut entity = commands.spawn((
-        MapTrigger(definition.id.clone()),
-        OwnedTrigger(owner),
-        crate::gameplay::SessionEntity,
-        definition.collider()?,
-        Sensor,
-        CollisionLayers::new(TRIGGER_LAYER, LayerMask::NONE),
-        definition.transform(),
-        TriggerState::from_definition(definition),
-        category,
-    ));
-    if definition
-        .source
-        .get("classname")
-        .is_some_and(|class| class == "trigger_damage")
-    {
-        entity.insert(super::support::DamageTriggerState::from_source(
-            &definition.source,
-        ));
-    }
-    Some(entity.id())
-}
-
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct TriggerActivated {
-    #[event_target]
-    pub trigger: Entity,
-    pub activator: Entity,
-}
-#[derive(EntityEvent, Clone, Copy, Debug)]
-pub struct TriggerTouched {
-    #[event_target]
-    pub trigger: Entity,
-    pub activator: Entity,
-}
-#[derive(Clone, Copy)]
-struct PendingTrigger {
-    trigger: Entity,
-    activator: Entity,
-    delete: bool,
-}
-#[derive(Resource, Default)]
-pub struct TriggerQueue {
-    pending: Vec<PendingTrigger>,
-    immediate: Vec<PendingTrigger>,
-    deletions: BTreeSet<Entity>,
-}
-impl TriggerQueue {
-    pub fn push(&mut self, trigger: Entity, activator: Entity) {
-        self.enqueue(trigger, activator, false, false);
-    }
-    pub fn push_once(&mut self, trigger: Entity, activator: Entity) {
-        self.enqueue(trigger, activator, true, false);
-    }
-    pub fn push_and_delete(&mut self, trigger: Entity, activator: Entity) {
-        self.enqueue(trigger, activator, false, true);
-    }
-    fn enqueue(&mut self, trigger: Entity, activator: Entity, wait_delete: bool, delete: bool) {
-        let event = PendingTrigger {
-            trigger,
-            activator,
-            delete,
-        };
-        if wait_delete {
-            self.deletions.insert(trigger);
-        }
-        if self.pending.len() == 256 {
-            self.immediate.push(event);
-        } else {
-            self.pending.push(event);
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct CollectedContact {
-    pending: PendingTrigger,
-    automatic: bool,
-    delete_at_resume: bool,
-}
-
-fn overlapping_contacts(
-    spatial: SpatialQuery,
-    actors: Query<
-        (
-            Entity,
-            &Transform,
-            &Collider,
-            &TriggerActor,
-            Option<&crate::access::TriggerClientMode>,
-        ),
-        Without<ColliderDisabled>,
-    >,
-    triggers: Query<&TriggerState, Without<ColliderDisabled>>,
-) -> Vec<CollectedContact> {
-    let mut contacts = Vec::new();
-    for (activator, pose, shape, actor, mode) in &actors {
-        for trigger in spatial.shape_intersections(
-            shape,
-            pose.translation,
-            pose.rotation,
-            &SpatialQueryFilter::from_mask(TRIGGER_LAYER).with_excluded_entities([activator]),
-        ) {
-            let Ok(state) = triggers.get(trigger) else {
-                continue;
-            };
-            if state.accepts_contact(actor, mode.map(|mode| mode.0)) {
-                contacts.push(CollectedContact {
-                    pending: PendingTrigger {
-                        trigger,
-                        activator,
-                        delete: false,
-                    },
-                    automatic: state.automatic,
-                    delete_at_resume: state.delete_on_activation,
-                });
-            }
-        }
-    }
-    contacts
-}
-
-fn process_contact(world: &mut World, contact: CollectedContact) {
-    let pending = contact.pending;
-    if world.get_entity(pending.trigger).is_err() || world.get_entity(pending.activator).is_err() {
-        return;
-    }
-    world.trigger(TriggerTouched {
-        trigger: pending.trigger,
-        activator: pending.activator,
-    });
-    world.trigger(TriggerTouched {
-        trigger: pending.activator,
-        activator: pending.trigger,
-    });
-    if !contact.automatic {
-        return;
-    }
-    if world.resource::<TriggerQueue>().pending.len() == 256 {
-        deliver(world, pending);
-        world.flush();
-    } else {
-        world.resource_mut::<TriggerQueue>().pending.push(pending);
-    }
-    if contact.delete_at_resume {
-        world
-            .resource_mut::<TriggerQueue>()
-            .deletions
-            .insert(pending.trigger);
-    }
-}
-
-pub(crate) fn contacts(world: &mut World) {
-    let contacts = world
-        .run_system_cached(overlapping_contacts)
-        .expect("Trigger overlap system failed");
-    for contact in contacts {
-        process_contact(world, contact);
-    }
-}
-
-const LOOK_MASK: u32 = 0x2280e803;
-const LOOK_RANGE: f32 = 15000. * 0.0254;
-
-fn first_look_target<'a>(
-    origin: Vec3,
-    direction: Dir3,
-    blockers: Option<f32>,
-    candidates: impl Iterator<Item = (Entity, &'a Collider, Transform, &'a TriggerState)>,
-) -> Option<Entity> {
-    let (entity, distance, look_at) = candidates
-        .filter_map(|(entity, shape, pose, state)| {
-            if !state.enabled || state.contents & LOOK_MASK == 0 {
-                return None;
-            }
-            shape
-                .cast_ray(
-                    pose.translation,
-                    pose.rotation,
-                    origin,
-                    *direction,
-                    LOOK_RANGE,
-                    true,
-                )
-                .map(|(distance, _)| (entity, distance, state.look_at))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))?;
-    (look_at && blockers.is_none_or(|blocker| distance <= blocker)).then_some(entity)
-}
-
-fn look(
-    spatial: SpatialQuery,
-    players: Query<(Entity, &Transform, &Player)>,
-    triggers: Query<(Entity, &Collider, &Transform, &TriggerState), Without<ColliderDisabled>>,
-    mut queue: ResMut<TriggerQueue>,
-) {
-    for (activator, pose, player) in &players {
-        let eye = pose.translation + Vec3::Y * (player.eye_height - player.height * 0.5);
-        let direction =
-            Dir3::new(Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z)
-                .expect("Player view direction is invalid");
-        let blocker = spatial.cast_ray(
-            eye,
-            direction,
-            LOOK_RANGE,
-            true,
-            &SpatialQueryFilter::from_mask(1u32 | super::brushes::BRUSH_LAYER)
-                .with_excluded_entities([activator]),
-        );
-        if let Some(trigger) = first_look_target(
-            eye,
-            direction,
-            blocker.map(|blocker| blocker.distance),
-            triggers
-                .iter()
-                .map(|(entity, shape, pose, state)| (entity, shape, *pose, state)),
-        ) {
-            queue.push(trigger, activator);
-        }
-    }
-}
-
-fn deliver(world: &mut World, pending: PendingTrigger) {
-    if world.get_entity(pending.trigger).is_err() || world.get_entity(pending.activator).is_err() {
-        return;
-    }
-    world.trigger(TriggerActivated {
-        trigger: pending.trigger,
-        activator: pending.activator,
-    });
-    if pending.delete {
-        world.commands().entity(pending.trigger).try_despawn();
-    }
-}
-
-pub(super) fn dispatch(world: &mut World) {
-    let mut queue = std::mem::take(&mut *world.resource_mut::<TriggerQueue>());
-    for pending in queue.immediate.drain(..) {
-        deliver(world, pending);
-        world.flush();
-    }
-    loop {
-        let mut delivered = BTreeSet::new();
-        let mut index = 0;
-        while index < queue.pending.len() {
-            let pending = queue.pending[index];
-            if world.get_entity(pending.trigger).is_err()
-                || world.get_entity(pending.activator).is_err()
-            {
-                queue.pending.swap_remove(index);
-            } else if delivered.insert(pending.trigger) {
-                queue.pending.swap_remove(index);
-                deliver(world, pending);
-            } else {
-                index += 1;
-            }
-        }
-        world.flush();
-        queue.deletions.extend(std::mem::take(
-            &mut world.resource_mut::<TriggerQueue>().deletions,
-        ));
-        for entity in std::mem::take(&mut queue.deletions) {
-            if world.get_entity(entity).is_ok() {
-                world.despawn(entity);
-            }
-        }
-        world.flush();
-        if queue.pending.is_empty() {
-            break;
-        }
-    }
-}
-
-pub(super) fn register(app: &mut App) {
-    app.init_resource::<TriggerQueue>()
-        .register_required_components::<Player, TriggerActor>()
-        .register_required_components_with::<crate::enemies::Zombie, TriggerActor>(
-            TriggerActor::sentient,
-        )
-        .add_systems(
-            FixedUpdate,
-            (contacts, look, dispatch)
-                .chain()
-                .in_set(crate::gameplay::GameStep::Movement)
-                .after(crate::player::move_player)
-                .before(crate::access::apply_flags)
-                .run_if(in_state(crate::GameState::Playing)),
-        )
-        .add_systems(
-            FixedUpdate,
-            dispatch
-                .in_set(crate::gameplay::GameStep::Combat)
-                .after(super::support::observe_hits)
-                .run_if(in_state(crate::GameState::Playing)),
-        );
-}
-
-pub(crate) fn reset(world: &mut World) {
-    world.insert_resource(TriggerQueue::default());
 }

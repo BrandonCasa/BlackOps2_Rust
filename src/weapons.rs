@@ -1,15 +1,220 @@
-use crate::origins::content::{ContentId, FirePattern, WeaponDefinition, WeaponId};
+//! Weapon inventory and action state. Stock owns the equipped modes and ammunition pools.
+//! Handling, loading and trigger logic advance on the same gameplay ticks.
+
+use crate::origins::{
+    WeaponAnimation,
+    content::{
+        AdsSight, ContentId, FirePattern, PerkFiringDefinition, WeaponDefinition, WeaponDelivery,
+        WeaponId, WeaponMechanics,
+    },
+};
+use InventoryError::*;
+use WeaponAction::*;
+use WeaponEmission as Emission;
+use WeaponSignal as S;
 use bevy::prelude::*;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct AmmoSnapshot {
-    pub weapon: OwnedWeapon,
-    pub reserve: u32,
-    pub reserve_capacity: u32,
-    pub magazine_capacity: u32,
+mod handling;
+mod loading;
+mod stock;
+mod trigger;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HitRegion {
+    None,
+    Helmet,
+    Head,
+    Neck,
+    UpperTorso,
+    MidTorso,
+    LowerTorso,
+    RightUpperArm,
+    LeftUpperArm,
+    RightLowerArm,
+    LeftLowerArm,
+    RightHand,
+    LeftHand,
+    RightUpperLeg,
+    LeftUpperLeg,
+    RightLowerLeg,
+    LeftLowerLeg,
+    RightFoot,
+    LeftFoot,
+    Gun,
+    Shield,
+    Torso,
+    Arm,
+    LeftArm,
+    RightArm,
+    Powerplant,
+    Leg,
 }
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+
+impl HitRegion {
+    pub fn native_index(self) -> usize {
+        use HitRegion::*;
+        match self {
+            Torso | Powerplant => MidTorso as usize,
+            RightArm | Arm => RightUpperArm as usize,
+            LeftArm => LeftUpperArm as usize,
+            Leg => RightUpperLeg as usize,
+            native => native as usize,
+        }
+    }
+    pub fn head(self) -> bool {
+        matches!(self.native_index(), 1..=2)
+    }
+    pub fn left_arm(self) -> bool {
+        matches!(self.native_index(), 8 | 10 | 12)
+    }
+    pub fn right_arm(self) -> bool {
+        matches!(self.native_index(), 7 | 9 | 11)
+    }
+    pub fn leg(self) -> bool {
+        matches!(self.native_index(), 13..=18)
+    }
+}
+pub fn location_damage(w: &WeaponDefinition, damage: u32, region: HitRegion) -> u32 {
+    if w.mechanics.delivery == WeaponDelivery::Melee {
+        return damage;
+    }
+    let factor = w.mechanics.hit_multipliers[region.native_index()];
+    ((f64::from(damage) * factor as f64) as u32).max(1)
+}
+pub fn damage_at(w: &WeaponDefinition, distance: f32, region: HitRegion) -> u32 {
+    let m = &w.mechanics;
+    if m.delivery == WeaponDelivery::Melee {
+        return w.damage;
+    }
+    let [start, end] = m.damage_range;
+    let mut base = w.damage as f32;
+    if end > start {
+        base +=
+            (m.minimum_damage as f32 - base) * ((distance - start) / (end - start)).clamp(0., 1.);
+    }
+    location_damage(w, base as u32, region)
+}
+
+pub fn sample(seed: u64) -> f32 {
+    fn mix(x: u64, shift: u32, multiplier: u64) -> u64 {
+        (x ^ (x >> shift)).wrapping_mul(multiplier)
+    }
+    let a = mix(
+        seed.wrapping_add(0x9e37_79b9_7f4a_7c15),
+        30,
+        0xbf58_476d_1ce4_e5b9,
+    );
+    let b = mix(a, 27, 0x94d0_49bb_1331_11eb);
+    (b >> 40) as f32 / 16777216.
+}
+pub fn spread_direction(rotation: Quat, degrees: f32, seed: u64) -> Dir3 {
+    let theta = std::f32::consts::TAU * sample(seed.wrapping_add(1));
+    let r = degrees.to_radians().tan() * sample(seed);
+    let local = Vec3::new(theta.cos() * r, theta.sin() * r, -1.);
+    Dir3::new(rotation * local).unwrap_or(Dir3::NEG_Z)
+}
+
+#[derive(Debug, Clone)]
+pub enum InventoryError {
+    Full,
+    AlreadyOwned,
+    InvalidSlot,
+    MissingDefinition,
+    Busy,
+}
+
+#[derive(Clone)]
+pub enum WeaponEmission {
+    Ads {
+        weapon: WeaponId,
+        aiming: bool,
+    },
+    Shot(WeaponId),
+    Eject(WeaponId),
+    DryFire(WeaponId),
+    Melee,
+    ReloadStarted {
+        weapon: WeaponId,
+        magazine: u32,
+        capacity: u32,
+        seconds: f32,
+    },
+    ReloadCompleted(WeaponId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WeaponSignal {
+    Prime,
+    #[default]
+    Idle,
+    Equip,
+    FirstEquip,
+    QuickEquip,
+    Unequip,
+    Fire,
+    Rechamber,
+    DryFire,
+    Reload,
+    ReloadEmpty,
+    ShellInsert,
+    ReloadStart,
+    ReloadEnd,
+    Melee,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellPhase {
+    Start,
+    Loop,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WeaponAction {
+    Ready,
+    Equipping {
+        remaining: f32,
+        duration: f32,
+    },
+    Unequipping {
+        remaining: f32,
+        duration: f32,
+        target: Option<usize>,
+    },
+    Reloading {
+        remaining: f32,
+        empty: bool,
+        transferred: bool,
+    },
+    ShellReload {
+        remaining: f32,
+        phase: ShellPhase,
+        inserted: bool,
+    },
+    Melee {
+        remaining: f32,
+        hit: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WeaponIntent {
+    pub suspended: bool,
+    pub sprint: bool,
+    pub pressed: bool,
+    pub held: bool,
+    pub secondary_pressed: bool,
+    pub secondary_held: bool,
+    pub reload: bool,
+    pub melee: bool,
+    pub cycle: bool,
+    pub slot: Option<usize>,
+    pub ads: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OwnedWeapon {
     pub definition: WeaponId,
     pub magazine: u32,
@@ -19,38 +224,168 @@ pub struct OwnedWeapon {
     shots_since_cycle: u32,
     rechamber_elapsed: Option<f32>,
 }
-impl OwnedWeapon {
-    fn new(definition: &WeaponDefinition) -> Self {
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct AmmoSnapshot {
+    pub weapon: OwnedWeapon,
+    pub reserve: u32,
+    pub reserve_capacity: u32,
+    pub magazine_capacity: u32,
+}
+
+#[derive(Clone, Default)]
+struct Stock {
+    count: u32,
+    limit: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Shot {
+    age: f32,
+    period: f32,
+    last: bool,
+}
+
+#[derive(Clone)]
+struct Loading {
+    full: f32,
+    left: f32,
+    marker: Option<f32>,
+}
+
+#[derive(Clone, Default)]
+struct Hand {
+    clock: f32,
+    queued: bool,
+    loading: Option<Loading>,
+    shot: Option<Shot>,
+    signal: S,
+    sequence: u64,
+}
+
+#[derive(Clone, Default)]
+struct Armory {
+    slots: [Option<OwnedWeapon>; 4],
+    index: usize,
+    pools: BTreeMap<ContentId, Stock>,
+    sizes: BTreeMap<WeaponId, (ContentId, u32, u32)>,
+    stored: BTreeMap<WeaponId, AmmoSnapshot>,
+    revive: BTreeMap<WeaponId, (u32, Stock)>,
+    parent: Option<OwnedWeapon>,
+    staff: Option<OwnedWeapon>,
+    clips: BTreeMap<WeaponId, u32>,
+}
+
+#[derive(Component, Clone)]
+pub struct WeaponInventory {
+    pub action: WeaponAction,
+    pub signal: WeaponSignal,
+    pub sequence: u64,
+    pub ads: f32,
+    pub charge_level: u32,
+    pub firing: PerkFiringDefinition,
+    pub(crate) shots_in_run: u32,
+    bag: Armory,
+    capacity: usize,
+    hands: [Hand; 2],
+    shot: Option<Shot>,
+    clock: f32,
+    burst: u32,
+    charge: f32,
+    scale: f32,
+    pending: WeaponIntent,
+    blade: Option<WeaponId>,
+    zoom: usize,
+    leaving: bool,
+    aimed: bool,
+    bloom: f32,
+    view: Option<Vec2>,
+}
+
+impl Default for WeaponInventory {
+    fn default() -> Self {
         Self {
-            definition: definition.id.clone(),
-            magazine: definition.magazine,
-            left_magazine: definition.dual_weapon.as_ref().map(|_| definition.magazine),
-            attachment: None,
-            raised: false,
-            shots_since_cycle: 0,
-            rechamber_elapsed: None,
-        }
-    }
-    pub(crate) fn fires_left(&self, id: &WeaponId) -> bool {
-        self.left_magazine.is_some() && self.definition != *id
-    }
-    fn attachment_name(&self) -> &str {
-        self.attachment.as_deref().unwrap_or("defaultattachment")
-    }
-    fn consume_rounds(&mut self, definition: &WeaponDefinition, cost: u32) {
-        self.magazine -= cost;
-        if let Some(cycle) = definition.mechanics.rechamber {
-            self.shots_since_cycle += 1;
-            if self.shots_since_cycle == cycle.shots {
-                self.shots_since_cycle = 0;
-                self.rechamber_elapsed = (self.magazine > 0).then_some(0.);
-            }
+            action: Ready,
+            signal: S::Idle,
+            sequence: 0,
+            ads: 0.,
+            charge_level: 0,
+            firing: default(),
+            shots_in_run: 0,
+            bag: default(),
+            capacity: 2,
+            hands: default(),
+            shot: None,
+            clock: 0.,
+            burst: 0,
+            charge: 0.,
+            scale: 1.,
+            pending: default(),
+            blade: None,
+            zoom: 0,
+            leaving: false,
+            aimed: false,
+            bloom: 0.,
+            view: None,
         }
     }
 }
 
-// Account for accumulated subtraction error at fixed-step boundaries.
-const SWITCH_EPSILON: f32 = 0.00001;
+fn find<'a>(all: &'a [WeaponDefinition], id: &WeaponId) -> Option<&'a WeaponDefinition> {
+    all.iter().find(|w| &w.id == id)
+}
+
+impl WeaponInventory {
+    pub fn active(&self) -> Option<&OwnedWeapon> {
+        self.bag.slots[self.bag.index].as_ref()
+    }
+    fn held(&mut self) -> Option<&mut OwnedWeapon> {
+        self.bag.slots[self.bag.index].as_mut()
+    }
+    pub fn definition<'a>(&self, all: &'a [WeaponDefinition]) -> Option<&'a WeaponDefinition> {
+        find(all, &self.active()?.definition)
+    }
+    fn signal(&mut self, next: S) {
+        self.sequence = self.sequence.wrapping_add(1);
+        self.signal = next;
+        if !matches!(next, S::Idle | S::Fire) {
+            self.shot = None
+        }
+    }
+    pub fn cancel_charge(&mut self) {
+        self.charge_level = 0;
+        self.charge = 0.;
+    }
+    pub fn cancel_action(&mut self) {
+        self.pending = default();
+        self.hands = default();
+        self.burst = 0;
+        self.shot = None;
+        self.cancel_charge();
+        self.idle();
+    }
+    fn idle(&mut self) {
+        self.action = Ready;
+        self.signal(S::Idle);
+    }
+    pub(crate) fn suspend(&mut self) {
+        if self.action == Ready
+            && self.signal == S::Idle
+            && self.shot.is_none()
+            && self
+                .hands
+                .iter()
+                .all(|h| h.loading.is_none() && h.shot.is_none())
+        {
+            return;
+        }
+        let clocks = self.hands.each_ref().map(|h| h.clock);
+        self.cancel_action();
+        for (h, t) in self.hands.iter_mut().zip(clocks) {
+            h.clock = t
+        }
+    }
+}
 
 #[test]
 fn menu_equips_an_owned_weapon_without_replacing_it() {
@@ -60,12 +395,18 @@ fn menu_equips_an_owned_weapon_without_replacing_it() {
     }
     let Catalog { weapons } =
         crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let sniper = weapons.iter().find(|w| w.id.0 == "weapon.dsr50_zm").unwrap();
-    let ray = weapons.iter().find(|w| w.id.0 == "weapon.ray_gun_zm").unwrap();
+    let sniper = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.dsr50_zm")
+        .unwrap();
+    let ray = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.ray_gun_zm")
+        .unwrap();
     let mut inventory = WeaponInventory::default();
     inventory.equip_from_menu(sniper);
     let slot = inventory.active_slot();
-    inventory.slots[slot].as_mut().unwrap().magazine = 1;
+    inventory.bag.slots[slot].as_mut().unwrap().magazine = 1;
     inventory.set_attachment(&sniper.id, Some("silencer".into()));
     inventory.equip_from_menu(ray);
     assert_eq!(inventory.active().unwrap().definition, ray.id);
@@ -88,7 +429,7 @@ fn weapon_swap_completes_each_raise_and_drop_on_its_authored_tick() {
     for name in ["weapon.dsr50_zm", "weapon.ray_gun_zm"] {
         let weapon = weapons.iter().find(|w| w.id.0 == name).unwrap();
         let slot = inventory.grant(weapon).unwrap();
-        inventory.slots[slot].as_mut().unwrap().raised = true;
+        inventory.bag.slots[slot].as_mut().unwrap().raised = true;
     }
     for (target, drop_ticks, raise_ticks) in [(1, 45, 48), (0, 48, 45)] {
         inventory.select(target, &weapons).unwrap();
@@ -104,24 +445,6 @@ fn weapon_swap_completes_each_raise_and_drop_on_its_authored_tick() {
     }
 }
 
-impl WeaponDefinition {
-    fn upgraded_staff(&self) -> bool {
-        self.id.0.starts_with("weapon.staff_") && self.id.0.contains("_upgraded")
-    }
-    pub(crate) fn intro_shot(&self, shot: u32) -> bool {
-        (1..=self.mechanics.intro_fire_shots).contains(&shot)
-            && self.mechanics.intro_fire_seconds > 0.
-    }
-    fn fire_seconds(&self, remaining: u32, shot: u32) -> f32 {
-        if remaining == 0 && self.mechanics.last_fire_seconds > 0. {
-            self.mechanics.last_fire_seconds
-        } else if self.intro_shot(shot) {
-            self.mechanics.intro_fire_seconds
-        } else {
-            self.fire_interval
-        }
-    }
-}
 #[test]
 fn empty_charged_staff_observes_dry_fire_cooldown_and_returns_to_idle() {
     #[derive(serde::Deserialize)]
@@ -168,7 +491,7 @@ fn shell_close_keeps_only_the_latest_switch_or_melee() {
     inventory
         .grant(weapons.iter().find(|w| w.id.0 == "weapon.mp40_zm").unwrap())
         .unwrap();
-    inventory.slots[0].as_mut().unwrap().magazine -= 1;
+    inventory.bag.slots[0].as_mut().unwrap().magazine -= 1;
     inventory.tick(
         0.,
         WeaponIntent {
@@ -224,40 +547,6 @@ fn shell_close_keeps_only_the_latest_switch_or_melee() {
     assert_eq!(melee.signal, WeaponSignal::Melee);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum WeaponAction {
-    Ready,
-    Equipping {
-        remaining: f32,
-        duration: f32,
-    },
-    Unequipping {
-        remaining: f32,
-        duration: f32,
-        target: Option<usize>,
-    },
-    Reloading {
-        remaining: f32,
-        empty: bool,
-        transferred: bool,
-    },
-    ShellReload {
-        remaining: f32,
-        phase: ShellPhase,
-        inserted: bool,
-    },
-    Melee {
-        remaining: f32,
-        hit: bool,
-    },
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShellPhase {
-    Start,
-    Loop,
-    End,
-}
-
 #[test]
 fn holding_fire_through_the_first_shell_does_not_reopen_the_reload() {
     #[derive(serde::Deserialize)]
@@ -270,7 +559,7 @@ fn holding_fire_through_the_first_shell_does_not_reopen_the_reload() {
         let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
         let mut inventory = WeaponInventory::default();
         inventory.grant(gun).unwrap();
-        inventory.slots[0].as_mut().unwrap().magazine = 0;
+        inventory.bag.slots[0].as_mut().unwrap().magazine = 0;
         let reserve = inventory.reserve(gun);
         inventory.tick(0., default(), &weapons);
         assert_eq!(inventory.signal, WeaponSignal::ReloadStart);
@@ -288,43 +577,6 @@ fn holding_fire_through_the_first_shell_does_not_reopen_the_reload() {
         assert_eq!(inventory.active().unwrap().magazine, 0);
         assert_eq!(inventory.reserve(gun), reserve - 1);
     }
-}
-
-#[derive(Clone, Default)]
-struct AmmoPool {
-    rounds: u32,
-    capacity: u32,
-}
-#[derive(Clone, Copy)]
-struct FiredRound {
-    elapsed: f32,
-    interval: f32,
-    last: bool,
-}
-impl FiredRound {
-    fn new(interval: f32, remaining: u32) -> Self {
-        Self {
-            elapsed: 0.,
-            interval,
-            last: remaining == 0,
-        }
-    }
-}
-#[derive(Clone, Default)]
-struct WeaponHand {
-    cooldown: f32,
-    reload_requested: bool,
-    reload: Option<HandReload>,
-    signal: WeaponSignal,
-    sequence: u64,
-    shot: Option<FiredRound>,
-}
-#[derive(Clone)]
-struct HandReload {
-    duration: f32,
-    remaining: f32,
-    transfer: f32,
-    transferred: bool,
 }
 
 #[test]
@@ -396,109 +648,6 @@ fn dual_reload_waits_only_for_the_hand_still_firing() {
     for hand in [false, true] {
         assert!(interrupted.hand_reload_timing(hand).is_none());
     }
-}
-
-#[derive(Component, Clone)]
-pub struct WeaponInventory {
-    slots: [Option<OwnedWeapon>; 4],
-    active: usize,
-    capacity: usize,
-    ammunition: BTreeMap<ContentId, AmmoPool>,
-    pub action: WeaponAction,
-    cooldown: f32,
-    hands: [WeaponHand; 2],
-    burst: u32,
-    pub(crate) shots_in_run: u32,
-    pub sequence: u64,
-    pub signal: WeaponSignal,
-    shot: Option<FiredRound>,
-    pub ads: f32,
-    pub charge_level: u32,
-    charging: f32,
-    staff_backup: Option<OwnedWeapon>,
-    revive_ammo: BTreeMap<WeaponId, (u32, AmmoPool)>,
-    alternate_backup: Option<OwnedWeapon>,
-    alternate_ammo: BTreeMap<WeaponId, OwnedWeapon>,
-    melee_override: Option<WeaponId>,
-    zoom_level: usize,
-    stored_staff: BTreeMap<WeaponId, AmmoSnapshot>,
-    weapon_ammo: BTreeMap<WeaponId, (ContentId, u32, u32)>,
-    ads_leaving: bool,
-    ads_requested: bool,
-    spread_amount: f32,
-    spread_angles: Option<Vec2>,
-    pending: WeaponIntent,
-    reload_duration_scale: f32,
-    pub firing: crate::origins::content::PerkFiringDefinition,
-}
-impl Default for WeaponInventory {
-    fn default() -> Self {
-        Self {
-            slots: [None, None, None, None],
-            active: 0,
-            capacity: 2,
-            ammunition: BTreeMap::new(),
-            action: WeaponAction::Ready,
-            cooldown: 0.,
-            hands: default(),
-            burst: 0,
-            shots_in_run: 0,
-            sequence: 0,
-            signal: WeaponSignal::Idle,
-            shot: None,
-            ads: 0.,
-            charge_level: 0,
-            charging: 0.,
-            staff_backup: None,
-            revive_ammo: BTreeMap::new(),
-            alternate_backup: None,
-            alternate_ammo: BTreeMap::new(),
-            melee_override: None,
-            zoom_level: 0,
-            stored_staff: BTreeMap::new(),
-            weapon_ammo: BTreeMap::new(),
-            ads_leaving: false,
-            ads_requested: false,
-            spread_amount: 0.,
-            spread_angles: None,
-            pending: WeaponIntent::default(),
-            reload_duration_scale: 1.,
-            firing: default(),
-        }
-    }
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WeaponSignal {
-    Prime,
-    #[default]
-    Idle,
-    Equip,
-    FirstEquip,
-    QuickEquip,
-    Unequip,
-    Fire,
-    Rechamber,
-    DryFire,
-    Reload,
-    ReloadEmpty,
-    ShellInsert,
-    ReloadStart,
-    ReloadEnd,
-    Melee,
-}
-#[derive(Clone, Copy, Debug, Default)]
-pub struct WeaponIntent {
-    pub suspended: bool,
-    pub sprint: bool,
-    pub pressed: bool,
-    pub held: bool,
-    pub secondary_pressed: bool,
-    pub secondary_held: bool,
-    pub reload: bool,
-    pub melee: bool,
-    pub cycle: bool,
-    pub slot: Option<usize>,
-    pub ads: bool,
 }
 
 #[test]
@@ -599,170 +748,6 @@ fn switches_follow_the_selected_slot_even_before_the_previous_swap_finishes() {
     assert_eq!(inventory.action, WeaponAction::Ready);
 }
 
-#[derive(Clone, Debug)]
-pub enum InventoryError {
-    Full,
-    AlreadyOwned,
-    InvalidSlot,
-    MissingDefinition,
-    Busy,
-}
-#[derive(Clone)]
-pub enum WeaponEmission {
-    Ads {
-        weapon: WeaponId,
-        aiming: bool,
-    },
-    Shot(WeaponId),
-    Eject(WeaponId),
-    DryFire(WeaponId),
-    Melee,
-    ReloadStarted {
-        weapon: WeaponId,
-        magazine: u32,
-        capacity: u32,
-        seconds: f32,
-    },
-    ReloadCompleted(WeaponId),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HitRegion {
-    None,
-    Helmet,
-    Head,
-    Neck,
-    UpperTorso,
-    MidTorso,
-    LowerTorso,
-    RightUpperArm,
-    LeftUpperArm,
-    RightLowerArm,
-    LeftLowerArm,
-    RightHand,
-    LeftHand,
-    RightUpperLeg,
-    LeftUpperLeg,
-    RightLowerLeg,
-    LeftLowerLeg,
-    RightFoot,
-    LeftFoot,
-    Gun,
-    Shield,
-    Torso,
-    Arm,
-    LeftArm,
-    RightArm,
-    Powerplant,
-    Leg,
-}
-impl HitRegion {
-    pub fn native_index(self) -> usize {
-        match self {
-            Self::None => 0,
-            Self::Helmet => 1,
-            Self::Head => 2,
-            Self::Neck => 3,
-            Self::UpperTorso => 4,
-            Self::MidTorso | Self::Torso | Self::Powerplant => 5,
-            Self::LowerTorso => 6,
-            Self::RightUpperArm | Self::RightArm | Self::Arm => 7,
-            Self::LeftUpperArm | Self::LeftArm => 8,
-            Self::RightLowerArm => 9,
-            Self::LeftLowerArm => 10,
-            Self::RightHand => 11,
-            Self::LeftHand => 12,
-            Self::RightUpperLeg | Self::Leg => 13,
-            Self::LeftUpperLeg => 14,
-            Self::RightLowerLeg => 15,
-            Self::LeftLowerLeg => 16,
-            Self::RightFoot => 17,
-            Self::LeftFoot => 18,
-            Self::Gun => 19,
-            Self::Shield => 20,
-        }
-    }
-    pub fn head(self) -> bool {
-        matches!(self, Self::Head | Self::Helmet)
-    }
-    pub fn left_arm(self) -> bool {
-        matches!(
-            self,
-            Self::LeftArm | Self::LeftUpperArm | Self::LeftLowerArm | Self::LeftHand
-        )
-    }
-    pub fn right_arm(self) -> bool {
-        matches!(
-            self,
-            Self::Arm
-                | Self::RightArm
-                | Self::RightUpperArm
-                | Self::RightLowerArm
-                | Self::RightHand
-        )
-    }
-    pub fn leg(self) -> bool {
-        matches!(
-            self,
-            Self::Leg
-                | Self::RightUpperLeg
-                | Self::LeftUpperLeg
-                | Self::RightLowerLeg
-                | Self::LeftLowerLeg
-                | Self::RightFoot
-                | Self::LeftFoot
-        )
-    }
-}
-pub fn damage_at(definition: &WeaponDefinition, distance: f32, region: HitRegion) -> u32 {
-    if definition.mechanics.delivery == crate::origins::content::WeaponDelivery::Melee {
-        return definition.damage;
-    }
-    let [near, far] = definition.mechanics.damage_range;
-    let fraction = if far > near {
-        ((distance - near) / (far - near)).clamp(0., 1.)
-    } else {
-        0.
-    };
-    let damage = definition.damage as f32
-        + (definition.mechanics.minimum_damage as f32 - definition.damage as f32) * fraction;
-    location_damage(definition, damage as u32, region)
-}
-pub fn location_damage(definition: &WeaponDefinition, damage: u32, region: HitRegion) -> u32 {
-    if definition.mechanics.delivery == crate::origins::content::WeaponDelivery::Melee {
-        return damage;
-    }
-    (damage as f64 * definition.mechanics.hit_multipliers[region.native_index()] as f64)
-        .trunc()
-        .max(1.) as u32
-}
-
-pub fn sample(seed: u64) -> f32 {
-    let mut value = seed.wrapping_add(0x9e3779b97f4a7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
-    ((value ^ (value >> 31)) >> 40) as f32 / (1_u32 << 24) as f32
-}
-pub fn spread_direction(rotation: Quat, degrees: f32, seed: u64) -> Dir3 {
-    let radius = sample(seed) * degrees.to_radians().tan();
-    let angle = sample(seed.wrapping_add(1)) * std::f32::consts::TAU;
-    Dir3::new(rotation * Vec3::new(radius * angle.cos(), radius * angle.sin(), -1.))
-        .unwrap_or(Dir3::NEG_Z)
-}
-
-// Reload markers are authored in milliseconds. Repeated 60 Hz subtraction
-// can leave a few microseconds at a marker and slip a whole simulation tick.
-const RELOAD_EPSILON: f32 = 0.00001;
-
-fn reload_remaining(remaining: f32, dt: f32) -> f32 {
-    if remaining <= dt + RELOAD_EPSILON {
-        0.
-    } else {
-        remaining - dt
-    }
-}
-
 #[test]
 fn reload_clocks_transfer_and_finish_on_authored_fixed_ticks() {
     #[derive(serde::Deserialize)]
@@ -789,7 +774,7 @@ fn reload_clocks_transfer_and_finish_on_authored_fixed_ticks() {
         let slot = inventory.grant(weapon).unwrap();
         inventory.set_reload_duration_scale(scale);
         let initial = if empty { 0 } else { weapon.magazine - 1 };
-        let gun = inventory.slots[slot].as_mut().unwrap();
+        let gun = inventory.bag.slots[slot].as_mut().unwrap();
         gun.magazine = initial;
         gun.left_magazine = gun.left_magazine.map(|_| initial);
         inventory.tick(
@@ -826,1816 +811,6 @@ fn reload_clocks_transfer_and_finish_on_authored_fixed_ticks() {
     }
 }
 
-impl WeaponInventory {
-    pub(crate) fn jump_spread(&mut self) {
-        self.spread_amount = (self.spread_amount + 64. / 255.).min(1.);
-    }
-
-    pub(crate) fn update_spread(
-        &mut self,
-        player: &crate::player::Player,
-        moving: bool,
-        base_speed: f32,
-        dt: f32,
-        definitions: &[WeaponDefinition],
-    ) {
-        let angles = Vec2::new(player.yaw, player.pitch);
-        let previous = self.spread_angles.replace(angles).unwrap_or(angles);
-        let Some(profile) = self
-            .definition(definitions)
-            .and_then(|w| w.mechanics.hip_spread)
-        else {
-            return;
-        };
-        if self.ads == 1. {
-            self.spread_amount = 0.;
-            return;
-        }
-        let delta = (angles - previous).map(|angle| {
-            (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
-        });
-        let mut added = delta.abs().element_sum().to_degrees() * 0.01 * profile.turn_add;
-        let speed = player.velocity.xz().length();
-        if moving && speed > 11. * crate::assets::SOURCE_UNIT_METERS {
-            added += dt * speed / base_speed * profile.move_add;
-        }
-        if !player.grounded {
-            added += dt * 2.56;
-        }
-        if profile.decay == 0. {
-            self.spread_amount = (self.spread_amount - dt).max(0.);
-        } else if added > 0. {
-            self.spread_amount = (self.spread_amount + added).min(1.);
-        } else {
-            let stance = if !player.grounded {
-                0.5
-            } else if player.prone {
-                profile.stance_decay[1]
-            } else if player.crouched {
-                profile.stance_decay[0]
-            } else {
-                1.
-            };
-            self.spread_amount = (self.spread_amount - dt * profile.decay * stance).max(0.);
-        }
-    }
-
-    pub(crate) fn spread_angle(&self, weapon: &WeaponDefinition, eye_height: f32) -> f32 {
-        let minimum = weapon.mechanics.spread;
-        let maximum = weapon
-            .mechanics
-            .hip_spread
-            .map_or([minimum[0], minimum[1], minimum[2]], |profile| {
-                profile.maximum
-            });
-        let eye = (eye_height / crate::assets::SOURCE_UNIT_METERS).clamp(11., 60.);
-        let (low, high, fraction) = if eye <= 40. {
-            (2, 1, (eye - 11.) / 29.)
-        } else {
-            (1, 0, (eye - 40.) / 20.)
-        };
-        let hip_min = minimum[low] + (minimum[high] - minimum[low]) * fraction;
-        let hip_max = maximum[low] + (maximum[high] - maximum[low]) * fraction;
-        let base = if self.ads == 1. { minimum[3] } else { hip_min };
-        let spread = base + (hip_max - base) * self.spread_amount;
-        let perk_scale = if self.ads == 1. {
-            1.
-        } else {
-            self.firing.hip_spread_scale
-        };
-        spread * perk_scale * self.attachment_spread()
-    }
-
-    pub fn cancel_charge(&mut self) {
-        self.charging = 0.;
-        self.charge_level = 0;
-    }
-    pub fn set_melee_override(&mut self, weapon: Option<WeaponId>) {
-        if !matches!(self.action, WeaponAction::Melee { .. }) {
-            self.melee_override = weapon;
-        }
-    }
-    pub fn melee_definition<'a>(
-        &self,
-        definitions: &'a [WeaponDefinition],
-    ) -> Option<&'a WeaponDefinition> {
-        if let Some(id) = &self.melee_override {
-            return definitions.iter().find(|w| w.id == *id);
-        }
-        let active = self.staff_backup.as_ref().or_else(|| self.active())?;
-        let family = active
-            .definition
-            .0
-            .strip_prefix("weapon.staff_")?
-            .strip_suffix("_upgraded_zm")?;
-        let melee = format!("weapon.staff_{family}_melee_zm");
-        definitions.iter().find(|w| w.id.0 == melee)
-    }
-    fn restore_staff_mode(&mut self) {
-        if let Some(original) = self.staff_backup.take() {
-            let magazine = self.active().expect("equipped revive staff").magazine;
-            let reserve = self
-                .ammunition
-                .remove(&ContentId("ammo.staff_revive".into()))
-                .expect("equipped revive staff has its own ammunition");
-            self.revive_ammo
-                .insert(original.definition.clone(), (magazine, reserve));
-            self.slots[self.active] = Some(original);
-        }
-        if let Some(mut original) = self.alternate_backup.take() {
-            if let Some(alternate) = self.slots[self.active].take() {
-                if self
-                    .weapon_ammo
-                    .get(&original.definition)
-                    .zip(self.weapon_ammo.get(&alternate.definition))
-                    .is_some_and(|(a, b)| a.0 == b.0)
-                {
-                    original.magazine = alternate.magazine;
-                }
-                self.alternate_ammo
-                    .insert(alternate.definition.clone(), alternate);
-            }
-            self.slots[self.active] = Some(original);
-        }
-    }
-    pub fn toggle_staff_mode(&mut self, definitions: &[WeaponDefinition]) -> bool {
-        if self.action != WeaponAction::Ready {
-            return false;
-        }
-        let Some(current) = self.definition(definitions) else {
-            return false;
-        };
-        if self.staff_backup.is_some() || current.upgraded_staff() {
-            self.lower_weapon(current.mechanics.unequip_seconds, None);
-            return true;
-        }
-        self.switch_alternate(definitions)
-    }
-    fn switch_alternate(&mut self, definitions: &[WeaponDefinition]) -> bool {
-        if self.staff_backup.is_some() || self.alternate_backup.is_some() {
-            self.restore_staff_mode();
-        } else if !self.equip_alternate(definitions) {
-            return false;
-        }
-        let Some(weapon) = self.definition(definitions) else {
-            return false;
-        };
-        self.cancel_action();
-        let duration = weapon.mechanics.equip_seconds;
-        self.action = WeaponAction::Equipping {
-            remaining: duration,
-            duration,
-        };
-        self.emit(WeaponSignal::Equip);
-        true
-    }
-    fn equip_alternate(&mut self, definitions: &[WeaponDefinition]) -> bool {
-        let Some(current) = self.definition(definitions) else {
-            return false;
-        };
-        let staff = current.upgraded_staff();
-        let alternate = if staff {
-            definitions
-                .iter()
-                .find(|w| w.id.0 == "weapon.staff_revive_zm")
-        } else {
-            current
-                .attachments
-                .get(self.attachment())
-                .and_then(|a| a.alternate.as_ref())
-                .or(current.mechanics.alternate.as_ref())
-                .and_then(|id| definitions.iter().find(|w| w.id == *id))
-        };
-        let Some(alternate) = alternate else {
-            return false;
-        };
-        let active = self.slots[self.active].take().expect("active weapon");
-        let group = Self::group(alternate);
-        let initial = AmmoPool {
-            rounds: alternate.mechanics.starting_reserve,
-            capacity: alternate.reserve,
-        };
-        let magazine = if staff {
-            let (magazine, reserve) = self
-                .revive_ammo
-                .remove(&active.definition)
-                .unwrap_or((alternate.magazine, initial));
-            self.ammunition.insert(group, reserve);
-            self.staff_backup = Some(active);
-            magazine
-        } else {
-            let magazine = if Self::group(current) == group {
-                active.magazine
-            } else {
-                self.alternate_ammo
-                    .remove(&alternate.id)
-                    .map_or(alternate.magazine, |w| w.magazine)
-            };
-            self.weapon_ammo.insert(
-                alternate.id.clone(),
-                (group.clone(), alternate.magazine, alternate.reserve),
-            );
-            self.alternate_backup = Some(active);
-            self.ammunition.entry(group).or_insert(initial);
-            magazine
-        };
-        self.slots[self.active] = Some(OwnedWeapon {
-            magazine,
-            raised: true,
-            ..OwnedWeapon::new(alternate)
-        });
-        true
-    }
-    pub fn toggle_zoom(&mut self, definition: &WeaponDefinition) {
-        if definition
-            .attachments
-            .get(self.attachment())
-            .is_some_and(|a| a.ads_fov.len() > 1)
-        {
-            self.zoom_level ^= 1;
-        }
-    }
-    pub(crate) fn ads_overlay<'a>(
-        &self,
-        definition: &'a WeaponDefinition,
-    ) -> Option<&'a crate::origins::ContentId> {
-        definition
-            .attachments
-            .get(self.attachment())?
-            .ads_overlay
-            .as_ref()
-    }
-    pub fn effective_ads_fov(&self, definition: &WeaponDefinition) -> f32 {
-        definition
-            .attachments
-            .get(self.attachment())
-            .and_then(|a| {
-                a.ads_fov
-                    .get(self.zoom_level.min(a.ads_fov.len().saturating_sub(1)))
-            })
-            .copied()
-            .unwrap_or(definition.mechanics.ads_fov)
-    }
-    pub fn effective_ads_sight<'a>(
-        &self,
-        definition: &'a WeaponDefinition,
-    ) -> Option<&'a crate::origins::content::AdsSight> {
-        definition
-            .attachments
-            .get(self.attachment())
-            .and_then(|a| a.ads_sight.as_ref())
-            .or(definition.mechanics.ads_sight.as_ref())
-    }
-    pub fn ads_zoom(&self, mechanics: &crate::origins::content::WeaponMechanics) -> f32 {
-        let fraction = mechanics.ads_zoom_fraction[usize::from(self.ads_leaving)];
-        if fraction <= 0. {
-            return if self.ads >= 1. { 1. } else { 0. };
-        }
-        ((self.ads - (1. - fraction)) / fraction).clamp(0., 1.)
-    }
-    pub(crate) fn native_ads_requested(&self) -> bool {
-        self.ads_requested
-    }
-    pub fn ads_fov(&self, hip_vertical: f32, definition: &WeaponDefinition) -> f32 {
-        let mechanics = &definition.mechanics;
-        let horizontal = |vertical: f32| 2. * (vertical.to_radians() * 0.5).tan().atan2(0.75);
-        let hip = horizontal(hip_vertical);
-        let aimed = horizontal(self.effective_ads_fov(definition));
-        let zoom = definition
-            .attachments
-            .get(self.attachment())
-            .and_then(|a| a.ads_zoom_fraction)
-            .map_or_else(
-                || self.ads_zoom(mechanics),
-                |fractions| {
-                    let fraction = fractions[usize::from(self.ads_leaving)];
-                    if fraction <= 0. {
-                        if self.ads >= 1. { 1. } else { 0. }
-                    } else {
-                        ((self.ads - (1. - fraction)) / fraction).clamp(0., 1.)
-                    }
-                },
-            );
-        2. * (((hip + (aimed - hip) * zoom) * 0.5).tan() * 0.75).atan()
-    }
-    pub fn set_reload_duration_scale(&mut self, scale: f32) {
-        if scale.is_finite() && scale > 0. && scale <= 1. {
-            self.reload_duration_scale = scale;
-        }
-    }
-    pub fn reload_duration_scale(&self) -> f32 {
-        self.reload_duration_scale
-    }
-    pub fn reload_timing(&self, definition: &WeaponDefinition) -> Option<(f32, f32)> {
-        match self.action {
-            WeaponAction::Reloading {
-                remaining, empty, ..
-            } => Some((
-                if empty {
-                    definition.mechanics.empty_reload
-                } else {
-                    definition.reload_seconds
-                },
-                remaining,
-            )),
-            WeaponAction::ShellReload {
-                remaining, phase, ..
-            } => Some((
-                match phase {
-                    ShellPhase::Start => definition.mechanics.reload_start_seconds,
-                    ShellPhase::Loop => definition.reload_seconds,
-                    ShellPhase::End => definition.mechanics.reload_end_seconds,
-                },
-                remaining,
-            )),
-            _ => None,
-        }
-        .filter(|(duration, _)| *duration > 0.)
-    }
-    pub fn shot_elapsed(&self) -> Option<f32> {
-        self.shot.map(|shot| shot.elapsed)
-    }
-
-    pub(crate) fn fire_ready(&self) -> bool {
-        self.action == WeaponAction::Ready
-            && self.active().is_some_and(|weapon| {
-                if weapon.left_magazine.is_some() {
-                    self.hands[0].cooldown == 0. && self.hands[0].reload.is_none()
-                } else {
-                    self.cooldown == 0. && weapon.rechamber_elapsed.is_none()
-                }
-            })
-    }
-
-    pub fn presentation_timing(
-        &self,
-        definition: &WeaponDefinition,
-        melee: &WeaponDefinition,
-    ) -> Option<(f32, f32)> {
-        if let Some(cycle) = definition.mechanics.rechamber {
-            let active = self.active()?;
-            match self.signal {
-                WeaponSignal::Fire => {
-                    return Some((self.shot?.interval, self.cooldown));
-                }
-                WeaponSignal::Rechamber => {
-                    return Some((cycle.seconds, cycle.seconds - active.rechamber_elapsed?));
-                }
-                _ => {}
-            }
-        }
-        self.reload_timing(definition).or_else(|| {
-            match self.action {
-                WeaponAction::Equipping {
-                    remaining,
-                    duration,
-                }
-                | WeaponAction::Unequipping {
-                    remaining,
-                    duration,
-                    ..
-                } => Some((duration, remaining)),
-                WeaponAction::Melee { remaining, .. } => Some((
-                    melee.mechanics.melee_seconds[1].max(melee.mechanics.melee_seconds[0]),
-                    remaining,
-                )),
-                _ => None,
-            }
-            .filter(|(duration, _)| *duration > 0.)
-        })
-    }
-    pub fn active(&self) -> Option<&OwnedWeapon> {
-        self.slots[self.active].as_ref()
-    }
-    pub fn attachment(&self) -> &str {
-        self.active()
-            .map_or("defaultattachment", OwnedWeapon::attachment_name)
-    }
-    pub fn set_attachment(&mut self, id: &WeaponId, attachment: Option<String>) {
-        if let Some(weapon) = self
-            .slots
-            .iter_mut()
-            .flatten()
-            .find(|w| w.definition == *id)
-        {
-            weapon.attachment = attachment;
-        }
-    }
-    pub fn attachment_spread(&self) -> f32 {
-        1.
-    }
-    pub fn attachment_range(&self) -> f32 {
-        match self.attachment() {
-            "extbarrel" => 1.16,
-            "silencer" => 0.7,
-            _ => 1.,
-        }
-    }
-    // Alternate fire replaces the active slot, but its parent is still owned.
-    pub(crate) fn owned_ids(&self) -> impl Iterator<Item = &WeaponId> {
-        self.slots
-            .iter()
-            .flatten()
-            .chain(&self.staff_backup)
-            .chain(&self.alternate_backup)
-            .map(|weapon| &weapon.definition)
-    }
-    pub(crate) fn owns_staff(&self, id: &str) -> bool {
-        self.owned_ids().any(|weapon| weapon.0 == id)
-    }
-    pub(crate) fn store_staff(&mut self, weapon: &OwnedWeapon) {
-        if !weapon.definition.0.starts_with("weapon.staff_") {
-            return;
-        }
-        let Some((group, magazine, reserve)) = self.weapon_ammo.get(&weapon.definition) else {
-            return;
-        };
-        self.stored_staff.insert(
-            weapon.definition.clone(),
-            AmmoSnapshot {
-                weapon: weapon.clone(),
-                magazine_capacity: *magazine,
-                reserve_capacity: *reserve,
-                reserve: self.ammunition.get(group).map_or(0, |pool| pool.rounds),
-            },
-        );
-    }
-    pub fn exchange_staff(
-        &mut self,
-        definition: &WeaponDefinition,
-    ) -> Result<usize, InventoryError> {
-        if self.action != WeaponAction::Ready {
-            return Err(InventoryError::Busy);
-        }
-        self.restore_staff_mode();
-        for slot in 0..self.capacity {
-            if let Some(weapon) = self.slots[slot]
-                .take_if(|w| w.definition.0.starts_with("weapon.staff_"))
-            {
-                self.store_staff(&weapon);
-            }
-        }
-        let slot = self.receive(definition)?;
-        if let Some(snapshot) = self.stored_staff.remove(&definition.id) {
-            self.restore_received(definition, &snapshot);
-        }
-        Ok(slot)
-    }
-    pub fn deposit_active(&mut self) -> Result<OwnedWeapon, InventoryError> {
-        if self.action != WeaponAction::Ready {
-            return Err(InventoryError::Busy);
-        }
-        self.restore_staff_mode();
-        let weapon = self.slots[self.active]
-            .take()
-            .ok_or(InventoryError::InvalidSlot)?;
-        self.active = self.slots[..self.capacity]
-            .iter()
-            .position(Option::is_some)
-            .unwrap_or(0);
-        self.cancel_action();
-        Ok(weapon)
-    }
-    pub fn ammo_snapshot(&self, definition: &WeaponDefinition) -> Option<AmmoSnapshot> {
-        let weapon = self.active()?.clone();
-        let pool = self.ammunition.get(&Self::group(definition));
-        Some(AmmoSnapshot {
-            weapon,
-            reserve: pool.map_or(0, |p| p.rounds),
-            reserve_capacity: definition.reserve,
-            magazine_capacity: definition.magazine,
-        })
-    }
-    pub fn restore_received(&mut self, definition: &WeaponDefinition, snapshot: &AmmoSnapshot) {
-        for weapon in self
-            .slots
-            .iter_mut()
-            .flatten()
-            .filter(|w| w.definition == definition.id)
-        {
-            if definition.id == snapshot.weapon.definition {
-                weapon.shots_since_cycle = snapshot.weapon.shots_since_cycle;
-                weapon.rechamber_elapsed = snapshot.weapon.rechamber_elapsed;
-            }
-            weapon.magazine = snapshot
-                .weapon
-                .magazine
-                .saturating_add(
-                    definition
-                        .magazine
-                        .saturating_sub(snapshot.magazine_capacity),
-                )
-                .min(definition.magazine);
-            weapon.left_magazine = snapshot.weapon.left_magazine.map(|n| {
-                n.saturating_add(
-                    definition
-                        .magazine
-                        .saturating_sub(snapshot.magazine_capacity),
-                )
-                .min(definition.magazine)
-            });
-        }
-        let pool = self.ammunition.entry(Self::group(definition)).or_default();
-        pool.capacity = definition.reserve;
-        pool.rounds = snapshot
-            .reserve
-            .saturating_add(definition.reserve.saturating_sub(snapshot.reserve_capacity))
-            .min(pool.capacity);
-    }
-    pub fn fill_received(&mut self, definition: &WeaponDefinition) {
-        for weapon in self
-            .slots
-            .iter_mut()
-            .flatten()
-            .filter(|w| w.definition == definition.id)
-        {
-            weapon.magazine = definition.magazine;
-            weapon.left_magazine = definition.dual_weapon.as_ref().map(|_| definition.magazine);
-        }
-        let pool = self.ammunition.entry(Self::group(definition)).or_default();
-        pool.capacity = definition.reserve;
-        pool.rounds = definition.reserve;
-    }
-    pub fn active_slot(&self) -> usize {
-        self.active
-    }
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
-    pub fn perk_weapon(&self) -> Option<&OwnedWeapon> {
-        (self.capacity >= 3)
-            .then(|| self.slots[2].as_ref())
-            .flatten()
-    }
-    pub fn owned(&self) -> impl Iterator<Item = (usize, &OwnedWeapon)> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, weapon)| weapon.as_ref().map(|w| (slot, w)))
-    }
-    pub fn definition<'a>(
-        &self,
-        definitions: &'a [WeaponDefinition],
-    ) -> Option<&'a WeaponDefinition> {
-        let weapon = self.active()?;
-        definitions.iter().find(|d| d.id == weapon.definition)
-    }
-    fn group(definition: &WeaponDefinition) -> ContentId {
-        if definition.id.0 == "weapon.staff_revive_zm" {
-            return ContentId("ammo.staff_revive".into());
-        }
-        definition
-            .ammo_group
-            .clone()
-            .unwrap_or_else(|| ContentId(definition.id.0.clone()))
-    }
-    pub fn reserve(&self, definition: &WeaponDefinition) -> u32 {
-        self.ammunition
-            .get(&Self::group(definition))
-            .map_or(0, |p| p.rounds)
-    }
-    pub fn temporary(definition: &WeaponDefinition, reserve_clips: u32) -> Self {
-        let mut inventory = Self::default();
-        inventory
-            .grant(definition)
-            .expect("empty temporary inventory");
-        let reserve = definition.magazine.saturating_mul(reserve_clips);
-        inventory.ammunition.insert(
-            Self::group(definition),
-            AmmoPool {
-                rounds: reserve,
-                capacity: reserve,
-            },
-        );
-        inventory
-    }
-    pub(crate) fn recover_blade(&mut self, definition: &WeaponDefinition) -> bool {
-        let Some(slot) = self.slots.iter().position(|s| {
-            s.as_ref()
-                .is_some_and(|gun| gun.definition == definition.id)
-        }) else {
-            return false;
-        };
-        let gun = self.slots[slot].as_mut().unwrap();
-        let Some(pool) = self.ammunition.get_mut(&Self::group(definition)) else {
-            return false;
-        };
-        let total = pool.rounds + gun.magazine;
-        if total >= definition.reserve + 1
-            || (slot == self.active && gun.magazine == 0 && total != 0)
-        {
-            return false;
-        }
-        if slot != self.active && gun.magazine == 0 {
-            gun.magazine = 1;
-        } else {
-            pool.rounds += 1;
-        }
-        true
-    }
-    pub fn total_ammunition(&self, definition: &WeaponDefinition) -> u32 {
-        self.owned()
-            .find(|(_, weapon)| weapon.definition == definition.id)
-            .map_or(0, |(_, weapon)| {
-                weapon
-                    .magazine
-                    .saturating_add(weapon.left_magazine.unwrap_or(0))
-            })
-            .saturating_add(self.reserve(definition))
-    }
-    pub fn last_stand(
-        &self,
-        definition: &WeaponDefinition,
-        reserve_clips: u32,
-        free_ammunition: bool,
-    ) -> (Self, u32) {
-        let mut inventory = Self::temporary(definition, reserve_clips);
-        if let Some((_, weapon)) = self
-            .owned()
-            .find(|(_, weapon)| weapon.definition == definition.id)
-        {
-            inventory.slots[0] = Some(weapon.clone());
-            if !free_ammunition {
-                let reserve = if matches!(
-                    definition.id.0.as_str(),
-                    "weapon.ray_gun_zm" | "weapon.ray_gun_upgraded_zm"
-                ) {
-                    inventory.slots[0]
-                        .as_mut()
-                        .expect("selected last-stand weapon")
-                        .magazine = self.total_ammunition(definition).min(definition.magazine);
-                    0
-                } else {
-                    self.reserve(definition)
-                        .min(definition.magazine.saturating_mul(reserve_clips))
-                };
-                inventory
-                    .ammunition
-                    .get_mut(&Self::group(definition))
-                    .expect("temporary ammunition pool")
-                    .rounds = reserve;
-            }
-        }
-        let given = if free_ammunition {
-            0
-        } else {
-            inventory.total_ammunition(definition)
-        };
-        (inventory, given)
-    }
-    pub fn debit_ammunition(&mut self, definition: &WeaponDefinition, amount: u32) {
-        let stock = self.reserve(definition);
-        if let Some(pool) = self.ammunition.get_mut(&Self::group(definition)) {
-            pool.rounds = stock.saturating_sub(amount);
-        }
-        let magazine_used = amount.saturating_sub(stock);
-        if let Some(weapon) = self
-            .slots
-            .iter_mut()
-            .flatten()
-            .find(|weapon| weapon.definition == definition.id)
-        {
-            if let Some(left) = &mut weapon.left_magazine {
-                *left = left.saturating_sub(magazine_used.saturating_sub(weapon.magazine));
-            }
-            weapon.magazine = weapon.magazine.saturating_sub(magazine_used);
-        }
-    }
-    pub fn grant(&mut self, definition: &WeaponDefinition) -> Result<usize, InventoryError> {
-        self.weapon_ammo.insert(
-            definition.id.clone(),
-            (
-                Self::group(definition),
-                definition.magazine,
-                definition.reserve,
-            ),
-        );
-        if self.owned().any(|(_, w)| w.definition == definition.id) {
-            return Err(InventoryError::AlreadyOwned);
-        }
-        let slot = self.slots[..self.capacity]
-            .iter()
-            .position(Option::is_none)
-            .ok_or(InventoryError::Full)?;
-        let pool = self.ammunition.entry(Self::group(definition)).or_default();
-        pool.capacity = pool.capacity.max(definition.reserve);
-        pool.rounds = pool
-            .rounds
-            .max(definition.mechanics.starting_reserve)
-            .min(pool.capacity);
-        self.slots[slot] = Some(OwnedWeapon::new(definition));
-        Ok(slot)
-    }
-    pub fn replace(
-        &mut self,
-        slot: usize,
-        definition: &WeaponDefinition,
-    ) -> Result<(), InventoryError> {
-        self.weapon_ammo.insert(
-            definition.id.clone(),
-            (
-                Self::group(definition),
-                definition.magazine,
-                definition.reserve,
-            ),
-        );
-        if slot >= self.capacity {
-            return Err(InventoryError::InvalidSlot);
-        }
-        if self
-            .owned()
-            .any(|(i, w)| i != slot && w.definition == definition.id)
-        {
-            return Err(InventoryError::AlreadyOwned);
-        }
-        if !matches!(
-            self.action,
-            WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
-        ) {
-            return Err(InventoryError::Busy);
-        }
-        if slot == self.active {
-            self.restore_staff_mode();
-        }
-        if let Some(previous) = self.slots[slot].replace(OwnedWeapon::new(definition)) {
-            self.store_staff(&previous);
-        }
-        let pool = self.ammunition.entry(Self::group(definition)).or_default();
-        pool.capacity = pool.capacity.max(definition.reserve);
-        pool.rounds = pool
-            .rounds
-            .max(definition.mechanics.starting_reserve)
-            .min(pool.capacity);
-        if slot == self.active {
-            self.equip_new(definition);
-        }
-        Ok(())
-    }
-    pub(crate) fn grant_fourth_weapon(&mut self) {
-        self.capacity = 4;
-    }
-    pub fn set_third_slot(
-        &mut self,
-        enabled: bool,
-        definitions: &[WeaponDefinition],
-    ) -> Option<OwnedWeapon> {
-        // Richtofen's endgame retains Mule Kick through last stand.
-        if self.capacity == 4 || (self.capacity == 3) == enabled {
-            return None;
-        }
-        if !enabled && self.active == 2 {
-            self.restore_staff_mode();
-        }
-        self.capacity = if enabled { 3 } else { 2 };
-        if !enabled {
-            let removed = self.slots[2].take();
-            if let Some(weapon) = &removed {
-                self.store_staff(weapon);
-            }
-            if let Some(definition) = removed
-                .as_ref()
-                .and_then(|w| definitions.iter().find(|d| d.id == w.definition))
-            {
-                let group = Self::group(definition);
-                let shared = self
-                    .owned()
-                    .filter_map(|(_, w)| definitions.iter().find(|d| d.id == w.definition))
-                    .any(|d| Self::group(d) == group);
-                if !shared {
-                    self.ammunition.remove(&group);
-                }
-            }
-            if self.active == 2 {
-                self.active = self.slots[..2]
-                    .iter()
-                    .position(Option::is_some)
-                    .unwrap_or(0);
-            }
-            self.cancel_action();
-            return removed;
-        }
-        None
-    }
-    pub fn refill(&mut self, definitions: &[WeaponDefinition]) {
-        for snapshot in self.stored_staff.values_mut() {
-            snapshot.reserve = snapshot.reserve_capacity;
-        }
-        for (_, pool) in self.revive_ammo.values_mut() {
-            pool.rounds = pool.capacity;
-        }
-        if let Some(pool) = self
-            .ammunition
-            .get_mut(&ContentId("ammo.staff_revive".into()))
-        {
-            pool.rounds = pool.capacity;
-        }
-        for owned in self.slots.iter().flatten()
-            .chain(&self.staff_backup)
-            .chain(&self.alternate_backup)
-        {
-            let Some(weapon) = definitions.iter().find(|d| d.id == owned.definition) else {
-                continue;
-            };
-            let alternate = weapon.attachments.get(owned.attachment_name())
-                .and_then(|a| a.alternate.as_ref())
-                .and_then(|id| definitions.iter().find(|d| d.id == *id));
-            for definition in std::iter::once(weapon).chain(alternate) {
-                let pool = self.ammunition.entry(Self::group(definition)).or_default();
-                pool.capacity = pool.capacity.max(definition.reserve);
-                pool.rounds = pool.capacity;
-            }
-        }
-    }
-    pub fn refill_weapon(&mut self, definition: &WeaponDefinition) -> bool {
-        let Some(pool) = self.ammunition.get_mut(&Self::group(definition)) else {
-            return false;
-        };
-        if pool.rounds >= pool.capacity {
-            return false;
-        }
-        pool.rounds = pool.capacity;
-        true
-    }
-    pub fn receive(&mut self, definition: &WeaponDefinition) -> Result<usize, InventoryError> {
-        if !matches!(
-            self.action,
-            WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
-        ) {
-            return Err(InventoryError::Busy);
-        }
-        if self.owned_ids().any(|id| *id == definition.id) {
-            return Err(InventoryError::AlreadyOwned);
-        }
-        self.restore_staff_mode();
-        for slot in &mut self.slots {
-            if slot
-                .as_ref()
-                .is_some_and(|weapon| weapon.definition.0 == "weapon.zombie_fists_zm")
-            {
-                *slot = None;
-            }
-        }
-        let slot = match self.grant(definition) {
-            Ok(slot) => slot,
-            Err(InventoryError::Full) => {
-                self.replace(self.active, definition)?;
-                return Ok(self.active);
-            }
-            Err(error) => return Err(error),
-        };
-        self.active = slot;
-        self.equip_new(definition);
-        Ok(slot)
-    }
-    pub(crate) fn equip_from_menu(&mut self, weapon: &WeaponDefinition) {
-        if self.active().is_some_and(|held| held.definition == weapon.id) {
-            return;
-        }
-        // An alternate fire mode can temporarily occupy the parent weapon's slot.
-        self.restore_staff_mode();
-        let owned = self
-            .owned()
-            .find_map(|(slot, held)| (held.definition == weapon.id).then_some(slot));
-        if let Some(slot) = owned {
-            self.active = slot;
-            self.equip_new(weapon);
-        } else {
-            self.action = WeaponAction::Ready;
-            if self.receive(weapon).is_ok() {
-                self.fill_received(weapon);
-            }
-        }
-    }
-    pub(crate) fn equip_new(&mut self, definition: &WeaponDefinition) {
-        self.cancel_action();
-        self.cooldown = 0.;
-        let first = self.first_raise(definition);
-        let duration = if first {
-            definition.mechanics.first_equip_seconds
-        } else {
-            definition.mechanics.equip_seconds
-        };
-        self.action = WeaponAction::Equipping {
-            remaining: duration,
-            duration,
-        };
-        self.emit(if first {
-            WeaponSignal::FirstEquip
-        } else {
-            WeaponSignal::Equip
-        });
-    }
-    fn first_raise(&mut self, definition: &WeaponDefinition) -> bool {
-        let Some(weapon) = self.slots[self.active].as_mut() else {
-            return false;
-        };
-        let first = !weapon.raised
-            && definition.mechanics.first_equip_seconds > 0.
-            && definition
-                .animation_actions
-                .contains_key(&crate::origins::WeaponAnimation::FirstEquip);
-        weapon.raised = true;
-        first
-    }
-    pub fn cancel_action(&mut self) {
-        self.cancel_charge();
-        self.hands = default();
-        self.shot = None;
-        self.action = WeaponAction::Ready;
-        self.burst = 0;
-        self.pending = WeaponIntent::default();
-        self.emit(WeaponSignal::Idle);
-    }
-    pub(crate) fn suspend(&mut self) {
-        if self.action != WeaponAction::Ready
-            || self.signal != WeaponSignal::Idle
-            || self.shot.is_some()
-            || self
-                .hands
-                .iter()
-                .any(|h| h.reload.is_some() || h.shot.is_some())
-        {
-            let cooldowns = self.hands.each_ref().map(|hand| hand.cooldown);
-            self.cancel_action();
-            for (hand, cooldown) in self.hands.iter_mut().zip(cooldowns) {
-                hand.cooldown = cooldown;
-            }
-        }
-    }
-    pub(crate) fn restore_offhand(&mut self, seconds: f32) {
-        self.cancel_action();
-        self.action = WeaponAction::Equipping {
-            remaining: seconds,
-            duration: seconds,
-        };
-        self.emit(WeaponSignal::QuickEquip);
-    }
-    pub(crate) fn shot_spread(&mut self, definition: &WeaponDefinition) {
-        if self.ads != 1.
-            && let Some(profile) = definition.mechanics.hip_spread
-        {
-            self.spread_amount = (self.spread_amount + profile.fire_add).min(1.);
-        }
-    }
-    fn emit(&mut self, signal: WeaponSignal) {
-        if !matches!(signal, WeaponSignal::Fire | WeaponSignal::Idle) {
-            self.shot = None;
-        }
-        self.signal = signal;
-        self.sequence = self.sequence.wrapping_add(1);
-    }
-    fn insert(&mut self, definition: &WeaponDefinition, amount: u32) {
-        let Some(weapon) = self.slots[self.active].as_mut() else {
-            return;
-        };
-        let Some(pool) = self.ammunition.get_mut(&Self::group(definition)) else {
-            return;
-        };
-        let transfer = definition
-            .magazine
-            .saturating_sub(weapon.magazine)
-            .min(amount)
-            .min(pool.rounds);
-        weapon.magazine += transfer;
-        if transfer > 0 {
-            weapon.shots_since_cycle = 0;
-        }
-        pool.rounds -= transfer;
-    }
-    pub fn hand_signal(&self, left: bool) -> WeaponSignal {
-        if self.active().is_some_and(|w| w.left_magazine.is_some())
-            && self.action == WeaponAction::Ready
-        {
-            self.hands[usize::from(left)].signal
-        } else {
-            self.signal
-        }
-    }
-    pub fn hand_sequence(&self, left: bool) -> u64 {
-        if self.active().is_some_and(|w| w.left_magazine.is_some())
-            && self.action == WeaponAction::Ready
-        {
-            self.hands[usize::from(left)].sequence
-        } else {
-            self.sequence
-        }
-    }
-    fn hand_shot(&self, left: bool) -> Option<FiredRound> {
-        if self.active().is_some_and(|w| w.left_magazine.is_some()) {
-            self.hands[usize::from(left)].shot
-        } else {
-            self.shot
-        }
-    }
-    pub fn hand_shot_elapsed(&self, left: bool) -> Option<f32> {
-        self.hand_shot(left).map(|shot| shot.elapsed)
-    }
-    pub(crate) fn hand_last_shot(&self, left: bool) -> bool {
-        self.hand_shot(left).is_some_and(|shot| shot.last)
-    }
-    pub fn hand_reload_timing(&self, left: bool) -> Option<(f32, f32)> {
-        self.hands[usize::from(left)]
-            .reload
-            .as_ref()
-            .map(|reload| (reload.duration, reload.remaining))
-    }
-    fn tick_dual(
-        &mut self,
-        dt: f32,
-        intent: WeaponIntent,
-        definitions: [&WeaponDefinition; 2],
-        emissions: &mut Vec<WeaponEmission>,
-    ) {
-        let Some(weapon) = self.slots[self.active].as_mut() else {
-            return;
-        };
-        let Some(left) = weapon.left_magazine.as_mut() else {
-            return;
-        };
-        let magazines = [&mut weapon.magazine, left];
-        let pool = self
-            .ammunition
-            .entry(Self::group(definitions[0]))
-            .or_default();
-        let triggers = [
-            (intent.pressed, intent.held),
-            (intent.secondary_pressed, intent.secondary_held),
-        ];
-        let mut fired = false;
-        let mut dry_fire = false;
-        let interrupted = intent.sprint || intent.melee || intent.slot.is_some();
-        for ((hand, (magazine, definition)), (pressed, held)) in self
-            .hands
-            .iter_mut()
-            .zip(magazines.into_iter().zip(definitions))
-            .zip(triggers)
-        {
-            let overrun = if hand.cooldown > 0. {
-                (dt - hand.cooldown).max(0.)
-            } else {
-                0.
-            };
-            hand.cooldown = (hand.cooldown - dt).max(0.);
-            if let Some(shot) = &mut hand.shot {
-                shot.elapsed += dt;
-            }
-            if hand.cooldown == 0.
-                && matches!(hand.signal, WeaponSignal::Fire | WeaponSignal::DryFire)
-            {
-                hand.signal = WeaponSignal::Idle;
-                hand.sequence = hand.sequence.wrapping_add(1);
-            }
-            if let Some(reload) = &mut hand.reload {
-                reload.remaining =
-                    reload_remaining(reload.remaining, dt / self.reload_duration_scale);
-                if !reload.transferred
-                    && reload.duration - reload.remaining + RELOAD_EPSILON >= reload.transfer
-                {
-                    let transfer = definition
-                        .magazine
-                        .saturating_sub(*magazine)
-                        .min(pool.rounds);
-                    *magazine += transfer;
-                    pool.rounds -= transfer;
-                    reload.transferred = true;
-                }
-                if reload.remaining == 0. {
-                    hand.reload = None;
-                    hand.signal = WeaponSignal::Idle;
-                    hand.sequence = hand.sequence.wrapping_add(1);
-                    emissions.push(WeaponEmission::ReloadCompleted(definition.id.clone()));
-                }
-            }
-            if interrupted && hand.reload.take().is_some() {
-                hand.signal = WeaponSignal::Idle;
-                hand.sequence = hand.sequence.wrapping_add(1);
-            }
-            let requested = std::mem::take(&mut hand.reload_requested) || intent.reload;
-            if !interrupted
-                && !intent.suspended
-                && (requested || *magazine == 0)
-                && hand.reload.is_none()
-                && *magazine < definition.magazine
-                && pool.rounds > 0
-            {
-                if hand.cooldown > 0. {
-                    hand.reload_requested = requested;
-                    continue;
-                }
-                let empty = *magazine == 0;
-                let duration = if empty {
-                    definition.mechanics.empty_reload
-                } else {
-                    definition.reload_seconds
-                };
-                let transfer = definition
-                    .mechanics
-                    .reload_transfer_seconds
-                    .map(|timing| timing[usize::from(empty)])
-                    .filter(|seconds| *seconds > 0.)
-                    .unwrap_or(duration)
-                    .min(duration);
-                hand.reload = Some(HandReload {
-                    duration,
-                    remaining: duration,
-                    transfer,
-                    transferred: false,
-                });
-                hand.signal = if empty {
-                    WeaponSignal::ReloadEmpty
-                } else {
-                    WeaponSignal::Reload
-                };
-                hand.sequence = hand.sequence.wrapping_add(1);
-                hand.shot = None;
-                emissions.push(WeaponEmission::ReloadStarted {
-                    weapon: definition.id.clone(),
-                    magazine: *magazine,
-                    capacity: definition.magazine,
-                    seconds: duration * self.reload_duration_scale,
-                });
-            }
-            let firing =
-                pressed || held && matches!(definition.mechanics.fire, FirePattern::Automatic);
-            if interrupted
-                || intent.suspended
-                || !firing
-                || hand.reload.is_some()
-                || hand.cooldown > 0.
-            {
-                continue;
-            }
-            hand.sequence = hand.sequence.wrapping_add(1);
-            if *magazine == 0 {
-                hand.cooldown = 0.18;
-                hand.signal = WeaponSignal::DryFire;
-                hand.shot = None;
-                emissions.push(WeaponEmission::DryFire(definition.id.clone()));
-                dry_fire = true;
-            } else {
-                *magazine -= 1;
-                let interval = definition.fire_seconds(*magazine, 1) * self.firing.interval_scale;
-                hand.cooldown = (interval
-                    - if held && matches!(definition.mechanics.fire, FirePattern::Automatic) {
-                        overrun
-                    } else {
-                        0.
-                    })
-                .max(0.);
-                hand.signal = WeaponSignal::Fire;
-                hand.shot = Some(FiredRound::new(interval, *magazine));
-                emissions.push(WeaponEmission::Shot(definition.id.clone()));
-                fired = true;
-            }
-        }
-        self.cooldown = self
-            .hands
-            .iter()
-            .map(|hand| hand.cooldown)
-            .fold(0., f32::max);
-        if fired {
-            self.emit(WeaponSignal::Fire);
-        } else if dry_fire {
-            self.emit(WeaponSignal::DryFire);
-        }
-    }
-    pub fn select(
-        &mut self,
-        slot: usize,
-        definitions: &[WeaponDefinition],
-    ) -> Result<(), InventoryError> {
-        if slot >= self.capacity || self.slots[slot].is_none() {
-            return Err(InventoryError::InvalidSlot);
-        }
-        if slot == self.active {
-            return Ok(());
-        }
-        if self.action != WeaponAction::Ready {
-            return Err(InventoryError::Busy);
-        }
-        if self.alternate_backup.is_some() {
-            self.restore_staff_mode();
-        }
-        let definition = self
-            .definition(definitions)
-            .ok_or(InventoryError::MissingDefinition)?;
-        self.hands = default();
-        self.burst = 0;
-        let duration = if self.active().is_some_and(|w| w.magazine == 0)
-            && definition.mechanics.empty_unequip_seconds > 0.
-            && definition
-                .animation_actions
-                .contains_key(&crate::origins::WeaponAnimation::UnequipEmpty)
-        {
-            definition.mechanics.empty_unequip_seconds
-        } else {
-            definition.mechanics.unequip_seconds
-        };
-        self.lower_weapon(duration, Some(slot));
-        Ok(())
-    }
-    fn lower_weapon(&mut self, duration: f32, target: Option<usize>) {
-        self.cancel_charge();
-        self.action = WeaponAction::Unequipping {
-            remaining: duration,
-            duration,
-            target,
-        };
-        self.emit(WeaponSignal::Unequip);
-    }
-    fn advance_rechamber(
-        &mut self,
-        definition: &WeaponDefinition,
-        step: f32,
-        emissions: &mut Vec<WeaponEmission>,
-    ) -> Option<f32> {
-        let cycle = definition.mechanics.rechamber?;
-        let weapon = self.slots[self.active].as_mut()?;
-        let elapsed = weapon.rechamber_elapsed?;
-        let scale = self.firing.interval_scale;
-        let next = elapsed + step / scale;
-        if definition.effects.shell.is_some()
-            && next >= cycle.bolt_seconds
-            && (elapsed < cycle.bolt_seconds || elapsed == 0. && next > 0.)
-        {
-            emissions.push(WeaponEmission::Eject(definition.id.clone()));
-        }
-        if next + 1e-6 < cycle.seconds {
-            weapon.rechamber_elapsed = Some(next);
-            if self.signal != WeaponSignal::Rechamber {
-                self.emit(WeaponSignal::Rechamber);
-            }
-            return None;
-        }
-        weapon.rechamber_elapsed = None;
-        self.emit(WeaponSignal::Idle);
-        Some(((next - cycle.seconds) * scale).max(0.))
-    }
-    fn fire_round(
-        &mut self,
-        definition: &WeaponDefinition,
-        cost: u32,
-        overrun: f32,
-    ) -> WeaponEmission {
-        let weapon = self.slots[self.active].as_mut().expect("firing weapon");
-        weapon.consume_rounds(definition, cost);
-        self.burst = self.burst.saturating_sub(1).min(weapon.magazine);
-        let mut interval = definition.fire_seconds(weapon.magazine, self.shots_in_run);
-        if self.burst == 0 && matches!(definition.mechanics.fire, FirePattern::Burst { .. }) {
-            interval += definition.mechanics.burst_delay;
-        }
-        interval *= self.firing.interval_scale;
-        self.cooldown = (interval - overrun).max(0.);
-        self.shot = Some(FiredRound::new(interval, weapon.magazine));
-        self.emit(WeaponSignal::Fire);
-        WeaponEmission::Shot(definition.id.clone())
-    }
-    fn dry_fire(&mut self, definition: &WeaponDefinition) -> WeaponEmission {
-        self.burst = 0;
-        self.cooldown = 0.18;
-        self.emit(WeaponSignal::DryFire);
-        WeaponEmission::DryFire(definition.id.clone())
-    }
-    fn charge_shot(
-        &mut self,
-        dt: f32,
-        intent: WeaponIntent,
-        definition: &WeaponDefinition,
-        definitions: &[WeaponDefinition],
-    ) -> Option<WeaponEmission> {
-        const COSTS: [u32; 3] = [1, 3, 6];
-        let magazine = self.active()?.magazine;
-        if intent.held || intent.pressed {
-            if magazine == 0 {
-                if !intent.pressed {
-                    return None;
-                }
-                return Some(self.dry_fire(definition));
-            }
-            self.charging = (self.charging + dt).min(1.);
-            let queued = 1 + ((self.charging + 1e-6) / 0.5) as u32;
-            self.charge_level = queued.min(COSTS.partition_point(|&cost| cost <= magazine) as u32);
-            return None;
-        }
-        let level = self.charge_level as usize;
-        self.cancel_charge();
-        if level == 0 || magazine == 0 {
-            return None;
-        }
-        let mut shot = definition;
-        let mut cost = COSTS[0];
-        for &price in &COSTS[1..level] {
-            let Some(next) = shot
-                .mechanics
-                .alternate
-                .as_ref()
-                .filter(|_| price <= magazine)
-                .and_then(|id| definitions.iter().find(|w| w.id == *id))
-            else {
-                break;
-            };
-            shot = next;
-            cost = price;
-        }
-        self.shots_in_run = 1;
-        Some(self.fire_round(shot, cost, 0.))
-    }
-    pub fn tick(
-        &mut self,
-        dt: f32,
-        mut intent: WeaponIntent,
-        definitions: &[WeaponDefinition],
-    ) -> Vec<WeaponEmission> {
-        let mut emissions = Vec::new();
-        if intent.suspended {
-            self.suspend();
-            self.cancel_charge();
-            self.pending = default();
-            intent = WeaponIntent {
-                suspended: true,
-                ..default()
-            };
-        }
-        if let Some(shot) = &mut self.shot {
-            shot.elapsed += dt;
-        }
-        let reload_dt = dt / self.reload_duration_scale
-            * if self.attachment() == "dualclip" {
-                1. / 0.675
-            } else {
-                1.
-            };
-        if self.action == WeaponAction::Ready {
-            intent.pressed |= self.pending.pressed && intent.held && !intent.suspended;
-            intent.secondary_pressed |=
-                self.pending.secondary_pressed && intent.secondary_held && !intent.suspended;
-            intent.melee |= self.pending.melee;
-            intent.reload |= self.pending.reload;
-            intent.cycle |= self.pending.cycle;
-            intent.slot = intent.slot.or(self.pending.slot);
-            self.pending = WeaponIntent::default();
-        } else if !intent.suspended {
-            self.pending.pressed |= intent.pressed;
-            self.pending.secondary_pressed |= intent.secondary_pressed;
-        }
-        let selected = match self.action {
-            WeaponAction::Unequipping {
-                target: Some(slot), ..
-            } => slot,
-            WeaponAction::Equipping { .. }
-            | WeaponAction::ShellReload {
-                phase: ShellPhase::End,
-                ..
-            } => self.pending.slot.unwrap_or(self.active),
-            _ => self.active,
-        };
-        let direct_selection = intent.slot.is_some();
-        intent.slot = intent
-            .slot
-            .filter(|&slot| slot != selected && slot < self.capacity && self.slots[slot].is_some());
-        if !direct_selection && intent.cycle {
-            intent.slot = (1..self.capacity)
-                .map(|offset| (selected + offset) % self.capacity)
-                .find(|&slot| self.slots[slot].is_some());
-        }
-        intent.cycle = false;
-        if intent.melee || intent.slot.is_some() || self.action != WeaponAction::Ready {
-            self.cancel_charge();
-        }
-        let was_cooling = self.cooldown > 0.;
-        let mut fire_overrun = if was_cooling {
-            (dt - self.cooldown).max(0.)
-        } else {
-            0.
-        };
-        self.cooldown = if self.cooldown <= dt + 0.000001 {
-            0.
-        } else {
-            self.cooldown - dt
-        };
-        if was_cooling
-            && self.cooldown == 0.
-            && self.burst == 0
-            && self.action == WeaponAction::Ready
-            && matches!(self.signal, WeaponSignal::Fire | WeaponSignal::DryFire)
-        {
-            self.emit(WeaponSignal::Idle);
-        }
-        let Some(definition) = self.definition(definitions) else {
-            return emissions;
-        };
-        intent.reload |= !intent.suspended
-            && !intent.sprint
-            && self.cooldown == 0.
-            && self
-                .active()
-                .is_some_and(|w| w.magazine == 0 && w.left_magazine.is_none())
-            && self.reserve(definition) > 0
-            && !(intent.ads && definition.mechanics.no_ads_auto_reload);
-        let reloading = intent.reload
-            && self.reserve(definition) > 0
-            && self
-                .active()
-                .is_some_and(|w| w.magazine < definition.magazine);
-        let aiming = intent.ads
-            && definition.mechanics.ads_enabled
-            && definition.dual_weapon.is_none()
-            && self.action == WeaponAction::Ready
-            && !reloading
-            && !intent.melee
-            && intent.slot.is_none();
-        if aiming != self.ads_requested {
-            self.ads_leaving = !aiming;
-            emissions.push(WeaponEmission::Ads {
-                weapon: definition.id.clone(),
-                aiming,
-            });
-        }
-        self.ads_requested = aiming;
-        let target = if aiming { 1. } else { 0. };
-        let attachment_scale = if aiming && self.attachment() == "is" {
-            0.85
-        } else {
-            1.
-        };
-        let step =
-            dt / (definition.mechanics.ads_seconds[if aiming { 0 } else { 1 }] * attachment_scale);
-        // Full ADS switches the shot to its aimed spread and kick profile.
-        // Discard accumulated rounding error at both ends of the transition.
-        let delta = target - self.ads;
-        self.ads = if delta.abs() <= step + 1e-6 {
-            target
-        } else {
-            self.ads + step.copysign(delta)
-        };
-        let melee_definition = self
-            .melee_definition(definitions)
-            .or_else(|| definitions.iter().find(|w| w.id.0 == "weapon.knife_zm"))
-            .unwrap_or(definition);
-        match self.action {
-            WeaponAction::Ready => {}
-            WeaponAction::Melee { remaining, mut hit } => {
-                let remaining = if remaining <= dt + 0.000001 {
-                    0.
-                } else {
-                    remaining - dt
-                };
-                if !hit
-                    && melee_definition.mechanics.melee_seconds[1]
-                        .max(melee_definition.mechanics.melee_seconds[0])
-                        - remaining
-                        + 0.000001
-                        >= melee_definition.mechanics.melee_seconds[0]
-                {
-                    emissions.push(WeaponEmission::Melee);
-                    hit = true;
-                }
-                if remaining > 0. {
-                    self.action = WeaponAction::Melee { remaining, hit };
-                    return emissions;
-                }
-                self.action = WeaponAction::Ready;
-                self.emit(WeaponSignal::Idle);
-            }
-            WeaponAction::Equipping {
-                remaining,
-                duration,
-            } => {
-                if let Some(slot) = intent.slot {
-                    self.pending.slot = (slot != self.active).then_some(slot);
-                }
-                if remaining > dt + SWITCH_EPSILON {
-                    self.action = WeaponAction::Equipping {
-                        remaining: remaining - dt,
-                        duration,
-                    };
-                    return emissions;
-                }
-                intent.slot = self.pending.slot.take();
-                self.action = WeaponAction::Ready;
-                self.emit(WeaponSignal::Idle);
-            }
-            WeaponAction::Unequipping {
-                remaining,
-                duration,
-                target,
-            } => {
-                // Retarget the in-progress drop without restarting its timer.
-                // A missing target means a staff mode change, handled separately.
-                let target = target.map(|slot| intent.slot.unwrap_or(slot));
-                if remaining > dt + SWITCH_EPSILON {
-                    self.action = WeaponAction::Unequipping {
-                        remaining: remaining - dt,
-                        duration,
-                        target,
-                    };
-                } else if let Some(target) = target
-                    && let Some(next) = self.slots[target]
-                    .as_ref()
-                    .and_then(|w| definitions.iter().find(|d| d.id == w.definition))
-                {
-                    if target != self.active {
-                        self.restore_staff_mode();
-                        self.active = target;
-                        self.cooldown = 0.;
-                    }
-                    let first = self.first_raise(next);
-                    let duration = if first {
-                        next.mechanics.first_equip_seconds
-                    } else if self.slots[target].as_ref().is_some_and(|w| w.magazine == 0)
-                        && next.mechanics.empty_equip_seconds > 0.
-                        && next
-                            .animation_actions
-                            .contains_key(&crate::origins::WeaponAnimation::EquipEmpty)
-                    {
-                        next.mechanics.empty_equip_seconds
-                    } else {
-                        next.mechanics.equip_seconds
-                    };
-                    self.action = WeaponAction::Equipping {
-                        remaining: duration,
-                        duration,
-                    };
-                    self.emit(if first {
-                        WeaponSignal::FirstEquip
-                    } else {
-                        WeaponSignal::Equip
-                    });
-                } else if target.is_some() || !self.switch_alternate(definitions) {
-                    self.cancel_action();
-                }
-                return emissions;
-            }
-            WeaponAction::Reloading {
-                remaining,
-                empty,
-                mut transferred,
-            } => {
-                let remaining = reload_remaining(remaining, reload_dt);
-                if !transferred && let Some(timing) = definition.mechanics.reload_transfer_seconds {
-                    let duration = if empty {
-                        definition.mechanics.empty_reload
-                    } else {
-                        definition.reload_seconds
-                    };
-                    let transfer = if timing[usize::from(empty)] > 0. {
-                        timing[usize::from(empty)].min(duration)
-                    } else {
-                        duration
-                    };
-                    if duration - remaining + RELOAD_EPSILON >= transfer {
-                        self.insert(definition, u32::MAX);
-                        transferred = true;
-                    }
-                }
-                if intent.sprint || intent.melee || intent.slot.is_some() {
-                    self.cancel_action();
-                } else if remaining > 0. {
-                    self.action = WeaponAction::Reloading {
-                        remaining,
-                        empty,
-                        transferred,
-                    };
-                    return emissions;
-                } else {
-                    if !transferred {
-                        self.insert(definition, u32::MAX);
-                    }
-                    emissions.push(WeaponEmission::ReloadCompleted(definition.id.clone()));
-                    self.action = WeaponAction::Ready;
-                    self.emit(WeaponSignal::Idle);
-                }
-            }
-            WeaponAction::ShellReload {
-                remaining,
-                phase,
-                mut inserted,
-            } => {
-                let remaining = reload_remaining(remaining, reload_dt);
-                let duration = if phase == ShellPhase::Start {
-                    definition.mechanics.reload_start_seconds
-                } else {
-                    definition.reload_seconds
-                };
-                let at = if phase == ShellPhase::Start {
-                    definition.mechanics.reload_start_insert
-                } else {
-                    definition.mechanics.shell_seconds
-                };
-                if phase != ShellPhase::End
-                    && !inserted
-                    && duration - remaining + RELOAD_EPSILON >= at.min(duration)
-                {
-                    self.insert(definition, 1);
-                    emissions.push(WeaponEmission::ReloadCompleted(definition.id.clone()));
-                    inserted = true;
-                }
-                if intent.sprint {
-                    self.cancel_action();
-                    return emissions;
-                }
-                if phase == ShellPhase::End && (intent.slot.is_some() || intent.melee) {
-                    self.pending = WeaponIntent {
-                        slot: intent.slot.filter(|&slot| slot != self.active),
-                        melee: intent.slot.is_none() && intent.melee,
-                        ..default()
-                    };
-                }
-                let interrupt = intent.slot.is_some()
-                    || intent.melee
-                    || ((intent.pressed || intent.held)
-                        && self.active().is_some_and(|w| w.magazine > 0));
-                if phase != ShellPhase::End && interrupt {
-                    // Auto-reload was computed before this tick inserted the first shell.
-                    // Only carry the action that interrupted the reload through the close.
-                    self.pending = WeaponIntent {
-                        pressed: intent.pressed || intent.held,
-                        melee: intent.melee,
-                        slot: intent.slot,
-                        ..default()
-                    };
-                    self.action = WeaponAction::ShellReload {
-                        remaining: definition.mechanics.reload_end_seconds,
-                        phase: ShellPhase::End,
-                        inserted: true,
-                    };
-                    self.emit(WeaponSignal::ReloadEnd);
-                    return emissions;
-                }
-                if remaining > 0. {
-                    self.action = WeaponAction::ShellReload {
-                        remaining,
-                        phase,
-                        inserted,
-                    };
-                    return emissions;
-                }
-                if phase == ShellPhase::End {
-                    self.action = WeaponAction::Ready;
-                    self.emit(WeaponSignal::Idle);
-                    return emissions;
-                }
-                if self.reserve(definition) > 0
-                    && self
-                        .active()
-                        .is_some_and(|w| w.magazine < definition.magazine)
-                {
-                    self.action = WeaponAction::ShellReload {
-                        remaining: definition.reload_seconds,
-                        phase: ShellPhase::Loop,
-                        inserted: false,
-                    };
-                    self.emit(WeaponSignal::ShellInsert);
-                } else {
-                    self.action = WeaponAction::ShellReload {
-                        remaining: definition.mechanics.reload_end_seconds,
-                        phase: ShellPhase::End,
-                        inserted: true,
-                    };
-                    self.emit(WeaponSignal::ReloadEnd);
-                }
-                return emissions;
-            }
-        }
-        intent.pressed |= std::mem::take(&mut self.pending.pressed) && intent.held;
-        intent.secondary_pressed |=
-            std::mem::take(&mut self.pending.secondary_pressed) && intent.secondary_held;
-        if let Some(partner) = definition
-            .dual_weapon
-            .as_ref()
-            .and_then(|id| definitions.iter().find(|w| w.id == *id))
-        {
-            self.tick_dual(dt, intent, [definition, partner], &mut emissions);
-            if !intent.melee && intent.slot.is_none() {
-                return emissions;
-            }
-        }
-        if let Some(slot) = intent.slot {
-            let _ = self.select(slot, definitions);
-        }
-        if self.action != WeaponAction::Ready {
-            return emissions;
-        }
-        if intent.melee {
-            self.hands = default();
-            self.burst = 0;
-            self.action = WeaponAction::Melee {
-                remaining: melee_definition.mechanics.melee_seconds[1]
-                    .max(melee_definition.mechanics.melee_seconds[0]),
-                hit: false,
-            };
-            self.emit(WeaponSignal::Melee);
-            return emissions;
-        }
-        if !intent.suspended && self.active().is_some_and(|w| w.rechamber_elapsed.is_some()) {
-            let step = if was_cooling { fire_overrun } else { dt };
-            if self.cooldown == 0.
-                && let Some(overrun) = self.advance_rechamber(definition, step, &mut emissions)
-            {
-                fire_overrun = overrun;
-            } else {
-                self.pending.reload = intent.reload;
-                return emissions;
-            }
-        }
-        if intent.reload
-            && self.reserve(definition) > 0
-            && self
-                .active()
-                .is_some_and(|w| w.magazine < definition.magazine)
-        {
-            if self.cooldown > 0. && self.signal == WeaponSignal::Fire {
-                self.pending.reload = true;
-                return emissions;
-            }
-            self.cancel_charge();
-            self.burst = 0;
-            let empty = self.active().is_some_and(|w| w.magazine == 0);
-            let duration = if definition.mechanics.shell_reload {
-                definition.mechanics.reload_start_seconds
-            } else if empty {
-                definition.mechanics.empty_reload
-            } else {
-                definition.reload_seconds
-            };
-            emissions.push(WeaponEmission::ReloadStarted {
-                weapon: definition.id.clone(),
-                magazine: self.active().map_or(0, |w| w.magazine),
-                capacity: definition.magazine,
-                seconds: duration
-                    * self.reload_duration_scale
-                    * if self.attachment() == "dualclip" {
-                        0.675
-                    } else {
-                        1.
-                    },
-            });
-            self.action = if definition.mechanics.shell_reload {
-                WeaponAction::ShellReload {
-                    remaining: definition.mechanics.reload_start_seconds,
-                    phase: ShellPhase::Start,
-                    inserted: definition.mechanics.reload_start_insert
-                        > definition.mechanics.reload_start_seconds,
-                }
-            } else {
-                WeaponAction::Reloading {
-                    remaining: if empty {
-                        definition.mechanics.empty_reload
-                    } else {
-                        definition.reload_seconds
-                    },
-                    empty,
-                    transferred: false,
-                }
-            };
-            self.emit(if definition.mechanics.shell_reload {
-                WeaponSignal::ReloadStart
-            } else if empty {
-                WeaponSignal::ReloadEmpty
-            } else {
-                WeaponSignal::Reload
-            });
-            return emissions;
-        }
-        if matches!(definition.mechanics.fire, FirePattern::Charge) {
-            if !intent.suspended && self.fire_ready() {
-                emissions.extend(self.charge_shot(dt, intent, definition, definitions));
-            }
-            return emissions;
-        }
-        if intent.pressed
-            && let FirePattern::Burst { shots } = definition.mechanics.fire
-            && self.burst == 0
-            && self.cooldown == 0.
-        {
-            self.shots_in_run = 0;
-            self.burst = shots;
-        }
-        let firing = match definition.mechanics.fire {
-            FirePattern::Semi => intent.pressed,
-            FirePattern::Automatic => intent.held || intent.pressed,
-            FirePattern::Burst { .. } => self.burst > 0,
-            FirePattern::Charge => false,
-        };
-        if firing && self.fire_ready() {
-            if self.active().is_some_and(|w| w.magazine == 0) {
-                emissions.push(self.dry_fire(definition));
-            } else {
-                self.shots_in_run = if was_cooling && self.shot.is_some() {
-                    self.shots_in_run + 1
-                } else {
-                    1
-                };
-                if matches!(definition.mechanics.fire, FirePattern::Semi) {
-                    fire_overrun = 0.;
-                }
-                emissions.push(self.fire_round(definition, 1, fire_overrun));
-            }
-        }
-        emissions
-    }
-}
-
 #[test]
 fn max_ammo_refills_both_modes_only_while_the_attachment_is_owned() {
     #[derive(serde::Deserialize)]
@@ -2652,7 +827,7 @@ fn max_ammo_refills_both_modes_only_while_the_attachment_is_owned() {
     inventory.refill(&weapons);
     assert_eq!(inventory.reserve(launcher), 0);
     inventory.set_attachment(&rifle.id, Some("gl".into()));
-    assert!(inventory.equip_alternate(&weapons));
+    assert!(inventory.enter_mode(&weapons).is_some());
     for launcher_selected in [true, false] {
         inventory.debit_ammunition(rifle, 3);
         inventory.debit_ammunition(launcher, 1);
@@ -2662,7 +837,7 @@ fn max_ammo_refills_both_modes_only_while_the_attachment_is_owned() {
         assert_eq!(inventory.reserve(launcher), 8);
         assert_eq!(inventory.active().unwrap().magazine, before);
         if launcher_selected {
-            inventory.restore_staff_mode();
+            inventory.revert();
         }
     }
     inventory.debit_ammunition(launcher, 2);
@@ -2675,7 +850,7 @@ fn max_ammo_refills_both_modes_only_while_the_attachment_is_owned() {
     let mut inventory = WeaponInventory::default();
     inventory.grant(smg).unwrap();
     inventory.set_attachment(&smg.id, Some("sf".into()));
-    assert!(inventory.equip_alternate(&weapons));
+    assert!(inventory.enter_mode(&weapons).is_some());
     inventory.debit_ammunition(fire_mode, 5);
     inventory.refill(&weapons);
     assert_eq!(inventory.reserve(smg), 200);

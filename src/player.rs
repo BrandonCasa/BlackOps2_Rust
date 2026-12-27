@@ -1,12 +1,19 @@
 use crate::{
     GameState,
     assets::GameDefinition,
+    equipment::{GrenadeInventory, TacticalInventory},
     gameplay::{GameStep, SessionEntity},
-    input::GameInput,
-    life::{PlayerLethalPolicy, Vitality},
+    input::{Action, Actions, ControlSettings, GameInput, PressMode},
+    life::{LifeState, PlayerLethalPolicy, Vitality},
+    movement::{
+        Dive, Landing, Mobility, SprintState, Stance::*, physics, platforms::PlatformPlugin,
+    },
+    session,
+    weapons::{WeaponAction, WeaponInventory, WeaponSignal},
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
+use std::mem::take;
 
 #[derive(Component)]
 #[require(
@@ -20,7 +27,7 @@ use bevy::prelude::*;
     crate::solo_revive::PerkInventory,
     crate::perk_effects::CherryState,
     crate::mines::MineInventory,
-    crate::equipment::TacticalInventory,
+    TacticalInventory,
     crate::crafting::BuildableInventory,
     crate::panzer::CapturedByPanzer,
 )]
@@ -41,13 +48,7 @@ pub(crate) struct PreviousEye(pub Vec3);
 #[derive(Component)]
 pub(crate) struct MovementScale(pub f32);
 
-fn remember_eye(mut players: Query<(&Player, &Transform, &mut PreviousEye)>) {
-    for (player, pose, mut previous) in &mut players {
-        previous.0 = player.eye(pose);
-    }
-}
-
-#[derive(Resource, Default)]
+#[derive(Default, Resource)]
 pub struct TickActions {
     pub suspended: bool,
     pub sprint: bool,
@@ -61,130 +62,122 @@ pub struct TickActions {
     pub cycle_weapon: bool,
     pub weapon_slot: Option<usize>,
 }
-
 pub struct PlayerPlugin;
+
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
-            crate::session::SessionTeardown,
-            (
-                crate::session::reset::<TickActions>,
-                crate::session::clear::<crate::movement::Landing>,
-            ),
+            session::SessionTeardown,
+            (session::reset::<TickActions>, session::clear::<Landing>),
         );
+        let aim = look.after(crate::input::collect);
         #[cfg(feature = "dev-tools")]
-        app.add_message::<crate::movement::Jump>();
-        let look_system = look.after(crate::input::collect);
-        #[cfg(feature = "dev-tools")]
-        let look_system = look_system.run_if(crate::validation::physical_look);
-        app.add_plugins(crate::movement::platforms::PlatformPlugin);
-        app.init_resource::<TickActions>()
-            .add_message::<crate::movement::Landing>()
-            .add_systems(
-                OnEnter(GameState::StartingSession),
-                spawn_player.in_set(crate::session::SessionSetup::Player),
-            )
-            .add_systems(PreUpdate, look_system)
-            .add_systems(
-                FixedUpdate,
-                remember_eye
-                    .before(GameStep::Movement)
-                    .run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(
-                FixedUpdate,
+        let aim = {
+            app.add_message::<crate::movement::Jump>();
+            aim.run_if(crate::validation::physical_look)
+        };
+        app.add_plugins(PlatformPlugin)
+            .init_resource::<TickActions>()
+            .add_message::<Landing>();
+        app.add_systems(
+            OnEnter(GameState::StartingSession),
+            spawn_player.in_set(session::SessionSetup::Player),
+        );
+        app.add_systems(PreUpdate, aim);
+        app.add_systems(
+            FixedUpdate,
+            (
+                snapshot.before(GameStep::Movement),
                 move_player
                     .in_set(GameStep::Movement)
-                    .run_if(crate::cheats::walking)
-                    .run_if(in_state(GameState::Playing)),
-            );
+                    .run_if(crate::cheats::walking),
+            )
+                .run_if(in_state(GameState::Playing)),
+        );
     }
 }
 
-pub(crate) fn starting_weapons(definition: &GameDefinition) -> crate::weapons::WeaponInventory {
-    let mut inventory = crate::weapons::WeaponInventory::default();
-    let starter = if definition.map == crate::maps::MapId::Origins {
-        "weapon.c96_zm"
-    } else {
-        "weapon.m1911_zm"
+fn snapshot(mut q: Query<(&Player, &Transform, &mut PreviousEye)>) {
+    for (p, t, mut old) in &mut q {
+        old.0 = p.eye(t)
+    }
+}
+
+pub(crate) fn starting_weapons(definition: &GameDefinition) -> WeaponInventory {
+    let id = match definition.map {
+        crate::maps::MapId::Origins => "weapon.c96_zm",
+        _ => "weapon.m1911_zm",
     };
-    if let Some(weapon) = definition
+    let mut gear = WeaponInventory::default();
+    for w in &definition.content.weapons {
+        if w.id.0 == id {
+            let _ = gear.grant(w);
+            gear.equip_new(w);
+            break;
+        }
+    }
+    gear
+}
+
+fn spawn_player(mut cmd: Commands, def: Res<GameDefinition>, existing: Query<(), With<Player>>) {
+    if !existing.is_empty() {
+        return;
+    }
+    let max = def.player_health.maximum;
+    let Ok(life) = Vitality::human(max, max, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer)
+    else {
+        return;
+    };
+    let t = &def.tuning;
+    let height = t.standing_height;
+    let feet = Vec3::from_array(def.spawn);
+    let p = Player {
+        height,
+        yaw: def.yaw,
+        eye_height: t.eye_height,
+        grounded: false,
+        velocity: Vec3::ZERO,
+        crouched: false,
+        prone: false,
+        pitch: 0.,
+    };
+    let frag = "weapon.frag_grenade_zm";
+    let info = def
         .content
         .weapons
         .iter()
-        .find(|w| w.id.0 == starter)
-    {
-        let _ = inventory.grant(weapon);
-        inventory.equip_new(weapon);
-    }
-    inventory
-}
-
-fn spawn_player(
-    mut commands: Commands,
-    definition: Res<GameDefinition>,
-    players: Query<(), With<Player>>,
-) {
-    if !players.is_empty() {
-        return;
-    }
-    let (spawn, yaw, pitch) = (definition.spawn, definition.yaw, 0.);
-    let height = definition.tuning.standing_height;
-    let inventory = starting_weapons(&definition);
-    let Ok(vitality) = Vitality::human(
-        definition.player_health.maximum,
-        definition.player_health.maximum,
-        1,
-        PlayerLethalPolicy::SoloOrLastEligiblePlayer,
-    ) else {
-        return;
-    };
-    commands.spawn((
-        Player {
-            yaw,
-            pitch,
-            velocity: Vec3::ZERO,
-            height,
-            grounded: false,
-            crouched: false,
-            prone: false,
-            eye_height: definition.tuning.eye_height,
-        },
-        player_bounds(definition.tuning.radius, height),
-        crate::movement::SprintState::new(definition.tuning.sprint_seconds),
-        crate::movement::Mobility::default(),
-        vitality,
-        inventory,
-        crate::equipment::GrenadeInventory::new(
-            crate::origins::content::WeaponId("weapon.frag_grenade_zm".into()),
-            definition
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-                .and_then(|w| w.throwable.as_ref())
-                .expect("validated starting grenade"),
-        ),
-        Transform::from_translation(Vec3::from_array(spawn) + Vec3::Y * (height * 0.5)),
-        PreviousEye(Vec3::from_array(spawn) + Vec3::Y * definition.tuning.eye_height),
+        .find(|item| item.id.0 == frag)
+        .and_then(|item| item.throwable.as_ref())
+        .expect("validated starting grenade");
+    let grenades = GrenadeInventory::new(crate::origins::content::WeaponId(frag.into()), info);
+    cmd.spawn((
+        p,
+        player_bounds(t.radius, height),
+        SprintState::new(t.sprint_seconds),
+        Mobility::default(),
+        life,
+        starting_weapons(&def),
+        grenades,
+        Transform::from_translation(feet + Vec3::Y * (height * 0.5)),
+        PreviousEye(feet + Vec3::Y * t.eye_height),
         Visibility::Inherited,
         Name::new("Player"),
     ));
 }
 
 pub fn capsule(radius: f32, height: f32) -> Collider {
-    Collider::capsule(radius, height - 2. * radius)
+    Collider::capsule(radius, height - radius * 2.)
 }
 
 pub(crate) fn player_bounds(radius: f32, height: f32) -> Collider {
-    Collider::cuboid(radius * 2., height, radius * 2.)
+    let width = 2. * radius;
+    Collider::cuboid(width, height, width)
 }
 
 impl Player {
     pub(crate) fn eye(&self, pose: &Transform) -> Vec3 {
-        pose.translation + Vec3::Y * (self.eye_height - self.height * 0.5)
+        pose.translation + Vec3::Y * (self.eye_height - 0.5 * self.height)
     }
-
     pub(crate) fn resize(
         &mut self,
         pose: &mut Transform,
@@ -193,56 +186,108 @@ impl Player {
         slide: &MoveAndSlide,
         filter: &SpatialQueryFilter,
     ) -> Option<Collider> {
-        if height == self.height {
+        let rise = (height - self.height) * 0.5;
+        if rise == 0. {
             return None;
         }
-        let shape = player_bounds(radius, height);
-        let center = pose.translation + Vec3::Y * ((height - self.height) * 0.5);
-        if height > self.height {
-            let mut blocked = false;
-            slide.intersections(&shape, center, Quat::IDENTITY, 0., filter, |_, point, _| {
-                blocked = point.penetration > 0.015;
-                !blocked
+        let at = pose.translation + Vec3::Y * rise;
+        let bounds = player_bounds(radius, height);
+        if rise > 0. {
+            let mut clear = true;
+            slide.intersections(&bounds, at, Quat::IDENTITY, 0., filter, |_, c, _| {
+                clear = !(c.penetration > 0.015);
+                clear
             });
-            if blocked {
+            if !clear {
                 return None;
             }
         }
-        pose.translation = center;
         self.height = height;
-        Some(shape)
+        pose.translation = at;
+        Some(bounds)
     }
 }
 
 pub(crate) fn look(
     mut input: ResMut<GameInput>,
     definition: Option<Res<GameDefinition>>,
-    settings: Res<crate::input::ControlSettings>,
-    mut players: Query<(&mut Player, &crate::weapons::WeaponInventory)>,
+    settings: Res<ControlSettings>,
+    mut players: Query<(&mut Player, &WeaponInventory)>,
     transition: Query<(), With<crate::maps::WhosWhoTransition>>,
     state: Res<State<GameState>>,
 ) {
-    if **state != GameState::Playing || !transition.is_empty() {
+    if !transition.is_empty() || **state != GameState::Playing {
         input.look = Vec2::ZERO;
         return;
     }
-    let (Some(definition), Ok((mut player, inventory))) = (definition, players.single_mut()) else {
+    let Some(def) = definition else { return };
+    let Ok((mut p, gear)) = players.single_mut() else {
         return;
     };
-    let hip_sensitivity = definition.tuning.mouse_sensitivity * settings.sensitivity;
-    let ads_sensitivity = definition.tuning.ads_mouse_sensitivity * settings.ads_sensitivity;
-    let sensitivity = hip_sensitivity + (ads_sensitivity - hip_sensitivity) * inventory.ads;
-    player.yaw -= input.look.x * sensitivity;
-    let vertical = if settings.invert_mouse_y { -1. } else { 1. };
-    let limit = 85_f32.to_radians();
-    player.pitch = (player.pitch - input.look.y * sensitivity * vertical).clamp(-limit, limit);
-    input.look = Vec2::ZERO;
+    let d = take(&mut input.look);
+    let base = def.tuning.mouse_sensitivity * settings.sensitivity;
+    let zoom = def.tuning.ads_mouse_sensitivity * settings.ads_sensitivity;
+    let delta = d * (base + (zoom - base) * gear.ads);
+    let max = 85f32.to_radians();
+    p.yaw -= delta.x;
+    p.pitch = (p.pitch
+        + if settings.invert_mouse_y {
+            delta.y
+        } else {
+            -delta.y
+        })
+    .clamp(-max, max)
+}
+pub struct MotionShape<'a> {
+    pub collider: &'a Collider,
+    pub radius: f32,
+    pub step_height: f32,
+    pub grounded: bool,
+}
+
+pub fn slide_character(
+    slide: &MoveAndSlide,
+    query: &SpatialQuery,
+    motor: MotionShape<'_>,
+    start: Vec3,
+    velocity: Vec3,
+    delta: std::time::Duration,
+    filter: &SpatialQueryFilter,
+) -> MoveAndSlideOutput {
+    let cfg = physics::PhysicsTuning::default();
+    physics::move_and_slide(slide, query, motor, start, velocity, delta, filter, &cfg).slide
+}
+
+fn advance_timers(m: &mut Mobility, p: &mut Player, def: &GameDefinition, dt: f32) {
+    let cfg = &def.tuning.mobility;
+    for t in [
+        &mut m.recovery,
+        &mut m.jump_recovery,
+        &mut m.landing_recovery,
+    ] {
+        *t = (*t - dt).max(0.)
+    }
+    if let Some(age) = &mut m.since_dive {
+        *age += dt
+    }
+    let Some(d) = &mut m.dive else { return };
+    d.elapsed += dt;
+    let Some(left) = &mut d.slide_remaining else {
+        return;
+    };
+    *left = (*left - dt).max(0.);
+    if *left == 0. || p.velocity.length_squared() < cfg.dive_minimum_speed.powi(2) {
+        m.recovery = cfg.dive_recovery;
+        m.since_dive = Some(0.);
+        m.dive = None;
+        p.velocity = Vec3::ZERO
+    }
 }
 
 pub(crate) fn move_player(
     mut input: ResMut<GameInput>,
-    settings: Res<crate::input::ControlSettings>,
-    mut controls: ResMut<crate::input::Actions>,
+    settings: Res<ControlSettings>,
+    mut controls: ResMut<Actions>,
     mut actions: ResMut<TickActions>,
     definition: Res<GameDefinition>,
     time: Res<Time<Fixed>>,
@@ -261,14 +306,14 @@ pub(crate) fn move_player(
         &mut Player,
         &mut Transform,
         &Collider,
-        &mut crate::weapons::WeaponInventory,
+        &mut WeaponInventory,
         &Vitality,
         Option<&crate::perks::PerkDrinking>,
         &crate::solo_revive::PerkInventory,
-        &mut crate::movement::SprintState,
-        &mut crate::movement::Mobility,
-        &crate::equipment::GrenadeInventory,
-        &crate::equipment::TacticalInventory,
+        &mut SprintState,
+        &mut Mobility,
+        &GrenadeInventory,
+        &TacticalInventory,
         &crate::mines::MineInventory,
         &crate::environment::TerrainMotion,
         (
@@ -279,629 +324,482 @@ pub(crate) fn move_player(
     )>,
     mut commands: Commands,
     slide: MoveAndSlide,
-    mut landings: MessageWriter<crate::movement::Landing>,
+    mut landings: MessageWriter<Landing>,
     #[cfg(feature = "dev-tools")] mut jumps: MessageWriter<crate::movement::Jump>,
-    surfaces: Query<&crate::movement::physics::SurfaceFlags>,
+    surfaces: Query<&physics::SurfaceFlags>,
     sensors: crate::environment::SceneSensors,
 ) {
-    let prone_edge = std::mem::take(&mut input.prone);
+    let prone = take(&mut input.prone);
     let (mut jump, fire, melee, reload) = input.take_edges();
-    let jump_command = jump || controls.state(crate::input::Action::Jump).held;
+    let jumping = jump || controls.state(Action::Jump).held;
     *actions = TickActions {
         fire,
         melee,
         reload,
-        fire_held: input.fire_held,
         ads: input.ads,
-        cycle_weapon: std::mem::take(&mut input.cycle_weapon),
+        fire_held: input.fire_held,
         weapon_slot: input.weapon_slot.take(),
+        cycle_weapon: take(&mut input.cycle_weapon),
         ..default()
     };
     let Ok((
-        entity,
-        mut player,
-        mut transform,
-        collider,
-        mut inventory,
-        vitality,
-        drinking,
+        id,
+        mut p,
+        mut pose,
+        original,
+        mut gear,
+        hp,
+        drink,
         perks,
-        mut sprint,
-        mut mobility,
-        lethal,
+        mut run,
+        mut m,
+        grenades,
         tactical,
         mines,
         terrain,
-        (captured, denizen, scale),
+        (capture, denizen, modifier),
     )) = players.single_mut()
     else {
         return;
     };
-    if inventory
-        .active()
-        .is_some_and(|w| w.left_magazine.is_some())
+    let hand = reserved.get(id).ok();
+    let occupied = drink.is_some() || hand.is_some();
+    if occupied {
+        *actions = default()
+    } else if gear.active().is_some_and(|x| x.left_magazine.is_some()) {
+        let aim = controls.state(Action::Aim);
+        actions.ads = false;
+        actions.secondary_fire = aim.pressed;
+        actions.secondary_fire_held = aim.pressed || aim.held
+    }
+    m.step_adjustment = 0.;
+    let down = match hp.state() {
+        LifeState::Standing => false,
+        LifeState::Downed => {
+            actions.weapon_slot = None;
+            actions.ads = false;
+            actions.melee = false;
+            actions.cycle_weapon = false;
+            true
+        }
+        _ => {
+            *actions = default();
+            return;
+        }
+    };
+    if capture.0.is_some()
+        || robot_locks.contains(id)
+        || hand.is_some_and(|r| r.action == crate::actions::HandAction::Portal)
     {
-        let trigger = controls.state(crate::input::Action::Aim);
-        actions.secondary_fire = trigger.pressed;
-        actions.secondary_fire_held = trigger.held || trigger.pressed;
-        actions.ads = false;
-    }
-    if drinking.is_some() || reserved.contains(entity) {
-        *actions = TickActions::default();
-    }
-    mobility.step_adjustment = 0.;
-    let downed = vitality.state() == crate::life::LifeState::Downed;
-    if downed {
-        actions.melee = false;
-        actions.ads = false;
-        actions.cycle_weapon = false;
-        actions.weapon_slot = None;
-    }
-    if !matches!(
-        vitality.state(),
-        crate::life::LifeState::Standing | crate::life::LifeState::Downed
-    ) {
-        *actions = TickActions::default();
+        p.velocity = Vec3::ZERO;
         return;
     }
-    if robot_locks.contains(entity)
-        || captured.0.is_some()
-        || reserved
-            .get(entity)
-            .is_ok_and(|r| r.action == crate::actions::HandAction::Portal)
-    {
-        player.velocity = Vec3::ZERO;
-        return;
-    }
-    let mut collider = collider.clone();
-    let tuning = &definition.tuning;
     let dt = time.delta_secs();
-    let filter = crate::environment::player_solids(std::iter::once(entity).chain(&sensors));
-    let m = &tuning.mobility;
-    mobility.recovery = (mobility.recovery - dt).max(0.);
-    mobility.jump_recovery = (mobility.jump_recovery - dt).max(0.);
-    mobility.landing_recovery = (mobility.landing_recovery - dt).max(0.);
-    if let Some(age) = mobility.since_dive.as_mut() {
-        *age += dt;
-    }
-    if let Some(dive) = mobility.dive.as_mut() {
-        dive.elapsed += dt;
-    }
-    let finish_dive = if let Some(dive) = mobility.dive.as_mut()
-        && let Some(remaining) = dive.slide_remaining.as_mut()
-    {
-        *remaining = (*remaining - dt).max(0.);
-        *remaining == 0. || player.velocity.length_squared() < m.dive_minimum_speed.powi(2)
-    } else {
-        false
-    };
-    if finish_dive {
-        mobility.dive = None;
-        mobility.recovery = m.dive_recovery;
-        mobility.since_dive = Some(0.);
-        player.velocity = Vec3::ZERO;
-    }
-    let mut requested = mobility.stance;
-    let mut launch_dive = false;
-    if downed {
-        mobility.dive = None;
-        mobility.recovery = 0.;
-        mobility.airborne = false;
-        requested = crate::movement::Stance::Crouched;
-    } else if drinking.is_none() && !reserved.contains(entity) && !mobility.busy() {
-        if jump && mobility.stance != crate::movement::Stance::Standing {
-            requested = crate::movement::Stance::Standing;
-            controls.clear_toggle(crate::input::Action::Crouch);
+    let t = &definition.tuning;
+    let cfg = &t.mobility;
+    let phys = &t.physics;
+    let solo = &definition.solo_revive;
+    let filter = crate::environment::player_solids(std::iter::once(id).chain(&sensors));
+    advance_timers(&mut m, &mut p, &definition, dt);
+    let mobile = matches!(
+        gear.action,
+        WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
+    );
+    let forward = input.movement.y >= 105. / 127.;
+    let mut launch = false;
+    let mut stance = m.stance;
+    if down {
+        m.dive = None;
+        m.airborne = false;
+        m.recovery = 0.;
+        stance = Crouched;
+    } else if !occupied && !m.busy() {
+        let stand = jump && stance != Standing;
+        if stand || prone || controls.state(Action::Sprint).pressed && forward {
+            controls.clear_toggle(Action::Crouch);
             input.crouch = false;
-            jump = false;
-        } else if prone_edge {
-            controls.clear_toggle(crate::input::Action::Crouch);
-            input.crouch = false;
-            requested = if mobility.stance == crate::movement::Stance::Prone {
-                crate::movement::Stance::Standing
+            if stand {
+                jump = false;
+                stance = Standing
+            } else if prone {
+                let hands_free = !(grenades.busy()
+                    || tactical.busy()
+                    || mines.busy()
+                    || input.grenade_held
+                    || input.mine_held
+                    || input.tactical_held);
+                launch = stance == Standing
+                    && p.grounded
+                    && mobile
+                    && hands_free
+                    && run.sprinting
+                    && input.sprint
+                    && input.movement.y > 0.1
+                    && !input.ads
+                    && run.continuous_seconds() > cfg.dive_startup
+                    && p.velocity.xz().length_squared() > cfg.dive_minimum_speed.powi(2)
+                    && m.since_dive.is_none_or(|a| a > cfg.dive_exhaustion);
+                stance = if stance == Prone { Standing } else { Prone }
             } else {
-                crate::movement::Stance::Prone
-            };
-            launch_dive = sprint.sprinting
-                && input.sprint
-                && input.movement.y > 0.1
-                && !input.ads
-                && sprint.continuous_seconds() > m.dive_startup
-                && player.velocity.xz().length_squared() > m.dive_minimum_speed.powi(2)
-                && mobility
-                    .since_dive
-                    .is_none_or(|age| age > m.dive_exhaustion)
-                && player.grounded
-                && mobility.stance == crate::movement::Stance::Standing
-                && matches!(
-                    inventory.action,
-                    crate::weapons::WeaponAction::Ready
-                        | crate::weapons::WeaponAction::Reloading { .. }
-                        | crate::weapons::WeaponAction::ShellReload { .. }
-                )
-                && !lethal.busy()
-                && !tactical.busy()
-                && !mines.busy()
-                && !input.grenade_held
-                && !input.tactical_held
-                && !input.mine_held;
-        } else if controls.state(crate::input::Action::Sprint).pressed
-            && input.movement.y >= 105. / 127.
-        {
-            requested = crate::movement::Stance::Standing;
-            controls.clear_toggle(crate::input::Action::Crouch);
-            input.crouch = false;
+                stance = Standing
+            }
         } else if input.crouch {
-            requested = crate::movement::Stance::Crouched;
-        } else if mobility.stance == crate::movement::Stance::Crouched {
-            requested = crate::movement::Stance::Standing;
+            stance = Crouched
+        } else if stance == Crouched {
+            stance = Standing
         }
     }
-    let staged_stance = match requested {
-        crate::movement::Stance::Prone if player.eye_height > tuning.crouch_eye => {
-            crate::movement::Stance::Crouched
-        }
-        crate::movement::Stance::Standing if player.eye_height < tuning.crouch_eye => {
-            crate::movement::Stance::Crouched
-        }
-        stance => stance,
+    let height = match stance {
+        _ if drink.is_some() => p.height,
+        _ if down => solo.downed_height,
+        Standing if p.eye_height >= t.crouch_eye => t.standing_height,
+        Prone if p.eye_height <= t.crouch_eye => cfg.prone_height,
+        _ => t.crouch_height,
     };
-    let desired_height = if drinking.is_some() {
-        player.height
-    } else if downed {
-        definition.solo_revive.downed_height
+    let replacement = p.resize(&mut pose, t.radius, height, &slide, &filter);
+    if let Some(shape) = &replacement {
+        commands.entity(id).insert(shape.clone());
+    }
+    let collider = replacement.as_ref().unwrap_or(original);
+    let blocked = p.height != height;
+    if !blocked {
+        m.stance = stance
+    }
+    p.crouched = down || p.height < t.standing_height;
+    p.prone = !down && p.height == cfg.prone_height;
+    let step_height = if down || p.prone || m.dive.is_some() {
+        cfg.prone_step
     } else {
-        match staged_stance {
-            crate::movement::Stance::Standing => tuning.standing_height,
-            crate::movement::Stance::Crouched => tuning.crouch_height,
-            crate::movement::Stance::Prone => m.prone_height,
-        }
+        t.step_height
     };
-    if let Some(shape) = player.resize(
-        &mut transform,
-        tuning.radius,
-        desired_height,
-        &slide,
-        &filter,
-    ) {
-        collider = shape;
-        commands.entity(entity).insert(collider.clone());
-    }
-    let stance_blocked = desired_height != player.height;
-    if !stance_blocked {
-        mobility.stance = requested;
-    }
-    player.crouched = player.height < tuning.standing_height || downed;
-    player.prone = player.height == m.prone_height && !downed;
-    let step_height = if player.prone || downed || mobility.dive.is_some() {
-        m.prone_step
-    } else {
-        tuning.step_height
-    };
-    let ground = slide.spatial_query.cast_shape(
-        &collider,
-        transform.translation,
+    let feet = pose.translation - Vec3::Y * (0.5 * p.height);
+    let query = &slide.spatial_query;
+    let base = query.cast_shape(
+        collider,
+        pose.translation,
         Quat::IDENTITY,
         Dir3::NEG_Y,
-        &ShapeCastConfig::from_max_distance(tuning.physics.ground_probe),
+        &ShapeCastConfig::from_max_distance(phys.ground_probe),
         &filter,
     );
-    let support = slide.spatial_query.cast_ray_predicate(
-        transform.translation - Vec3::Y * (player.height * 0.5 - tuning.physics.skin_width),
+    let ray = query.cast_ray_predicate(
+        pose.translation - Vec3::Y * (p.height * 0.5 - phys.skin_width),
         Dir3::NEG_Y,
-        tuning.physics.ground_probe + tuning.physics.skin_width,
+        phys.ground_probe + phys.skin_width,
         false,
         &filter,
-        &|entity| !crate::movement::physics::is_robot_foot(&slide, entity),
+        &|e| !physics::is_robot_foot(&slide, e),
     );
-    let ground_normal = ground
-        .and_then(|hit| {
-            crate::movement::physics::walkable_surface(
-                &slide,
-                hit.entity,
-                hit.point1,
-                hit.normal1,
-                &filter,
-                &tuning.physics,
-            )
+    let normal = base
+        .and_then(|h| {
+            physics::walkable_surface(&slide, h.entity, h.point1, h.normal1, &filter, phys)
         })
-        .filter(|(_, height)| {
-            height - (transform.translation.y - player.height * 0.5)
-                <= step_height + tuning.physics.skin_width
-        })
-        .map(|(normal, _)| normal)
-        .or_else(|| {
-            support
-                .filter(|hit| hit.normal.y >= tuning.physics.ground_normal_min)
-                .map(|hit| hit.normal)
+        .and_then(|(n, y)| (y - feet.y <= step_height + phys.skin_width).then_some(n))
+        .or_else(|| ray.and_then(|h| (h.normal.y >= phys.ground_normal_min).then_some(h.normal)));
+    let flags = ray
+        .map(|h| h.entity)
+        .or_else(|| base.map(|h| h.entity))
+        .and_then(|e| surfaces.get(e).ok())
+        .map_or(0, |f| f.0);
+    let slick = flags & 2 != 0 || terrain.slick;
+    p.grounded = normal.is_some() && (!m.airborne || p.velocity.y <= 0.001);
+    if launch {
+        crate::audio::emit(
+            &mut commands,
+            "fly_dtp_launch_plr",
+            crate::audio::SoundSource::attached(id),
+        );
+        m.dive = Some(Dive {
+            elapsed: 0.,
+            slide_remaining: None,
+            launch_height: feet.y,
         });
-    // Floor resolution can leave a small upward velocity on impact.
-    player.grounded = ground_normal.is_some() && (player.velocity.y <= 1e-3 || !mobility.airborne);
-    let surface_flags = support
-        .map(|hit| hit.entity)
-        .or_else(|| ground.map(|hit| hit.entity))
-        .and_then(|entity| surfaces.get(entity).ok())
-        .map_or(0, |surface| surface.0);
-    let slick = terrain.slick || surface_flags & 2 != 0;
-    let feet = transform.translation - Vec3::Y * player.height * 0.5;
-    if mobility.airborne && player.grounded && !launch_dive {
-        let height = (mobility.peak - feet.y).max(0.);
-        let impact_height = (mobility.fall_velocity.powi(2) / (2. * tuning.gravity)
-            + mobility.fall_origin
-            - feet.y)
-            .max(0.);
-        let diving = mobility.dive.is_some();
+        m.airborne = true;
+        m.peak = feet.y;
+        m.fall_speed = 0.;
+    } else if m.airborne && p.grounded {
+        let impact_height =
+            (m.fall_velocity.powi(2) / (2. * t.gravity) + m.fall_origin - feet.y).max(0.);
+        let diving = m.dive.is_some();
         let protected = definition
             .content
             .perks
             .iter()
-            .any(|perk| perk.fall_protection && perks.owned.contains(&perk.id));
-        let percent = crate::movement::physics::fall_percent(
-            impact_height,
-            diving,
-            protected,
-            surface_flags,
-            m,
-        );
-        landings.write(crate::movement::Landing {
-            owner: entity,
+            .any(|x| x.fall_protection && perks.owned.contains(&x.id));
+        let damage_percent = physics::fall_percent(impact_height, diving, protected, flags, cfg);
+        landings.write(Landing {
             position: feet,
-            height,
+            owner: id,
+            speed: m.fall_speed,
+            height: (m.peak - feet.y).max(0.),
             impact_height,
-            speed: mobility.fall_speed,
             diving,
-            damage_percent: percent,
+            damage_percent,
         });
-        let (impact_scale, recovery) =
-            crate::movement::physics::landing_response(impact_height, percent, slick);
-        player.velocity *= impact_scale;
-        mobility.landing_recovery = recovery;
-        mobility.airborne = false;
-        if diving {
-            mobility.dive.as_mut().unwrap().slide_remaining = Some(m.dive_slide);
+        let (factor, delay) = physics::landing_response(impact_height, damage_percent, slick);
+        p.velocity *= factor;
+        m.landing_recovery = delay;
+        m.airborne = false;
+        if let Some(d) = &mut m.dive {
+            d.slide_remaining = Some(cfg.dive_slide)
         }
     }
-    if launch_dive {
-        crate::audio::emit(
-            &mut commands,
-            "fly_dtp_launch_plr",
-            crate::audio::SoundSource::attached(entity),
-        );
-        mobility.dive = Some(crate::movement::Dive {
-            launch_height: feet.y,
-            elapsed: 0.,
-            slide_remaining: None,
-        });
-        mobility.airborne = true;
-        mobility.peak = feet.y;
-        mobility.fall_speed = 0.;
-    }
-    if mobility.busy() {
+    if m.busy() {
         *actions = TickActions {
             suspended: true,
             ..default()
         };
         input.use_held = false;
-        input.grenade_held = false;
         input.mine_held = false;
         input.tactical_held = false;
-        input.buildable = false;
+        input.grenade_held = false;
         input.drone = false;
+        input.buildable = false;
         input.staff_secondary = false;
     }
-    let target_eye = if downed {
-        definition.solo_revive.downed_eye
-    } else if stance_blocked {
-        if player.prone {
-            m.prone_eye
-        } else {
-            tuning.crouch_eye
-        }
-    } else if mobility.stance == crate::movement::Stance::Prone {
-        m.prone_eye
-    } else if mobility.stance == crate::movement::Stance::Crouched {
-        tuning.crouch_eye
-    } else {
-        tuning.eye_height
+    let target = match m.stance {
+        _ if down => solo.downed_eye,
+        _ if blocked && p.prone => cfg.prone_eye,
+        _ if blocked => t.crouch_eye,
+        Prone => cfg.prone_eye,
+        Crouched => t.crouch_eye,
+        Standing => t.eye_height,
     };
-    player.eye_height = mobility.stance_eye.update(
-        player.eye_height,
-        target_eye,
-        tuning.eye_height,
-        tuning.crouch_eye,
-        m.prone_eye,
+    p.eye_height = m.stance_eye.update(
+        p.eye_height,
+        target,
+        t.eye_height,
+        t.crouch_eye,
+        cfg.prone_eye,
         dt,
-        &m.stance,
+        &cfg.stance,
     );
-    let (duration_scale, speed_scale) = definition
-        .content
-        .perks
-        .iter()
-        .filter(|p| perks.owned.contains(&p.id))
-        .filter_map(|p| p.sprint.as_ref())
-        .fold((1_f32, 1_f32), |(duration, speed), p| {
-            (duration.max(p.duration_scale), speed.max(p.speed_scale))
-        });
-    let eligible = !downed
-        && !player.crouched
-        && !mobility.busy()
-        && drinking.is_none()
-        && !input.ads
-        && inventory.ads < 0.05
-        && matches!(
-            inventory.action,
-            crate::weapons::WeaponAction::Ready
-                | crate::weapons::WeaponAction::Reloading { .. }
-                | crate::weapons::WeaponAction::ShellReload { .. }
-        )
-        && !matches!(
-            inventory.signal,
-            crate::weapons::WeaponSignal::Fire
-                | crate::weapons::WeaponSignal::Rechamber
-                | crate::weapons::WeaponSignal::DryFire
-        )
-        && !actions.fire
-        && !actions.fire_held
-        && !actions.secondary_fire
-        && !actions.secondary_fire_held
-        && !actions.melee
-        && !actions.reload
-        && input.movement.y >= 105. / 127.;
-    let was_sprinting = sprint.sprinting;
-    if !was_sprinting
-        && !eligible
-        && settings.sprint_mode == crate::input::PressMode::Toggle
-        && !controls.state(crate::input::Action::Sprint).held
-    {
-        controls.clear_toggle(crate::input::Action::Sprint);
-        input.sprint = false;
+    let mut boost = 1f32;
+    let mut endurance = 1f32;
+    for perk in &definition.content.perks {
+        if let Some(s) = &perk.sprint
+            && perks.owned.contains(&perk.id)
+        {
+            boost = boost.max(s.speed_scale);
+            endurance = endurance.max(s.duration_scale)
+        }
     }
-    let weapon_sprint_scale = inventory
+    let firing = actions.fire
+        || actions.fire_held
+        || actions.secondary_fire
+        || actions.secondary_fire_held
+        || matches!(
+            gear.signal,
+            WeaponSignal::Fire | WeaponSignal::Rechamber | WeaponSignal::DryFire
+        );
+    let allowed = forward
+        && mobile
+        && gear.ads < 0.05
+        && drink.is_none()
+        && !(down
+            || p.crouched
+            || m.busy()
+            || input.ads
+            || firing
+            || actions.melee
+            || actions.reload);
+    let toggle = settings.sprint_mode == PressMode::Toggle;
+    let was = run.sprinting;
+    let clear = |controls: &mut Actions, input: &mut GameInput| {
+        controls.clear_toggle(Action::Sprint);
+        input.sprint = false
+    };
+    if toggle && !was && !allowed && !controls.state(Action::Sprint).held {
+        clear(&mut controls, &mut input)
+    }
+    let (duration, weight) = gear
         .definition(&definition.content.weapons)
-        .map_or(1., |weapon| weapon.mechanics.sprint_duration_scale);
-    sprint.update(
+        .map_or((1., 1.), |w| {
+            let v = w.mechanics.movement;
+            (
+                w.mechanics.sprint_duration_scale,
+                v[0] + (v[1] - v[0]) * gear.ads,
+            )
+        });
+    run.update(
         dt,
         input.sprint,
-        eligible,
-        jump_command,
-        tuning.sprint_seconds * duration_scale * weapon_sprint_scale,
-        tuning.sprint_minimum,
-        tuning.sprint_recovery_rate,
-        tuning.sprint_recovery_delay,
-        settings.sprint_mode == crate::input::PressMode::Hold,
+        allowed,
+        jumping,
+        t.sprint_seconds * endurance * duration,
+        t.sprint_minimum,
+        t.sprint_recovery_rate,
+        t.sprint_recovery_delay,
+        !toggle,
     );
-    if was_sprinting && !sprint.sprinting && settings.sprint_mode == crate::input::PressMode::Toggle
-    {
-        controls.clear_toggle(crate::input::Action::Sprint);
-        input.sprint = false;
+    actions.sprint = run.sprinting;
+    if toggle && was && !actions.sprint {
+        clear(&mut controls, &mut input)
     }
-    actions.sprint = sprint.sprinting;
-    let movement_scale = terrain.scale
-        * if denizen { 0.5 } else { 1. }
-        * scale.map_or(1., |scale| scale.0)
-        * inventory
-            .definition(&definition.content.weapons)
-            .map_or(1., |weapon| {
-                weapon.mechanics.movement[0]
-                    + (weapon.mechanics.movement[1] - weapon.mechanics.movement[0]) * inventory.ads
-            });
-    let speed = if downed {
-        definition.solo_revive.downed_speed
-    } else if let Some(scale) = mobility.stance_eye.speed_scale(
-        m.prone_speed / tuning.walk_speed,
-        tuning.crouch_speed / tuning.walk_speed,
-        &m.stance,
-    ) {
-        tuning.walk_speed * scale
-    } else if player.prone {
-        m.prone_speed
-    } else if player.crouched {
-        tuning.crouch_speed
-    } else if sprint.sprinting {
-        tuning.sprint_speed * speed_scale
-    } else {
-        tuning.walk_speed * speed_scale
-    } * movement_scale;
-    let jump_started = jump
-        && player.grounded
-        && !downed
-        && !player.prone
-        && !mobility.busy()
-        && mobility.jump_recovery == 0.
-        && !slick
-        && drinking.is_none();
-    let motion_grounded = player.grounded && !launch_dive && !jump_started;
-    let desired = tuning.physics.wish_velocity(
-        input.movement,
-        player.yaw,
-        if motion_grounded || downed {
-            speed
-        } else {
-            tuning.walk_speed
-                * speed_scale
-                * if player.prone || input.ads || inventory.ads > 0. {
-                    0.4
-                } else {
-                    1.
-                }
-        },
-        sprint.sprinting && motion_grounded,
-        motion_grounded,
-    );
-    if launch_dive {
-        player.velocity.y =
-            (2. * m.dive_jump_height * tuning.gravity).sqrt() * m.dive_launch_multiplier;
-    } else if let Some(dive) = mobility.dive
-        && feet.y >= dive.launch_height + m.dive_jump_height
+    let walking = t.walk_speed * boost;
+    let scale =
+        terrain.scale * if denizen { 0.5 } else { 1. } * modifier.map_or(1., |s| s.0) * weight;
+    let takeoff = jump
+        && p.grounded
+        && m.jump_recovery == 0.
+        && drink.is_none()
+        && !(down || p.prone || m.busy() || slick);
+    let grounded = p.grounded && !launch && !takeoff;
+    if launch {
+        p.velocity.y = (2. * cfg.dive_jump_height * t.gravity).sqrt() * cfg.dive_launch_multiplier
+    } else if let Some(d) = m.dive
+        && feet.y >= d.launch_height + cfg.dive_jump_height
     {
-        player.velocity.y = if dive.slide_remaining.is_none() && dive.elapsed < m.dive_apex_seconds
-        {
+        p.velocity.y = if d.slide_remaining.is_none() && d.elapsed < cfg.dive_apex_seconds {
             0.
         } else {
-            player.velocity.y.min(0.)
-        };
-    } else if jump_started {
+            p.velocity.y.min(0.)
+        }
+    } else if takeoff {
         commands.write_message(crate::environment::Footstep {
-            owner: entity,
             position: feet,
+            owner: id,
         });
-        sprint.on_takeoff();
-        inventory.jump_spread();
-        player.velocity.y = tuning.jump_speed;
-        mobility.jump_recovery = m.jump_recovery;
+        run.on_takeoff();
+        gear.jump_spread();
+        m.jump_recovery = cfg.jump_recovery;
+        p.velocity.y = t.jump_speed;
+
         #[cfg(feature = "dev-tools")]
         jumps.write(crate::movement::Jump {
-            owner: entity,
             position: feet,
-            velocity: player.velocity,
+            owner: id,
+            velocity: p.velocity,
         });
     }
-    if let Some(dive) = mobility.dive {
-        let dive_grounded = motion_grounded;
-        let friction_speed = if dive_grounded {
-            player.velocity.xz().length()
+    let mut v = p.velocity;
+    if let Some(d) = m.dive {
+        let speed = if grounded {
+            v.xz().length()
         } else {
-            player.velocity.length()
+            v.length()
         };
-        if friction_speed < 0.0254 {
-            player.velocity = Vec3::ZERO;
-        } else if dive_grounded && let Some(remaining) = dive.slide_remaining {
-            let fraction = 1. - remaining / m.dive_slide;
-            let retained = (friction_speed
-                - friction_speed.max(tuning.physics.stop_speed)
-                    * if slick { 1.5 } else { tuning.physics.friction }
-                    * fraction
-                    * dt)
-                .max(0.)
-                / friction_speed;
-            player.velocity *= retained;
+        if speed < 0.0254 {
+            v = Vec3::ZERO
+        } else if grounded && let Some(left) = d.slide_remaining {
+            let drag = if slick { 1.5 } else { phys.friction };
+            let loss = speed.max(phys.stop_speed) * drag * (1. - left / cfg.dive_slide) * dt;
+            v *= (speed - loss).max(0.) / speed
         }
-        let wish = tuning.physics.wish_velocity(
-            input.movement,
-            player.yaw,
-            tuning.walk_speed * speed_scale * 0.4,
-            false,
-            false,
-        );
-        let direction = wish.normalize_or_zero();
-        let wish_speed = wish.length();
-        let add = wish_speed - player.velocity.dot(direction);
-        if add > 0. {
-            let acceleration = tuning.physics.air_acceleration;
-            player.velocity +=
-                direction * add.min(dt * acceleration * wish_speed.max(tuning.physics.stop_speed));
+        let wish = phys.wish_velocity(input.movement, p.yaw, walking * 0.4, false, false);
+        let axis = wish.normalize_or_zero();
+        let goal = wish.length();
+        let gap = goal - v.dot(axis);
+        if gap > 0. {
+            v += axis * gap.min(dt * phys.air_acceleration * goal.max(phys.stop_speed))
         }
     } else {
-        let desired = if mobility.recovery > 0. {
+        let speed = match () {
+            _ if down => solo.downed_speed * scale,
+            _ if !grounded => {
+                walking
+                    * if p.prone || input.ads || gear.ads > 0. {
+                        0.4
+                    } else {
+                        1.
+                    }
+            }
+            _ => {
+                let transition = m.stance_eye.speed_scale(
+                    cfg.prone_speed / t.walk_speed,
+                    t.crouch_speed / t.walk_speed,
+                    &cfg.stance,
+                );
+                let base = match transition {
+                    Some(s) => t.walk_speed * s,
+                    None if p.prone => cfg.prone_speed,
+                    None if p.crouched => t.crouch_speed,
+                    None if run.sprinting => t.sprint_speed * boost,
+                    None => walking,
+                };
+                base * scale
+            }
+        };
+        let wish = if m.recovery > 0. {
             Vec3::ZERO
         } else {
-            desired
+            phys.wish_velocity(
+                input.movement,
+                p.yaw,
+                speed,
+                run.sprinting && grounded,
+                grounded,
+            )
         };
-        player.velocity = tuning.physics.velocity(
-            player.velocity,
-            desired,
-            ground_normal.filter(|_| motion_grounded),
-            player.prone || downed,
-            player.crouched,
+        v = phys.velocity(
+            v,
+            wish,
+            normal.filter(|_| grounded),
+            down || p.prone,
+            p.crouched,
             slick,
-            mobility.landing_recovery > 0.,
+            m.landing_recovery > 0.,
             dt,
         );
     }
-    if motion_grounded && let Some(normal) = ground_normal {
-        if mobility.dive.is_some() {
-            let normal_speed = player.velocity.dot(normal);
-            player.velocity -= normal * (normal_speed - normal_speed.abs() * 0.001);
+    if grounded && let Some(n) = normal {
+        if m.dive.is_none() {
+            v = physics::ground_velocity(v, n)
         } else {
-            player.velocity = crate::movement::physics::ground_velocity(player.velocity, normal);
+            let dot = v.dot(n);
+            v -= n * (dot - dot.abs() * 0.001)
         }
     }
-    if launch_dive || jump_started {
-        player.grounded = false;
-    }
-    let gravity_step = if !player.grounded || mobility.dive.is_some() || slick {
-        tuning.gravity * dt
-    } else {
+    p.grounded = grounded;
+    let gravity = if grounded && !slick && m.dive.is_none() {
         0.
+    } else {
+        t.gravity * dt
     };
-    mobility.fall_origin = feet.y;
-    mobility.fall_velocity = player.velocity.y;
-    let move_velocity = player.velocity - Vec3::Y * gravity_step * 0.5;
-    if !player.grounded {
-        if !mobility.airborne {
-            mobility.airborne = true;
-            mobility.peak = feet.y;
-            mobility.fall_speed = 0.;
+    m.fall_origin = feet.y;
+    m.fall_velocity = v.y;
+    if !grounded {
+        if !m.airborne {
+            m.airborne = true;
+            m.peak = feet.y;
+            m.fall_speed = 0.
         }
-        mobility.peak = mobility.peak.max(feet.y);
-        mobility.fall_speed = mobility.fall_speed.max(gravity_step - player.velocity.y);
+        m.peak = feet.y.max(m.peak);
+        m.fall_speed = m.fall_speed.max(gravity - v.y)
     }
-    let motion = crate::movement::physics::move_and_slide(
+    let midpoint = v - Vec3::Y * (gravity * 0.5);
+    let shape = MotionShape {
+        grounded,
+        collider,
+        radius: t.radius,
+        step_height,
+    };
+    let motion = physics::move_and_slide(
         &slide,
-        &slide.spatial_query,
-        MotionShape {
-            collider: &collider,
-            radius: tuning.radius,
-            step_height,
-            grounded: player.grounded,
-        },
-        transform.translation,
-        move_velocity,
+        query,
+        shape,
+        pose.translation,
+        midpoint,
         time.delta(),
         &filter,
-        &tuning.physics,
+        phys,
     );
-    let result = motion.slide;
-    let step_scale = if player.grounded {
-        mobility.step_adjustment = motion.step_adjustment;
-        tuning.physics.step_scale(
-            motion.step_adjustment,
-            result.position.y - transform.translation.y,
-            step_height,
-        )
+    let next = motion.slide.position;
+    v = motion.slide.projected_velocity;
+    if (v.y - midpoint.y).abs() < 1e-5 {
+        v.y -= gravity * 0.5
+    }
+    if grounded {
+        m.step_adjustment = motion.step_adjustment;
+        v *= phys.step_scale(m.step_adjustment, next.y - pose.translation.y, step_height)
+    }
+    if next.y < -100. {
+        m.airborne = false;
+        m.dive = None;
+        p.velocity = Vec3::ZERO;
+        pose.translation = Vec3::from_array(definition.spawn) + Vec3::Y * (0.5 * p.height)
     } else {
-        1.
-    };
-    transform.translation = result.position;
-    player.velocity = result.projected_velocity;
-    if (player.velocity.y - move_velocity.y).abs() < 0.00001 {
-        player.velocity.y -= gravity_step * 0.5;
+        pose.translation = next;
+        p.velocity = v
     }
-    player.velocity *= step_scale;
-
-    if transform.translation.y < -100. {
-        transform.translation =
-            Vec3::from_array(definition.spawn) + Vec3::Y * (player.height * 0.5);
-        player.velocity = Vec3::ZERO;
-        mobility.airborne = false;
-        mobility.dive = None;
-    }
-}
-
-pub struct MotionShape<'a> {
-    pub collider: &'a Collider,
-    pub radius: f32,
-    pub step_height: f32,
-    pub grounded: bool,
-}
-pub fn slide_character(
-    slide: &MoveAndSlide,
-    query: &SpatialQuery,
-    motor: MotionShape<'_>,
-    start: Vec3,
-    velocity: Vec3,
-    delta: std::time::Duration,
-    filter: &SpatialQueryFilter,
-) -> MoveAndSlideOutput {
-    crate::movement::physics::move_and_slide(
-        slide,
-        query,
-        motor,
-        start,
-        velocity,
-        delta,
-        filter,
-        &default(),
-    )
-    .slide
 }

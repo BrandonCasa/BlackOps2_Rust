@@ -6,9 +6,9 @@ use crate::{
     player::Player,
 };
 use bevy::prelude::*;
-use serde::Deserialize;
+use serde_json::json;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub struct HealthProfile {
     pub maximum: u32,
     pub regular_delay: f32,
@@ -23,82 +23,156 @@ pub struct HealthProfile {
     pub immunity_critical_repeat: f32,
     pub feedback_seconds: f32,
 }
+
 #[derive(Component)]
 pub struct Recovery {
     pub age: f32,
     pub immunity: f32,
     pub critical: bool,
     pub feedback: f32,
-    just_hurt: bool,
-    step: f32,
-    last_immune_ratio: f32,
-    ignored_attacker: Option<(Entity, f32)>,
+    skip: bool,
+    credit: f32,
+    baseline: f32,
+    swipe: Option<(Entity, f32)>,
 }
+
 impl Default for Recovery {
     fn default() -> Self {
         Self {
+            skip: false,
+            credit: 0.,
+            baseline: 1.,
+            swipe: None,
             age: 0.,
             immunity: 0.,
-            critical: false,
             feedback: 0.,
-            just_hurt: false,
-            step: 0.,
-            last_immune_ratio: 1.,
-            ignored_attacker: None,
+            critical: false,
         }
     }
 }
-impl Recovery {
-    fn finish_healing(&mut self) {
-        self.critical = false;
-        self.last_immune_ratio = 1.;
-        self.step = 0.;
-    }
 
+impl Recovery {
     pub(crate) fn accepts_swipe(&mut self, attacker: Entity) -> bool {
-        if self
-            .ignored_attacker
-            .is_some_and(|(ignored, _)| ignored == attacker)
-        {
+        if matches!(self.swipe,Some((id,_)) if id==attacker) {
             return false;
         }
-        self.ignored_attacker = Some((attacker, 0.4));
+        self.swipe = Some((attacker, 0.4));
         true
     }
-
     pub fn hit(&mut self, before: u32, after: u32, maximum: u32, profile: &HealthProfile) {
-        let ratio = after as f32 / maximum as f32;
-        let entered = !self.critical && ratio <= profile.critical_ratio;
-        self.critical |= ratio <= profile.critical_ratio;
+        let max = maximum as f32;
+        let fraction = after as f32 / max;
+        let old = self.critical;
+        self.critical = old || fraction <= profile.critical_ratio;
+        self.skip = true;
+        self.credit = 0.;
         self.age = 0.;
-        self.step = 0.;
-        self.just_hurt = true;
-        self.feedback = ((before - after) as f32 / maximum as f32).clamp(0., 1.);
-        if after <= 1 || self.last_immune_ratio - ratio > profile.worthy_damage_ratio {
-            self.immunity = if entered {
-                profile.immunity_critical_enter
-            } else if self.critical {
-                profile.immunity_critical_repeat
+        self.feedback = ((before - after) as f32 / max).clamp(0., 1.);
+        if after > 1 && self.baseline - fraction <= profile.worthy_damage_ratio {
+            return;
+        }
+        self.baseline = fraction;
+        self.immunity = match (old, self.critical) {
+            (_, false) => profile.immunity_regular,
+            (true, true) => profile.immunity_critical_repeat,
+            _ => profile.immunity_critical_enter,
+        };
+    }
+    fn advance(
+        &mut self,
+        dt: f32,
+        h: &mut Vitality,
+        p: &HealthProfile,
+        id: Entity,
+        log: &mut HealthEvidence,
+    ) {
+        if h.state() != LifeState::Standing || std::mem::take(&mut self.skip) {
+            return;
+        }
+        self.age += dt;
+        self.immunity = (self.immunity - dt).max(0.);
+        self.swipe = self
+            .swipe
+            .and_then(|(e, t)| (t - dt > 1e-6).then_some((e, t - dt)));
+        let max = h.maximum();
+        if h.current() != Some(max) {
+            let interval = p.critical_step_seconds;
+            self.credit += dt;
+            let count = ((self.credit + 1e-6) / interval) as u32;
+            self.credit = (self.credit - count as f32 * interval).max(0.);
+            let (delay, scale) = if self.critical {
+                (p.critical_delay, p.critical_step_fraction)
             } else {
-                profile.immunity_regular
+                (p.regular_delay, p.regular_step_fraction)
             };
-            self.last_immune_ratio = ratio;
+            for left in (0..count).rev() {
+                let stamp = self.age - self.credit - left as f32 * interval;
+                let due = if self.critical {
+                    stamp > delay + 1e-4
+                } else {
+                    stamp + 1e-4 >= delay
+                };
+                for floor in [true, false] {
+                    let before = h.current().unwrap_or_default();
+                    if !(if floor { before == 1 } else { due }) {
+                        continue;
+                    }
+                    let amount = if floor {
+                        1
+                    } else {
+                        (scale * max as f32) as u32
+                    };
+                    if !h.regenerate(amount.max(1)).is_ok_and(|n| n > 0) {
+                        continue;
+                    }
+                    if floor {
+                        self.baseline = 2. / max as f32
+                    }
+                    if log.heals.len() < 128 {
+                        let mut row = json!({
+                            "target": id.to_bits(),
+                            "since_hit": self.age,
+                            "state": format!("{:?}",h.state()),
+                            "critical": self.critical,
+                            "before": before,
+                            "after": h.current()
+                        });
+                        if floor {
+                            row["kind"] = json!("damage_floor")
+                        } else {
+                            row["delay"] = json!(delay)
+                        }
+                        log.heals.push(row)
+                    }
+                }
+                if h.current() == Some(max) {
+                    break;
+                }
+            }
+        }
+        if h.current() == Some(max) {
+            self.baseline = 1.;
+            self.credit = 0.;
+            self.critical = false
         }
     }
 }
-#[derive(Message, Clone)]
+
+#[derive(Clone, Message)]
 pub struct PlayerDamage {
     pub impact: crate::damage::Impact,
     pub before: u32,
     pub after: u32,
     pub terminal: bool,
 }
-#[derive(Message, Clone)]
+
+#[derive(Clone, Message)]
 pub struct PlayerDeath {
     pub target: Entity,
     pub attacker: Entity,
 }
-#[derive(Resource, Default)]
+
+#[derive(Default, Resource)]
 pub struct HealthEvidence {
     pub nonterminal_hits: u32,
     pub immunity_rejections: u32,
@@ -108,122 +182,79 @@ pub struct HealthEvidence {
     pub hits: Vec<serde_json::Value>,
     pub heals: Vec<serde_json::Value>,
 }
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+
+#[derive(Debug, Hash, Copy, Clone, PartialEq, Eq, SystemSet)]
 pub(crate) struct HealthUpdate;
 pub struct PlayerHealthPlugin;
+
 impl Plugin for PlayerHealthPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            crate::session::SessionTeardown,
-            (
-                crate::session::clear::<PlayerDamage>,
-                crate::session::clear::<PlayerDeath>,
-            ),
-        );
-        app.add_message::<PlayerDamage>()
+        use crate::session::{SessionTeardown, clear};
+        app.init_resource::<HealthEvidence>()
+            .add_message::<PlayerDamage>()
             .add_message::<PlayerDeath>()
-            .init_resource::<HealthEvidence>()
+            .add_systems(
+                SessionTeardown,
+                (clear::<PlayerDeath>, clear::<PlayerDamage>),
+            )
             .add_systems(
                 FixedUpdate,
-                (feedback, regenerate, terminal)
+                (report, regenerate)
                     .chain()
-                    .in_set(GameStep::PlayerLife)
                     .in_set(HealthUpdate)
+                    .in_set(GameStep::PlayerLife)
                     .run_if(in_state(GameState::Playing)),
             );
     }
 }
-fn feedback(
-    mut events: MessageReader<PlayerDamage>,
-    recoveries: Query<&Recovery>,
-    mut evidence: ResMut<HealthEvidence>,
+
+fn report(
+    mut hits: MessageReader<PlayerDamage>,
+    mut deaths: MessageReader<PlayerDeath>,
+    mut next: ResMut<NextState<GameState>>,
+    mut log: ResMut<HealthEvidence>,
+    states: Query<&Recovery>,
 ) {
-    for damage in events.read() {
-        evidence.feedback_events += 1;
-        if !damage.terminal {
-            evidence.nonterminal_hits += 1;
+    for d in hits.read() {
+        log.feedback_events += 1;
+        log.nonterminal_hits += u32::from(!d.terminal);
+        if log.hits.len() >= 128 {
+            continue;
         }
-        if evidence.hits.len() < 128 {
-            evidence.hits.push(serde_json::json!({"target":damage.impact.target.to_bits(),
-                "attacker":damage.impact.attacker.to_bits(),"source":damage.impact.source.id(),
-                "damage":damage.impact.amount,"before":damage.before,"after":damage.after,"terminal":damage.terminal,
-                "immunity_seconds":recoveries.get(damage.impact.target).ok().map(|r|r.immunity),
-                "critical":recoveries.get(damage.impact.target).ok().map(|r|r.critical)}));
-        }
+        let i = &d.impact;
+        let state = states.get(i.target).ok();
+        log.hits.push(json!({
+            "damage": i.amount,
+            "source": i.source.id(),
+            "target": i.target.to_bits(),
+            "attacker": i.attacker.to_bits(),
+            "before": d.before,
+            "after": d.after,
+            "terminal": d.terminal,
+            "critical": state.map(|s|s.critical),
+            "immunity_seconds": state.map(|s|s.immunity)
+        }));
+    }
+    for _ in deaths.read() {
+        log.death_events += 1;
+        next.set(GameState::GameOver)
     }
 }
+
 fn regenerate(
-    time: Res<Time<Fixed>>,
-    definition: Res<GameDefinition>,
-    mut players: Query<(Entity, &mut Vitality, &mut Recovery), With<Player>>,
-    mut evidence: ResMut<HealthEvidence>,
+    clock: Res<Time<Fixed>>,
+    game: Res<GameDefinition>,
+    mut log: ResMut<HealthEvidence>,
+    mut q: Query<(Entity, &mut Recovery, &mut Vitality), With<Player>>,
 ) {
-    let profile = &definition.player_health;
-    for (entity, mut health, mut recovery) in &mut players {
-        if health.state() != LifeState::Standing {
-            continue;
-        }
-        if recovery.just_hurt {
-            recovery.just_hurt = false;
-            continue;
-        }
-        let dt = time.delta_secs();
-        recovery.age += dt;
-        recovery.immunity = (recovery.immunity - dt).max(0.);
-        if let Some((_, remaining)) = &mut recovery.ignored_attacker {
-            *remaining -= dt;
-            if *remaining <= 0.000001 {
-                recovery.ignored_attacker = None;
-            }
-        }
-        if health.current() == Some(health.maximum()) {
-            recovery.finish_healing();
-            continue;
-        }
-        recovery.step += dt;
-        let polls = ((recovery.step + 0.000001) / profile.critical_step_seconds) as u32;
-        recovery.step = (recovery.step - polls as f32 * profile.critical_step_seconds).max(0.);
-        for poll in 0..polls {
-            let age = recovery.age
-                - recovery.step
-                - (polls - poll - 1) as f32 * profile.critical_step_seconds;
-            if health.current() == Some(1) {
-                if health.regenerate(1).is_ok_and(|healed| healed > 0) {
-                    recovery.last_immune_ratio = 2. / health.maximum() as f32;
-                    if evidence.heals.len() < 128 {
-                        evidence.heals.push(serde_json::json!({"target":entity.to_bits(),"before":1,"after":health.current(),
-                        "since_hit":recovery.age,"critical":recovery.critical,"kind":"damage_floor","state":format!("{:?}",health.state())}));
-                    }
-                }
-            }
-            let delay = if recovery.critical {
-                profile.critical_delay
-            } else {
-                profile.regular_delay
-            };
-            // Five seconds of 60 Hz steps can accumulate over 10 µs of error.
-            // Regular healing includes its boundary, critical healing excludes it.
-            const DELAY_EPSILON: f32 = 0.0001;
-            if age + DELAY_EPSILON < delay || (recovery.critical && age <= delay + DELAY_EPSILON) {
-                continue;
-            }
-            let before = health.current().unwrap_or(0);
-            let amount = if recovery.critical {
-                ((health.maximum() as f32 * profile.critical_step_fraction) as u32).max(1)
-            } else {
-                ((health.maximum() as f32 * profile.regular_step_fraction) as u32).max(1)
-            };
-            if health.regenerate(amount).is_ok_and(|healed| healed > 0)
-                && evidence.heals.len() < 128
-            {
-                evidence.heals.push(serde_json::json!({"target":entity.to_bits(),"before":before,"after":health.current(),
-                "since_hit":recovery.age,"critical":recovery.critical,"delay":delay,"state":format!("{:?}",health.state())}));
-            }
-            if health.current() == Some(health.maximum()) {
-                recovery.finish_healing();
-                break;
-            }
-        }
+    for (id, mut r, mut h) in &mut q {
+        r.advance(
+            clock.delta_secs(),
+            &mut h,
+            &game.player_health,
+            id,
+            &mut log,
+        )
     }
 }
 
@@ -281,16 +312,5 @@ fn regeneration_respects_regular_and_critical_delay_boundaries_at_60_hz() {
                 "tick {tick}"
             );
         }
-    }
-}
-
-fn terminal(
-    mut events: MessageReader<PlayerDeath>,
-    mut next: ResMut<NextState<GameState>>,
-    mut evidence: ResMut<HealthEvidence>,
-) {
-    for _ in events.read() {
-        evidence.death_events += 1;
-        next.set(GameState::GameOver);
     }
 }

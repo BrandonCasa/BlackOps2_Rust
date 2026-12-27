@@ -1,6 +1,13 @@
-use crate::{GameState, assets::GameDefinition, gameplay::GameStep, player::Player};
+use crate::{
+    GameState,
+    assets::GameDefinition,
+    gameplay::GameStep,
+    life::{LifeState, Vitality},
+    player::{Player, move_player},
+};
 use avian3d::prelude::*;
 use bevy::prelude::*;
+use serde::Deserialize;
 pub mod brushes;
 pub mod digging;
 pub mod hazards;
@@ -8,39 +15,277 @@ pub mod parts;
 pub mod support;
 pub mod triggers;
 pub mod weather;
-#[derive(Clone, Default, serde::Deserialize)]
+
+#[derive(Deserialize, Default, Clone)]
 #[serde(default)]
 pub struct EnvironmentDefinition {
-    pub mud: Option<MudDefinition>,
     pub triggers: Vec<triggers::TriggerDefinition>,
-    pub brush_entities: Vec<brushes::BrushDefinition>,
     pub ownership: Vec<support::OwnershipDefinition>,
+    pub mud: Option<MudDefinition>,
     pub digging: Option<digging::DigDefinition>,
+    pub brush_entities: Vec<brushes::BrushDefinition>,
     pub parts: Vec<parts::PartDefinition>,
     pub crafting_benches: Vec<crate::crafting::BenchDefinition>,
 }
-#[derive(Clone, serde::Deserialize)]
-pub struct MudDefinition {
-    pub scale: f32,
-    pub stamin_scale: f32,
-    pub step: f32,
-    pub stamin_step: f32,
-    #[serde(deserialize_with = "mud_interval")]
-    pub interval: f32,
-    pub volumes: Vec<VolumeDefinition>,
+
+#[derive(Deserialize, Clone)]
+pub struct VolumeDefinition {
+    pub id: String,
+    pub position: [f32; 3],
+    pub vertices: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub contents: u32,
+    #[serde(default)]
+    pub surface_flags: Vec<u32>,
 }
 
-const MUD_CLOCK_EPSILON: f32 = 1e-6;
-
-fn mud_interval<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
-    let interval: f32 = serde::Deserialize::deserialize(deserializer)?;
-    // The stepping loop must stop when the motion clock reaches zero.
-    if !interval.is_finite() || interval <= MUD_CLOCK_EPSILON {
-        return Err(serde::de::Error::custom(
+impl VolumeDefinition {
+    fn hull(&self) -> Option<Collider> {
+        let points: Vec<Vec3> = self.vertices.iter().copied().map(Vec3::from).collect();
+        Collider::convex_hull(&points)
+    }
+}
+const EPS: f32 = 1e-6;
+fn period<'a, D: serde::Deserializer<'a>>(d: D) -> Result<f32, D::Error> {
+    let dt = f32::deserialize(d)?;
+    if dt > EPS && dt.is_finite() {
+        Ok(dt)
+    } else {
+        Err(serde::de::Error::custom(
             "mud interval must exceed the clock tolerance",
+        ))
+    }
+}
+
+#[derive(Deserialize, Clone)]
+pub struct MudDefinition {
+    pub step: f32,
+    pub scale: f32,
+    pub stamin_step: f32,
+    pub stamin_scale: f32,
+    pub volumes: Vec<VolumeDefinition>,
+    #[serde(deserialize_with = "period")]
+    pub interval: f32,
+}
+
+#[derive(Component)]
+#[require(Sensor)]
+pub(crate) struct SceneSensor;
+pub(crate) type SceneSensors<'w, 's> = Query<'w, 's, Entity, With<SceneSensor>>;
+pub const MONSTER_CLIP_LAYER: u32 = 64;
+pub const PLAYER_INGRESS_LAYER: u32 = 4;
+pub fn solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQueryFilter {
+    SpatialQueryFilter::from_mask(LayerMask::DEFAULT).with_excluded_entities(excluded)
+}
+pub fn player_solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQueryFilter {
+    SpatialQueryFilter::from_mask(PLAYER_INGRESS_LAYER | 1).with_excluded_entities(excluded)
+}
+pub fn actor_solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQueryFilter {
+    SpatialQueryFilter::from_mask(MONSTER_CLIP_LAYER | 1).with_excluded_entities(excluded)
+}
+
+#[derive(Message)]
+pub struct Footstep {
+    pub owner: Entity,
+    pub position: Vec3,
+}
+
+#[derive(Component)]
+pub struct MudVolume;
+#[derive(Component)]
+pub struct TerrainMotion {
+    pub muddy: bool,
+    pub slick: bool,
+    pub scale: f32,
+    pub clock: f32,
+}
+
+impl Default for TerrainMotion {
+    fn default() -> Self {
+        Self {
+            scale: 1.,
+            clock: 0.,
+            muddy: false,
+            slick: false,
+        }
+    }
+}
+pub struct EnvironmentPlugin;
+impl Plugin for EnvironmentPlugin {
+    fn build(&self, a: &mut App) {
+        use crate::{
+            maps::origins_only,
+            session::{SessionSetup, SessionTeardown, clear, reset},
+        };
+        let enter = OnEnter(GameState::StartingSession);
+        a.add_systems(
+            SessionTeardown,
+            (
+                triggers::reset,
+                clear::<Footstep>,
+                clear::<support::EnvironmentalHit>,
+                clear::<digging::DigWeaponShared>,
+            ),
+        )
+        .add_systems(
+            enter.clone(),
+            (
+                weather::reset.run_if(origins_only),
+                reset::<parts::Parts>,
+                reset::<digging::Digging>,
+                reset::<support::EnvironmentEvidence>,
+            )
+                .in_set(SessionSetup::Prepare),
+        );
+        triggers::register(a);
+        a.init_resource::<parts::Parts>()
+            .add_message::<Footstep>()
+            .add_plugins(support::SupportPlugin)
+            .register_required_components::<Player, hazards::BoundaryMonitor>()
+            .add_systems(
+                enter,
+                (
+                    triggers::spawn,
+                    mud_sensors,
+                    hazards::spawn.run_if(origins_only),
+                )
+                    .in_set(SessionSetup::World),
+            )
+            .add_systems(
+                FixedUpdate,
+                (
+                    (hazards::boundaries, hazards::damage)
+                        .in_set(GameStep::Combat)
+                        .run_if(origins_only),
+                    (slow.before(move_player), footfalls.after(move_player))
+                        .in_set(GameStep::Movement),
+                )
+                    .run_if(in_state(GameState::Playing)),
+            );
+        if crate::maps::is_origins(a) {
+            a.add_plugins((weather::WeatherPlugin, digging::DiggingPlugin));
+        } else {
+            a.init_resource::<digging::Digging>()
+                .init_resource::<weather::Weather>()
+                .add_message::<digging::DigWeaponShared>();
+        }
+    }
+}
+
+fn mud_sensors(mut c: Commands, g: Res<GameDefinition>, existing: Query<(), With<MudVolume>>) {
+    let Some(m) = &g.environment.mud else { return };
+    if !existing.is_empty() {
+        return;
+    }
+    for v in &m.volumes {
+        let Some(shape) = v.hull() else { continue };
+        c.spawn((
+            crate::gameplay::SessionEntity,
+            MudVolume,
+            Sensor,
+            Name::new(v.id.clone()),
+            shape,
+            Transform::from_translation(v.position.into()),
+            CollisionLayers::new(2u32, LayerMask::NONE),
         ));
     }
-    Ok(interval)
+}
+pub(crate) fn slow(
+    g: Res<GameDefinition>,
+    clock: Res<Time<Fixed>>,
+    space: SpatialQuery,
+    mud: Query<(), With<MudVolume>>,
+    mut people: Query<
+        (
+            &Transform,
+            &Collider,
+            &crate::solo_revive::PerkInventory,
+            &Vitality,
+            &mut TerrainMotion,
+        ),
+        With<Player>,
+    >,
+) {
+    let Some(m) = &g.environment.mud else { return };
+    let mask = SpatialQueryFilter::from_mask(2u32);
+    for (t, col, perks, h, mut motion) in &mut people {
+        motion.muddy = matches!(h.state(), LifeState::Standing | LifeState::Downed)
+            && space
+                .shape_intersections(col, t.translation, Quat::IDENTITY, &mask)
+                .into_iter()
+                .any(|e| mud.contains(e));
+        motion.clock += clock.delta_secs();
+        if motion.clock + EPS < m.interval {
+            continue;
+        }
+        let (goal, step) = if !motion.muddy {
+            (1., 1.)
+        } else if g
+            .content
+            .perks
+            .iter()
+            .any(|p| p.sprint.is_some() && perks.owned.contains(&p.id))
+        {
+            (m.stamin_scale, m.stamin_step)
+        } else {
+            (m.scale, m.step)
+        };
+        while motion.clock + EPS >= m.interval {
+            motion.clock = (motion.clock - m.interval).max(0.);
+            if motion.scale != goal {
+                motion.scale = if motion.scale > goal + step {
+                    motion.scale - step
+                } else {
+                    goal
+                };
+            }
+        }
+    }
+}
+
+fn footfalls(
+    g: Res<GameDefinition>,
+    clock: Res<Time<Fixed>>,
+    hands: crate::presentation::offhand::Inventories,
+    mut falls: MessageReader<crate::movement::Landing>,
+    mut steps: MessageWriter<Footstep>,
+    mut people: Query<(
+        Entity,
+        &Player,
+        &Transform,
+        &Vitality,
+        &crate::movement::SprintState,
+        &crate::movement::Mobility,
+        &crate::weapons::WeaponInventory,
+        &mut crate::movement::MotionFeedback,
+    )>,
+) {
+    for fall in falls.read() {
+        if let Ok((.., mut motion)) = people.get_mut(fall.owner) {
+            motion.land(fall);
+        }
+    }
+    let weapons = &g.content.weapons;
+    for (owner, p, t, h, s, m, w, mut motion) in &mut people {
+        let hand = hands
+            .get(owner)
+            .ok()
+            .and_then(|(_, a, b, c, d)| crate::presentation::offhand::selection(a, b, c, d, &g));
+        let (weapon, ads) = match hand {
+            Some(sel) => (weapons.iter().find(|x| x.id == sel.weapon), 0.),
+            None => (w.definition(weapons), w.ads),
+        };
+        let Some(weapon) = weapon else { continue };
+        let speed = g.tuning.walk_speed / crate::assets::SOURCE_UNIT_METERS;
+        if motion.advance(p, s, m, w, weapon, ads, speed, clock.delta_secs())
+            && h.state() == LifeState::Standing
+        {
+            steps.write(Footstep {
+                owner,
+                position: t.translation - Vec3::Y * p.height * 0.5,
+            });
+        }
+    }
 }
 
 #[test]
@@ -55,268 +300,4 @@ fn invalid_mud_intervals_fail_before_the_first_movement_tick() {
         assert!(read(interval).is_err());
     }
     assert_eq!(read(0.1).unwrap().interval, 0.1);
-}
-
-#[derive(Clone, serde::Deserialize)]
-pub struct VolumeDefinition {
-    pub id: String,
-    pub position: [f32; 3],
-    pub vertices: Vec<[f32; 3]>,
-    #[serde(default)]
-    pub contents: u32,
-    #[serde(default)]
-    pub surface_flags: Vec<u32>,
-}
-/// Avian casts include sensors. Skip authored triggers in movement queries
-/// without changing the layers used by scripts or the game's own sensors.
-#[derive(Component)]
-#[require(Sensor)]
-pub(crate) struct SceneSensor;
-
-pub(crate) type SceneSensors<'w, 's> = Query<'w, 's, Entity, With<SceneSensor>>;
-
-pub fn solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQueryFilter {
-    SpatialQueryFilter::from_mask(LayerMask::DEFAULT).with_excluded_entities(excluded)
-}
-pub const PLAYER_INGRESS_LAYER: u32 = 4;
-pub const MONSTER_CLIP_LAYER: u32 = 64;
-pub fn actor_solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQueryFilter {
-    SpatialQueryFilter::from_mask(1u32 | MONSTER_CLIP_LAYER).with_excluded_entities(excluded)
-}
-pub fn player_solids(excluded: impl IntoIterator<Item = Entity>) -> SpatialQueryFilter {
-    SpatialQueryFilter::from_mask(1u32 | PLAYER_INGRESS_LAYER).with_excluded_entities(excluded)
-}
-#[derive(Component)]
-pub struct MudVolume;
-#[derive(Message)]
-pub struct Footstep {
-    pub owner: Entity,
-    pub position: Vec3,
-}
-#[derive(Component)]
-pub struct TerrainMotion {
-    pub muddy: bool,
-    pub slick: bool,
-    pub scale: f32,
-    pub clock: f32,
-}
-impl Default for TerrainMotion {
-    fn default() -> Self {
-        Self {
-            muddy: false,
-            slick: false,
-            scale: 1.,
-            clock: 0.,
-        }
-    }
-}
-pub struct EnvironmentPlugin;
-impl Plugin for EnvironmentPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_systems(
-            crate::session::SessionTeardown,
-            (
-                triggers::reset,
-                crate::session::clear::<Footstep>,
-                crate::session::clear::<support::EnvironmentalHit>,
-                crate::session::clear::<digging::DigWeaponShared>,
-            ),
-        );
-        app.add_systems(
-            OnEnter(crate::GameState::StartingSession),
-            (
-                weather::reset.run_if(crate::maps::origins_only),
-                crate::session::reset::<parts::Parts>,
-                crate::session::reset::<digging::Digging>,
-                crate::session::reset::<support::EnvironmentEvidence>,
-            )
-                .in_set(crate::session::SessionSetup::Prepare),
-        );
-        triggers::register(app);
-        app.add_message::<Footstep>()
-            .add_plugins(support::SupportPlugin)
-            .init_resource::<parts::Parts>()
-            .register_required_components::<Player, hazards::BoundaryMonitor>()
-            .add_systems(
-                OnEnter(GameState::StartingSession),
-                (
-                    triggers::spawn,
-                    spawn,
-                    hazards::spawn.run_if(crate::maps::origins_only),
-                )
-                    .in_set(crate::session::SessionSetup::World),
-            )
-            .add_systems(
-                FixedUpdate,
-                (hazards::boundaries, hazards::damage)
-                    .run_if(crate::maps::origins_only)
-                    .in_set(GameStep::Combat)
-                    .run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(
-                FixedUpdate,
-                feedback
-                    .in_set(GameStep::Movement)
-                    .after(crate::player::move_player)
-                    .run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(
-                FixedUpdate,
-                slow.in_set(GameStep::Movement)
-                    .before(crate::player::move_player)
-                    .run_if(in_state(GameState::Playing)),
-            );
-        if crate::maps::is_origins(app) {
-            app.add_plugins((weather::WeatherPlugin, digging::DiggingPlugin));
-        } else {
-            app.init_resource::<weather::Weather>()
-                .init_resource::<digging::Digging>()
-                .add_message::<digging::DigWeaponShared>();
-        }
-    }
-}
-fn spawn(mut commands: Commands, game: Res<GameDefinition>, existing: Query<(), With<MudVolume>>) {
-    if !existing.is_empty() {
-        return;
-    }
-    if let Some(mud) = &game.environment.mud {
-        for volume in &mud.volumes {
-            if let Some(shape) = Collider::convex_hull(
-                &volume
-                    .vertices
-                    .iter()
-                    .copied()
-                    .map(Vec3::from_array)
-                    .collect::<Vec<_>>(),
-            ) {
-                commands.spawn((
-                    MudVolume,
-                    crate::gameplay::SessionEntity,
-                    shape,
-                    Sensor,
-                    CollisionLayers::new(2u32, LayerMask::NONE),
-                    Transform::from_translation(Vec3::from_array(volume.position)),
-                    Name::new(volume.id.clone()),
-                ));
-            }
-        }
-    }
-}
-pub(crate) fn slow(
-    game: Res<GameDefinition>,
-    time: Res<Time<Fixed>>,
-    query: SpatialQuery,
-    volumes: Query<(), With<MudVolume>>,
-    mut players: Query<
-        (
-            &Transform,
-            &Collider,
-            &crate::solo_revive::PerkInventory,
-            &crate::life::Vitality,
-            &mut TerrainMotion,
-        ),
-        With<Player>,
-    >,
-) {
-    let Some(mud) = &game.environment.mud else {
-        return;
-    };
-    for (pose, shape, owned, health, mut motion) in &mut players {
-        let touching = query.shape_intersections(
-            shape,
-            pose.translation,
-            Quat::IDENTITY,
-            &SpatialQueryFilter::from_mask(2u32),
-        );
-        let muddy = touching.iter().any(|entity| volumes.contains(*entity))
-            && matches!(
-                health.state(),
-                crate::life::LifeState::Standing | crate::life::LifeState::Downed
-            );
-        motion.muddy = muddy;
-        motion.clock += time.delta_secs();
-        while motion.clock + MUD_CLOCK_EPSILON >= mud.interval {
-            motion.clock = (motion.clock - mud.interval).max(0.);
-            let stamin = game
-                .content
-                .perks
-                .iter()
-                .any(|p| p.sprint.is_some() && owned.owned.contains(&p.id));
-            let (target, step) = if !muddy {
-                (1., 1.)
-            } else if stamin {
-                (mud.stamin_scale, mud.stamin_step)
-            } else {
-                (mud.scale, mud.step)
-            };
-            if motion.scale != target {
-                motion.scale = if motion.scale > target + step {
-                    motion.scale - step
-                } else {
-                    target
-                };
-            }
-        }
-    }
-}
-
-fn feedback(
-    game: Res<GameDefinition>,
-    time: Res<Time<Fixed>>,
-    mut players: Query<(
-        Entity,
-        &Player,
-        &Transform,
-        &crate::life::Vitality,
-        &crate::movement::SprintState,
-        &crate::movement::Mobility,
-        &crate::weapons::WeaponInventory,
-        &mut crate::movement::MotionFeedback,
-    )>,
-    mut steps: MessageWriter<Footstep>,
-    mut landings: MessageReader<crate::movement::Landing>,
-    hands: crate::presentation::offhand::Inventories,
-) {
-    for landing in landings.read() {
-        if let Ok((.., mut motion)) = players.get_mut(landing.owner) {
-            motion.land(landing);
-        }
-    }
-    for (owner, player, pose, health, sprint, mobility, inventory, mut motion) in &mut players {
-        let selected = hands
-            .get(owner)
-            .ok()
-            .and_then(|(_, lethal, tactical, mines, overrides)| {
-                crate::presentation::offhand::selection(lethal, tactical, mines, overrides, &game)
-            });
-        let weapon = if let Some(selected) = &selected {
-            game.content
-                .weapons
-                .iter()
-                .find(|w| w.id == selected.weapon)
-        } else {
-            inventory.definition(&game.content.weapons)
-        };
-        let Some(weapon) = weapon else { continue };
-        if motion.advance(
-            player,
-            sprint,
-            mobility,
-            inventory,
-            weapon,
-            if selected.is_some() {
-                0.
-            } else {
-                inventory.ads
-            },
-            game.tuning.walk_speed / crate::assets::SOURCE_UNIT_METERS,
-            time.delta_secs(),
-        ) && health.state() == crate::life::LifeState::Standing
-        {
-            steps.write(Footstep {
-                owner,
-                position: pose.translation - Vec3::Y * player.height * 0.5,
-            });
-        }
-    }
 }

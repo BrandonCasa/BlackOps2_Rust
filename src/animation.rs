@@ -24,90 +24,157 @@ use bevy::{
 };
 use std::collections::{BTreeMap, HashSet};
 
-mod transition;
-pub(crate) use transition::{ClipBlend, GoalWeight};
-
-struct SceneLayer {
-    node: BlendNodeIndex,
-    seconds: f32,
-    duration: f32,
-    looping: bool,
-    rate: f32,
-    goal: GoalWeight,
+#[derive(Default, Debug, Clone, Copy)]
+pub(crate) struct GoalWeight {
+    pub weight: f32,
+    pub target: f32,
+    time: f32,
 }
 
-impl SceneLayer {
-    fn seek(&self, seconds: f32) -> f32 {
-        if self.looping && self.duration > 0. {
-            seconds.rem_euclid(self.duration)
+impl GoalWeight {
+    pub fn set(&mut self, target: f32, seconds: f32) {
+        let old = std::mem::replace(&mut self.target, target);
+        if seconds == 0. {
+            self.time = 0.;
+            self.weight = target;
+            return;
+        }
+        if self.weight == 0. {
+            self.weight = 0.001 * target
+        }
+        let delta = target - self.weight;
+        self.time = if delta == 0. || delta * (target - old) > 0. {
+            seconds
         } else {
-            seconds.min(self.duration)
+            seconds.min(self.time)
+        };
+        if target != 0. {
+            let fraction = if delta > 0. {
+                delta / target
+            } else {
+                -delta / self.weight
+            };
+            self.time = self.time.max(seconds * fraction);
         }
     }
-}
-
-#[derive(Component, Default)]
-#[require(AnimationPlayer, BlendGraphHandle)]
-pub(crate) struct SceneClips {
-    nodes: BTreeMap<String, BlendNodeIndex>,
-    main: Option<BlendNodeIndex>,
-    rest_node: Option<BlendNodeIndex>,
-    layers: Vec<SceneLayer>,
-    pub ready: bool,
-}
-
-#[derive(SystemParam)]
-pub(crate) struct ClipAssets<'w> {
-    pub server: Res<'w, AssetServer>,
-    pub clips: Res<'w, Assets<AnimationClip>>,
-    pub graphs: ResMut<'w, Assets<BlendGraph>>,
-}
-impl ClipAssets<'_> {
-    pub fn duration(&self, node: BlendNodeIndex, graph: &BlendGraphHandle) -> Option<f32> {
-        let BlendNodeType::Clip(clip) = &self.graphs.get(&graph.0)?[node].node_type else {
-            return None;
-        };
-        Some(self.clips.get(clip)?.duration())
+    pub fn advance(&mut self, dt: f32) -> f32 {
+        if self.time > dt {
+            let next = self.weight + ((self.target - self.weight) * dt) / self.time;
+            self.time -= dt;
+            self.weight = if next < 1.0000001e-6 {
+                0.001 * self.target
+            } else {
+                next
+            };
+        } else {
+            self.time = 0.;
+            self.weight = self.target;
+        }
+        self.weight
     }
 }
 
-pub(crate) fn clip_path<'a>(
-    game: &'a GameDefinition,
-    source: &Handle<Gltf>,
-    name: &str,
-) -> Option<&'a str> {
-    clip_binding(game, source, name).flatten()
+#[derive(Copy, Clone)]
+pub(crate) struct ClipBlend {
+    pub incoming: f32,
+    pub outgoing: f32,
 }
 
-/// None means missing data. Some(None) means a bind-only pose.
+impl ClipBlend {
+    pub const fn crossfade(seconds: f32) -> Self {
+        Self {
+            outgoing: seconds,
+            incoming: seconds,
+        }
+    }
+    pub const CUT: Self = Self::crossfade(0.);
+}
+
 pub(crate) fn clip_binding<'a>(
     game: &'a GameDefinition,
     source: &Handle<Gltf>,
     name: &str,
 ) -> Option<Option<&'a str>> {
-    let scene = source.path()?.path().to_str()?;
-    Some(game.scene_animations.get(scene)?.get(name)?.as_deref())
+    let table = game.scene_animations.get(source.path()?.path().to_str()?)?;
+    table.get(name).map(|s| s.as_deref())
+}
+pub(crate) fn clip_path<'a>(
+    game: &'a GameDefinition,
+    source: &Handle<Gltf>,
+    name: &str,
+) -> Option<&'a str> {
+    clip_binding(game, source, name)?
+}
+
+#[derive(SystemParam)]
+pub(crate) struct ClipAssets<'w> {
+    pub clips: Res<'w, Assets<AnimationClip>>,
+    pub graphs: ResMut<'w, Assets<BlendGraph>>,
+    pub server: Res<'w, AssetServer>,
+}
+
+impl ClipAssets<'_> {
+    pub fn duration(&self, node: BlendNodeIndex, graph: &BlendGraphHandle) -> Option<f32> {
+        let g = self.graphs.get(&graph.0)?;
+        match &g[node].node_type {
+            BlendNodeType::Clip(h) => self.clips.get(h).map(AnimationClip::duration),
+            _ => None,
+        }
+    }
+    fn ensure(&mut self, h: &mut BlendGraphHandle) {
+        if !self.graphs.contains(&h.0) {
+            h.0 = self.graphs.add(BlendGraph::new())
+        }
+    }
+}
+
+struct Track {
+    key: BlendNodeIndex,
+    length: f32,
+    clock: f32,
+    speed: f32,
+    repeat: bool,
+    gain: GoalWeight,
+}
+
+impl Track {
+    fn position(&self, offset: f32) -> f32 {
+        let t = self.clock + self.speed * offset;
+        if self.repeat && self.length > 0. {
+            t.rem_euclid(self.length)
+        } else {
+            t.min(self.length)
+        }
+    }
+}
+
+#[derive(Default, Component)]
+#[require(AnimationPlayer, BlendGraphHandle)]
+pub(crate) struct SceneClips {
+    pub ready: bool,
+    current: Option<BlendNodeIndex>,
+    neutral: Option<BlendNodeIndex>,
+    paths: BTreeMap<String, BlendNodeIndex>,
+    tracks: Vec<Track>,
 }
 
 impl SceneClips {
-    // Physics needs two consecutive poses to estimate velocity.
-    pub(crate) fn handoff(&self, player: &mut AnimationPlayer, dt: f32) -> bool {
-        if !self.ready || self.layers.is_empty() {
-            return false;
-        }
-        for layer in &self.layers {
-            if let Some(active) = player.animation_mut(layer.node) {
-                active.set_seek_time(layer.seek(layer.seconds + layer.rate * dt));
-            }
-        }
-        true
-    }
-
     pub fn bound() -> Self {
         Self {
             ready: true,
-            ..Default::default()
+            ..default()
         }
+    }
+    pub(crate) fn handoff(&self, player: &mut AnimationPlayer, dt: f32) -> bool {
+        if !self.ready {
+            return false;
+        }
+        for t in &self.tracks {
+            if let Some(a) = player.animation_mut(t.key) {
+                a.set_seek_time(t.position(dt));
+            }
+        }
+        !self.tracks.is_empty()
     }
     pub fn node(
         &mut self,
@@ -115,48 +182,31 @@ impl SceneClips {
         graph: &mut BlendGraphHandle,
         assets: &mut ClipAssets,
     ) -> Option<(BlendNodeIndex, f32)> {
-        if let Some(&node) = self.nodes.get(path) {
-            return Some((node, assets.duration(node, graph)?));
-        }
-        if !assets.graphs.contains(&graph.0) {
-            graph.0 = assets.graphs.add(BlendGraph::new());
-        }
-        let mut owned = assets.graphs.get_mut(&graph.0).unwrap();
-        let rest_node = self.rest_node;
-        let node = *self.nodes.entry(path.to_owned()).or_insert_with(|| {
-            let clip = assets.server.load(path.to_owned());
-            let empty = owned.nodes().find(|&node| {
-                node != owned.root
-                    && Some(node) != rest_node
-                    && matches!(owned[node].node_type, BlendNodeType::Blend)
-            });
-            if let Some(node) = empty {
-                owned[node].node_type = BlendNodeType::Clip(clip);
-                node
-            } else {
-                let root = owned.root;
-                owned.add_clip(clip, 1., root)
+        let id = match self.paths.get(path) {
+            Some(&id) => id,
+            None => {
+                assets.ensure(graph);
+                let mut g = assets.graphs.get_mut(&graph.0).unwrap();
+                let root = g.root;
+                let clip = assets.server.load(path.to_string());
+                let hole = g.nodes().find(|&i| {
+                    i != root
+                        && Some(i) != self.neutral
+                        && matches!(g[i].node_type, BlendNodeType::Blend)
+                });
+                let id = match hole {
+                    Some(i) => {
+                        g[i].node_type = BlendNodeType::Clip(clip);
+                        i
+                    }
+                    None => g.add_clip(clip, 1., root),
+                };
+                self.paths.insert(path.into(), id);
+                id
             }
-        });
-        let BlendNodeType::Clip(clip) = &owned[node].node_type else {
-            unreachable!()
         };
-        Some((node, assets.clips.get(clip)?.duration()))
+        assets.duration(id, graph).map(|time| (id, time))
     }
-
-    fn retire_unused(&mut self, graph: &BlendGraphHandle, assets: &mut ClipAssets) {
-        let Some(mut owned) = assets.graphs.get_mut(&graph.0) else {
-            return;
-        };
-        self.nodes.retain(|_, node| {
-            if self.layers.iter().any(|layer| layer.node == *node) {
-                return true;
-            }
-            owned[*node].node_type = BlendNodeType::Blend;
-            false
-        });
-    }
-
     pub fn sample(
         &mut self,
         path: &str,
@@ -178,8 +228,6 @@ impl SceneClips {
             assets,
         )
     }
-
-    /// Bevy's AnimationTransitions skips paused clips and overwrites their weights.
     pub fn sample_transition(
         &mut self,
         path: Option<&str>,
@@ -192,76 +240,83 @@ impl SceneClips {
         graph: &mut BlendGraphHandle,
         assets: &mut ClipAssets,
     ) -> bool {
-        let (node, duration) = if let Some(path) = path {
-            let Some(sample) = self.node(path, graph, assets) else {
-                return false;
-            };
-            sample
-        } else if let Some(node) = self.rest_node {
-            (node, 0.)
-        } else {
-            if !assets.graphs.contains(&graph.0) {
-                graph.0 = assets.graphs.add(BlendGraph::new());
+        let (key, length) = match path {
+            Some(p) => match self.node(p, graph, assets) {
+                Some(pair) => pair,
+                None => return false,
+            },
+            None => {
+                let rest = self.neutral.get_or_insert_with(|| {
+                    assets.ensure(graph);
+                    let mut g = assets.graphs.get_mut(&graph.0).unwrap();
+                    let parent = g.root;
+                    g.add_blend(1., parent)
+                });
+                (*rest, 0.)
             }
-            let mut owned = assets.graphs.get_mut(&graph.0).unwrap();
-            let root = owned.root;
-            let node = owned.add_blend(1., root);
-            self.rest_node = Some(node);
-            (node, 0.)
         };
         if !self.ready {
             return false;
         }
-        let changed = self.main != Some(node) || player.animation(node).is_none();
-        if changed {
-            let initial = self.layers.is_empty() || player.playing_animations().next().is_none();
-            if initial {
-                self.layers.clear();
+        let switch = self.current != Some(key) || player.animation(key).is_none();
+        if switch {
+            self.current = Some(key);
+            let reset = self.tracks.is_empty() || player.playing_animations().next().is_none();
+            if reset {
                 player.stop_all();
+                self.tracks.clear();
             }
-            for layer in &mut self.layers {
-                layer.goal.set(0., blend.outgoing);
+            let mut reused = false;
+            for t in &mut self.tracks {
+                t.gain.set(0., blend.outgoing);
+                if t.key == key {
+                    t.gain.set(1., blend.incoming);
+                    reused = true;
+                }
             }
-            if let Some(layer) = self.layers.iter_mut().find(|layer| layer.node == node) {
-                layer.goal.set(1., blend.incoming);
-            } else {
-                let mut goal = GoalWeight::default();
-                goal.set(1., if initial { 0. } else { blend.incoming });
-                self.layers.push(SceneLayer {
-                    node,
-                    seconds,
-                    duration,
-                    looping,
-                    rate,
-                    goal,
+            if !reused {
+                let mut gain = GoalWeight::default();
+                gain.set(1., if reset { 0. } else { blend.incoming });
+                self.tracks.push(Track {
+                    gain,
+                    key,
+                    length,
+                    clock: seconds,
+                    speed: rate,
+                    repeat: looping,
                 });
             }
-            self.main = Some(node);
         }
-        let mut retired = false;
-        self.layers.retain_mut(|layer| {
-            let weight = layer.goal.advance(dt);
-            if layer.node != node && weight == 0. {
-                player.stop(layer.node);
-                retired = true;
+        let before = self.tracks.len();
+        self.tracks.retain_mut(|t| {
+            let gain = t.gain.advance(dt);
+            if t.key == key {
+                t.clock = seconds;
+                t.speed = rate;
+                t.repeat = looping;
+            } else if gain == 0. {
+                player.stop(t.key);
                 return false;
-            }
-            if layer.node == node {
-                layer.seconds = seconds;
-                layer.looping = looping;
-                layer.rate = rate;
             } else {
-                layer.seconds += dt * layer.rate;
+                t.clock += t.speed * dt;
             }
-            player
-                .play(layer.node)
-                .set_weight(weight)
-                .set_seek_time(layer.seek(layer.seconds))
+            let active = player.play(t.key);
+            active
+                .set_weight(gain)
+                .set_seek_time(t.position(0.))
                 .pause();
             true
         });
-        if changed || retired {
-            self.retire_unused(graph, assets);
+        if switch || before != self.tracks.len() {
+            if let Some(mut g) = assets.graphs.get_mut(&graph.0) {
+                self.paths.retain(|_, id| {
+                    let keep = self.tracks.iter().any(|t| t.key == *id);
+                    if !keep {
+                        g[*id].node_type = BlendNodeType::Blend
+                    }
+                    keep
+                });
+            }
         }
         true
     }
@@ -269,57 +324,161 @@ impl SceneClips {
 
 #[derive(Component)]
 pub(crate) struct RestPose(pub(crate) Transform);
-
 #[derive(SystemParam)]
 pub(crate) struct SceneJoints<'w, 's> {
-    children: Query<'w, 's, &'static Children>,
-    parents: Query<'w, 's, &'static ChildOf>,
-    names: Query<'w, 's, &'static Name>,
-    poses: Query<'w, 's, &'static Transform>,
-    skins: Query<'w, 's, &'static SkinnedMesh>,
-    players: Query<'w, 's, (), With<AnimationPlayer>>,
-    roots: Query<'w, 's, (), With<WorldAssetRoot>>,
+    links: Query<'w, 's, &'static ChildOf>,
+    tree: Query<'w, 's, &'static Children>,
+    nested: Query<'w, 's, (), With<WorldAssetRoot>>,
+    playback: Query<'w, 's, (), With<AnimationPlayer>>,
+    skin: Query<'w, 's, &'static SkinnedMesh>,
+    labels: Query<'w, 's, &'static Name>,
+    local: Query<'w, 's, &'static Transform>,
 }
+
 impl SceneJoints<'_, '_> {
     pub fn bind(&self, owner: Entity, commands: &mut Commands) {
-        let mut joints = HashSet::new();
-        let mut stack = vec![owner];
-        while let Some(root) = stack.pop() {
-            let Ok(children) = self.children.get(root) else {
-                continue;
-            };
-            for entity in children.iter() {
-                // Models fitted to a vehicle own their own skeleton and playback clock.
-                if self.roots.contains(entity) {
+        let mut pending = vec![owner];
+        let mut bones = HashSet::<Entity>::new();
+        while let Some(id) = pending.pop() {
+            if id != owner {
+                if self.nested.contains(id) {
                     continue;
                 }
-                stack.push(entity);
-                if let Ok(skin) = self.skins.get(entity) {
-                    joints.extend(skin.joints.iter().copied());
+                if self.playback.contains(id) {
+                    commands.entity(id).remove::<AnimationPlayer>();
                 }
-                if self.players.contains(entity) {
-                    commands.entity(entity).remove::<AnimationPlayer>();
+                if let Ok(mesh) = self.skin.get(id) {
+                    bones.extend(mesh.joints.iter().copied())
+                }
+            }
+            if let Ok(children) = self.tree.get(id) {
+                pending.extend(children.iter());
+            }
+        }
+        let mut chain = Vec::new();
+        for &bone in &bones {
+            chain.clear();
+            for parent in std::iter::once(bone).chain(self.links.iter_ancestors(bone)) {
+                if !bones.contains(&parent) {
+                    break;
+                }
+                chain.push(self.labels.get(parent).expect("Exported joint name"));
+            }
+            let key = AnimationTargetId::from_names(chain.iter().rev().copied());
+            let rest = *self.local.get(bone).expect("Exported joint bind transform");
+            commands
+                .entity(bone)
+                .insert((AnimatedBy(owner), RestPose(rest), key));
+        }
+    }
+}
+
+#[derive(SystemSet, Debug, Copy, Clone, Hash, Eq, PartialEq)]
+pub(crate) struct AnimationPoseModifiers;
+pub(crate) struct GameAnimationPlugin;
+impl Plugin for GameAnimationPlugin {
+    fn build(&self, app: &mut App) {
+        app.configure_sets(
+            PostUpdate,
+            AnimationPoseModifiers.before(bevy::transform::TransformSystems::Propagate),
+        )
+        .add_observer(attach);
+        #[cfg(not(feature = "renzora"))]
+        app.add_systems(
+            PostUpdate,
+            (
+                reset.before(bevy::app::AnimationSystems),
+                complete
+                    .before(AnimationPoseModifiers)
+                    .after(bevy::app::AnimationSystems),
+            ),
+        );
+        #[cfg(feature = "renzora")]
+        app.add_systems(
+            AnimationApply,
+            (
+                reset.before(AnimationApplySystems::Apply),
+                complete.after(AnimationApplySystems::Apply),
+            ),
+        );
+    }
+}
+
+fn attach(
+    event: On<WorldInstanceReady>,
+    joints: SceneJoints,
+    mut cmd: Commands,
+    mut scenes: Query<&mut SceneClips, Without<crate::presentation::Rig>>,
+) {
+    let id = event.entity;
+    let Ok(mut scene) = scenes.get_mut(id) else {
+        return;
+    };
+    joints.bind(id, &mut cmd);
+    scene.ready = true;
+}
+
+fn reset(mut bones: Query<(&mut Transform, &RestPose)>) {
+    for (mut current, base) in &mut bones {
+        current.set_if_neq(base.0);
+    }
+}
+
+// Each channel gets bind-pose weight from tracks that have no key for it.
+fn complete(
+    scenes: Query<(&SceneClips, &BlendGraphHandle)>,
+    graphs: Res<Assets<BlendGraph>>,
+    clips: Res<Assets<AnimationClip>>,
+    mut bones: Query<
+        (&AnimatedBy, &AnimationTargetId, &RestPose, &mut Transform),
+        Changed<Transform>,
+    >,
+) {
+    if scenes.iter().all(|(s, _)| s.tracks.len() < 2) {
+        return;
+    }
+    let pos = animated_field!(Transform::translation);
+    let rot = animated_field!(Transform::rotation);
+    let size = animated_field!(Transform::scale);
+    let keys = [pos.evaluator_id(), rot.evaluator_id(), size.evaluator_id()];
+    for (parent, id, base, mut current) in &mut bones {
+        let Ok((scene, handle)) = scenes.get(parent.0) else {
+            continue;
+        };
+        if scene.tracks.len() < 2 {
+            continue;
+        }
+        let g = graphs.get(&handle.0).expect("Sampled scene graph");
+        let mut sum = 0.;
+        let mut coverage = [0.; 3];
+        for t in &scene.tracks {
+            sum += t.gain.weight;
+            let BlendNodeType::Clip(h) = &g[t.key].node_type else {
+                continue;
+            };
+            let Some(clip) = clips.get(h) else { continue };
+            let Some(curves) = clip.curves_for_target(*id) else {
+                continue;
+            };
+            let mut seen = [false; 3];
+            for curve in curves {
+                let channel = curve.0.evaluator_id();
+                for k in 0..3 {
+                    if channel == keys[k] {
+                        if !seen[k] {
+                            coverage[k] += t.gain.weight;
+                        }
+                        seen[k] = true;
+                        break;
+                    }
                 }
             }
         }
-        let mut path = Vec::new();
-        for &joint in &joints {
-            path.extend(
-                std::iter::once(joint)
-                    .chain(self.parents.iter_ancestors(joint))
-                    .take_while(|entity| joints.contains(entity))
-                    .map(|entity| self.names.get(entity).expect("Exported joint name")),
-            );
-            commands.entity(joint).insert((
-                AnimationTargetId::from_names(path.drain(..).rev()),
-                AnimatedBy(owner),
-                RestPose(
-                    *self
-                        .poses
-                        .get(joint)
-                        .expect("Exported joint bind transform"),
-                ),
-            ));
+        if sum > 0. {
+            let [p, r, s] = coverage.map(|x| (x / sum).min(1.));
+            current.translation = base.0.translation.lerp(current.translation, p);
+            current.rotation = base.0.rotation.slerp(current.rotation, r);
+            current.scale = base.0.scale.lerp(current.scale, s);
         }
     }
 }
@@ -348,117 +507,4 @@ fn binding_a_parent_leaves_nested_model_players_intact() {
     assert!(world.get::<AnimationPlayer>(imported).is_none());
     assert!(world.get::<AnimationPlayer>(driver).is_some());
     assert!(world.get::<AnimationPlayer>(driver_node).is_some());
-}
-
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct AnimationPoseModifiers;
-
-pub(crate) struct GameAnimationPlugin;
-impl Plugin for GameAnimationPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_observer(bind_scene).configure_sets(
-            PostUpdate,
-            AnimationPoseModifiers.before(bevy::transform::TransformSystems::Propagate),
-        );
-        #[cfg(feature = "renzora")]
-        app.add_systems(
-            AnimationApply,
-            (
-                restore_rest_pose.before(AnimationApplySystems::Apply),
-                blend_scene_rest.after(AnimationApplySystems::Apply),
-            ),
-        );
-        #[cfg(not(feature = "renzora"))]
-        app.add_systems(
-            PostUpdate,
-            (
-                restore_rest_pose.before(bevy::app::AnimationSystems),
-                blend_scene_rest
-                    .after(bevy::app::AnimationSystems)
-                    .before(AnimationPoseModifiers),
-            ),
-        );
-    }
-}
-fn bind_scene(
-    event: On<WorldInstanceReady>,
-    mut commands: Commands,
-    mut owners: Query<&mut SceneClips, Without<crate::presentation::Rig>>,
-    joints: SceneJoints,
-) {
-    if let Ok(mut owner) = owners.get_mut(event.entity) {
-        joints.bind(event.entity, &mut commands);
-        owner.ready = true;
-    }
-}
-fn restore_rest_pose(mut targets: Query<(&RestPose, &mut Transform)>) {
-    for (rest, mut pose) in &mut targets {
-        pose.set_if_neq(rest.0);
-    }
-}
-
-// Bevy normalizes only keyed curves. Missing channels still need their share of the rest pose.
-fn blend_scene_rest(
-    owners: Query<(&SceneClips, &BlendGraphHandle)>,
-    graphs: Res<Assets<BlendGraph>>,
-    clips: Res<Assets<AnimationClip>>,
-    mut targets: Query<
-        (&RestPose, &AnimatedBy, &AnimationTargetId, &mut Transform),
-        Changed<Transform>,
-    >,
-) {
-    if !owners.iter().any(|(owner, _)| owner.layers.len() > 1) {
-        return;
-    }
-    let translation = animated_field!(Transform::translation);
-    let rotation = animated_field!(Transform::rotation);
-    let scale = animated_field!(Transform::scale);
-    let properties = [
-        translation.evaluator_id(),
-        rotation.evaluator_id(),
-        scale.evaluator_id(),
-    ];
-    for (rest, animated, target, mut pose) in &mut targets {
-        let Ok((owner, graph)) = owners.get(animated.0) else {
-            continue;
-        };
-        if owner.layers.len() < 2 {
-            continue;
-        }
-        let graph = graphs.get(&graph.0).expect("Sampled scene graph");
-        let total: f32 = owner.layers.iter().map(|layer| layer.goal.weight).sum();
-        let mut weights = [0.; 3];
-        for layer in &owner.layers {
-            let BlendNodeType::Clip(clip) = &graph[layer.node].node_type else {
-                continue;
-            };
-            let Some(curves) = clips
-                .get(clip)
-                .and_then(|clip| clip.curves_for_target(*target))
-            else {
-                continue;
-            };
-            let mut contribution = [0.; 3];
-            for curve in curves {
-                let id = curve.0.evaluator_id();
-                if let Some(index) = properties.iter().position(|property| *property == id) {
-                    contribution[index] = layer.goal.weight;
-                }
-            }
-            for (weight, value) in weights.iter_mut().zip(contribution) {
-                *weight += value;
-            }
-        }
-        if total > 0. {
-            pose.translation = rest
-                .0
-                .translation
-                .lerp(pose.translation, (weights[0] / total).min(1.));
-            pose.rotation = rest
-                .0
-                .rotation
-                .slerp(pose.rotation, (weights[1] / total).min(1.));
-            pose.scale = rest.0.scale.lerp(pose.scale, (weights[2] / total).min(1.));
-        }
-    }
 }

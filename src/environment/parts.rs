@@ -1,9 +1,8 @@
-use crate::origins::{ContentId};
+use crate::origins::ContentId;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap};
-
-#[derive(Clone, Deserialize)]
+use std::collections::btree_map::{BTreeMap, Entry};
+#[derive(Deserialize, Clone)]
 pub struct PartDefinition {
     pub id: ContentId,
     pub family: String,
@@ -12,44 +11,41 @@ pub struct PartDefinition {
     pub initial_misses: u32,
 }
 
-
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "snake_case", tag = "state")]
 pub enum PartState {
     Consumed,
     Available { entity: u64 },
     Owned { player: u64 },
 }
 
-#[derive(Resource, Default, Serialize)]
+#[derive(Default, Serialize, Resource)]
 pub struct Parts {
     pub pieces: BTreeMap<String, PartState>,
 }
+
 impl Parts {
     pub fn reveal(&mut self, id: &str, entity: Entity) -> bool {
-        if self.pieces.contains_key(id) {
+        let Entry::Vacant(slot) = self.pieces.entry(id.to_owned()) else {
             return false;
-        }
-        self.pieces.insert(
-            id.into(),
-            PartState::Available {
-                entity: entity.to_bits(),
-            },
-        );
+        };
+        slot.insert(PartState::Available {
+            entity: entity.to_bits(),
+        });
         true
     }
     pub fn take(&mut self, id: &str, entity: Entity, owner: Entity) -> bool {
-        if !matches!(self.pieces.get(id), Some(PartState::Available { entity: e }) if *e == entity.to_bits())
-        {
+        let Some(slot) = self.pieces.get_mut(id) else {
             return false;
+        };
+        match slot {
+            PartState::Available { entity: key } if *key == entity.to_bits() => {
+                *slot = PartState::Owned {
+                    player: owner.to_bits(),
+                };
+                true
+            }
+            _ => false,
         }
-        self.pieces.insert(
-            id.into(),
-            PartState::Owned {
-                player: owner.to_bits(),
-            },
-        );
-        true
     }
 }

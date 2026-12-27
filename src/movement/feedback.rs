@@ -1,6 +1,6 @@
 use super::{Landing, Mobility, SprintState};
 use crate::{
-    assets::SOURCE_UNIT_METERS as UNIT,
+    assets::SOURCE_UNIT_METERS as U,
     origins::content::{WeaponDefinition, WeaponViewMotion},
     player::Player,
     weapons::WeaponInventory,
@@ -8,131 +8,228 @@ use crate::{
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
-fn bob(phase: f32, amplitude: Vec2) -> Vec2 {
-    Vec2::new(
-        phase.sin(),
-        ((phase * 2.).sin() + (phase * 4. + FRAC_PI_2).sin() * 0.2) * 0.75,
-    ) * amplitude.min(Vec2::splat(8.))
+#[derive(Clone, Copy, Default)]
+struct Pose {
+    camera: Vec3,
+    offset: Vec2,
+    model: Transform,
+    drop: f32,
 }
 
-fn rotate(angles: Vec3) -> Quat {
+#[derive(Default, Component)]
+pub struct MotionFeedback {
+    old: Pose,
+    new: Pose,
+    through: bool,
+    phase: u8,
+    heading: Option<Vec2>,
+    turn: Vec2,
+    shift: Vec2,
+    idle: u32,
+    breath: f32,
+    position: Vec3,
+    angles: Vec3,
+    step: f32,
+    step_time: f32,
+    impact: f32,
+    flight: f32,
+    hit: Vec2,
+    age: f32,
+    view: Vec3,
+    view_rate: Vec3,
+    kick: Vec2,
+    kick_rate: Vec2,
+}
+
+fn orient(yaw: f32, pitch: f32, a: Vec3) -> Quat {
     Quat::from_euler(
         EulerRot::YXZ,
-        angles.y.to_radians(),
-        -angles.x.to_radians(),
-        -angles.z.to_radians(),
+        yaw + a.y.to_radians(),
+        pitch - a.x.to_radians(),
+        -a.z.to_radians(),
     )
 }
 
-#[derive(Default, Clone, Copy)]
-struct Frame {
-    bob: Vec2,
-    view: Vec3,
-    weapon: Transform,
-    landing: f32,
+fn wave(x: f32, scale: Vec2) -> Vec2 {
+    let y = (2. * x).sin() + 0.2 * (4. * x + FRAC_PI_2).sin();
+    scale.min(Vec2::splat(8.)) * Vec2::new(x.sin(), 0.75 * y)
 }
 
-#[derive(Clone, Copy)]
-struct Gait<'a> {
-    player: &'a Player,
-    stance: usize,
-    sprinting: bool,
-    diving: bool,
-    speed: f32,
-}
-
-#[derive(Component, Default)]
-pub struct MotionFeedback {
-    previous: Frame,
-    current: Frame,
-    cycle: u8,
-    look: Option<Vec2>,
-    sway: Vec2,
-    sway_position: Vec2,
-    idle_ms: u32,
-    idle_factor: f32,
-    offset: Vec3,
-    angles: Vec3,
-    step: f32,
-    step_age: f32,
-    landing: f32,
-    landing_age: f32,
-    damage: Vec2,
-    damage_age: f32,
-    recoil: Recoil,
-    aim_through_weapon: bool,
+fn pain(t: f32) -> f32 {
+    if t >= 0.1 {
+        return (2.5 * (0.5 - t)).max(0.).powi(2);
+    }
+    let x = 10. * t;
+    x * (2. - x)
 }
 
 impl MotionFeedback {
     pub(crate) fn land(&mut self, event: &Landing) {
-        let height = if event.damage_percent == 0 {
-            event.impact_height / UNIT
-        } else {
-            128. + 172. * event.damage_percent as f32 * 0.01
+        let h = match event.damage_percent {
+            0 => event.impact_height / U,
+            n => 128. + 172. * n as f32 * 0.01,
         };
-        if height >= 12. {
-            self.landing = if height > 12. {
-                -(((height - 12.) / 26. + 1.) * 4.).trunc().min(24.) * UNIT
-            } else {
+        if h >= 12. {
+            self.flight = 0.;
+            self.impact = if h == 12. {
                 0.
-            };
-            self.landing_age = 0.;
+            } else {
+                -U * (4. * (1. + (h - 12.) / 26.)).trunc().min(24.)
+            }
         }
     }
-
     pub(crate) fn damage(&mut self, angles: Vec2) {
-        self.damage = angles;
-        self.damage_age = 0.;
+        self.age = 0.;
+        self.hit = angles
     }
-
+    pub(crate) fn rotation(player: &Player, angles: Vec3) -> Quat {
+        orient(player.yaw, player.pitch, angles)
+    }
+    pub(crate) fn aim_rotation(&self, player: &Player) -> Quat {
+        let q = Self::rotation(player, self.new.camera);
+        if !self.through {
+            return q;
+        }
+        q * self.new.model.rotation
+    }
+    pub(crate) fn camera(&self, player: &Player, fraction: f32) -> (Vec3, Vec3) {
+        let a = self.old.camera.lerp(self.new.camera, fraction);
+        let d = self.old.offset.lerp(self.new.offset, fraction);
+        (Self::rotation(player, a) * Vec3::X * d.x + Vec3::Y * d.y, a)
+    }
+    pub(crate) fn weapon_pose(&self, fraction: f32, camera: Quat) -> Transform {
+        let (a, b) = (self.old.model, self.new.model);
+        let drop = camera.inverse() * Vec3::Y * self.old.drop.lerp(self.new.drop, fraction);
+        Transform::from_translation(a.translation.lerp(b.translation, fraction) + drop)
+            .with_rotation(a.rotation.slerp(b.rotation, fraction))
+    }
     pub(crate) fn fire(
         &mut self,
         weapon: &WeaponDefinition,
         inventory: &WeaponInventory,
-        seed: u32,
+        mut seed: u32,
     ) {
-        self.recoil
-            .fire(&weapon.mechanics.view_motion, inventory, seed);
-    }
-
-    pub(crate) fn aim_rotation(&self, player: &Player) -> Quat {
-        let view = Self::rotation(player, self.current.view);
-        if self.aim_through_weapon {
-            view * self.current.weapon.rotation
+        let profiles = &weapon.mechanics.view_motion.kick;
+        let eye = &profiles[(inventory.ads == 1.) as usize];
+        let gun = &profiles[(inventory.ads > 0.) as usize];
+        let gain = if eye.reduced_shots == 0 || inventory.shots_in_run > eye.reduced_shots {
+            1.
         } else {
-            view
+            eye.reduced_scale
+        };
+        let mut roll = |range: [f32; 2]| {
+            seed = seed.wrapping_mul(214013).wrapping_add(2531011);
+            range[0].lerp(range[1], (seed >> 17) as f32 / 32768.)
+        };
+        let mut v = Vec2::new(roll(eye.view_pitch), roll(eye.view_yaw));
+        let size = v.length();
+        if size > 0. && size < eye.minimum {
+            v *= eye.minimum / size
+        }
+        self.view_rate = gain * Vec3::new(-v.x.abs(), v.y, -v.y * 0.5);
+        self.kick_rate += gain * Vec2::new(roll(gun.gun_pitch), roll(gun.gun_yaw))
+    }
+    fn settle(&mut self, w: &WeaponViewMotion, ads: f32, stance: usize, part: &str, mut time: f32) {
+        let [a, b] = &w.kick;
+        let mut center = a.center;
+        if ads > 0.5 {
+            center = b.center
+                * match part {
+                    "grip" | "acog" => 1.02,
+                    "silencer" => 0.98,
+                    _ => 1.,
+                };
+            if stance > 0 {
+                center *= w.center_stance[stance - 1]
+            }
+        }
+        let force = a.acceleration.lerp(b.acceleration, ads);
+        let limit = a.speed_limit.lerp(b.speed_limit, ads).max(0.);
+        let decay = a.speed_decay.lerp(b.speed_decay, ads);
+        let drag = a.static_decay.lerp(b.static_decay, ads);
+        while time > 0. {
+            let dt = time.min(0.005);
+            time -= dt;
+            for i in 0..3 {
+                let x = self.view[i];
+                let mut v = self.view_rate[i];
+                if x != 0. {
+                    v -= x.signum() * center * dt
+                }
+                let dx = v * dt;
+                let y = x + if x * dx < 0. { dx * 0.06 } else { dx };
+                if y.abs() > 10. || y == 0. || x * y < 0. {
+                    self.view_rate[i] = 0.;
+                    self.view[i] = if y.abs() > 10. { 10. * y.signum() } else { 0. }
+                } else {
+                    self.view[i] = y;
+                    self.view_rate[i] = v
+                }
+            }
+            for i in 0..2 {
+                let mut x = self.kick[i];
+                let mut v = self.kick_rate[i];
+                if x.abs() < 0.25 && v.abs() < 1. {
+                    self.kick[i] = 0.;
+                    self.kick_rate[i] = 0.;
+                    continue;
+                }
+                x += v * dt;
+                let bound = w.gun_limit[i].max(0.);
+                if x.abs() > bound {
+                    x = x.signum() * bound;
+                    if x * v > 0. {
+                        v = 0.
+                    }
+                }
+                if x != 0. {
+                    v -= x.signum() * force * dt
+                }
+                v -= v * decay * dt;
+                self.kick[i] = x;
+                self.kick_rate[i] = v.signum() * (v.abs() - drag * dt).clamp(0., limit)
+            }
         }
     }
-
-    pub(crate) fn rotation(player: &Player, angles: Vec3) -> Quat {
-        Quat::from_euler(
-            EulerRot::YXZ,
-            player.yaw + angles.y.to_radians(),
-            player.pitch - angles.x.to_radians(),
-            -angles.z.to_radians(),
-        )
-    }
-
-    pub(crate) fn camera(&self, player: &Player, fraction: f32) -> (Vec3, Vec3) {
-        let bob = self.previous.bob.lerp(self.current.bob, fraction);
-        let angles = self.previous.view.lerp(self.current.view, fraction);
-        let rotation = Self::rotation(player, angles);
-        let offset = rotation * Vec3::X * bob.x + Vec3::Y * bob.y;
-        (offset, angles)
-    }
-
-    pub(crate) fn weapon_pose(&self, fraction: f32, camera: Quat) -> Transform {
-        let a = self.previous.weapon;
-        let b = self.current.weapon;
-        let landing = self.previous.landing.lerp(self.current.landing, fraction);
-        Transform {
-            translation: a.translation.lerp(b.translation, fraction)
-                + camera.inverse() * Vec3::Y * landing,
-            rotation: a.rotation.slerp(b.rotation, fraction),
-            ..default()
+    fn drift(
+        &mut self,
+        p: &Player,
+        w: &WeaponViewMotion,
+        ads: f32,
+        scope: f32,
+        dt: f32,
+        dive: bool,
+    ) -> Vec3 {
+        let now = Vec2::new(-p.pitch.to_degrees(), p.yaw.to_degrees());
+        match self.heading.replace(now) {
+            None => self.breath = 1.,
+            Some(prev) if scope <= 0. => {
+                let [cap, rate, x, y, z, h]: [f32; 6] =
+                    std::array::from_fn(|i| w.sway[i].lerp(w.ads_sway[i], ads));
+                let bound = Vec2::splat(cap);
+                let delta = ((now - prev).map(|a| (a + 180.).rem_euclid(360.) - 180.) / (60. * dt))
+                    .clamp(-bound, bound);
+                let t = (rate * dt).min(1.);
+                self.turn = self.turn.lerp(delta * Vec2::new(x, y), t);
+                self.shift = self.shift.lerp(delta * Vec2::new(h, z), t)
+            }
+            _ => (),
         }
+        let factor = if dive {
+            1.
+        } else if p.prone {
+            w.idle_stance[1]
+        } else if p.crouched {
+            w.idle_stance[0]
+        } else {
+            1.
+        };
+        let speed = w.idle_speed[0].lerp(w.idle_speed[1], ads);
+        self.idle = self.idle.wrapping_add((dt * 1000. * speed) as u32);
+        self.breath += (factor - self.breath).clamp(-0.5 * dt, 0.5 * dt);
+        let strength = w.idle_amount[0].lerp(w.idle_amount[1], ads) * self.breath * 0.01;
+        (Vec3::new(0.001, 0.0007, 0.0005) * self.idle as f32).map(f32::sin) * strength
     }
-
     pub(crate) fn advance(
         &mut self,
         player: &Player,
@@ -144,351 +241,122 @@ impl MotionFeedback {
         walk_speed: f32,
         dt: f32,
     ) -> bool {
-        self.previous = self.current;
-        let weapon = &definition.mechanics.view_motion;
-        let stance = if player.prone {
-            2
-        } else {
-            usize::from(player.crouched)
+        self.old = self.new;
+        let p = player;
+        let w = &definition.mechanics.view_motion;
+        let dive = mobility.dive.is_some();
+        let run = sprint.sprinting;
+        let speed = p.velocity.xz().length() / U;
+        let k = if p.prone { 2 } else { p.crouched as usize };
+        let prev = self.phase;
+        if speed >= 2. && (dive || p.grounded) {
+            let rate = match k {
+                _ if dive => 0.24 * w.dive_cycle,
+                _ if run && speed >= 185. => 0.5 * w.sprint_cycle,
+                2 => 0.25,
+                1 => 0.34,
+                _ => 0.335,
+            };
+            self.phase = prev.wrapping_add((dt * 1000. * rate) as u8)
+        }
+        let phase = self.phase as f32 * TAU / 255.;
+        let (a, b) = match k {
+            _ if dive => {
+                let a = Vec2::splat(0.002);
+                (a, a * Vec2::from_array(w.dive_bob))
+            }
+            2 => (Vec2::new(0.08, 0.04), Vec2::new(0.02, 0.005)),
+            1 => (Vec2::splat(0.0075), Vec2::new(0.045, 0.025) * (1. - ads)),
+            _ if run => {
+                let a = Vec2::new(0.02, 0.014);
+                (a, a * Vec2::from_array(w.sprint_bob))
+            }
+            _ => (Vec2::splat(0.007), Vec2::new(0.055, 0.025) * (1. - ads)),
         };
-        let gait = Gait {
-            player,
-            stance,
-            sprinting: sprint.sprinting,
-            diving: mobility.dive.is_some(),
-            speed: player.velocity.xz().length() / UNIT,
-        };
-        let (view_bob, oscillation, footstep) = self.update_bob(gait, weapon, ads, dt);
-        let scoped = if inventory.ads_overlay(definition).is_some() {
+        let bob = wave(phase, a * speed);
+        let amp = b * (speed * 0.16);
+        let angle = phase + FRAC_PI_4;
+        let gun = wave(angle, amp);
+        let roll = ((angle - 0.47123894).sin() * (amp.x * 1.5).min(8.)).min(0.);
+        let swing = Vec3::new(-gun.y, -gun.x, roll) * 1f32.lerp(w.ads_bob, ads);
+        let scope = if inventory.ads_overlay(definition).is_some() {
             ads
         } else {
             0.
         };
-        self.recoil
-            .advance(weapon, ads, stance, inventory.attachment(), dt);
-        self.update_sway(player, weapon, ads, scoped, dt);
-        let factor = if stance == 0 || gait.diving {
-            1.
+        self.settle(w, ads, k, inventory.attachment(), dt);
+        let idle = self.drift(p, w, ads, scope, dt, dive);
+        let motion = &w.movement[k];
+        let mut target = if k > 0 {
+            Vec3::from_array(w.stance_offset[k - 1])
         } else {
-            weapon.idle_stance[stance - 1]
-        };
-        self.idle_factor += (factor - self.idle_factor).clamp(-dt * 0.5, dt * 0.5);
-        let idle_speed = weapon.idle_speed[0].lerp(weapon.idle_speed[1], ads);
-        self.idle_ms = self.idle_ms.wrapping_add((dt * 1000. * idle_speed) as u32);
-        let idle = (Vec3::new(0.001, 0.0007, 0.0005) * self.idle_ms as f32).map(f32::sin)
-            * (weapon.idle_amount[0].lerp(weapon.idle_amount[1], ads) * self.idle_factor * 0.01);
-
-        self.update_position(gait, weapon, walk_speed, ads, dt);
-        let weight = (1. - ads * 2.).max(0.);
-        let shift = self.offset * weight;
-        let position = Vec3::new(
-            shift.y + self.sway_position.y,
-            shift.z + self.sway_position.x,
-            -shift.x,
-        );
-        let mut weapon_angles = self.angles * weight - self.sway.extend(0.)
-            + self.recoil.gun.extend(0.)
-            + (idle + oscillation) * (1. - scoped);
-        let mut view = self.recoil.view + (idle.with_z(0.) + oscillation) * scoped
-            - Vec3::new(view_bob.y, view_bob.x, 0.) * (ads * weapon.ads_view_bob);
-
-        if self.damage_age < 0.5 {
-            let scale = (1. - ads * 0.5) * (1. + scoped * 0.5);
-            view += Vec3::new(self.damage.x, 0., self.damage.y)
-                * (damage_curve(self.damage_age) * scale);
-            let duration = (1. + ads) * 0.5;
-            let factor = damage_curve(self.damage_age / duration) * duration * (1. - 0.75 * scoped);
-            weapon_angles +=
-                Vec3::new(self.damage.x * 0.5, -self.damage.y, self.damage.y * 0.5) * factor;
-            self.damage_age += dt;
-        }
-        let landing = self.landing
-            * (self.landing_age / 0.15)
-                .min((0.45 - self.landing_age) / 0.3)
-                .max(0.);
-        self.landing_age = (self.landing_age + dt).min(0.45);
-        self.step_age = (self.step_age + dt).min(0.1);
-        if mobility.step_adjustment.abs() >= UNIT {
-            self.step = (self.step * (1. - self.step_age * 10.) + mobility.step_adjustment)
-                .clamp(-16. * UNIT, 16. * UNIT);
-            self.step_age = 0.;
-        }
-        let mut displacement = view_bob * UNIT;
-        displacement.y += landing - self.step * (1. - self.step_age * 10.);
-        displacement.y = displacement.y.max(8. * UNIT - player.eye_height);
-        let rotation = rotate(weapon_angles);
-        self.aim_through_weapon = ads > 0. && scoped == 0.;
-        self.current = Frame {
-            view,
-            bob: displacement,
-            landing: landing
-                * if inventory.attachment() == "rangefinder" {
-                    0.25_f32.lerp(0.02, ads)
-                } else {
-                    0.25
-                },
-            weapon: Transform::from_translation(rotate(oscillation) * position * UNIT)
-                .with_rotation(rotation),
-        };
-        footstep && player.grounded && !player.prone && !mobility.busy()
-    }
-
-    fn update_bob(
-        &mut self,
-        gait: Gait,
-        weapon: &WeaponViewMotion,
-        ads: f32,
-        dt: f32,
-    ) -> (Vec2, Vec3, bool) {
-        let Gait {
-            player,
-            sprinting,
-            diving,
-            speed,
-            ..
-        } = gait;
-        let moving = speed >= 2. && (player.grounded || diving);
-        let previous = self.cycle;
-        if moving {
-            let rate = if diving {
-                0.24 * weapon.dive_cycle
-            } else if sprinting && speed >= 185. {
-                0.5 * weapon.sprint_cycle
-            } else if player.prone {
-                0.25
-            } else if player.crouched {
-                0.34
-            } else {
-                0.335
-            };
-            self.cycle = self.cycle.wrapping_add((dt * 1000. * rate) as u8);
-        }
-        let phase = self.cycle as f32 * TAU / 255.;
-        let (view_amplitude, gun_amplitude) = if diving {
-            (
-                Vec2::splat(0.002),
-                Vec2::splat(0.002) * Vec2::from_array(weapon.dive_bob),
-            )
-        } else if player.prone {
-            (Vec2::new(0.08, 0.04), Vec2::new(0.02, 0.005))
-        } else if player.crouched {
-            (Vec2::splat(0.0075), Vec2::new(0.045, 0.025) * (1. - ads))
-        } else if sprinting {
-            let amplitude = Vec2::new(0.02, 0.014);
-            (amplitude, amplitude * Vec2::from_array(weapon.sprint_bob))
-        } else {
-            (Vec2::splat(0.007), Vec2::new(0.055, 0.025) * (1. - ads))
-        };
-        let view_bob = bob(phase, view_amplitude * speed);
-        let gun_phase = phase + FRAC_PI_4;
-        let amplitude = gun_amplitude * (speed * 0.16);
-        let gun_bob = bob(gun_phase, amplitude);
-        let roll = ((gun_phase - 0.47123894).sin() * (amplitude.x * 1.5).min(8.)).min(0.);
-        let oscillation = Vec3::new(-gun_bob.y, -gun_bob.x, roll) * 1_f32.lerp(weapon.ads_bob, ads);
-
-        let footstep =
-            moving && (self.cycle ^ previous) & 0xc0 != 0 && self.cycle & 0x7f > 63 && speed >= 10.;
-        (view_bob, oscillation, footstep)
-    }
-
-    fn update_position(
-        &mut self,
-        gait: Gait,
-        weapon: &WeaponViewMotion,
-        walk_speed: f32,
-        ads: f32,
-        dt: f32,
-    ) {
-        let Gait {
-            player,
-            stance,
-            sprinting,
-            diving,
-            speed,
-        } = gait;
-        let movement = &weapon.movement[stance];
-        let mut offset = if stance == 0 {
             Vec3::ZERO
+        };
+        let mut rotation = Vec3::ZERO;
+        let min = motion.minimum_speed;
+        if speed > 0. && speed > min && walk_speed > min {
+            let ratio = ((speed - min) / (walk_speed - min)).min(1.);
+            let side = p.velocity.dot(Quat::from_rotation_y(p.yaw) * Vec3::X) / (speed * U);
+            target += (Vec3::from_array(motion.offset) + Vec3::from_array(w.strafe.offset) * side)
+                * ratio;
+            rotation += (Vec3::from_array(motion.angles)
+                + Vec3::from_array(w.strafe.angles) * side)
+                * (ratio * (1. - ads));
+        }
+        if dive || run {
+            let mode = if dive { &w.dive } else { &w.sprint };
+            target += Vec3::from_array(mode.offset);
+            rotation += Vec3::from_array(mode.angles)
+        }
+        let j = p.prone as usize;
+        self.position = self.position.lerp(target, (dt * w.move_rate[j]).min(1.));
+        self.angles = self.angles.lerp(rotation, (dt * w.rotate_rate[j]).min(1.));
+        let blend = (1. - 2. * ads).max(0.);
+        let d = self.position * blend;
+        let local = Vec3::new(d.y + self.shift.y, d.z + self.shift.x, -d.x);
+        let mut model = self.angles * blend - self.turn.extend(0.)
+            + self.kick.extend(0.)
+            + (idle + swing) * (1. - scope);
+        let mut camera = self.view + (idle.with_z(0.) + swing) * scope
+            - Vec3::new(bob.y, bob.x, 0.) * (ads * w.ads_view_bob);
+        if self.age < 0.5 {
+            let Vec2 { x, y } = self.hit;
+            let gain = (1. - ads * 0.5) * (1. + scope * 0.5);
+            camera += Vec3::new(x, 0., y) * (pain(self.age) * gain);
+            let span = (1. + ads) * 0.5;
+            model += Vec3::new(x * 0.5, -y, y * 0.5)
+                * (pain(self.age / span) * span * (1. - 0.75 * scope));
+            self.age += dt
+        }
+        let drop = self.impact * (self.flight / 0.15).min((0.45 - self.flight) / 0.3).max(0.);
+        self.flight = (self.flight + dt).min(0.45);
+        self.step_time = (self.step_time + dt).min(0.1);
+        if mobility.step_adjustment.abs() >= U {
+            self.step = (self.step * (1. - 10. * self.step_time) + mobility.step_adjustment)
+                .clamp(-16. * U, 16. * U);
+            self.step_time = 0.
+        }
+        let mut offset = bob * U;
+        offset.y += drop - self.step * (1. - 10. * self.step_time);
+        offset.y = offset.y.max(8. * U - p.eye_height);
+        let share = if inventory.attachment() == "rangefinder" {
+            0.25f32.lerp(0.02, ads)
         } else {
-            Vec3::from_array(weapon.stance_offset[stance - 1])
+            0.25
         };
-        let mut angles = Vec3::ZERO;
-        let minimum = movement.minimum_speed;
-        if speed > 0. && speed > minimum && walk_speed > minimum {
-            let fraction = ((speed - minimum) / (walk_speed - minimum)).min(1.);
-            let right = Quat::from_rotation_y(player.yaw) * Vec3::X;
-            let strafe = player.velocity.dot(right) / (speed * UNIT);
-            offset += (Vec3::from_array(movement.offset)
-                + Vec3::from_array(weapon.strafe.offset) * strafe)
-                * fraction;
-            angles += (Vec3::from_array(movement.angles)
-                + Vec3::from_array(weapon.strafe.angles) * strafe)
-                * (fraction * (1. - ads));
-        }
-        let action = if diving {
-            Some(&weapon.dive)
-        } else if sprinting {
-            Some(&weapon.sprint)
-        } else {
-            None
+        self.through = ads > 0. && scope == 0.;
+        self.new = Pose {
+            offset,
+            camera,
+            drop: drop * share,
+            model: Transform::from_translation(orient(0., 0., swing) * local * U)
+                .with_rotation(orient(0., 0., model)),
         };
-        if let Some(action) = action {
-            offset += Vec3::from_array(action.offset);
-            angles += Vec3::from_array(action.angles);
-        }
-        let rate = usize::from(player.prone);
-        self.offset = self
-            .offset
-            .lerp(offset, (dt * weapon.move_rate[rate]).min(1.));
-        self.angles = self
-            .angles
-            .lerp(angles, (dt * weapon.rotate_rate[rate]).min(1.));
-    }
-
-    fn update_sway(
-        &mut self,
-        player: &Player,
-        weapon: &WeaponViewMotion,
-        ads: f32,
-        scoped: f32,
-        dt: f32,
-    ) {
-        let look = Vec2::new(-player.pitch.to_degrees(), player.yaw.to_degrees());
-        let Some(previous) = self.look.replace(look) else {
-            self.idle_factor = 1.;
-            return;
-        };
-        if scoped > 0. {
-            return;
-        }
-        let sway: [f32; 6] = std::array::from_fn(|i| weapon.sway[i].lerp(weapon.ads_sway[i], ads));
-        let delta = ((look - previous).map(wrap) / (dt * 60.))
-            .clamp(Vec2::splat(-sway[0]), Vec2::splat(sway[0]));
-        let blend = (sway[1] * dt).min(1.);
-        self.sway = self.sway.lerp(delta * Vec2::new(sway[2], sway[3]), blend);
-        self.sway_position = self
-            .sway_position
-            .lerp(delta * Vec2::new(sway[5], sway[4]), blend);
-    }
-}
-
-fn damage_curve(age: f32) -> f32 {
-    if age < 0.1 {
-        let t = age * 10.;
-        t * (2. - t)
-    } else {
-        ((0.5 - age) * 2.5).max(0.).powi(2)
-    }
-}
-
-fn wrap(degrees: f32) -> f32 {
-    (degrees + 180.).rem_euclid(360.) - 180.
-}
-
-#[derive(Default)]
-struct Recoil {
-    view: Vec3,
-    velocity: Vec3,
-    gun: Vec2,
-    gun_velocity: Vec2,
-}
-
-impl Recoil {
-    fn fire(&mut self, weapon: &WeaponViewMotion, inventory: &WeaponInventory, mut seed: u32) {
-        let mut sample = |[low, high]: [f32; 2]| {
-            seed = seed.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
-            low.lerp(high, (seed >> 17) as f32 / 32768.)
-        };
-        let view = &weapon.kick[usize::from(inventory.ads == 1.)];
-        let scale = if inventory.shots_in_run <= view.reduced_shots && view.reduced_shots != 0 {
-            view.reduced_scale
-        } else {
-            1.
-        };
-        let mut impulse = Vec2::new(sample(view.view_pitch), sample(view.view_yaw));
-        let magnitude = impulse.length();
-        if magnitude > 0. && magnitude < view.minimum {
-            impulse *= view.minimum / magnitude;
-        }
-        self.velocity = Vec3::new(-impulse.x.abs(), impulse.y, -0.5 * impulse.y) * scale;
-        let gun = &weapon.kick[usize::from(inventory.ads > 0.)];
-        self.gun_velocity += Vec2::new(sample(gun.gun_pitch), sample(gun.gun_yaw)) * scale;
-    }
-
-    fn advance(
-        &mut self,
-        weapon: &WeaponViewMotion,
-        ads: f32,
-        stance: usize,
-        attachment: &str,
-        dt: f32,
-    ) {
-        let [hip, aimed] = &weapon.kick;
-        let mut center = hip.center;
-        if ads > 0.5 {
-            center = aimed.center
-                * match attachment {
-                    "grip" | "acog" => 1.02,
-                    "silencer" => 0.98,
-                    _ => 1.,
-                };
-            if stance != 0 {
-                center *= weapon.center_stance[stance - 1];
-            }
-        }
-        let acceleration = hip.acceleration.lerp(aimed.acceleration, ads);
-        let speed_limit = hip.speed_limit.lerp(aimed.speed_limit, ads).max(0.);
-        let decay = hip.speed_decay.lerp(aimed.speed_decay, ads);
-        let drag = hip.static_decay.lerp(aimed.static_decay, ads);
-        let mut remaining = dt;
-        while remaining > 0. {
-            let step = remaining.min(0.005);
-            remaining -= step;
-            for axis in 0..3 {
-                let angle = &mut self.view[axis];
-                let velocity = &mut self.velocity[axis];
-                if *angle != 0. {
-                    *velocity -= angle.signum() * center * step;
-                }
-                let mut delta = *velocity * step;
-                if *angle * delta < 0. {
-                    delta *= 0.06;
-                }
-                let next = *angle + delta;
-                if next == 0. || *angle * next < 0. || next.abs() > 10. {
-                    *angle = if next.abs() > 10. {
-                        next.signum() * 10.
-                    } else {
-                        0.
-                    };
-                    *velocity = 0.;
-                } else {
-                    *angle = next;
-                }
-            }
-            for axis in 0..2 {
-                let angle = &mut self.gun[axis];
-                let velocity = &mut self.gun_velocity[axis];
-                if angle.abs() < 0.25 && velocity.abs() < 1. {
-                    *angle = 0.;
-                    *velocity = 0.;
-                    continue;
-                }
-                let limit = weapon.gun_limit[axis].max(0.);
-                *angle += *velocity * step;
-                if angle.abs() > limit {
-                    *angle = angle.signum() * limit;
-                    if *angle * *velocity > 0. {
-                        *velocity = 0.;
-                    }
-                }
-                if *angle != 0. {
-                    *velocity -= angle.signum() * acceleration * step;
-                }
-                *velocity -= *velocity * decay * step;
-                *velocity =
-                    velocity.signum() * (velocity.abs() - drag * step).clamp(0., speed_limit);
-            }
-        }
+        speed >= 10.
+            && p.grounded
+            && !p.prone
+            && !mobility.busy()
+            && self.phase >> 6 != prev >> 6
+            && self.phase & 64 != 0
     }
 }

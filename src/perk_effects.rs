@@ -1,246 +1,411 @@
 use crate::{
     GameState,
     assets::GameDefinition,
+    audio::{SoundSource, emit},
+    damage::{DamageQueue, Impact, ImpactSource},
+    enemies::Zombie,
     gameplay::{GameStep, SessionEntity},
     life::{LifeState, Vitality},
-    origins::{PerkId, WeaponId},
+    native_fx,
+    origins::{DamageCategory, PerkId, WeaponId},
     player::Player,
     solo_revive::PerkInventory,
-    weapons::WeaponInventory,
+    weapons::{HitRegion, WeaponInventory},
 };
 use bevy::prelude::*;
-use std::collections::BTreeSet;
-#[derive(Clone, serde::Deserialize)]
+use serde_json::json;
+
+#[derive(serde::Deserialize, Clone)]
+pub struct DiveDefinition {
+    pub radius: f32,
+    pub damage: [u32; 2],
+    pub minimum_drop: f32,
+}
+
+#[derive(serde::Deserialize, Clone)]
 pub struct CherryDefinition {
     pub radius: [f32; 2],
     pub damage: [u32; 2],
     pub cooldown_extra: f32,
     pub stun_seconds: f32,
 }
-#[derive(Component, Default)]
+
+#[derive(Default, Component)]
 pub struct CherryState {
     pub consecutive: u32,
     pub cooldown: f32,
-    blocked: BTreeSet<WeaponId>,
-    reload_fx: Option<(Entity, f32)>,
+    locks: std::collections::BTreeSet<WeaponId>,
+    fx: Option<(Entity, f32)>,
 }
-#[derive(Message, Clone)]
+
+#[derive(Clone, Message)]
 pub struct ReloadEvent {
     pub owner: Entity,
     pub weapon: WeaponId,
     pub start: Option<(u32, u32, f32)>,
 }
-#[derive(Resource, Default)]
+
+#[derive(Default, Resource)]
 pub struct EffectEvidence {
     pub events: Vec<serde_json::Value>,
 }
+
 impl EffectEvidence {
     pub fn record(&mut self, event: serde_json::Value) {
         if self.events.len() < 128 {
-            self.events.push(event);
+            self.events.push(event)
         }
     }
 }
+
 #[derive(Component)]
-struct Shock {
-    owner: Entity,
-    target: Entity,
-    perk: PerkId,
-    amount: u32,
-    remaining: f32,
-    stun: f32,
+struct ArcHit {
+    hit: Impact,
+    delay: f32,
+    duration: f32,
 }
 pub struct PerkEffectsPlugin;
+
 impl Plugin for PerkEffectsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            crate::session::SessionTeardown,
-            crate::session::clear::<ReloadEvent>,
-        );
-        app.add_systems(
-            FixedUpdate,
-            land.in_set(GameStep::Combat)
-                .before(crate::equipment::resolve_blasts)
-                .run_if(in_state(GameState::Playing)),
-        )
-        .add_message::<ReloadEvent>()
-        .init_resource::<EffectEvidence>()
-        .add_systems(
-            FixedUpdate,
-            (maintain, discharge, deliver)
-                .chain()
-                .in_set(GameStep::Combat)
-                .after(crate::gameplay::combat)
-                .run_if(in_state(GameState::Playing)),
-        );
+        app.init_resource::<EffectEvidence>()
+            .add_message::<ReloadEvent>()
+            .add_systems(
+                crate::session::SessionTeardown,
+                crate::session::clear::<ReloadEvent>,
+            )
+            .add_systems(
+                FixedUpdate,
+                (
+                    landing.before(crate::equipment::resolve_blasts),
+                    (decay, discharge, arcs)
+                        .chain()
+                        .after(crate::gameplay::combat),
+                )
+                    .in_set(GameStep::Combat)
+                    .run_if(in_state(GameState::Playing)),
+            );
     }
 }
-fn maintain(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
+
+impl CherryState {
+    fn stop(&mut self, cmd: &mut Commands) {
+        if let Some((e, _)) = self.fx.take() {
+            native_fx::stop(cmd, e);
+        }
+    }
+}
+
+fn decay(
+    mut cmd: Commands,
+    clock: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
-    mut players: Query<(
+    mut log: ResMut<EffectEvidence>,
+    mut q: Query<(
         Entity,
-        &PerkInventory,
         &Vitality,
         &WeaponInventory,
+        &PerkInventory,
         &mut CherryState,
     )>,
-    mut evidence: ResMut<EffectEvidence>,
 ) {
-    for (owner, perks, health, inventory, mut state) in &mut players {
-        if let Some((emitter, remaining)) = &mut state.reload_fx {
-            *remaining -= time.delta_secs();
-            if *remaining <= 0. {
-                crate::native_fx::stop(&mut commands, *emitter);
-                state.reload_fx = None;
-            }
-        }
-        let owned = game
-            .content
-            .perks
-            .iter()
-            .any(|p| p.cherry.is_some() && perks.owned.contains(&p.id));
-        if !owned || health.state() != LifeState::Standing {
-            if let Some((emitter, _)) = state.reload_fx.take() {
-                crate::native_fx::stop(&mut commands, emitter);
-            }
-            *state = CherryState::default();
+    let dt = clock.delta_secs();
+    for (id, h, w, p, mut s) in &mut q {
+        if h.state() != LifeState::Standing
+            || !game
+                .content
+                .perks
+                .iter()
+                .any(|v| p.owned.contains(&v.id) && v.cherry.is_some())
+        {
+            s.stop(&mut cmd);
+            *s = default();
             continue;
         }
-        state
-            .blocked
-            .retain(|id| inventory.owned().any(|(_, w)| w.definition == *id));
-        if state.cooldown > 0. {
-            state.cooldown = (state.cooldown - time.delta_secs()).max(0.);
-            if state.cooldown == 0. {
-                state.consecutive = 0;
-                evidence.record(
-                    serde_json::json!({"event":"cherry_cooldown_reset","owner":owner.to_bits()}),
-                );
+        if let Some((_, t)) = &mut s.fx {
+            *t -= dt;
+            if *t <= 0. {
+                s.stop(&mut cmd)
             }
+        }
+        s.locks
+            .retain(|g| w.owned().any(|(_, slot)| slot.definition == *g));
+        if s.cooldown <= 0. {
+            continue;
+        }
+        s.cooldown = (s.cooldown - dt).max(0.);
+        if s.cooldown == 0. {
+            s.consecutive = 0;
+            log.record(json!({"owner":id.to_bits(),"event":"cherry_cooldown_reset"}))
         }
     }
 }
+
 fn discharge(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    mut events: MessageReader<ReloadEvent>,
+    mut cmd: Commands,
+    clock: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
-    mut players: Query<(
+    mut log: ResMut<EffectEvidence>,
+    mut reloads: MessageReader<ReloadEvent>,
+    mut q: Query<(
+        &Vitality,
+        &WeaponInventory,
+        &PerkInventory,
+        &mut CherryState,
         &Player,
         &Transform,
-        &Vitality,
-        &PerkInventory,
-        &WeaponInventory,
-        &mut CherryState,
     )>,
-    enemies: Query<(Entity, &Transform, &Vitality), With<crate::enemies::Zombie>>,
-    mut evidence: ResMut<EffectEvidence>,
+    actors: Query<(Entity, &Vitality, &Transform), With<Zombie>>,
 ) {
-    for event in events.read() {
-        let Ok((player, pose, health, owned, inventory, mut state)) = players.get_mut(event.owner)
-        else {
+    for r in reloads.read() {
+        let Ok((h, w, p, mut s, player, pose)) = q.get_mut(r.owner) else {
             continue;
         };
-        let weapon = game
+        let gun = game
             .content
             .weapons
             .iter()
-            .find(|w| w.dual_weapon.as_ref() == Some(&event.weapon))
-            .map_or(&event.weapon, |w| &w.id);
-        if event.start.is_none() {
-            if inventory.hand_reload_timing(false).is_none()
-                && inventory.hand_reload_timing(true).is_none()
+            .find(|g| g.dual_weapon.as_ref() == Some(&r.weapon))
+            .map(|g| &g.id)
+            .unwrap_or(&r.weapon);
+        let Some((loaded, size, seconds)) = r.start else {
+            if [false, true]
+                .into_iter()
+                .all(|side| w.hand_reload_timing(side).is_none())
             {
-                state.blocked.remove(weapon);
+                s.locks.remove(gun);
             }
             continue;
+        };
+        if h.state() != LifeState::Standing {
+            continue;
         }
-        let Some(perk) = game
+        let Some((id, c)) = game
             .content
             .perks
             .iter()
-            .find(|p| p.cherry.is_some() && owned.owned.contains(&p.id))
+            .filter(|v| p.owned.contains(&v.id))
+            .find_map(|v| Some((&v.id, v.cherry.as_ref()?)))
         else {
             continue;
         };
-        if health.state() != LifeState::Standing {
+        if !s.locks.insert(gun.clone()) {
+            log.record(json!({"weapon":gun.0,"event":"cherry_reload_blocked"}));
             continue;
         }
-        if !state.blocked.insert(weapon.clone()) {
-            evidence.record(serde_json::json!({"event":"cherry_reload_blocked","weapon":weapon.0}));
-            continue;
-        }
-        let (magazine, capacity, reload) = event.start.unwrap();
-        // The two hands share the reload block, but each has its own magazine.
-        let fraction = (magazine as f32 / capacity.max(1) as f32).clamp(0., 1.);
-        let settings = perk.cherry.as_ref().unwrap();
-        let radius = settings.radius[1] + (settings.radius[0] - settings.radius[1]) * fraction;
-        let amount = (settings.damage[1] as f32
-            + (settings.damage[0] as f32 - settings.damage[1] as f32) * fraction)
-            .round() as u32;
-        state.consecutive = state.consecutive.saturating_add(1);
-        state.cooldown = reload + settings.cooldown_extra;
-        let limit = match state.consecutive {
-            0 | 1 => usize::MAX,
-            2 => 8,
-            3 => 4,
-            4 => 2,
-            _ => 0,
+        let f = (loaded as f32 / size.max(1) as f32).min(1.);
+        let scale = |[lo, hi]: [f32; 2]| hi + f * (lo - hi);
+        let radius = scale(c.radius);
+        let amount = scale(c.damage.map(|n| n as f32)).round() as u32;
+        s.cooldown = c.cooldown_extra + seconds;
+        s.consecutive = s.consecutive.saturating_add(1);
+        let cap = match s.consecutive {
+            1 => None,
+            2..=4 => Some(32usize >> s.consecutive),
+            _ => Some(0),
         };
-        let center = pose.translation - Vec3::Y * (player.height * 0.5);
-        let mut targets: Vec<_> = enemies
-            .iter()
-            .filter(|(_, _, v)| v.state() == LifeState::ActorAlive)
-            .map(|(e, t, _)| (e, (t.translation - Vec3::Y * 0.85).distance_squared(center)))
-            .filter(|(_, d)| *d <= radius * radius)
-            .collect();
-        targets.sort_by(|a, b| {
-            a.1.total_cmp(&b.1)
-                .then_with(|| a.0.to_bits().cmp(&b.0.to_bits()))
-        });
-        targets.truncate(limit);
-        evidence.record(serde_json::json!({"event":"cherry_discharge","weapon":weapon.0,"fraction":fraction,"radius":radius,"damage":amount,"consecutive":state.consecutive,"limit":if limit==usize::MAX{None}else{Some(limit)},"targets":targets.len(),"cooldown":state.cooldown}));
-        for (i, (target, _)) in targets.into_iter().enumerate() {
-            commands.spawn((
+        let offset = Vec3::NEG_Y * (player.height * 0.5);
+        let origin = pose.translation + offset;
+        let mut hits = Vec::new();
+        for (e, v, t) in &actors {
+            if v.state() != LifeState::ActorAlive {
+                continue;
+            }
+            let d = (t.translation - Vec3::Y * 0.85).distance_squared(origin);
+            if d <= radius * radius {
+                hits.push((d, e))
+            }
+        }
+        hits.sort_unstable_by(|(x, a), (y, b)| x.total_cmp(y).then(a.to_bits().cmp(&b.to_bits())));
+        hits.truncate(cap.unwrap_or(usize::MAX));
+        log.record(json!({
+            "event": "cherry_discharge",
+            "damage": amount,
+            "radius": radius,
+            "fraction": f,
+            "weapon": gun.0,
+            "targets": hits.len(),
+            "limit": cap,
+            "cooldown": s.cooldown,
+            "consecutive": s.consecutive
+        }));
+        for (i, (_, target)) in hits.into_iter().enumerate() {
+            cmd.spawn((
                 SessionEntity,
-                Shock {
-                    owner: event.owner,
-                    target,
-                    perk: perk.id.clone(),
-                    amount,
-                    remaining: 0.1 * (i + 1) as f32 + time.delta_secs(),
-                    stun: settings.stun_seconds,
+                ArcHit {
+                    delay: clock.delta_secs() + 0.1 * (i + 1) as f32,
+                    duration: c.stun_seconds,
+                    hit: Impact {
+                        attacker: r.owner,
+                        target,
+                        amount,
+                        point: None,
+                        region: HitRegion::Torso,
+                        category: DamageCategory::Lightning,
+                        source: ImpactSource::Perk(id.clone()),
+                    },
                 },
             ));
         }
-        if limit == 0 {
+        if cap == Some(0) {
             continue;
         }
-        crate::audio::emit(
-            &mut commands,
+        emit(
+            &mut cmd,
             "zmb_cherry_explode",
-            crate::audio::SoundSource::World(pose.translation),
+            SoundSource::World(pose.translation),
         );
-        if let Some((emitter, _)) = state.reload_fx.take() {
-            crate::native_fx::stop(&mut commands, emitter);
-        }
-        let effect = if fraction >= 0.67 {
-            "maps/zombie_alcatraz/fx_alcatraz_electric_cherry_sm"
-        } else if fraction >= 0.33 {
-            "maps/zombie_alcatraz/fx_alcatraz_electric_cherry_player"
-        } else {
-            "maps/zombie_alcatraz/fx_alcatraz_electric_cherry_lg"
+        s.stop(&mut cmd);
+        let path = match f {
+            x if x < 0.33 => "maps/zombie_alcatraz/fx_alcatraz_electric_cherry_lg",
+            x if x < 0.67 => "maps/zombie_alcatraz/fx_alcatraz_electric_cherry_player",
+            _ => "maps/zombie_alcatraz/fx_alcatraz_electric_cherry_sm",
         };
-        let emitter = crate::native_fx::attach(
-            &mut commands,
-            effect,
-            event.owner,
-            Transform::from_translation(Vec3::NEG_Y * (player.height * 0.5)),
-        );
-        state.reload_fx = Some((emitter, 1.));
+        s.fx = Some((
+            native_fx::attach(&mut cmd, path, r.owner, Transform::from_translation(offset)),
+            1.,
+        ));
     }
+}
+
+fn arcs(
+    mut cmd: Commands,
+    clock: Res<Time<Fixed>>,
+    mut q: Query<(Entity, &mut ArcHit)>,
+    owners: Query<(&PerkInventory, &Vitality)>,
+    mut actors: Query<(&mut Zombie, &Vitality)>,
+    mut damage: ResMut<DamageQueue>,
+    mut log: ResMut<EffectEvidence>,
+) {
+    for (e, mut a) in &mut q {
+        a.delay -= clock.delta_secs();
+        let hit = &a.hit;
+        let valid = owners.get(hit.attacker).is_ok_and(|(p, v)| {
+            v.state() == LifeState::Standing
+                && matches!(&hit.source,ImpactSource::Perk(id) if
+                            p.owned.contains(id))
+        });
+        if valid && a.delay > 1e-5 {
+            continue;
+        }
+        cmd.entity(e).despawn();
+        if !valid {
+            continue;
+        }
+        let Ok((mut z, h)) = actors.get_mut(hit.target) else {
+            continue;
+        };
+        if h.state() != LifeState::ActorAlive {
+            continue;
+        }
+        if h.current().unwrap_or_default() > hit.amount {
+            z.stunned = a.duration.max(z.stunned);
+            damage.0.retain(|i| {
+                i.attacker != hit.target || !matches!(i.source, ImpactSource::Enemy(_))
+            });
+        }
+        damage.0.push(hit.clone());
+        log.record(json!({
+            "event": "cherry_impact",
+            "amount": hit.amount,
+            "target": hit.target.to_bits(),
+            "stunned": z.stunned
+        }));
+    }
+}
+
+fn landing(
+    mut cmd: Commands,
+    game: Res<GameDefinition>,
+    session: Res<crate::session::SessionId>,
+    mut events: MessageReader<crate::movement::Landing>,
+    players: Query<(&PerkInventory, &Vitality), With<Player>>,
+    mut log: ResMut<EffectEvidence>,
+    mut damage: ResMut<DamageQueue>,
+    mut blasts: ResMut<crate::equipment::BlastQueue>,
+) {
+    for l in events.read() {
+        let owner = l.owner;
+        let Ok((p, h)) = players.get(owner) else {
+            continue;
+        };
+        if h.state() != LifeState::Standing {
+            continue;
+        }
+        let pct = l.damage_percent;
+        if pct != 0 {
+            let amount = fall_damage(h.maximum(), pct);
+            emit(
+                &mut cmd,
+                "fly_land_damage_plr",
+                SoundSource::attached(owner),
+            );
+            damage.0.push(Impact {
+                attacker: owner,
+                target: owner,
+                point: None,
+                amount,
+                region: HitRegion::Torso,
+                category: DamageCategory::Environmental,
+                source: ImpactSource::Fall,
+            });
+            log.record(json!({
+                "event": "fall_impact",
+                "amount": amount,
+                "percent": pct,
+                "speed": l.speed,
+                "diving": l.diving,
+                "height": l.height,
+                "impact_height": l.impact_height
+            }));
+        }
+        if !l.diving {
+            continue;
+        }
+        for v in &game.content.perks {
+            let (Some(d), Some(b)) = (&v.dive, &v.drink) else {
+                continue;
+            };
+            if !p.owned.contains(&v.id) || l.height < d.minimum_drop {
+                continue;
+            }
+            emit(
+                &mut cmd,
+                "zmb_phdflop_explo",
+                SoundSource::World(l.position),
+            );
+            native_fx::emit(
+                &mut cmd,
+                "maps/zombie/fx_zmb_phdflopper_exp",
+                Transform::from_translation(l.position),
+            );
+            blasts.0.push(crate::equipment::BlastRequest {
+                owner,
+                session: *session,
+                definition: b.bottle.clone(),
+                center: l.position + 0.15 * Vec3::Y,
+                radius: d.radius,
+                inner_radius: 0.,
+                outer_damage: d.damage[0],
+                inner_damage: d.damage[1],
+                source: None,
+                player_damage: None,
+                category: None,
+                direction: None,
+            });
+            log.record(json!({
+                "event": "dive_explosion",
+                "damage": d.damage,
+                "radius": d.radius,
+                "height": l.height
+            }));
+        }
+    }
+}
+
+fn fall_damage(maximum: u32, percent: u32) -> u32 {
+    let percent = if percent == 100 { 110 } else { percent };
+    (u64::from(maximum) * u64::from(percent) / 100) as u32
 }
 
 #[test]
@@ -308,62 +473,6 @@ fn electric_cherry_uses_the_reloading_hands_magazine_but_blocks_both_hands() {
     assert_eq!(events[1]["event"], "cherry_reload_blocked");
 }
 
-fn deliver(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    mut shocks: Query<(Entity, &mut Shock)>,
-    owners: Query<(&Vitality, &PerkInventory)>,
-    mut enemies: Query<(&Vitality, &mut crate::enemies::Zombie)>,
-    mut queue: ResMut<crate::damage::DamageQueue>,
-    mut evidence: ResMut<EffectEvidence>,
-) {
-    for (entity, mut shock) in &mut shocks {
-        if !owners
-            .get(shock.owner)
-            .is_ok_and(|(v, p)| v.state() == LifeState::Standing && p.owned.contains(&shock.perk))
-        {
-            commands.entity(entity).despawn();
-            continue;
-        }
-        shock.remaining -= time.delta_secs();
-        if shock.remaining > 0.00001 {
-            continue;
-        }
-        if let Ok((health, mut zombie)) = enemies.get_mut(shock.target)
-            && health.state() == LifeState::ActorAlive
-        {
-            if health.current().is_some_and(|h| h > shock.amount) {
-                zombie.stunned = zombie.stunned.max(shock.stun);
-                queue.0.retain(|impact| {
-                    !matches!(impact.source, crate::damage::ImpactSource::Enemy(_))
-                        || impact.attacker != shock.target
-                });
-            }
-            queue.0.push(crate::damage::Impact {
-                point: None,
-                attacker: shock.owner,
-                target: shock.target,
-                source: crate::damage::ImpactSource::Perk(shock.perk.clone()),
-                category: crate::origins::DamageCategory::Lightning,
-                region: crate::weapons::HitRegion::Torso,
-                amount: shock.amount,
-            });
-            evidence.record(serde_json::json!({"event":"cherry_impact","target":shock.target.to_bits(),"amount":shock.amount,"stunned":zombie.stunned}));
-        }
-        commands.entity(entity).despawn();
-    }
-}
-#[derive(Clone, serde::Deserialize)]
-pub struct DiveDefinition {
-    pub radius: f32,
-    pub damage: [u32; 2],
-    pub minimum_drop: f32,
-}
-fn fall_damage(maximum: u32, percent: u32) -> u32 {
-    let percent = if percent == 100 { 110 } else { percent };
-    (u64::from(maximum) * u64::from(percent) / 100) as u32
-}
-
 #[test]
 fn landing_damage_truncates_only_after_scaling_maximum_health() {
     for percent in 1..100 {
@@ -372,83 +481,4 @@ fn landing_damage_truncates_only_after_scaling_maximum_health() {
     }
     assert_eq!(fall_damage(100, 100), 110);
     assert_eq!(fall_damage(250, 100), 275);
-}
-
-fn land(
-    mut commands: Commands,
-    session: Res<crate::session::SessionId>,
-    mut landings: MessageReader<crate::movement::Landing>,
-    players: Query<(&Vitality, &PerkInventory), With<Player>>,
-    game: Res<GameDefinition>,
-    mut damage: ResMut<crate::damage::DamageQueue>,
-    mut blasts: ResMut<crate::equipment::BlastQueue>,
-    mut evidence: ResMut<EffectEvidence>,
-) {
-    for landing in landings.read() {
-        let Ok((health, owned)) = players.get(landing.owner) else {
-            continue;
-        };
-        if health.state() != LifeState::Standing {
-            continue;
-        }
-        let percent = landing.damage_percent;
-        if percent > 0 {
-            crate::audio::emit(
-                &mut commands,
-                "fly_land_damage_plr",
-                crate::audio::SoundSource::attached(landing.owner),
-            );
-            let amount = fall_damage(health.maximum(), percent);
-            damage.0.push(crate::damage::Impact {
-                point: None,
-                attacker: landing.owner,
-                target: landing.owner,
-                source: crate::damage::ImpactSource::Fall,
-                category: crate::origins::DamageCategory::Environmental,
-                region: crate::weapons::HitRegion::Torso,
-                amount,
-            });
-            evidence.record(serde_json::json!({"event":"fall_impact","height":landing.height,"impact_height":landing.impact_height,"diving":landing.diving,"percent":percent,"speed":landing.speed,"amount":amount}));
-        }
-        if !landing.diving {
-            continue;
-        }
-        for perk in game
-            .content
-            .perks
-            .iter()
-            .filter(|p| owned.owned.contains(&p.id))
-        {
-            if let (Some(dive), Some(drink)) = (&perk.dive, &perk.drink) {
-                if landing.height < dive.minimum_drop {
-                    continue;
-                }
-                crate::audio::emit(
-                    &mut commands,
-                    "zmb_phdflop_explo",
-                    crate::audio::SoundSource::World(landing.position),
-                );
-                crate::native_fx::emit(
-                    &mut commands,
-                    "maps/zombie/fx_zmb_phdflopper_exp",
-                    Transform::from_translation(landing.position),
-                );
-                blasts.0.push(crate::equipment::BlastRequest {
-                    session: *session,
-                    owner: landing.owner,
-                    definition: drink.bottle.clone(),
-                    center: landing.position + Vec3::Y * 0.15,
-                    radius: dive.radius,
-                    inner_radius: 0.,
-                    inner_damage: dive.damage[1],
-                    outer_damage: dive.damage[0],
-                    direction: None,
-                    category: None,
-                    player_damage: None,
-                    source: None,
-                });
-                evidence.record(serde_json::json!({"event":"dive_explosion","height":landing.height,"radius":dive.radius,"damage":dive.damage}));
-            }
-        }
-    }
 }

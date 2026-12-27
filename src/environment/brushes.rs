@@ -1,113 +1,38 @@
-use super::VolumeDefinition;
-use crate::player::Player;
+use super::{Player, VolumeDefinition};
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const BRUSH_LAYER: u32 = 16;
-
-#[derive(Clone, Deserialize)]
-pub struct TriangleShape {
-    pub id: String,
-    pub contents: u32,
-    pub surface_flags: u32,
-    pub vertices: Vec<[f32; 3]>,
-    pub indices: Vec<[u32; 3]>,
-}
-
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct BrushDefinition {
     pub id: String,
     pub position: [f32; 3],
     pub rotation: [f32; 4],
     pub bounds: [[f32; 3]; 2],
     pub source: BTreeMap<String, String>,
+    pub visual_meshes: usize,
     pub volumes: Vec<VolumeDefinition>,
     #[serde(default)]
     pub triangle_shapes: Vec<TriangleShape>,
-    pub visual_meshes: usize,
-    #[serde(default)]
     pub initial_state: Option<InitialBrushState>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct InitialBrushState {
     pub visible: bool,
     pub solid: bool,
     pub removed: bool,
 }
-impl BrushDefinition {
-    pub fn collider(&self) -> Option<Collider> {
-        compound(&self.volumes, &self.triangle_shapes)
-    }
-    pub fn transform(&self) -> Transform {
-        Transform::from_translation(Vec3::from_array(self.position))
-            .with_rotation(Quat::from_array(self.rotation))
-    }
 
-    fn solid_colliders(&self) -> Vec<(u32, Collider)> {
-        let contents: BTreeSet<_> = self
-            .volumes
-            .iter()
-            .map(|volume| volume.contents)
-            .chain(self.triangle_shapes.iter().map(|shape| shape.contents))
-            .filter(|contents| contents & 0x30001 != 0)
-            .collect();
-        contents
-            .into_iter()
-            .filter_map(|contents| {
-                let volumes = self
-                    .volumes
-                    .iter()
-                    .filter(|volume| volume.contents == contents)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let triangles = self
-                    .triangle_shapes
-                    .iter()
-                    .filter(|shape| shape.contents == contents)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                compound(&volumes, &triangles).map(|collider| (contents, collider))
-            })
-            .collect()
-    }
-}
-
-pub(crate) fn compound(
-    volumes: &[VolumeDefinition],
-    triangles: &[TriangleShape],
-) -> Option<Collider> {
-    let mut pieces: Vec<_> = volumes
-        .iter()
-        .map(|v| {
-            Collider::convex_hull(
-                &v.vertices
-                    .iter()
-                    .copied()
-                    .map(Vec3::from_array)
-                    .collect::<Vec<_>>(),
-            )
-            .map(|shape| (Vec3::from_array(v.position), Quat::IDENTITY, shape))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    for shape in triangles {
-        for indices in &shape.indices {
-            let a = Vec3::from_array(*shape.vertices.get(indices[0] as usize)?);
-            let b = Vec3::from_array(*shape.vertices.get(indices[1] as usize)?);
-            let c = Vec3::from_array(*shape.vertices.get(indices[2] as usize)?);
-            if !a.is_finite()
-                || !b.is_finite()
-                || !c.is_finite()
-                || (b - a).cross(c - a).length_squared() == 0.
-            {
-                return None;
-            }
-            pieces.push((Vec3::ZERO, Quat::IDENTITY, Collider::triangle(a, b, c)));
-        }
-    }
-    (!pieces.is_empty()).then(|| Collider::compound(pieces))
+#[derive(Deserialize, Clone)]
+pub struct TriangleShape {
+    pub id: String,
+    pub contents: u32,
+    pub surface_flags: u32,
+    pub vertices: Vec<[f32; 3]>,
+    pub indices: Vec<[u32; 3]>,
 }
 
 #[derive(Component)]
@@ -127,6 +52,57 @@ pub type BrushSites<'w, 's> = Query<
     Without<Player>,
 >;
 
+fn assemble(
+    volumes: &[VolumeDefinition],
+    meshes: &[TriangleShape],
+    group: Option<u32>,
+) -> Option<Collider> {
+    let mut parts = Vec::new();
+    for v in volumes {
+        if group.is_none_or(|id| id == v.contents) {
+            parts.push((Vec3::from(v.position), Quat::IDENTITY, v.hull()?));
+        }
+    }
+    for mesh in meshes {
+        if group.is_some_and(|id| id != mesh.contents) {
+            continue;
+        }
+        for face in &mesh.indices {
+            let mut points = [Vec3::ZERO; 3];
+            for i in 0..3 {
+                points[i] = Vec3::from(*mesh.vertices.get(face[i] as usize)?);
+                if !points[i].is_finite() {
+                    return None;
+                }
+            }
+            let [a, b, c] = points;
+            if (b - a).cross(c - a).length_squared() == 0. {
+                return None;
+            }
+            parts.push((Vec3::ZERO, Quat::IDENTITY, Collider::triangle(a, b, c)));
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(Collider::compound(parts))
+}
+pub(crate) fn compound(
+    volumes: &[VolumeDefinition],
+    triangles: &[TriangleShape],
+) -> Option<Collider> {
+    assemble(volumes, triangles, None)
+}
+
+impl BrushDefinition {
+    pub fn collider(&self) -> Option<Collider> {
+        compound(&self.volumes, &self.triangle_shapes)
+    }
+    pub fn transform(&self) -> Transform {
+        Transform::from_rotation(Quat::from_array(self.rotation))
+            .with_translation(self.position.into())
+    }
+}
 pub(crate) fn bind(
     commands: &mut Commands,
     entity: Entity,
@@ -134,54 +110,53 @@ pub(crate) fn bind(
     visual_meshes: usize,
     ownership: Option<&super::support::OwnershipDefinition>,
 ) {
-    if source
-        .initial_state
-        .as_ref()
-        .is_some_and(|state| state.removed)
-    {
-        commands.entity(entity).despawn();
+    let mut parent = commands.entity(entity);
+    let state = source.initial_state.as_ref();
+    if state.is_some_and(|s| s.removed) {
+        parent.despawn();
         return;
     }
-    commands.entity(entity).insert(MapBrush {
-        id: source.id.clone(),
+    parent.insert(MapBrush {
         visual_meshes,
+        id: source.id.clone(),
     });
-    if let Some(owner) = ownership {
-        commands.entity(entity).insert(owner.owner);
-        if owner.shootable {
-            commands
-                .entity(entity)
-                .insert(super::support::ShootableEnvironment);
+    if let Some(info) = ownership {
+        parent.insert(info.owner);
+        if info.shootable {
+            parent.insert(super::support::ShootableEnvironment);
         }
     }
-    if let Some(shape) = source.collider() {
-        commands.entity(entity).insert((
-            shape,
+    if let Some(sensor) = source.collider() {
+        parent.insert((
             Sensor,
+            sensor,
             CollisionLayers::new(BRUSH_LAYER, LayerMask::NONE),
         ));
     }
-    if source
-        .initial_state
-        .as_ref()
-        .is_some_and(|state| state.solid)
-    {
-        for (contents, shape) in source.solid_colliders() {
+    let Some(state) = state else { return };
+    if !state.visible {
+        parent.insert(Visibility::Hidden);
+    }
+    if !state.solid {
+        return;
+    }
+    let groups: BTreeSet<_> = source
+        .volumes
+        .iter()
+        .map(|v| v.contents)
+        .chain(source.triangle_shapes.iter().map(|m| m.contents))
+        .filter(|v| v & 0x30001 != 0)
+        .collect();
+    for id in groups {
+        if let Some(col) = assemble(&source.volumes, &source.triangle_shapes, Some(id)) {
             commands.spawn((
                 ChildOf(entity),
-                Transform::IDENTITY,
                 RigidBody::Static,
-                shape,
-                crate::assets::WorldContents(contents),
-                crate::assets::world_collision_layers(contents),
+                Transform::IDENTITY,
+                col,
+                crate::assets::world_collision_layers(id),
+                crate::assets::WorldContents(id),
             ));
         }
-    }
-    if source
-        .initial_state
-        .as_ref()
-        .is_some_and(|state| !state.visible)
-    {
-        commands.entity(entity).insert(Visibility::Hidden);
     }
 }

@@ -2,6 +2,7 @@ use crate::{
     GameState,
     assets::GameDefinition,
     gameplay::GameStep,
+    interactions::InteractionRejection,
     life::*,
     origins::{PerkId, WeaponId},
     player::Player,
@@ -9,10 +10,15 @@ use crate::{
     weapons::WeaponInventory,
 };
 use bevy::prelude::*;
-use serde::Deserialize;
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
-#[derive(Clone, Deserialize)]
+#[derive(serde::Deserialize, Clone)]
+pub struct PistolRank {
+    pub weapon: WeaponId,
+    pub rank: u32,
+}
+
+#[derive(serde::Deserialize, Clone)]
 pub struct SoloReviveProfile {
     pub perk: PerkId,
     pub seconds: f32,
@@ -27,300 +33,266 @@ pub struct SoloReviveProfile {
     pub downed_eye: f32,
     pub downed_speed: f32,
 }
-#[derive(Clone, Deserialize)]
-pub struct PistolRank {
-    pub weapon: WeaponId,
-    pub rank: u32,
-}
-impl SoloReviveProfile {
-    fn choose_weapon(&self, inventory: &WeaponInventory) -> &WeaponId {
-        let mut best: Option<&PistolRank> = None;
-        for (_, weapon) in inventory.owned() {
-            if let Some(pistol) = self
-                .pistol_ranks
-                .iter()
-                .find(|p| p.weapon == weapon.definition)
-                && best.is_none_or(|previous| pistol.rank > previous.rank)
-            {
-                best = Some(pistol);
-            }
-        }
-        best.filter(|p| p.rank > self.pistol_replace_below)
-            .map_or(&self.downed_weapon, |p| &p.weapon)
-    }
-}
-#[derive(Component, Default)]
+
+#[derive(Default, Component)]
 pub struct PerkInventory {
-    pub owned: BTreeSet<PerkId>,
+    pub owned: std::collections::BTreeSet<PerkId>,
     pub solo_purchases: u32,
     pub earned_slots: u32,
 }
+
 impl PerkInventory {
     pub fn purchase_limit(&self) -> usize {
-        (4 + self.earned_slots.min(4)) as usize
+        4 + self.earned_slots.min(4) as usize
     }
-    pub fn can_buy_solo(
-        &self,
-        profile: &SoloReviveProfile,
-    ) -> Result<(), crate::interactions::InteractionRejection> {
-        use crate::interactions::InteractionRejection;
-        if self.owned.contains(&profile.perk) {
-            return Err(InteractionRejection::Duplicate);
+    pub fn can_buy_solo(&self, profile: &SoloReviveProfile) -> Result<(), InteractionRejection> {
+        match (
+            self.owned.contains(&profile.perk),
+            self.solo_purchases < profile.maximum_purchases,
+        ) {
+            (true, _) => Err(InteractionRejection::Duplicate),
+            (_, false) => Err(InteractionRejection::Unavailable),
+            _ => Ok(()),
         }
-        if self.solo_purchases >= profile.maximum_purchases {
-            return Err(InteractionRejection::Unavailable);
-        }
-        Ok(())
     }
-    pub fn buy_solo(
-        &mut self,
-        profile: &SoloReviveProfile,
-    ) -> Result<(), crate::interactions::InteractionRejection> {
+    pub fn buy_solo(&mut self, profile: &SoloReviveProfile) -> Result<(), InteractionRejection> {
         self.can_buy_solo(profile)?;
-        self.owned.insert(profile.perk.clone());
         self.solo_purchases += 1;
+        self.owned.insert(profile.perk.clone());
         Ok(())
     }
 }
-#[derive(Message, Clone)]
+
+#[derive(Clone, Message)]
 pub struct PlayerDowned {
     pub target: Entity,
     pub attacker: Entity,
     pub episode: DownedEpisode,
 }
+
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+#[allow(dead_code)]
+pub(crate) enum ReviveMethod {
+    Normal,
+    QuickRevive,
+    Drone,
+    Staff,
+}
+
 #[derive(Message)]
 pub(crate) struct RemoteRevive {
     pub player: Entity,
     pub reviver: Entity,
     pub method: ReviveMethod,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReviveMethod {
-    #[expect(dead_code, reason = "reserved for co-op revives")]
-    Normal,
-    #[expect(dead_code, reason = "reserved for co-op revives")]
-    QuickRevive,
-    Drone,
-    Staff,
-}
-#[derive(Message, Clone, Copy)]
+
+#[derive(Copy, Clone, Message)]
 pub(crate) struct PlayerRevived {
     pub player: Entity,
     pub reviver: Entity,
     pub method: ReviveMethod,
     pub zombie_blood: bool,
 }
+
 #[derive(Component)]
 pub struct SoloEpisode {
     pub remaining: f32,
     pub episode: DownedEpisode,
-    attacker: Entity,
-    token: SelfReviveToken,
-    backup: WeaponInventory,
-    downed_weapon: WeaponId,
-    given_ammo: u32,
-    bleedout: BleedoutClock,
-    remote: Option<(Entity, ReviveMethod)>,
+    clock: BleedoutClock,
+    key: SelfReviveToken,
+    killer: Entity,
+    loan: WeaponId,
+    issued: u32,
+    original: WeaponInventory,
+    helper: Option<(Entity, ReviveMethod)>,
 }
+
 pub(crate) fn reset(world: &mut World) {
-    world.resource_mut::<Messages<RemoteRevive>>().clear();
-    world.resource_mut::<Messages<PlayerRevived>>().clear();
-    world.insert_resource(crate::player_health::HealthEvidence::default());
     world.insert_resource(crate::perks::PerkEvidence::default());
+    world.insert_resource(crate::player_health::HealthEvidence::default());
+    world.resource_mut::<Messages<PlayerRevived>>().clear();
+    world.resource_mut::<Messages<RemoteRevive>>().clear();
 }
 pub struct SoloRevivePlugin;
+
 impl Plugin for SoloRevivePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            crate::session::SessionTeardown,
-            (reset, crate::session::clear::<PlayerDowned>),
-        );
-        app.add_message::<PlayerDowned>()
+        app.add_message::<PlayerRevived>()
             .add_message::<RemoteRevive>()
-            .add_message::<PlayerRevived>()
+            .add_message::<PlayerDowned>()
             .add_systems(
-                FixedUpdate,
-                eligibility
-                    .in_set(GameStep::Interactions)
-                    .after(crate::interactions::interact)
-                    .run_if(in_state(GameState::Playing)),
+                crate::session::SessionTeardown,
+                (crate::session::clear::<PlayerDowned>, reset),
             )
             .add_systems(
                 FixedUpdate,
-                (begin, finish, retire)
-                    .chain()
-                    .in_set(GameStep::PlayerLife)
-                    .before(HealthUpdate)
+                (
+                    eligibility
+                        .after(crate::interactions::interact)
+                        .in_set(GameStep::Interactions),
+                    (begin, finish, cleanup)
+                        .chain()
+                        .before(HealthUpdate)
+                        .in_set(GameStep::PlayerLife),
+                )
                     .run_if(in_state(GameState::Playing)),
             );
-    }
-}
-pub(crate) fn eligibility(
-    definition: Res<GameDefinition>,
-    mut players: Query<(&PerkInventory, &mut Vitality), With<Player>>,
-) {
-    for (perks, mut health) in &mut players {
-        if health.state() == LifeState::Standing {
-            health.set_player_policy(
-                if perks.owned.contains(&definition.solo_revive.perk)
-                    || crate::maps::has_whos_who(perks)
-                {
-                    PlayerLethalPolicy::SoloSelfRevive
-                } else {
-                    PlayerLethalPolicy::SoloOrLastEligiblePlayer
-                },
-            );
-        }
-    }
-}
-pub(crate) fn begin(
-    mut events: MessageReader<PlayerDowned>,
-    mut commands: Commands,
-    definition: Res<GameDefinition>,
-    mut players: Query<(&mut Vitality, &mut PerkInventory, &mut WeaponInventory), With<Player>>,
-) {
-    for event in events.read() {
-        let Ok((mut health, mut perks, mut inventory)) = players.get_mut(event.target) else {
-            continue;
-        };
-        if health.downed_episode() != Some(event.episode) || crate::maps::has_whos_who(&perks) {
-            continue;
-        }
-        let profile = &definition.solo_revive;
-        inventory.cancel_action();
-        inventory.set_third_slot(false, &definition.content.weapons);
-        let weapon_id = profile.choose_weapon(&inventory);
-        let weapon = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| &w.id == weapon_id)
-            .expect("validated downed weapon");
-        let (downed, given_ammo) = inventory.last_stand(
-            weapon,
-            profile.reserve_clips,
-            weapon.id == profile.downed_weapon,
-        );
-        let backup = std::mem::replace(&mut *inventory, downed);
-        let automatic = perks.owned.contains(&definition.solo_revive.perk);
-        perks.owned.clear();
-        let timing = BleedoutTiming::new(
-            Duration::from_secs_f32(profile.bleedout_seconds),
-            Duration::from_secs_f32(profile.bleedout_poll_seconds),
-        )
-        .expect("validated bleedout timing");
-        let bleedout =
-            BleedoutClock::new(event.target, *health, timing).expect("admitted solo episode");
-        let token = health
-            .begin_self_revive(event.target, event.episode)
-            .expect("Downed solo player can begin their revival");
-        commands.entity(event.target).insert(SoloEpisode {
-            remaining: if automatic {
-                profile.seconds
-            } else {
-                f32::INFINITY
-            },
-            episode: event.episode,
-            attacker: event.attacker,
-            token,
-            backup,
-            downed_weapon: weapon.id.clone(),
-            given_ammo,
-            bleedout,
-            remote: None,
-        });
-    }
-}
-pub(crate) fn finish(
-    time: Res<Time<Fixed>>,
-    mut remote: MessageReader<RemoteRevive>,
-    definition: Res<GameDefinition>,
-    effects: Res<crate::powerups::PowerupEffects>,
-    mut commands: Commands,
-    mut players: Query<
-        (
-            Entity,
-            &mut Vitality,
-            &mut SoloEpisode,
-            &mut WeaponInventory,
-            &mut Recovery,
-        ),
-        With<Player>,
-    >,
-    mut deaths: MessageWriter<PlayerDeath>,
-    mut revived: MessageWriter<PlayerRevived>,
-) {
-    for request in remote.read() {
-        if let Ok((_, _, mut episode, _, _)) = players.get_mut(request.player)
-            && episode.remote.is_none()
-        {
-            episode.remote = Some((request.reviver, request.method));
-            episode.remaining = 0.;
-        }
-    }
-    for (entity, mut health, mut episode, mut inventory, mut recovery) in &mut players {
-        if health.downed_episode() != Some(episode.episode) {
-            continue;
-        }
-        episode.remaining = (episode.remaining - time.delta_secs()).max(0.);
-        let due = episode
-            .bleedout
-            .tick(entity, Some(*health), time.delta())
-            .expect("Bleedout belongs to the current downed episode");
-        // Bleedout wins a tie with revival.
-        if due.is_some() {
-            if matches!(
-                episode.bleedout.expire(entity, &mut health),
-                ExpiryOutcome::Terminated { .. }
-            ) {
-                deaths.write(PlayerDeath {
-                    target: entity,
-                    attacker: episode.attacker,
-                });
-                commands.entity(entity).remove::<SoloEpisode>();
-            }
-            continue;
-        }
-        if episode.remaining != 0. {
-            continue;
-        }
-        let maximum = definition.player_health.maximum;
-        health
-            .complete_self_revive(
-                entity,
-                episode.token,
-                ReviveRestoration::new(maximum, maximum).expect("Source player maximum is valid"),
-            )
-            .expect("Revival belongs to the current downed episode");
-        let weapon = definition
-            .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == episode.downed_weapon)
-            .expect("Downed weapon remains in the source weapon catalog");
-        let remaining = inventory.total_ammunition(weapon);
-        let used = episode.given_ammo.saturating_sub(remaining);
-        episode.backup.debit_ammunition(weapon, used);
-        *inventory = std::mem::take(&mut episode.backup);
-        inventory.cancel_action();
-        inventory.set_third_slot(false, &definition.content.weapons);
-        if let Some((reviver, method)) = episode.remote {
-            revived.write(PlayerRevived {
-                player: entity,
-                reviver,
-                method,
-                zombie_blood: effects.zombie_blood > 0.,
-            });
-        }
-        *recovery = Recovery::default();
-        commands.entity(entity).remove::<SoloEpisode>();
     }
 }
 
-fn retire(mut commands: Commands, players: Query<(Entity, &Vitality, &SoloEpisode), With<Player>>) {
-    for (entity, health, episode) in &players {
-        if health.downed_episode() != Some(episode.episode) {
-            commands.entity(entity).remove::<SoloEpisode>();
+pub(crate) fn eligibility(
+    game: Res<GameDefinition>,
+    mut q: Query<(&mut Vitality, &PerkInventory), With<Player>>,
+) {
+    for (mut h, p) in &mut q {
+        if h.state() != LifeState::Standing {
+            continue;
+        }
+        let solo = p.owned.contains(&game.solo_revive.perk) || crate::maps::has_whos_who(p);
+        h.set_player_policy(if solo {
+            PlayerLethalPolicy::SoloSelfRevive
+        } else {
+            PlayerLethalPolicy::SoloOrLastEligiblePlayer
+        });
+    }
+}
+
+pub(crate) fn begin(
+    mut cmd: Commands,
+    mut events: MessageReader<PlayerDowned>,
+    game: Res<GameDefinition>,
+    mut q: Query<(&mut WeaponInventory, &mut Vitality, &mut PerkInventory), With<Player>>,
+) {
+    let p = &game.solo_revive;
+    let catalog = &game.content.weapons;
+    for e in events.read() {
+        let id = e.target;
+        let Ok((mut guns, mut h, mut perks)) = q.get_mut(id) else {
+            continue;
+        };
+        if crate::maps::has_whos_who(&perks) || Some(e.episode) != h.downed_episode() {
+            continue;
+        }
+        guns.cancel_action();
+        guns.set_third_slot(false, catalog);
+        let selected = guns
+            .owned()
+            .filter_map(|(_, g)| p.pistol_ranks.iter().find(|r| r.weapon == g.definition))
+            .filter(|r| r.rank > p.pistol_replace_below)
+            .min_by_key(|r| std::cmp::Reverse(r.rank))
+            .map(|r| &r.weapon)
+            .unwrap_or(&p.downed_weapon);
+        let def = catalog
+            .iter()
+            .find(|g| &g.id == selected)
+            .expect("validated downed weapon");
+        let (kit, issued) = guns.last_stand(def, p.reserve_clips, def.id == p.downed_weapon);
+        let remaining = if perks.owned.contains(&p.perk) {
+            p.seconds
+        } else {
+            f32::INFINITY
+        };
+        perks.owned.clear();
+        let timing = BleedoutTiming::new(
+            Duration::from_secs_f32(p.bleedout_seconds),
+            Duration::from_secs_f32(p.bleedout_poll_seconds),
+        )
+        .expect("validated bleedout timing");
+        cmd.entity(id).insert(SoloEpisode {
+            clock: BleedoutClock::new(id, *h, timing).expect("admitted solo episode"),
+            key: h
+                .begin_self_revive(id, e.episode)
+                .expect("Downed solo player can begin their revival"),
+            killer: e.attacker,
+            helper: None,
+            remaining,
+            episode: e.episode,
+            loan: def.id.clone(),
+            issued,
+            original: std::mem::replace(&mut *guns, kit),
+        });
+    }
+}
+
+pub(crate) fn finish(
+    mut cmd: Commands,
+    game: Res<GameDefinition>,
+    time: Res<Time<Fixed>>,
+    buff: Res<crate::powerups::PowerupEffects>,
+    mut requests: MessageReader<RemoteRevive>,
+    mut deaths: MessageWriter<PlayerDeath>,
+    mut success: MessageWriter<PlayerRevived>,
+    mut q: Query<
+        (
+            Entity,
+            &mut SoloEpisode,
+            &mut Vitality,
+            &mut Recovery,
+            &mut WeaponInventory,
+        ),
+        With<Player>,
+    >,
+) {
+    for r in requests.read() {
+        if let Ok((_, mut s, ..)) = q.get_mut(r.player) {
+            s.helper.get_or_insert((r.reviver, r.method));
+            s.remaining = 0.;
+        }
+    }
+    for (id, mut s, mut h, mut recovery, mut guns) in &mut q {
+        if Some(s.episode) != h.downed_episode() {
+            continue;
+        }
+        s.remaining = (s.remaining - time.delta_secs()).max(0.);
+        match s
+            .clock
+            .tick(id, Some(*h), time.delta())
+            .expect("Bleedout belongs to the current downed episode")
+        {
+            Some(_) => {
+                if matches!(s.clock.expire(id, &mut h), ExpiryOutcome::Terminated { .. }) {
+                    cmd.entity(id).remove::<SoloEpisode>();
+                    deaths.write(PlayerDeath {
+                        attacker: s.killer,
+                        target: id,
+                    });
+                }
+                continue;
+            }
+            None if s.remaining > 0. => continue,
+            _ => (),
+        }
+        let hp = game.player_health.maximum;
+        let restore = ReviveRestoration::new(hp, hp).expect("Source player maximum is valid");
+        h.complete_self_revive(id, s.key, restore)
+            .expect("Revival belongs to the current downed episode");
+        let catalog = &game.content.weapons;
+        let def = catalog
+            .iter()
+            .find(|g| g.id == s.loan)
+            .expect("Downed weapon remains in the source weapon catalog");
+        let spent = s.issued.saturating_sub(guns.total_ammunition(def));
+        std::mem::swap(&mut *guns, &mut s.original);
+        guns.debit_ammunition(def, spent);
+        guns.cancel_action();
+        guns.set_third_slot(false, catalog);
+        *recovery = default();
+        if let Some((reviver, method)) = s.helper {
+            success.write(PlayerRevived {
+                reviver,
+                method,
+                player: id,
+                zombie_blood: buff.zombie_blood > 0.,
+            });
+        }
+        cmd.entity(id).remove::<SoloEpisode>();
+    }
+}
+
+fn cleanup(mut cmd: Commands, q: Query<(Entity, &SoloEpisode, &Vitality), With<Player>>) {
+    for (id, s, h) in &q {
+        if Some(s.episode) != h.downed_episode() {
+            cmd.entity(id).remove::<SoloEpisode>();
         }
     }
 }
@@ -329,7 +301,7 @@ fn retire(mut commands: Commands, players: Query<(Entity, &Vitality, &SoloEpisod
 fn a_remote_revive_allows_buying_quick_revive_again() {
     use std::path::Path;
 
-    #[derive(Deserialize)]
+    #[derive(serde::Deserialize)]
     struct Catalog {
         weapons: Vec<crate::origins::WeaponDefinition>,
     }

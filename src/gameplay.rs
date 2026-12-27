@@ -1,13 +1,22 @@
+pub use crate::enemies::Zombie;
+pub(crate) use crate::navigation::Navigation;
 use crate::{
     GameState,
     assets::GameDefinition,
+    audio::{SoundSource, binding},
+    environment::support,
+    hit_regions as hits,
+    native_fx::{self, shooting::Shot},
+    origins::content::{DamageCategory, FirePattern, WeaponDelivery},
+    perk_effects::ReloadEvent,
     player::{Player, TickActions},
-    weapons::{WeaponEmission, WeaponIntent, WeaponInventory},
+    rounds, session,
+    weapons::{self, WeaponEmission, WeaponIntent, WeaponInventory},
 };
-use avian3d::prelude::*;
+use avian3d::prelude::SpatialQuery;
 use bevy::prelude::*;
 
-#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+#[derive(Clone, Eq, PartialEq, Debug, Hash, SystemSet)]
 pub enum GameStep {
     Movement,
     Interactions,
@@ -19,11 +28,10 @@ pub enum GameStep {
     Zombies,
     Rounds,
 }
+
 #[derive(Component)]
 pub struct SessionEntity;
-pub use crate::enemies::Zombie;
-
-#[derive(Resource, Clone)]
+#[derive(Clone, Resource)]
 pub struct Session {
     pub difficulty: crate::frontend::Difficulty,
     pub round: u32,
@@ -42,10 +50,11 @@ pub struct Session {
     pub kills: u32,
     pub shots: u32,
 }
+
 impl Default for Session {
     fn default() -> Self {
         Self {
-            difficulty: crate::frontend::Difficulty::Original,
+            difficulty: default(),
             round: 1,
             pending: 6,
             points: 500,
@@ -57,7 +66,7 @@ impl Default for Session {
             spawn_timer: Timer::from_seconds(1., TimerMode::Once),
             intermission: None,
             spawn_cursor: 0,
-            seed: 0xB02,
+            seed: 0xb02,
             character: 0,
             kills: 0,
             shots: 0,
@@ -67,86 +76,76 @@ impl Default for Session {
 
 impl Session {
     pub fn award(&mut self, points: u32) {
-        self.points = self.points.saturating_add(points);
-        self.score = self.score.saturating_add(points);
+        for value in [&mut self.points, &mut self.score] {
+            *value = value.saturating_add(points)
+        }
     }
     pub fn random(&mut self) -> u32 {
-        self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        use std::num::Wrapping;
+        self.seed = (Wrapping(self.seed) * Wrapping(6364136223846793005) + Wrapping(1)).0;
         (self.seed >> 32) as u32
     }
     pub fn spawn_index(&mut self, count: usize) -> Option<usize> {
-        if count == 0 {
-            return None;
-        }
-        let random = self.random();
-        self.spawn_cursor = self.spawn_cursor.wrapping_add(1);
-        Some((random as usize) % count)
+        (count != 0).then(|| {
+            self.spawn_cursor = self.spawn_cursor.wrapping_add(1);
+            self.random() as usize % count
+        })
     }
 }
-
-pub(crate) use crate::navigation::Navigation;
 
 pub struct GameplayPlugin;
 impl Plugin for GameplayPlugin {
     fn build(&self, app: &mut App) {
+        use GameStep::*;
         app.add_systems(
-            crate::session::SessionTeardown,
+            session::SessionTeardown,
             (
-                crate::session::clear::<crate::rounds::RoundStarted>,
-                crate::session::clear::<crate::rounds::RoundEnding>,
+                session::clear::<rounds::RoundStarted>,
+                session::clear::<rounds::RoundEnding>,
             ),
-        );
-        app.add_systems(
-            OnEnter(crate::GameState::StartingSession),
-            crate::session::reset::<crate::rounds::Population>
-                .in_set(crate::session::SessionSetup::Prepare),
-        );
-        app.add_plugins(crate::projectiles::ProjectilePlugin);
-        app.init_resource::<Session>()
-            .configure_sets(
-                FixedUpdate,
-                (
-                    GameStep::Movement,
-                    GameStep::Interactions,
-                    GameStep::EnemyIntent,
-                    GameStep::Combat,
-                    GameStep::Damage,
-                    GameStep::PlayerLife,
-                    GameStep::Rewards,
-                    GameStep::Zombies,
-                    GameStep::Rounds,
-                )
-                    .chain(),
+        )
+        .add_systems(
+            OnEnter(GameState::StartingSession),
+            session::reset::<rounds::Population>.in_set(session::SessionSetup::Prepare),
+        )
+        .add_plugins(crate::projectiles::ProjectilePlugin)
+        .init_resource::<Session>()
+        .configure_sets(
+            FixedUpdate,
+            (
+                Movement,
+                Interactions,
+                EnemyIntent,
+                Combat,
+                Damage,
+                PlayerLife,
+                Rewards,
+                Zombies,
+                Rounds,
             )
-            .add_systems(
-                FixedUpdate,
-                (
-                    ApplyDeferred.before(GameStep::Movement),
-                    ApplyDeferred
-                        .after(GameStep::Interactions)
-                        .before(GameStep::EnemyIntent),
-                    ApplyDeferred
-                        .after(GameStep::EnemyIntent)
-                        .before(GameStep::Combat),
-                    ApplyDeferred
-                        .after(GameStep::Damage)
-                        .before(GameStep::PlayerLife),
-                    combat
-                        .in_set(GameStep::Combat)
-                        .run_if(crate::cheats::weapon_equipped),
-                )
-                    .run_if(in_state(GameState::Playing)),
-            );
+                .chain(),
+        )
+        .add_systems(
+            FixedUpdate,
+            (
+                ApplyDeferred.before(Movement),
+                ApplyDeferred.before(EnemyIntent).after(Interactions),
+                ApplyDeferred.before(Combat).after(EnemyIntent),
+                ApplyDeferred.before(PlayerLife).after(Damage),
+                combat.run_if(crate::cheats::weapon_equipped).in_set(Combat),
+            )
+                .run_if(in_state(GameState::Playing)),
+        );
     }
 }
 
 pub(crate) fn combat(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    actions: Res<TickActions>,
+    mut cmd: Commands,
+    clock: Res<Time<Fixed>>,
+    a: Res<TickActions>,
     input: Res<crate::input::GameInput>,
-    definition: Res<GameDefinition>,
-    mut session: ResMut<Session>,
+    g: Res<GameDefinition>,
+    mut stats: ResMut<Session>,
     mut players: Query<(
         Entity,
         &mut Player,
@@ -164,160 +163,160 @@ pub(crate) fn combat(
         Has<crate::robots::RobotTransit>,
         Has<crate::tank::TankRescue>,
     )>,
-    (enemies, zombies, armor): (
-        crate::hit_regions::RayTargets,
-        Query<(), With<crate::enemies::Zombie>>,
+    (targets, zombies, armor): (
+        hits::RayTargets,
+        Query<(), With<Zombie>>,
         Query<&crate::combat_effects::Armor>,
     ),
-    (mut impacts, mut shot_effects, effects): (
+    (mut damage, mut fx, catalog): (
         ResMut<crate::damage::DamageQueue>,
-        MessageWriter<crate::native_fx::shooting::Shot>,
-        Res<crate::native_fx::Catalog>,
+        MessageWriter<Shot>,
+        Res<native_fx::Catalog>,
     ),
-    query: SpatialQuery,
-    mut hit_evidence: ResMut<crate::hit_regions::HitEvidence>,
-    mut firing_evidence: ResMut<crate::perks::FiringEvidence>,
-    mut reloads: MessageWriter<crate::perk_effects::ReloadEvent>,
-    (environmental, trigger_targets): (
-        crate::environment::support::ShootableTargets,
-        crate::environment::support::DamageTriggerTargets,
-    ),
-    surfaces: crate::hit_regions::PenetrationSurfaces,
-    (mut environment_hits, mut ragdoll_hits): (
-        MessageWriter<crate::environment::support::EnvironmentalHit>,
+    space: SpatialQuery,
+    mut log: ResMut<hits::HitEvidence>,
+    mut shots: ResMut<crate::perks::FiringEvidence>,
+    mut reload: MessageWriter<ReloadEvent>,
+    (objects, triggers): (support::ShootableTargets, support::DamageTriggerTargets),
+    walls: hits::PenetrationSurfaces,
+    (mut env, mut bodies): (
+        MessageWriter<support::EnvironmentalHit>,
         MessageWriter<crate::enemies::RagdollBullet>,
     ),
 ) {
-    let dt = time.delta_secs();
     let Ok((
-        entity,
-        mut player,
-        transform,
-        mut inventory,
+        owner,
+        mut p,
+        pose,
+        mut inv,
         grenades,
         mines,
         tactical,
-        drinking,
+        drink,
         perks,
-        reserved,
-        buildables,
-        mut feedback,
+        hands,
+        gear,
+        mut motion,
         stomp,
-        robot_transit,
-        tank_rescue,
+        robot,
+        tank,
     )) = players.single_mut()
     else {
         return;
     };
-    let reload_scale = definition
-        .content
-        .perks
-        .iter()
-        .filter(|p| perks.owned.contains(&p.id))
-        .filter_map(|p| p.reload_duration_scale)
-        .fold(1., f32::min);
-    inventory.set_reload_duration_scale(reload_scale);
-    inventory.firing = crate::perks::firing_modifiers(perks, &definition);
-    let suspended = reserved
-        || buildables.shield_held
+    let dt = clock.delta_secs();
+    let defs = &g.content.weapons;
+    let blocked = hands
+        || gear.shield_held
         || stomp
-        || robot_transit
-        || tank_rescue
-        || actions.suspended
+        || robot
+        || tank
+        || a.suspended
+        || drink.is_some()
         || grenades.busy()
         || mines.busy()
-        || tactical.busy()
-        || drinking.is_some();
-    if input.staff_secondary && !suspended {
-        if let Some(weapon) = inventory.definition(&definition.content.weapons)
-            && inventory.ads > 0.5
-            && weapon
-                .attachments
-                .get(inventory.attachment())
-                .is_some_and(|a| a.ads_fov.len() > 1)
-        {
-            inventory.toggle_zoom(weapon);
-            crate::audio::binding(
-                &mut commands,
-                &definition,
-                &format!("{}.zoom", weapon.id.0),
-                crate::audio::SoundSource::attached(entity),
-            );
-        } else {
-            inventory.toggle_staff_mode(&definition.content.weapons);
+        || tactical.busy();
+    inv.set_reload_duration_scale(
+        g.content
+            .perks
+            .iter()
+            .filter(|v| perks.owned.contains(&v.id))
+            .filter_map(|v| v.reload_duration_scale)
+            .fold(1., f32::min),
+    );
+    inv.firing = crate::perks::firing_modifiers(perks, &g);
+    let sound = |cmd: &mut Commands, id: &str, cue: &str| {
+        binding(
+            cmd,
+            &g,
+            &format!("{id}.{cue}"),
+            SoundSource::attached(owner),
+        );
+    };
+    if !blocked && input.staff_secondary {
+        match inv.definition(defs) {
+            Some(w)
+                if inv.ads > 0.5
+                    && w.attachments
+                        .get(inv.attachment())
+                        .is_some_and(|v| v.ads_fov.len() > 1) =>
+            {
+                inv.toggle_zoom(w);
+                sound(&mut cmd, &w.id.0, "zoom");
+            }
+            _ => {
+                inv.toggle_staff_mode(defs);
+            }
         }
     }
-    let scripted_fire = inventory.active().is_some_and(|gun| {
+    let normal = !inv.active().is_some_and(|w| {
         matches!(
-            gun.definition.0.as_str(),
-            "weapon.slowgun_zm"
-                | "weapon.slowgun_upgraded_zm"
-                | "weapon.jetgun_zm"
+            w.definition.0.as_str(),
+            "weapon.jetgun_zm"
                 | "weapon.jetgun_upgraded_zm"
+                | "weapon.slowgun_zm"
+                | "weapon.slowgun_upgraded_zm"
         )
     });
-    let emissions = inventory.tick(
+    let events = inv.tick(
         dt,
         WeaponIntent {
-            suspended,
-            sprint: actions.sprint,
-            pressed: !scripted_fire && actions.fire,
-            held: !scripted_fire && actions.fire_held,
-            secondary_pressed: !scripted_fire && actions.secondary_fire,
-            secondary_held: !scripted_fire && actions.secondary_fire_held,
-            reload: !scripted_fire && actions.reload,
-            melee: actions.melee,
-            cycle: actions.cycle_weapon,
-            slot: actions.weapon_slot,
-            ads: actions.ads,
+            suspended: blocked,
+            sprint: a.sprint,
+            pressed: a.fire && normal,
+            held: a.fire_held && normal,
+            secondary_pressed: a.secondary_fire && normal,
+            secondary_held: a.secondary_fire_held && normal,
+            reload: a.reload && normal,
+            melee: a.melee,
+            cycle: a.cycle_weapon,
+            slot: a.weapon_slot,
+            ads: a.ads,
         },
-        &definition.content.weapons,
+        defs,
     );
-    inventory.update_spread(
-        &player,
+    inv.update_spread(
+        &p,
         input.movement != Vec2::ZERO,
-        definition.tuning.walk_speed,
+        g.tuning.walk_speed,
         dt,
-        &definition.content.weapons,
+        defs,
     );
-    let origin = player.eye(transform);
-    let rotation = feedback.aim_rotation(&player);
-    for emission in emissions {
-        let (melee, damage, weapon_id, weapon_index) = match emission {
+    let origin = p.eye(pose);
+    let aim = motion.aim_rotation(&p);
+    let forward = aim * Vec3::NEG_Z;
+    for event in events {
+        let melee = matches!(event, WeaponEmission::Melee);
+        let id = match event {
+            WeaponEmission::Shot(id) => id,
+            WeaponEmission::Melee => inv
+                .melee_definition(defs)
+                .map(|w| w.id.clone())
+                .unwrap_or_else(|| crate::origins::WeaponId("weapon.knife_zm".into())),
             WeaponEmission::Ads { weapon, aiming } => {
-                crate::audio::binding(
-                    &mut commands,
-                    &definition,
-                    &format!(
-                        "{}.{}",
-                        weapon.0,
-                        if aiming { "ads_enter" } else { "ads_leave" }
-                    ),
-                    crate::audio::SoundSource::attached(entity),
+                sound(
+                    &mut cmd,
+                    &weapon.0,
+                    if aiming { "ads_enter" } else { "ads_leave" },
                 );
                 continue;
             }
-            WeaponEmission::Eject(id) => {
-                shot_effects.write(crate::native_fx::shooting::Shot {
-                    owner: entity,
-                    view_weapon: id.clone(),
-                    weapon: id,
-                    left: false,
+            WeaponEmission::DryFire(w) => {
+                sound(&mut cmd, &w.0, "dry_fire");
+                continue;
+            }
+            WeaponEmission::Eject(weapon) => {
+                fx.write(Shot {
+                    view_weapon: weapon.clone(),
+                    owner,
+                    weapon,
                     origin,
                     end: None,
-                    muzzle: false,
-                    eject: true,
+                    left: false,
                     last: false,
+                    eject: true,
+                    muzzle: false,
                 });
-                continue;
-            }
-            WeaponEmission::DryFire(id) => {
-                crate::audio::binding(
-                    &mut commands,
-                    &definition,
-                    &format!("{}.dry_fire", id.0),
-                    crate::audio::SoundSource::attached(entity),
-                );
                 continue;
             }
             WeaponEmission::ReloadStarted {
@@ -326,400 +325,282 @@ pub(crate) fn combat(
                 capacity,
                 seconds,
             } => {
-                crate::audio::binding(
-                    &mut commands,
-                    &definition,
-                    &format!(
-                        "{}.{}",
-                        weapon.0,
-                        if magazine == 0 {
-                            "reload_empty"
-                        } else {
-                            "reload"
-                        }
-                    ),
-                    crate::audio::SoundSource::attached(entity),
+                sound(
+                    &mut cmd,
+                    &weapon.0,
+                    if magazine > 0 {
+                        "reload"
+                    } else {
+                        "reload_empty"
+                    },
                 );
-                reloads.write(crate::perk_effects::ReloadEvent {
-                    owner: entity,
+                reload.write(ReloadEvent {
+                    owner,
                     weapon,
                     start: Some((magazine, capacity, seconds)),
                 });
                 continue;
             }
             WeaponEmission::ReloadCompleted(weapon) => {
-                reloads.write(crate::perk_effects::ReloadEvent {
-                    owner: entity,
+                reload.write(ReloadEvent {
+                    owner,
                     weapon,
                     start: None,
                 });
                 continue;
             }
-            WeaponEmission::Shot(id) => {
-                let (index, weapon) = definition
-                    .content
-                    .weapons
-                    .iter()
-                    .enumerate()
-                    .find(|(_, w)| w.id == id)
-                    .expect("emitted shot owns a weapon definition");
-                session.shots += 1;
-                let left = inventory.active().is_some_and(|held| held.fires_left(&id));
-                let source = crate::audio::SoundSource::Entity {
-                    entity,
-                    offset: Vec3::Y * (player.eye_height - player.height * 0.5),
-                };
-                if inventory.shots_in_run == 1
-                    && matches!(
-                        weapon.mechanics.fire,
-                        crate::origins::content::FirePattern::Burst { .. }
-                    )
-                {
-                    crate::audio::binding(
-                        &mut commands,
-                        &definition,
-                        &format!("{}.start_fire", id.0),
-                        source,
+        };
+        let index = defs.iter().position(|w| w.id == id);
+        let def = index.map(|i| &defs[i]);
+        if melee && id.0.contains("one_inch_punch") {
+            let begin = damage.0.len();
+            crate::rituals::punch(
+                &targets,
+                &zombies,
+                &space,
+                &mut damage,
+                owner,
+                pose.translation,
+                p.yaw,
+                &id,
+            );
+            if let Some(w) = def {
+                if let Some(f) = &w.effects.melee_swipe {
+                    native_fx::emit(
+                        &mut cmd,
+                        f,
+                        catalog
+                            .explosion_pose(origin + aim * Vec3::new(0.12, -0.18, -0.48), forward),
                     );
                 }
-                crate::audio::binding(
-                    &mut commands,
-                    &definition,
-                    &format!(
-                        "{}.{}",
-                        id.0,
-                        if inventory.hand_last_shot(left) {
-                            "last_shot"
-                        } else {
-                            "shot"
-                        }
-                    ),
-                    source,
+                crate::actions::Rumble::explosion(
+                    &mut cmd,
+                    pose.translation - Vec3::Y * p.height * 0.5,
+                    [0.5, 0.5, 300. * 0.0254],
                 );
-                (false, weapon.damage, id, Some(index))
-            }
-            WeaponEmission::Melee => {
-                let staff = inventory.melee_definition(&definition.content.weapons);
-                let id = staff.map_or_else(
-                    || crate::origins::WeaponId("weapon.knife_zm".into()),
-                    |w| w.id.clone(),
-                );
-                if id.0.contains("one_inch_punch") {
-                    let start = impacts.0.len();
-                    crate::rituals::punch(
-                        &enemies,
-                        &zombies,
-                        &query,
-                        &mut impacts,
-                        entity,
-                        transform.translation,
-                        player.yaw,
-                        &id,
-                    );
-                    if let Some(weapon) = staff {
-                        let forward = rotation * Vec3::NEG_Z;
-                        if let Some(swipe) = &weapon.effects.melee_swipe {
-                            let hand = origin + rotation * Vec3::new(0.12, -0.18, -0.48);
-                            crate::native_fx::emit(
-                                &mut commands,
-                                swipe,
-                                effects.explosion_pose(hand, forward),
-                            );
-                        }
-                        commands.write_message(crate::actions::Rumble {
-                            origin: transform.translation - Vec3::Y * player.height * 0.5,
-                            radius: 300. * 0.0254,
-                            seconds: 0.5,
-                            strength: 0.5,
-                        });
-                        for hit in &impacts.0[start..] {
-                            if let (Some(point), Some(effect)) = (hit.point, &weapon.effects.melee)
-                            {
-                                crate::native_fx::emit(
-                                    &mut commands,
-                                    effect,
-                                    effects.explosion_pose(point, -forward),
-                                );
-                            }
-                        }
+                if let Some(f) = &w.effects.melee {
+                    for pos in damage.0[begin..].iter().filter_map(|h| h.point) {
+                        native_fx::emit(&mut cmd, f, catalog.explosion_pose(pos, -forward));
                     }
-                    continue;
                 }
-                let index = definition.content.weapons.iter().position(|w| w.id == id);
-                let damage = index.map_or(definition.tuning.melee_damage, |i| {
-                    definition.content.weapons[i].damage
-                });
-                (true, damage, id, index)
             }
-        };
-        let weapon = weapon_index.map(|index| &definition.content.weapons[index]);
-        let pellets = if melee {
-            1
+            continue;
+        }
+        let base = def.map_or(g.tuning.melee_damage, |w| w.damage);
+        let range = def.map_or(55. * 0.0254, |w| w.mechanics.range);
+        let straight = Dir3::new(forward).unwrap_or(Dir3::NEG_Z);
+        let spread = def.map_or(0., |w| inv.spread_angle(w, p.eye_height));
+        let (pellets, copies, category) = if melee {
+            (1, 1, DamageCategory::Melee)
         } else {
-            weapon.map_or(1, |w| w.mechanics.pellets)
+            let w = def.expect("emitted shot owns a weapon definition");
+            stats.shots += 1;
+            let left = inv.active().is_some_and(|v| v.fires_left(&id));
+            let mut report = |cue: &str| {
+                binding(
+                    &mut cmd,
+                    &g,
+                    &format!("{}.{cue}", id.0),
+                    SoundSource::Entity {
+                        entity: owner,
+                        offset: Vec3::Y * (p.eye_height - p.height * 0.5),
+                    },
+                );
+            };
+            if matches!(w.mechanics.fire, FirePattern::Burst { .. }) && inv.shots_in_run == 1 {
+                report("start_fire")
+            }
+            report(if inv.hand_last_shot(left) {
+                "last_shot"
+            } else {
+                "shot"
+            });
+            inv.shot_spread(w);
+            motion.fire(
+                w,
+                &inv,
+                (weapons::sample(stats.shots as u64) * u32::MAX as f32) as u32,
+            );
+            let pellets = w.mechanics.pellets;
+            let copies = inv.firing.copies(w);
+            if shots.shots.len() < 128 {
+                shots.shots.push(serde_json::json!({
+                    "weapon": id.0, "seconds": clock.elapsed_secs_f64(), "pellets": pellets, "copies": copies,
+                    "rays": pellets * copies, "spread": spread, "ads": inv.ads, "prone": p.prone,
+                        "crouched": p.crouched,
+                    "speed": p.velocity.xz().length(), "interval_scale": inv.firing.interval_scale,
+                    "hip_spread_scale": inv.firing.hip_spread_scale
+                }));
+            }
+            if w.mechanics.delivery == WeaponDelivery::Projectile
+                && w.mechanics.weapon_class.as_deref() != Some("grenade")
+                && !matches!(w.mechanics.fire, FirePattern::Automatic)
+                && inv.active().is_some_and(|v| v.definition == id)
+            {
+                let push = -*straight * (64. * 0.0254);
+                p.velocity += push.with_y(push.y.min(0.));
+            }
+            (pellets, copies, w.category)
         };
-        let direction = Dir3::new(rotation * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z);
-        let spread = weapon.map_or(0., |w| inventory.spread_angle(w, player.eye_height));
-        if !melee && let Some(weapon) = weapon {
-            inventory.shot_spread(weapon);
-            let seed = crate::weapons::sample(session.shots as u64);
-            feedback.fire(weapon, &inventory, (seed * u32::MAX as f32) as u32);
-        }
-        let copies = if melee {
-            1
-        } else {
-            weapon.map_or(1, |w| inventory.firing.copies(w))
-        };
-        let range = weapon.map_or(if melee { 55. * 0.0254 } else { 8192. * 0.0254 }, |w| {
-            w.mechanics.range
-        });
-        if !melee && firing_evidence.shots.len() < 128 {
-            firing_evidence.shots.push(serde_json::json!({"weapon":weapon_id.0,"seconds":time.elapsed_secs_f64(),"pellets":pellets,"copies":copies,"rays":pellets*copies,"spread":spread,"ads":inventory.ads,"prone":player.prone,"crouched":player.crouched,"speed":player.velocity.xz().length(),"interval_scale":inventory.firing.interval_scale,"hip_spread_scale":inventory.firing.hip_spread_scale}));
-        }
-        if !melee
-            && let Some(weapon) = weapon
-            && weapon.mechanics.delivery == crate::origins::content::WeaponDelivery::Projectile
-            && weapon.mechanics.weapon_class.as_deref() != Some("grenade")
-            && !matches!(
-                weapon.mechanics.fire,
-                crate::origins::content::FirePattern::Automatic
-            )
-            && inventory
-                .active()
-                .is_some_and(|held| held.definition == weapon.id)
-        {
-            let recoil = -*direction * (64. * 0.0254);
-            player.velocity += recoil.with_y(recoil.y.min(0.));
-        }
-        let shot = |end: Option<Vec3>, muzzle| {
-            let held = inventory
-                .active()
-                .expect("emitted shot has an active weapon");
-            let left = held.fires_left(&weapon_id);
-            let last = inventory.hand_last_shot(left);
-            crate::native_fx::shooting::Shot {
-                owner: entity,
-                weapon: weapon_id.clone(),
-                view_weapon: held.definition.clone(),
-                left,
+        let visual = |end: Option<Vec3>, muzzle: bool| {
+            let gun = inv.active().expect("emitted shot has an active weapon");
+            let left = gun.fires_left(&id);
+            let last = inv.hand_last_shot(left);
+            Shot {
+                owner,
                 origin,
+                left,
+                last,
                 end,
                 muzzle,
-                eject: muzzle && (last || weapon.is_none_or(|w| w.mechanics.rechamber.is_none())),
-                last,
+                view_weapon: gun.definition.clone(),
+                weapon: id.clone(),
+                eject: muzzle && (last || def.is_none_or(|w| w.mechanics.rechamber.is_none())),
             }
         };
+        let native_mod = support::weapon_damage_mod(def, melee);
         for ray in 0..pellets * copies {
-            let pellet = ray / copies;
-            let direction = if melee {
-                direction
+            let dir = if melee {
+                straight
             } else {
-                crate::weapons::spread_direction(
-                    rotation,
+                weapons::spread_direction(
+                    aim,
                     spread,
-                    session.shots as u64 * 137 + pellet as u64 * 19,
+                    137 * stats.shots as u64 + 19 * (ray / copies) as u64,
                 )
             };
-            if !melee
-                && let Some(index) = weapon_index
-                && definition.content.weapons[index].mechanics.delivery
-                    == crate::origins::content::WeaponDelivery::Projectile
-            {
+            if !melee && def.is_some_and(|w| w.mechanics.delivery == WeaponDelivery::Projectile) {
                 if ray == 0 {
-                    shot_effects.write(shot(None, true));
+                    fx.write(visual(None, true));
                 }
-                crate::projectiles::spawn(
-                    &mut commands,
-                    entity,
-                    &definition,
-                    index,
-                    origin,
-                    direction,
-                );
+                crate::projectiles::spawn(&mut cmd, owner, &g, index.unwrap(), origin, dir);
                 continue;
             }
-            let (actor_hits, bullet_trace) = if melee {
-                (
-                    crate::hit_regions::melee(
-                        &enemies,
-                        &query,
-                        entity,
-                        origin,
-                        rotation,
-                        range,
-                        weapon.map_or([10. * 0.0254; 2], |w| w.mechanics.melee_extent),
-                    )
+            let obj = support::cast(&objects, &space, owner, origin, dir, range);
+            let stop = obj.map_or(range, |v| v.1);
+            let actors = if melee {
+                let extent = def.map_or([10. * 0.0254; 2], |w| w.mechanics.melee_extent);
+                hits::melee(&targets, &space, owner, origin, aim, range, extent)
                     .into_iter()
-                    .map(|h| (h, 1.))
-                    .collect::<Vec<_>>(),
-                    None,
-                )
+                    .map(|v| (v, 1.))
+                    .collect::<Vec<_>>()
             } else {
-                let trace = crate::hit_regions::penetrating(
-                    &enemies,
-                    &surfaces,
-                    &query,
-                    entity,
+                let trace = hits::penetrating(
+                    &targets,
+                    &walls,
+                    &space,
+                    owner,
                     origin,
-                    direction,
+                    dir,
                     range,
-                    weapon.and_then(|w| w.mechanics.penetration.as_ref()),
+                    def.and_then(|w| w.mechanics.penetration.as_ref()),
                 );
-                (trace.hits, Some((trace.impacts, trace.distance)))
-            };
-            let environmental_hit = crate::environment::support::cast(
-                &environmental,
-                &query,
-                entity,
-                origin,
-                direction,
-                range,
-            );
-            if let Some((impact_points, distance)) = bullet_trace {
-                let distance =
-                    distance.min(environmental_hit.map_or(range, |(_, distance)| distance));
-                for impact in impact_points {
-                    if origin.distance(impact.point) > distance + 0.001 {
+                let length = trace.distance.min(stop);
+                for v in trace.impacts {
+                    if origin.distance(v.point) > length + 0.001 {
                         continue;
                     }
-                    let surface = if impact.target.is_some_and(|target| {
-                        armor
-                            .get(target)
-                            .is_ok_and(|armor| !impact.region.head() || !armor.broken)
-                    }) {
-                        13
-                    } else {
-                        impact.surface
-                    };
-                    let flags = u32::from(impact.exit) * 4
-                        | u32::from(impact.region.head())
-                        | u32::from(surface == 20) * 8;
-                    if let Some(effect) = weapon.and_then(|weapon| {
-                        effects.impact(weapon.mechanics.impact_type, surface, flags)
-                    }) {
-                        crate::native_fx::emit(
-                            &mut commands,
-                            effect,
-                            effects.explosion_pose(impact.point, impact.normal),
-                        );
+                    let head = v.region.head();
+                    let metal = v
+                        .target
+                        .is_some_and(|e| armor.get(e).is_ok_and(|a| !head || !a.broken));
+                    let surface = if metal { 13 } else { v.surface };
+                    let flags = (v.exit as u32) * 4 | head as u32 | ((surface == 20) as u32) * 8;
+                    if let Some(f) =
+                        catalog.impact(def.unwrap().mechanics.impact_type, surface, flags)
+                    {
+                        native_fx::emit(&mut cmd, f, catalog.explosion_pose(v.point, v.normal));
                     }
                 }
-                shot_effects.write(shot(Some(origin + *direction * distance), ray == 0));
-            }
-            let category = if melee {
-                crate::origins::DamageCategory::Melee
-            } else {
-                weapon.map_or(crate::origins::DamageCategory::Bullet, |w| w.category)
+                fx.write(visual(Some(origin + *dir * length), ray == 0));
+                trace.hits
             };
-            let native_mod = crate::environment::support::weapon_damage_mod(weapon, melee);
-            let actor_limit = actor_hits
-                .first()
-                .map_or(range, |(hit, _)| hit.hit.distance);
+            let limit = actors.first().map_or(range, |v| v.0.hit.distance);
             let mut confirmed = None;
-            if !melee && matches!(category, crate::origins::DamageCategory::Bullet) {
-                let mut distance = crate::environment::support::clip_shot(
-                    &query,
-                    entity,
-                    origin,
-                    direction,
-                    actor_limit,
-                    |target| enemies.contains(target),
-                );
-                if let Some((_, hit)) = environmental_hit.filter(|(_, hit)| *hit <= distance) {
-                    distance = distance.min(hit);
+            if !melee && matches!(category, DamageCategory::Bullet) {
+                let mut len =
+                    support::clip_shot(&space, owner, origin, dir, limit, |e| targets.contains(e));
+                if obj.is_some() && stop <= len {
+                    len = len.min(stop)
                 }
-                if definition.map != crate::maps::MapId::Origins {
-                    confirmed = Some(distance);
+                if g.map != crate::maps::MapId::Origins {
+                    confirmed = Some(len)
                 }
-                ragdoll_hits.write(crate::enemies::RagdollBullet {
-                    weapon: weapon_id.clone(),
+                bodies.write(crate::enemies::RagdollBullet {
                     origin,
-                    end: origin + *direction * distance,
+                    weapon: id.clone(),
+                    end: origin + *dir * len,
                 });
             }
-            crate::environment::support::trace_damage(
-                &trigger_targets,
-                confirmed.is_none().then_some(&query),
-                &mut environment_hits,
-                entity,
-                &weapon_id,
+            support::trace_damage(
+                &triggers,
+                confirmed.is_none().then_some(&space),
+                &mut env,
+                owner,
+                &id,
                 category,
                 native_mod,
-                damage,
+                base,
                 origin,
-                direction,
-                confirmed.unwrap_or(actor_limit),
+                dir,
+                confirmed.unwrap_or(limit),
             );
-            if let Some((target, distance)) = environmental_hit
-                && actor_hits
-                    .first()
-                    .is_none_or(|(hit, _)| distance < hit.hit.distance)
+            if let Some((target, d)) = obj
+                && (actors.is_empty() || d < limit)
             {
-                environment_hits.write(crate::environment::support::EnvironmentalHit {
+                let amount = if melee {
+                    base
+                } else {
+                    weapons::damage_at(def.unwrap(), d, weapons::HitRegion::Torso)
+                };
+                env.write(support::EnvironmentalHit {
                     target,
-                    attacker: entity,
-                    weapon: weapon_id.clone(),
+                    attacker: owner,
+                    weapon: id.clone(),
                     category,
                     native_mod,
-                    amount: if melee {
-                        damage
-                    } else {
-                        weapon.map_or(damage, |w| {
-                            crate::weapons::damage_at(w, distance, crate::weapons::HitRegion::Torso)
-                        })
-                    },
-                    point: origin + direction.as_vec3() * distance,
-                    direction: direction.as_vec3(),
+                    amount,
+                    point: origin + *dir * d,
+                    direction: *dir,
                 });
                 continue;
             }
-            for (hit, attenuation) in actor_hits {
-                let region = hit.hit.region;
-                if melee {
-                    let effect = weapon.and_then(|weapon| {
-                        if armor.contains(hit.target) {
-                            weapon.effects.melee_no_blood.as_deref()
-                        } else {
-                            weapon.effects.melee.as_deref()
-                        }
-                    });
-                    if let Some(effect) = effect {
-                        crate::native_fx::emit(
-                            &mut commands,
-                            effect,
-                            effects.explosion_pose(hit.hit.point, -*direction),
-                        );
+            for (v, scale) in actors {
+                let h = v.hit;
+                let region = h.region;
+                let target = v.target;
+                if melee && let Some(w) = def {
+                    let effect = if armor.contains(target) {
+                        &w.effects.melee_no_blood
+                    } else {
+                        &w.effects.melee
+                    };
+                    if let Some(f) = effect {
+                        native_fx::emit(&mut cmd, f, catalog.explosion_pose(h.point, -*dir));
                     }
                 }
-                if hit_evidence.hits.len() < 128 {
-                    hit_evidence.hits.push(serde_json::json!({"target":hit.target.to_bits(),"region":format!("{region:?}"),
-                        "distance":hit.hit.distance,"point":hit.hit.point.to_array(),"melee":melee}));
+                if log.hits.len() < 128 {
+                    log.hits.push(serde_json::json!({
+                        "target": target.to_bits(),
+                        "region": format!("{region:?}"),
+                        "distance": h.distance,
+                        "point": h.point.to_array(),
+                        "melee": melee
+                    }));
                 }
-                let damage = if melee {
-                    damage
+                let raw = if melee {
+                    base
                 } else {
-                    weapon.map_or(damage, |weapon| {
-                        crate::weapons::damage_at(
-                            weapon,
-                            hit.hit.distance / inventory.attachment_range(),
-                            region,
-                        )
-                    })
+                    weapons::damage_at(def.unwrap(), h.distance / inv.attachment_range(), region)
                 };
-                impacts.0.push(crate::damage::Impact {
-                    point: Some(hit.hit.point),
-                    attacker: entity,
-                    target: hit.target,
-                    source: crate::damage::ImpactSource::Weapon(weapon_id.clone()),
-                    category: if melee {
-                        crate::origins::content::DamageCategory::Melee
-                    } else {
-                        weapon.map_or(crate::origins::content::DamageCategory::Bullet, |w| {
-                            w.category
-                        })
-                    },
+                damage.0.push(crate::damage::Impact {
+                    target,
+                    attacker: owner,
+                    point: Some(h.point),
+                    category,
                     region,
-                    amount: (damage as f32 * attenuation).max(1.) as u32,
+                    source: crate::damage::ImpactSource::Weapon(id.clone()),
+                    amount: (raw as f32 * scale).max(1.) as u32,
                 });
             }
         }
