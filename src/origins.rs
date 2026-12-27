@@ -187,9 +187,7 @@ impl GameDefinition {
         if let Some(path) = &definition.navigation_metadata {
             let bytes = std::fs::read(root.join(path))
                 .unwrap_or_else(|error| panic!("Read {path}: {error}"));
-            let zones = navigation::derive_zones(&definition, &bytes, &definition.navigation_zones)
-                .unwrap_or_else(|error| panic!("Navigation zones: {error}"));
-            navigation::bind(&mut definition, &bytes, &zones)
+            navigation::bind(&mut definition, &bytes)
                 .unwrap_or_else(|error| panic!("Navigation graph: {error}"));
         }
         #[derive(Deserialize)]
@@ -221,14 +219,15 @@ impl GameDefinition {
                 )
             })
             .collect();
+        let mut scenes =
+            std::collections::HashMap::with_capacity(definition.content.presentations.len());
+        for presentation in &definition.content.presentations {
+            scenes
+                .entry(&presentation.id)
+                .or_insert(presentation.scene.as_deref());
+        }
         for animation in &mut definition.content.animations {
-            let Some(scene) = definition
-                .content
-                .presentations
-                .iter()
-                .find(|presentation| presentation.id == animation.skeleton)
-                .and_then(|presentation| presentation.scene.as_deref())
-            else {
+            let Some(&Some(scene)) = scenes.get(&animation.skeleton) else {
                 continue;
             };
             let scene = scene.split('#').next().unwrap();

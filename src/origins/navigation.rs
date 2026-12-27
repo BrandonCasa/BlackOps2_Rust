@@ -2,7 +2,7 @@ use super::{
     ContentId, GameDefinition, NativePathNode, NavigationLink, NavigationNode, Traversal, ZoneId,
 };
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Deserialize)]
 struct PathData {
@@ -32,11 +32,7 @@ struct PathLink {
 }
 
 /// Gameplay zones and streaming zones have independent boundaries.
-pub(crate) fn bind(
-    game: &mut GameDefinition,
-    bytes: &[u8],
-    zones: &BTreeMap<u16, ZoneId>,
-) -> Result<(), String> {
+pub(crate) fn bind(game: &mut GameDefinition, bytes: &[u8]) -> Result<(), String> {
     let data: PathData = serde_json::from_slice(bytes)
         .map_err(|error| format!("Invalid external pathdata: {error}"))?;
     if data.nodes.is_empty() {
@@ -46,14 +42,15 @@ pub(crate) fn bind(
     if ids.len() != data.nodes.len() {
         return Err("External pathdata has duplicate native node IDs".into());
     }
-    let authored: BTreeMap<_, _> = game
+    let zones = derive_zones(game, &data)?;
+    let authored: HashMap<_, _> = game
         .content
         .navigation_links
         .iter()
-        .map(|link| (link.id.0.clone(), link))
+        .map(|link| (link.id.0.as_str(), link))
         .collect();
     let mut nodes = Vec::with_capacity(data.nodes.len());
-    let mut links = Vec::new();
+    let mut links = Vec::with_capacity(data.nodes.iter().map(|node| node.links.len()).sum());
     for node in &data.nodes {
         let zone = zones.get(&node.index).ok_or_else(|| {
             format!(
@@ -94,7 +91,7 @@ pub(crate) fn bind(
                 ));
             }
             let id = format!("link.native.{}.{ordinal}", node.index);
-            let previous = authored.get(&id);
+            let previous = authored.get(id.as_str());
             let mut row = NavigationLink {
                 id: ContentId(id.clone()),
                 from: ContentId(format!("node.native.{}", node.index)),
@@ -154,15 +151,9 @@ pub(crate) fn bind(
     Ok(())
 }
 
-pub(crate) fn derive_zones(
-    game: &GameDefinition,
-    bytes: &[u8],
-    overrides: &BTreeMap<u16, ZoneId>,
-) -> Result<BTreeMap<u16, ZoneId>, String> {
-    use avian3d::prelude::Collider;
+fn derive_zones(game: &GameDefinition, data: &PathData) -> Result<BTreeMap<u16, ZoneId>, String> {
+    use avian3d::prelude::{Collider, SimpleCollider};
     use bevy::prelude::{Quat, Vec3};
-    let data: PathData = serde_json::from_slice(bytes)
-        .map_err(|error| format!("Invalid external pathdata: {error}"))?;
     let shapes = game
         .access
         .volumes
@@ -181,16 +172,14 @@ pub(crate) fn derive_zones(
                     volume.zone.0, volume.volume.id
                 )
             })?;
-            Ok((
-                volume.zone.clone(),
-                Vec3::from_array(volume.volume.position),
-                collider,
-            ))
+            let origin = Vec3::from_array(volume.volume.position);
+            let bounds = collider.aabb(origin, Quat::IDENTITY, crate::assets::SOURCE_UNIT_METERS);
+            Ok((&volume.zone, origin, bounds, collider))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut zones = overrides.clone();
+    let mut zones = game.navigation_zones.clone();
     let mut unresolved = Vec::new();
-    for node in data.nodes {
+    for node in &data.nodes {
         if zones.contains_key(&node.index) {
             continue;
         }
@@ -204,18 +193,21 @@ pub(crate) fn derive_zones(
         }
         let owners: BTreeSet<_> = shapes
             .iter()
-            .filter_map(|(zone, origin, shape)| {
-                shape
-                    .contains_point(*origin, Quat::IDENTITY, position)
-                    .then_some(zone.clone())
+            .filter_map(|(zone, origin, bounds, shape)| {
+                (position.cmpge(bounds.min).all()
+                    && position.cmple(bounds.max).all()
+                    && shape.contains_point(*origin, Quat::IDENTITY, position))
+                .then_some(*zone)
             })
             .collect();
-        if owners.len() == 1 {
-            zones.insert(node.index, owners.into_iter().next().unwrap());
-        } else if game.map != crate::maps::MapId::Origins {
+        if owners.len() == 1 || game.map != crate::maps::MapId::Origins {
             // Exterior nodes stay outside the gameplay volume until their negotiation.
-            zones.insert(node.index, owners.into_iter().next()
-                .unwrap_or_else(|| ZoneId("zone.unassigned".into())));
+            let zone = owners
+                .into_iter()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| ZoneId("zone.unassigned".into()));
+            zones.insert(node.index, zone);
         } else {
             unresolved.push(format!(
                 "{}:{}",
