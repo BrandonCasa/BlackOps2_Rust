@@ -243,6 +243,7 @@ struct SavedOutput(ClearColorConfig, CameraOutputMode);
 fn sync_viewport(
     mut commands: Commands,
     state: Res<State<GameState>>,
+    map: Option<Res<crate::maps::MapId>>,
     levels: LevelVisibility,
     images: Res<Assets<Image>>,
     mut slots: Query<
@@ -333,10 +334,15 @@ fn sync_viewport(
         }
         if scene {
             pose.set_if_neq(*transform);
-            if matches!(projection.as_ref(), Projection::Perspective(p) if p.fov != fov)
+            // A map change can reuse the same camera, target and FOV.
+            let far =
+                rendering::culling::cull_distance(map.as_deref().copied().unwrap_or_default())
+                    * crate::assets::SOURCE_UNIT_METERS;
+            if matches!(projection.as_ref(), Projection::Perspective(p) if p.fov != fov || p.far != far)
                 && let Projection::Perspective(p) = projection.as_mut()
             {
                 p.fov = fov;
+                p.far = far;
             }
         }
     }
@@ -419,6 +425,17 @@ mod tests {
         app.world_mut().entity_mut(parent).remove::<EditorHidden>();
         app.update();
         assert!(app.world().get::<Camera>(scene).unwrap().is_active);
+        for map in [crate::maps::MapId::DieRise, crate::maps::MapId::Origins] {
+            app.insert_resource(map);
+            app.update();
+            let Projection::Perspective(p) = app.world().get::<Projection>(scene).unwrap() else {
+                panic!("Native level preview needs a perspective projection");
+            };
+            assert_eq!(
+                p.far,
+                rendering::culling::cull_distance(map) * crate::assets::SOURCE_UNIT_METERS
+            );
+        }
         app.world_mut().entity_mut(level).insert(Visibility::Hidden);
         app.update();
         for entity in [film, scene] {
