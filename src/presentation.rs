@@ -164,8 +164,8 @@ impl Plugin for PresentationPlugin {
                 attach_weapons,
                 attach_weapon_parts.run_if(resource_exists::<GameDefinition>),
                 attachment_visuals.run_if(resource_exists::<GameDefinition>),
-                offhand::select_visible,
                 animate,
+                offhand::select_visible,
             )
                 .chain()
                 .in_set(PresentationAnimation),
@@ -412,6 +412,12 @@ fn attach_weapons(
     mut rigs: Query<(Entity, &mut Rig)>,
     parents: Query<&ChildOf>,
 ) {
+    if !rigs
+        .iter()
+        .any(|(_, rig)| !rig.arms && rig.part.is_none() && rig.ready && !rig.attached)
+    {
+        return;
+    }
     let sockets: Vec<_> = rigs
         .iter()
         .filter(|(_, rig)| rig.arms && !rig.left && rig.ready)
@@ -805,6 +811,7 @@ fn rig_ready(
     joints.bind(event.entity, &mut commands);
     clips.ready = true;
     rig.ready = true;
+    rig.playback = None;
     rig.sequence = None;
     rig.sockets = [None; 3];
     rig.camera_chain.clear();
@@ -879,7 +886,13 @@ fn rig_ready(
             Transform::default(),
             Visibility::Inherited,
         ));
-        commands.entity(event.entity).add_child(left_player);
+        // The second hand is a separate player. Wait for its pose along
+        // with the other direct children of this first-person view.
+        let view = parents
+            .get(event.entity)
+            .expect("Viewmodel parent")
+            .parent();
+        commands.entity(view).add_child(left_player);
         for child in children.iter_descendants(event.entity) {
             if names
                 .get(child)
@@ -948,7 +961,7 @@ fn camera_pose(
                 && rig.arms
                 && !rig.left
                 && !rig.knife
-                && rig.ready
+                && rig.playback.is_some()
                 && !rig.camera_chain.is_empty()
                 && visible == Some(&rig.weapon)
         })
