@@ -481,20 +481,26 @@ pub(crate) fn move_player(
     } else {
         tuning.step_height.max(terrain.step_up)
     };
+    let deck_solids = (platform.entity.is_some() && !passengers.is_empty()).then(|| {
+        let mut solids = filter.clone();
+        solids.excluded_entities.extend(&passengers);
+        solids
+    });
+    let floor_filter = deck_solids.as_ref().unwrap_or(&filter);
     let ground = slide.spatial_query.cast_shape(
         &collider,
         transform.translation,
         Quat::IDENTITY,
         Dir3::NEG_Y,
         &ShapeCastConfig::from_max_distance(tuning.physics.ground_probe),
-        &filter,
+        floor_filter,
     );
     let support = slide.spatial_query.cast_ray_predicate(
         transform.translation - Vec3::Y * (player.height * 0.5 - tuning.physics.skin_width),
         Dir3::NEG_Y,
         tuning.physics.ground_probe + tuning.physics.skin_width,
         false,
-        &filter,
+        floor_filter,
         &|entity| !crate::movement::physics::is_robot_foot(&slide, entity),
     );
     let ground_normal = ground
@@ -504,7 +510,7 @@ pub(crate) fn move_player(
                 hit.entity,
                 hit.point1,
                 hit.normal1,
-                &filter,
+                floor_filter,
                 &tuning.physics,
             )
         })
@@ -839,11 +845,6 @@ pub(crate) fn move_player(
         mobility.peak = mobility.peak.max(feet.y);
         mobility.fall_speed = mobility.fall_speed.max(gravity_step - player.velocity.y);
     }
-    let deck_solids = (platform.entity.is_some() && !passengers.is_empty()).then(|| {
-        let mut solids = filter.clone();
-        solids.excluded_entities.extend(&passengers);
-        solids
-    });
     let motion = crate::movement::physics::move_and_slide(
         &slide,
         &slide.spatial_query,
