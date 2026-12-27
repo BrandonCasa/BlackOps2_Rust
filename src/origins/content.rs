@@ -1102,6 +1102,15 @@ pub struct AnimationRootMotion {
     pub rotation: Vec<[f32; 5]>,
 }
 impl AnimationRootMotion {
+    fn key_pair<const N: usize>(keys: &[[f32; N]], seconds: f32) -> Option<&[[f32; N]; 2]> {
+        let last = keys.last_chunk::<2>()?;
+        if seconds > last[0][0] {
+            return (seconds <= last[1][0]).then_some(last);
+        }
+        let index = keys[1..].partition_point(|key| key[0] < seconds);
+        keys[index..].first_chunk()
+    }
+
     pub fn translation_at(&self, seconds: f32) -> [f32; 3] {
         let Some(first) = self.translation.first() else {
             return [0.; 3];
@@ -1109,13 +1118,11 @@ impl AnimationRootMotion {
         if seconds <= 0. {
             return [first[1], first[2], first[3]];
         }
-        for pair in self.translation.windows(2) {
-            if seconds <= pair[1][0] {
-                let fraction = ((seconds - pair[0][0]) / (pair[1][0] - pair[0][0])).clamp(0., 1.);
-                return std::array::from_fn(|axis| {
-                    pair[0][axis + 1] + (pair[1][axis + 1] - pair[0][axis + 1]) * fraction
-                });
-            }
+        if let Some(pair) = Self::key_pair(&self.translation, seconds) {
+            let fraction = ((seconds - pair[0][0]) / (pair[1][0] - pair[0][0])).clamp(0., 1.);
+            return std::array::from_fn(|axis| {
+                pair[0][axis + 1] + (pair[1][axis + 1] - pair[0][axis + 1]) * fraction
+            });
         }
         let last = self.translation.last().unwrap();
         [last[1], last[2], last[3]]
@@ -1136,7 +1143,9 @@ impl AnimationRootMotion {
             return [0., 0., 0., 1.];
         };
         let mut value = [first[1], first[2], first[3], first[4]];
-        for pair in self.rotation.windows(2) {
+        if let Some(pair) =
+            Self::key_pair(&self.rotation, seconds).or_else(|| self.rotation.last_chunk())
+        {
             let fraction = ((seconds - pair[0][0]) / (pair[1][0] - pair[0][0])).clamp(0., 1.);
             let sign = if (1..5)
                 .map(|axis| pair[0][axis] * pair[1][axis])
@@ -1150,9 +1159,6 @@ impl AnimationRootMotion {
             value = std::array::from_fn(|axis| {
                 pair[0][axis + 1] + (pair[1][axis + 1] * sign - pair[0][axis + 1]) * fraction
             });
-            if seconds <= pair[1][0] {
-                break;
-            }
         }
         let length = value.iter().map(|v| v * v).sum::<f32>().sqrt();
         value.map(|v| v / length)
