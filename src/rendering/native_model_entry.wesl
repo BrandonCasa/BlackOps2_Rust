@@ -1,5 +1,5 @@
 import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss, capture_specular_occlusion};
-import package::rendering::native_gbuffer::{NativeOutput, native_output, primary_output};
+import package::rendering::native_gbuffer::{NativeOutput, native_output, primary_output, direct_color};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_source_lit_model::{native_source_lit_finish, native_source_lit_lighting};
 import package::rendering::native_world::{NativeWorldObject, native_world_unpack_direction};
@@ -33,6 +33,19 @@ import package::rendering::native_model_variants::{
 @group(2) @binding(8) var<uniform> occlusion: NativeModelOcclusion;
 @group(3) @binding(0) var model_lighting: texture_3d<f32>;
 @group(3) @binding(1) var model_lighting_sampler: sampler;
+
+// In the lit-sun model variants the same grid channel carries sun
+// visibility. Unlit cells have zero. Local lamps replace the sun.
+fn model_output(encoded: vec4<f32>, vertex: vec3<f32>, fog: f32, visibility: f32) -> NativeOutput {
+    let exposure = scene.world.hdr_control0.x;
+    @if(!HYBRID && !TRACED_MATERIAL) {
+        if object.primary[0].w == 0.0 && visibility > 0.0 {
+            return native_output(direct_color(encoded, vertex, scene.world.sun_position.xyz,
+                scene.world.sun_diffuse.xyz, visibility * fog * exposure));
+        }
+    }
+    return primary_output(encoded, object.primary, vertex, fog, visibility, exposure);
+}
 
 struct VertexInput {
     @location(0) position: vec4<f32>,
@@ -109,8 +122,8 @@ fn shade(input: Varyings) -> vec4<f32> {
 
 @fragment
 fn fragment(input: Varyings) -> NativeOutput {
-    return primary_output(shade(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 
 @fragment
@@ -168,8 +181,8 @@ fn shade_blended_specular(input: Varyings, unattenuated_reflection: bool) -> vec
 
 @fragment
 fn fragment_specular_blended(input: Varyings) -> NativeOutput {
-    return primary_output(shade_blended_specular(input, false),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_blended_specular(input, false),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 @fragment
 fn fragment_specular_blended_srgb(input: Varyings) -> @location(0) vec4<f32> {
@@ -177,8 +190,8 @@ fn fragment_specular_blended_srgb(input: Varyings) -> @location(0) vec4<f32> {
 }
 @fragment
 fn fragment_specular_blended_reflection(input: Varyings) -> NativeOutput {
-    return primary_output(shade_blended_specular(input, true),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_blended_specular(input, true),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 @fragment
 fn fragment_specular_blended_reflection_srgb(input: Varyings) -> @location(0) vec4<f32> {
@@ -193,8 +206,8 @@ fn shade_vertex_occlusion(input: Varyings) -> vec4<f32> {
 
 @fragment
 fn fragment_diffuse(input: Varyings) -> NativeOutput {
-    return primary_output(shade_diffuse(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_diffuse(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 
 @fragment
@@ -204,8 +217,8 @@ fn fragment_diffuse_srgb(input: Varyings) -> @location(0) vec4<f32> {
 
 @fragment
 fn fragment_alpha_diffuse(input: Varyings) -> NativeOutput {
-    return primary_output(shade_alpha_diffuse(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_alpha_diffuse(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 
 @fragment
@@ -215,8 +228,8 @@ fn fragment_alpha_diffuse_srgb(input: Varyings) -> @location(0) vec4<f32> {
 
 @fragment
 fn fragment_geometric_diffuse(input: GeometricVaryings) -> NativeOutput {
-    return primary_output(shade_geometric_diffuse(input, false, false),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_geometric_diffuse(input, false, false),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 
 @fragment
@@ -226,8 +239,8 @@ fn fragment_geometric_diffuse_srgb(input: GeometricVaryings) -> @location(0) vec
 
 @fragment
 fn fragment_geometric_alpha(input: GeometricVaryings) -> NativeOutput {
-    return primary_output(shade_geometric_diffuse(input, true, false),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_geometric_diffuse(input, true, false),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 @fragment
 fn fragment_geometric_alpha_srgb(input: GeometricVaryings) -> @location(0) vec4<f32> {
@@ -235,8 +248,8 @@ fn fragment_geometric_alpha_srgb(input: GeometricVaryings) -> @location(0) vec4<
 }
 @fragment
 fn fragment_geometric_occlusion(input: GeometricVaryings) -> NativeOutput {
-    return primary_output(shade_geometric_diffuse(input, false, true),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_geometric_diffuse(input, false, true),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 @fragment
 fn fragment_geometric_occlusion_srgb(input: GeometricVaryings) -> @location(0) vec4<f32> {
@@ -245,8 +258,8 @@ fn fragment_geometric_occlusion_srgb(input: GeometricVaryings) -> @location(0) v
 
 @fragment
 fn fragment_specular(input: Varyings) -> NativeOutput {
-    return primary_output(shade_specular(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_specular(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 
 @fragment
@@ -256,8 +269,8 @@ fn fragment_specular_srgb(input: Varyings) -> @location(0) vec4<f32> {
 
 @fragment
 fn fragment_alpha_specular(input: Varyings) -> NativeOutput {
-    return primary_output(shade_alpha_specular(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_alpha_specular(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 
 @fragment
@@ -267,8 +280,8 @@ fn fragment_alpha_specular_srgb(input: Varyings) -> @location(0) vec4<f32> {
 
 @fragment
 fn fragment_vertex_occlusion(input: Varyings) -> NativeOutput {
-    return primary_output(shade_vertex_occlusion(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_vertex_occlusion(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 
 @fragment
@@ -314,13 +327,13 @@ fn shade_blended_geometric(input: GeometricVaryings) -> vec4<f32> {
         scene, model_lighting, model_lighting_sampler);
 }
 @fragment
-fn fragment_blended_diffuse(input: Varyings) -> NativeOutput { return primary_output(shade_blended_diffuse(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_blended_diffuse(input: Varyings) -> NativeOutput { return model_output(shade_blended_diffuse(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_blended_diffuse_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_blended_diffuse(input)); }
 @fragment
-fn fragment_blended_geometric(input: GeometricVaryings) -> NativeOutput { return primary_output(shade_blended_geometric(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_blended_geometric(input: GeometricVaryings) -> NativeOutput { return model_output(shade_blended_geometric(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_blended_geometric_srgb(input: GeometricVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_blended_geometric(input)); }
 
@@ -333,13 +346,13 @@ fn shade_geometric_specular(input: GeometricVaryings, transparent: bool) -> vec4
         model_lighting_sampler, reflection_probe, reflection_sampler);
 }
 @fragment
-fn fragment_geometric_specular(input: GeometricVaryings) -> NativeOutput { return primary_output(shade_geometric_specular(input, false),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_geometric_specular(input: GeometricVaryings) -> NativeOutput { return model_output(shade_geometric_specular(input, false),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_geometric_specular_srgb(input: GeometricVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_geometric_specular(input, false)); }
 @fragment
-fn fragment_geometric_specular_blended(input: GeometricVaryings) -> NativeOutput { return primary_output(shade_geometric_specular(input, true),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_geometric_specular_blended(input: GeometricVaryings) -> NativeOutput { return model_output(shade_geometric_specular(input, true),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_geometric_specular_blended_srgb(input: GeometricVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_geometric_specular(input, true)); }
 
@@ -353,8 +366,8 @@ fn shade_detail_diffuse(input: Varyings) -> vec4<f32> {
         model_lighting, model_lighting_sampler);
 }
 @fragment
-fn fragment_detail_diffuse(input: Varyings) -> NativeOutput { return primary_output(shade_detail_diffuse(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_detail_diffuse(input: Varyings) -> NativeOutput { return model_output(shade_detail_diffuse(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_detail_diffuse_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_detail_diffuse(input)); }
 
@@ -402,13 +415,13 @@ fn shade_mapped_occlusion(input: Varyings) -> vec4<f32> {
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), alpha);
 }
 @fragment
-fn fragment_reveal(input: Varyings) -> NativeOutput { return primary_output(shade_reveal(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_reveal(input: Varyings) -> NativeOutput { return model_output(shade_reveal(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_reveal_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_reveal(input)); }
 @fragment
-fn fragment_mapped_occlusion(input: Varyings) -> NativeOutput { return primary_output(shade_mapped_occlusion(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_mapped_occlusion(input: Varyings) -> NativeOutput { return model_output(shade_mapped_occlusion(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_mapped_occlusion_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_mapped_occlusion(input)); }
 
@@ -506,13 +519,13 @@ fn shade_flag_web(input: Varyings) -> vec4<f32> {
     return shade_geometric_specular(geometric, true);
 }
 @fragment
-fn fragment_flag_detail(input: Varyings) -> NativeOutput { return primary_output(shade_flag_detail(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_flag_detail(input: Varyings) -> NativeOutput { return model_output(shade_flag_detail(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_flag_detail_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_flag_detail(input)); }
 @fragment
-fn fragment_flag_web(input: Varyings) -> NativeOutput { return primary_output(shade_flag_web(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_flag_web(input: Varyings) -> NativeOutput { return model_output(shade_flag_web(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_flag_web_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_flag_web(input)); }
 
@@ -569,15 +582,15 @@ fn shade_weapon_detail_hero(input: Varyings) -> vec4<f32> {
 }
 @fragment
 fn fragment_weapon_detail(input: Varyings) -> NativeOutput {
-    return primary_output(finish_weapon_detail(input, weapon_detail_lighting(input)),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(finish_weapon_detail(input, weapon_detail_lighting(input)),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 @fragment
 fn fragment_weapon_detail_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(finish_weapon_detail(input, weapon_detail_lighting(input))); }
 @fragment
 fn fragment_weapon_detail_hero(input: Varyings) -> NativeOutput {
-    return primary_output(shade_weapon_detail_hero(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x);
+    return model_output(shade_weapon_detail_hero(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w);
 }
 @fragment
 fn fragment_weapon_detail_hero_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_weapon_detail_hero(input)); }
@@ -645,38 +658,38 @@ fn shade_source_normal_detail(input: Varyings, cutout: bool) -> vec4<f32> {
     return vec4<f32>(result.rgb, select(1.0, color.a, cutout));
 }
 @fragment
-fn fragment_source_blended_hero(input: Varyings) -> NativeOutput { return primary_output(shade_source_hero(input, false, true),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_source_blended_hero(input: Varyings) -> NativeOutput { return model_output(shade_source_hero(input, false, true),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_source_blended_hero_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_hero(input, false, true)); }
 @fragment
-fn fragment_source_geometric_hero(input: GeometricVaryings) -> NativeOutput { return primary_output(shade_source_geometric_hero(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_source_geometric_hero(input: GeometricVaryings) -> NativeOutput { return model_output(shade_source_geometric_hero(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_source_geometric_hero_srgb(input: GeometricVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_geometric_hero(input)); }
 @fragment
-fn fragment_source_normal_hero(input: Varyings) -> NativeOutput { return primary_output(shade_source_hero(input, false, false),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_source_normal_hero(input: Varyings) -> NativeOutput { return model_output(shade_source_hero(input, false, false),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_source_normal_hero_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_hero(input, false, false)); }
 @fragment
-fn fragment_source_cutout_hero(input: Varyings) -> NativeOutput { return primary_output(shade_source_hero(input, true, false),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_source_cutout_hero(input: Varyings) -> NativeOutput { return model_output(shade_source_hero(input, true, false),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_source_cutout_hero_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_hero(input, true, false)); }
 @fragment
-fn fragment_source_color_detail(input: Varyings) -> NativeOutput { return primary_output(shade_source_color_detail(input),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_source_color_detail(input: Varyings) -> NativeOutput { return model_output(shade_source_color_detail(input),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_source_color_detail_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_color_detail(input)); }
 @fragment
-fn fragment_source_normal_detail(input: Varyings) -> NativeOutput { return primary_output(shade_source_normal_detail(input, false),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_source_normal_detail(input: Varyings) -> NativeOutput { return model_output(shade_source_normal_detail(input, false),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_source_normal_detail_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_normal_detail(input, false)); }
 
 @fragment
-fn fragment_source_normal_detail_cutout(input: Varyings) -> NativeOutput { return primary_output(shade_source_normal_detail(input, true),
-        object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w, scene.world.hdr_control0.x); }
+fn fragment_source_normal_detail_cutout(input: Varyings) -> NativeOutput { return model_output(shade_source_normal_detail(input, true),
+        input.eye_to_vertex.xyz, input.normal_fog.w, input.grid_coords_and_vis.w); }
 @fragment
 fn fragment_source_normal_detail_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_normal_detail(input, true)); }
