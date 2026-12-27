@@ -1559,15 +1559,13 @@ fn animate(
                     -angular[2] + rotation,
                 );
         } else if let Some(camera) = camera {
-            pose.rotation = camera.rotation * Quat::from_rotation_z(rotation);
-            if matches!(e.kind, 4 | 5) && direction.length_squared() > 1e-8 {
-                let y = direction.normalize();
-                let view = (camera.translation - pose.translation).normalize_or_zero();
-                let x = y.cross(view).normalize_or_zero();
-                if x.length_squared() > 0.5 {
-                    pose.rotation = Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y)));
-                }
-            }
+            let facing = if e.kind == 4 {
+                geometry::line_rotation(direction, camera.translation - pose.translation)
+                    .unwrap_or(camera.rotation)
+            } else {
+                camera.rotation
+            };
+            pose.rotation = facing * Quat::from_rotation_z(rotation);
         }
         if matches!(e.kind, 0..=2 | 4) && e.flags & 0x200000 != 0 {
             let pivot = pose.rotation

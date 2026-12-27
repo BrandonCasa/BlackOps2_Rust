@@ -84,6 +84,39 @@ fn the_sun_submits_distinct_sprites_in_one_draw() {
     assert_eq!(&data.indices[12..14], &4_u16.to_le_bytes());
 }
 
+// A line's velocity specifies its axis even when its travel in metres
+// per millisecond is tiny, as on the Mystery Box's stationary light shaft.
+pub(super) fn line_rotation(velocity: Vec3, to_eye: Vec3) -> Option<Quat> {
+    let up = velocity.try_normalize()?;
+    let right = up.cross(to_eye);
+    let right = if right.length_squared() > f32::EPSILON * to_eye.length_squared() {
+        right.normalize()
+    } else {
+        up.any_orthonormal_vector()
+    };
+    Some(Quat::from_mat3(&Mat3::from_cols(
+        right,
+        up,
+        right.cross(up),
+    )))
+}
+
+#[test]
+fn origins_box_marker_keeps_its_axis_when_viewed_from_below() {
+    let catalog: super::Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+    let marker = &catalog.effects["maps/zombie_tomb/fx_tomb_marker"];
+    let facing = crate::staff_puzzles::native_rotation(-90., 0., -90.);
+    for line in &marker.elements[..2] {
+        let velocity = facing * super::native(line.velocity_samples[0].local.velocity.base);
+        for eye in [Vec3::X, Vec3::new(0., -10., 1.), -velocity, Vec3::ZERO] {
+            let rotation = line_rotation(velocity, eye).unwrap();
+            assert!((rotation * Vec3::Y).distance(Vec3::Y) < 0.00001);
+        }
+    }
+    assert!(line_rotation(Vec3::ZERO, Vec3::X).is_none());
+}
+
 pub(super) fn quad(
     pose: Transform,
     normal: Vec3,

@@ -67,7 +67,10 @@ pub(super) fn present(
                 &mut commands,
                 match map.as_deref().copied().unwrap_or_default() {
                     crate::maps::MapId::Origins => "maps/zombie_tomb/fx_tomb_marker",
-                    crate::maps::MapId::DieRise => "maps/zombie/fx_zmb_highrise_marker",
+                    // Only start_chest, exported first, is in the inverted building.
+                    crate::maps::MapId::DieRise if visual.index == 0 => {
+                        "maps/zombie/fx_zmb_highrise_marker"
+                    }
                     _ => "maps/zombie/fx_zmb_tranzit_marker",
                 },
                 site,
