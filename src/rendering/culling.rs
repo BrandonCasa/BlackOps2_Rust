@@ -692,15 +692,19 @@ pub(crate) fn filter_visibility(
     world: Option<Res<VisibilityWorld>>,
     source: Res<SourceVisibility>,
     mut cameras: Query<&mut VisibleEntities, With<super::GameCamera>>,
-    surfaces: Query<(
-        Option<&BspSurface>,
-        Option<&Aabb>,
-        &GlobalTransform,
-        Has<NoFrustumCulling>,
-        Has<super::world::EditedPlacement>,
-        Option<&ChildOf>,
-        Option<&super::native_model::NativeModelSurface>,
-    )>,
+    authored: Query<
+        (
+            &BspSurface,
+            Option<&super::native_model::NativeModelSurface>,
+        ),
+        (
+            With<GlobalTransform>,
+            Without<NoFrustumCulling>,
+            Without<super::world::EditedPlacement>,
+        ),
+    >,
+    dynamic: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
+    parents: Query<&ChildOf>,
     edits: Query<(), With<super::world::EditedPlacement>>,
 ) {
     let Some(world) = world else {
@@ -718,21 +722,14 @@ pub(crate) fn filter_visibility(
             TypeId::of::<super::native_water::NativeWaterSurface>(),
         ] {
             camera.get_mut(class).retain(|&entity| {
-                let Ok((bsp, bounds, transform, no_culling, edited, parent, model)) =
-                    surfaces.get(entity)
-                else {
-                    return true;
-                };
-                if no_culling {
-                    return true;
-                }
-                // Moved surfaces use transformed bounds. A static model owns
-                // several draw entities, with the edit on their shared parent.
-                if let Some(bsp) = bsp
-                    && !edited
+                // Authored draws only need the visibility table. Fetch a parent
+                // for edited models and world-space bounds for dynamic draws.
+                if let Ok((bsp, model)) = authored.get(entity)
                     && !(has_edits
                         && matches!(bsp, BspSurface::Model(_))
-                        && parent.is_some_and(|p| edits.contains(p.parent())))
+                        && parents
+                            .get(entity)
+                            .is_ok_and(|p| edits.contains(p.parent())))
                 {
                     return match *bsp {
                         BspSurface::World(index) => source.surfaces[index as usize],
@@ -742,7 +739,7 @@ pub(crate) fn filter_visibility(
                         }
                     };
                 }
-                let Some(bounds) = bounds else {
+                let Ok((bounds, transform)) = dynamic.get(entity) else {
                     return true;
                 };
                 let matrix = frame_inverse * transform.to_matrix();
