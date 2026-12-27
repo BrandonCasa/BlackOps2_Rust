@@ -357,55 +357,21 @@ fn assemble(
             Visibility::Inherited,
         ));
         if let InteractionAction::Perk { perk } = &source.action {
-            if source.source_trigger.is_some() || definition.map != crate::maps::MapId::Origins {
-                if let Some(profile) = definition.content.perks.iter().find(|p| p.id == *perk) {
-                    entity.insert(crate::perks::PerkMachine::new(perk.clone()));
-                    entity.with_children(|parent| {
-                        for volume in &profile.collision {
-                            if let Some(shape) = Collider::convex_hull(
-                                &volume
-                                    .vertices
-                                    .iter()
-                                    .copied()
-                                    .map(Vec3::from_array)
-                                    .collect::<Vec<_>>(),
-                            ) {
-                                parent.spawn((
-                                    crate::perks::PerkMachineClip,
-                                    RigidBody::Static,
-                                    shape,
-                                    crate::assets::world_collision_layers(volume.contents),
-                                    Transform::from_translation(Vec3::from_array(volume.position)),
-                                ));
-                            }
-                        }
-                    });
-                }
+            let shape = definition
+                .content
+                .perks
+                .iter()
+                .find(|profile| profile.id == *perk)
+                .and_then(|profile| profile.machine_shape.clone())
+                .expect("perk machine collision");
+            entity.insert((
+                crate::perks::PerkMachine::new(perk.clone()),
+                crate::assets::world_collision_layers(0x20001),
+            ));
+            if definition.map == crate::maps::MapId::DieRise {
+                entity.insert(crate::maps::platform(shape));
             } else {
-                let scene = definition
-                    .content
-                    .perks
-                    .iter()
-                    .find(|p| p.id == *perk)
-                    .and_then(|p| p.presentation.as_ref())
-                    .and_then(|id| {
-                        definition
-                            .content
-                            .presentations
-                            .iter()
-                            .find(|p| p.id == *id)
-                    })
-                    .and_then(|p| p.scene.as_ref());
-                if let Some(scene) = scene {
-                    entity.insert(WorldAssetRoot(server.load(scene.clone())));
-                }
-                entity.with_children(|parent| {
-                    parent.spawn((
-                        RigidBody::Static,
-                        Collider::cuboid(1.66, 2.17, 0.9),
-                        Transform::from_xyz(-0.203, 1.085, 0.152),
-                    ));
-                });
+                entity.insert((RigidBody::Static, shape));
             }
         }
         if let InteractionAction::Weapon { weapon, .. } = &source.action {

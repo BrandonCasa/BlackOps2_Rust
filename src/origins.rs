@@ -161,6 +161,7 @@ impl GameDefinition {
             definition.stations = Some(read(&root.join("stations.json")));
             definition.mover_shapes = crate::maps::MoverShapes::load(root);
         }
+        crate::perks::bind_machines(&mut definition, root);
         audio::bind(&mut definition, root);
         weapons::bind(&mut definition, root)
             .unwrap_or_else(|error| panic!("Weapon bindings: {error}"));

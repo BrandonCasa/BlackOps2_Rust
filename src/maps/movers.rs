@@ -68,7 +68,7 @@ impl MoverShapes {
     }
 }
 
-pub(super) fn platform(collider: Collider) -> impl Bundle {
+pub(crate) fn platform(collider: Collider) -> impl Bundle {
     (
         MovingPlatform,
         RigidBody::Kinematic,

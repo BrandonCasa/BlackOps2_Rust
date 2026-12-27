@@ -5,7 +5,7 @@ mod motion;
 pub(crate) use motion::Motion;
 mod doors;
 mod movers;
-pub(crate) use movers::MoverShapes;
+pub(crate) use movers::{MoverShapes, platform};
 mod buried;
 mod dierise;
 mod exchange;

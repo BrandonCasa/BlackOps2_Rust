@@ -736,6 +736,8 @@ pub struct PerkDefinition {
     pub off_presentation: Option<ContentId>,
     #[serde(default)]
     pub collision: Vec<crate::environment::VolumeDefinition>,
+    #[serde(skip)]
+    pub(crate) machine_shape: Option<avian3d::prelude::Collider>,
     #[serde(default)]
     pub path_bounds_radius: Option<f32>,
     #[serde(default)]
@@ -772,10 +774,7 @@ impl PerkDefinition {
             || self.explosive_protection
             || self.fall_protection
             || self.dive.is_some()
-            || matches!(
-                self.id.0.as_str(),
-                "perk.whos_who" | "perk.vulture_aid"
-            )
+            || matches!(self.id.0.as_str(), "perk.whos_who" | "perk.vulture_aid")
     }
 }
 #[derive(Clone, Copy, Deserialize)]

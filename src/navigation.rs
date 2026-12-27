@@ -276,12 +276,8 @@ impl Navigation {
         origin: Vec3,
         radius: f32,
         spatial: &SpatialQuery,
-        clips: &HashSet<Entity>,
     ) -> bool {
-        if self.nodes.is_empty()
-            || clips.is_empty()
-            || self.nodes.iter().any(|node| node.native.is_none())
-        {
+        if self.nodes.is_empty() || self.nodes.iter().any(|node| node.native.is_none()) {
             return false;
         }
         let shape = Collider::cuboid(30. * 0.0254, 30. * 0.0254, 30. * 0.0254);
@@ -303,14 +299,13 @@ impl Navigation {
                             direction,
                             &ShapeCastConfig::from_max_distance(delta.length()),
                             &filter,
-                            &|entity| clips.contains(&entity),
+                            &|entity| entity == owner,
                         )
                         .is_some()
                 } else {
                     spatial
                         .shape_intersections(&shape, start, Quat::IDENTITY, &filter)
-                        .iter()
-                        .any(|entity| clips.contains(entity))
+                        .contains(&owner)
                 };
                 if hit {
                     blocked.push((from, slot));
