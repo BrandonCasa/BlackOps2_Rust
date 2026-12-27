@@ -102,6 +102,10 @@ impl Plugin for GameplayPlugin {
                 .in_set(crate::session::SessionSetup::Prepare),
         );
         app.add_plugins(crate::projectiles::ProjectilePlugin);
+        #[cfg(not(feature = "renzora"))]
+        app.edit_schedule(FixedUpdate, |schedule| {
+            schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+        });
         app.init_resource::<Session>()
             .configure_sets(
                 FixedUpdate,
