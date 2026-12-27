@@ -84,7 +84,7 @@ pub(super) fn refresh(
     buses: Query<(&Bus, &Transform)>,
     mut points: Query<(&Fitting, &mut Transform, &mut UseSite), Without<Bus>>,
     assembly: Res<Assembly>,
-    players: Query<(&Transform, &Collider, Has<BusAscent>), (With<Player>, Without<Fitting>)>,
+    players: Query<(&Transform, &Collider, Has<Climb>), (With<Player>, Without<Fitting>)>,
 ) {
     let (Ok((bus, pose)), Ok((body, collider, climbing))) = (buses.single(), players.single())
     else {
@@ -239,8 +239,9 @@ pub(super) fn use_controls(
                     _ => continue,
                 };
                 let half = Vec3::Y * player.height * 0.5;
-                commands.entity(owner).insert(BusAscent {
-                    bus: fitting.offset.is_some(),
+                commands.entity(owner).insert(Climb {
+                    platform: fitting.offset.map(|_| bus.id),
+                    duration: 1.25,
                     elapsed: 0.,
                     start,
                     rim: rim + half,
@@ -248,52 +249,6 @@ pub(super) fn use_controls(
                 });
             }
         }
-    }
-}
-
-pub(super) fn carry(
-    mut commands: Commands,
-    buses: Query<&Transform, With<Bus>>,
-    time: Res<Time<Fixed>>,
-    mut players: Query<
-        (
-            Entity,
-            &mut Player,
-            &mut Transform,
-            &mut BusAscent,
-            &mut PlatformSupport,
-        ),
-        Without<Bus>,
-    >,
-) {
-    let (Ok(bus), Ok((id, mut player, mut pose, mut climb, mut support))) =
-        (buses.single(), players.single_mut())
-    else {
-        return;
-    };
-    climb.elapsed += time.delta_secs();
-    let t = (climb.elapsed / 1.25).min(1.);
-    let height = t / 0.75;
-    let travel = (t - 0.75) / 0.25;
-    let point = if t < 0.75 {
-        climb
-            .start
-            .lerp(climb.rim, height * height * (3. - 2. * height))
-    } else {
-        climb
-            .rim
-            .lerp(climb.end, travel * travel * (3. - 2. * travel))
-    };
-    support.entity = None;
-    pose.translation = if climb.bus {
-        bus.transform_point(point)
-    } else {
-        point
-    };
-    player.velocity = Vec3::ZERO;
-    player.grounded = false;
-    if t >= 1. {
-        commands.entity(id).remove::<BusAscent>();
     }
 }
 

@@ -5,7 +5,7 @@ mod motion;
 pub(crate) use motion::Motion;
 pub(crate) mod doors;
 mod movers;
-pub(crate) use movers::{MoverShapes, platform};
+pub(crate) use movers::{Climb, MoverShapes, platform};
 mod buried;
 mod dierise;
 mod exchange;
@@ -20,8 +20,8 @@ pub(crate) use profile::{Profile, Side};
 mod tranzit;
 pub(crate) use assembly::{Assembly, Part, Recipe};
 pub(crate) use tranzit::{
-    Blackout, BoardingBus, BusAscent, DenizenAttack, DenizenHands, DenizenHint, Electrified, Jet,
-    Lava, LavaBurn, ReactorGrade, spawn_denizen, summon_avogadro,
+    Blackout, BoardingBus, DenizenAttack, DenizenHands, DenizenHint, Electrified, Jet, Lava,
+    LavaBurn, ReactorGrade, spawn_denizen, summon_avogadro,
 };
 
 use crate::{

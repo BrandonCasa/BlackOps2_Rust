@@ -254,7 +254,7 @@ pub(crate) fn move_player(
             With<crate::robots::RobotTransit>,
             With<crate::tank::TankRescue>,
             With<crate::maps::WhosWhoTransition>,
-            With<crate::maps::BusAscent>,
+            With<crate::maps::Climb>,
         )>,
     >,
     mut players: Query<(

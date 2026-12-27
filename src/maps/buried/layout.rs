@@ -4,6 +4,7 @@ use crate::{
     audio::{self, SoundSource},
     movement::Mobility,
 };
+use avian3d::prelude::{ColliderAabb, SimpleCollider};
 
 pub(super) struct Plugin;
 impl bevy::app::Plugin for Plugin {
@@ -17,7 +18,12 @@ impl bevy::app::Plugin for Plugin {
             .add_systems(
                 FixedUpdate,
                 (
-                    (ambient, (bookcases, wobble).chain(), hedges)
+                    (
+                        ambient,
+                        (bookcases, wobble).chain(),
+                        hedges,
+                        (catch_ledge, movers::climb).chain(),
+                    )
                         .in_set(GameStep::Movement)
                         .before(crate::movement::platforms::SyncPlatforms),
                     chute
@@ -121,9 +127,34 @@ fn ambient(
     }
 }
 
+struct Catwalk {
+    trigger: Volume,
+    lip: ColliderAabb,
+}
+
+impl Catwalk {
+    fn new(game: &GameDefinition) -> Self {
+        let site = game.site("start_platform");
+        let id = format!("brush.native.{}", site.id);
+        let mantle = game
+            .environment
+            .brush_entities
+            .iter()
+            .find(|b| b.id == id)
+            .and_then(|b| b.volumes.iter().find(|v| v.contents & 0x0100_0000 != 0))
+            .expect("Buried catwalk mantle brush");
+        let shape = crate::environment::brushes::compound(std::slice::from_ref(mantle), &[])
+            .expect("Buried catwalk ledge");
+        Self {
+            trigger: Volume::new(game.site("start_platform_trig")),
+            lip: shape.aabb(site.pose.translation, site.pose.rotation, 0.),
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 pub(super) struct Layout {
-    catwalk: Option<Volume>,
+    catwalk: Option<Catwalk>,
     chute: Option<Volume>,
     slide_sound: Option<Entity>,
     shaking: Option<f32>,
@@ -236,7 +267,7 @@ fn setup(
         scenes.bind(&mut commands, &game, &server, site);
     }
     *layout = Layout {
-        catwalk: Some(Volume::new(game.site("start_platform_trig"))),
+        catwalk: Some(Catwalk::new(&game)),
         chute: Some(Volume::new(game.site("sndSlide"))),
         maze: Maze {
             inside: Some(Volume::new(game.site("maze_player_volume"))),
@@ -506,6 +537,51 @@ fn bookcases(
     }
 }
 
+fn catch_ledge(
+    mut commands: Commands,
+    layout: Res<Layout>,
+    input: Res<crate::input::GameInput>,
+    players: Query<(Entity, &Player, &Transform, &Mobility), Without<Climb>>,
+) {
+    let (Some(catwalk), Ok((id, player, pose, mobility))) = (&layout.catwalk, players.single())
+    else {
+        return;
+    };
+    if layout.fallen
+        || !mobility.airborne
+        || mobility.jump_recovery == 0.
+        || mobility.busy()
+        || input.movement.y <= 0.
+        || player.velocity.z <= 0.
+    {
+        return;
+    }
+    let feet = feet(player, pose);
+    let lip = &catwalk.lip;
+    let height = lip.max.y - feet.y;
+    // Only a jump that gets the player's shoulders up to the marked front edge can catch.
+    if !(lip.min.x..=lip.max.x).contains(&feet.x)
+        || !(0. ..=24. * INCH).contains(&(lip.min.z - feet.z))
+        || !(0. ..=player.eye_height - 6. * INCH).contains(&height)
+    {
+        return;
+    }
+    let rim = pose.translation + Vec3::Y * (height + INCH);
+    commands.entity(id).insert(Climb {
+        platform: None,
+        duration: 0.5,
+        elapsed: 0.,
+        start: pose.translation,
+        rim,
+        end: rim.with_z(lip.max.z + 20. * INCH),
+    });
+    audio::emit(
+        &mut commands,
+        "fly_gear_mantle_plr",
+        SoundSource::attached(id),
+    );
+}
+
 fn chute(
     mut commands: Commands,
     mut layout: ResMut<Layout>,
@@ -554,8 +630,8 @@ fn breakables(
     let Ok((player, pose, body, weapons)) = players.single() else {
         return;
     };
-    if let Some(volume) = &layout.catwalk {
-        let point = volume.pose.translation;
+    if let Some(catwalk) = &layout.catwalk {
+        let point = catwalk.trigger.pose.translation;
         if let Some(elapsed) = layout.shaking {
             let t = elapsed + time.delta_secs();
             if !layout.fallen
@@ -577,7 +653,10 @@ fn breakables(
             } else {
                 layout.shaking = Some(t);
             }
-        } else if volume.touches(pose, body) {
+        } else if player.grounded
+            && feet(player, pose).y >= catwalk.lip.min.y
+            && catwalk.trigger.touches(pose, body)
+        {
             sound(&mut commands, "zmb_catwalk_shake", point);
             commands.write_message(crate::actions::Rumble {
                 origin: feet(player, pose),
@@ -752,7 +831,7 @@ fn fountains(
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     if let Some(l) = world.get_resource::<Layout>() {
-        result["catwalk"] = serde_json::json!({"collapsed":l.fallen,"elapsed":l.shaking,"pos":l.catwalk.as_ref().map(|v|v.pose.translation)});
+        result["catwalk"] = serde_json::json!({"collapsed":l.fallen,"elapsed":l.shaking,"pos":l.catwalk.as_ref().map(|v|v.trigger.pose.translation)});
         result["breaches"] = serde_json::json!(l.breaches);
         result["maze"] = serde_json::json!({"blockers":l.maze.active(),"changes":l.maze.changes,"next":l.maze.next});
         let game = world.resource::<GameDefinition>();

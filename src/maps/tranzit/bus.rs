@@ -25,7 +25,7 @@ pub(super) fn install(app: &mut App) {
                 .after(drive)
                 .in_set(GameStep::Movement)
                 .before(crate::player::move_player),
-            (driver::respond, drive, fittings::carry, cargo::carry)
+            (driver::respond, drive, movers::climb, cargo::carry)
                 .chain()
                 .in_set(GameStep::Movement)
                 .before(crate::movement::platforms::SyncPlatforms),
