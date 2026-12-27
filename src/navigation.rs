@@ -44,6 +44,8 @@ impl Node {
 struct NativeTraversal {
     yaw: f32,
     disconnected: bool,
+    walkers: bool,
+    leapers: bool,
 }
 #[derive(Clone)]
 struct Edge {
@@ -64,6 +66,11 @@ const TRAVERSAL_RADIUS_SQUARED: f32 = 0.8 * 0.8;
 const NATIVE_TRAVERSAL_HEIGHT: f32 = 72. * 0.0254;
 
 impl Edge {
+    fn supports(&self, leaper: bool) -> bool {
+        self.native
+            .is_none_or(|link| if leaper { link.leapers } else { link.walkers })
+    }
+
     fn at_start(&self, feet: Vec3, marker: Vec3) -> bool {
         let offset = marker - feet;
         if self.native.is_some() && (0.0..=NATIVE_TRAVERSAL_HEIGHT).contains(&offset.y) {
@@ -97,13 +104,14 @@ pub struct Navigation {
     nodes: Vec<Node>,
     nodes_by_x: OnceLock<Vec<usize>>,
     edges: Vec<Vec<Edge>>,
+    walker_incoming: Vec<Vec<(usize, usize)>>,
     spawns: Vec<Admission>,
     entrances: Vec<crate::access::SpawnEntranceDefinition>,
     entrance_nodes: HashMap<ContentId, usize>,
     admissions: Vec<usize>,
     // A fallback's closest reachable node depends on the exact target position.
-    cache: HashMap<(usize, usize), (Vec3, Option<Vec3>)>,
-    order: VecDeque<(usize, usize)>,
+    cache: HashMap<(usize, usize, bool), (Vec3, Option<Vec3>)>,
+    order: VecDeque<(usize, usize, bool)>,
     search: RouteSearch,
     pub revision: u32,
     // Each pair indexes edges[from][slot]. The adjacency lists never reorder.
@@ -224,15 +232,13 @@ fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
 }
 
 impl Navigation {
-    fn mark_exterior_approaches(&mut self) {
+    fn index_approaches(&mut self, filter_spawns: bool) {
         // One-way drops make incoming and outgoing window paths asymmetric.
         let entrances: HashSet<_> = self.entrance_nodes.values().copied().collect();
         let mut incoming = vec![Vec::new(); self.nodes.len()];
         for (from, edges) in self.edges.iter().enumerate() {
-            for edge in edges {
-                if !entrances.contains(&from) || matches!(edge.traversal, Traversal::Walk) {
-                    incoming[edge.to].push(from);
-                }
+            for (slot, edge) in edges.iter().enumerate() {
+                incoming[edge.to].push((from, slot));
             }
         }
         let mut pending = self.entrance_nodes.values().copied().collect::<Vec<_>>();
@@ -241,7 +247,16 @@ impl Navigation {
                 continue;
             }
             self.nodes[from].exterior = true;
-            pending.extend(incoming[from].iter().copied());
+            for &(previous, slot) in &incoming[from] {
+                if !entrances.contains(&previous)
+                    || matches!(self.edges[previous][slot].traversal, Traversal::Walk)
+                {
+                    pending.push(previous);
+                }
+            }
+        }
+        if filter_spawns {
+            self.walker_incoming = incoming;
         }
     }
 
@@ -460,7 +475,7 @@ impl Navigation {
         current: Option<Vec3>,
         access: &ZoneAccess,
     ) -> Vec3 {
-        self.chase_destination(position, target, current, access, |_| false)
+        self.chase_destination(position, target, current, access, false, |_| false)
     }
     pub(crate) fn chase_destination(
         &mut self,
@@ -468,12 +483,21 @@ impl Navigation {
         target: Vec3,
         current: Option<Vec3>,
         access: &ZoneAccess,
+        leaper: bool,
         blocked: impl FnOnce(Vec3) -> bool,
     ) -> Vec3 {
         let Some(goal) = self.nearest(target, access, false) else {
             return position;
         };
-        self.walk_to(position, goal, Some(target), current, access, blocked)
+        self.walk_to(
+            position,
+            goal,
+            Some(target),
+            current,
+            access,
+            leaper,
+            blocked,
+        )
     }
     pub(crate) fn entrance_destination(
         &mut self,
@@ -486,7 +510,7 @@ impl Navigation {
         let Some(&goal) = self.entrance_nodes.get(&entrance.node) else {
             return position;
         };
-        self.walk_to(position, goal, None, current, access, blocked)
+        self.walk_to(position, goal, None, current, access, false, blocked)
     }
     fn walk_to(
         &mut self,
@@ -495,6 +519,7 @@ impl Navigation {
         target: Option<Vec3>,
         current: Option<Vec3>,
         access: &ZoneAccess,
+        leaper: bool,
         blocked: impl FnOnce(Vec3) -> bool,
     ) -> Vec3 {
         let Some(start) = self.nearest(position, access, true) else {
@@ -502,7 +527,7 @@ impl Navigation {
         };
         let exact = target.is_none();
         let target = target.unwrap_or(self.nodes[goal].point);
-        let (point, fallback) = self.route(start, goal, target, access);
+        let (point, fallback) = self.route(start, goal, target, access, leaper);
         if fallback && exact {
             return position;
         }
@@ -522,7 +547,7 @@ impl Navigation {
                     && self.allowed(back, edge, access)
             })
             && self
-                .route(back, goal, target, access)
+                .route(back, goal, target, access, leaper)
                 .0
                 .distance_squared(current)
                 < 0.0001
@@ -588,6 +613,7 @@ impl Navigation {
         goal: usize,
         target: Vec3,
         access: &ZoneAccess,
+        leaper: bool,
     ) -> (Vec3, bool) {
         if start == goal {
             return if self.nodes[goal].accessible(access) {
@@ -596,7 +622,7 @@ impl Navigation {
                 (self.nodes[start].point, true)
             };
         }
-        if let Some((point, fallback_target)) = self.cache.get(&(start, goal)).copied()
+        if let Some((point, fallback_target)) = self.cache.get(&(start, goal, leaper)).copied()
             && fallback_target.is_none_or(|old| old == target)
         {
             return (point, fallback_target.is_some());
@@ -634,7 +660,10 @@ impl Navigation {
             }
             for edge in &self.edges[node] {
                 let next = cost + edge.cost;
-                if next < costs[edge.to] && self.allowed_from_accessible(node, edge, access) {
+                if next < costs[edge.to]
+                    && edge.supports(leaper)
+                    && self.allowed_from_accessible(node, edge, access)
+                {
                     costs[edge.to] = next;
                     previous[edge.to] = node;
                     open.push(Work {
@@ -651,7 +680,7 @@ impl Navigation {
         }
         self.search = search;
         let point = self.nodes[node].point;
-        let key = (start, goal);
+        let key = (start, goal, leaper);
         if self
             .cache
             .insert(key, (point, fallback.then_some(target)))
@@ -702,7 +731,8 @@ impl Navigation {
                 self.edges[start]
                     .iter()
                     .filter(|e| {
-                        self.allowed(start, e, access)
+                        e.supports(false)
+                            && self.allowed(start, e, access)
                             && self.nodes[e.to].point.distance_squared(old) > 0.25
                     })
                     .min_by(|a, b| {
@@ -804,6 +834,7 @@ impl Navigation {
             for edge in &self.edges[from] {
                 if (!entrance || matches!(edge.traversal, Traversal::Walk))
                     && !reachable[edge.to]
+                    && edge.supports(false)
                     && self.allowed_from_accessible(from, edge, access)
                 {
                     reachable[edge.to] = true;
@@ -818,7 +849,9 @@ impl Navigation {
             };
             if !reachable[from]
                 || !self.edges[from].iter().any(|edge| {
-                    !matches!(edge.traversal, Traversal::Walk) && self.allowed(from, edge, access)
+                    !matches!(edge.traversal, Traversal::Walk)
+                        && edge.supports(false)
+                        && self.allowed(from, edge, access)
                 })
             {
                 continue;
@@ -839,6 +872,46 @@ impl Navigation {
         goals
     }
 }
+#[test]
+fn a_leaper_only_return_jump_does_not_open_the_hallway_to_walkers() {
+    let mut nav = Navigation::default();
+    let mut access = ZoneAccess::default();
+    for (index, point) in [Vec3::ZERO, Vec3::new(2.6, -2., 6.5)]
+        .into_iter()
+        .enumerate()
+    {
+        let zone = ZoneId(format!("zone.{index}"));
+        access.reachable.insert(zone.clone());
+        nav.nodes.push(Node {
+            point,
+            zone,
+            native: None,
+            exterior: false,
+        });
+        nav.edges.push(vec![Edge {
+            to: 1 - index,
+            same_zone: false,
+            chamber_blocked: false,
+            prop_blocked: false,
+            traversal: Traversal::Jump,
+            animation: Some("gap".into()),
+            blockers: vec![],
+            cost: 0.381,
+            native: Some(NativeTraversal {
+                yaw: 0.,
+                disconnected: false,
+                walkers: index == 0,
+                leapers: true,
+            }),
+        }]);
+    }
+    let upper = nav.nodes[0].point;
+    let lower = nav.nodes[1].point;
+    assert_eq!(nav.route(1, 0, upper, &access, true), (upper, false));
+    assert_eq!(nav.route(1, 0, upper, &access, false), (lower, true));
+    assert_eq!(nav.route(0, 1, lower, &access, false), (lower, false));
+}
+
 #[test]
 fn town_walkers_advance_past_the_landing_of_the_car_vault() {
     let mut nav = Navigation::default();
@@ -1028,6 +1101,16 @@ fn reset(
         .map(|(index, source)| (&source.id, index))
         .collect();
     nav.edges = vec![Vec::new(); nav.nodes.len()];
+    let walker = definition
+        .content
+        .enemies
+        .iter()
+        .find(|e| e.id.0 == "enemy.zombie");
+    let leaper = definition
+        .content
+        .enemies
+        .iter()
+        .find(|e| e.family == "leaper");
     for source in &definition.content.navigation_links {
         let &from = ids.get(&source.from).unwrap_or_else(|| {
             panic!(
@@ -1055,6 +1138,14 @@ fn reset(
             )
         });
         let same_zone = nav.nodes[from].zone == nav.nodes[to].zone;
+        let supports = |actor: &crate::origins::content::EnemyDefinition| {
+            source.source_animation.as_ref().is_some_and(|alias| {
+                actor
+                    .traversals
+                    .get(alias)
+                    .is_some_and(|clips| !clips.is_empty())
+            })
+        };
         nav.edges[from].push(Edge {
             to,
             same_zone,
@@ -1067,6 +1158,8 @@ fn reset(
             native: source.negotiation.as_ref().map(|native| NativeTraversal {
                 yaw: native.start.yaw,
                 disconnected: native.disconnect_count != 0,
+                walkers: walker.is_none_or(supports),
+                leapers: leaper.is_some_and(supports),
             }),
         });
     }
@@ -1098,7 +1191,7 @@ fn reset(
             (entrance.node.clone(), index)
         })
         .collect();
-    nav.mark_exterior_approaches();
+    nav.index_approaches(leaper.is_some());
     info!(
         "Native navigation: {} authored nodes, {} directed links, {} spawns",
         nav.nodes.len(),
@@ -1253,11 +1346,13 @@ fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
             assert!(obstructed(feet, next));
             assert!(!obstructed(feet, turn));
             assert_eq!(
-                nav.chase_destination(feet, aim, Some(turn), &access, |p| obstructed(feet, p)),
+                nav.chase_destination(feet, aim, Some(turn), &access, false, |p| obstructed(
+                    feet, p
+                )),
                 turn
             );
             assert_eq!(
-                nav.chase_destination(feet, aim, Some(turn), &access, |_| false),
+                nav.chase_destination(feet, aim, Some(turn), &access, false, |_| false),
                 next
             );
             let entrance = crate::access::SpawnEntranceDefinition {
@@ -1274,11 +1369,57 @@ fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
             let corner = turn.with_y(feet.y);
             assert!(!obstructed(corner, next));
             assert_eq!(
-                nav.chase_destination(corner, aim, Some(turn), &access, |p| obstructed(corner, p)),
+                nav.chase_destination(corner, aim, Some(turn), &access, false, |p| obstructed(
+                    corner, p
+                )),
                 next
             );
         })
         .unwrap();
+}
+
+impl Navigation {
+    fn reachable_spawns(&mut self, access: &ZoneAccess) {
+        if self.walker_incoming.is_empty() || access.occupied.is_empty() {
+            return;
+        }
+        // Flood backwards from occupied floors. A leaper-only return jump does
+        // not let an ordinary zombie get back to the freight elevator hallway.
+        let mut search = std::mem::take(&mut self.search);
+        search.reachable.resize(self.nodes.len(), false);
+        search.reachable.fill(false);
+        search.pending.clear();
+        for (index, node) in self.nodes.iter().enumerate() {
+            if access.occupied.contains(&node.zone) && !node.native.is_some_and(|v| v.on_elevator) {
+                search.reachable[index] = true;
+                search.pending.push(index);
+            }
+        }
+        if !search.pending.is_empty() {
+            while let Some(to) = search.pending.pop() {
+                for &(from, slot) in &self.walker_incoming[to] {
+                    let edge = &self.edges[from][slot];
+                    if !search.reachable[from]
+                        && edge.supports(false)
+                        && self.allowed(from, edge, access)
+                    {
+                        search.reachable[from] = true;
+                        search.pending.push(from);
+                    }
+                }
+            }
+            let mut admissions = std::mem::take(&mut self.admissions);
+            admissions.retain(|&i| {
+                let spawn = &self.spawns[i];
+                access.occupied.contains(&spawn.zone)
+                    || self
+                        .nearest(spawn.position, access, true)
+                        .is_some_and(|node| search.reachable[node])
+            });
+            self.admissions = admissions;
+        }
+        self.search = search;
+    }
 }
 
 fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
@@ -1295,6 +1436,7 @@ fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
         })
         .map(|(index, _)| index)
         .collect();
+    nav.reachable_spawns(&access);
 }
 
 #[test]

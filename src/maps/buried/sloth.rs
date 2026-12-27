@@ -1170,7 +1170,7 @@ fn travel(
             actor.waypoint = if clear {
                 target
             } else {
-                nav.chase_destination(here, target, Some(previous), &access, |point| {
+                nav.chase_destination(here, target, Some(previous), &access, false, |point| {
                     blocked(point, &filter)
                 })
             };

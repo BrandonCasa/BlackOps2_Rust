@@ -1897,6 +1897,7 @@ pub(crate) fn lifecycle(
                     target - Vec3::Y * target_center,
                     current,
                     &access,
+                    enemy.family == "leaper",
                     blocked,
                 ) + Vec3::Y * half_height
             };
