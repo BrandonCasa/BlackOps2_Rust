@@ -428,6 +428,17 @@ impl Navigation {
         })
     }
 
+    pub(crate) fn entry_point(&self, game: &GameDefinition, id: &ContentId) -> Option<Vec3> {
+        if let Some(&index) = self.entrance_nodes.get(id) {
+            return Some(self.nodes[index].point);
+        }
+        game.content
+            .navigation_nodes
+            .iter()
+            .find(|node| node.id == *id)
+            .map(|node| Vec3::from_array(node.position))
+    }
+
     fn nearest(&self, p: Vec3, access: &ZoneAccess, active: bool) -> Option<usize> {
         self.nearest_within(p, access, active, f32::INFINITY)
     }

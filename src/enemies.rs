@@ -1219,6 +1219,14 @@ fn clone_animation(
         }
     }
 }
+#[derive(Default)]
+pub(crate) struct MovementScratch {
+    positions: Vec<(Entity, Vec3)>,
+    reserved_landings: Vec<Vec3>,
+    pending_landings: PendingLandings,
+    hulls: Vec<(f32, f32, Collider)>,
+}
+
 pub(crate) fn lifecycle(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -1258,14 +1266,21 @@ pub(crate) fn lifecycle(
     mut barriers: ResMut<crate::barriers::Barriers>,
     goals: Query<(&EnemyGoal, Option<&crate::buildables::ShieldAggro>)>,
     sensors: crate::environment::SceneSensors,
+    mut scratch: Local<MovementScratch>,
 ) {
-    let mut pending_landings = PendingLandings::default();
+    let MovementScratch {
+        positions,
+        reserved_landings,
+        pending_landings,
+        hulls,
+    } = &mut *scratch;
+    positions.clear();
+    reserved_landings.clear();
+    pending_landings.0.clear();
     let (effects, mut session) = effects;
     let (player_entity, player_transform, health, player_state) = player.into_inner();
     let targetable = health.state() == LifeState::Standing && effects.zombie_blood <= 0.;
     let dt = time.delta_secs();
-    let mut positions = Vec::new();
-    let mut reserved_landings = Vec::new();
     for (entity, zombie, pose, _, vitality, ..) in &enemies {
         if vitality.state() != LifeState::ActorAlive || zombie.spawn_anchor.is_some() {
             continue;
@@ -1420,11 +1435,20 @@ pub(crate) fn lifecycle(
         } else {
             None
         };
-        let source_shape = enemy.physics.map(|_| body_shape(enemy, zombie.crawler));
-        let shape = source_shape
-            .as_ref()
-            .or(crawler_shape.as_ref())
-            .unwrap_or(shape);
+        let shape = if let Some(physics) = enemy.physics {
+            let radius = physics.radius;
+            let height = physics.height(zombie.crawler);
+            let index = hulls
+                .iter()
+                .position(|&(r, h, _)| r == radius && h == height)
+                .unwrap_or_else(|| {
+                    hulls.push((radius, height, body_shape(enemy, zombie.crawler)));
+                    hulls.len() - 1
+                });
+            &hulls[index].2
+        } else {
+            crawler_shape.as_ref().unwrap_or(shape)
+        };
         zombie.burning = wounds.burning > 0.;
         let half_height = body_center(enemy, zombie.crawler).y;
         if wounds.wind_pull.is_some() {
@@ -1632,7 +1656,8 @@ pub(crate) fn lifecycle(
                 continue;
             };
             transform.translation = motion.position(profile, zombie.elapsed);
-            zombie.motion_clip = zombie.clip_index(&definition, |clip| clip.id == profile.animation);
+            zombie.motion_clip =
+                zombie.clip_index(&definition, |clip| clip.id == profile.animation);
             if let Some(root) = zombie
                 .motion_clip
                 .and_then(|i| definition.content.animations[i].root_motion.as_ref())
@@ -1655,12 +1680,12 @@ pub(crate) fn lifecycle(
                             || matches!(zombie.eye_spawn, eyes::EyeSpawn::Dug));
                     if motion.alias != "rise"
                         && zombie.source_entrance.as_ref().is_some_and(|entrance| {
-                            definition.content.navigation_nodes.iter().any(|node| {
-                                node.id == entrance.node
-                                    && (Vec3::from_array(node.position) + Vec3::Y * half_height)
-                                        .distance_squared(motion.start)
+                            navigation
+                                .entry_point(&definition, &entrance.node)
+                                .is_some_and(|point| {
+                                    (point + Vec3::Y * half_height).distance_squared(motion.start)
                                         < 0.001
-                            })
+                                })
                         })
                     {
                         zombie.source_entrance = None;
@@ -1942,13 +1967,10 @@ pub(crate) fn lifecycle(
                 entrance
                     .as_ref()
                     .is_none_or(|entrance| b.entry == entrance.node)
-                    && definition
-                        .content
-                        .navigation_nodes
-                        .iter()
-                        .find(|n| n.id == b.entry)
-                        .is_some_and(|n| {
-                            let d = Vec3::from_array(n.position) - start;
+                    && navigation
+                        .entry_point(&definition, &b.entry)
+                        .is_some_and(|point| {
+                            let d = point - start;
                             d.xz().length_squared() < 0.25 && d.y.abs() < 0.8
                         })
             }) {
@@ -2120,11 +2142,11 @@ pub(crate) fn lifecycle(
                             if landing_in_use(
                                 motion.end,
                                 physics.radius,
-                                &reserved_landings,
+                                reserved_landings,
                                 if motion.alias.starts_with("zm_scaffold_")
                                     || motion.end.y > motion.start.y + definition.tuning.step_height
                                 {
-                                    &positions
+                                    positions
                                 } else {
                                     &[]
                                 },
@@ -2211,7 +2233,7 @@ pub(crate) fn lifecycle(
                 && melee_distance < 3.25
                 && direction.dot(melee_delta) > 0.;
             let mut nearest = f32::MAX;
-            for (other, point) in &positions {
+            for (other, point) in positions.iter() {
                 if *other == entity {
                     continue;
                 }
