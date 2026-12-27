@@ -515,17 +515,12 @@ impl Navigation {
         access: &ZoneAccess,
     ) -> Option<TraversalStep> {
         let from = *self.entrance_nodes.get(&entrance.node)?;
-        if position.distance_squared(Vec3::from_array(entrance.position))
-            > (128. * 0.0254_f32).powi(2)
-        {
-            return None;
-        }
+        // A window can be a few metres away around the outside of a wall.
+        // Stay on its approach path until we reach the actual entry marker.
         self.edges[from].iter().find_map(|edge| {
-            if matches!(edge.traversal, Traversal::Walk) || !self.allowed(from, edge, access) {
-                return None;
-            }
-            if edge.animation.as_deref() != Some("zm_mantle_over_40")
-                && !edge.at_start(position, self.nodes[from].point)
+            if matches!(edge.traversal, Traversal::Walk)
+                || !edge.at_start(position, self.nodes[from].point)
+                || !self.allowed(from, edge, access)
             {
                 return None;
             }
@@ -1256,6 +1251,12 @@ fn an_exterior_entrance_does_not_unlock_its_indoor_neighbor() {
     assert!(nav.nodes[666].accessible(&access));
     assert!(nav.entrance_traversal(start, entrance, &access).is_none());
     access.reachable.insert(landing.zone.clone());
+    // Still on the approach, even though the window is less than 128 inches away.
+    let approach = start + Vec3::X * 2.;
+    assert!(
+        nav.entrance_traversal(approach, entrance, &access)
+            .is_none()
+    );
     let step = nav.entrance_traversal(start, entrance, &access).unwrap();
     assert_eq!(step.end, landing.point);
 }
