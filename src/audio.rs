@@ -121,6 +121,19 @@ impl SoundCurve {
 }
 
 impl NativeSound {
+    fn bus_gain(&self, master: &MasterDefinition) -> f32 {
+        let gain = master.buses[self.bus as usize];
+        // The stereo mix shares one compressor. Keep the first-person shot and
+        // handling layers audible alongside vocals, separate from HDR and LFE.
+        match (self.bus, self.duck_group) {
+            (1, 27) => 1.5,                // snp_wpn_1p
+            (1, 8) if !self.spatial => 1., // local foley
+            (1, 7 | 9 | 28) => 0.5,        // explosions, grenades, world weapons
+            (2 | 6, _) => gain * 0.5,      // voice and music
+            _ => gain,
+        }
+    }
+
     fn velocity(&self, listener: Vec3, emitter: Vec3) -> Vec3 {
         if !self.spatial || !matches!(self.motion, 1 | 3) || self.motion_seconds == 0. {
             return Vec3::ZERO;
@@ -1824,7 +1837,7 @@ fn maintain(
                 .audio
                 .master
                 .as_ref()
-                .map_or(1., |master| master.buses[native.bus as usize]);
+                .map_or(1., |master| native.bus_gain(master));
             let volume = source_gain
                 * falloff
                 * (1. - semantic.obstruction * (native.obstruction * 0.5 - 0.25).max(0.))
