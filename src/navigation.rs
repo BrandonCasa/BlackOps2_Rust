@@ -846,11 +846,12 @@ impl Navigation {
     ) -> Option<&Admission> {
         let index = self.admissions[session.spawn_index(self.admissions.len())?];
         #[cfg(feature = "dev-tools")]
-        let index = self
-            .selected_spawn
-            .take()
-            .filter(|i| self.admissions.contains(i))
-            .unwrap_or(index);
+        if let Some(selected) = self.selected_spawn.take()
+            && self.admissions.contains(&selected)
+        {
+            self.last_spawn = Some(selected);
+            return self.spawns.get(selected);
+        }
         // Give a repeated location one more roll. Keep the first choice when
         // there is no better active site, subject to the final clearance test.
         let mut chosen = index;
@@ -1009,6 +1010,34 @@ fn a_leaper_only_return_jump_does_not_open_the_hallway_to_walkers() {
     assert_eq!(nav.route(1, 0, upper, &access, true), (upper, false));
     assert_eq!(nav.route(1, 0, upper, &access, false), (lower, true));
     assert_eq!(nav.route(0, 1, lower, &access, false), (lower, false));
+}
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn explicit_spawn_lane_takes_precedence_over_a_second_roll() {
+    let mut nav = Navigation::default();
+    let mut session = Session::default();
+    for i in 0..2 {
+        nav.admissions.push(i);
+        nav.spawns.push(Admission {
+            position: Vec3::X * i as f32,
+            zone: ZoneId("zone.start".into()),
+            source: i.to_string(),
+            rising: true,
+            find_flesh: true,
+            yaw: 0.,
+            desired_origin: None,
+        });
+    }
+    for _ in 0..2 {
+        nav.select_spawn(0).unwrap();
+        let site = nav
+            .choose_spawn(&mut session, |s| s.position == Vec3::X)
+            .unwrap();
+        assert_eq!(site.position, Vec3::ZERO);
+        assert_eq!(nav.last_spawn, Some(0));
+    }
+    assert_eq!(session.spawn_cursor, 2);
 }
 
 #[test]
