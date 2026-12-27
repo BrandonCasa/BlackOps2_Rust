@@ -1645,9 +1645,11 @@ pub(crate) fn flight(
             }
             continue;
         }
-        if (weapon.lure.is_some() || weapon.id.0 == "weapon.beacon_zm")
-            && !grenade.lure_active
+        let beacon = weapon.id.0 == "weapon.beacon_zm";
+        if (weapon.lure.is_some() || beacon)
+            && !settled
             && grenade.settled()
+            && !grenade.lure_active
         {
             grenade.lure_active = true;
             grenade.remaining = tuning.fuse_seconds;
@@ -1655,6 +1657,12 @@ pub(crate) fn flight(
             lures.record(serde_json::json!({"event":"activate","bomb":entity.to_bits(),"flight_seconds":grenade.elapsed,"fuse":grenade.remaining,"position":transform.translation.to_array()}));
         }
         if grenade.remaining > 0. {
+            continue;
+        }
+        // The artillery system owns a landed G-Strike. A missed beacon has no
+        // grenade blast of its own, even if it outlives the flight timeout.
+        if beacon {
+            commands.entity(entity).despawn();
             continue;
         }
         if weapon.lure.is_some() {
