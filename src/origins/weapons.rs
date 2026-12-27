@@ -452,6 +452,12 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 format!("animation.{}", id.0.strip_prefix("actor.").unwrap_or(&id.0))
             });
         for (action, key) in [
+            (WeaponAnimation::Idle, "idleAnimLeft"),
+            (WeaponAnimation::IdleEmpty, "emptyIdleAnimLeft"),
+            (WeaponAnimation::Fire, "fireAnimLeft"),
+            (WeaponAnimation::LastShot, "lastShotAnimLeft"),
+            (WeaponAnimation::Reload, "reloadAnimLeft"),
+            (WeaponAnimation::ReloadEmpty, "reloadEmptyAnimLeft"),
             (WeaponAnimation::AdsEnter, "adsUpAnim"),
             (WeaponAnimation::AdsLeave, "adsDownAnim"),
             (WeaponAnimation::FireIntro, "fireIntroAnim"),
