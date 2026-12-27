@@ -209,9 +209,7 @@ fn setup(
     commands.entity(id).insert((
         bus,
         movers::platform(shape.collider(&game)),
-        crate::movement::platforms::PassengerDeck,
-        avian3d::prelude::TranslationInterpolation,
-        avian3d::prelude::RotationInterpolation,
+        crate::movement::platforms::PassengerDeck::new(source.pose),
         crate::environment::support::DamageEmitter::Vehicle("vehicle.bus".into()),
         ScriptAnimation::default(),
     ));
