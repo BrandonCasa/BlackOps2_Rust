@@ -645,6 +645,10 @@ impl LoadedModels {
                 .spawn((
                     ChildOf(root),
                     crate::assets::StaticPropRoot,
+                    // Only the child surfaces draw. This unbounded parent uses
+                    // inherited visibility for fixture and ray extraction.
+                    #[cfg(not(feature = "renzora"))]
+                    bevy::camera::visibility::NoCpuCulling,
                     pose,
                     Visibility::Inherited,
                     Name::new(placement.model),
