@@ -3606,19 +3606,37 @@ impl RenderAsset for PreparedModelMaterial {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ModelSceneOffsets {
+    normal: u32,
+    without_sun: u32,
+}
+
+impl NativeModelScene {
+    fn upload(mut self, scenes: &mut DynamicUniformBuffer<Self>) -> ModelSceneOffsets {
+        let normal = scenes.push(&self);
+        self.world.sun_diffuse = Vec4::ZERO;
+        let without_sun = scenes.push(&self);
+        ModelSceneOffsets {
+            normal,
+            without_sun,
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 struct ModelUniforms {
     scenes: DynamicUniformBuffer<NativeModelScene>,
-    weapon_scene: Option<u32>,
+    weapon_scene: Option<ModelSceneOffsets>,
     weapon_draws: Vec<(Entity, CachedRenderPipelineId)>,
     scripted_scenes: DynamicUniformBuffer<NativeModelScriptedScene>,
     objects: DynamicUniformBuffer<NativeModelObject>,
     scripts: DynamicUniformBuffer<NativeModelScriptInputs>,
     draw_matrices: DynamicUniformBuffer<NativeModelDrawMatrices>,
     draw_matrix_offsets: HashMap<(RetainedViewEntity, MainEntity), u32>,
-    scene_offsets: HashMap<RetainedViewEntity, [u32; 2]>,
+    scene_offsets: HashMap<RetainedViewEntity, [ModelSceneOffsets; 2]>,
     scripted_scene_offsets: HashMap<RetainedViewEntity, u32>,
-    object_offsets: HashMap<(MainEntity, bool), u32>,
+    object_offsets: HashMap<(MainEntity, bool), (u32, bool)>,
     script_offsets: HashMap<MainEntity, u32>,
 }
 
@@ -4031,7 +4049,7 @@ fn queue_models(
                 target_size.y.recip(),
             ),
         };
-        let scene_offsets = scenes.map(|world| uniforms.scenes.push(&model_scene(world)));
+        let scene_offsets = scenes.map(|world| model_scene(world).upload(&mut uniforms.scenes));
         let upscale = resolution.is_some_and(|res| res.0.cmplt(size).any());
         uniforms
             .scene_offsets
@@ -4153,7 +4171,9 @@ fn queue_models(
                     reflection_lighting_sh2: source_object.reflection_lighting_sh2,
                     primary,
                 });
-                uniforms.object_offsets.insert(object_key, offset);
+                uniforms
+                    .object_offsets
+                    .insert(object_key, (offset, primary[0].w > 0.0));
             }
             if material.family.draw_matrices()
                 && !uniforms
@@ -4211,7 +4231,7 @@ fn queue_models(
                         texture_mip_scale: 1.,
                         ..*scene
                     };
-                    uniforms.weapon_scene = Some(uniforms.scenes.push(&model_scene(world)));
+                    uniforms.weapon_scene = Some(model_scene(world).upload(&mut uniforms.scenes));
                 }
                 let material_pass = variants.specialize(
                     &cache,
@@ -4414,7 +4434,7 @@ fn draw_model<'w>(
         &'w PreparedEffectView,
         &'w DynamicUniformIndex<NativeFxFrame>,
     )>,
-    scene_override: Option<u32>,
+    scene_override: Option<ModelSceneOffsets>,
     pass: &mut TrackedRenderPass<'w>,
 ) -> RenderCommandResult {
     let Some(material) = materials.get(surface.material) else {
@@ -4425,7 +4445,7 @@ fn draw_model<'w>(
         Some((_, object)),
         Some((vertices, indices, vertex_offset, true)),
         Some(scene_offsets),
-        Some(&object_offset),
+        Some(&(object_offset, local_light)),
     ) = (
         &groups.scene,
         &groups.object,
@@ -4440,7 +4460,16 @@ fn draw_model<'w>(
     else {
         return RenderCommandResult::Skip;
     };
-    let scene_offset = scene_override.unwrap_or(scene_offsets[usize::from(surface.viewmodel)]);
+    // Translated lit shaders inline the sun before applying the primary lamp.
+    // The same visibility channel belongs to one light, including on old exports.
+    let offsets = scene_override.unwrap_or(scene_offsets[usize::from(surface.viewmodel)]);
+    let scene_offset = if matches!(material.family, NativeModelFamily::Map(layout) if layout.lighting)
+        && (local_light || (super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent))
+    {
+        offsets.without_sun
+    } else {
+        offsets.normal
+    };
     if material.family == NativeModelFamily::ProjectedDecal {
         let Some((depth, frame)) = depth else {
             return RenderCommandResult::Skip;
@@ -4577,7 +4606,7 @@ impl ModelOrderedRenderer<'_, '_> {
             &'a PreparedEffectView,
             &'a DynamicUniformIndex<NativeFxFrame>,
         )>,
-        scene_override: Option<u32>,
+        scene_override: Option<ModelSceneOffsets>,
         pass: &mut TrackedRenderPass<'a>,
     ) {
         if let Ok(surface) = self.surfaces.get(entity) {
