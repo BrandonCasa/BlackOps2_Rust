@@ -98,6 +98,7 @@ pub(crate) struct SandboxSpawn;
 pub(super) struct SpawnHistory(Vec<Entity>);
 #[derive(Resource, Default)]
 pub(super) struct GunInput {
+    gun: Gun,
     pub fire: bool,
     pub held: bool,
     pub secondary: bool,
@@ -105,6 +106,12 @@ pub(super) struct GunInput {
 }
 
 pub(super) fn install(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        select_gun
+            .after(bevy::input::InputSystems)
+            .before(crate::input::collect),
+    );
     app.add_systems(
         FixedLast,
         operate
@@ -116,7 +123,7 @@ fn equipped(cheats: Res<Cheats>, physics: Res<physics::PhysicsGun>) -> bool {
     cheats.gun != Gun::Weapon || physics.held.is_some()
 }
 
-pub(super) fn input(
+fn select_gun(
     mut cheats: ResMut<Cheats>,
     state: Res<State<GameState>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -124,9 +131,7 @@ pub(super) fn input(
     mut game: ResMut<crate::input::GameInput>,
     mut controls: ResMut<crate::input::Actions>,
     mut trigger: ResMut<GunInput>,
-    mut wheel: MessageReader<MouseWheel>,
 ) {
-    let scroll = wheel.read().map(|event| event.y).sum::<f32>();
     // Focus loss requests pause in Update, after the next fixed tick may already run.
     if **state != GameState::Playing
         || cheats.menu_open
@@ -144,8 +149,27 @@ pub(super) fn input(
     if keys.just_pressed(KeyCode::F4) {
         cheats.equip(Gun::Weapon);
     }
-    if cheats.gun == Gun::Weapon {
-        *trigger = default();
+    // Several render frames can share a fixed tick. Drop the old gun's
+    // queued presses before collect reads any fresh clicks for the new one.
+    if cheats.gun != trigger.gun {
+        *trigger = GunInput {
+            gun: cheats.gun,
+            ..default()
+        };
+        controls.clear_press(crate::input::Action::Fire);
+        controls.clear_press(crate::input::Action::Aim);
+        game.fire = false;
+    }
+}
+
+pub(super) fn input(
+    mut game: ResMut<crate::input::GameInput>,
+    mut controls: ResMut<crate::input::Actions>,
+    mut trigger: ResMut<GunInput>,
+    mut wheel: MessageReader<MouseWheel>,
+) {
+    let scroll = wheel.read().map(|event| event.y).sum::<f32>();
+    if trigger.gun == Gun::Weapon {
         return;
     }
     trigger.fire |= game.fire;
@@ -226,6 +250,55 @@ fn losing_focus_before_the_fixed_tick_cancels_a_physics_gun_press() {
     world.run_schedule(PreUpdate);
     let input = world.resource::<GunInput>();
     assert!(!input.fire && !input.held);
+}
+
+#[test]
+fn switching_guns_between_ticks_retires_old_clicks_but_accepts_fresh_fire_and_aim() {
+    use crate::input::GameInput;
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::input::{ButtonState, mouse::MouseButtonInput};
+
+    let (mut app, window) = gun_input_app();
+    let world = app.world_mut();
+    let buttons = |world: &mut World, state| {
+        for button in [MouseButton::Left, MouseButton::Right] {
+            world.write_message(MouseButtonInput {
+                button,
+                state,
+                window,
+            });
+        }
+    };
+    let spawned = world.spawn_empty().id();
+    world.insert_resource(SpawnHistory(vec![spawned]));
+    for (from, to) in [
+        (Gun::Physics, Gun::Tool),
+        (Gun::Tool, Gun::Weapon),
+        (Gun::Weapon, Gun::Physics),
+    ] {
+        world.resource_mut::<Cheats>().gun = from;
+        buttons(world, ButtonState::Pressed);
+        buttons(world, ButtonState::Released);
+        world.run_schedule(PreUpdate);
+        world.resource_mut::<Cheats>().gun = to;
+        world.run_schedule(PreUpdate);
+        let trigger = world.resource::<GunInput>();
+        let game = world.resource::<GameInput>();
+        assert!(!trigger.fire && !trigger.secondary && !game.fire && !game.ads);
+        world.run_schedule(FixedLast);
+        assert!(world.get_entity(spawned).is_ok());
+    }
+
+    world.resource_mut::<Cheats>().gun = Gun::Weapon;
+    buttons(world, ButtonState::Pressed);
+    world.run_schedule(PreUpdate);
+    let game = world.resource::<GameInput>();
+    assert!(game.fire && game.fire_held && game.ads);
+    world.resource_mut::<GameInput>().take_edges();
+    world.run_system_once(crate::input::finish_tick).unwrap();
+    world.run_schedule(PreUpdate);
+    let game = world.resource::<GameInput>();
+    assert!(!game.fire && game.fire_held && game.ads);
 }
 
 #[test]
