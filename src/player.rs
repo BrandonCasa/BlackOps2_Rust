@@ -276,6 +276,7 @@ pub(crate) fn move_player(
             &crate::panzer::CapturedByPanzer,
             Has<crate::maps::DenizenAttack>,
             Option<&MovementScale>,
+            &crate::movement::platforms::PlatformSupport,
         ),
     )>,
     mut commands: Commands,
@@ -284,6 +285,7 @@ pub(crate) fn move_player(
     #[cfg(feature = "dev-tools")] mut jumps: MessageWriter<crate::movement::Jump>,
     surfaces: Query<&crate::movement::physics::SurfaceFlags>,
     sensors: crate::environment::SceneSensors,
+    passengers: Query<Entity, With<crate::maps::OnVehicle>>,
 ) {
     let prone_edge = std::mem::take(&mut input.prone);
     let (mut jump, fire, melee, reload) = input.take_edges();
@@ -313,7 +315,7 @@ pub(crate) fn move_player(
         tactical,
         mines,
         terrain,
-        (captured, denizen, scale),
+        (captured, denizen, scale, platform),
     )) = players.single_mut()
     else {
         return;
@@ -837,6 +839,11 @@ pub(crate) fn move_player(
         mobility.peak = mobility.peak.max(feet.y);
         mobility.fall_speed = mobility.fall_speed.max(gravity_step - player.velocity.y);
     }
+    let deck_solids = (platform.entity.is_some() && !passengers.is_empty()).then(|| {
+        let mut solids = filter.clone();
+        solids.excluded_entities.extend(&passengers);
+        solids
+    });
     let motion = crate::movement::physics::move_and_slide(
         &slide,
         &slide.spatial_query,
@@ -850,6 +857,7 @@ pub(crate) fn move_player(
         move_velocity,
         time.delta(),
         &filter,
+        deck_solids.as_ref(),
         &tuning.physics,
     );
     let result = motion.slide;
@@ -902,6 +910,7 @@ pub fn slide_character(
         velocity,
         delta,
         filter,
+        None,
         &default(),
     )
     .slide

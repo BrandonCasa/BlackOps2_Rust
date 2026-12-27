@@ -289,8 +289,8 @@ fn track(
     }
 }
 
-#[test]
-fn deck_and_eye_interpolate_together_between_physics_ticks() {
+#[cfg(test)]
+fn platform_test_app() -> App {
     use bevy::time::TimeUpdateStrategy;
     use std::time::Duration;
 
@@ -303,8 +303,66 @@ fn deck_and_eye_interpolate_together_between_physics_ticks() {
         PhysicsPlugins::new(PostUpdate),
     ))
     .insert_resource(Time::<Fixed>::from_hz(60.))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(7)))
-    .add_systems(
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(7)));
+    app
+}
+
+#[test]
+fn passengers_block_walking_without_shoving_a_stationary_rider() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = platform_test_app();
+    app.finish();
+    let other = app
+        .world_mut()
+        .spawn((
+            RigidBody::Kinematic,
+            Collider::cuboid(0.762, 1.8288, 0.762),
+            Transform::from_xyz(0.68, 0.9, 0.),
+        ))
+        .id();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(4., 0.2, 4.),
+        Transform::from_xyz(0., -0.1, 0.),
+    ));
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(move |slide: MoveAndSlide| {
+            let start = Vec3::Y * 0.89;
+            let shape = crate::player::player_bounds(0.35, 1.8);
+            let advance = |origin, velocity| {
+                crate::movement::physics::move_and_slide(
+                    &slide,
+                    &slide.spatial_query,
+                    crate::player::MotionShape {
+                        collider: &shape,
+                        radius: 0.35,
+                        step_height: 0.4572,
+                        grounded: true,
+                    },
+                    origin,
+                    velocity,
+                    std::time::Duration::from_secs_f32(0.1),
+                    &crate::environment::player_solids([]),
+                    Some(&crate::environment::player_solids([other])),
+                    &default(),
+                )
+                .slide
+                .position
+            };
+            let settled = advance(start, Vec3::ZERO);
+            assert!(settled.y >= 0.9 && settled.x.abs() < 1e-4);
+            let blocked = advance(settled - Vec3::X * 0.3, Vec3::X * 4.);
+            assert!((-0.07..-0.045).contains(&blocked.x), "{blocked}");
+        })
+        .unwrap();
+}
+
+#[test]
+fn deck_and_eye_interpolate_together_between_physics_ticks() {
+    let mut app = platform_test_app();
+    app.add_systems(
         FixedUpdate,
         (
             |time: Res<Time<Fixed>>, mut bus: Single<&mut Transform, With<PassengerDeck>>| {
