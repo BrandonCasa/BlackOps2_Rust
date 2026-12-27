@@ -896,6 +896,8 @@ pub struct NavigationNode {
 pub struct NativePathNode {
     pub r#type: u8,
     pub spawn_flags: i32,
+    #[serde(default)]
+    pub on_elevator: bool,
 }
 #[derive(Clone, Deserialize)]
 pub struct NavigationLink {

@@ -649,6 +649,7 @@ fn origins_spawn_room_accepts_edits_and_routes_zombies_through_the_detour() {
     game.content.navigation_nodes[from].native = Some(NativePathNode {
         r#type: 1,
         spawn_flags: 0,
+        on_elevator: false,
     });
     let mut play = spawn_room_play(game, middle);
     let world = play.world_mut();

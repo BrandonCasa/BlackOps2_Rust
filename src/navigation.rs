@@ -353,7 +353,11 @@ impl Navigation {
 
     fn node_order(&self) -> &[usize] {
         self.nodes_by_x.get_or_init(|| {
-            let mut order: Vec<_> = (0..self.nodes.len()).collect();
+            // Elevator-local nodes form isolated paths in the moving car. Their
+            // rest positions can be closer than the lobby floor on Die Rise.
+            let mut order: Vec<_> = (0..self.nodes.len())
+                .filter(|&i| !self.nodes[i].native.is_some_and(|n| n.on_elevator))
+                .collect();
             order
                 .sort_unstable_by(|&a, &b| self.nodes[a].point.x.total_cmp(&self.nodes[b].point.x));
             order

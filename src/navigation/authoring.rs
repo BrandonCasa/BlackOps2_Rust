@@ -454,6 +454,7 @@ impl Graph {
                 .map(|_| NativePathNode {
                     r#type: 1,
                     spawn_flags: 0,
+                    on_elevator: false,
                 });
             content.navigation_nodes.push(NavigationNode {
                 id: ContentId(point.id),

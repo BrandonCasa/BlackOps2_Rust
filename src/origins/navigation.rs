@@ -15,6 +15,8 @@ struct PathNode {
     origin: [f32; 3],
     spawnflags: i32,
     animscript: String,
+    #[serde(default)]
+    script_noteworthy: String,
     links: Vec<PathLink>,
 }
 #[derive(Deserialize)]
@@ -80,6 +82,8 @@ pub(crate) fn bind(
             native: Some(NativePathNode {
                 r#type: node.r#type,
                 spawn_flags: node.spawnflags,
+                on_elevator: node.script_noteworthy.starts_with("elevator_")
+                    && node.script_noteworthy.ends_with("_moving"),
             }),
         });
         for (ordinal, link) in node.links.iter().enumerate() {
