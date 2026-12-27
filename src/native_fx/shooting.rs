@@ -545,15 +545,14 @@ fn shots(
             Aabb::default(),
             NativeEffectDraw {
                 viewmodel: false,
-                geometry: geometries.add(NativeEffectGeometry {
+                geometry: EffectSource::Mesh(geometries.add(NativeEffectGeometry {
                     layout: crate::rendering::native_effect::NativeEffectVertexLayout::Packed32,
                     vertices: Vec::new(),
                     indices: Vec::new(),
-                }),
+                })),
                 material: materials
                     .get(&definition.material)
                     .expect("original tracer material"),
-                vertex_byte_offset: 0,
                 first_index: 0,
                 index_count: 0,
                 sort_center: start,
@@ -631,9 +630,7 @@ fn animate_tracers(
         *bounds = geometry.1;
         draw.index_count = (geometry.0.indices.len() / 2) as u32;
         draw.sort_center = start + direction * (length * 0.5);
-        *geometries
-            .get_mut(&draw.geometry)
-            .expect("tracer owns its geometry") = geometry.0;
+        draw.geometry.set_mesh(&mut geometries, geometry.0);
     }
 }
 

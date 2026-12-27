@@ -10,7 +10,7 @@ mod material;
 pub(crate) mod shooting;
 mod visuals;
 use crate::rendering::native_effect::{
-    NativeCloudObject, NativeEffectDraw, NativeEffectGeometry, NativeEffectMaterial,
+    EffectSource, NativeCloudObject, NativeEffectDraw, NativeEffectGeometry, NativeEffectMaterial,
     NativeEffectProgram, NativeEffectTransform, NativeOutdoorMap,
 };
 use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity};
@@ -347,7 +347,7 @@ fn install_map_effects(app: &mut App, active: GameState) {
     app.add_systems(
         PostUpdate,
         object_constants
-            .after(bevy::transform::TransformSystems::Propagate)
+            .after(bevy::camera::visibility::VisibilitySystems::MarkNewlyHiddenEntitiesInvisible)
             .after(bevy::camera::CameraUpdateSystems),
     );
 }
@@ -555,6 +555,7 @@ fn spawn(
     transforms: (bevy::transform::helper::TransformHelper, Query<&Transform>),
     particles: Query<&Owned>,
     mut occupied: Local<EntityHashSet>,
+    mut births: Local<Vec<f32>>,
 ) {
     // Preview has no game mixer to consume sound requests from looping FX.
     let audio = mixer.is_some();
@@ -667,14 +668,22 @@ fn spawn(
                 emitter.counts[i] = emitter.limits[i];
                 continue;
             }
+            if emitter.elapsed < emitter.next[i] {
+                continue;
+            }
+            let flare = e.continuous_flare();
+            if !flare && e.kind != 5 && emitter.counts[i] >= emitter.limits[i] {
+                continue;
+            }
             let visible =
                 camera_distance.is_none_or(|distance| in_spawn_range(e.spawn_range, distance));
-            let births = if e.continuous_flare() {
-                if !visible || emitter.counts[i] != 0 || emitter.elapsed < emitter.next[i] {
+            births.clear();
+            if flare {
+                if !visible || emitter.counts[i] != 0 {
                     continue;
                 }
                 emitter.counts[i] = 1;
-                vec![emitter.elapsed]
+                births.push(emitter.elapsed);
             } else {
                 schedule_element(
                     &mut emitter,
@@ -685,19 +694,20 @@ fn spawn(
                     time.delta_secs(),
                     &catalog,
                     final_frame,
-                )
-            };
+                    &mut births,
+                );
+            }
+            if !visible
+                && e.effect_attached.is_none()
+                && e.effect_emitted.is_none()
+                && e.effect_on_death.is_none()
+                && e.effect_on_impact.is_none()
+                && e.kind != 12
+            {
+                continue;
+            }
             let prior_count = emitter.counts[i] - births.len() as u32;
-            for (birth_index, born) in births.into_iter().enumerate() {
-                if !visible
-                    && e.effect_attached.is_none()
-                    && e.effect_emitted.is_none()
-                    && e.effect_on_death.is_none()
-                    && e.effect_on_impact.is_none()
-                    && e.kind != 12
-                {
-                    continue;
-                }
+            for (birth_index, &born) in births.iter().enumerate() {
                 let particle_seed = ((emitter.seed & 0xffff)
                     + (u64::from(prior_count + birth_index as u32) & 255) * 0x128
                     + (born * 1000.) as u64)
@@ -986,9 +996,8 @@ fn spawn(
                                 ),
                                 NativeEffectDraw {
                                     viewmodel: viewmodel && e.follows_emitter(),
-                                    geometry: cloud_geometry.0.clone(),
+                                    geometry: EffectSource::Mesh(cloud_geometry.0.clone()),
                                     material: handle,
-                                    vertex_byte_offset: 0,
                                     first_index,
                                     index_count,
                                     sort_center: pose.translation,
@@ -1067,15 +1076,16 @@ fn spawn(
                                         count,
                                         alpha: 255,
                                     });
-                                    geometry::flare(
+                                    let (mesh, bounds, count) = geometry::flare(
                                         first,
                                         count,
                                         emitter.seed as u8,
                                         start as f32 * 0.001,
                                         255,
-                                    )
+                                    );
+                                    (EffectSource::Mesh(geometries.add(mesh)), bounds, count)
                                 } else {
-                                    geometry::quad(
+                                    let (vertices, bounds) = geometry::quad(
                                         pose,
                                         pose.rotation * Vec3::Z,
                                         [127, 127, 127, 255],
@@ -1083,15 +1093,15 @@ fn spawn(
                                         e.billboard_trim
                                             .expect("billboard source trim is required")
                                             .widths(),
-                                    )
+                                    );
+                                    (EffectSource::Sprite(vertices), bounds, 6)
                                 };
                                 commands.entity(particle_entity).insert((
                                     bounds,
                                     NativeEffectDraw {
                                         viewmodel: viewmodel && e.follows_emitter(),
-                                        geometry: geometries.add(geometry),
+                                        geometry,
                                         material: handle,
-                                        vertex_byte_offset: 0,
                                         first_index: 0,
                                         index_count,
                                         sort_center: pose.translation,
@@ -1163,24 +1173,21 @@ fn schedule_element(
     delta: f32,
     catalog: &Catalog,
     final_frame: bool,
-) -> Vec<f32> {
-    let mut births = Vec::new();
+    births: &mut Vec<f32>,
+) {
     if element.kind == 5 {
-        if emitter.elapsed < emitter.next[index] {
-            return births;
-        }
         let Some(trail) = &element.trail else {
-            return births;
+            return;
         };
         let Some(previous) = emitter.previous else {
             births.push(emitter.elapsed);
             emitter.counts[index] += 1;
-            return births;
+            return;
         };
         let distance = previous.translation.distance(current.translation);
         let step = trail.split_distance * 0.0254;
         if step <= 0. || distance <= 0. {
-            return births;
+            return;
         }
         let from = emitter.trail_distance[index];
         let to = from + distance;
@@ -1194,7 +1201,7 @@ fn schedule_element(
         }
         emitter.counts[index] += births.len() as u32;
         emitter.trail_distance[index] = to;
-        return births;
+        return;
     }
     let gap = emitter.elapsed - emitter.next[index];
     if gap > 0.128
@@ -1226,7 +1233,6 @@ fn schedule_element(
             break;
         }
     }
-    births
 }
 
 fn in_spawn_range(range: Range, distance_squared: f32) -> bool {
@@ -1743,19 +1749,18 @@ fn animate(
             if color[3] > 0 && flare.alpha != color[3] {
                 flare.alpha = color[3];
                 let start = emitter.start_ms.expect("Flare start time") as i32;
-                let mut geometry = geometries.get_mut(&draw.geometry).expect("Flare geometry");
-                *geometry = geometry::flare(
+                let (mesh, _, _) = geometry::flare(
                     flare.first,
                     flare.count,
                     emitter.seed as u8,
                     start as f32 * 0.001,
                     flare.alpha,
-                )
-                .0;
+                );
+                draw.geometry.set_mesh(&mut geometries, mesh);
             }
             continue;
         }
-        let geometry = if e.kind == 5 {
+        let (updated_bounds, index_count) = if e.kind == 5 {
             let start = p.trail_start.expect("trail start recorded at birth");
             geometry::trail(
                 e.trail.as_ref().expect("trail source validated at birth"),
@@ -1767,50 +1772,57 @@ fn animate(
                 color,
                 uv,
             )
-        } else if e.kind == 3 {
-            let camera = camera.expect("original directional sprite requires the game camera");
-            let size = if e.flags & 0x8000 != 0 {
-                size * p.initial.scale.truncate()
-            } else {
-                size
-            };
-            geometry::directional(
-                pose.translation,
-                camera.translation,
-                direction,
-                size,
-                rotation,
-                color,
-                uv,
-                e.billboard_trim
-                    .expect("billboard source trim is required")
-                    .widths(),
-                if e.flags & 0x200000 != 0 {
-                    Vec2::from_array(e.billboard_pivot)
-                } else {
-                    Vec2::ZERO
-                },
-            )
+            .map(|(mesh, bounds, count)| {
+                draw.geometry.set_mesh(&mut geometries, mesh);
+                (bounds, count)
+            })
         } else {
-            Ok(geometry::quad(
-                pose,
-                pose.rotation * Vec3::Z,
-                color,
-                uv,
-                e.billboard_trim
-                    .expect("billboard source trim is required")
-                    .widths(),
-            ))
-        };
-        let (updated, updated_bounds, index_count) = geometry.unwrap_or_else(|error| {
+            let sprite = if e.kind == 3 {
+                let camera = camera.expect("original directional sprite requires the game camera");
+                let size = if e.flags & 0x8000 != 0 {
+                    size * p.initial.scale.truncate()
+                } else {
+                    size
+                };
+                geometry::directional(
+                    pose.translation,
+                    camera.translation,
+                    direction,
+                    size,
+                    rotation,
+                    color,
+                    uv,
+                    e.billboard_trim
+                        .expect("billboard source trim is required")
+                        .widths(),
+                    if e.flags & 0x200000 != 0 {
+                        Vec2::from_array(e.billboard_pivot)
+                    } else {
+                        Vec2::ZERO
+                    },
+                )
+            } else {
+                Ok(geometry::quad(
+                    pose,
+                    pose.rotation * Vec3::Z,
+                    color,
+                    uv,
+                    e.billboard_trim
+                        .expect("billboard source trim is required")
+                        .widths(),
+                ))
+            };
+            sprite.map(|(vertices, bounds)| {
+                draw.geometry = EffectSource::Sprite(vertices);
+                (bounds, 6)
+            })
+        }
+        .unwrap_or_else(|error| {
             panic!(
                 "Original FX {} element {}: {error}",
                 emitter.name, p.element
             )
         });
-        *geometries
-            .get_mut(&draw.geometry)
-            .expect("particle owns its native geometry") = updated;
         draw.index_count = index_count;
         draw.sort_center = pose.translation;
         if let Some(mut bounds) = bounds {
@@ -1827,6 +1839,7 @@ fn object_constants(
         (
             Entity,
             Ref<GlobalTransform>,
+            Ref<ViewVisibility>,
             Option<&Particle>,
             &NativeEffectDraw,
             Option<&mut NativeEffectTransform>,
@@ -1845,7 +1858,10 @@ fn object_constants(
     *previous_eye = Some(eye);
     let source_from_bevy = crate::rendering::world::source_frame().inverse();
     let to_eye = source_from_bevy * Mat4::from_translation(-eye);
-    for (entity, transform, particle, draw, constants, cloud_constants) in &mut particles {
+    for (entity, transform, visible, particle, draw, constants, cloud_constants) in &mut particles {
+        if !visible.get() {
+            continue;
+        }
         if let Some(state) = particle.and_then(|particle| particle.cloud.as_ref()) {
             let updated = cloud::constants(&transform, &camera, outdoor.as_deref(), state);
             if let Some(mut constants) = cloud_constants {
@@ -1861,6 +1877,7 @@ fn object_constants(
             .program
             .outdoor();
         if !eye_changed
+            && !visible.is_changed()
             && !(needs_outdoor && camera.is_changed())
             && !transform.is_changed()
             && !(needs_outdoor && outdoor.as_ref().is_some_and(|map| map.is_changed()))
@@ -1960,18 +1977,18 @@ mod timing_tests {
             ..default()
         };
         emitter.advance(0.1);
-        assert_eq!(
-            schedule_element(
-                &mut emitter,
-                trail,
-                line,
-                0,
-                Transform::from_xyz(1., 0., 0.),
-                0.1,
-                &catalog,
-                true
-            ),
-            [0.1]
+        let mut births = Vec::new();
+        schedule_element(
+            &mut emitter,
+            trail,
+            line,
+            0,
+            Transform::from_xyz(1., 0., 0.),
+            0.1,
+            &catalog,
+            true,
+            &mut births,
         );
+        assert_eq!(births, [0.1]);
     }
 }

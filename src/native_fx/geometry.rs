@@ -1,5 +1,7 @@
 use super::Trail;
-use crate::rendering::native_effect::{NativeEffectGeometry, NativeEffectVertexLayout};
+use crate::rendering::native_effect::{
+    NativeEffectGeometry, NativeEffectVertexLayout, PackedSprite,
+};
 use bevy::{camera::primitives::Aabb, math::Affine2, prelude::*};
 
 // Native binary16 packing truncates and saturates.
@@ -14,15 +16,24 @@ fn packed_half(value: f32) -> u16 {
     (narrowed as u16 & 0x3fff) | ((bits >> 16) as u16 & 0xc000)
 }
 
-pub(super) fn vertex(bytes: &mut Vec<u8>, position: Vec3, color: [u8; 4], uv: Vec2, normal: u32) {
-    for value in [position.x, position.y, position.z, -1.] {
-        bytes.extend_from_slice(&value.to_le_bytes());
+fn packed_vertex(position: Vec3, color: [u8; 4], uv: Vec2, normal: u32, tangent: u32) -> [u8; 32] {
+    let mut bytes = [0u8; 32];
+    for (word, value) in bytes
+        .chunks_exact_mut(4)
+        .zip([position.x, position.y, position.z, -1.])
+    {
+        word.copy_from_slice(&value.to_le_bytes());
     }
-    bytes.extend_from_slice(&color);
-    bytes.extend_from_slice(&packed_half(uv.x).to_le_bytes());
-    bytes.extend_from_slice(&packed_half(uv.y).to_le_bytes());
-    bytes.extend_from_slice(&normal.to_le_bytes());
-    bytes.extend_from_slice(&[0; 4]);
+    bytes[16..20].copy_from_slice(&color);
+    bytes[20..22].copy_from_slice(&packed_half(uv.x).to_le_bytes());
+    bytes[22..24].copy_from_slice(&packed_half(uv.y).to_le_bytes());
+    bytes[24..28].copy_from_slice(&normal.to_le_bytes());
+    bytes[28..32].copy_from_slice(&tangent.to_le_bytes());
+    bytes
+}
+
+pub(super) fn vertex(bytes: &mut Vec<u8>, position: Vec3, color: [u8; 4], uv: Vec2, normal: u32) {
+    bytes.extend_from_slice(&packed_vertex(position, color, uv, normal, 0));
 }
 
 // CVTPS2DQ rounds shifted components to nearest-even before masking.
@@ -123,16 +134,15 @@ pub(super) fn quad(
     color: [u8; 4],
     uv: Affine2,
     trim: [f32; 2],
-) -> (NativeEffectGeometry, Aabb, u32) {
+) -> (PackedSprite, Aabb) {
     let normal = Vec3::new(normal.x, -normal.z, normal.y).clamp(Vec3::NEG_ONE, Vec3::ONE);
     let packed_normal = pack_normal(normal);
     let tangent = pose.rotation * Vec3::X;
     let tangent = pack_normal(Vec3::new(tangent.x, -tangent.z, tangent.y));
-    let mut vertices = Vec::with_capacity(128);
     let mut minimum = Vec3::splat(f32::INFINITY);
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
     let [top, bottom] = trim;
-    for (position, texcoord) in [
+    let vertices = [
         (
             Vec3::new(-bottom * 0.5, -0.5, 0.),
             Vec2::new((1. - bottom) * 0.5, 1.),
@@ -149,35 +159,21 @@ pub(super) fn quad(
             Vec3::new(bottom * 0.5, -0.5, 0.),
             Vec2::new((1. + bottom) * 0.5, 1.),
         ),
-    ] {
+    ]
+    .map(|(position, texcoord)| {
         // Visibility bounds must remain entity-local.
         minimum = minimum.min(position);
         maximum = maximum.max(position);
         let position = pose.rotation * (pose.scale * position);
-        vertex(
-            &mut vertices,
+        packed_vertex(
             Vec3::new(position.x, -position.z, position.y) / 0.0254,
             color,
             uv.transform_point2(texcoord),
             packed_normal,
-        );
-    }
-    let indices = [0u16, 1, 2, 2, 3, 0]
-        .into_iter()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    for vertex in vertices.chunks_exact_mut(32) {
-        vertex[28..32].copy_from_slice(&tangent.to_le_bytes());
-    }
-    (
-        NativeEffectGeometry {
-            layout: NativeEffectVertexLayout::Packed32,
-            vertices,
-            indices,
-        },
-        Aabb::from_min_max(minimum, maximum),
-        6,
-    )
+            tangent,
+        )
+    });
+    (vertices, Aabb::from_min_max(minimum, maximum))
 }
 
 #[test]
@@ -194,7 +190,7 @@ fn spawn_lantern_tapers_at_the_lens_and_opens_away_from_it() {
     let facing = super::map::rotation([0., 303., 0.]);
     let velocity = facing * super::native(ray.velocity_samples[0].local.velocity.base);
     let size = Vec2::from_array(ray.visual_samples[0].base.size);
-    let (geometry, _, _) = directional(
+    let (geometry, _) = directional(
         Vec3::ZERO,
         Vec3::Y,
         velocity,
@@ -207,7 +203,7 @@ fn spawn_lantern_tapers_at_the_lens_and_opens_away_from_it() {
     )
     .unwrap();
     let position = |i: usize| {
-        let p = &geometry.vertices[i * 32..];
+        let p = &geometry[i];
         Vec3::from_array(std::array::from_fn(|k| {
             f32::from_le_bytes(p[k * 4..k * 4 + 4].try_into().unwrap())
         }))
@@ -224,7 +220,7 @@ fn spawn_lantern_tapers_at_the_lens_and_opens_away_from_it() {
         .into_iter()
         .enumerate()
     {
-        let uv = &geometry.vertices[i * 32 + 20..i * 32 + 24];
+        let uv = &geometry[i][20..24];
         assert_eq!(uv[0..2], packed_half(u).to_le_bytes());
         assert_eq!(uv[2..4], packed_half(v).to_le_bytes());
     }
@@ -240,7 +236,7 @@ pub(super) fn directional(
     uv: Affine2,
     trim: [f32; 2],
     pivot: Vec2,
-) -> Result<(NativeEffectGeometry, Aabb, u32), String> {
+) -> Result<(PackedSprite, Aabb), String> {
     if !origin.is_finite()
         || !eye.is_finite()
         || !direction.is_finite()
@@ -278,38 +274,28 @@ pub(super) fn directional(
     if positions.iter().any(|position| !position.is_finite()) {
         return Err("original directional sprite has non-finite positions".into());
     }
-    let mut vertices = Vec::with_capacity(128);
     let mut minimum = Vec3::splat(f32::INFINITY);
     let mut maximum = Vec3::splat(f32::NEG_INFINITY);
-    for (position, texcoord) in positions.into_iter().zip([
+    let texcoords = [
         Vec2::new((1. - trim[1]) * 0.5, 1.),
         Vec2::new((1. - trim[0]) * 0.5, 0.),
         Vec2::new((1. + trim[0]) * 0.5, 0.),
         Vec2::new((1. + trim[1]) * 0.5, 1.),
-    ]) {
+    ];
+    let vertices = std::array::from_fn(|i| {
+        let position = positions[i];
         let engine_position = source_frame.transform_vector3(position);
         minimum = minimum.min(engine_position);
         maximum = maximum.max(engine_position);
-        vertex(
-            &mut vertices,
+        packed_vertex(
             position,
             color,
-            uv.transform_point2(texcoord),
+            uv.transform_point2(texcoords[i]),
             normal,
-        );
-    }
-    Ok((
-        NativeEffectGeometry {
-            layout: NativeEffectVertexLayout::Packed32,
-            vertices,
-            indices: [0u16, 1, 2, 2, 3, 0]
-                .into_iter()
-                .flat_map(u16::to_le_bytes)
-                .collect(),
-        },
-        Aabb::from_min_max(minimum, maximum),
-        6,
-    ))
+            0,
+        )
+    });
+    Ok((vertices, Aabb::from_min_max(minimum, maximum)))
 }
 
 pub(super) fn trail(
