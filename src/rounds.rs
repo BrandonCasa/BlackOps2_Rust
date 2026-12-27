@@ -237,6 +237,26 @@ fn ordinary_spawn_uses_floor_hit_while_riser_keeps_its_buried_origin() {
     assert!(buried.abs_diff_eq(Vec3::new(69.9008, -9.5504, -144.6784), 0.0001));
 }
 
+// A vehicle's triangle mesh leaves empty space under the chassis and
+// inside the cabin. Neither is valid ground for an emerging actor.
+fn under_vehicle(pose: &Transform, hull: &Collider, position: Vec3, body: &Collider) -> bool {
+    let rotation = pose.rotation.inverse();
+    let bounds = body.aabb(rotation * (position - pose.translation), rotation, 0.);
+    hull.aabb(Vec3::ZERO, Quat::IDENTITY, 0.).intersects(&bounds)
+}
+
+#[test]
+fn spawn_clearance_tracks_the_turned_vehicle_and_the_zombie_width() {
+    let pose = Transform::from_xyz(10., 1., 20.).with_rotation(Quat::from_rotation_y(0.8));
+    let hull = Collider::cuboid(12., 4., 3.6);
+    let body = Collider::capsule(0.38, 1.);
+    let blocked = |local| under_vehicle(&pose, &hull, pose.transform_point(local), &body);
+    assert!(blocked(Vec3::new(5., -2.5, 0.)));
+    assert!(blocked(Vec3::new(4., 0., 2.)));
+    assert!(!blocked(Vec3::new(4., 0., 2.4)));
+    assert!(!blocked(Vec3::new(0., -4., 0.)));
+}
+
 pub(crate) fn advance(
     session_id: Res<crate::session::SessionId>,
     time: Res<Time<Fixed>>,
@@ -269,10 +289,11 @@ pub(crate) fn advance(
         Local<CharacterSelections>,
         Query<Entity, With<crate::enemies::ActorCorpse>>,
         Res<crate::access::ZoneAccess>,
+        Query<(&Transform, &Collider), With<crate::movement::platforms::PassengerDeck>>,
     ),
 ) {
     let (mut started, mut ending) = events;
-    let (quest, panzer_waves, robots, mut characters, corpses, access) = special;
+    let (quest, panzer_waves, robots, mut characters, corpses, access, decks) = special;
     if characters.session != Some(*session_id) {
         characters.session = Some(*session_id);
         characters.groups.clear();
@@ -414,6 +435,13 @@ pub(crate) fn advance(
             return None;
         }
         let shape = crate::enemies::body_shape(source_enemy, false);
+        if decks
+            .iter()
+            .any(|(pose, hull)| under_vehicle(pose, hull, position, &shape))
+        {
+            evidence.last_rejection = "vehicle over spawn";
+            return None;
+        }
         evidence.last_rejection = "spawn collision";
         let position = crate::enemies::resolve_floor_overlap(
             &query,
