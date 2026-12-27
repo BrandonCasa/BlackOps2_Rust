@@ -558,7 +558,7 @@ fn select_interaction(
                 mode.0,
                 eye,
                 search.forward,
-                false,
+                crate::environment::support::UseAim::Center,
                 game.tuning.use_radius,
             )
         } else {

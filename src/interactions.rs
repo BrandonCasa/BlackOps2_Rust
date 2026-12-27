@@ -1,6 +1,7 @@
 use crate::{
     GameState,
     assets::GameDefinition,
+    environment::support::UseAim,
     gameplay::{GameStep, Session, SessionEntity},
     input::GameInput,
     life::{LifeState, Vitality},
@@ -572,7 +573,11 @@ fn select_interaction(
                     mode.0,
                     origin,
                     forward,
-                    matches!(source.action, InteractionAction::Generator { .. }),
+                    match source.action {
+                        InteractionAction::Door { .. } => UseAim::Door,
+                        InteractionAction::Generator { .. } => UseAim::LookAt,
+                        _ => UseAim::Center,
+                    },
                     definition.tuning.use_radius,
                 ) {
                     search.submit(entity, score, source.hidden_prompt, Some(trigger));

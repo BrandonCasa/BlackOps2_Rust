@@ -1033,7 +1033,8 @@ fn select_interaction(
         };
         if let Some(score) = crate::environment::support::use_candidate(
             entity, shape, pose, state, &spatial, [owner], mode.0,
-            search.eye, search.forward, false, game.tuning.use_radius,
+            search.eye, search.forward,
+            crate::environment::support::UseAim::Center, game.tuning.use_radius,
         ) {
             search.offer(entity, score, tank.phase != TankPhase::Ready);
         }
