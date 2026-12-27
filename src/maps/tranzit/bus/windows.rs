@@ -28,7 +28,7 @@ pub(super) fn install(app: &mut App) {
             boarding::carry
                 .in_set(GameStep::Movement)
                 .after(super::drive)
-                .before(crate::movement::platforms::sync),
+                .before(crate::movement::platforms::SyncPlatforms),
             boarding::move_zombies
                 .after(GameStep::Interactions)
                 .before(GameStep::EnemyIntent),

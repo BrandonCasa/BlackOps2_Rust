@@ -19,7 +19,7 @@ impl bevy::app::Plugin for Plugin {
                 (
                     (ambient, (bookcases, wobble).chain(), hedges)
                         .in_set(GameStep::Movement)
-                        .before(crate::movement::platforms::sync),
+                        .before(crate::movement::platforms::SyncPlatforms),
                     (breakables, fountains).chain().in_set(GameStep::Rewards),
                 )
                     .run_if(in_state(GameState::Playing)),

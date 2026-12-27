@@ -89,7 +89,7 @@ impl Plugin for TankPlugin {
                 FixedUpdate,
                 (
                     bind_triggers.before(movement),
-                    movement.before(crate::movement::platforms::sync),
+                    movement.before(crate::movement::platforms::SyncPlatforms),
                     follow_triggers.after(movement),
                     rescue.after(movement),
                 )

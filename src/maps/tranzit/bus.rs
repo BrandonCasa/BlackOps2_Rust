@@ -28,7 +28,7 @@ pub(super) fn install(app: &mut App) {
             (driver::respond, drive, fittings::carry, cargo::carry)
                 .chain()
                 .in_set(GameStep::Movement)
-                .before(crate::movement::platforms::sync),
+                .before(crate::movement::platforms::SyncPlatforms),
             (riders, wall_buy, fittings::refresh)
                 .chain()
                 .after(GameStep::Movement)
@@ -209,6 +209,7 @@ fn setup(
     commands.entity(id).insert((
         bus,
         movers::platform(shape.collider(&game)),
+        crate::movement::platforms::PassengerDeck,
         avian3d::prelude::TranslationInterpolation,
         avian3d::prelude::RotationInterpolation,
         crate::environment::support::DamageEmitter::Vehicle("vehicle.bus".into()),
@@ -703,9 +704,11 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         return;
     };
     let point = |x, y, z| pose.transform_point(inches(x, y, z)).to_array();
+    let fixed = bus.route.pose();
     result["bus"] = json!({
         "id":bus.id.to_bits(),"position":pose.translation.to_array(),"driver":point(327.,36.5,86.),
         "deck":point(110.,0.,41.),"roof":point(110.,0.,154.),"door":point(58.,-77.,67.),
+        "fixed_position":fixed.translation.to_array(),"fixed_rotation":fixed.rotation.to_array(),
         "node":bus.route.index(),"laps":bus.route.laps.saturating_sub(1),"mph":bus.route.mph,
         "metres":bus.route.travelled,"stopped":bus.stop,"visits":bus.visits,
         "waiting_for_exit":bus.initial,"dwell":bus.dwell,"grace":bus.grace,

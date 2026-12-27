@@ -42,7 +42,7 @@ impl bevy::app::Plugin for Plugin {
             (
                 (drive, follow)
                     .chain()
-                    .before(crate::movement::platforms::sync)
+                    .before(crate::movement::platforms::SyncPlatforms)
                     .in_set(GameStep::Movement)
                     .run_if(in_state(GameState::Playing)),
                 consoles.in_set(UseMap),

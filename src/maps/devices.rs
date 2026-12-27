@@ -37,7 +37,7 @@ impl bevy::app::Plugin for Plugin {
                 (
                     follow_platforms
                         .in_set(GameStep::Movement)
-                        .after(crate::movement::platforms::sync),
+                        .after(crate::movement::platforms::SyncPlatforms),
                     (recover, deploy, update_power, advance)
                         .chain()
                         .after(power::outages)
