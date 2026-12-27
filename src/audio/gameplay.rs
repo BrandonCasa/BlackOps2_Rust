@@ -1226,9 +1226,8 @@ fn world(
         ][index];
         wanted.insert(alias.into(), (alias.into(), SoundSource::attached(entity)));
     }
-    let refresh_ambient = new_player
-        || game.is_changed()
-        || state.loops.values().any(|&e| !exists.contains(e));
+    let refresh_ambient =
+        new_player || game.is_changed() || state.loops.values().any(|&e| !exists.contains(e));
     if refresh_ambient {
         for (i, emitter) in game.audio.emitters.iter().enumerate() {
             let p = Vec3::from_array(emitter.position);
@@ -1419,7 +1418,9 @@ fn movement(
         } else {
             "fly_land_plr"
         };
-        let alias = game.audio.surface_alias(prefix, surface_at(landing.position));
+        let alias = game
+            .audio
+            .surface_alias(prefix, surface_at(landing.position));
         emit(&mut commands, alias, source);
     }
     let position = pose.translation;

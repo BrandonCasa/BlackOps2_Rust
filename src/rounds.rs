@@ -259,7 +259,8 @@ fn a_ground_rise_requires_room_ahead_of_a_running_player() {
 fn under_vehicle(pose: &Transform, hull: &Collider, position: Vec3, body: &Collider) -> bool {
     let rotation = pose.rotation.inverse();
     let bounds = body.aabb(rotation * (position - pose.translation), rotation, 0.);
-    hull.aabb(Vec3::ZERO, Quat::IDENTITY, 0.).intersects(&bounds)
+    hull.aabb(Vec3::ZERO, Quat::IDENTITY, 0.)
+        .intersects(&bounds)
 }
 
 #[test]

@@ -4445,7 +4445,8 @@ fn draw_model<'w>(
     // The same visibility channel belongs to one light, including on old exports.
     let offsets = scene_override.unwrap_or(scene_offsets[usize::from(surface.viewmodel)]);
     let scene_offset = if matches!(material.family, NativeModelFamily::Map(layout) if layout.lighting)
-        && (local_light || (super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent))
+        && (local_light
+            || (super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent))
     {
         offsets.without_sun
     } else {

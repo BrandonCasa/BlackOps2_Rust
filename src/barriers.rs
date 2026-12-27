@@ -1076,10 +1076,12 @@ fn animate(
             .as_ref()
             .expect("Required source board root motion");
         let seconds = elapsed.clamp(0., root.seconds);
-        pose.set_if_neq(visual.base.mul_transform(
-            Transform::from_translation(Vec3::from_array(root.translation_at(seconds)))
-                .with_rotation(Quat::from_array(root.rotation_at(seconds))),
-        ));
+        pose.set_if_neq(
+            visual.base.mul_transform(
+                Transform::from_translation(Vec3::from_array(root.translation_at(seconds)))
+                    .with_rotation(Quat::from_array(root.rotation_at(seconds))),
+            ),
+        );
     }
 }
 

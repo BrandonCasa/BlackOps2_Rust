@@ -7,13 +7,13 @@ use std::{
     sync::{Arc, atomic::Ordering},
 };
 mod ambient;
+#[cfg(not(feature = "renzora"))]
+mod device;
 mod dialogue;
 mod gameplay;
 mod master;
 mod narrative;
 mod obstruction;
-#[cfg(not(feature = "renzora"))]
-mod device;
 #[cfg(not(feature = "renzora"))]
 use device as output;
 #[cfg(feature = "renzora")]
@@ -1597,7 +1597,9 @@ fn play(
         ));
         lifetimes.0.insert(entity, false);
         if native.never_play_twice {
-            mixer.native_played.insert((request.alias.clone(), native_index));
+            mixer
+                .native_played
+                .insert((request.alias.clone(), native_index));
         }
         native_voices.push(NativeVoice {
             entity,

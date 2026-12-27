@@ -387,9 +387,17 @@ fn select_interaction(
             continue;
         };
         if let Some(score) = crate::environment::support::use_candidate(
-            entity, shape, pose, state, &spatial, [owner], mode.0,
-            search.eye, search.forward,
-            crate::environment::support::UseAim::Center, game.tuning.use_radius,
+            entity,
+            shape,
+            pose,
+            state,
+            &spatial,
+            [owner],
+            mode.0,
+            search.eye,
+            search.forward,
+            crate::environment::support::UseAim::Center,
+            game.tuning.use_radius,
         ) {
             let pending = matches!(tablet.stage, 2 | 5)
                 || tablet.stage == 6 && tablet.beacon.is_none();
