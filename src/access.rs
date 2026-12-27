@@ -89,9 +89,10 @@ pub struct DoorDefinition {
     pub connections: Vec<ContentId>,
     pub debris: bool,
     pub seconds: f32,
+    #[serde(default)]
     pub props: Vec<DoorVisual>,
     pub blocks: Vec<VolumeDefinition>,
-    pub sound: ContentId,
+    pub sound: Option<ContentId>,
 }
 #[derive(Clone, serde::Deserialize)]
 pub struct DoorVisual {
@@ -99,8 +100,6 @@ pub struct DoorVisual {
     pub position: [f32; 3],
     pub yaw: f32,
     pub offset: [f32; 3],
-    #[serde(default)]
-    pub turn: f32,
 }
 #[derive(Resource, Default)]
 pub struct ZoneAccess {
@@ -183,12 +182,32 @@ impl ZoneAccess {
 pub struct DoorBlocker(pub ContentId);
 #[derive(Component)]
 pub(crate) struct DoorProp {
-    pub(crate) connection: ContentId,
-    start: Vec3,
-    offset: Vec3,
-    yaw: f32,
-    turn: f32,
+    connection: ContentId,
+    start: Transform,
+    end: Transform,
+    motion: crate::maps::Motion,
     age: f32,
+    debris: bool,
+    sound: Option<String>,
+}
+
+impl DoorProp {
+    pub(crate) fn new(
+        door: &DoorDefinition,
+        start: Transform,
+        end: Transform,
+        sound: Option<String>,
+    ) -> Self {
+        Self {
+            connection: door.connection.clone(),
+            start,
+            end,
+            motion: crate::maps::Motion::door(door.seconds, start.translation != end.translation),
+            age: 0.,
+            debris: door.debris,
+            sound,
+        }
+    }
 }
 #[derive(Resource, Default)]
 pub struct DoorEvidence {
@@ -413,8 +432,14 @@ impl Plugin for AccessPlugin {
                 OnEnter(GameState::StartingSession),
                 assemble.in_set(crate::session::SessionSetup::World),
             )
-            .add_systems(PostUpdate, audio_evidence.after(crate::audio::AudioPlayback))
-            .add_systems(Update, (synchronize_client_modes, clear_removed_player_contacts))
+            .add_systems(
+                PostUpdate,
+                audio_evidence.after(crate::audio::AudioPlayback),
+            )
+            .add_systems(
+                Update,
+                (synchronize_client_modes, clear_removed_player_contacts),
+            )
             .add_systems(
                 FixedUpdate,
                 synchronize_client_modes
@@ -567,6 +592,13 @@ fn assemble(
                 ));
             }
         }
+        if definition.map != crate::maps::MapId::Origins {
+            continue;
+        }
+        let sound = door
+            .sound
+            .as_ref()
+            .and_then(|id| definition.audio.bindings.get(&id.0));
         for p in &door.props {
             let scene = definition
                 .content
@@ -575,19 +607,15 @@ fn assemble(
                 .find(|s| s.id == p.presentation)
                 .and_then(|s| s.scene.as_ref());
             if let Some(scene) = scene {
+                let start = Transform::from_translation(Vec3::from_array(p.position))
+                    .with_rotation(Quat::from_rotation_y(p.yaw));
+                let mut end = start;
+                end.translation += Vec3::from_array(p.offset);
                 commands.spawn((
                     SessionEntity,
-                    DoorProp {
-                        connection: door.connection.clone(),
-                        start: Vec3::from_array(p.position),
-                        offset: Vec3::from_array(p.offset),
-                        yaw:p.yaw,
-                        turn:p.turn,
-                        age: 0.,
-                    },
+                    DoorProp::new(door, start, end, sound.cloned()),
                     WorldAssetRoot(server.load(scene.clone())),
-                    Transform::from_translation(Vec3::from_array(p.position))
-                        .with_rotation(Quat::from_rotation_y(p.yaw)),
+                    start,
                     Visibility::Inherited,
                 ));
             }
@@ -598,7 +626,6 @@ fn opening(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     access: Res<ZoneAccess>,
-    definition: Res<GameDefinition>,
     blockers: Query<(Entity, &DoorBlocker)>,
     mut props: Query<(Entity, &mut DoorProp, &mut Transform)>,
     mut evidence: ResMut<DoorEvidence>,
@@ -613,43 +640,26 @@ fn opening(
         if !access.opened(&prop.connection) {
             continue;
         }
-        let Some(door) = definition
-            .access
-            .doors
-            .iter()
-            .find(|d| d.connection == prop.connection)
-        else {
-            continue;
-        };
-        if prop.age == 0. {
-            if let Some(alias) = definition.audio.bindings.get(&door.sound.0) {
-                let source = if door.debris {
-                    crate::audio::SoundSource::World(prop.start)
-                } else {
-                    crate::audio::SoundSource::attached(entity)
-                };
-                let entity = crate::audio::emit(&mut commands, alias.clone(), source);
-                commands.entity(entity).insert(DoorAudio);
-                evidence.sounds += 1;
-            }
+        if let Some(alias) = prop.sound.take() {
+            let source = if prop.debris {
+                crate::audio::SoundSource::World(prop.start.translation)
+            } else {
+                crate::audio::SoundSource::attached(entity)
+            };
+            let sound = crate::audio::emit(&mut commands, alias, source);
+            commands.entity(sound).insert(DoorAudio);
+            evidence.sounds += 1;
         }
-        prop.age += time.delta_secs();
-        let t = (prop.age / door.seconds).clamp(0., 1.);
-        let ease = if door.seconds < 0.5 {
-            t
-        } else if t < 0.25 {
-            t * t * (8. / 3.)
-        } else if t > 0.75 {
-            1. - (1. - t).powi(2) * (8. / 3.)
-        } else {
-            (t - 0.125) * (4. / 3.)
-        };
-        transform.translation = prop.start + prop.offset * ease;
-        transform.rotation = Quat::from_rotation_y(prop.yaw + prop.turn*ease);
-        if door.debris {
+        if prop.debris {
             commands.entity(entity).despawn();
             evidence.animated += 1;
-        } else if t >= 1. {
+            continue;
+        }
+        prop.age += time.delta_secs();
+        let t = prop.motion.sample(prop.age);
+        transform.translation = prop.start.translation.lerp(prop.end.translation, t);
+        transform.rotation = prop.start.rotation.slerp(prop.end.rotation, t);
+        if t >= 1. {
             commands.entity(entity).remove::<DoorProp>();
             evidence.animated += 1;
         }

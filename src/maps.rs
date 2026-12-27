@@ -2,6 +2,8 @@ mod assembly;
 mod devices;
 mod interaction;
 mod motion;
+pub(crate) use motion::Motion;
+mod doors;
 mod movers;
 pub(crate) use movers::MoverShapes;
 mod buried;
@@ -30,6 +32,16 @@ use crate::{
 use bevy::{prelude::*, world_serialization::WorldAssetRoot};
 use interaction::{Activated, UseSite};
 const INCH: f32 = 0.0254;
+
+fn native_angles(text: &str) -> Quat {
+    let mut values = text
+        .split_whitespace()
+        .map(|s| s.parse::<f32>().unwrap().to_radians());
+    let pitch = values.next().unwrap_or_default();
+    let yaw = values.next().unwrap_or_default();
+    let roll = values.next().unwrap_or_default();
+    Quat::from_rotation_y(yaw) * Quat::from_rotation_z(-pitch) * Quat::from_rotation_x(roll)
+}
 
 #[derive(Clone)]
 pub(crate) struct Site {
@@ -284,6 +296,10 @@ impl Plugin for ScenarioPlugin {
                     .in_set(GameStep::Interactions)
                     .after(interaction::activate)
                     .run_if(in_state(GameState::Playing)),
+            )
+            .add_systems(
+                OnEnter(GameState::StartingSession),
+                doors::assemble.in_set(SessionSetup::World),
             )
             .add_plugins((
                 interaction::Plugin,

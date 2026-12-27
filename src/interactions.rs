@@ -888,7 +888,7 @@ pub(crate) fn interact(
                         }
                     }
                 }
-                let position = if debris {
+                let position = if debris || definition.map != crate::maps::MapId::Origins {
                     targets
                         .get(entity)
                         .map_or(origin, |(_, _, pose)| pose.translation)
