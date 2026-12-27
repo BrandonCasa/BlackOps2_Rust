@@ -408,6 +408,16 @@ impl Zombie {
                 EnemyAnimation::Traverse | EnemyAnimation::Landing
             )
     }
+    #[cfg(feature = "dev-tools")]
+    pub(crate) fn route_state(&self) -> serde_json::Value {
+        serde_json::json!({
+            "destination": self.destination.to_array(),
+            "traversal": self.traversal.as_ref().map(|m| &m.alias),
+            "entrance": self.source_entrance.as_ref().map(|s| &s.node.0),
+            "barrier": self.tear.as_ref().map(|t| &t.barrier.0),
+            "stuck": self.stuck.map_or(0., |(_, seconds)| seconds),
+        })
+    }
     fn stalled_seconds(&mut self, feet: Vec3, elapsed: f32) -> f32 {
         if self.tear.is_some()
             || self.barrier_action.is_some()
