@@ -2199,6 +2199,13 @@ pub(crate) fn lifecycle(
         zombie.velocity.z = velocity.z;
         if moving && !approaching_barrier {
             let mut separate = Vec3::ZERO;
+            let flank = !on_vehicle
+                && entrance.is_none()
+                && lure.is_none()
+                && goal.is_none()
+                && melee_distance < 3.25
+                && direction.dot(melee_delta) > 0.;
+            let mut nearest = f32::MAX;
             for (other, point) in &positions {
                 if *other == entity {
                     continue;
@@ -2207,10 +2214,27 @@ pub(crate) fn lifecycle(
                 if delta.y.abs() >= 1. || delta.x.abs() >= 0.85 || delta.z.abs() >= 0.85 {
                     continue;
                 }
-                let flat = Vec3::new(delta.x, 0., delta.z);
+                let flat = delta.with_y(0.);
                 let distance = flat.length();
                 if distance > 0.001 && distance < 0.85 {
                     separate += flat / distance * (1. - distance / 0.85);
+                }
+                // Clear the corner of the attacker's square hull before turning in.
+                // Straight separation pushes the walker back into the window.
+                if flank
+                    && distance < nearest
+                    && -flat.dot(direction) > distance * 0.3
+                    && point.distance_squared(target) < (64. * 0.0254_f32).powi(2)
+                {
+                    let front = (target - *point).with_y(0.).normalize_or_zero();
+                    let side = front.cross(Vec3::Y);
+                    let shoulder =
+                        side * (0.9 / side.abs().max_element().max(0.5)).copysign(side.dot(flat));
+                    let steer = (shoulder - flat).normalize_or_zero();
+                    let speed = velocity.xz().length();
+                    zombie.velocity.x = steer.x * speed;
+                    zombie.velocity.z = steer.z * speed;
+                    nearest = distance;
                 }
             }
             if separate.length_squared() > 0.001 {
