@@ -311,13 +311,13 @@ struct CaptureRetirement(Timer);
 #[derive(Component)]
 pub struct GeneratorDefender {
     pub generator: ContentId,
-    pub slot: usize,
+    slot: Option<usize>,
     attack_point: Option<usize>,
     scan: f32,
     acquired_player: bool,
 }
 impl GeneratorDefender {
-    pub(crate) fn new(generator: ContentId, slot: usize) -> Self {
+    pub(crate) fn new(generator: ContentId, slot: Option<usize>) -> Self {
         Self {
             generator,
             slot,
@@ -645,7 +645,10 @@ fn clear_defenders(
             continue;
         }
         for (mut health, guard, zombie, pose) in &mut defenders {
-            if guard.generator != *id || health.state() != LifeState::ActorAlive {
+            if guard.slot.is_none()
+                || guard.generator != *id
+                || health.state() != LifeState::ActorAlive
+            {
                 continue;
             }
             if let Ok(damage) =
@@ -697,7 +700,7 @@ fn defenders(
         .collect();
     let slots: Vec<_> = alive
         .iter()
-        .filter_map(|(_, _, g, _)| g.filter(|g| g.generator == id).map(|g| g.slot))
+        .filter_map(|(_, _, g, _)| g.filter(|g| g.generator == id).and_then(|g| g.slot))
         .collect();
     if slots.len() >= 4
         || actors.iter().filter(|(_, _, _, corpse)| !*corpse).count()
@@ -754,7 +757,7 @@ fn defenders(
         shape,
         health,
         crate::rounds::PopulationKind::GeneratorDefender,
-        GeneratorDefender::new(id, slot),
+        GeneratorDefender::new(id, Some(slot)),
         Transform::from_translation(position).with_rotation(rotation),
         Visibility::Inherited,
         Name::new("Generator defender"),

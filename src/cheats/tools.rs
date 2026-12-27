@@ -401,22 +401,37 @@ fn spawn(
                     }
                     _ => {
                         let center = feet + crate::enemies::body_center(enemy, false);
-                        world
-                            .spawn((
-                                crate::enemies::Zombie::new(
-                                    center,
-                                    enemy.id.clone(),
-                                    crate::rounds::Gait::Run,
-                                ),
-                                crate::enemies::body_shape(enemy, false),
-                                crate::life::Vitality::ordinary_actor(health, health)
-                                    .expect("positive sandbox health"),
-                                SessionEntity,
-                                Visibility::Inherited,
-                                Transform::from_translation(center).with_rotation(pose.rotation),
-                                Name::new(label.clone()),
-                            ))
-                            .id()
+                        let mut actor = world.spawn((
+                            crate::enemies::Zombie::new(
+                                center,
+                                enemy.id.clone(),
+                                crate::rounds::Gait::Run,
+                            ),
+                            crate::enemies::body_shape(enemy, false),
+                            crate::life::Vitality::ordinary_actor(health, health)
+                                .expect("positive sandbox health"),
+                            SessionEntity,
+                            Visibility::Inherited,
+                            Transform::from_translation(center).with_rotation(pose.rotation),
+                            Name::new(label.clone()),
+                        ));
+                        if let Some(site) = game
+                            .content
+                            .generators
+                            .iter()
+                            .filter(|site| site.capture_enemy == enemy.id)
+                            .min_by_key(|site| {
+                                bevy::math::FloatOrd(
+                                    Vec3::from_array(site.model_position).distance_squared(feet),
+                                )
+                            })
+                        {
+                            actor.insert(crate::generators::GeneratorDefender::new(
+                                site.id.clone(),
+                                None,
+                            ));
+                        }
+                        actor.id()
                     }
                 };
                 world
