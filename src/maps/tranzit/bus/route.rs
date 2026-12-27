@@ -1,6 +1,8 @@
 use super::*;
 
 const MAX_MPH: f32 = 25.;
+// Distance between the front and rear wheel joints in the vehicle model.
+const WHEELBASE: f32 = 275.368 * INCH;
 // T6 G_Scr_VehicleSetSpeed (0x59ed20) uses this scale for speed and both rates.
 const MPH: f32 = 17.6 * INCH;
 
@@ -272,11 +274,11 @@ impl Route {
             laps: 0,
         }
     }
-    fn next(&self) -> usize {
-        if self.cursor + 1 == self.nodes.len() {
+    fn next(&self, cursor: usize) -> usize {
+        if cursor + 1 == self.nodes.len() {
             self.loop_start
         } else {
-            self.cursor + 1
+            cursor + 1
         }
     }
     pub(super) fn depart(&mut self, stop: Stop) {
@@ -304,7 +306,7 @@ impl Route {
             return (Event::None, None);
         }
         self.segment -= length;
-        self.cursor = self.next();
+        self.cursor = self.next(self.cursor);
         if self.cursor == self.loop_start {
             self.laps += 1
         }
@@ -316,23 +318,47 @@ impl Route {
             self.speed = Speed::new(5., self.speed.accel, self.speed.accel * 0.5);
         }
         if matches!(node.event, Event::Stop(_)) {
+            self.travelled -= self.segment;
             self.segment = 0.;
         }
         (node.event, node.voice.clone())
     }
-    pub(super) fn pose(&self) -> Transform {
-        let a = &self.nodes[self.cursor];
-        let b = &self.nodes[self.next()];
-        let t = (self.segment / a.length).min(1.);
+    fn point(&self, mut distance: f32) -> Vec3 {
+        let mut i = self.cursor;
+        while distance > self.nodes[i].length {
+            distance -= self.nodes[i].length;
+            i = self.next(i);
+        }
+        let a = &self.nodes[i];
+        let b = &self.nodes[self.next(i)];
+        let t = distance / a.length;
         let t2 = t * t;
         let p = b.position - a.position;
         let m0 = a.tangent * a.length;
         let m1 = b.tangent * a.length;
-        let pos =
-            a.position + p * t2 * (3. - 2. * t) + m0 * t * (1. - t).powi(2) + m1 * t2 * (t - 1.);
-        let forward =
-            (p * (6. * t - 6. * t2) + m0 * (3. * t2 - 4. * t + 1.) + m1 * (3. * t2 - 2. * t))
-                .normalize_or(a.tangent);
+        a.position + p * t2 * (3. - 2. * t) + m0 * t * (1. - t).powi(2) + m1 * t2 * (t - 1.)
+    }
+    pub(super) fn pose(&self) -> Transform {
+        let a = &self.nodes[self.cursor];
+        let b = &self.nodes[self.next(self.cursor)];
+        let pos = self.point(self.segment);
+        let front = self.point(self.segment + WHEELBASE);
+        let mut forward = (front - pos).normalize_or(a.tangent);
+
+        // Keep each stop's alignment as both axles enter and leave the platform.
+        let stop = if self.cursor == 0 || matches!(a.event, Event::Stop(_)) {
+            Some((a.tangent, self.segment))
+        } else if matches!(b.event, Event::Stop(_)) {
+            Some((b.tangent, a.length - self.segment))
+        } else {
+            None
+        };
+        if let Some((heading, distance)) = stop {
+            let t = (distance / WHEELBASE.min(a.length)).clamp(0., 1.);
+            forward = heading
+                .lerp(forward, t * t * (3. - 2. * t))
+                .normalize_or(heading);
+        }
         let right = forward.cross(Vec3::Y).normalize_or_zero();
         let up = right.cross(forward);
         Transform::from_translation(pos)
@@ -341,5 +367,48 @@ impl Route {
     #[cfg(feature = "dev-tools")]
     pub(super) fn index(&self) -> usize {
         self.cursor
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn front_axle_tracks_across_the_loop_seam_and_aligns_at_the_stop() {
+        let node = |position, tangent, event| Node {
+            position,
+            tangent,
+            event,
+            length: 4.,
+            speed: None,
+            voice: None,
+        };
+        let mut route = Route {
+            nodes: vec![
+                node(Vec3::ZERO, Vec3::X, Event::Stop(Stop::Depot)),
+                node(Vec3::X * 4., Vec3::X, Event::None),
+                node(Vec3::Z * 8., Vec3::NEG_Z, Event::None),
+                node(Vec3::Z * 4., Vec3::NEG_Z, Event::None),
+            ],
+            loop_start: 0,
+            cursor: 2,
+            segment: 2.,
+            speed: Speed::new(4., 1., 1.),
+            mph: 4.,
+            travelled: 0.,
+            laps: 0,
+        };
+        let pose = route.pose();
+        assert!(pose.local_x().x > 0.);
+        route.cursor = 3;
+        route.segment = 4. - 0.001;
+        let before = route.pose();
+        assert!(route.advance(1. / 60., false).0 == Event::Stop(Stop::Depot));
+        assert_eq!(route.laps, 1);
+        let stop = route.pose();
+        assert_eq!(stop.translation, Vec3::ZERO);
+        assert!(stop.local_x().abs_diff_eq(Vec3::X, 1e-6));
+        assert!(before.rotation.angle_between(stop.rotation) < 0.001);
     }
 }
