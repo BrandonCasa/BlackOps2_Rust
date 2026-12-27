@@ -568,13 +568,32 @@ pub(crate) fn move_player(
             .perks
             .iter()
             .any(|perk| perk.fall_protection && perks.owned.contains(&perk.id));
-        let percent = crate::movement::physics::fall_percent(
+        let mut percent = crate::movement::physics::fall_percent(
             impact_height,
             diving,
             protected,
             surface_flags,
             m,
         );
+        // Broken concrete can stick up through the mattress. On a hard
+        // landing also check the cushion within one step of the footprint.
+        if percent > 0
+            && definition.map == crate::maps::MapId::DieRise
+            && slide
+                .spatial_query
+                .cast_shape_predicate(
+                    &collider,
+                    transform.translation,
+                    Quat::IDENTITY,
+                    Dir3::NEG_Y,
+                    &ShapeCastConfig::from_max_distance(tuning.step_height),
+                    floor_filter,
+                    &|e| surfaces.get(e).is_ok_and(|f| f.0 & 1 != 0),
+                )
+                .is_some_and(|hit| hit.normal1.y >= tuning.physics.ground_normal_min)
+        {
+            percent = 0;
+        }
         landings.write(crate::movement::Landing {
             owner: entity,
             position: feet,
