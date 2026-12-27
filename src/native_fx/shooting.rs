@@ -104,19 +104,26 @@ impl MountedShot {
     pub(super) fn point(&self, point: Vec3) -> Vec3 {
         self.render.translation + self.rotation() * (point - self.fixed.translation)
     }
+
+    pub(super) fn fixed_point(&self, point: Vec3) -> Vec3 {
+        self.fixed.translation + self.rotation().inverse() * (point - self.render.translation)
+    }
 }
 
 fn carry_shots(
+    mut commands: Commands,
     time: Res<Time<Fixed>>,
     platforms: Query<(&Transform, Option<&PassengerDeck>), With<MovingPlatform>>,
+    attached: Query<(), With<AttachedSource>>,
     mut shots: Query<(
         &mut MountedShot,
         Option<&mut Tracer>,
         Option<&mut Emitter>,
         Option<&MountedMuzzle>,
+        Option<&EffectChildren>,
     )>,
 ) {
-    for (mut shot, tracer, emitter, muzzle) in &mut shots {
+    for (mut shot, tracer, emitter, muzzle, children) in &mut shots {
         let Ok((pose, deck)) = platforms.get(shot.platform) else {
             continue;
         };
@@ -125,8 +132,16 @@ fn carry_shots(
             continue;
         }
         if let Some(mut tracer) = tracer {
-            tracer.start = shot.fixed.translation
-                + shot.rotation().inverse() * (tracer.start - shot.render.translation);
+            tracer.start = shot.fixed_point(tracer.start);
+        }
+        // Free rings already spawned in flight need the same contact frame.
+        // Attached particles inherit the movement from their source directly.
+        if let Some(children) = children {
+            for &child in &children.0 {
+                if !attached.contains(child) {
+                    commands.entity(child).try_insert(*shot);
+                }
+            }
         }
         // An impact may arrive several physics ticks after the shot. Convert
         // the pending first segment from its launch frame to the contact frame.
@@ -177,6 +192,44 @@ fn boarders_and_riders_share_the_deck_but_street_hits_do_not() {
         let moved = frame.point(contact.transform_point(end));
         assert!(moved.abs_diff_eq(frame.render.transform_point(end), 1e-5));
     }
+
+    world.init_resource::<Time<Fixed>>();
+    let trail = world.spawn(frame).id();
+    let ring = world.spawn(EffectParent(trail)).id();
+    let attached = world
+        .spawn((EffectParent(trail), AttachedSource::Particle(ring)))
+        .id();
+    world.run_system_once(carry_shots).unwrap();
+    assert_eq!(world.get::<MountedShot>(ring).unwrap().platform, platform);
+    assert!(world.get::<MountedShot>(attached).is_none());
+}
+
+#[test]
+fn ray_gun_rings_stop_at_contact_even_as_the_bus_turns() {
+    let mut frame = MountedShot {
+        platform: Entity::PLACEHOLDER,
+        fixed: Transform::from_xyz(32., 0., 14.),
+        render: Transform::from_xyz(32.1, 0., 14.).with_rotation(Quat::from_rotation_y(0.02)),
+    };
+    let muzzle = frame.fixed.translation + Vec3::Y;
+    let contact = muzzle + 2.2 * Vec3::X;
+    let spacing = 20. * 0.0254;
+    let end = Transform::from_translation(frame.point(contact)).with_rotation(frame.rotation());
+    let rings: Vec<_> = trail_emissions(muzzle, end, spacing, Some(&frame)).collect();
+    assert_eq!(rings.len(), 4);
+    let last = rings.last().unwrap();
+    assert!(
+        last.translation
+            .abs_diff_eq(muzzle + 4. * spacing * Vec3::X, 1e-5)
+    );
+    assert!((last.rotation * Vec3::X).abs_diff_eq(Vec3::X, 1e-5));
+    frame.render = Transform::from_xyz(39., 1., 11.).with_rotation(Quat::from_rotation_y(0.8));
+    let end = Transform::from_translation(frame.point(contact));
+    assert_eq!(
+        trail_emissions(last.translation, end, spacing, Some(&frame)).count(),
+        0
+    );
+    assert!(trail_emissions(last.translation, end, spacing, None).count() > 0);
 }
 
 #[derive(Component, Default)]

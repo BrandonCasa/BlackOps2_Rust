@@ -1380,6 +1380,29 @@ fn atlas_transform(atlas: &Atlas, start: u32, age: f32, life: f32) -> Result<Aff
         ),
     ))
 }
+// Distance-based emitters (including Ray Gun rings) measure travel in the
+// contact frame. A turning deck must not keep producing rings after impact.
+fn trail_emissions(
+    start: Vec3,
+    mut end: Transform,
+    spacing: f32,
+    frame: Option<&shooting::MountedShot>,
+) -> impl Iterator<Item = Transform> {
+    assert!(
+        spacing > 0.,
+        "Source emitted effect has invalid distance interval"
+    );
+    if let Some(frame) = frame {
+        end.translation = frame.fixed_point(end.translation);
+        end.rotation = frame.rotation().inverse() * end.rotation;
+    }
+    let path = end.translation - start;
+    let distance = path.length();
+    let count = (distance / spacing) as u32;
+    let step = path * (spacing / distance.max(spacing));
+    (1..=count).map(move |i| end.with_translation(start + step * i as f32))
+}
+
 fn animate(
     mut commands: Commands,
     time: Res<Time>,
@@ -1544,18 +1567,19 @@ fn animate(
             }
         }
         if let Some(child) = &e.effect_emitted {
-            if p.emit_step <= 0. {
-                panic!("{}", "Source emitted effect has invalid distance interval",);
-            }
-            let mut distance = pose.translation.distance(p.emitted_at);
-            while distance >= p.emit_step {
-                let direction = (pose.translation - p.emitted_at).normalize_or_zero();
-                let emit_step = p.emit_step;
-                p.emitted_at += direction * emit_step;
-                let mut emitted = pose;
-                emitted.translation = p.emitted_at;
-                emit_child(&mut commands, child, emitted, owner.0);
-                distance = pose.translation.distance(p.emitted_at);
+            // Invisible drivers carry a source basis. Their prior frame's
+            // billboard rotation and size do not belong to the child effects.
+            let end = if e.visuals.is_empty() && e.follows_emitter() {
+                initial.with_translation(pose.translation)
+            } else {
+                pose
+            };
+            for emitted in trail_emissions(p.emitted_at, end, p.emit_step, frame) {
+                p.emitted_at = emitted.translation;
+                let emitted = emit_child(&mut commands, child, emitted, owner.0);
+                if let Some(frame) = frame {
+                    commands.entity(emitted).insert(*frame);
+                }
             }
         }
         let (mut color, mut size, mut rotation, mut scale) = ([255.; 4], Vec2::ONE, p.rotation, 1.);
