@@ -74,6 +74,11 @@ pub(crate) struct PerkMachine {
     paths_disconnected: bool,
 }
 impl PerkMachine {
+    #[cfg(feature = "dev-tools")]
+    pub(crate) fn online(&self) -> bool {
+        self.powered == Some(true) && self.expiry.is_none()
+    }
+
     pub(crate) fn new(perk: PerkId) -> Self {
         Self {
             perk,

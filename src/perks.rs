@@ -2,7 +2,7 @@ use crate::{
     GameState,
     assets::GameDefinition,
     gameplay::GameStep,
-    interactions::{InteractionRejection, Usable},
+    interactions::InteractionRejection,
     life::{LifeState, Vitality},
     origins::{PerkDefinition, PerkId, WeaponAnimation, WeaponId},
     player::Player,
@@ -73,11 +73,9 @@ impl PerkDrinking {
             } else {
                 self.bottle.clone()
             },
-            action: if self.phase == DrinkPhase::Lowering {
-                WeaponAnimation::Unequip
-            } else {
-                WeaponAnimation::Equip
-            },
+            // Lowering holds the drink's final pose. The separate lower clip
+            // duplicates the entire drink, including all three sound cues.
+            action: WeaponAnimation::Equip,
             timing: Some((
                 self.duration,
                 if self.phase == DrinkPhase::Lowering {
@@ -157,7 +155,6 @@ fn tick(
         ),
         With<Player>,
     >,
-    machines: Query<(Entity, &Usable)>,
     mut evidence: ResMut<PerkEvidence>,
 ) {
     for (owner, health, mut drink, mut perks, mut inventory) in &mut players {
@@ -182,17 +179,6 @@ fn tick(
             if accepted {
                 drink.activated = true;
                 evidence.record(serde_json::json!({"event":"perk_activated","owner":owner.to_bits(),"perk":drink.perk.0,"seconds":drink.elapsed,"purchases":perks.solo_purchases}));
-                if drink.perk == game.solo_revive.perk
-                    && perks.solo_purchases >= game.solo_revive.maximum_purchases
-                {
-                    for (entity, usable) in &machines {
-                        if usable.source.source_trigger.is_none()
-                            && matches!(&usable.source.action, crate::origins::InteractionAction::Perk { perk } if *perk == drink.perk)
-                        {
-                            commands.entity(entity).despawn();
-                        }
-                    }
-                }
             } else {
                 evidence.record(serde_json::json!({"event":"activation_rejected","owner":owner.to_bits(),"perk":drink.perk.0}));
                 commands.entity(owner).remove::<PerkDrinking>();
