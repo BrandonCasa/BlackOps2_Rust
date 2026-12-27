@@ -394,7 +394,17 @@ impl Navigation {
                 if (node.point.x - p.x).powi(2) > distance {
                     break;
                 }
-                let candidate = node.point.distance_squared(p);
+                let offset = node.point - p;
+                // A walker can stand directly under a path marker after vaulting a car.
+                // Do not keep choosing the lower landing marker behind it.
+                let candidate = if node.native.is_some()
+                    && offset.xz().length_squared() <= (2. * 0.0254_f32).powi(2)
+                    && (0.0..=NATIVE_TRAVERSAL_HEIGHT).contains(&offset.y)
+                {
+                    offset.xz().length_squared()
+                } else {
+                    offset.length_squared()
+                };
                 if (candidate < distance || candidate == distance && best.is_none_or(|i| index < i))
                     // The church stairs have inbound-only nodes. A closed door
                     // can also disable every exit from an otherwise active node.
@@ -829,6 +839,47 @@ impl Navigation {
         goals
     }
 }
+#[test]
+fn town_walkers_advance_past_the_landing_of_the_car_vault() {
+    let mut nav = Navigation::default();
+    let [landing, turn, goal] = [
+        Vec3::new(29.87, -0.7366, -21.64),
+        Vec3::new(30.07, 0., -20.62),
+        Vec3::new(32.13, 0., -19.53),
+    ];
+    nav.nodes = [landing, turn, goal]
+        .into_iter()
+        .map(|point| Node {
+            point,
+            zone: ZoneId("zone.unassigned".into()),
+            native: Some(NativePathNode {
+                r#type: if point == landing { 18 } else { 1 },
+                spawn_flags: 0,
+                on_elevator: false,
+            }),
+            exterior: false,
+        })
+        .collect();
+    nav.edges.resize(3, Vec::new());
+    for from in 0..2 {
+        nav.edges[from].push(Edge {
+            to: from + 1,
+            same_zone: true,
+            chamber_blocked: false,
+            prop_blocked: false,
+            traversal: Traversal::Walk,
+            animation: None,
+            blockers: vec![],
+            cost: 1.,
+            native: None,
+        });
+    }
+    let access = ZoneAccess::default();
+    let feet = turn.with_y(-1.4);
+    assert_eq!(nav.walk_destination(feet, goal, Some(turn), &access), goal);
+    assert_eq!(nav.nearest(turn.with_y(-2.), &access, true), Some(0));
+}
+
 #[test]
 fn fallback_tracks_a_moving_target_with_the_same_unreachable_goal_node() {
     let mut nav = Navigation::default();
