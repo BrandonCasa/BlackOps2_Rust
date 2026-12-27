@@ -1,7 +1,7 @@
 //! Carried items keep world-space Transforms for the common fuse, proximity
 //! and pickup systems. The vehicle is their reference frame while riding.
 use super::*;
-use crate::{equipment::Grenade, mines::PlantedMine, powerups::Pickup};
+use crate::{mines::PlantedMine, powerups::Pickup};
 
 #[derive(Component)]
 pub(super) struct Mount {
@@ -34,7 +34,6 @@ fn pickup(p: Vec3) -> Option<Vec3> {
 
 pub(super) fn carry(
     mut commands: Commands,
-    game: Res<GameDefinition>,
     buses: Query<&Transform, With<Bus>>,
     mut items: Query<
         (
@@ -43,7 +42,6 @@ pub(super) fn carry(
             Option<&mut Mount>,
             Has<Pickup>,
             Has<assembly::Part>,
-            Option<&Grenade>,
         ),
         (
             Without<Bus>,
@@ -53,13 +51,12 @@ pub(super) fn carry(
                 Added<PlantedMine>,
                 (Added<assembly::Part>, Without<jet::Loose>),
                 Added<jet::Landed>,
-                With<Grenade>,
             )>,
         ),
     >,
 ) {
     let Ok(bus) = buses.single() else { return };
-    for (id, mut pose, mount, is_drop, is_part, grenade) in &mut items {
+    for (id, mut pose, mount, is_drop, is_part) in &mut items {
         if let Some(mut mount) = mount {
             // A Jet Gun can pull a powerup away. Scattered parts also
             // return to their original spawn after six minutes.
@@ -78,28 +75,11 @@ pub(super) fn carry(
                 continue;
             };
             point = offset;
-        } else {
-            if !(-86. ..378.).contains(&(point.x / INCH))
-                || point.z.abs() > 67. * INCH
-                || !(29. ..163.).contains(&(point.y / INCH))
-            {
-                continue;
-            }
-            if let Some(g) = grenade {
-                // Adhesive grenades are already parented to their hit entity,
-                // including zombies. Loose grenades ride only after settling.
-                if !g.settled()
-                    || game
-                        .content
-                        .weapons
-                        .iter()
-                        .find(|w| w.id == g.definition)
-                        .and_then(|w| w.throwable.as_ref())
-                        .is_some_and(|t| t.sticky)
-                {
-                    continue;
-                }
-            }
+        } else if !(-86. ..378.).contains(&(point.x / INCH))
+            || point.z.abs() > 67. * INCH
+            || !(29. ..163.).contains(&(point.y / INCH))
+        {
+            continue;
         }
         let relative = Transform::from_translation(point)
             .with_rotation(bus.rotation.inverse() * pose.rotation)

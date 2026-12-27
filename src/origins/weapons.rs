@@ -409,6 +409,12 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             throwable.relative_up_speed =
                 number("projectileSpeedRelativeUp")? * crate::assets::SOURCE_UNIT_METERS;
             throwable.rotating = text("rotate") == Some("1");
+            if text("isRollingGrenade") == Some("1") && throwable.native_launch.is_none() {
+                throwable.native_launch = Some(crate::equipment::GrenadeLaunch::rolling(
+                    throwable.rotating,
+                    text("keepRolling") == Some("1"),
+                ));
+            }
         }
         // These T6 impact types have no equivalent in the Origins weapon templates.
         match text("impactType") {

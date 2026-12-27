@@ -45,6 +45,16 @@ pub struct PlatformSupport {
     velocity: Vec3,
 }
 
+impl PlatformSupport {
+    pub(crate) fn carried_velocity(&self) -> Vec3 {
+        if self.entity.is_some() {
+            self.velocity
+        } else {
+            Vec3::ZERO
+        }
+    }
+}
+
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
 pub(crate) struct SyncPlatforms;
 
@@ -290,6 +300,9 @@ fn track(
             continue;
         };
         let point = pose.translation - Vec3::Y * (player.height * 0.5);
+        if support.entity != Some(platform_id) {
+            support.velocity = Vec3::ZERO;
+        }
         support.entity = Some(platform_id);
         support.local_point = platform.compute_affine().inverse().transform_point3(point);
         support.previous_point = point;

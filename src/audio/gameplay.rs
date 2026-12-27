@@ -1215,6 +1215,9 @@ fn world(
         );
     }
     for (e, bomb, _) in &bombs {
+        if !bomb.is_live() {
+            continue;
+        }
         if bomb.lure_active {
             wanted.insert(
                 format!("monkey.{e:?}"),
