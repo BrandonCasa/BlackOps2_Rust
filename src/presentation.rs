@@ -29,6 +29,8 @@ pub struct PresentationPlugin;
 pub(crate) struct PresentationAnimation;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CameraPose;
+#[derive(Component)]
+pub(crate) struct ContinuousFire(pub WeaponId);
 const VIEWMODEL_ORIGIN: Vec3 = Vec3::new(0., 0.025, 0.);
 #[derive(Component)]
 struct SocketAttachment {
@@ -111,6 +113,12 @@ fn dual_melee_plays_one_cue_while_independent_reloads_keep_both_timelines() {
 }
 
 impl Rig {
+    pub(crate) fn camera_socket(&self, owner: Entity) -> Option<Entity> {
+        (self.owner == owner && self.arms && !self.left && !self.knife && self.playback.is_some())
+            .then(|| self.camera_chain.first().copied())
+            .flatten()
+    }
+
     fn hand_weapon<'a>(&self, game: &'a GameDefinition) -> Option<&'a WeaponDefinition> {
         let weapons = &game.content.weapons;
         let held = weapons.iter().find(|w| w.id == self.weapon)?;
@@ -956,15 +964,7 @@ fn camera_pose(
     };
     let eye = rigs
         .iter()
-        .find(|rig| {
-            rig.owner == owner
-                && rig.arms
-                && !rig.left
-                && !rig.knife
-                && rig.playback.is_some()
-                && !rig.camera_chain.is_empty()
-                && visible == Some(&rig.weapon)
-        })
+        .find(|rig| visible == Some(&rig.weapon) && rig.camera_socket(owner).is_some())
         .map_or(Transform::IDENTITY, |rig| {
             let transforms = poses.p0();
             let mut local = Mat4::IDENTITY;
@@ -1324,6 +1324,7 @@ fn animate(
     definition: Option<Res<GameDefinition>>,
     inventories: offhand::Inventories,
     locomotions: Query<&locomotion::WeaponLocomotion>,
+    continuous: Query<&ContinuousFire>,
     mut rigs: Query<(
         &mut Rig,
         &mut Visibility,
@@ -1388,8 +1389,21 @@ fn animate(
             || hand_action(inventory, weapon, &definition, &rig, signal),
             |s| (s.action, None),
         );
+        // The Jet Gun and Paralyzer drive their own firing cycles. Their
+        // particle pulses must not restart a moving viewmodel every pulse.
+        let sustained = selected.is_none()
+            && signal == WeaponSignal::Idle
+            && inventory.fire_ready()
+            && continuous
+                .get(rig.owner)
+                .is_ok_and(|fire| fire.0 == rig.weapon);
+        if sustained {
+            action = WeaponAnimation::Fire;
+            shot_seek = None;
+        }
         let movement = movement_weapon(rig.arms, &rig.weapon, weapon, &definition.content.weapons);
-        let locomotion = (selected.is_none()
+        let locomotion = (!sustained
+            && selected.is_none()
             && (matches!(action, WeaponAnimation::Idle | WeaponAnimation::IdleEmpty)
                 || signal == WeaponSignal::Idle
                     && inventory.action == crate::weapons::WeaponAction::Ready))
@@ -1542,10 +1556,11 @@ fn animate(
         } else {
             source_sample
         };
-        let looping = !firing
-            && (locomotion.is_some_and(|(_, _, _, looping)| looping)
-                || action == WeaponAnimation::SprintLoop
-                || source_animation.is_some_and(|source| source.looping));
+        let looping = sustained
+            || !firing
+                && (locomotion.is_some_and(|(_, _, _, looping)| looping)
+                    || action == WeaponAnimation::SprintLoop
+                    || source_animation.is_some_and(|source| source.looping));
         let ads_clip = (selected.is_none())
             .then(|| match action {
                 WeaponAnimation::FireIntro
@@ -1639,7 +1654,7 @@ fn animate(
             .filter(|(aim_node, _)| *aim_node != node && clip_duration > 0. && source_duration > 0.)
         {
             let sample = source_sample
-                .unwrap_or_else(|| player.animation(node).unwrap().elapsed() * rig.pose_scale);
+                .unwrap_or_else(|| player.animation(node).unwrap().seek_time() * rig.pose_scale);
             player.play(node).set_weight(1. - inventory.ads);
             player
                 .play(aim_node)

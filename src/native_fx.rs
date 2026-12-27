@@ -212,6 +212,12 @@ pub(crate) struct Catalog {
     #[serde(flatten)]
     impacts: impact::ImpactEffects,
 }
+impl Catalog {
+    pub(crate) fn contains(&self, name: &str) -> bool {
+        self.effects.contains_key(name)
+    }
+}
+
 #[derive(Component, Default)]
 struct Emitter {
     name: String,
@@ -1324,14 +1330,15 @@ fn distance_fade(element: &Element, distance: f32) -> f32 {
     first.min(second)
 }
 
-fn launcher_refraction(alpha: f32, depth: f32, radius: f32) -> f32 {
-    // These world flashes double as first-person effects. Limit only heat
-    // distortion whose projected area exceeds the view at the muzzle.
-    if radius <= 0. || depth >= radius {
-        alpha
-    } else {
-        alpha.min(255. * (depth.max(0.) / radius).powi(2))
+fn launcher_refraction(mut color: [f32; 4], depth: f32, radius: f32) -> [f32; 4] {
+    // The distortion shader uses red and green for the two UV offsets.
+    // Fading alpha instead would overlay a second, fully displaced image.
+    if radius > 0. && depth < radius {
+        let scale = (depth.max(0.) / radius).powi(2);
+        color[0] *= scale;
+        color[1] *= scale;
     }
+    color
 }
 
 fn visual(s: &VisualSample, r: f32, seed: u64, catalog: &Catalog) -> ([f32; 4], Vec2, f32, f32) {
@@ -1723,7 +1730,7 @@ fn animate(
         {
             let depth = (pose.translation - camera.translation).dot(*camera.forward());
             let radius = 0.5 * pose.scale.truncate().abs().max_element();
-            color[3] = launcher_refraction(color[3], depth, radius);
+            color = launcher_refraction(color, depth, radius);
         }
         let color = lighting::pack(color, e.lighting_fraction as u8, emitter.lighting, exposure);
         if let Some(flare) = &mut p.flare {
@@ -1892,12 +1899,12 @@ mod timing_tests {
     use super::*;
 
     #[test]
-    fn launcher_heat_preserves_distant_and_faint_sprites() {
-        assert_eq!(launcher_refraction(255., 25., 50.), 63.75);
-        assert_eq!(launcher_refraction(40., 25., 50.), 40.);
-        assert_eq!(launcher_refraction(255., 90., 50.), 255.);
-        assert_eq!(launcher_refraction(255., -25., 75.), 0.);
-        assert_eq!(launcher_refraction(0., 0., 0.), 0.);
+    fn launcher_heat_scales_only_the_near_camera_uv_offsets() {
+        let color = [80., 40., 255., 24.];
+        assert_eq!(launcher_refraction(color, 25., 50.), [20., 10., 255., 24.]);
+        assert_eq!(launcher_refraction(color, 90., 50.), color);
+        assert_eq!(launcher_refraction(color, -25., 75.), [0., 0., 255., 24.]);
+        assert_eq!(launcher_refraction(color, 0., 0.), color);
     }
 
     #[test]

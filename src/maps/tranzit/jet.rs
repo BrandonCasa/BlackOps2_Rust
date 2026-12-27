@@ -7,7 +7,7 @@ use crate::{
     origins::WeaponId,
     player::TickActions,
     powerups::Pickup,
-    presentation::Rig,
+    presentation::{ContinuousFire, Rig},
     weapons::{WeaponAction, WeaponInventory},
 };
 use avian3d::prelude::SpatialQuery;
@@ -134,7 +134,13 @@ fn engine(
         && !actions.melee
         && health.state() == LifeState::Standing
         && (actions.fire || actions.fire_held);
-    if held && jet.engine.is_none() {
+    if held
+        && jet.engine.is_none()
+        && let Some(gun) = inventory.active()
+    {
+        commands
+            .entity(owner)
+            .insert(ContinuousFire(gun.definition.clone()));
         audio::emit(
             &mut commands,
             "wpn_jetgun_fire_plr_start",
@@ -147,6 +153,7 @@ fn engine(
         ));
     }
     if !held && let Some(sound) = jet.engine.take() {
+        commands.entity(owner).remove::<ContinuousFire>();
         audio::fade_out(&mut commands, sound, 0.5);
         audio::emit(
             &mut commands,
@@ -200,6 +207,7 @@ fn engine(
         jet.spin = 0.;
     }
     if jet.heat >= 100. && held && inventory.deposit_active().is_ok() {
+        commands.entity(owner).remove::<ContinuousFire>();
         jet.exploded = true;
         jet.explosions += 1;
         jet.spin = 0.;

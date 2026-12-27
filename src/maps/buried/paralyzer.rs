@@ -4,14 +4,15 @@ use super::*;
 use crate::{
     audio::{self, SoundSource},
     damage::{DamageQueue, EnemyDeath, Impact, ImpactSource},
-    enemies::ScriptRate,
+    enemies::{ActorRig, ScriptRate},
     gameplay::Zombie,
     life::{LifeState, Vitality},
     movement::{Mobility, MotionFeedback},
-    native_fx::shooting::Shot,
+    native_fx::shooting::{Shot, viewmodel_fx},
     origins::DamageCategory,
     player::TickActions,
     powerups::PowerupEffects,
+    presentation::{ContinuousFire, Rig},
     weapons::HitRegion,
 };
 use avian3d::prelude::SpatialQuery;
@@ -64,16 +65,51 @@ pub(super) struct Gun {
     next: f32,
     cache: f32,
     beam: Option<Entity>,
+    counter: Option<Counter>,
     targets: Vec<Entity>,
-    bursts: VecDeque<(Transform, bool)>,
+    bursts: VecDeque<(Transform, Option<Transform>, bool)>,
     burst_delay: f32,
     descent: f32,
+    view_sizzle: f32,
     flying: bool,
     pulses: u32,
     kills: u32,
 }
 
+struct Counter {
+    sound: Entity,
+    digit: u8,
+    wait: f32,
+}
+
 impl Gun {
+    fn update_counter(&mut self, commands: &mut Commands, owner: Option<Entity>, dt: f32) {
+        let Some(owner) = owner else {
+            if let Some(counter) = self.counter.take() {
+                audio::fade_out(commands, counter.sound, 0.05);
+            }
+            return;
+        };
+        let counter = self.counter.get_or_insert_with(|| Counter {
+            sound: audio::emit_loop(commands, "fly_paralyzer_loop", SoundSource::attached(owner)),
+            digit: 0,
+            wait: 0.,
+        });
+        counter.wait -= dt;
+        if counter.wait <= 0. {
+            counter.wait += 0.05;
+            let digit = self.heat as u8 % 10;
+            if digit != counter.digit {
+                audio::emit(
+                    commands,
+                    "wpn_paralyzer_counter_tick",
+                    SoundSource::attached(owner),
+                );
+                counter.digit = digit;
+            }
+        }
+    }
+
     pub(super) fn snapshot_heat(&self) -> (f32, bool) {
         (self.heat, self.blocked)
     }
@@ -99,17 +135,13 @@ struct Slowing {
     damage: f32,
     score: f32,
     upgraded: bool,
-    sizzle: Entity,
+    sizzle_wait: f32,
+    sizzle_bone: &'static str,
     sound: Entity,
 }
 
 impl Slowing {
     fn begin(commands: &mut Commands, owner: Entity, upgraded: bool) -> Self {
-        let effect = if upgraded {
-            "weapon/paralyzer/fx_paralyzer_hit_dmg_ug"
-        } else {
-            "weapon/paralyzer/fx_paralyzer_hit_dmg"
-        };
         Self {
             left: 0.,
             desired: 1.,
@@ -119,7 +151,8 @@ impl Slowing {
             damage: 0.,
             score: 0.,
             upgraded,
-            sizzle: native_fx::attach(commands, effect, owner, Transform::IDENTITY),
+            sizzle_wait: 0.,
+            sizzle_bone: "",
             sound: audio::emit_loop(
                 commands,
                 "wpn_paralyzer_slowed_loop",
@@ -161,9 +194,39 @@ impl Slowing {
         true
     }
     fn stop(&self, commands: &mut Commands) {
-        native_fx::stop(commands, self.sizzle);
         audio::fade_out(commands, self.sound, 0.1);
     }
+}
+
+// Both hit effects are one-shot bursts on a client script clock, independent
+// of the variable-speed movement and animation ramp.
+fn sizzle_due(wait: &mut f32, dt: f32) -> bool {
+    let due = *wait <= 0.00001;
+    if due {
+        *wait += 0.1;
+    }
+    *wait -= dt;
+    due
+}
+
+#[test]
+fn paralyzer_sizzle_repeats_through_the_quarter_second_flight_window() {
+    let mut wait = 0.;
+    let frames: Vec<_> = (0..15)
+        .filter(|_| sizzle_due(&mut wait, 1. / 60.))
+        .collect();
+    assert_eq!(frames, [0, 6, 12]);
+}
+
+fn joint(
+    owner: Entity,
+    children: Option<&Children>,
+    rigs: &Query<&ActorRig>,
+    name: &str,
+) -> Option<Entity> {
+    children?
+        .iter()
+        .find_map(|child| rigs.get(child).ok()?.socket(owner, name))
 }
 
 fn in_beam(origin: Vec3, direction: Vec3, target: Vec3) -> bool {
@@ -179,12 +242,31 @@ fn flight(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     mut gun: ResMut<Gun>,
-    mut players: Query<(&mut Player, &Transform, &mut Mobility)>,
+    mut players: Query<(Entity, &mut Player, &Transform, &mut Mobility, &Vitality)>,
+    rigs: Query<(&Rig, &InheritedVisibility)>,
 ) {
-    let Ok((mut player, pose, mut mobility)) = players.single_mut() else {
+    let Ok((owner, mut player, pose, mut mobility, hp)) = players.single_mut() else {
         return;
     };
     if gun.descent > 0. {
+        if sizzle_due(&mut gun.view_sizzle, time.delta_secs())
+            && hp.state() == LifeState::Standing
+            && let Some(camera) = rigs.iter().find_map(|(rig, visible)| {
+                if visible.get() && matches!(rig.weapon.0.as_str(), NORMAL | UPGRADED) {
+                    rig.camera_socket(owner)
+                } else {
+                    None
+                }
+            })
+        {
+            viewmodel_fx(
+                &mut commands,
+                "weapon/paralyzer/fx_paralyzer_hit_noharm_view",
+                camera,
+                [0.; 3],
+                1.,
+            );
+        }
         gun.descent = (gun.descent - time.delta_secs()).max(0.);
         if !player.grounded {
             gun.flying = true;
@@ -247,9 +329,10 @@ fn fire(
     let weapon = inventory
         .definition(&game.content.weapons)
         .filter(|w| matches!(w.id.0.as_str(), NORMAL | UPGRADED));
-    let firing = weapon.is_some()
+    let equipped = weapon.is_some() && hp.state() == LifeState::Standing;
+    gun.update_counter(&mut commands, equipped.then_some(owner), dt);
+    let firing = equipped
         && !gun.blocked
-        && hp.state() == LifeState::Standing
         && inventory.fire_ready()
         && !actions.suspended
         && !actions.sprint
@@ -258,6 +341,7 @@ fn fire(
     gun.cache -= dt;
     if !firing {
         if let Some(looping) = gun.beam.take() {
+            commands.entity(owner).remove::<ContinuousFire>();
             audio::fade_out(&mut commands, looping, 0.1);
             audio::emit(
                 &mut commands,
@@ -265,7 +349,7 @@ fn fire(
                 SoundSource::attached(owner),
             );
         }
-        if gun.blocked && actions.fire {
+        if equipped && gun.blocked && actions.fire {
             audio::emit(
                 &mut commands,
                 "wpn_paralyzer_dryfire_plr",
@@ -283,6 +367,9 @@ fn fire(
     let weapon = weapon.unwrap();
     let upgraded = weapon.id.0 == UPGRADED;
     if gun.beam.is_none() {
+        commands
+            .entity(owner)
+            .insert(ContinuousFire(weapon.id.clone()));
         audio::emit(
             &mut commands,
             "wpn_paralyzer_fire_start_plr",
@@ -319,6 +406,9 @@ fn fire(
             z.0 == "zone.mansion" || z.0 == "zone.start" && feet(player, pose).y < 1222. * INCH
         })
     {
+        if gun.descent <= 0. {
+            gun.view_sizzle = 0.;
+        }
         gun.descent = 0.25;
     }
     if gun.cache <= 0. {
@@ -383,6 +473,7 @@ fn fire(
             commands.entity(e).insert(slow);
             continue;
         };
+        slow.upgraded = upgraded;
         slow.pulse(ghost);
         if ghost {
             continue;
@@ -430,13 +521,37 @@ fn fire(
 fn ramp(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    mut victims: Query<(Entity, &mut Slowing, &Vitality, Option<&mut ScriptRate>)>,
+    mut victims: Query<(
+        Entity,
+        &mut Slowing,
+        &Vitality,
+        Option<&mut ScriptRate>,
+        Option<&Children>,
+    )>,
+    rigs: Query<&ActorRig>,
 ) {
-    for (e, mut slow, h, rate) in &mut victims {
+    for (e, mut slow, h, rate, children) in &mut victims {
         if h.state() != LifeState::ActorAlive || !slow.advance(time.delta_secs()) {
             slow.stop(&mut commands);
             commands.entity(e).remove::<(Slowing, ScriptRate)>();
-        } else if let Some(mut rate) = rate {
+            continue;
+        }
+        if sizzle_due(&mut slow.sizzle_wait, time.delta_secs()) {
+            let roll = bevy::platform::hash::fixed_hash_one((e, time.elapsed()));
+            if slow.sizzle_bone.is_empty() || roll & 3 == 0 {
+                slow.sizzle_bone =
+                    ["j_spinelower", "j_spineupper", "j_spine4"][((roll >> 2) % 3) as usize];
+            }
+            if let Some(tag) = joint(e, children, &rigs, slow.sizzle_bone) {
+                let effect = if slow.upgraded {
+                    "weapon/paralyzer/fx_paralyzer_hit_dmg_ug"
+                } else {
+                    "weapon/paralyzer/fx_paralyzer_hit_dmg"
+                };
+                native_fx::attach(&mut commands, effect, tag, Transform::IDENTITY);
+            }
+        }
+        if let Some(mut rate) = rate {
             if rate.0 != slow.rate {
                 rate.0 = slow.rate;
             }
@@ -469,16 +584,41 @@ fn disintegrate(
     time: Res<Time<Fixed>>,
     mut gun: ResMut<Gun>,
     mut deaths: MessageReader<EnemyDeath>,
-    bodies: Query<(&Transform, Option<&Slowing>)>,
+    mut bodies: Query<(
+        &Transform,
+        Option<&Slowing>,
+        Option<&Children>,
+        Option<&mut crate::combat_effects::Wounds>,
+    )>,
+    rigs: Query<&ActorRig>,
+    tags: Query<&GlobalTransform>,
 ) {
     for d in deaths.read() {
         let hit = &d.0.impact;
         if !matches!(hit.source.id(), NORMAL | UPGRADED) {
             continue;
         }
-        if let Ok((pose, slow)) = bodies.get(hit.target) {
+        if let Ok((pose, slow, children, wounds)) = bodies.get_mut(hit.target) {
+            if let Some(mut wounds) = wounds {
+                wounds.disintegrate();
+            }
             let upgraded = slow.is_some_and(|s| s.upgraded) || hit.source.id() == UPGRADED;
-            gun.bursts.push_back((*pose, upgraded));
+            // Capture both anchors now, before death removes the skeleton.
+            let at = |name| {
+                let tag = joint(hit.target, children, &rigs, name)?;
+                Some(tags.get(tag).ok()?.translation())
+            };
+            let forward = pose.rotation;
+            let backward = forward * Quat::from_rotation_y(std::f32::consts::PI);
+            let torso = Transform::from_translation(at("j_spinelower").unwrap_or(pose.translation))
+                .with_rotation(backward);
+            let (bone, facing) = match bevy::platform::hash::fixed_hash_one(hit.target) % 3 {
+                0 => ("j_head", forward),
+                1 => ("j_elbow_le", backward),
+                _ => ("j_elbow_ri", forward),
+            };
+            let extra = at(bone).map(|p| Transform::from_translation(p).with_rotation(facing));
+            gun.bursts.push_back((torso, extra, upgraded));
             gun.kills += 1;
             commands.entity(hit.target).try_insert(Visibility::Hidden);
         }
@@ -488,7 +628,7 @@ fn disintegrate(
         return;
     }
     for _ in 0..5 {
-        let Some((pose, upgrade)) = gun.bursts.pop_front() else {
+        let Some((pose, extra, upgrade)) = gun.bursts.pop_front() else {
             break;
         };
         let effect = if upgrade {
@@ -497,6 +637,9 @@ fn disintegrate(
             "weapon/paralyzer/fx_paralyzer_body_disintegrate"
         };
         native_fx::emit(&mut commands, effect, pose);
+        if let Some(pose) = extra {
+            native_fx::emit(&mut commands, effect, pose);
+        }
         sound(&mut commands, "wpn_paralyzer_dsintegrate", pose.translation);
     }
     gun.burst_delay = 0.05;
