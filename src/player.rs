@@ -219,7 +219,13 @@ pub(crate) fn look(
     definition: Option<Res<GameDefinition>>,
     settings: Res<crate::input::ControlSettings>,
     mut players: Query<(&mut Player, &crate::weapons::WeaponInventory)>,
-    transition: Query<(), With<crate::maps::WhosWhoTransition>>,
+    transition: Query<
+        (),
+        Or<(
+            With<crate::maps::WhosWhoTransition>,
+            With<crate::portals::Transit>,
+        )>,
+    >,
     state: Res<State<GameState>>,
 ) {
     if **state != GameState::Playing || !transition.is_empty() {

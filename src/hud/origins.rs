@@ -1098,6 +1098,7 @@ fn combat_feedback(
         &Player,
         &crate::weapons::WeaponInventory,
         &crate::life::Vitality,
+        Has<crate::portals::Transit>,
     )>,
     roots: Query<Entity, With<HudRoot>>,
     mut crosshair: Query<
@@ -1136,7 +1137,7 @@ fn combat_feedback(
     >,
 ) {
     cache.hit = (cache.hit - time.delta_secs()).max(0.);
-    if let Ok((owner, player, inventory, health)) = players.single() {
+    if let Ok((owner, player, inventory, health, travelling)) = players.single() {
         for event in hits.read() {
             if event.impact.attacker == owner && event.impact.target != owner {
                 cache.hit = 0.12;
@@ -1147,6 +1148,7 @@ fn combat_feedback(
             .and_then(|g| inventory.definition(&g.content.weapons));
         let hud = weapon.and_then(|w| w.hud.as_ref());
         let show = **state == GameState::Playing
+            && !travelling
             && (inventory.ads < 0.05 || hud.is_some_and(|h| h.keep_when_ads))
             && hud.is_some_and(|h| h.center.is_some() || h.side.is_some())
             && inventory.action == crate::weapons::WeaponAction::Ready
@@ -1364,6 +1366,7 @@ fn visibility(
 
 fn robot_fade(
     state: Res<State<GameState>>,
+    portals: Option<Res<crate::portals::Portals>>,
     players: Query<
         (
             Option<&crate::robots::RobotTransit>,
@@ -1384,6 +1387,7 @@ fn robot_fade(
                 stomp.map(|s| (s.fade, s.black)),
                 tank.map(|t| (t.fade, true)),
                 fist.map(|f| (f.fade, false)),
+                portals.as_ref().map(|p| (p.flash_opacity(), false)),
             ]
             .into_iter()
             .flatten()

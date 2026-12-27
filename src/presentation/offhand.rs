@@ -206,6 +206,7 @@ pub(super) fn buildable_selection(
 pub(super) fn select_visible(
     definition: Option<Res<GameDefinition>>,
     owners: Owners,
+    portals: Query<(), With<crate::portals::Transit>>,
     rigs: Query<&Rig>,
     mut views: Query<(&FirstPerson, &Children, &mut Visibility, &mut Transform)>,
     mut scopes: Query<(&scope::Scope, &mut Visibility), Without<FirstPerson>>,
@@ -222,7 +223,9 @@ pub(super) fn select_visible(
             .as_ref()
             .map(|s| &s.weapon)
             .or_else(|| primary.active().map(|w| &w.definition));
-        let weapon = visible.and_then(|id| definition.content.weapons.iter().find(|w| &w.id == id));
+        let weapon = visible
+            .filter(|_| !portals.contains(owner))
+            .and_then(|id| definition.content.weapons.iter().find(|w| &w.id == id));
         let overlay = weapon.and_then(|w| scope::active(primary, w, selected.is_some()));
         for (scope, mut visibility) in &mut scopes {
             visibility.set_if_neq(if overlay == Some(&scope.0) {

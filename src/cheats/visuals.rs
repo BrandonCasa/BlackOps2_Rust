@@ -80,13 +80,14 @@ fn models(
     server: Res<AssetServer>,
     cameras: Query<Entity, With<crate::rendering::GameCamera>>,
     players: Query<Entity, With<Player>>,
+    portals: Query<(), With<crate::portals::Transit>>,
     mut models: Query<(&GunModel, &mut Visibility), Without<crate::presentation::ViewModelGroup>>,
     mut weapons: Query<
         &mut Visibility,
         (With<crate::presentation::ViewModelGroup>, Without<GunModel>),
     >,
 ) {
-    let active = matches!(**state, GameState::Playing | GameState::Paused);
+    let active = matches!(**state, GameState::Playing | GameState::Paused) && portals.is_empty();
     for mut visibility in &mut weapons {
         let wanted = if active && cheats.gun != Gun::Weapon {
             Visibility::Hidden
@@ -190,6 +191,7 @@ fn hud(
     mut commands: Commands,
     cheats: Res<Cheats>,
     state: Res<State<GameState>>,
+    portals: Query<(), With<crate::portals::Transit>>,
     gun: Res<PhysicsGun>,
     ui: Query<Entity, With<crate::rendering::display::GameUiCamera>>,
     cameras: Query<(&Camera, &GlobalTransform), With<crate::rendering::GameCamera>>,
@@ -197,7 +199,7 @@ fn hud(
     mut label: Query<&mut Text, With<ToolLabel>>,
     mut beams: Query<(&mut Node, &mut UiTransform, &mut Visibility), With<Beam>>,
 ) {
-    let visible = **state == GameState::Playing && cheats.gun != Gun::Weapon;
+    let visible = **state == GameState::Playing && cheats.gun != Gun::Weapon && portals.is_empty();
     if !visible {
         for root in &roots {
             commands.entity(root).despawn();
