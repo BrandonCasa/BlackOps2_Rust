@@ -902,7 +902,11 @@ fn a_scaffold_landing_stays_reserved_until_the_climb_ends() {
 
 impl TraversalMotion {
     fn single_file(&self) -> bool {
-        self.alias.starts_with("zm_scaffold_") || self.alias.starts_with("zm_dierise_gap")
+        self.alias.starts_with("zm_scaffold_")
+            || self.alias.starts_with("zm_dierise_gap")
+            || self.alias.starts_with("zm_jump_")
+            || self.alias.starts_with("zm_mantle_")
+            || self.alias.starts_with("zm_climb_")
     }
 
     fn ground_endpoints(
@@ -2106,12 +2110,15 @@ pub(crate) fn lifecycle(
                             },
                         );
                         if motion.single_file() {
-                            // Actors in midair have no collider. Queue the next crossing at takeoff.
+                            // Take turns through the opening. A climb needs room on
+                            // the sill. A drop can still land beside a grounded actor.
                             if landing_in_use(
                                 motion.end,
                                 physics.radius,
                                 &reserved_landings,
-                                if motion.alias.starts_with("zm_scaffold_") {
+                                if motion.alias.starts_with("zm_scaffold_")
+                                    || motion.end.y > motion.start.y + definition.tuning.step_height
+                                {
                                     &positions
                                 } else {
                                     &[]
