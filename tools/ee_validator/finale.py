@@ -88,7 +88,9 @@ def rain_fire(client):
     stage_near(client, {"position": [-70.7, 5, -15.65]}, "Generator 5", radii=(1, 2, 4))
     feet = client.state()["player"]["feet"]
     feet[1] += 0.05
-    client.wait(lambda s: not any(s["robots"]["passes"]), seconds=140)
+    # The opening robot can hand off to a formation within one tick.
+    # A checkpoint may miss that gap and need the entire first formation.
+    client.wait(lambda s: not any(s["robots"]["passes"]), seconds=240)
     state = enter_robot(client, 0)
     if not all(state["robots"]["passes"]):
         raise ValidationFailure("Odin entered without the other two robots")
