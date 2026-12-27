@@ -58,6 +58,15 @@ pub(crate) struct DenizenHands {
 #[derive(Component)]
 pub(crate) struct BoardingBus;
 
+#[derive(Component)]
+pub(crate) struct BusAscent {
+    bus: bool,
+    elapsed: f32,
+    start: Vec3,
+    rim: Vec3,
+    end: Vec3,
+}
+
 pub(super) struct Plugin;
 impl bevy::app::Plugin for Plugin {
     fn build(&self, app: &mut App) {

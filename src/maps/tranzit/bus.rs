@@ -1,5 +1,6 @@
 use super::*;
 use crate::movement::platforms::PlatformSupport;
+use avian3d::prelude::{ColliderAabb, SimpleCollider};
 use route::{Event, Route, Stop, Voice};
 
 mod cargo;
@@ -9,6 +10,7 @@ mod route;
 mod windows;
 
 const BUS: &str = "veh_t6_civ_bus_zombie";
+const DOOR_SECONDS: f32 = 40. / 30.;
 
 pub(super) fn install(app: &mut App) {
     windows::install(app);
@@ -20,6 +22,7 @@ pub(super) fn install(app: &mut App) {
         FixedUpdate,
         (
             posture
+                .after(drive)
                 .in_set(GameStep::Movement)
                 .before(crate::player::move_player),
             (driver::respond, drive, fittings::carry, cargo::carry)
@@ -73,6 +76,7 @@ pub(super) struct Bus {
     overhead_cd: f32,
     opened: bool,
     door_cd: f32,
+    doorways: [ColliderAabb; 2],
     changes: u32,
     shape: fittings::Shape,
     diner_hatch: bool,
@@ -93,10 +97,39 @@ pub(super) struct Bus {
     plowed: u32,
 }
 
-fn posture(on: Res<OnBus>, mut input: ResMut<crate::input::GameInput>) {
+fn posture(
+    on: Res<OnBus>,
+    mut input: ResMut<crate::input::GameInput>,
+    buses: Query<(&Bus, &Transform)>,
+    mut players: Query<(&Player, &Transform, &mut crate::environment::TerrainMotion)>,
+    game: Res<GameDefinition>,
+) {
     if on.0 {
         input.sprint = false;
         input.prone = false;
+    }
+    let Ok((player, body, mut terrain)) = players.single_mut() else {
+        return;
+    };
+    terrain.step_up = 0.;
+    let Ok((bus, pose)) = buses.single() else {
+        return;
+    };
+    if !bus.shape.doors_open {
+        return;
+    }
+    // The bottom edge of each door meets the first tread, above a normal
+    // street step. Use the regular swept step only at an open entrance.
+    let feet = body.translation - Vec3::Y * (player.height * 0.5);
+    let point = local(pose, feet);
+    for door in bus.doorways {
+        if (door.min.x..=door.max.x).contains(&point.x)
+            && (door.min.z..=door.max.z + game.tuning.radius * 2.).contains(&point.z)
+        {
+            let tread = pose.transform_point(Vec3::new(point.x, door.min.y, door.max.z));
+            terrain.step_up = (tread.y - feet.y + game.tuning.physics.ground_probe)
+                .clamp(0., game.tuning.step_height * 2.);
+        }
     }
 }
 
@@ -148,6 +181,12 @@ fn setup(
         overhead_cd: 0.,
         opened: false,
         door_cd: 0.,
+        doorways: ["doors_front_", "doors_rear_"].map(|prefix| {
+            game.mover_shapes
+                .collider(BUS, |bone| bone.starts_with(prefix))
+                .expect("bus doorway geometry")
+                .aabb(Vec3::ZERO, Quat::IDENTITY, 0.)
+        }),
         changes: 0,
         diner_hatch: false,
         torn: false,
@@ -166,6 +205,7 @@ fn setup(
         plowed: 0,
     };
     bus.engine(&mut commands, Some("zmb_bus_start_move"), 0.);
+    fittings::spawn(&mut commands, &game, &source.pose, &bus.doorways);
     commands.entity(id).insert((
         bus,
         movers::platform(shape.collider(&game)),
@@ -174,7 +214,6 @@ fn setup(
         crate::environment::support::DamageEmitter::Vehicle("vehicle.bus".into()),
         ScriptAnimation::default(),
     ));
-    fittings::spawn(&mut commands, &game, &source.pose);
     windows::spawn(&mut commands, &game, &server, id, &source.pose);
 }
 
@@ -238,7 +277,7 @@ impl Bus {
     }
     fn toggle_doors(&mut self, commands: &mut Commands) {
         self.opened = !self.opened;
-        self.door_cd = 1.;
+        self.door_cd = DOOR_SECONDS;
         self.changes += 1;
         self.sfx(
             commands,
@@ -671,7 +710,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         "metres":bus.route.travelled,"stopped":bus.stop,"visits":bus.visits,
         "waiting_for_exit":bus.initial,"dwell":bus.dwell,"grace":bus.grace,
         "passenger":world.resource::<OnBus>().0,"ride_seconds":bus.passenger_time,
-        "open":bus.opened,"door_changes":bus.changes,"locked":bus.driver.locked(),
+        "open":bus.opened,"passable":bus.shape.doors_open,"door_changes":bus.changes,"locked":bus.driver.locked(),
         "driver_hits":bus.driver.hits,"emp":bus.emp,"diner_hatch":bus.diner_hatch,
         "ladder":bus.shape.ladder,"plow":bus.shape.plow,"hatch":bus.shape.hatch,
         "scrapes":bus.scrapes,"plowed":bus.plowed,"torn":bus.torn

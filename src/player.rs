@@ -247,13 +247,14 @@ pub(crate) fn move_player(
     definition: Res<GameDefinition>,
     time: Res<Time<Fixed>>,
     reserved: Query<&crate::actions::HandReservation>,
-    robot_locks: Query<
+    movement_locks: Query<
         (),
         Or<(
             With<crate::robots::StompReaction>,
             With<crate::robots::RobotTransit>,
             With<crate::tank::TankRescue>,
             With<crate::maps::WhosWhoTransition>,
+            With<crate::maps::BusAscent>,
         )>,
     >,
     mut players: Query<(
@@ -344,7 +345,7 @@ pub(crate) fn move_player(
         *actions = TickActions::default();
         return;
     }
-    if robot_locks.contains(entity)
+    if movement_locks.contains(entity)
         || captured.0.is_some()
         || reserved
             .get(entity)
@@ -476,7 +477,7 @@ pub(crate) fn move_player(
     let step_height = if player.prone || downed || mobility.dive.is_some() {
         m.prone_step
     } else {
-        tuning.step_height
+        tuning.step_height.max(terrain.step_up)
     };
     let ground = slide.spatial_query.cast_shape(
         &collider,

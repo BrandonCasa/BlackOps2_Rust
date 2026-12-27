@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Shape {
-    doors_open: bool,
+    pub(super) doors_open: bool,
     pub plow: bool,
     pub ladder: bool,
     pub hatch: bool,
@@ -36,16 +36,12 @@ pub(super) struct Fitting {
     control: Control,
 }
 
-#[derive(Component)]
-pub(super) struct Ascent {
-    bus: bool,
-    elapsed: f32,
-    start: Vec3,
-    rim: Vec3,
-    end: Vec3,
-}
-
-pub(super) fn spawn(commands: &mut Commands, game: &GameDefinition, bus: &Transform) {
+pub(super) fn spawn(
+    commands: &mut Commands,
+    game: &GameDefinition,
+    bus: &Transform,
+    doors: &[ColliderAabb; 2],
+) {
     for site in &game.sites {
         let control = match site.get("targetname") {
             "bus_door_trigger" => Control::Door,
@@ -55,10 +51,18 @@ pub(super) fn spawn(commands: &mut Commands, game: &GameDefinition, bus: &Transf
             "diner_hatch_trigger" => Control::Diner,
             _ => continue,
         };
-        let offset = (control != Control::Diner).then(|| local(bus, site.pose.translation));
+        let mut offset = (control != Control::Diner).then(|| local(bus, site.pose.translation));
         let mut prompt = UseSite::new("").disabled();
         if control == Control::Door {
-            prompt.reach = 92. * INCH
+            prompt.reach = 92. * INCH;
+            // Use a point in the door plane so the closed mesh does not obscure it from inside.
+            let point = offset.as_mut().expect("bus door offset");
+            point.z = doors
+                .iter()
+                .find(|d| (d.min.x..=d.max.x).contains(&point.x))
+                .expect("bus door trigger outside door")
+                .center()
+                .z;
         }
         commands.spawn((
             SessionEntity,
@@ -73,9 +77,10 @@ pub(super) fn refresh(
     buses: Query<(&Bus, &Transform)>,
     mut points: Query<(&Fitting, &mut Transform, &mut UseSite), Without<Bus>>,
     assembly: Res<Assembly>,
-    players: Query<(&Transform, Has<Ascent>), (With<Player>, Without<Fitting>)>,
+    players: Query<(&Transform, &Collider, Has<BusAscent>), (With<Player>, Without<Fitting>)>,
 ) {
-    let (Ok((bus, pose)), Ok((body, climbing))) = (buses.single(), players.single()) else {
+    let (Ok((bus, pose)), Ok((body, collider, climbing))) = (buses.single(), players.single())
+    else {
         return;
     };
     for (fitting, mut marker, mut site) in &mut points {
@@ -88,7 +93,10 @@ pub(super) fn refresh(
         }
         match fitting.control {
             Control::Door => {
-                if bus.door_cd <= 0. && !bus.driver.locked() {
+                if bus.door_cd <= 0.
+                    && !bus.driver.locked()
+                    && (!bus.opened || !bus.doorway_occupied(pose, body, collider))
+                {
                     site.prompt(
                         if bus.opened {
                             "close bus doors"
@@ -224,7 +232,7 @@ pub(super) fn use_controls(
                     _ => continue,
                 };
                 let half = Vec3::Y * player.height * 0.5;
-                commands.entity(owner).insert(Ascent {
+                commands.entity(owner).insert(BusAscent {
                     bus: fitting.offset.is_some(),
                     elapsed: 0.,
                     start,
@@ -245,7 +253,7 @@ pub(super) fn carry(
             Entity,
             &mut Player,
             &mut Transform,
-            &mut Ascent,
+            &mut BusAscent,
             &mut PlatformSupport,
         ),
         Without<Bus>,
@@ -278,11 +286,19 @@ pub(super) fn carry(
     player.velocity = Vec3::ZERO;
     player.grounded = false;
     if t >= 1. {
-        commands.entity(id).remove::<Ascent>();
+        commands.entity(id).remove::<BusAscent>();
+    }
+}
+
+impl Bus {
+    fn doorway_occupied(&self, pose: &Transform, body: &Transform, collider: &Collider) -> bool {
+        let bounds = collider.aabb(local(pose, body.translation), pose.rotation.inverse(), 0.);
+        self.doorways.iter().any(|d| d.intersects(&bounds))
     }
 }
 
 pub(super) fn collision(
+    players: Query<(&Transform, &Collider), (With<Player>, Without<Bus>)>,
     mut buses: Query<(&mut Bus, &mut Collider, &mut Transform)>,
     assembly: Res<Assembly>,
     game: Res<GameDefinition>,
@@ -290,8 +306,20 @@ pub(super) fn collision(
     let Ok((mut bus, mut collider, mut pose)) = buses.single_mut() else {
         return;
     };
+    // The slower rear leaf clears a standing player on frame 17. On
+    // closing, let anyone already in the opening finish crossing.
+    let elapsed = DOOR_SECONDS - bus.door_cd;
+    let doors_open = if bus.opened {
+        elapsed >= 17. / 30.
+    } else {
+        elapsed < 4. / 30.
+            || bus.shape.doors_open
+                && players
+                    .iter()
+                    .any(|(body, collider)| bus.doorway_occupied(&pose, body, collider))
+    };
     let next = Shape {
-        doors_open: bus.opened,
+        doors_open,
         plow: assembly.built(Recipe::Plow),
         ladder: assembly.built(Recipe::Ladder),
         hatch: !bus.diner_hatch && assembly.built(Recipe::Hatch),

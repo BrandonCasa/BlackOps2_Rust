@@ -97,6 +97,7 @@ pub struct Footstep {
 pub struct TerrainMotion {
     pub muddy: bool,
     pub slick: bool,
+    pub step_up: f32,
     pub scale: f32,
     pub clock: f32,
 }
@@ -105,6 +106,7 @@ impl Default for TerrainMotion {
         Self {
             muddy: false,
             slick: false,
+            step_up: 0.,
             scale: 1.,
             clock: 0.,
         }
