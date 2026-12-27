@@ -16,6 +16,23 @@ pub(crate) use machines::{PerkMachine, bind_machines};
 pub(crate) use vendors::grant_random_perk;
 pub(crate) use vendors::interact as vendors_interaction;
 
+pub(crate) fn music(id: &PerkId) -> Option<&'static str> {
+    Some(match id.0.as_str() {
+        "perk.quick_revive" => "revive",
+        "perk.juggernog" => "jugganog",
+        "perk.speed_cola" => "speed",
+        "perk.stamin_up" => "stamin",
+        "perk.mule_kick" => "mulekick",
+        "perk.double_tap" => "doubletap",
+        "perk.deadshot" => "deadshot",
+        "perk.electric_cherry" => "cherry",
+        "perk.phd_flopper" => "phdflopper",
+        "perk.whos_who" => "whoswho",
+        "perk.vulture_aid" => "vulture",
+        _ => return None,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrinkPhase {
     Drinking,

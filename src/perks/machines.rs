@@ -65,7 +65,7 @@ pub(crate) struct PerkMachine {
     perk: PerkId,
     powered: Option<bool>,
     visual: Option<Entity>,
-    sound: Option<Entity>,
+    sounds: Vec<Entity>,
     power_age: f32,
     expiry: Option<f32>,
     bump_inside: bool,
@@ -84,7 +84,7 @@ impl PerkMachine {
             perk,
             powered: None,
             visual: None,
-            sound: None,
+            sounds: Vec::new(),
             power_age: 0.,
             expiry: None,
             bump_inside: false,
@@ -205,12 +205,14 @@ pub(super) fn update(
                 }
             }
         }
-        if machine.powered != Some(powered) {
+        if (!powered || exhausted) && !machine.sounds.is_empty() {
+            for sound in machine.sounds.drain(..) {
+                commands.entity(sound).try_despawn();
+            }
+        }
+        if !exhausted && machine.powered != Some(powered) {
             if let Some(visual) = machine.visual.take() {
                 commands.entity(visual).try_despawn();
-            }
-            if let Some(sound) = machine.sound.take() {
-                commands.entity(sound).try_despawn();
             }
             machine.vibration = None;
             let presentation = if powered {
@@ -241,16 +243,20 @@ pub(super) fn update(
             }
             if powered {
                 machine.vibration = Some(Vibration::new(Vec3::Z, 0.3, 0.4, 3., pose.rotation));
-                crate::audio::emit(
-                    &mut commands,
-                    "zmb_perks_power_on",
-                    crate::audio::SoundSource::attached(machine.visual.unwrap_or(entity)),
-                );
-                machine.sound = Some(crate::audio::emit_loop(
+                let source = crate::audio::SoundSource::attached(machine.visual.unwrap_or(entity));
+                crate::audio::emit(&mut commands, "zmb_perks_power_on", source);
+                machine.sounds.push(crate::audio::emit_loop(
                     &mut commands,
                     "zmb_perks_machine_loop",
-                    crate::audio::SoundSource::attached(machine.visual.unwrap_or(entity)),
+                    source,
                 ));
+                if let Some(native) = super::music(&perk.id) {
+                    machine.sounds.push(crate::audio::emit_loop(
+                        &mut commands,
+                        format!("mus_perks_{native}_jingle"),
+                        source,
+                    ));
+                }
             }
             machine.powered = Some(powered);
             machine.power_age = 0.;
@@ -258,6 +264,7 @@ pub(super) fn update(
         let previous_age = machine.power_age;
         machine.power_age += time.delta_secs();
         if powered
+            && !exhausted
             && previous_age < 3.
             && machine.power_age >= 3.
             && let Some(visual) = machine.visual
@@ -308,9 +315,6 @@ pub(super) fn update(
                 );
                 if let Some(visual) = machine.visual.take() {
                     commands.entity(visual).try_despawn();
-                }
-                if let Some(sound) = machine.sound.take() {
-                    commands.entity(sound).try_despawn();
                 }
                 commands.entity(entity).insert(ColliderDisabled);
             }

@@ -1158,8 +1158,7 @@ fn world(
         .iter()
         .filter(|p| perks.owned.contains(&p.id) && !state.perks.contains(&p.id))
     {
-        let native = perk_music(&perk.id.0);
-        if let Some(native) = native {
+        if let Some(native) = crate::perks::music(&perk.id) {
             emit(&mut commands, "evt_belch", SoundSource::attached(player));
             emit(
                 &mut commands,
@@ -1180,30 +1179,6 @@ fn world(
         }
     }
     state.perks = perks.owned.clone();
-    for placement in &game.content.placements {
-        if placement.definition.0 == "perk.quick_revive"
-            && perks.solo_purchases >= game.solo_revive.maximum_purchases
-            && !perks.owned.contains(&game.solo_revive.perk)
-        {
-            continue;
-        }
-        if !game
-            .content
-            .perks
-            .iter()
-            .any(|p| p.id.0 == placement.definition.0)
-        {
-            continue;
-        }
-        let Some(native) = perk_music(&placement.definition.0) else {
-            continue;
-        };
-        let p = Vec3::from_array(placement.position);
-        wanted.insert(
-            placement.id.0.clone(),
-            (format!("mus_perks_{native}_jingle"), SoundSource::World(p)),
-        );
-    }
     if let Some(index) = portals.gramophone
         && let Some((entity, _)) = targets.iter().find(
             |(_, target)| matches!(target, crate::portals::Target::Gramophone(i) if *i == index),
@@ -1282,20 +1257,6 @@ fn world(
         };
         commands.entity(heartbeat).insert(control);
     }
-}
-fn perk_music(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "perk.quick_revive" => "revive",
-        "perk.juggernog" => "jugganog",
-        "perk.speed_cola" => "speed",
-        "perk.stamin_up" => "stamin",
-        "perk.mule_kick" => "mulekick",
-        "perk.double_tap" => "doubletap",
-        "perk.deadshot" => "deadshot",
-        "perk.electric_cherry" => "cherry",
-        "perk.phd_flopper" => "phdflopper",
-        _ => return None,
-    })
 }
 fn movement(
     mut commands: Commands,
