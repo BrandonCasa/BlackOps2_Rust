@@ -21,6 +21,11 @@ pub(super) struct Plugin;
 impl bevy::app::Plugin for Plugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Town>()
+            .add_observer(
+                |removed: On<Remove<Barricade>>, mut nav: ResMut<Navigation>| {
+                    nav.connect_paths(removed.entity);
+                },
+            )
             .add_systems(
                 OnEnter(GameState::StartingSession),
                 setup.in_set(SessionSetup::Player),
@@ -303,6 +308,7 @@ impl Sloth {
 
 fn setup(
     mut commands: Commands,
+    mut nav: ResMut<Navigation>,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
     mut town: ResMut<Town>,
@@ -443,28 +449,36 @@ fn setup(
         } else {
             Volume::new(site)
         };
-        commands.spawn((
-            SessionEntity,
-            Barricade {
-                target: target.into(),
-                pieces,
-                zone: if fountain {
-                    "fountain"
-                } else {
-                    site.get("script_location")
-                }
-                .into(),
-                flag: if fountain {
-                    "courtyard_fountain_open"
-                } else {
-                    site.get("script_flag")
-                }
-                .into(),
-                inward: site.pose.rotation * Vec3::NEG_X,
-                volume,
-                blast: site.get("script_int").parse().ok(),
-            },
-        ));
+        let barrier = commands
+            .spawn((
+                SessionEntity,
+                Barricade {
+                    target: target.into(),
+                    pieces,
+                    zone: if fountain {
+                        "fountain"
+                    } else {
+                        site.get("script_location")
+                    }
+                    .into(),
+                    flag: if fountain {
+                        "courtyard_fountain_open"
+                    } else {
+                        site.get("script_flag")
+                    }
+                    .into(),
+                    inward: site.pose.rotation * Vec3::NEG_X,
+                    volume,
+                    blast: site.get("script_int").parse().ok(),
+                },
+            ))
+            .id();
+        nav.block_clips(
+            barrier,
+            sites(&game, target)
+                .filter(|s| s.get("script_noteworthy") == "clip")
+                .filter_map(|s| Some((&s.pose, s.collider.as_ref()?))),
+        );
     }
 }
 

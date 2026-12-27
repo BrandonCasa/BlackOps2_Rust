@@ -439,7 +439,10 @@ impl Plugin for AccessPlugin {
             .init_resource::<DoorEvidence>()
             .add_systems(
                 OnEnter(GameState::StartingSession),
-                (assemble, crate::maps::doors::assemble)
+                (
+                    assemble.before(crate::navigation::reset),
+                    crate::maps::doors::assemble,
+                )
                     .in_set(crate::session::SessionSetup::World),
             )
             .add_systems(

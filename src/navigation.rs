@@ -267,6 +267,54 @@ impl Navigation {
         self.revision = self.revision.wrapping_add(1);
     }
 
+    // Victis path data does not carry the connection IDs of doors and
+    // breakable clips. Test the space a walker needs, including links whose
+    // endpoints both lie outside the closed brush.
+    fn paths_through(&self, pose: &Transform, shape: &Collider) -> Vec<(usize, usize)> {
+        const RADIUS: f32 = 15. * 0.0254;
+        let bounds = shape.aabb(pose.translation, pose.rotation, 0.);
+        let offset = Vec3::Y * (33. * 0.0254);
+        let low = bounds.min - Vec3::splat(RADIUS) - offset;
+        let high = bounds.max + Vec3::splat(RADIUS) - offset;
+        let mut blocked = Vec::new();
+        for (from, edges) in self.edges.iter().enumerate() {
+            let a = self.nodes[from].point;
+            for (slot, edge) in edges.iter().enumerate() {
+                let b = self.nodes[edge.to].point;
+                if a.max(b).cmplt(low).any() || a.min(b).cmpgt(high).any() {
+                    continue;
+                }
+                let path = Collider::capsule_endpoints(RADIUS, Vec3::ZERO, b - a);
+                if avian3d::collision::collider::contact_query::intersection_test(
+                    shape,
+                    pose.translation,
+                    pose.rotation,
+                    &path,
+                    a + offset,
+                    Quat::IDENTITY,
+                )
+                .unwrap_or(false)
+                {
+                    blocked.push((from, slot));
+                }
+            }
+        }
+        blocked
+    }
+
+    pub(crate) fn block_clips<'a>(
+        &mut self,
+        owner: Entity,
+        clips: impl Iterator<Item = (&'a Transform, &'a Collider)>,
+    ) {
+        let blocked: Vec<_> = clips
+            .flat_map(|(pose, shape)| self.paths_through(pose, shape))
+            .collect();
+        if !blocked.is_empty() {
+            self.replace_blocked_paths(owner, Some(blocked));
+        }
+    }
+
     fn replace_blocked_paths(&mut self, owner: Entity, blocked: Option<Vec<(usize, usize)>>) {
         if self.blocked_paths.get(&owner) == blocked.as_ref() {
             return;
@@ -1093,10 +1141,12 @@ impl Plugin for NavigationPlugin {
             );
     }
 }
-fn reset(
+
+pub(crate) fn reset(
     mut nav: ResMut<Navigation>,
     definition: Res<GameDefinition>,
     players: Query<(), With<Player>>,
+    doors: Query<(&crate::access::DoorBlocker, &Transform, &Collider)>,
 ) {
     if !players.is_empty() {
         return;
@@ -1203,6 +1253,17 @@ fn reset(
                 leapers: leaper.is_some_and(supports),
             }),
         });
+    }
+    // Origins already supplies its own authored door links.
+    if definition.map != crate::maps::MapId::Origins {
+        for (door, pose, shape) in &doors {
+            for (from, slot) in nav.paths_through(pose, shape) {
+                let blockers = &mut nav.edges[from][slot].blockers;
+                if !blockers.contains(&door.0) {
+                    blockers.push(door.0.clone());
+                }
+            }
+        }
     }
     nav.spawns = definition
         .access
@@ -1318,8 +1379,18 @@ fn chamber_paths_reopen_only_when_all_blockers_are_gone() {
             nav.refresh_chamber(&query, &walls);
             assert!(!nav.direct_allowed(start, end, &access));
             let slot = nav.edges[1539].iter().position(|e| e.to == 1540).unwrap();
+            let clip = Collider::compound(vec![(
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Collider::cuboid(0.25, 3., 3.),
+            )]);
+            let pose = Transform::from_translation((start + end) * 0.5);
+            let paths = nav.paths_through(&pose, &clip);
+            assert!(paths.contains(&(1539, slot)));
+            let overhead = pose.with_translation(pose.translation + Vec3::Y * 4.);
+            assert!(!nav.paths_through(&overhead, &clip).contains(&(1539, slot)));
             for owner in owners {
-                nav.replace_blocked_paths(owner, Some(vec![(1539, slot)]));
+                nav.replace_blocked_paths(owner, Some(paths.clone()));
             }
             nav.refresh_chamber(&query, &HashSet::new());
             assert!(!nav.direct_allowed(start, end, &access));
