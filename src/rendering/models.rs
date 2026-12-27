@@ -568,6 +568,7 @@ impl LoadedModels {
                             surface.tri_count * 3,
                             material.id(),
                             state.alpha_cutoff,
+                            definition.technique_set(),
                         );
                     }
                     rays.finish()

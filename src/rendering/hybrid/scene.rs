@@ -83,6 +83,7 @@ impl Mesh {
         index_count: u32,
         material: AssetId<NativeModelMaterial>,
         alpha_cutoff: u8,
+        technique: &str,
     ) {
         if index_count > 0 {
             let uvs = packed_model_uvs(
@@ -91,6 +92,7 @@ impl Mesh {
                 vertex_offset,
                 first_index,
                 index_count,
+                technique,
             );
             self.surfaces.push(Surface {
                 first_vertex: (vertex_offset / 32) as u32,
@@ -268,7 +270,12 @@ pub(super) fn packed_model_uvs(
     vertex_offset: u64,
     first_index: u32,
     index_count: u32,
+    technique: &str,
 ) -> Vec<u32> {
+    // Flag vertex shaders use alpha for wind displacement, then test only
+    // texture opacity. Pinned edges should cast the same shadow as loose ones.
+    let wind =
+        technique.starts_with("mc_lit_sm_flag_") || technique.starts_with("mlv_lit_sm_flag_");
     let first = first_index as usize * 2;
     let end = first + index_count as usize * 2;
     let mut words = Vec::with_capacity(index_count as usize / 3 * 4);
@@ -278,7 +285,7 @@ pub(super) fn packed_model_uvs(
             let vertex = u16::from_le_bytes([pair[0], pair[1]]) as usize;
             let offset = vertex_offset as usize + vertex * 32;
             words.push(packed_uv(vertices, offset));
-            alpha[i] = vertices[offset + 19];
+            alpha[i] = if wind { 255 } else { vertices[offset + 19] };
         }
         words.push(u32::from_le_bytes(alpha));
     }
@@ -804,6 +811,23 @@ pub(super) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flag_wind_weights_do_not_punch_holes_in_ray_coverage() {
+        let mut vertices = [0u8; 96];
+        for (i, alpha) in [0, 127, 255].into_iter().enumerate() {
+            vertices[i * 32 + 19] = alpha;
+            vertices[i * 32 + 20] = i as u8;
+        }
+        let pack = |technique| packed_model_uvs(&vertices, &[2, 0, 0, 0, 1, 0], 0, 0, 3, technique);
+        assert_eq!(pack("mc_lit_sm_t0c0n0s0_47jq982j"), [2, 0, 1, 0x007f00ff]);
+        for family in [
+            "mc_lit_sm_flag_t0c0n0s0_wee47w07",
+            "mlv_lit_sm_flag_t0c0n0s0_3q9852e4",
+        ] {
+            assert_eq!(pack(family), [2, 0, 1, 0x00ffffff]);
+        }
+    }
 
     fn source(slot: usize, pose: Option<[f32; 12]>) -> SurfaceEdit {
         SurfaceEdit {
