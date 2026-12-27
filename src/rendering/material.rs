@@ -239,6 +239,7 @@ impl MaterialDefinition {
         {
             return Err(format!("Invalid native shader layout for {family}"));
         }
+        layout.bind_layers(family);
         let slot = if self.camera_region.starts_with("emissive") {
             3
         } else {
