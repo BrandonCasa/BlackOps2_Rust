@@ -135,7 +135,7 @@ pub(super) fn update(
     mut navigation: ResMut<crate::navigation::Navigation>,
     mut machines: Query<(
         Entity,
-        &Usable,
+        Option<&Usable>,
         &Transform,
         &Collider,
         Option<&ColliderAabb>,
@@ -178,9 +178,6 @@ pub(super) fn update(
         else {
             continue;
         };
-        if machine.expiry.is_some_and(|elapsed| elapsed >= 5.) {
-            continue;
-        }
         if !machine.paths_disconnected {
             if let Some(radius) = perk.path_bounds_radius {
                 if bounds.is_some_and(|b| b.min.is_finite() && b.max.is_finite()) {
@@ -201,11 +198,13 @@ pub(super) fn update(
             && power
                 .as_ref()
                 .is_none_or(|power| power.perk_online(&machine.perk, pose.translation));
-        let exhausted = machine.perk == game.solo_revive.perk
-            && inventory.solo_purchases >= game.solo_revive.maximum_purchases;
-        if exhausted && machine.expiry.is_none() {
+        if machine.expiry.is_none()
+            && machine.perk == game.solo_revive.perk
+            && inventory.solo_purchases >= game.solo_revive.maximum_purchases
+        {
             machine.expiry = Some(0.);
-            if let Some(id) = &usable.source.source_trigger {
+            commands.entity(entity).remove::<Usable>();
+            if let Some(id) = usable.and_then(|u| u.source.source_trigger.as_ref()) {
                 for (_, native, _, _, mut state) in &mut triggers {
                     if native.0 == *id {
                         state.enabled = false;
@@ -213,6 +212,7 @@ pub(super) fn update(
                 }
             }
         }
+        let exhausted = machine.expiry.is_some();
         if (!powered || exhausted) && !machine.sounds.is_empty() {
             for sound in machine.sounds.drain(..) {
                 commands.entity(sound).try_despawn();
@@ -308,9 +308,8 @@ pub(super) fn update(
                     crate::audio::SoundSource::World(pose.translation),
                 );
             }
-            if previous < 5. && elapsed >= 5. {
+            if elapsed >= 5. {
                 navigation.connect_paths(entity);
-                machine.paths_disconnected = false;
                 crate::native_fx::emit(
                     &mut commands,
                     "misc/fx_zombie_couch_effect",
@@ -324,7 +323,11 @@ pub(super) fn update(
                 if let Some(visual) = machine.visual.take() {
                     commands.entity(visual).try_despawn();
                 }
-                commands.entity(entity).insert(ColliderDisabled);
+                commands
+                    .entity(entity)
+                    .insert(ColliderDisabled)
+                    .remove::<PerkMachine>();
+                continue;
             }
         }
         if let Some(vibration) = machine.vibration.as_mut() {
