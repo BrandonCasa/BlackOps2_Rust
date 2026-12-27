@@ -12,6 +12,7 @@ pub(super) struct Driver {
     pub skip: bool,
     anger: Option<(Reaction, f32)>,
     pub cooldown: f32,
+    speech: Option<Entity>,
     line: &'static str,
     arrivals: BTreeMap<&'static str, u8>,
     power_down: bool,
@@ -78,6 +79,7 @@ pub(super) fn spawn(
         skip: false,
         anger: None,
         cooldown: 0.,
+        speech: None,
         line: "idle",
         arrivals: default(),
         power_down: false,
@@ -109,7 +111,13 @@ impl Driver {
             .is_some_and(|(state, _)| state != Reaction::Spark)
     }
     pub(super) fn line(&mut self, commands: &mut Commands, text: &str, index: u32) {
-        if self.power_down {
+        // A door line can outlast the turn-back animation by several seconds.
+        if self.power_down
+            || self.cooldown > 0.
+            || self
+                .speech
+                .is_some_and(|voice| commands.get_entity(voice).is_ok())
+        {
             return;
         }
         let (line, seconds) = match text {
@@ -129,11 +137,11 @@ impl Driver {
         };
         self.cooldown = seconds;
         self.line = line;
-        audio::emit(
+        self.speech = Some(audio::emit(
             commands,
             format!("vox_bus_{text}_{index}"),
             SoundSource::attached(self.head),
-        );
+        ));
     }
     pub(super) fn arrival(&mut self, commands: &mut Commands, area: &'static str) {
         let visit = self.arrivals.entry(area).or_default();

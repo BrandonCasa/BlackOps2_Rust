@@ -11,14 +11,14 @@ use super::{
     model_lighting::ModelLightingAtlas,
     native::{
         NativeOrderedDraw, NativeOrderedDraws, NativeWorldGeometry, NativeWorldObject,
-        NativeWorldPass, NativeWorldScene, NativeWorldState, PreparedNativeGeometry,
+        NativeWorldPass, NativeWorldScene, NativeWorldState, OpaqueBins, PreparedNativeGeometry,
     },
 };
 use bevy::render::uniform::DynamicUniformIndex;
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
     camera::visibility::{self, RenderLayers, VisibilityClass},
-    core_pipeline::core_3d::{Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey},
+    core_pipeline::core_3d::Opaque3d,
     diagnostic::FrameCount,
     ecs::{
         query::ROQueryItem,
@@ -33,14 +33,12 @@ use bevy::{
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
-        mesh::allocator::MeshSlabs,
         render_asset::{
             AssetExtractionError, PrepareAssetError, RenderAsset, RenderAssetPlugin, RenderAssets,
         },
         render_phase::{
-            AddRenderCommand, BinnedRenderPhaseType, DrawFunctions, InputUniformIndex, PhaseItem,
-            RenderCommand, RenderCommandResult, SetItemPipeline, TrackedRenderPass,
-            ViewBinnedRenderPhases,
+            AddRenderCommand, DrawFunctions, PhaseItem, RenderCommand, RenderCommandResult,
+            SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
         },
         render_resource::{
             binding_types::{sampler, texture_2d, texture_3d, texture_cube, uniform_buffer},
@@ -215,7 +213,7 @@ pub(crate) enum SourceCharacterProgram {
     Glass,
     Fritz { cutout: bool },
     Hair,
-    SkinCutout,
+    Skin { cutout: bool },
     ClothEmissive,
     SkinEmissive,
     RevealEmissive { cutout: bool },
@@ -225,9 +223,9 @@ impl SourceCharacterProgram {
     fn extra_textures(self) -> usize {
         match self {
             Self::Ember | Self::Fritz { .. } => 3,
-            Self::Glass | Self::Hair | Self::SkinCutout => 0,
-            Self::ClothEmissive | Self::SkinEmissive => 1,
-            Self::RevealEmissive { .. } => 2,
+            Self::Glass | Self::Hair => 0,
+            Self::ClothEmissive | Self::Skin { .. } => 1,
+            Self::SkinEmissive | Self::RevealEmissive { .. } => 2,
         }
     }
 }
@@ -431,7 +429,7 @@ pub(crate) enum NativeModelMaterial {
         base: NativeModelTextures,
         specular: (Handle<Image>, SamplerDescriptor<'static>),
         emission: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
-        temporal: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        mask: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
         reveal: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
         constants: NativeSourceCharacterConstants,
     },
@@ -621,11 +619,10 @@ pub(crate) enum NativeModelMaterial {
         specular_sampler: SamplerDescriptor<'static>,
         controls: Vec4,
     },
-    Character {
+    Cloth {
         base: NativeModelTextures,
         specular_map: Handle<Image>,
         specular_sampler: SamplerDescriptor<'static>,
-        skin_controls: Option<Vec4>,
     },
     ClothReveal {
         base: NativeModelTextures,
@@ -684,24 +681,27 @@ impl NativeModelMaterial {
                 base,
                 specular,
                 emission,
-                temporal,
+                mask,
                 reveal,
                 ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, &base.color_map, &base.color_sampler)),
-                Some((4, &specular.0, &specular.1)),
-                emission
-                    .as_ref()
-                    .map(|(image, sampler)| (6, image, sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                temporal
-                    .as_ref()
-                    .map(|(image, sampler)| (10, image, sampler)),
-                reveal.as_ref().map(|(image, sampler)| (27, image, sampler)),
-                None,
-                None,
-            ],
+            } => {
+                let mut layers = [emission, mask, reveal]
+                    .into_iter()
+                    .flatten()
+                    .zip([6, 10, 27])
+                    .map(|((image, sampler), index)| (index, image, sampler));
+                [
+                    Some((0, &base.normal_map, &base.normal_sampler)),
+                    Some((2, &base.color_map, &base.color_sampler)),
+                    Some((4, &specular.0, &specular.1)),
+                    layers.next(),
+                    Some((8, &base.reflection_probe, &base.reflection_sampler)),
+                    layers.next(),
+                    layers.next(),
+                    None,
+                    None,
+                ]
+            }
             Self::SourceLit {
                 color,
                 normal,
@@ -1117,11 +1117,10 @@ impl NativeModelMaterial {
                 None,
                 None,
             ],
-            Self::Character {
+            Self::Cloth {
                 base,
                 specular_map,
                 specular_sampler,
-                ..
             }
             | Self::TransparentPhong {
                 base,
@@ -1233,9 +1232,7 @@ impl NativeModelMaterial {
             },
             Self::Flicker { .. } => NativeModelFamily::Flicker,
             Self::ClanTag { .. } => NativeModelFamily::ClanTag,
-            Self::Character { skin_controls, .. } => NativeModelFamily::Character {
-                skin: skin_controls.is_some(),
-            },
+            Self::Cloth { .. } => NativeModelFamily::Cloth,
             Self::TransparentPhong { player_icon, .. } => NativeModelFamily::TransparentPhong {
                 player_icon: *player_icon,
             },
@@ -1305,9 +1302,7 @@ enum NativeModelFamily {
     },
     Flicker,
     ClanTag,
-    Character {
-        skin: bool,
-    },
+    Cloth,
     TransparentPhong {
         player_icon: bool,
     },
@@ -1332,7 +1327,10 @@ impl NativeModelFamily {
             Self::SourceCharacter(SourceCharacterProgram::Ember) => "fragment_source_ember",
             Self::SourceCharacter(SourceCharacterProgram::Glass) => "fragment_source_glass",
             Self::SourceCharacter(SourceCharacterProgram::Hair) => "fragment_source_hair",
-            Self::SourceCharacter(SourceCharacterProgram::SkinCutout) => {
+            Self::SourceCharacter(SourceCharacterProgram::Skin { cutout: false }) => {
+                "fragment_skin"
+            }
+            Self::SourceCharacter(SourceCharacterProgram::Skin { cutout: true }) => {
                 "fragment_source_skin_cutout"
             }
             Self::SourceCharacter(SourceCharacterProgram::ClothEmissive) => {
@@ -1469,8 +1467,7 @@ impl NativeModelFamily {
             Self::Flicker => "fragment_flicker",
             Self::ClothReveal(false) => "fragment_cloth_reveal",
             Self::ClothReveal(true) => "fragment_cloth_reveal_cutout",
-            Self::Character { skin: false } => "fragment_cloth",
-            Self::Character { skin: true } => "fragment_skin",
+            Self::Cloth => "fragment_cloth",
             Self::TransparentPhong { player_icon: false } => "fragment_viewmodel_transparent",
             Self::TransparentPhong { player_icon: true } => "fragment_player_icon",
             Self::ZombieEyes => "fragment_eyes",
@@ -1555,7 +1552,7 @@ impl NativeModelFamily {
                 | Self::Feather3Layer
                 | Self::FourLayers { .. }
                 | Self::Camo3Layer
-                | Self::Character { .. }
+                | Self::Cloth
                 | Self::ClothReveal(_)
                 | Self::ClanTag
                 | Self::TransparentPhong { .. }
@@ -1605,7 +1602,7 @@ impl NativeModelFamily {
                     program: EmissiveProgram::ScriptedGlow | EmissiveProgram::ScriptMulti { .. },
                     ..
                 }
-                | Self::Character { .. }
+                | Self::Cloth
                 | Self::ClothReveal(_)
                 | Self::ZombieEyes
                 | Self::Flicker
@@ -2821,9 +2818,8 @@ impl ModelPipeline {
             NativeModelFamily::ClanTag => &self.clan_tag_layout,
             NativeModelFamily::Flicker => &self.flicker_layout,
             NativeModelFamily::ClothReveal(_) => &self.cloth_reveal_layout,
-            NativeModelFamily::Character { skin: false } => &self.cloth_material_layout,
-            NativeModelFamily::Character { skin: true }
-            | NativeModelFamily::TransparentPhong { .. } => &self.phong_controls_layout,
+            NativeModelFamily::Cloth => &self.cloth_material_layout,
+            NativeModelFamily::TransparentPhong { .. } => &self.phong_controls_layout,
             NativeModelFamily::ZombieEyes => &self.geometric_material_layout,
         }
     }
@@ -3322,11 +3318,7 @@ impl RenderAsset for PreparedModelMaterial {
             uniform.write_buffer(device, queue);
         }
         let mut phong_controls_uniform = match &source {
-            NativeModelMaterial::Character {
-                skin_controls: Some(controls),
-                ..
-            }
-            | NativeModelMaterial::TransparentPhong { controls, .. } => {
+            NativeModelMaterial::TransparentPhong { controls, .. } => {
                 Some(UniformBuffer::from(*controls))
             }
             _ => None,
@@ -3612,19 +3604,37 @@ impl RenderAsset for PreparedModelMaterial {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ModelSceneOffsets {
+    normal: u32,
+    without_sun: u32,
+}
+
+impl NativeModelScene {
+    fn upload(mut self, scenes: &mut DynamicUniformBuffer<Self>) -> ModelSceneOffsets {
+        let normal = scenes.push(&self);
+        self.world.sun_diffuse = Vec4::ZERO;
+        let without_sun = scenes.push(&self);
+        ModelSceneOffsets {
+            normal,
+            without_sun,
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 struct ModelUniforms {
     scenes: DynamicUniformBuffer<NativeModelScene>,
-    weapon_scene: Option<u32>,
+    weapon_scene: Option<ModelSceneOffsets>,
     weapon_draws: Vec<(Entity, CachedRenderPipelineId)>,
     scripted_scenes: DynamicUniformBuffer<NativeModelScriptedScene>,
     objects: DynamicUniformBuffer<NativeModelObject>,
     scripts: DynamicUniformBuffer<NativeModelScriptInputs>,
     draw_matrices: DynamicUniformBuffer<NativeModelDrawMatrices>,
     draw_matrix_offsets: HashMap<(RetainedViewEntity, MainEntity), u32>,
-    scene_offsets: HashMap<RetainedViewEntity, [u32; 2]>,
+    scene_offsets: HashMap<RetainedViewEntity, [ModelSceneOffsets; 2]>,
     scripted_scene_offsets: HashMap<RetainedViewEntity, u32>,
-    object_offsets: HashMap<(MainEntity, bool), u32>,
+    object_offsets: HashMap<(MainEntity, bool), (u32, bool)>,
     script_offsets: HashMap<MainEntity, u32>,
 }
 
@@ -3979,19 +3989,10 @@ fn queue_models(
     script_owners: Res<ModelScriptOwners>,
     weapon_owners: Res<NativeWeaponOwners>,
     mut uniforms: ResMut<ModelUniforms>,
-    mut queued: Local<HashMap<RetainedViewEntity, Vec<MainEntity>>>,
+    mut queued: Local<HashMap<RetainedViewEntity, OpaqueBins>>,
     mut ordered: ResMut<NativeOrderedDraws>,
 ) {
     let (mut motion, geometries, animated, skins, origins, lights) = geometry_inputs;
-    queued.retain(|view, entities| {
-        let Some(phase) = phases.get_mut(view) else {
-            return false;
-        };
-        for entity in entities.drain(..) {
-            phase.remove(entity);
-        }
-        true
-    });
     uniforms.scenes.clear();
     uniforms.weapon_scene = None;
     uniforms.weapon_draws.clear();
@@ -4037,7 +4038,7 @@ fn queue_models(
                 target_size.y.recip(),
             ),
         };
-        let scene_offsets = scenes.map(|world| uniforms.scenes.push(&model_scene(world)));
+        let scene_offsets = scenes.map(|world| model_scene(world).upload(&mut uniforms.scenes));
         let upscale = resolution.is_some_and(|res| res.0.cmplt(size).any());
         uniforms
             .scene_offsets
@@ -4159,7 +4160,9 @@ fn queue_models(
                     reflection_lighting_sh2: source_object.reflection_lighting_sh2,
                     primary,
                 });
-                uniforms.object_offsets.insert(object_key, offset);
+                uniforms
+                    .object_offsets
+                    .insert(object_key, (offset, primary[0].w > 0.0));
             }
             if material.family.draw_matrices()
                 && !uniforms
@@ -4217,7 +4220,7 @@ fn queue_models(
                         texture_mip_scale: 1.,
                         ..*scene
                     };
-                    uniforms.weapon_scene = Some(uniforms.scenes.push(&model_scene(world)));
+                    uniforms.weapon_scene = Some(model_scene(world).upload(&mut uniforms.scenes));
                 }
                 let material_pass = variants.specialize(
                     &cache,
@@ -4278,24 +4281,16 @@ fn queue_models(
                     });
                 continue;
             }
-            phase.add(
-                Opaque3dBatchSetKey {
-                    pipeline,
-                    draw_function,
-                    material_bind_group_index: None,
-                    slabs: MeshSlabs::default(),
-                    lightmap_slab: None,
-                },
-                Opaque3dBinKey {
-                    asset_id: surface.geometry.asset_id(),
-                },
+            queued.queue(
+                phase,
                 (entity, main_entity),
-                InputUniformIndex::default(),
-                BinnedRenderPhaseType::NonMesh,
+                pipeline,
+                draw_function,
+                surface.geometry.asset_id(),
             );
-            queued.push(main_entity);
         }
     }
+    OpaqueBins::sweep(&mut queued, &mut phases);
     for draws in ordered.0.values_mut() {
         draws.sort_unstable_by_key(|draw| draw.sort_key);
     }
@@ -4420,7 +4415,7 @@ fn draw_model<'w>(
         &'w PreparedEffectView,
         &'w DynamicUniformIndex<NativeFxFrame>,
     )>,
-    scene_override: Option<u32>,
+    scene_override: Option<ModelSceneOffsets>,
     pass: &mut TrackedRenderPass<'w>,
 ) -> RenderCommandResult {
     let Some(material) = materials.get(surface.material) else {
@@ -4431,7 +4426,7 @@ fn draw_model<'w>(
         Some((_, object)),
         Some((vertices, indices, vertex_offset, true)),
         Some(scene_offsets),
-        Some(&object_offset),
+        Some(&(object_offset, local_light)),
     ) = (
         &groups.scene,
         &groups.object,
@@ -4446,7 +4441,17 @@ fn draw_model<'w>(
     else {
         return RenderCommandResult::Skip;
     };
-    let scene_offset = scene_override.unwrap_or(scene_offsets[usize::from(surface.viewmodel)]);
+    // Translated lit shaders inline the sun before applying the primary lamp.
+    // The same visibility channel belongs to one light, including on old exports.
+    let offsets = scene_override.unwrap_or(scene_offsets[usize::from(surface.viewmodel)]);
+    let scene_offset = if matches!(material.family, NativeModelFamily::Map(layout) if layout.lighting)
+        && (local_light
+            || (super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent))
+    {
+        offsets.without_sun
+    } else {
+        offsets.normal
+    };
     if material.family == NativeModelFamily::ProjectedDecal {
         let Some((depth, frame)) = depth else {
             return RenderCommandResult::Skip;
@@ -4583,7 +4588,7 @@ impl ModelOrderedRenderer<'_, '_> {
             &'a PreparedEffectView,
             &'a DynamicUniformIndex<NativeFxFrame>,
         )>,
-        scene_override: Option<u32>,
+        scene_override: Option<ModelSceneOffsets>,
         pass: &mut TrackedRenderPass<'a>,
     ) {
         if let Ok(surface) = self.surfaces.get(entity) {

@@ -61,6 +61,7 @@ fn button(click: Click, tab: i32, node: Node) -> impl Bundle {
 pub(super) fn spawn(
     commands: &mut Commands,
     camera: Entity,
+    map: crate::maps::MapId,
     category: Category,
     rows: Vec<(String, Action)>,
     face: &Handle<Font>,
@@ -104,7 +105,7 @@ pub(super) fn spawn(
         ChildOf(panel),
         strip(),
         children![
-            text("ORIGINS", 31., AMBER, face),
+            text(map.title().to_uppercase(), 31., AMBER, face),
             text("CHEAT MENU", 31., Color::WHITE, face),
             (
                 Summary,
@@ -259,7 +260,7 @@ pub(super) fn spawn(
     for (index, (label, action)) in rows.into_iter().enumerate() {
         let detail = match &action {
             Action::Weapon(id) => id.strip_prefix("weapon.").unwrap_or(id),
-            Action::Spawn(tools::Spawn::Enemy(_)) => "Enemy",
+            Action::Spawn(tools::Spawn::Enemy { .. }) => "Enemy",
             Action::Spawn(tools::Spawn::Powerup(_)) => "Power-up",
             Action::Spawn(tools::Spawn::MysteryBox) => "Station",
             _ => "",
@@ -267,7 +268,9 @@ pub(super) fn spawn(
         let detail = detail.to_owned();
         let id = match &action {
             Action::Weapon(id) => id.as_str(),
-            Action::Spawn(spawn) => spawn.label(),
+            Action::Spawn(tools::Spawn::Enemy { id, .. } | tools::Spawn::Powerup(id)) => {
+                id.as_str()
+            }
             _ => "",
         };
         let click = Click::Action(action.clone());

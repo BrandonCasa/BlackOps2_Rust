@@ -18,10 +18,12 @@ use avian3d::prelude::{Collider, ColliderDisabled, CollisionLayers, LayerMask, S
 
 mod achievements;
 mod avogadro;
+pub(crate) use avogadro::summon_avogadro;
 mod bus;
 mod dialogue;
 mod doors;
 mod fog;
+pub(crate) use fog::spawn_denizen;
 mod inert;
 mod jet;
 mod tower;
@@ -32,6 +34,7 @@ pub(crate) use world::{ReactorGrade, WorldState as Lava};
 
 #[derive(Component)]
 pub(crate) struct DenizenAttack {
+    pub struck: bool,
     pub scratch: u8,
     pub flash: f32,
     pub progress: u8,
@@ -83,16 +86,6 @@ fn inches(x: f32, y: f32, z: f32) -> Vec3 {
 fn local(pose: &Transform, point: Vec3) -> Vec3 {
     pose.rotation.inverse() * (point - pose.translation)
 }
-fn native_angles(text: &str) -> Quat {
-    let mut values = text
-        .split_whitespace()
-        .map(|s| s.parse::<f32>().unwrap().to_radians());
-    let pitch = values.next().unwrap_or_default();
-    let yaw = values.next().unwrap_or_default();
-    let roll = values.next().unwrap_or_default();
-    Quat::from_rotation_y(yaw) * Quat::from_rotation_z(-pitch) * Quat::from_rotation_x(roll)
-}
-
 #[derive(Clone)]
 struct Volume {
     shape: Collider,

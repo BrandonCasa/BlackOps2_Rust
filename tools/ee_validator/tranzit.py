@@ -688,10 +688,10 @@ def _lava_equipment(run, *, stocked=False):
                 raise
             continue
         eye = staged["player"]["eye"]
-        # Source projectileSpeed and projectileSpeedRelativeUp are both
-        # local to the throw. The release point is 25 cm in front of the eye.
+        # The EMP leaves the eye, with projectileSpeed and projectileSpeedRelativeUp
+        # measured along the view axes and projectileSpeedUp along world up.
         time = 0.25
-        forward = 0.25 + time * 1200 * 0.0254
+        forward = time * 1200 * 0.0254
         up = time * 180 * 0.0254
         drop = 0.5 * 20.32 * time**2 - time * 2 * 0.0254
         pitch = math.asin((-1.55 - eye[1] + drop) / math.hypot(forward, up)) - math.atan2(up, forward)

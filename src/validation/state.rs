@@ -207,7 +207,7 @@ pub(super) fn snapshot(world: &mut World) -> Value {
         let head_offset=boxes.and_then(|boxes|boxes.volumes.iter().find(|v|v.region.head())).map(|v|(v.start+v.end)*0.5);
         let head=head_offset.map(|p|t.transform_point(p).to_array());
         let aim=t.transform_point(boxes.and_then(aim_point).unwrap_or(Vec3::ZERO));
-        json!({"entity":e.to_bits(),"position":t.translation.to_array(),"aim":aim.to_array(),"head":head,"head_offset":head_offset.map(|p|p.to_array()),"definition":z.definition.0,"generator":defender.map(|d|&d.generator.0),"health":h.current(),"life":format!("{:?}",h.state()),"visible":visibility.is_some_and(|v|v.get()),"emerged":z.completed_emerging(),"zone":zone.map(|z|z.0.0.clone())})
+        json!({"entity":e.to_bits(),"position":t.translation.to_array(),"aim":aim.to_array(),"head":head,"head_offset":head_offset.map(|p|p.to_array()),"definition":z.definition.0,"generator":defender.map(|d|&d.generator.0),"health":h.current(),"life":format!("{:?}",h.state()),"visible":visibility.is_some_and(|v|v.get()),"emerged":z.completed_emerging(),"action":format!("{:?}",z.action),"velocity":z.velocity.to_array(),"route":z.route_state(),"zone":zone.map(|z|z.0.0.clone())})
     }).collect();
     let mut targets:Vec<_>=world.query::<(Entity,&crate::environment::digging::DigTarget,&Transform)>().iter(world).map(|(e,target,t)|json!({"entity":e.to_bits(),"target":target,"position":t.translation.to_array()})).collect();
     targets.extend(world.query::<(Entity, &crate::generators::rewards::Reward, &Transform)>().iter(world)
@@ -332,6 +332,12 @@ pub(super) fn snapshot(world: &mut World) -> Value {
             .map(|(sound, playback)| (&sound.alias, playback.rendered_peak()))
             .collect::<Vec<_>>());
         result["firing"] = firing;
+    }
+    if let Ok(camera) = world
+        .query_filtered::<&Transform, With<crate::rendering::GameCamera>>()
+        .single(world)
+    {
+        result["camera"] = json!({"position":camera.translation.to_array(), "forward":camera.forward().to_array()});
     }
     result["ragdolls"] = ragdolls(world);
 

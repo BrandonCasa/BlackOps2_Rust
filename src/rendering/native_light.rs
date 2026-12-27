@@ -7,18 +7,11 @@ use bevy::{prelude::*, render::Extract};
 pub(super) struct FrameLights(pub Vec<[Vec4; 4]>);
 
 pub(super) fn extract_frame_lights(
-    map: Extract<Option<Res<crate::maps::MapId>>>,
     source: Extract<Option<Res<crate::native_fx::lighting::Source>>>,
     cameras: Extract<Query<&GlobalTransform, With<super::GameCamera>>>,
     mut table: ResMut<FrameLights>,
 ) {
     table.0.clear();
-    if map
-        .as_deref()
-        .is_none_or(|id| *id == crate::maps::MapId::Origins)
-    {
-        return;
-    }
     let (Some(source), Ok(camera)) = (source.as_deref(), cameras.single()) else {
         return;
     };
@@ -34,7 +27,7 @@ pub(super) fn extract_frame_lights(
     );
 }
 
-/// The Victis maps use integral degrees of signed roll (-120 through 520)
+/// The maps use integral degrees of signed roll (-120 through 520)
 /// and integer percentages of roundness. Both retain exact authored precision
 /// in one float, leaving four full floats for the asymmetric aperture axes.
 pub(super) fn projector_control(light: &super::native_water::PrimaryLightDefinition) -> f32 {
@@ -52,7 +45,7 @@ pub(super) fn projector_slot(
     }
 }
 
-/// Per-draw cb0[77..89] data for the Victis omnidirectional and spot
+/// Per-draw cb0[77..89] data for the omnidirectional and spot
 /// techniques. The shader takes camera-relative coordinates in source inches.
 pub(super) fn primary_rows(
     index: usize,

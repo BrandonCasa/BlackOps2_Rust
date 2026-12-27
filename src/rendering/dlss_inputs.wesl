@@ -10,6 +10,7 @@ struct Reprojection {
 }
 @group(0) @binding(2) var<uniform> reprojection: Reprojection;
 @group(0) @binding(3) var before_transparency: texture_2d<f32>;
+@if(!RR)
 @group(0) @binding(4) var previous_reactive: texture_2d<f32>;
 @if(HYBRID)
 @group(0) @binding(5) var traced_scene: texture_2d<f32>;
@@ -52,10 +53,10 @@ struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32
 struct Output {
     @location(0) color: vec4<f32>,
     @location(1) motion: vec2<f32>,
-    @location(2) bias: f32,
-    @location(3) reactive: f32,
-    @if(RR) @location(4) specular: vec4<f32>,
-    @if(RR) @location(5) reflected_motion: vec2<f32>,
+    @if(!RR) @location(2) bias: f32,
+    @if(!RR) @location(3) reactive: f32,
+    @if(RR) @location(2) specular: vec4<f32>,
+    @if(RR) @location(3) reflected_motion: vec2<f32>,
     @builtin(frag_depth) depth: f32,
 }
 @fragment
@@ -70,7 +71,8 @@ fn fragment(input: Input) -> Output {
     let previous = reprojection.previous_clip_from_world * world;
     let velocity = motion_vector(current, previous);
     var output: Output;
-    var opaque = textureLoad(before_transparency, pixel, 0).rgb;
+    var opaque: vec3<f32>;
+    @if(!RR) { opaque = textureLoad(before_transparency, pixel, 0).rgb; }
     var specular_distance = 0.0;
     @if(HYBRID) {
         let traced = textureLoad(traced_scene, pixel, 0);
@@ -92,7 +94,7 @@ fn fragment(input: Input) -> Output {
             @if(HYBRID) {
                 if specular_distance >= 0.0 {
                     let index = u32(pixel.y) * u32(reprojection.render_size.x) + u32(pixel.x);
-                    let shaded = unpack4x8unorm(history[index * 6u + 5u]).a;
+                    let shaded = unpack4x8unorm(history[index]).a;
                     let n = faceForward(normalize(material.xyz), ray, material.xyz);
                     material = vec4<f32>(n, shaded);
                 }
@@ -114,18 +116,20 @@ fn fragment(input: Input) -> Output {
             textureStore(lit_normal, pixel, material);
         }
     }
-    let difference = abs(encoded.rgb - opaque);
-    let brightness = max(max(max(encoded.r, encoded.g), encoded.b), max(max(opaque.r, opaque.g), opaque.b));
-    let reactive = clamp(max(max(difference.r, difference.g), difference.b) / max(brightness, 1.0 / 255.0), 0.0, 1.0);
-    let previous_uv = (input.position.xy + reprojection.jitter_delta.xy) / reprojection.render_size.xy - velocity;
-    var old_reactive = 0.0;
-    if reprojection.render_size.z > 0.0 && all(previous_uv >= vec2<f32>(0.0)) && all(previous_uv < vec2<f32>(1.0)) {
-        old_reactive = textureLoad(previous_reactive, vec2<i32>(previous_uv * reprojection.render_size.xy), 0).r;
-    }
     output.color = vec4<f32>(linear, encoded.a);
     output.motion = velocity;
-    output.bias = max(reactive, old_reactive);
-    output.reactive = reactive;
+    @if(!RR) {
+        let difference = abs(encoded.rgb - opaque);
+        let brightness = max(max(max(encoded.r, encoded.g), encoded.b), max(max(opaque.r, opaque.g), opaque.b));
+        let reactive = clamp(max(max(difference.r, difference.g), difference.b) / max(brightness, 1.0 / 255.0), 0.0, 1.0);
+        let previous_uv = (input.position.xy + reprojection.jitter_delta.xy) / reprojection.render_size.xy - velocity;
+        var old_reactive = 0.0;
+        if reprojection.render_size.z > 0.0 && all(previous_uv >= vec2<f32>(0.0)) && all(previous_uv < vec2<f32>(1.0)) {
+            old_reactive = textureLoad(previous_reactive, vec2<i32>(previous_uv * reprojection.render_size.xy), 0).r;
+        }
+        output.bias = max(reactive, old_reactive);
+        output.reactive = reactive;
+    }
     output.depth = z;
     return output;
 }

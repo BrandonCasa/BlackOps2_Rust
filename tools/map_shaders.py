@@ -268,8 +268,10 @@ class MapPort(dxbc.Port):
 
 def vertex_fields(vs, family):
     model = vs.model
-    extra = family.split("_")[3:] if family.startswith("lit_sm_") else []
-    transforms = sum("n" in layer for layer in extra)
+    layers = family.split("_")[2:] if family.startswith("lit_sm_") else []
+    extra = layers[1:]
+    # The first normal uses the primary tangent frame, regardless of layer order.
+    transforms = max(0, sum("n" in layer for layer in layers) - 1)
     vertex_lit = model and any(x[:2] == ("TEXCOORD", 1) for x in vs.inputs.values())
     fields = [
         (0, "position", 4), (1, "color", 4), (2, "uv", 2),

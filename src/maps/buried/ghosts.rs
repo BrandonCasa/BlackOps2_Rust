@@ -203,10 +203,10 @@ fn setup(
 fn spawn(
     commands: &mut Commands,
     game: &GameDefinition,
-    raid: &Raid,
+    health: u32,
     mut pose: Transform,
     inside: bool,
-) {
+) -> Entity {
     let enemy = game
         .content
         .enemies
@@ -214,25 +214,32 @@ fn spawn(
         .find(|e| e.family == "ghost")
         .expect("mansion ghost actor");
     pose.translation.y += CENTER;
-    commands.spawn((
-        SessionEntity,
-        Name::new("Mansion ghost"),
-        pose,
-        Visibility::Inherited,
-        Zombie::new(pose.translation, enemy.id.clone(), Gait::Run),
-        crate::enemies::body_shape(enemy, false),
-        Vitality::ordinary_actor(raid.health, raid.health).expect("ghost round health"),
-        PopulationKind::Special,
-        Ghost {
-            inside,
-            cooldown: 0.,
-            escape: 0.,
-            last: pose.translation,
-            blocked: 0.,
-            waiting: 0.,
-            dying: 0.,
-        },
-    ));
+    commands
+        .spawn((
+            SessionEntity,
+            Name::new("Mansion ghost"),
+            pose,
+            Visibility::Inherited,
+            Zombie::new(pose.translation, enemy.id.clone(), Gait::Run),
+            crate::enemies::body_shape(enemy, false),
+            Vitality::ordinary_actor(health, health).expect("ghost round health"),
+            PopulationKind::Special,
+            Ghost {
+                inside,
+                cooldown: 0.,
+                escape: 0.,
+                last: pose.translation,
+                blocked: 0.,
+                waiting: 0.,
+                dying: 0.,
+            },
+        ))
+        .id()
+}
+
+pub(crate) fn spawn_ghost(world: &mut World, game: &GameDefinition, pose: Transform) -> Entity {
+    let health = world.resource::<Raid>().health;
+    spawn(&mut world.commands(), game, health, pose, false)
 }
 
 fn appear(mut commands: Commands, spawns: Query<(Entity, &Transform), Added<Ghost>>) {
@@ -263,7 +270,10 @@ fn raid(
     mut barriers: ResMut<Barriers>,
     spatial: SpatialQuery,
     players: Query<(Entity, &Player, &Transform, &Collider, &Vitality)>,
-    actors: Query<(Entity, &Zombie, &Transform, &Vitality, Option<&Ghost>)>,
+    actors: Query<
+        (Entity, &Zombie, &Transform, &Vitality, Option<&Ghost>),
+        Without<crate::cheats::SandboxSpawn>,
+    >,
     sight: Sight,
 ) {
     if locks.rewind || time_bomb.future > 0. {
@@ -351,7 +361,7 @@ fn raid(
         if state.delay <= 0.
             && let Some(pose) = state.outside.pop_front()
         {
-            spawn(&mut commands, &game, &state, pose, false);
+            spawn(&mut commands, &game, state.health, pose, false);
             state.delay = 0.05 * (1 + session.random() % 7) as f32;
             n += 1;
         }
@@ -370,7 +380,7 @@ fn raid(
             .take(spots.len())
             .find(|p| sight.blocked(&spatial, eye, p.translation, [owner], false))
         {
-            spawn(&mut commands, &game, &state, *pose, true);
+            spawn(&mut commands, &game, state.health, *pose, true);
         }
     }
     if !state.active {
@@ -716,11 +726,17 @@ fn damage(
     mut hits: MessageReader<DamageApplied>,
     mut raid: ResMut<Raid>,
     mut mansion: ResMut<Mansion>,
-    mut actors: Query<(&mut Ghost, &Transform, &Collider, &Haunt)>,
+    mut actors: Query<(
+        &mut Ghost,
+        &Transform,
+        &Collider,
+        &Haunt,
+        Has<PopulationKind>,
+    )>,
     mut players: Query<(&mut MineInventory, &mut GrenadeInventory), With<Player>>,
 ) {
     for hit in hits.read() {
-        let Ok((mut ghost, pose, body, fx)) = actors.get_mut(hit.impact.target) else {
+        let Ok((mut ghost, pose, body, fx, counted)) = actors.get_mut(hit.impact.target) else {
             continue;
         };
         let at = hit.impact.point.unwrap_or(pose.translation);
@@ -739,7 +755,7 @@ fn damage(
         sound(&mut commands, "zmb_ai_ghost_death", pose.translation);
         ghost.dying = 20. / 30.;
         mansion.kills += 1;
-        if raid.active {
+        if counted && raid.active {
             raid.last_death = Some(
                 if mansion.pit.as_ref().is_some_and(|v| v.touches(pose, body)) {
                     mansion.pit_perk

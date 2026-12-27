@@ -40,6 +40,9 @@ impl Default for Actions {
     }
 }
 impl Actions {
+    pub(crate) fn clear_press(&mut self, action: Action) {
+        self.states[action as usize].pressed = false;
+    }
     pub(crate) fn clear_toggle(&mut self, action: Action) {
         self.states[action as usize].toggled = false;
     }

@@ -89,7 +89,7 @@ impl Plugin for TankPlugin {
                 FixedUpdate,
                 (
                     bind_triggers.before(movement),
-                    movement.before(crate::movement::platforms::sync),
+                    movement.before(crate::movement::platforms::SyncPlatforms),
                     follow_triggers.after(movement),
                     rescue.after(movement),
                 )
@@ -1032,8 +1032,17 @@ fn select_interaction(
             continue;
         };
         if let Some(score) = crate::environment::support::use_candidate(
-            entity, shape, pose, state, &spatial, [owner], mode.0,
-            search.eye, search.forward, false, game.tuning.use_radius,
+            entity,
+            shape,
+            pose,
+            state,
+            &spatial,
+            [owner],
+            mode.0,
+            search.eye,
+            search.forward,
+            crate::environment::support::UseAim::Center,
+            game.tuning.use_radius,
         ) {
             search.offer(entity, score, tank.phase != TankPhase::Ready);
         }

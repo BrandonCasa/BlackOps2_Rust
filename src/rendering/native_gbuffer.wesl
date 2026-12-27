@@ -104,6 +104,18 @@ fn primary_direction(light: array<vec4<f32>, 4>, vertex: vec3<f32>) -> PrimaryRa
     return PrimaryRay(direction, attenuation * beam);
 }
 
+fn direct_color(
+    encoded: vec4<f32>, vertex: vec3<f32>, direction: vec3<f32>, radiance: vec3<f32>, scale: f32,
+) -> vec4<f32> {
+    let cosine = saturate(dot(guide_normal, direction));
+    if cosine == 0.0 || scale == 0.0 { return encoded; }
+    let surface = guide_diffuse + primary_reflection(vertex, direction);
+    let direct = surface * radiance * (cosine * scale);
+    // LitTrans stores sqrt(opacity) and premultiplied color.
+    let linear = fma(direct, vec3<f32>(encoded.a * encoded.a), encoded.rgb * encoded.rgb);
+    return vec4<f32>(sqrt(max(linear, vec3<f32>(0.0))), encoded.a);
+}
+
 // The original lit omni / spot passes evaluate one primary light per
 // surface. The last lightmap bank (or model grid) encodes its visibility.
 // Opaque RT draws receive the same light in trace instead. Translucent
@@ -115,13 +127,8 @@ fn primary_color(
     @if(!HYBRID && !TRACED_MATERIAL) {
         if light[0].w > 0.0 && visibility * primary_visibility > 0.0 {
             let direct_light = primary_direction(light, vertex);
-            let cosine = clamp(dot(guide_normal, direct_light.direction), 0.0, 1.0);
-            let weight = cosine * direct_light.weight * visibility * primary_visibility;
-            let surface = guide_diffuse + primary_reflection(vertex, direct_light.direction);
-            let direct = surface * light[1].rgb * (weight * fog * exposure);
-            // LitTrans stores sqrt(opacity) and premultiplied color.
-            let linear = fma(direct, vec3<f32>(encoded.a * encoded.a), encoded.rgb * encoded.rgb);
-            return vec4<f32>(sqrt(max(linear, vec3<f32>(0.0))), encoded.a);
+            return direct_color(encoded, vertex, direct_light.direction, light[1].rgb * direct_light.weight,
+                visibility * primary_visibility * fog * exposure);
         }
     }
     return encoded;

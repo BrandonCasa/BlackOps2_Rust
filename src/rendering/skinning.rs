@@ -92,7 +92,7 @@ pub(crate) struct PreparedSkin {
     pub previous_pose_valid: bool,
     last_frame: Option<u32>,
     pub ready: bool,
-    matrices: StorageBuffer<Vec<Mat4>>,
+    palette_buffer: BufferId,
     group: BindGroup,
     dispatches: Vec<(u32, u32)>,
     geometry_key: (BufferId, usize),
@@ -111,20 +111,13 @@ impl PreparedSkin {
         source: &Buffer,
         blends: &Buffer,
         ranges: &[SkinRange],
-        palette: &[Mat4],
+        matrices: &RawBufferVec<Mat4>,
         vertex_count: u32,
         lod: usize,
         motion_history: bool,
     ) -> Self {
-        let matrix_count = palette.len();
+        let matrix_count = matrices.len();
         assert!(matrix_count > 0 && vertex_count > 0 && !ranges.is_empty());
-        assert!(
-            palette.iter().all(|matrix| matrix.is_finite()),
-            "native skin bone palette must be finite"
-        );
-        let mut matrices = StorageBuffer::from(palette.to_vec());
-        matrices.set_label(Some("native instance bone palette"));
-        matrices.write_buffer(device, queue);
         let vertices = device.create_buffer(&BufferDescriptor {
             label: Some("native instance skinned PACKED32"),
             size: u64::from(vertex_count) * 32,
@@ -184,26 +177,10 @@ impl PreparedSkin {
             previous_pose_valid: false,
             last_frame: None,
             ready: false,
-            matrices,
+            palette_buffer: matrices.buffer().expect("uploaded native palette").id(),
             group,
             dispatches,
         }
-    }
-
-    pub(crate) fn set_palette(
-        &mut self,
-        matrices: &[Mat4],
-        device: &RenderDevice,
-        queue: &RenderQueue,
-    ) {
-        assert_eq!(matrices.len(), self.matrices.get().len());
-        assert!(
-            matrices.iter().all(|matrix| matrix.is_finite()),
-            "native skin bone palette must be finite"
-        );
-        self.matrices.get_mut().clone_from_slice(matrices);
-        self.matrices.write_buffer(device, queue);
-        self.ready = false;
     }
 }
 
@@ -438,7 +415,9 @@ pub(crate) struct ExtractedSkin {
     pub model: AssetId<AnimatedModel>,
     pub lod: usize,
     visible: bool,
-    palette: Vec<Mat4>,
+    // A mat4x4<f32> storage array has the same column layout as Mat4.
+    // Keep one upload buffer per instance across changes of render LOD.
+    palette: RawBufferVec<Mat4>,
 }
 
 impl SyncComponent<RenderApp> for AnimatedModelInstance {
@@ -469,14 +448,19 @@ fn extract_instances(
                 extracted.lod = input.lod.unwrap_or(0);
             }
             if visible && (palette.is_changed() || became_visible) {
-                extracted.palette.clone_from(&palette.0);
+                extracted.palette.values_mut().clone_from(&palette.0);
             }
         } else {
+            let mut matrices = RawBufferVec::new(BufferUsages::STORAGE);
+            matrices.set_label(Some("native instance bone palette"));
+            if visible {
+                matrices.values_mut().clone_from(&palette.0);
+            }
             commands.entity(entity).insert(ExtractedSkin {
                 model: input.model.id(),
                 lod: input.lod.unwrap_or(0),
                 visible,
-                palette: palette.0.clone(),
+                palette: matrices,
             });
         }
     }
@@ -490,24 +474,37 @@ fn prepare_instances(
     pipeline: Res<SkinningPipeline>,
     models: Res<RenderAssets<PreparedAnimatedModel>>,
     dlss: Query<(), super::dlss::WithDlss>,
-    mut instances: Query<(Entity, Ref<ExtractedSkin>, Option<&mut PreparedSkin>)>,
+    mut instances: Query<(Entity, &mut ExtractedSkin, Option<&mut PreparedSkin>)>,
 ) {
-    for (entity, input, prepared) in &mut instances {
+    for (entity, mut input, prepared) in &mut instances {
         if !input.visible {
             continue;
         }
         let Some(model) = models.get(input.model) else {
             continue;
         };
-        let lod = &model.lods[input.lod];
-        if let Some(mut prepared) =
-            prepared.filter(|p| p.geometry_key == (model.vertices.id(), input.lod))
-        {
-            if input.is_changed() {
-                prepared.set_palette(&input.palette, &device, &queue);
-            }
+        let prepared = prepared.filter(|p| p.matches(model, input.lod));
+        if !input.is_changed() && prepared.is_some() {
+            continue;
+        }
+        assert_eq!(input.palette.len(), model.bones);
+        assert!(
+            input
+                .palette
+                .values()
+                .iter()
+                .all(|matrix| matrix.is_finite()),
+            "native skin bone palette must be finite"
+        );
+        input
+            .bypass_change_detection()
+            .palette
+            .write_buffer(&device, &queue);
+        let buffer = input.palette.buffer().expect("uploaded native palette");
+        if let Some(mut prepared) = prepared.filter(|p| p.palette_buffer == buffer.id()) {
+            prepared.ready = false;
         } else {
-            assert_eq!(input.palette.len(), model.bones);
+            let lod = &model.lods[input.lod];
             let prepared = PreparedSkin::new(
                 &device,
                 &queue,

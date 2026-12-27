@@ -85,7 +85,63 @@ impl EntityRecord {
 #[derive(Deserialize)]
 struct ClipMap {
     cmodels: Vec<BrushModel>,
+    brushes: Vec<Brush>,
 }
+
+#[derive(Clone, Deserialize)]
+pub(crate) struct Brush {
+    contents: u32,
+    #[serde(rename = "axialSurfaceFlags")]
+    axial: [[i32; 3]; 2],
+    sides: Vec<Side>,
+}
+#[derive(Clone, Deserialize)]
+struct Side {
+    normal: [f32; 3],
+    #[serde(rename = "surfaceFlags")]
+    flags: i32,
+}
+impl Brush {
+    fn has_walk_flags(&self) -> bool {
+        self.axial[1][2] & 3 != 0
+            || self
+                .sides
+                .iter()
+                .any(|s| s.normal[2] > 0. && s.flags & 3 != 0)
+    }
+
+    pub(crate) fn walk_flags(&self, normal: Vec3) -> u32 {
+        if normal.y <= 0. {
+            return 0;
+        }
+        let native = Vec3::new(normal.x, -normal.z, normal.y);
+        let mut alignment = native.z;
+        let mut flags = self.axial[1][2];
+        for side in &self.sides {
+            let dot = native.dot(Vec3::from_array(side.normal));
+            if dot > alignment {
+                alignment = dot;
+                flags = side.flags;
+            }
+        }
+        flags as u32 & 3
+    }
+}
+#[test]
+fn movement_flags_follow_the_contacted_brush_face() {
+    let brush = Brush {
+        contents: 0x0801_0000,
+        axial: [[0; 3], [0, 0, 0xe00001]],
+        sides: vec![Side {
+            normal: [0., -0.6, 0.8],
+            flags: 0x11440a2,
+        }],
+    };
+    assert_eq!(brush.walk_flags(Vec3::Y), 1);
+    assert_eq!(brush.walk_flags(Vec3::new(0., 8., 6.)), 2);
+    assert_eq!(brush.walk_flags(-Vec3::Y), 0);
+}
+
 #[derive(Deserialize)]
 struct BrushModel {
     brushes: Vec<usize>,
@@ -128,31 +184,37 @@ pub(crate) fn bind(
     };
     let metadata: Metadata = serde_json::from_slice(metadata)
         .map_err(|e| format!("Invalid external entity metadata: {e}"))?;
-    if !origins {
-        game.sites = metadata
-            .entities
-            .iter()
-            .filter(|entity| {
-                entity.text("origin").is_some()
-                    && (entity.text("targetname").is_some()
-                        || entity.text("script_noteworthy").is_some()
-                        || entity.text("classname") == Some("info_vehicle_node")
-                        || (game.map == crate::maps::MapId::DieRise
-                            && entity.text("classname") == Some("node_pathnode")))
-                    && entity
-                        .text("script_gameobjectname")
-                        .is_none_or(|mode| mode.contains("zclassic"))
+    game.sites = metadata
+        .entities
+        .iter()
+        .filter(|entity| {
+            if entity.text("classname") == Some("script_struct")
+                && entity.text("script_linkname").is_some()
+            {
+                return true;
+            }
+            if origins {
+                return entity.text("script_noteworthy") == Some("jiggle");
+            }
+            entity.text("origin").is_some()
+                && (entity.text("targetname").is_some()
+                    || entity.text("script_noteworthy").is_some()
+                    || entity.text("classname") == Some("info_vehicle_node")
+                    || (game.map == crate::maps::MapId::DieRise
+                        && entity.text("classname") == Some("node_pathnode")))
+                && entity
+                    .text("script_gameobjectname")
+                    .is_none_or(|mode| mode.contains("zclassic"))
+        })
+        .map(|entity| {
+            Ok(crate::maps::Site {
+                id: entity.id,
+                pose: entity.pose()?,
+                fields: entity.source(),
+                collider: None,
             })
-            .map(|entity| {
-                Ok(crate::maps::Site {
-                    id: entity.id,
-                    pose: entity.pose()?,
-                    fields: entity.source(),
-                    collider: None,
-                })
-            })
-            .collect::<Result<_, String>>()?;
-    }
+        })
+        .collect::<Result<_, String>>()?;
     if origins {
         let spawn_entities: BTreeMap<_, _> = metadata
             .entities
@@ -184,6 +246,29 @@ pub(crate) fn bind(
     }
     let clip: ClipMap =
         serde_json::from_slice(clip).map_err(|e| format!("Invalid external clipmap: {e}"))?;
+    // Static clip groups keep their brush order but the mesh only carries material IDs.
+    let world_count = clip
+        .cmodels
+        .iter()
+        .skip(1)
+        .flat_map(|m| &m.brushes)
+        .copied()
+        .min()
+        .unwrap_or(clip.brushes.len());
+    let mut counts = BTreeMap::new();
+    for brush in clip.brushes.into_iter().take(world_count) {
+        if brush.contents & 0x10000 == 0 {
+            continue;
+        }
+        let slot = counts.entry(brush.contents).or_insert(0);
+        if brush.has_walk_flags() {
+            game.walk_surfaces
+                .entry(brush.contents)
+                .or_default()
+                .push((*slot, brush));
+        }
+        *slot += 1;
+    }
     let hulls: BTreeMap<String, Hull> =
         serde_json::from_slice(hulls).map_err(|e| format!("Invalid external brush hulls: {e}"))?;
     // Scripted zones and mover clips share the same model-space brushes.

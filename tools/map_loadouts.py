@@ -451,7 +451,7 @@ def weapons(level):
                 low_ammo_fraction=float(info.get("lowAmmoWarningThreshold") or .33))
         presentation = dict(id=gun, scene=source["scene"], sounds=[], animations=[])
         for action, field in ACTIONS.items():
-            clip = info.get(field, "").lower()
+            clip = (info.get(field) or info.get(field + "Left", "")).lower()
             if action == "prime" and not clip:
                 clip = info.get("pullbackAnim", "").lower()
             path = source["clip_bindings"].get(clip) or hands.get(clip)

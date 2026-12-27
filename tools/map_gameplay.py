@@ -292,7 +292,7 @@ class Scenario:
             if not self.links[flag]:
                 zone = self.nearest(at(primary))
                 self.connection(zone, zone, flag)
-            props, blocks = [], []
+            blocks = []
             for row in self.by_name[name]:
                 if row["classname"] == "script_brushmodel":
                     blocks.extend(self.hulls_for(row))
@@ -301,13 +301,9 @@ class Scenario:
                 visual = "actor." + row["model"]
                 if visual not in self.presentations:
                     raise ValueError(f"Missing door model {visual}")
-                props.append(dict(presentation=visual, position=at(row), yaw=yaw(row),
-                                  offset=xyz(row.get("script_vector", "0 0 0")),
-                                  turn=math.radians(float(row.get("script_angles", "0 0 0").split()[1]))))
             links = self.links[flag]
             door = dict(connection=links[0], connections=links, debris=debris,
-                        seconds=1. if debris else .5, props=props, blocks=blocks,
-                        sound="sound.door.debris" if debris else "sound.door.bunker")
+                        seconds=1. if debris else .5, blocks=blocks)
             self.access["doors"].append(door)
             for trigger in triggers:
                 if "zombie_cost" in trigger:

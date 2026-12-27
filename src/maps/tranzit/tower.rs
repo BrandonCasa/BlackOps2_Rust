@@ -112,7 +112,7 @@ impl Tower {
     fn rich(&mut self, name: &'static str) {
         self.say(name, None, 45.);
     }
-    fn finish(&mut self, side: Side, profile: &mut Profile) {
+    fn finish(&mut self, side: Side) {
         self.complete = Some(side);
         self.owner = Some(side);
         self.lamps = if side == Side::Maxis {
@@ -122,7 +122,6 @@ impl Tower {
         };
         self.lines.clear();
         self.wait = 0.;
-        profile.complete(MapId::TranZit, side);
     }
     fn switch(&mut self, on: bool, commands: &mut Commands) {
         if self.power == on {
@@ -318,7 +317,7 @@ fn advance(
             }
         }
         if !t.power && t.owner != Some(Side::Maxis) {
-            t.charge(&power, &lamps, avo, &mut profile, dt);
+            t.charge(&power, &lamps, avo, dt);
         } else if t.power && t.owner != Some(Side::Richtofen) {
             if t.rich.intro < 5.
                 && !access.occupied.iter().any(|z| {
@@ -405,7 +404,10 @@ fn advance(
                 t.rich.light_hint = true;
                 t.rich("vox_zmba_sidequest_near_light_0");
             }
-            t.discharge(&lamps, &mut commands, owner, &mut profile, &mut pulses, dt);
+            t.discharge(&lamps, &mut commands, owner, &mut pulses, dt);
+        }
+        if let Some(side) = t.complete {
+            profile.complete(MapId::TranZit, side);
         }
     }
     *mode = if t.complete.is_some() {
@@ -417,10 +419,10 @@ fn advance(
     } else {
         LampMode::Normal
     };
-    fx.set(
-        416,
-        power.on && !t.maxis.trapped && t.complete != Some(Side::Maxis),
-    );
+    let lit = power.on && !t.maxis.trapped && t.complete != Some(Side::Maxis);
+    if fx.is_active(416) != lit {
+        fx.set(416, lit);
+    }
     t.wait -= dt;
     if t.wait <= 0.
         && let Some(line) = t.lines.pop_front()
@@ -436,14 +438,7 @@ fn advance(
 }
 
 impl Tower {
-    fn charge(
-        &mut self,
-        power: &Power,
-        lamps: &Query<&Lamp>,
-        avo: &Avogadro,
-        profile: &mut Profile,
-        dt: f32,
-    ) {
+    fn charge(&mut self, power: &Power, lamps: &Query<&Lamp>, avo: &Avogadro, dt: f32) {
         let point = inches(7737., -416., -142.);
         let touching =
             |p: Vec3| self.area.contains(p) || self.area.contains(p + Vec3::Y * 30. * INCH);
@@ -526,7 +521,7 @@ impl Tower {
         }
         self.maxis.lights = active;
         if self.maxis.lights.len() == 2 && self.maxis.trapped {
-            self.finish(Side::Maxis, profile);
+            self.finish(Side::Maxis);
             self.maxis("vox_maxi_turbine_2light_on_0", point);
         }
     }
@@ -536,7 +531,6 @@ impl Tower {
         lamps: &Query<&Lamp>,
         commands: &mut Commands,
         owner: Entity,
-        profile: &mut Profile,
         pulses: &mut MessageWriter<EmpPulse>,
         dt: f32,
     ) {
@@ -591,7 +585,7 @@ impl Tower {
             }
         }
         if self.rich.disabled.len() >= 4 {
-            self.finish(Side::Richtofen, profile);
+            self.finish(Side::Richtofen);
             self.rich("vox_zmba_sidequest_4emp_mag_0");
             for charge in self.rich.armed.iter_mut().filter_map(Option::take) {
                 commands.entity(charge).try_despawn();

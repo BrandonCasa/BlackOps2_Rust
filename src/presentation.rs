@@ -29,6 +29,8 @@ pub struct PresentationPlugin;
 pub(crate) struct PresentationAnimation;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CameraPose;
+#[derive(Component)]
+pub(crate) struct ContinuousFire(pub WeaponId);
 const VIEWMODEL_ORIGIN: Vec3 = Vec3::new(0., 0.025, 0.);
 #[derive(Component)]
 struct SocketAttachment {
@@ -111,6 +113,12 @@ fn dual_melee_plays_one_cue_while_independent_reloads_keep_both_timelines() {
 }
 
 impl Rig {
+    pub(crate) fn camera_socket(&self, owner: Entity) -> Option<Entity> {
+        (self.owner == owner && self.arms && !self.left && !self.knife && self.playback.is_some())
+            .then(|| self.camera_chain.first().copied())
+            .flatten()
+    }
+
     fn hand_weapon<'a>(&self, game: &'a GameDefinition) -> Option<&'a WeaponDefinition> {
         let weapons = &game.content.weapons;
         let held = weapons.iter().find(|w| w.id == self.weapon)?;
@@ -164,8 +172,8 @@ impl Plugin for PresentationPlugin {
                 attach_weapons,
                 attach_weapon_parts.run_if(resource_exists::<GameDefinition>),
                 attachment_visuals.run_if(resource_exists::<GameDefinition>),
-                offhand::select_visible,
                 animate,
+                offhand::select_visible,
             )
                 .chain()
                 .in_set(PresentationAnimation),
@@ -412,6 +420,12 @@ fn attach_weapons(
     mut rigs: Query<(Entity, &mut Rig)>,
     parents: Query<&ChildOf>,
 ) {
+    if !rigs
+        .iter()
+        .any(|(_, rig)| !rig.arms && rig.part.is_none() && rig.ready && !rig.attached)
+    {
+        return;
+    }
     let sockets: Vec<_> = rigs
         .iter()
         .filter(|(_, rig)| rig.arms && !rig.left && rig.ready)
@@ -805,6 +819,7 @@ fn rig_ready(
     joints.bind(event.entity, &mut commands);
     clips.ready = true;
     rig.ready = true;
+    rig.playback = None;
     rig.sequence = None;
     rig.sockets = [None; 3];
     rig.camera_chain.clear();
@@ -879,7 +894,13 @@ fn rig_ready(
             Transform::default(),
             Visibility::Inherited,
         ));
-        commands.entity(event.entity).add_child(left_player);
+        // The second hand is a separate player. Wait for its pose along
+        // with the other direct children of this first-person view.
+        let view = parents
+            .get(event.entity)
+            .expect("Viewmodel parent")
+            .parent();
+        commands.entity(view).add_child(left_player);
         for child in children.iter_descendants(event.entity) {
             if names
                 .get(child)
@@ -943,15 +964,7 @@ fn camera_pose(
     };
     let eye = rigs
         .iter()
-        .find(|rig| {
-            rig.owner == owner
-                && rig.arms
-                && !rig.left
-                && !rig.knife
-                && rig.ready
-                && !rig.camera_chain.is_empty()
-                && visible == Some(&rig.weapon)
-        })
+        .find(|rig| visible == Some(&rig.weapon) && rig.camera_socket(owner).is_some())
         .map_or(Transform::IDENTITY, |rig| {
             let transforms = poses.p0();
             let mut local = Mat4::IDENTITY;
@@ -1311,6 +1324,7 @@ fn animate(
     definition: Option<Res<GameDefinition>>,
     inventories: offhand::Inventories,
     locomotions: Query<&locomotion::WeaponLocomotion>,
+    continuous: Query<&ContinuousFire>,
     mut rigs: Query<(
         &mut Rig,
         &mut Visibility,
@@ -1375,8 +1389,21 @@ fn animate(
             || hand_action(inventory, weapon, &definition, &rig, signal),
             |s| (s.action, None),
         );
+        // The Jet Gun and Paralyzer drive their own firing cycles. Their
+        // particle pulses must not restart a moving viewmodel every pulse.
+        let sustained = selected.is_none()
+            && signal == WeaponSignal::Idle
+            && inventory.fire_ready()
+            && continuous
+                .get(rig.owner)
+                .is_ok_and(|fire| fire.0 == rig.weapon);
+        if sustained {
+            action = WeaponAnimation::Fire;
+            shot_seek = None;
+        }
         let movement = movement_weapon(rig.arms, &rig.weapon, weapon, &definition.content.weapons);
-        let locomotion = (selected.is_none()
+        let locomotion = (!sustained
+            && selected.is_none()
             && (matches!(action, WeaponAnimation::Idle | WeaponAnimation::IdleEmpty)
                 || signal == WeaponSignal::Idle
                     && inventory.action == crate::weapons::WeaponAction::Ready))
@@ -1472,14 +1499,18 @@ fn animate(
         }
         let finishing_shot =
             selected.is_none() && shot_seek.is_some() && signal == WeaponSignal::Idle;
-        let changed = (rig.sequence != Some(sequence) && !finishing_shot)
+        let changed = (selected.is_none() && rig.sequence != Some(sequence) && !finishing_shot)
             || rig.playback != Some(action)
             || rig.phase != selected.as_ref().map(|s| s.action);
-        let timing = holding_throwable
-            .then_some((1., 0.))
-            .or_else(|| selected.as_ref().and_then(|s| s.timing))
-            .or_else(|| inventory.hand_reload_timing(rig.left))
-            .or_else(|| inventory.presentation_timing(weapon, melee.unwrap_or(weapon)));
+        let timing = if holding_throwable {
+            Some((1., 0.))
+        } else if let Some(selection) = &selected {
+            selection.timing
+        } else {
+            inventory
+                .hand_reload_timing(rig.left)
+                .or_else(|| inventory.presentation_timing(weapon, melee.unwrap_or(weapon)))
+        };
         let animations = &definition.content.animations;
         rig.source_index = clip.and_then(|id| source_index(animations, id, rig.source_index));
         let source_animation = rig.source_index.map(|index| &animations[index]);
@@ -1525,10 +1556,11 @@ fn animate(
         } else {
             source_sample
         };
-        let looping = !firing
-            && (locomotion.is_some_and(|(_, _, _, looping)| looping)
-                || action == WeaponAnimation::SprintLoop
-                || source_animation.is_some_and(|source| source.looping));
+        let looping = sustained
+            || !firing
+                && (locomotion.is_some_and(|(_, _, _, looping)| looping)
+                    || action == WeaponAnimation::SprintLoop
+                    || source_animation.is_some_and(|source| source.looping));
         let ads_clip = (selected.is_none())
             .then(|| match action {
                 WeaponAnimation::FireIntro
@@ -1622,7 +1654,7 @@ fn animate(
             .filter(|(aim_node, _)| *aim_node != node && clip_duration > 0. && source_duration > 0.)
         {
             let sample = source_sample
-                .unwrap_or_else(|| player.animation(node).unwrap().elapsed() * rig.pose_scale);
+                .unwrap_or_else(|| player.animation(node).unwrap().seek_time() * rig.pose_scale);
             player.play(node).set_weight(1. - inventory.ads);
             player
                 .play(aim_node)

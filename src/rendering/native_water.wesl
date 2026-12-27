@@ -276,6 +276,7 @@ fn native_water_fragment(
 struct NativeWaterDirectLight {
     direction: vec3<f32>,
     radiance: vec3<f32>,
+    sun: bool,
 }
 
 fn native_water_direct_specular(
@@ -318,6 +319,10 @@ fn native_water_direct_fragment(
     let diffuse_light = fma(radiance, vec3<f32>(n_dot_l), base_light);
     let reflected = native_water_reflected(input, surface, base_light, reflection_probe, reflection_sampler);
     let composed = native_water_compose(input, surface, diffuse_light, reflected);
+    // Trace resolves the sun glint. Water still needs its baked diffuse and local lamps.
+    @if(HYBRID) {
+        if light.sun { return native_water_finish(input, scene, surface, composed); }
+    }
     let specular = native_water_direct_specular(surface, material, light.direction, radiance, n_dot_l);
     let lit = fma(specular, vec3<f32>(surface.depth_amount), composed);
     return native_water_finish(input, scene, surface, lit);
@@ -334,7 +339,7 @@ fn native_water_sun_fragment(
     reflection_probe: texture_cube<f32>, reflection_sampler: sampler,
 ) -> vec4<f32> {
     return native_water_direct_fragment(input, scene, material,
-        NativeWaterDirectLight(sun.position.xyz, sun.diffuse.rgb),
+        NativeWaterDirectLight(sun.position.xyz, sun.diffuse.rgb, true),
         normal00, normal_sampler00, normal01, normal_sampler01, float_z, float_z_sampler,
         refract_map, refract_sampler, lightmap, lightmap_sampler, reflection_probe, reflection_sampler);
 }
@@ -360,7 +365,7 @@ fn native_water_light_sample(
 ) -> NativeWaterDirectLight {
     let delta = light.position.xyz - input.eye_and_clip_w.xyz;
     let direction = inverseSqrt(max(dot(delta, delta), 1e-12)) * delta;
-    return NativeWaterDirectLight(direction, radiance);
+    return NativeWaterDirectLight(direction, radiance, false);
 }
 
 fn native_water_cookie(

@@ -160,10 +160,11 @@ fn native_world_diffuse_fragment(
         return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), sqrt(opacity));
     }
     var fog_delta = fma(diffuse, light, -input.fog_color);
-    if scene.omni_lights.enabled.x != 0.0 {
-        let omni = native_omni_diffuse(scene.omni_lights, input.eye_to_vertex, normal);
-        let lit = fma(diffuse, omni, diffuse * light);
-        fog_delta = lit - input.fog_color;
+    @if(!HYBRID) {
+        if scene.omni_lights.enabled.x != 0.0 {
+            let omni = native_omni_diffuse(scene.omni_lights, input.eye_to_vertex, normal);
+            fog_delta = fma(diffuse, omni, diffuse * light) - input.fog_color;
+        }
     }
     let fogged = fma(vec3<f32>(input.normal_fog.w), fog_delta, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), 1.0);

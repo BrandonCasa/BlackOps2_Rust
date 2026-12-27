@@ -9,6 +9,10 @@ pub(crate) struct Exploders {
 }
 
 impl Exploders {
+    pub(crate) fn is_active(&self, id: u32) -> bool {
+        self.active.contains(&id)
+    }
+
     pub(crate) fn set(&mut self, id: u32, active: bool) {
         if active {
             self.active.insert(id);
@@ -110,7 +114,7 @@ pub(super) fn activate(
                 for _ in controls.triggers.iter().filter(|&&trigger| trigger == id) {
                     play(&mut commands, placement);
                 }
-                controls.active.contains(&id)
+                controls.is_active(id)
             }
             5001..=5006 => !generators.as_ref().expect("Origins generators").powered(
                 &game

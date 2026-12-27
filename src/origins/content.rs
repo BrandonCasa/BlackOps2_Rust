@@ -129,6 +129,8 @@ pub struct WeaponEffects {
     pub shell_rotation: [f32; 3],
     pub alternate_flash: bool,
     pub tracer: Option<String>,
+    pub projectile_scene: Option<String>,
+    pub projectile_flesh: Option<String>,
     pub melee_swipe: Option<String>,
     pub melee: Option<String>,
     pub melee_no_blood: Option<String>,
@@ -270,6 +272,24 @@ pub struct Rechamber {
     pub shots: u32,
 }
 
+#[derive(Clone)]
+pub(crate) struct LauncherSurface {
+    pub tangent: f32,
+    pub normal: f32,
+    pub sound: String,
+}
+
+#[derive(Clone)]
+pub(crate) enum LauncherImpact {
+    Explode,
+    Bounce(BTreeMap<String, LauncherSurface>),
+    ArmAfter {
+        distance: f32,
+        effect: String,
+        sound: String,
+    },
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct WeaponMechanics {
@@ -331,6 +351,8 @@ pub struct WeaponMechanics {
     pub projectile_speed: f32,
     pub projectile_up_speed: f32,
     pub projectile_bounce: bool,
+    #[serde(skip)]
+    pub(crate) launcher: Option<LauncherImpact>,
     pub projectile_lifetime: f32,
     pub explosion_radius: f32,
     pub explosion_damage: [u32; 2],
@@ -400,6 +422,7 @@ impl Default for WeaponMechanics {
             projectile_speed: 30.,
             projectile_up_speed: 0.,
             projectile_bounce: false,
+            launcher: None,
             projectile_lifetime: 10.,
             explosion_radius: 0.,
             explosion_damage: [0, 0],
@@ -736,6 +759,8 @@ pub struct PerkDefinition {
     pub off_presentation: Option<ContentId>,
     #[serde(default)]
     pub collision: Vec<crate::environment::VolumeDefinition>,
+    #[serde(skip)]
+    pub(crate) machine_shape: Option<avian3d::prelude::Collider>,
     #[serde(default)]
     pub path_bounds_radius: Option<f32>,
     #[serde(default)]
@@ -772,10 +797,7 @@ impl PerkDefinition {
             || self.explosive_protection
             || self.fall_protection
             || self.dive.is_some()
-            || matches!(
-                self.id.0.as_str(),
-                "perk.whos_who" | "perk.vulture_aid"
-            )
+            || matches!(self.id.0.as_str(), "perk.whos_who" | "perk.vulture_aid")
     }
 }
 #[derive(Clone, Copy, Deserialize)]
@@ -897,6 +919,8 @@ pub struct NavigationNode {
 pub struct NativePathNode {
     pub r#type: u8,
     pub spawn_flags: i32,
+    #[serde(default)]
+    pub on_elevator: bool,
 }
 #[derive(Clone, Deserialize)]
 pub struct NavigationLink {
@@ -1078,6 +1102,15 @@ pub struct AnimationRootMotion {
     pub rotation: Vec<[f32; 5]>,
 }
 impl AnimationRootMotion {
+    fn key_pair<const N: usize>(keys: &[[f32; N]], seconds: f32) -> Option<&[[f32; N]; 2]> {
+        let last = keys.last_chunk::<2>()?;
+        if seconds > last[0][0] {
+            return (seconds <= last[1][0]).then_some(last);
+        }
+        let index = keys[1..].partition_point(|key| key[0] < seconds);
+        keys[index..].first_chunk()
+    }
+
     pub fn translation_at(&self, seconds: f32) -> [f32; 3] {
         let Some(first) = self.translation.first() else {
             return [0.; 3];
@@ -1085,13 +1118,11 @@ impl AnimationRootMotion {
         if seconds <= 0. {
             return [first[1], first[2], first[3]];
         }
-        for pair in self.translation.windows(2) {
-            if seconds <= pair[1][0] {
-                let fraction = ((seconds - pair[0][0]) / (pair[1][0] - pair[0][0])).clamp(0., 1.);
-                return std::array::from_fn(|axis| {
-                    pair[0][axis + 1] + (pair[1][axis + 1] - pair[0][axis + 1]) * fraction
-                });
-            }
+        if let Some(pair) = Self::key_pair(&self.translation, seconds) {
+            let fraction = ((seconds - pair[0][0]) / (pair[1][0] - pair[0][0])).clamp(0., 1.);
+            return std::array::from_fn(|axis| {
+                pair[0][axis + 1] + (pair[1][axis + 1] - pair[0][axis + 1]) * fraction
+            });
         }
         let last = self.translation.last().unwrap();
         [last[1], last[2], last[3]]
@@ -1112,7 +1143,9 @@ impl AnimationRootMotion {
             return [0., 0., 0., 1.];
         };
         let mut value = [first[1], first[2], first[3], first[4]];
-        for pair in self.rotation.windows(2) {
+        if let Some(pair) =
+            Self::key_pair(&self.rotation, seconds).or_else(|| self.rotation.last_chunk())
+        {
             let fraction = ((seconds - pair[0][0]) / (pair[1][0] - pair[0][0])).clamp(0., 1.);
             let sign = if (1..5)
                 .map(|axis| pair[0][axis] * pair[1][axis])
@@ -1126,9 +1159,6 @@ impl AnimationRootMotion {
             value = std::array::from_fn(|axis| {
                 pair[0][axis + 1] + (pair[1][axis + 1] * sign - pair[0][axis + 1]) * fraction
             });
-            if seconds <= pair[1][0] {
-                break;
-            }
         }
         let length = value.iter().map(|v| v * v).sum::<f32>().sqrt();
         value.map(|v| v / length)

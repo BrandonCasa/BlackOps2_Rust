@@ -157,6 +157,7 @@ fn inspect(
                 move_velocity,
                 duration,
                 &filter,
+                None,
                 &tuning.physics,
             )
             .slide;

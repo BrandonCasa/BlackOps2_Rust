@@ -2,7 +2,7 @@ use crate::{
     GameState,
     assets::GameDefinition,
     gameplay::GameStep,
-    interactions::{InteractionRejection, Usable},
+    interactions::InteractionRejection,
     life::{LifeState, Vitality},
     origins::{PerkDefinition, PerkId, WeaponAnimation, WeaponId},
     player::Player,
@@ -10,11 +10,28 @@ use crate::{
     weapons::WeaponInventory,
 };
 use bevy::prelude::*;
-mod vendors;
 mod machines;
-pub(crate) use machines::{PerkMachine, PerkMachineClip};
+mod vendors;
+pub(crate) use machines::{PerkMachine, bind_machines};
 pub(crate) use vendors::grant_random_perk;
 pub(crate) use vendors::interact as vendors_interaction;
+
+pub(crate) fn music(id: &PerkId) -> Option<&'static str> {
+    Some(match id.0.as_str() {
+        "perk.quick_revive" => "revive",
+        "perk.juggernog" => "jugganog",
+        "perk.speed_cola" => "speed",
+        "perk.stamin_up" => "stamin",
+        "perk.mule_kick" => "mulekick",
+        "perk.double_tap" => "doubletap",
+        "perk.deadshot" => "deadshot",
+        "perk.electric_cherry" => "cherry",
+        "perk.phd_flopper" => "phdflopper",
+        "perk.whos_who" => "whoswho",
+        "perk.vulture_aid" => "vulture",
+        _ => return None,
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrinkPhase {
@@ -73,11 +90,9 @@ impl PerkDrinking {
             } else {
                 self.bottle.clone()
             },
-            action: if self.phase == DrinkPhase::Lowering {
-                WeaponAnimation::Unequip
-            } else {
-                WeaponAnimation::Equip
-            },
+            // Lowering holds the drink's final pose. The separate lower clip
+            // duplicates the entire drink, including all three sound cues.
+            action: WeaponAnimation::Equip,
             timing: Some((
                 self.duration,
                 if self.phase == DrinkPhase::Lowering {
@@ -103,11 +118,15 @@ impl PerkEvidence {
 pub struct PerkPlugin;
 impl Plugin for PerkPlugin {
     fn build(&self, app: &mut App) {
-        if crate::maps::is_origins(app) {app.add_plugins(vendors::VendorPlugin);}
+        if crate::maps::is_origins(app) {
+            app.add_plugins(vendors::VendorPlugin);
+        }
         app.init_resource::<PerkEvidence>()
             .init_resource::<FiringEvidence>()
-            .add_observer(machines::ready)
-            .add_systems(Update,machines::update.run_if(in_state(GameState::Playing)))
+            .add_systems(
+                Update,
+                machines::update.run_if(in_state(GameState::Playing)),
+            )
             .add_systems(
                 FixedUpdate,
                 tick.in_set(GameStep::Interactions)
@@ -153,7 +172,6 @@ fn tick(
         ),
         With<Player>,
     >,
-    machines: Query<(Entity, &Usable)>,
     mut evidence: ResMut<PerkEvidence>,
 ) {
     for (owner, health, mut drink, mut perks, mut inventory) in &mut players {
@@ -178,16 +196,6 @@ fn tick(
             if accepted {
                 drink.activated = true;
                 evidence.record(serde_json::json!({"event":"perk_activated","owner":owner.to_bits(),"perk":drink.perk.0,"seconds":drink.elapsed,"purchases":perks.solo_purchases}));
-                if drink.perk == game.solo_revive.perk
-                    && perks.solo_purchases >= game.solo_revive.maximum_purchases
-                {
-                    for (entity, usable) in &machines {
-                        if usable.source.source_trigger.is_none() && matches!(&usable.source.action, crate::origins::InteractionAction::Perk { perk } if *perk == drink.perk)
-                        {
-                            commands.entity(entity).despawn();
-                        }
-                    }
-                }
             } else {
                 evidence.record(serde_json::json!({"event":"activation_rejected","owner":owner.to_bits(),"perk":drink.perk.0}));
                 commands.entity(owner).remove::<PerkDrinking>();

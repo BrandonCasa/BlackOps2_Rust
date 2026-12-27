@@ -431,6 +431,14 @@ fn prepare_source_color(
     });
 }
 
+fn native_clear_color(camera: &ExtractedCamera, clear: &ClearColor) -> Color {
+    match camera.clear_color {
+        ClearColorConfig::Custom(color) => color,
+        ClearColorConfig::None => Color::BLACK,
+        ClearColorConfig::Default => clear.0,
+    }
+}
+
 pub(crate) fn render_native_opaque(
     world: &World,
     view: ViewQuery<(
@@ -447,11 +455,7 @@ pub(crate) fn render_native_opaque(
 ) {
     let entity = view.entity();
     let (camera, view, color, depth, resolution) = view.into_inner();
-    let clear = match camera.clear_color {
-        ClearColorConfig::Custom(color) => color,
-        ClearColorConfig::None => Color::BLACK,
-        ClearColorConfig::Default => clear.0,
-    };
+    let clear = native_clear_color(camera, &clear);
     let mut attachments = color.material_attachments(true);
     attachments[0].as_mut().unwrap().ops.load = LoadOp::Clear(clear.to_linear().into());
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
@@ -834,35 +838,36 @@ fn prepare_frame_groups(
     }
 }
 
+type DepthResolveView = (
+    &'static NativeDepthImage,
+    &'static PreparedNativeFrame,
+    &'static ExtractedCamera,
+    Option<&'static bevy::camera::MainPassResolutionOverride>,
+);
+
 fn resolve_float_z(
-    view: ViewQuery<(&NativeDepthImage, &PreparedNativeFrame), With<NativeRenderView>>,
+    view: ViewQuery<DepthResolveView, With<NativeRenderView>>,
     images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     ctx: RenderContext,
 ) {
-    let (float_z, prepared) = view.into_inner();
-    resolve_depth(float_z, prepared, &images, &cache, ctx);
+    resolve_depth(view.into_inner(), &images, &cache, ctx);
 }
 
 fn resolve_water_float_z(
-    view: ViewQuery<(
-        &NativeDepthImage,
-        &PreparedNativeFrame,
-        Option<&PreparedWaterView>,
-    )>,
+    view: ViewQuery<(DepthResolveView, Option<&PreparedWaterView>)>,
     images: Res<RenderAssets<GpuImage>>,
     cache: Res<PipelineCache>,
     ctx: RenderContext,
 ) {
-    let (float_z, prepared, water) = view.into_inner();
+    let (view, water) = view.into_inner();
     if water.is_some_and(PreparedWaterView::has_draws) {
-        resolve_depth(float_z, prepared, &images, &cache, ctx);
+        resolve_depth(view, &images, &cache, ctx);
     }
 }
 
 fn resolve_depth(
-    float_z: &NativeDepthImage,
-    prepared: &PreparedNativeFrame,
+    (float_z, prepared, camera, resolution): QueryItem<'_, '_, DepthResolveView>,
     images: &RenderAssets<GpuImage>,
     cache: &PipelineCache,
     mut ctx: RenderContext,
@@ -892,6 +897,14 @@ fn resolve_depth(
             occlusion_query_set: None,
             multiview_mask: None,
         });
+    // Outside the main pass, the clear already represents infinite depth.
+    if let Some(viewport) =
+        bevy::camera::Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution)
+    {
+        let origin = viewport.physical_position;
+        let size = viewport.physical_size;
+        pass.set_scissor_rect(origin.x, origin.y, size.x, size.y);
+    }
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, &prepared.depth_bind_group, &[]);
     pass.draw(0..3, 0..1);
@@ -904,12 +917,16 @@ fn snapshot_scene(
         &NativeDepthImage,
         Option<&PreparedWaterView>,
         super::dlss::HasDlss,
+        &ExtractedCamera,
+        Option<&bevy::camera::MainPassResolutionOverride>,
     )>,
     images: Res<RenderAssets<GpuImage>>,
     distortion: Res<super::native_effect::DistortionPhases>,
+    clear: Res<ClearColor>,
+    mut previous: Local<Option<(TextureViewId, UVec2, Color)>>,
     mut ctx: RenderContext,
 ) {
-    let (view, target, frame, water, (sr, rr)) = view.into_inner();
+    let (view, target, frame, water, (sr, rr), camera, resolution) = view.into_inner();
     if !sr
         && !rr
         && !water.is_some_and(PreparedWaterView::has_draws)
@@ -928,6 +945,21 @@ fn snapshot_scene(
         source.sample_count() == 1 && source.size() == resolved.texture_descriptor.size,
         "Original resolved scene must match the resolved main attachment"
     );
+    // All pre-water passes draw in the main viewport. Keep its cleared border
+    // intact for refraction and distortion reads beyond the rendered image.
+    let viewport = resolution
+        .filter(|_| camera.viewport.is_none())
+        .map_or(target.size, |size| size.0);
+    let state = (
+        resolved.texture_view.id(),
+        viewport,
+        native_clear_color(camera, &clear),
+    );
+    let extent = if previous.replace(state) == Some(state) {
+        viewport.to_extents()
+    } else {
+        resolved.texture_descriptor.size
+    };
     // resolvedPostSun and resolvedScene alias the same image.
     ctx.command_encoder().copy_texture_to_texture(
         TexelCopyTextureInfo {
@@ -942,7 +974,7 @@ fn snapshot_scene(
             origin: Origin3d::ZERO,
             aspect: TextureAspect::All,
         },
-        resolved.texture_descriptor.size,
+        extent,
     );
 }
 

@@ -10,7 +10,7 @@ use crate::{
     powerups::spawn_named,
     rounds::{Gait, PopulationKind, RoundStarted, SpawnZone},
 };
-use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
+use avian3d::prelude::{ColliderDisabled, SpatialQuery, SpatialQueryFilter};
 
 struct Spawn {
     zone: ZoneId,
@@ -122,7 +122,7 @@ fn waves(
     access: Res<ZoneAccess>,
     mut paused: ResMut<SuspendRounds>,
     mut w: ResMut<Waves>,
-    leapers: Query<(&Transform, &Vitality, &Zombie), With<Leaper>>,
+    leapers: Query<(&Transform, &Vitality, &Zombie, Has<PopulationKind>), With<Leaper>>,
     spatial: SpatialQuery,
     sensors: crate::environment::SceneSensors,
 ) {
@@ -147,7 +147,7 @@ fn waves(
             session.pending = 6;
         }
     }
-    if !w.active {
+    if !w.active && leapers.is_empty() {
         hits.clear();
         deaths.clear();
         return;
@@ -169,18 +169,21 @@ fn waves(
         .expect("Die Rise leaper rig");
     let offset = body_center(enemy, false);
     for hit in hits.read() {
-        if hit.aimed_bullet && leapers.contains(hit.impact.target) {
+        if hit.aimed_bullet
+            && leapers
+                .get(hit.impact.target)
+                .is_ok_and(|(_, _, _, counted)| counted)
+        {
             w.hits += 1;
         }
     }
     for death in deaths.read() {
-        let Ok((pose, _, zombie)) = leapers.get(death.0.impact.target) else {
+        let Ok((pose, _, zombie, counted)) = leapers.get(death.0.impact.target) else {
             continue;
         };
         if !zombie.known_damage && death.0.impact.source.id() == hazards::SHAFT {
             continue;
         }
-        w.kills += 1;
         let point = pose.translation - offset;
         sound(&mut commands, "zmb_vocals_leaper_death", point);
         native_fx::emit(
@@ -188,6 +191,10 @@ fn waves(
             "maps/zombie/fx_zmb_leaper_death",
             Transform::from_translation(point),
         );
+        if !counted || !w.active {
+            continue;
+        }
+        w.kills += 1;
         if w.kills == 6 {
             let start = point + Vec3::Y * 10. * INCH;
             let floor = spatial
@@ -215,6 +222,9 @@ fn waves(
             return;
         }
     }
+    if !w.active {
+        return;
+    }
     w.delay -= dt;
     if !w.announced && w.delay <= 1. {
         w.announced = true;
@@ -225,7 +235,7 @@ fn waves(
     }
     let live = leapers
         .iter()
-        .filter(|(_, v, _)| v.state() == LifeState::ActorAlive)
+        .filter(|(_, v, _, counted)| *counted && v.state() == LifeState::ActorAlive)
         .count();
     if live >= 2 {
         w.delay = 2.;
@@ -261,50 +271,83 @@ fn waves(
     let wave = w.wave;
     let site = &mut w.sites[index];
     site.used = true;
-    let position = site.pose.translation + offset;
+    let entity = spawn(
+        &mut commands,
+        &mut session,
+        enemy,
+        wave,
+        site.pose,
+        site.jump.as_deref(),
+    );
+    commands
+        .entity(entity)
+        .insert((PopulationKind::Special, SpawnZone(site.zone.clone())));
+    session.admitted_spawn();
+    w.delay = [3., 2.5, 2., 1.5][(wave - 1).min(3) as usize] - (6 - session.pending) as f32 / 6.;
+}
+
+pub(crate) fn spawn_leaper(
+    world: &mut World,
+    enemy: &crate::origins::content::EnemyDefinition,
+    pose: Transform,
+) -> Entity {
+    let wave = world.resource::<Waves>().wave.max(1);
+    world.resource_scope(|world, mut session: Mut<Session>| {
+        spawn(&mut world.commands(), &mut session, enemy, wave, pose, None)
+    })
+}
+
+fn spawn(
+    commands: &mut Commands,
+    session: &mut Session,
+    enemy: &crate::origins::content::EnemyDefinition,
+    wave: u32,
+    pose: Transform,
+    jump: Option<&str>,
+) -> Entity {
+    let position = pose.translation + body_center(enemy, false);
     let mut zombie =
         Zombie::new(position, enemy.id.clone(), Gait::Run).with_locomotion_seed(session.random());
-    if let Some(key) = site.jump.as_deref() {
+    if let Some(key) = jump {
         let clip = &enemy.traversals[key][0];
-        zombie.scripted_traverse(position, site.pose.rotation, key, clip);
+        zombie.scripted_traverse(position, pose.rotation, key, clip);
     }
     let hp = [400, 900, 1300, 1600][(wave - 1).min(3) as usize];
-    commands.spawn((
-        SessionEntity,
-        zombie,
-        PopulationKind::Special,
-        SpawnZone(site.zone.clone()),
-        Leaper {
-            voice: 2. + (session.random() % 2) as f32,
-            step: 1.,
-            position,
-            moved: 0.,
-            samples: 0,
-            zone_check: 0.,
-            in_zone: false,
-            in_bounds: false,
-            chase_time: 0.,
-            outside: 0.,
-            shaft: 0.,
-            cooldown: 0.5,
-            trail: None,
-            impact: None,
-        },
-        Vitality::ordinary_actor(hp, hp).unwrap(),
-        body_shape(enemy, false),
-        Transform::from_translation(position).with_rotation(site.pose.rotation),
-        Visibility::Inherited,
-        Name::new("Jumping Jack"),
-    ));
+    let entity = commands
+        .spawn((
+            SessionEntity,
+            zombie,
+            Leaper {
+                voice: 2. + (session.random() % 2) as f32,
+                step: 1.,
+                position,
+                moved: 0.,
+                samples: 0,
+                zone_check: 0.,
+                in_zone: false,
+                in_bounds: false,
+                chase_time: 0.,
+                outside: 0.,
+                shaft: 0.,
+                cooldown: 0.5,
+                trail: None,
+                impact: None,
+            },
+            Vitality::ordinary_actor(hp, hp).unwrap(),
+            body_shape(enemy, false),
+            Transform::from_translation(position).with_rotation(pose.rotation),
+            Visibility::Inherited,
+            Name::new("Jumping Jack"),
+        ))
+        .id();
     native_fx::emit(
-        &mut commands,
+        commands,
         "maps/zombie/fx_zmb_leaper_spawn",
         Transform::from_translation(position),
     );
-    sound(&mut commands, "zmb_vocals_leaper_spawn", position);
-    sound(&mut commands, "zmb_leaper_spawn_fx", position);
-    session.admitted_spawn();
-    w.delay = [3., 2.5, 2., 1.5][(wave - 1).min(3) as usize] - (6 - session.pending) as f32 / 6.;
+    sound(commands, "zmb_vocals_leaper_spawn", position);
+    sound(commands, "zmb_leaper_spawn_fx", position);
+    entity
 }
 
 fn chase(
@@ -320,6 +363,7 @@ fn chase(
         &Collider,
         &Vitality,
         &mut Leaper,
+        Has<PopulationKind>,
     )>,
     player: Query<(Entity, &Transform), (With<Player>, Without<Leaper>)>,
     access: Res<ZoneAccess>,
@@ -327,7 +371,7 @@ fn chase(
     spatial: SpatialQuery,
     sensors: crate::environment::SceneSensors,
 ) {
-    if !w.active {
+    if actors.is_empty() {
         return;
     }
     let Ok((player_id, player)) = player.single() else {
@@ -342,7 +386,7 @@ fn chase(
     let dt = time.delta_secs();
     let mut filter = crate::environment::solids(&sensors);
     let zone_filter = SpatialQueryFilter::from_mask(ZONE_SENSOR_LAYER);
-    for (entity, mut zombie, mut pose, shape, life, mut leaper) in &mut actors {
+    for (entity, mut zombie, mut pose, shape, life, mut leaper, counted) in &mut actors {
         let feet = pose.translation - body_center(enemy, false);
         if zombie.action != EnemyAnimation::Traverse || life.state() != LifeState::ActorAlive {
             if let Some(trail) = leaper.trail.take() {
@@ -393,6 +437,7 @@ fn chase(
             {
                 if leaper.shaft >= 3. {
                     zombie.resume_after_physics();
+                    commands.entity(entity).remove::<ColliderDisabled>();
                     pose.translation =
                         Vec3::new(3780., 1887., -1750.) * INCH + body_center(enemy, false);
                     leaper.shaft = 0.;
@@ -412,7 +457,9 @@ fn chase(
             } else if leaper.outside > 2. && leaper.chase_time > 3. && !zombie.scripted_motion() {
                 sound(&mut commands, "zmb_vocals_leaper_fall", feet);
                 commands.entity(entity).despawn();
-                session.pending += 1;
+                if counted {
+                    session.pending += 1;
+                }
                 continue;
             } else {
                 leaper.outside += 1.;
@@ -427,7 +474,9 @@ fn chase(
                         native_fx::stop(&mut commands, trail);
                     }
                     commands.entity(entity).despawn();
-                    session.pending += 1;
+                    if counted {
+                        session.pending += 1;
+                    }
                     continue;
                 }
                 leaper.samples = 0;

@@ -1,27 +1,29 @@
 use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity, origins::ContentId};
-#[cfg(not(feature = "renzora"))]
-use bevy::audio::{AddAudioSource, AudioSinkPlayback, Volume};
 use bevy::{prelude::*, transform::helper::TransformHelper};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, atomic::Ordering},
 };
 mod ambient;
+#[cfg(not(feature = "renzora"))]
+mod device;
 mod dialogue;
 mod gameplay;
 mod master;
 mod narrative;
 mod obstruction;
+#[cfg(not(feature = "renzora"))]
+use device as output;
 #[cfg(feature = "renzora")]
 mod output;
 mod reverb;
 #[cfg(feature = "renzora")]
-use output::{MixTime, RoomOutput};
+use output::MixTime;
+use output::RoomOutput;
 #[cfg(not(feature = "renzora"))]
 type MixTime<'w> = Res<'w, Time<Real>>;
-#[cfg(not(feature = "renzora"))]
-type RoomOutput = AudioPlayer<reverb::RoomBus>;
 pub(crate) use dialogue::voice;
 pub(crate) use narrative::{NarrativeEvent, NarrativeProgress, RobotPurgeReady, samantha};
 
@@ -121,6 +123,19 @@ impl SoundCurve {
 }
 
 impl NativeSound {
+    fn bus_gain(&self, master: &MasterDefinition) -> f32 {
+        let gain = master.buses[self.bus as usize];
+        // The stereo mix shares one compressor. Keep the first-person shot and
+        // handling layers audible alongside vocals, separate from HDR and LFE.
+        match (self.bus, self.duck_group) {
+            (1, 27) => 1.5,                // snp_wpn_1p
+            (1, 8) if !self.spatial => 1., // local foley
+            (1, 7 | 9 | 28) => 0.5,        // explosions, grenades, world weapons
+            (2 | 6, _) => gain * 0.5,      // voice and music
+            _ => gain,
+        }
+    }
+
     fn velocity(&self, listener: Vec3, emitter: Vec3) -> Vec3 {
         if !self.spatial || !matches!(self.motion, 1 | 3) || self.motion_seconds == 0. {
             return Vec3::ZERO;
@@ -1089,6 +1104,13 @@ struct NativeVoice<'a> {
     voice_limit: bool,
     announcer: bool,
 }
+fn dialogue_speaker(alias: &str) -> Option<&str> {
+    alias
+        .strip_prefix("vox_")?
+        .split_once('_')
+        .map(|(speaker, _)| speaker)
+}
+
 fn native_limit(
     limit: NativeLimit,
     voices: &[&NativeVoice<'_>],
@@ -1145,12 +1167,9 @@ pub struct GameAudioPlugin;
 pub(crate) struct AudioPlayback;
 impl Plugin for GameAudioPlugin {
     fn build(&self, app: &mut App) {
-        #[cfg(feature = "renzora")]
         app.init_asset::<AudioSource>()
             .init_asset_loader::<bevy::audio::AudioLoader>()
             .add_systems(Last, output::submit);
-        #[cfg(not(feature = "renzora"))]
-        app.add_audio_source::<reverb::RoomBus>();
         app.init_resource::<AudioSettings>()
             .init_resource::<Subtitle>()
             .init_resource::<Mixer>()
@@ -1303,11 +1322,13 @@ fn play(
     }
     let mut pending: VecDeque<_> = requests
         .iter()
-        .map(|(entity, request, control)| (entity, request.clone(), control.copied()))
+        .map(|(entity, request, control)| (entity, Cow::Borrowed(request), control.copied()))
         .collect();
     while let Some((entity, mut request, control)) = pending.pop_front() {
-        if let Some(resolved) = resolve_alias(&game, &request.alias) {
-            request.alias = resolved.to_owned();
+        if let Some(resolved) = resolve_alias(&game, &request.alias)
+            && request.alias != resolved
+        {
+            request.to_mut().alias = resolved.to_owned();
         }
         if **state == GameState::GameOver && request.alias != "mus_zombie_game_over" {
             commands.entity(entity).try_despawn();
@@ -1349,10 +1370,18 @@ fn play(
             continue;
         };
         let native = &alias.native[native_index];
-        if native.never_play_twice
-            && mixer
-                .native_played
-                .contains(&(request.alias.clone(), native_index))
+        let speaking = native.channel == Channel::Dialogue
+            && dialogue_speaker(&request.alias).is_some_and(|speaker| {
+                native_voices.iter().any(|voice| {
+                    voice.source.same_emitter(request.source)
+                        && dialogue_speaker(voice.alias) == Some(speaker)
+                })
+            });
+        if speaking
+            || native.never_play_twice
+                && mixer
+                    .native_played
+                    .contains(&(request.alias.clone(), native_index))
         {
             commands.entity(entity).try_despawn();
             events.write(PlaybackEvent {
@@ -1365,7 +1394,7 @@ fn play(
             && native.sound.is_none()
             && let Some(secondary) = &native.secondary
         {
-            request.alias.clone_from(secondary);
+            request.to_mut().alias.clone_from(secondary);
             pending.push_front((entity, request, control));
             continue;
         }
@@ -1378,11 +1407,11 @@ fn play(
             }
             pending.push_back((
                 child,
-                SoundRequest {
+                Cow::Owned(SoundRequest {
                     alias: secondary.clone(),
                     source: request.source,
                     looping: false,
-                },
+                }),
                 control,
             ));
         }
@@ -1567,7 +1596,11 @@ fn play(
             PendingRoom(server.load(sound.path.clone())),
         ));
         lifetimes.0.insert(entity, false);
-        mixer.native_played.insert((request.alias, native_index));
+        if native.never_play_twice {
+            mixer
+                .native_played
+                .insert((request.alias.clone(), native_index));
+        }
         native_voices.push(NativeVoice {
             entity,
             alias: alias_name,
@@ -1809,7 +1842,7 @@ fn maintain(
                 .audio
                 .master
                 .as_ref()
-                .map_or(1., |master| master.buses[native.bus as usize]);
+                .map_or(1., |master| native.bus_gain(master));
             let volume = source_gain
                 * falloff
                 * (1. - semantic.obstruction * (native.obstruction * 0.5 - 0.25).max(0.))
@@ -1839,7 +1872,7 @@ fn maintain(
         }
     }
 }
-pub(crate) fn stop(
+fn stop(
     mut commands: Commands,
     sounds: Query<Entity, Or<(With<PlayingSound>, With<SoundRequest>)>>,
     mut mixer: ResMut<Mixer>,
@@ -1914,27 +1947,10 @@ fn route(
     server: Res<AssetServer>,
     streams: Res<Assets<AudioSource>>,
     mut room: ResMut<reverb::ListenerRoom>,
-    #[cfg(not(feature = "renzora"))] mut buses: ResMut<Assets<reverb::RoomBus>>,
-    #[cfg(not(feature = "renzora"))] settings: Res<AudioSettings>,
-    #[cfg(not(feature = "renzora"))] mut output: Query<
-        (&mut PlaybackSettings, Option<&mut AudioSink>),
-        With<RoomOutput>,
-    >,
     mut pending: Query<(Entity, &PendingRoom, &mut SemanticPlayback, &PlayingSound)>,
     game: Option<Res<GameDefinition>>,
 ) {
     let Some(game) = game else { return };
-    #[cfg(not(feature = "renzora"))]
-    let master = Volume::Linear(settings.master);
-    #[cfg(not(feature = "renzora"))]
-    if settings.is_changed() {
-        for (mut playback, sink) in &mut output {
-            playback.volume = master;
-            if let Some(mut sink) = sink {
-                sink.set_volume(master);
-            }
-        }
-    }
     for (entity, pending, mut semantic, sound) in &mut pending {
         if matches!(
             server.get_load_state(pending.0.id()),
@@ -1953,11 +1969,7 @@ fn route(
                 #[cfg(feature = "renzora")]
                 commands.spawn((SessionEntity, RoomOutput::new(bus.decoder())));
                 #[cfg(not(feature = "renzora"))]
-                commands.spawn((
-                    SessionEntity,
-                    AudioPlayer::<reverb::RoomBus>(buses.add(bus)),
-                    PlaybackSettings::ONCE.with_volume(master),
-                ));
+                commands.spawn((SessionEntity, RoomOutput::new(bus)));
             }
             semantic.voice = Some(voice);
             commands.entity(entity).remove::<PendingRoom>();

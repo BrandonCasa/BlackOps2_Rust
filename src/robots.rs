@@ -1314,9 +1314,13 @@ fn prone(
     player.prone = true;
     player.crouched = true;
     mobility.stance = crate::movement::Stance::Prone;
-    commands
-        .entity(owner)
-        .insert(crate::player::player_bounds(game.tuning.radius, height));
+    // The landing or a helmet-protected stomp can already have synced the
+    // standing pose. Keep the collision centre and eye at the new height.
+    commands.entity(owner).insert((
+        crate::player::player_bounds(game.tuning.radius, height),
+        Position(pose.translation),
+        crate::player::PreviousEye(player.eye(pose)),
+    ));
 }
 
 #[test]
@@ -1336,6 +1340,10 @@ fn robot_prone_preserves_the_normal_player_hull_and_foot_position() {
         eye_height: game.tuning.eye_height,
     };
     let mut pose = Transform::from_xyz(0., player.height * 0.5, 0.);
+    world.entity_mut(owner).insert((
+        Position(pose.translation),
+        crate::player::PreviousEye(player.eye(&pose)),
+    ));
     prone(
         &mut world.commands(),
         owner,
@@ -1353,6 +1361,11 @@ fn robot_prone_preserves_the_normal_player_hull_and_foot_position() {
         Vec3::new(radius, player.height * 0.5, radius)
     );
     assert!((pose.translation.y - bounds.half_extents.y).abs() < 0.00001);
+    assert_eq!(world.get::<Position>(owner).unwrap().0, pose.translation);
+    assert_eq!(
+        world.get::<crate::player::PreviousEye>(owner).unwrap().0,
+        player.eye(&pose)
+    );
 }
 
 fn reactions(

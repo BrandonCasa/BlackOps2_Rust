@@ -177,6 +177,8 @@ pub struct Barriers {
     pub animated_boards: u32,
     pub awarded: u32,
     pub reward_counter: u32,
+    // Keep each approach slot until the actor enters or leaves, including
+    // the walk back to the window after pulling the final board.
     owners: BTreeMap<ContentId, [Option<Entity>; 3]>,
     attack_spots: BTreeMap<ContentId, [Vec3; 3]>,
     repairers: BTreeMap<(ContentId, usize), (Entity, f32)>,
@@ -263,27 +265,24 @@ impl Barriers {
             return Some(slot);
         }
         let slots = self.owners.entry(id.clone()).or_insert([None; 3]);
-        let available = slots
+        let mut available = slots
             .iter()
             .enumerate()
-            .filter_map(|(index, slot)| slot.is_none().then_some(index))
-            .collect::<Vec<_>>();
-        let slot = *available.get((random as usize) % available.len().max(1))?;
+            .filter_map(|(index, slot)| slot.is_none().then_some(index));
+        let count = available.clone().count();
+        let slot = available.nth(random as usize % count.max(1))?;
         slots[slot] = Some(owner);
         Some(slot)
     }
     pub fn claim(&mut self, id: &ContentId, owner: Entity, random: u32) -> Option<(usize, usize)> {
         let slot = self.slot(id, owner, random)?;
         let boards = self.windows.get_mut(id)?;
-        let closed = boards
+        let mut closed = boards
             .iter()
             .enumerate()
-            .filter_map(|(index, state)| (*state == BoardState::Closed).then_some(index))
-            .collect::<Vec<_>>();
-        if closed.is_empty() {
-            return None;
-        }
-        let i = closed[(random as usize / 3) % closed.len()];
+            .filter_map(|(index, state)| (*state == BoardState::Closed).then_some(index));
+        let count = closed.clone().count();
+        let i = closed.nth((random as usize / 3) % count.max(1))?;
         boards[i] = BoardState::Reserved(owner);
         Some((i, slot))
     }
@@ -296,9 +295,6 @@ impl Barriers {
         }
         *b = BoardState::Opening(0.);
         self.destroyed += 1;
-        if !self.obstructed(id) {
-            self.owners.remove(id);
-        }
         true
     }
     pub fn begin_pull(&mut self, id: &ContentId, index: usize, owner: Entity) {
@@ -904,9 +900,6 @@ fn tick(
             }
         }
         barriers.repaired += repaired;
-        if !barriers.obstructed(&d.id) {
-            barriers.owners.remove(&d.id);
-        }
         let rewards = barriers
             .repairers
             .iter()
@@ -1055,10 +1048,9 @@ fn animate(
             continue;
         };
         if state == BoardState::Missing {
-            *visibility = Visibility::Hidden;
+            visibility.set_if_neq(Visibility::Hidden);
             continue;
         }
-        *visibility = Visibility::Inherited;
         let board = &d.boards[visual.index];
         let (elapsed, clip) = match state {
             BoardState::Opening(age) => (age, 1),
@@ -1066,26 +1058,53 @@ fn animate(
             _ => (board.repair_seconds, 0),
         };
         let animation = &definition.content.animations[visual.clips[clip]];
-        if !clips.sample(
+        let ready = clips.sample(
             &animation.path,
             elapsed,
             false,
             &mut player,
             &mut graph,
             &mut assets,
-        ) {
-            *visibility = Visibility::Hidden;
-        }
+        );
+        visibility.set_if_neq(if ready {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
         let root = animation
             .root_motion
             .as_ref()
             .expect("Required source board root motion");
         let seconds = elapsed.clamp(0., root.seconds);
-        *pose = visual.base.mul_transform(
-            Transform::from_translation(Vec3::from_array(root.translation_at(seconds)))
-                .with_rotation(Quat::from_array(root.rotation_at(seconds))),
+        pose.set_if_neq(
+            visual.base.mul_transform(
+                Transform::from_translation(Vec3::from_array(root.translation_at(seconds)))
+                    .with_rotation(Quat::from_array(root.rotation_at(seconds))),
+            ),
         );
     }
+}
+
+#[test]
+fn clearing_the_last_board_keeps_approaching_zombies_in_their_own_slots() {
+    let mut barriers = Barriers::default();
+    let id = ContentId("test.window".into());
+    barriers
+        .windows
+        .insert(id.clone(), vec![BoardState::Closed]);
+    let mut world = World::new();
+    let first = world.spawn_empty().id();
+    let second = world.spawn_empty().id();
+    let (board, slot) = barriers.claim(&id, first, 2).unwrap();
+    let beside = barriers.slot(&id, second, 1).unwrap();
+    assert_ne!(slot, beside);
+    assert!(barriers.destroy(&id, board, first));
+    assert!(!barriers.obstructed(&id));
+    assert_eq!(barriers.slot(&id, first, 0), Some(slot));
+    assert_eq!(barriers.slot(&id, second, 0), Some(beside));
+    barriers.release(first);
+    assert_eq!(barriers.held_slot(&id, first), None);
+    assert_eq!(barriers.held_slot(&id, second), Some(beside));
 }
 
 #[test]

@@ -209,21 +209,7 @@ fn setup(
                 }
                 _ => continue,
             };
-            let mut end = part.pose;
-            if !part.get("script_angles").is_empty() {
-                end.rotation = native_angles(part.get("script_angles"));
-            }
-            if !part.get("script_vector").is_empty() {
-                let mut numbers = part
-                    .get("script_vector")
-                    .split_whitespace()
-                    .map(|s| s.parse().unwrap());
-                end.translation += inches(
-                    numbers.next().unwrap(),
-                    numbers.next().unwrap(),
-                    numbers.next().unwrap(),
-                );
-            }
+            let end = part.door_end();
             let seconds = if vault {
                 0.2
             } else {
@@ -404,12 +390,8 @@ fn move_leaves(
             continue;
         };
         leaf.elapsed += time.delta_secs();
-        let ramp = if leaf.seconds >= 0.5 && leaf.rest.translation != leaf.end.translation {
-            leaf.seconds * 0.25
-        } else {
-            0.
-        };
-        let t = motion::Motion::new(leaf.seconds, ramp, ramp).sample(leaf.elapsed);
+        let t = Motion::door(leaf.seconds, leaf.rest.translation != leaf.end.translation)
+            .sample(leaf.elapsed);
         let alpha = if leaf.opened { t } else { 1. - t };
         pose.translation = leaf.rest.translation.lerp(leaf.end.translation, alpha);
         pose.rotation = leaf.rest.rotation.slerp(leaf.end.rotation, alpha);

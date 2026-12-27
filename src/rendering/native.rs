@@ -1,5 +1,5 @@
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
+    asset::{RenderAssetUsages, UntypedAssetId, embedded_asset, load_embedded_asset},
     camera::visibility::{self, VisibilityClass},
     core_pipeline::core_3d::{Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey},
     ecs::{
@@ -10,7 +10,7 @@ use bevy::{
     platform::collections::HashMap,
     prelude::*,
     render::{
-        Render, RenderApp, RenderSystems,
+        GpuResourceAppExt, Render, RenderApp, RenderSystems,
         batching::{
             gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport},
             sort_binned_render_phase,
@@ -22,9 +22,9 @@ use bevy::{
             AssetExtractionError, PrepareAssetError, RenderAsset, RenderAssetPlugin, RenderAssets,
         },
         render_phase::{
-            AddRenderCommand, BinnedRenderPhaseType, DrawFunctions, InputUniformIndex, PhaseItem,
-            RenderCommand, RenderCommandResult, SetItemPipeline, TrackedRenderPass,
-            ViewBinnedRenderPhases,
+            AddRenderCommand, BinnedRenderPhase, BinnedRenderPhaseType, DrawFunctionId,
+            DrawFunctions, InputUniformIndex, PhaseItem, RenderCommand, RenderCommandResult,
+            SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
         },
         render_resource::{
             binding_types::{sampler, texture_2d, texture_cube, uniform_buffer},
@@ -32,7 +32,7 @@ use bevy::{
         },
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         sync_component::SyncComponent,
-        sync_world::{MainEntity, RenderEntity},
+        sync_world::{MainEntity, MainEntityHashMap, RenderEntity},
         texture::GpuImage,
         uniform::{ComponentUniforms, DynamicUniformIndex, UniformComponentPlugin},
         view::{
@@ -1092,7 +1092,6 @@ impl Plugin for NativeWorldPlugin {
                 ExtractComponentPlugin::<NativeWorldObject>::default(),
                 ExtractComponentPlugin::<NativeWorldSurface>::default(),
                 UniformComponentPlugin::<NativeWorldScene>::default(),
-                UniformComponentPlugin::<NativeWorldObject>::default(),
                 RenderAssetPlugin::<PreparedNativeMaterial, GpuImage>::default(),
                 RenderAssetPlugin::<PreparedNativeGeometry>::default(),
             ));
@@ -1127,6 +1126,9 @@ impl Plugin for NativeWorldPlugin {
             return;
         };
         render_app
+            .world_mut()
+            .register_required_components::<NativeWorldObject, NativeObjectOffset>();
+        render_app
             .insert_resource(NativePipeline::new(
                 shader,
                 layer_shader,
@@ -1141,6 +1143,7 @@ impl Plugin for NativeWorldPlugin {
                 max_supported_mode: GpuPreprocessingMode::None,
             })
             .init_resource::<SpecializedRenderPipelines<NativePipeline>>()
+            .init_gpu_resource::<NativeObjectUniforms>()
             .init_resource::<NativeUniformGroups>()
             .init_resource::<super::native_light::FrameLights>()
             .add_systems(
@@ -1153,6 +1156,7 @@ impl Plugin for NativeWorldPlugin {
                 Render,
                 (
                     queue_native_world.in_set(RenderSystems::Queue),
+                    prepare_object_uniforms.in_set(RenderSystems::PrepareResources),
                     prepare_uniform_groups.in_set(RenderSystems::PrepareBindGroups),
                     sort_binned_render_phase::<Opaque3d>.in_set(RenderSystems::PhaseSort),
                 ),
@@ -2130,6 +2134,49 @@ impl RenderAsset for PreparedNativeMaterial {
     }
 }
 
+#[derive(Component, Default)]
+pub(super) struct NativeObjectOffset(pub u32);
+
+#[derive(Resource, Default, Deref)]
+pub(super) struct NativeObjectUniforms(DynamicUniformBuffer<NativeWorldObject>);
+
+fn prepare_object_uniforms(
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut uniforms: ResMut<NativeObjectUniforms>,
+    views: Query<&RenderVisibleEntities, With<NativeWorldScene>>,
+    mut objects: Query<(&NativeWorldObject, &mut NativeObjectOffset)>,
+) {
+    let buffer = &mut uniforms.0;
+    let mut previous = None;
+    buffer.clear();
+    for visible in &views {
+        for class in [
+            visible.get::<NativeWorldSurface>(),
+            visible.get::<super::native_water::NativeWaterSurface>(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for (&entity, _) in class.iter_visible() {
+                if let Ok((object, mut offset)) = objects.get_mut(entity) {
+                    offset.0 = match previous {
+                        Some((ref last, index)) if last == object => index,
+                        _ => {
+                            let index = buffer.push(object);
+                            previous = Some((*object, index));
+                            index
+                        }
+                    };
+                }
+            }
+        }
+    }
+    if !buffer.is_empty() {
+        buffer.write_buffer(&device, &queue);
+    }
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct NativeUniformGroups {
     scene: Option<(BufferId, BindGroup)>,
@@ -2141,7 +2188,7 @@ fn prepare_uniform_groups(
     cache: Res<PipelineCache>,
     pipeline: Res<NativePipeline>,
     scenes: Res<ComponentUniforms<NativeWorldScene>>,
-    objects: Res<ComponentUniforms<NativeWorldObject>>,
+    objects: Res<NativeObjectUniforms>,
     masks: Res<super::projectors::Prepared>,
     mut groups: ResMut<NativeUniformGroups>,
 ) {
@@ -2185,6 +2232,118 @@ fn prepare_uniform_groups(
     }
 }
 
+// Bevy retains non-mesh bins between frames. Only the draw identity lives
+// here. Buffers, uniforms, visibility and motion still update every frame.
+#[derive(Default)]
+pub(crate) struct OpaqueBins(MainEntityHashMap<OpaqueDraw>);
+
+struct OpaqueDraw {
+    entity: Entity,
+    pipeline: CachedRenderPipelineId,
+    geometry: UntypedAssetId,
+    visible: bool,
+}
+
+impl OpaqueBins {
+    pub(super) fn queue(
+        &mut self,
+        phase: &mut BinnedRenderPhase<Opaque3d>,
+        (entity, main): (Entity, MainEntity),
+        pipeline: CachedRenderPipelineId,
+        draw_function: DrawFunctionId,
+        geometry: UntypedAssetId,
+    ) {
+        // Each queue system has its own cache and a single draw function.
+        if let Some(draw) = self.0.get_mut(&main) {
+            if draw.entity == entity && draw.pipeline == pipeline && draw.geometry == geometry {
+                draw.visible = true;
+                return;
+            }
+            phase.remove(main);
+        }
+        phase.add(
+            Opaque3dBatchSetKey {
+                pipeline,
+                draw_function,
+                material_bind_group_index: None,
+                slabs: MeshSlabs::default(),
+                lightmap_slab: None,
+            },
+            Opaque3dBinKey { asset_id: geometry },
+            (entity, main),
+            InputUniformIndex::default(),
+            BinnedRenderPhaseType::NonMesh,
+        );
+        self.0.insert(
+            main,
+            OpaqueDraw {
+                entity,
+                pipeline,
+                geometry,
+                visible: true,
+            },
+        );
+    }
+
+    pub(super) fn sweep(
+        views: &mut HashMap<RetainedViewEntity, Self>,
+        phases: &mut ViewBinnedRenderPhases<Opaque3d>,
+    ) {
+        views.retain(|view, bins| {
+            let Some(phase) = phases.get_mut(view) else {
+                return false;
+            };
+            bins.0.retain(|&main, draw| {
+                let visible = std::mem::take(&mut draw.visible);
+                if !visible {
+                    phase.remove(main);
+                }
+                visible
+            });
+            !bins.0.is_empty()
+        });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn opaque_bins_follow_visibility_and_draw_replacements() {
+    let main = MainEntity::from(Entity::PLACEHOLDER);
+    let view = RetainedViewEntity::new(main, None, 0);
+    let mut phases = ViewBinnedRenderPhases::<Opaque3d>::default();
+    let mut bins = HashMap::<_, OpaqueBins>::default();
+    let world = AssetId::<NativeWorldGeometry>::default().untyped();
+    let other = AssetId::<Image>::default().untyped();
+    for (id, pipeline, geometry) in [
+        (1, 0, world),
+        (1, 0, world),
+        (2, 0, world),
+        (2, 1, world),
+        (2, 1, other),
+    ] {
+        phases.prepare_for_new_frame(view, GpuPreprocessingMode::None);
+        let entity = Entity::from_raw_u32(id).unwrap();
+        bins.entry(view).or_default().queue(
+            phases.get_mut(&view).unwrap(),
+            (entity, main),
+            CachedRenderPipelineId::new(pipeline),
+            DrawFunctionId(0),
+            geometry,
+        );
+        OpaqueBins::sweep(&mut bins, &mut phases);
+        let draws = &phases.get(&view).unwrap().non_mesh_items;
+        assert_eq!(draws.len(), 1);
+        let ((batch, bin), draw) = draws.first().unwrap();
+        assert_eq!(batch.pipeline.id(), pipeline);
+        assert_eq!(bin.asset_id, geometry);
+        assert_eq!(draw.entities.get(&main), Some(&entity));
+    }
+    phases.prepare_for_new_frame(view, GpuPreprocessingMode::None);
+    OpaqueBins::sweep(&mut bins, &mut phases);
+    assert!(phases.get(&view).unwrap().is_empty());
+    assert!(bins.is_empty());
+}
+
 pub(crate) fn queue_native_world(
     mut motion: ResMut<super::dlss::NativeMotion>,
     pipeline: Res<NativePipeline>,
@@ -2199,7 +2358,7 @@ pub(crate) fn queue_native_world(
         With<NativeWorldScene>,
     >,
     surfaces: Query<(&ExtractedNativeSurface, &NativeWorldObject)>,
-    mut queued: Local<HashMap<RetainedViewEntity, Vec<MainEntity>>>,
+    mut queued: Local<HashMap<RetainedViewEntity, OpaqueBins>>,
     mut translucent: ResMut<NativeOrderedDraws>,
 ) {
     translucent.0.retain(|(view, _), draws| {
@@ -2207,15 +2366,6 @@ pub(crate) fn queue_native_world(
         views
             .iter()
             .any(|(candidate, _, _, _)| candidate.retained_view_entity == *view)
-    });
-    queued.retain(|view, entities| {
-        let Some(phase) = phases.get_mut(view) else {
-            return false;
-        };
-        for entity in entities.drain(..) {
-            phase.remove(entity);
-        }
-        true
     });
     let draw_function = draw_functions
         .read()
@@ -2280,24 +2430,16 @@ pub(crate) fn queue_native_world(
                     });
                 continue;
             }
-            phase.add(
-                Opaque3dBatchSetKey {
-                    pipeline,
-                    draw_function,
-                    material_bind_group_index: None,
-                    slabs: MeshSlabs::default(),
-                    lightmap_slab: None,
-                },
-                Opaque3dBinKey {
-                    asset_id: surface.geometry.untyped(),
-                },
+            queued.queue(
+                phase,
                 (entity, main_entity),
-                InputUniformIndex::default(),
-                BinnedRenderPhaseType::NonMesh,
+                pipeline,
+                draw_function,
+                surface.geometry.untyped(),
             );
-            queued.push(main_entity);
         }
     }
+    OpaqueBins::sweep(&mut queued, &mut phases);
 }
 
 #[derive(Resource, Default)]
@@ -2321,10 +2463,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawNativeWorld {
         SRes<RenderAssets<PreparedNativeGeometry>>,
     );
     type ViewQuery = &'static DynamicUniformIndex<NativeWorldScene>;
-    type ItemQuery = (
-        &'static ExtractedNativeSurface,
-        &'static DynamicUniformIndex<NativeWorldObject>,
-    );
+    type ItemQuery = (&'static ExtractedNativeSurface, &'static NativeObjectOffset);
 
     fn render<'w>(
         _: &P,
@@ -2355,7 +2494,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawNativeWorld {
             scene_group,
             object_group,
             scene.index(),
-            object.index(),
+            object.0,
         );
         RenderCommandResult::Success
     }
@@ -2390,7 +2529,7 @@ fn draw_surface<'w>(
     );
 }
 
-pub(crate) fn render_ordered<const PASS: u8>(
+pub(super) fn render_ordered<const PASS: u8>(
     view: ViewQuery<(
         &ExtractedView,
         &super::frame::NativeSceneColor,
@@ -2408,10 +2547,7 @@ pub(crate) fn render_ordered<const PASS: u8>(
     groups: Res<NativeUniformGroups>,
     materials: Res<RenderAssets<PreparedNativeMaterial>>,
     geometries: Res<RenderAssets<PreparedNativeGeometry>>,
-    surfaces: Query<(
-        &ExtractedNativeSurface,
-        &DynamicUniformIndex<NativeWorldObject>,
-    )>,
+    surfaces: Query<(&ExtractedNativeSurface, &NativeObjectOffset)>,
     models: super::native_model::ModelOrderedRenderer,
     mut ctx: RenderContext,
 ) {
@@ -2487,7 +2623,7 @@ pub(crate) fn render_ordered<const PASS: u8>(
             scene_group,
             object_group,
             scene.index(),
-            object.index(),
+            object.0,
         );
     }
 }

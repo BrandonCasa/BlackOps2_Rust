@@ -306,6 +306,12 @@ pub fn trace_damage(
     }
 }
 
+pub enum UseAim {
+    Center,
+    LookAt,
+    Door,
+}
+
 pub fn use_candidate(
     target: Entity,
     shape: &Collider,
@@ -316,7 +322,7 @@ pub fn use_candidate(
     client_mode: i32,
     eye: Vec3,
     forward: Vec3,
-    require_look_at: bool,
+    aim: UseAim,
     use_radius: f32,
 ) -> Option<f32> {
     let actor = super::triggers::TriggerActor {
@@ -327,7 +333,10 @@ pub fn use_candidate(
         return None;
     }
     let bounds = shape.aabb(pose.translation, pose.rotation, 0.);
-    let point = (bounds.min + bounds.max) * 0.5;
+    let mut point = bounds.center();
+    if matches!(aim, UseAim::Door) {
+        point.y = eye.y.clamp(bounds.min.y, bounds.max.y);
+    }
     let delta = point - eye;
     let distance = delta.length();
     if distance > use_radius {
@@ -335,7 +344,7 @@ pub fn use_candidate(
     }
     let direction = Dir3::new(delta).ok();
     let alignment = direction.map_or(1., |direction| forward.dot(*direction));
-    if require_look_at && alignment < 0.76 {
+    if matches!(aim, UseAim::LookAt) && alignment < 0.76 {
         return None;
     }
     if let Some(direction) = direction

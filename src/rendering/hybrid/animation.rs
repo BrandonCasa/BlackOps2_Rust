@@ -1,6 +1,6 @@
 use super::materials::MaterialKey;
 use crate::rendering::{
-    animated_models::{AnimatedDraws, AnimatedModel, ModelLod, ModelSurface},
+    animated_models::{AnimatedDraws, AnimatedModel, ModelLod},
     native::NativeWorldPass,
     native_model::NativeModelMaterial,
     skinning::{self, PreparedAnimatedModel, PreparedSkin, SkinLod},
@@ -65,18 +65,17 @@ pub(in crate::rendering) fn lod_uvs(model: &AnimatedModel, lod: &ModelLod) -> Ar
                 && surface.vertex_count != 0
                 && participates(model, &surface.material_file)
         })
-        .map(|surface| triangle_uvs(&model.vertices, &model.indices, surface))
+        .map(|surface| {
+            super::scene::packed_model_uvs(
+                &model.vertices,
+                &model.indices,
+                surface.vertex_byte_offset,
+                surface.first_index,
+                surface.tri_count * 3,
+                model.materials[&surface.material_file].technique_set(),
+            )
+        })
         .collect()
-}
-
-fn triangle_uvs(vertices: &[u8], indices: &[u8], surface: &ModelSurface) -> Vec<u32> {
-    super::scene::packed_model_uvs(
-        vertices,
-        indices,
-        surface.vertex_byte_offset,
-        surface.first_index,
-        surface.tri_count * 3,
-    )
 }
 
 pub(in crate::rendering) struct SkinGeometry {

@@ -408,10 +408,24 @@ impl Zombie {
                 EnemyAnimation::Traverse | EnemyAnimation::Landing
             )
     }
+    #[cfg(feature = "dev-tools")]
+    pub(crate) fn route_state(&self) -> serde_json::Value {
+        serde_json::json!({
+            "destination": self.destination.to_array(),
+            "traversal": self.traversal.as_ref().map(|m| &m.alias),
+            "entrance": self.source_entrance.as_ref().map(|s| &s.node.0),
+            "barrier": self.tear.as_ref().map(|t| &t.barrier.0),
+            "stuck": self.stuck.map_or(0., |(_, seconds)| seconds),
+        })
+    }
     fn stalled_seconds(&mut self, feet: Vec3, elapsed: f32) -> f32 {
         if self.tear.is_some()
             || self.barrier_action.is_some()
+            || self.barrier_wait > 0.
+            || self.tank_animation.is_some()
+            || self.lure.is_some()
             || self.action == EnemyAnimation::Attack
+            || self.completed_emerging() && EnemyLocomotion::for_action(self.action).is_none()
         {
             self.path_watch = None;
             return 0.;
@@ -561,6 +575,9 @@ impl Zombie {
     }
     pub(crate) fn transition(&mut self, action: EnemyAnimation) {
         if self.action != action {
+            if action == EnemyAnimation::Attack {
+                self.path_watch = None;
+            }
             if EnemyLocomotion::for_action(action).is_some() {
                 self.locomotion_seed = self
                     .locomotion_seed
@@ -750,6 +767,29 @@ fn blocked_entrance_timeout_resets_on_progress_and_attacks() {
 }
 
 #[test]
+fn a_stalled_pursuit_restarts_its_timeout_after_a_strike_or_a_window_wait() {
+    let mut zombie = Zombie::new(
+        Vec3::ZERO,
+        ContentId("enemy.zombie".into()),
+        crate::rounds::Gait::Walk,
+    );
+    for _ in 0..5 {
+        assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+    }
+    zombie.transition(EnemyAnimation::Walk);
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+    assert_eq!(zombie.stalled_seconds(Vec3::X * 0.1, 10.), 10.);
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 20.);
+    zombie.transition(EnemyAnimation::Attack);
+    zombie.transition(EnemyAnimation::Run);
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+    zombie.barrier_wait = 0.5;
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+    zombie.barrier_wait = 0.;
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+}
+
+#[test]
 fn blocked_zombies_repath_despite_small_crowd_shoves() {
     let mut zombie = Zombie::new(
         Vec3::ZERO,
@@ -825,7 +865,7 @@ struct TraversalMotion {
     rotation: Quat,
     profile: usize,
 }
-fn scaffold_in_use(
+fn landing_in_use(
     center: Vec3,
     radius: f32,
     climbing: &[Vec3],
@@ -850,9 +890,9 @@ fn a_scaffold_landing_stays_reserved_until_the_climb_ends() {
     let other = Entity::from_raw_u32(2).unwrap();
     let east = Vec3::new(11.5824, 9.20117, -1.2192);
     let radius = 0.381;
-    assert!(!scaffold_in_use(east, radius, &[], &[(actor, east)], actor));
-    assert!(scaffold_in_use(east, radius, &[], &[(other, east)], actor));
-    let in_use = |p, r| scaffold_in_use(p, r, &[east], &[], actor);
+    assert!(!landing_in_use(east, radius, &[], &[(actor, east)], actor));
+    assert!(landing_in_use(east, radius, &[], &[(other, east)], actor));
+    let in_use = |p, r| landing_in_use(p, r, &[east], &[], actor);
     assert!(in_use(east, radius));
     assert!(in_use(east + Vec3::new(0.71, 0., 0.69), radius));
     assert!(!in_use(east + Vec3::X * 0.8, radius));
@@ -861,6 +901,14 @@ fn a_scaffold_landing_stays_reserved_until_the_climb_ends() {
 }
 
 impl TraversalMotion {
+    fn single_file(&self) -> bool {
+        self.alias.starts_with("zm_scaffold_")
+            || self.alias.starts_with("zm_dierise_gap")
+            || self.alias.starts_with("zm_jump_")
+            || self.alias.starts_with("zm_mantle_")
+            || self.alias.starts_with("zm_climb_")
+    }
+
     fn ground_endpoints(
         &mut self,
         launch: Vec3,
@@ -1016,7 +1064,10 @@ impl Plugin for EnemyPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (corpses, replace_distant)
+                (
+                    corpses,
+                    replace_distant.run_if(crate::cheats::enemies_active),
+                )
                     .in_set(GameStep::Zombies)
                     .in_set(EnemyRetirement)
                     .run_if(in_state(GameState::Playing)),
@@ -1168,6 +1219,14 @@ fn clone_animation(
         }
     }
 }
+#[derive(Default)]
+pub(crate) struct MovementScratch {
+    positions: Vec<(Entity, Vec3)>,
+    reserved_landings: Vec<Vec3>,
+    pending_landings: PendingLandings,
+    hulls: Vec<(f32, f32, Collider)>,
+}
+
 pub(crate) fn lifecycle(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -1190,6 +1249,7 @@ pub(crate) fn lifecycle(
             &mut crate::combat_effects::Wounds,
             &crate::lures::LureTarget,
             Option<&ScriptRate>,
+            Has<crate::maps::OnVehicle>,
         ),
         (
             Without<Player>,
@@ -1206,21 +1266,28 @@ pub(crate) fn lifecycle(
     mut barriers: ResMut<crate::barriers::Barriers>,
     goals: Query<(&EnemyGoal, Option<&crate::buildables::ShieldAggro>)>,
     sensors: crate::environment::SceneSensors,
+    mut scratch: Local<MovementScratch>,
 ) {
-    let mut pending_landings = PendingLandings::default();
+    let MovementScratch {
+        positions,
+        reserved_landings,
+        pending_landings,
+        hulls,
+    } = &mut *scratch;
+    positions.clear();
+    reserved_landings.clear();
+    pending_landings.0.clear();
     let (effects, mut session) = effects;
     let (player_entity, player_transform, health, player_state) = player.into_inner();
     let targetable = health.state() == LifeState::Standing && effects.zombie_blood <= 0.;
     let dt = time.delta_secs();
-    let mut positions = Vec::new();
-    let mut scaffolds = Vec::new();
     for (entity, zombie, pose, _, vitality, ..) in &enemies {
         if vitality.state() != LifeState::ActorAlive || zombie.spawn_anchor.is_some() {
             continue;
         }
         if let Some(motion) = &zombie.traversal {
-            if motion.alias.starts_with("zm_scaffold_") {
-                scaffolds.push(motion.end);
+            if motion.single_file() {
+                reserved_landings.push(motion.end);
             }
         } else {
             positions.push((entity, pose.translation));
@@ -1231,7 +1298,7 @@ pub(crate) fn lifecycle(
     let mut previous_body = None;
     for (
         entity,
-        mut zombie,
+        zombie,
         mut transform,
         shape,
         vitality,
@@ -1239,6 +1306,7 @@ pub(crate) fn lifecycle(
         mut wounds,
         lure_target,
         rate,
+        on_vehicle,
     ) in &mut enemies
     {
         let dt = dt * ScriptRate::scale(rate);
@@ -1274,7 +1342,7 @@ pub(crate) fn lifecycle(
             let point = if let Some(point) = supported.filter(|point| !occupied(*point)) {
                 point
             } else {
-                if wait <= 0.3 {
+                if wait <= 0.3 || (wait * 10.).floor() == ((wait - dt) * 10.).floor() {
                     return None;
                 }
                 nearby_landing(
@@ -1284,7 +1352,10 @@ pub(crate) fn lifecycle(
                     half_height,
                     &actor_filter,
                     &crate::environment::actor_solids(
-                        [entity, player_entity].into_iter().chain(&sensors),
+                        [entity, player_entity]
+                            .into_iter()
+                            .chain(positions.iter().map(|(other, _)| *other))
+                            .chain(&sensors),
                     ),
                     &navigation,
                     &access,
@@ -1294,6 +1365,7 @@ pub(crate) fn lifecycle(
             pending_landings.reserve(shape, point);
             Some(point)
         };
+        let zombie = zombie.into_inner();
         if let Some(anchor) = zombie.spawn_anchor.as_mut() {
             anchor.elapsed += dt;
             *transform = anchor.sample();
@@ -1363,11 +1435,20 @@ pub(crate) fn lifecycle(
         } else {
             None
         };
-        let source_shape = enemy.physics.map(|_| body_shape(enemy, zombie.crawler));
-        let shape = source_shape
-            .as_ref()
-            .or(crawler_shape.as_ref())
-            .unwrap_or(shape);
+        let shape = if let Some(physics) = enemy.physics {
+            let radius = physics.radius;
+            let height = physics.height(zombie.crawler);
+            let index = hulls
+                .iter()
+                .position(|&(r, h, _)| r == radius && h == height)
+                .unwrap_or_else(|| {
+                    hulls.push((radius, height, body_shape(enemy, zombie.crawler)));
+                    hulls.len() - 1
+                });
+            &hulls[index].2
+        } else {
+            crawler_shape.as_ref().unwrap_or(shape)
+        };
         zombie.burning = wounds.burning > 0.;
         let half_height = body_center(enemy, zombie.crawler).y;
         if wounds.wind_pull.is_some() {
@@ -1420,6 +1501,12 @@ pub(crate) fn lifecycle(
                 continue;
             }
         }
+        if zombie.barrier_action.is_some() || zombie.tear.is_some() {
+            zombie.motion_clip = zombie
+                .traversal_clip
+                .as_deref()
+                .and_then(|name| zombie.named_clip_index(enemy, &definition, name));
+        }
         if let Some(action) = zombie.barrier_action.as_ref() {
             let Some(window) = definition
                 .content
@@ -1448,7 +1535,7 @@ pub(crate) fn lifecycle(
             let enter = action.enter;
             let origin = action.origin;
             let seconds = action.clip.seconds;
-            let hits = action.clip.hits.clone();
+            let hits = &action.clip.hits;
             while zombie.next_hit < hits.len() && elapsed >= hits[zombie.next_hit] {
                 zombie.next_hit += 1;
                 if reach
@@ -1543,13 +1630,13 @@ pub(crate) fn lifecycle(
                 zombie.elapsed = 0.;
                 zombie.traversal_clip = Some(next.tear_clip.clone());
             } else if tear.pulling {
-                let post = (tear.barrier.clone(), tear.slot);
-                let finished = zombie.elapsed >= board.tear_seconds;
+                let post = (zombie.elapsed >= board.tear_seconds)
+                    .then(|| (tear.barrier.clone(), tear.slot));
                 if !tear.destroyed && zombie.elapsed >= board.destroy_seconds {
                     barriers.destroy(&tear.barrier, tear.board, entity);
                     zombie.tear.as_mut().unwrap().destroyed = true;
                 }
-                if finished {
+                if let Some(post) = post {
                     zombie.barrier_post = Some(post);
                     zombie.tear = None;
                     zombie.traversal_clip = None;
@@ -1569,12 +1656,11 @@ pub(crate) fn lifecycle(
                 continue;
             };
             transform.translation = motion.position(profile, zombie.elapsed);
-            if let Some(root) = definition
-                .content
-                .animations
-                .iter()
-                .find(|clip| clip.id == profile.animation)
-                .and_then(|clip| clip.root_motion.as_ref())
+            zombie.motion_clip =
+                zombie.clip_index(&definition, |clip| clip.id == profile.animation);
+            if let Some(root) = zombie
+                .motion_clip
+                .and_then(|i| definition.content.animations[i].root_motion.as_ref())
             {
                 transform.rotation = motion.rotation
                     * Quat::from_array(root.rotation_at(zombie.elapsed.min(profile.seconds)))
@@ -1594,12 +1680,12 @@ pub(crate) fn lifecycle(
                             || matches!(zombie.eye_spawn, eyes::EyeSpawn::Dug));
                     if motion.alias != "rise"
                         && zombie.source_entrance.as_ref().is_some_and(|entrance| {
-                            definition.content.navigation_nodes.iter().any(|node| {
-                                node.id == entrance.node
-                                    && (Vec3::from_array(node.position) + Vec3::Y * half_height)
-                                        .distance_squared(motion.start)
+                            navigation
+                                .entry_point(&definition, &entrance.node)
+                                .is_some_and(|point| {
+                                    (point + Vec3::Y * half_height).distance_squared(motion.start)
                                         < 0.001
-                            })
+                                })
                         })
                     {
                         zombie.source_entrance = None;
@@ -1806,6 +1892,8 @@ pub(crate) fn lifecycle(
         } else {
             0.9
         };
+        // Moving the goal still leaves a valid corner to finish rounding.
+        let refresh = zombie.navigation > 0. && zombie.route_revision == navigation.revision;
         if zombie.route_revision != navigation.revision
             || target.distance_squared(zombie.last_target) > 0.5625
         {
@@ -1813,12 +1901,32 @@ pub(crate) fn lifecycle(
             zombie.route_revision = navigation.revision;
             zombie.last_target = target;
         }
-        let refresh = zombie.navigation > 0.;
         zombie.navigation -= dt;
-        if zombie.navigation <= 0. {
+        if on_vehicle {
+            // The moving deck crosses world-space stairs, potholes and window links.
+            zombie.destination = target;
+            zombie.navigation = 0.;
+        } else if zombie.navigation <= 0. {
             zombie.navigation = 0.5;
+            let current = refresh.then_some(zombie.destination - Vec3::Y * half_height);
+            let blocked = |next| {
+                let world = crate::environment::actor_solids(
+                    [entity, player_entity]
+                        .into_iter()
+                        .chain(positions.iter().map(|(e, _)| *e))
+                        .chain(&sensors),
+                );
+                crate::navigation::blocked_walk_turn(
+                    &query,
+                    transform.translation,
+                    next + Vec3::Y * half_height,
+                    enemy.physics.map_or(0.3, |physics| physics.radius),
+                    &world,
+                )
+            };
             zombie.destination = if let Some(entrance) = &entrance {
-                navigation.entrance_destination(feet, entrance, &access) + Vec3::Y * half_height
+                navigation.entrance_destination(feet, entrance, current, &access, blocked)
+                    + Vec3::Y * half_height
             } else if distance < 4.
                 && (transform.translation.y - target.y).abs() < 0.7
                 && navigation.direct_allowed(feet, target - Vec3::Y * target_center, &access)
@@ -1829,27 +1937,14 @@ pub(crate) fn lifecycle(
                 navigation.chase_destination(
                     feet,
                     target - Vec3::Y * target_center,
-                    refresh.then_some(zombie.destination - Vec3::Y * half_height),
+                    current,
                     &access,
-                    |next| {
-                        let world = crate::environment::actor_solids(
-                            [entity, player_entity]
-                                .into_iter()
-                                .chain(positions.iter().map(|(e, _)| *e))
-                                .chain(&sensors),
-                        );
-                        crate::navigation::blocked_walk_turn(
-                            &query,
-                            transform.translation,
-                            next + Vec3::Y * half_height,
-                            enemy.physics.map_or(0.3, |physics| physics.radius),
-                            &world,
-                        )
-                    },
+                    enemy.family == "leaper",
+                    blocked,
                 ) + Vec3::Y * half_height
             };
         }
-        let step = if ignored || zombie.action == EnemyAnimation::Attack {
+        let step = if on_vehicle || ignored || zombie.action == EnemyAnimation::Attack {
             None
         } else if let Some(entrance) = &entrance {
             navigation
@@ -1872,13 +1967,10 @@ pub(crate) fn lifecycle(
                 entrance
                     .as_ref()
                     .is_none_or(|entrance| b.entry == entrance.node)
-                    && definition
-                        .content
-                        .navigation_nodes
-                        .iter()
-                        .find(|n| n.id == b.entry)
-                        .is_some_and(|n| {
-                            let d = Vec3::from_array(n.position) - start;
+                    && navigation
+                        .entry_point(&definition, &b.entry)
+                        .is_some_and(|point| {
+                            let d = point - start;
                             d.xz().length_squared() < 0.25 && d.y.abs() < 0.8
                         })
             }) {
@@ -2003,20 +2095,6 @@ pub(crate) fn lifecycle(
                 }
             }
             if !approaching_barrier {
-                let alias = if alias == "zm_mantle_over_40" {
-                    if zombie.crawler {
-                        "barrier_crawl"
-                    } else {
-                        match zombie.gait {
-                            crate::rounds::Gait::Walk => "barrier_walk",
-                            crate::rounds::Gait::Run => "barrier_run",
-                            crate::rounds::Gait::Sprint => "barrier_sprint",
-                        }
-                    }
-                    .to_owned()
-                } else {
-                    alias
-                };
                 if let Some(profiles) = enemy
                     .traversals
                     .get(&alias)
@@ -2058,21 +2136,27 @@ pub(crate) fn lifecycle(
                                     .map(|hit| hit.distance)
                             },
                         );
-                        if motion.alias.starts_with("zm_scaffold_") {
-                            // Climbers have no collider. Leave the next walker solid at
-                            // the foot of the climb until there is room on the boards.
-                            if scaffold_in_use(
+                        if motion.single_file() {
+                            // Take turns through the opening. A climb needs room on
+                            // the sill. A drop can still land beside a grounded actor.
+                            if landing_in_use(
                                 motion.end,
                                 physics.radius,
-                                &scaffolds,
-                                &positions,
+                                reserved_landings,
+                                if motion.alias.starts_with("zm_scaffold_")
+                                    || motion.end.y > motion.start.y + definition.tuning.step_height
+                                {
+                                    positions
+                                } else {
+                                    &[]
+                                },
                                 entity,
                             ) {
                                 zombie.velocity = Vec3::ZERO;
                                 zombie.transition(EnemyAnimation::Idle);
                                 continue;
                             }
-                            scaffolds.push(motion.end);
+                            reserved_landings.push(motion.end);
                         }
                     }
                     zombie.traversal = Some(motion);
@@ -2142,7 +2226,14 @@ pub(crate) fn lifecycle(
         zombie.velocity.z = velocity.z;
         if moving && !approaching_barrier {
             let mut separate = Vec3::ZERO;
-            for (other, point) in &positions {
+            let flank = !on_vehicle
+                && entrance.is_none()
+                && lure.is_none()
+                && goal.is_none()
+                && melee_distance < 3.25
+                && direction.dot(melee_delta) > 0.;
+            let mut nearest = f32::MAX;
+            for (other, point) in positions.iter() {
                 if *other == entity {
                     continue;
                 }
@@ -2150,10 +2241,27 @@ pub(crate) fn lifecycle(
                 if delta.y.abs() >= 1. || delta.x.abs() >= 0.85 || delta.z.abs() >= 0.85 {
                     continue;
                 }
-                let flat = Vec3::new(delta.x, 0., delta.z);
+                let flat = delta.with_y(0.);
                 let distance = flat.length();
                 if distance > 0.001 && distance < 0.85 {
                     separate += flat / distance * (1. - distance / 0.85);
+                }
+                // Clear the corner of the attacker's square hull before turning in.
+                // Straight separation pushes the walker back into the window.
+                if flank
+                    && distance < nearest
+                    && -flat.dot(direction) > distance * 0.3
+                    && point.distance_squared(target) < (64. * 0.0254_f32).powi(2)
+                {
+                    let front = (target - *point).with_y(0.).normalize_or_zero();
+                    let side = front.cross(Vec3::Y);
+                    let shoulder =
+                        side * (0.9 / side.abs().max_element().max(0.5)).copysign(side.dot(flat));
+                    let steer = (shoulder - flat).normalize_or_zero();
+                    let speed = velocity.xz().length();
+                    zombie.velocity.x = steer.x * speed;
+                    zombie.velocity.z = steer.z * speed;
+                    nearest = distance;
                 }
             }
             if separate.length_squared() > 0.001 {
@@ -2161,7 +2269,6 @@ pub(crate) fn lifecycle(
                 zombie.velocity += separate;
             }
         }
-        zombie.velocity.y = (zombie.velocity.y - definition.tuning.gravity * dt).max(-30.);
         if zombie.action == EnemyAnimation::Attack {
             let rotation = motion
                 .map(|motion| {
@@ -2182,6 +2289,10 @@ pub(crate) fn lifecycle(
             &actor_filter,
             &definition.tuning,
         );
+        if grounded {
+            zombie.velocity.y = zombie.velocity.y.max(0.);
+        }
+        zombie.velocity.y = (zombie.velocity.y - definition.tuning.gravity * dt).max(-30.);
         let before = transform.translation;
         let result = crate::player::slide_character(
             &slide,
@@ -2200,12 +2311,13 @@ pub(crate) fn lifecycle(
         transform.translation = result.position;
         zombie.velocity = result.projected_velocity;
         if moving {
-            if zombie.needs_reroute(before, transform.translation, dt) {
+            if !on_vehicle && zombie.needs_reroute(before, transform.translation, dt) {
                 zombie.destination = if let Some(entrance) = &entrance {
                     let next = navigation
                         .alternate_entrance(feet, entrance, &access)
                         .unwrap_or_else(|| entrance.clone());
-                    let destination = navigation.entrance_destination(feet, &next, &access);
+                    let destination =
+                        navigation.entrance_destination(feet, &next, None, &access, |_| false);
                     if next.node != entrance.node {
                         barriers.release(entity);
                         zombie.source_entrance = Some(next);
@@ -2245,7 +2357,7 @@ fn nearby_landing(
     access: &crate::access::ZoneAccess,
     occupied: &impl Fn(Vec3) -> bool,
 ) -> Option<Vec3> {
-    for radius in [0.75, 1.] {
+    for radius in [0.8, 1.2, 1.6] {
         for index in 0..16 {
             let angle = index as f32 * std::f32::consts::TAU / 16.;
             let probe = end + Vec3::new(angle.cos() * radius, 0., angle.sin() * radius);
@@ -2276,14 +2388,16 @@ fn nearby_landing(
             {
                 continue;
             }
-            let delta = candidate - end;
+            // Sweep above the tread. The landing marker can be partly inside a slope.
+            let start = end.with_y(end.y.max(candidate.y) + 0.2);
+            let delta = (candidate - end).with_y(0.);
             let Ok(dir) = Dir3::new(delta) else {
                 continue;
             };
             if query
                 .cast_shape(
                     shape,
-                    end,
+                    start,
                     Quat::IDENTITY,
                     dir,
                     &ShapeCastConfig {
@@ -3050,6 +3164,15 @@ fn replace_distant(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut clock: Local<DistanceClock>,
+    riding: Query<
+        (),
+        Or<(
+            With<crate::maps::OnVehicle>,
+            With<crate::maps::BoardingBus>,
+            With<crate::tank::TankMotion>,
+        )>,
+    >,
+    actors: Query<(), Or<(With<Zombie>, With<Player>, With<Sensor>)>>,
     mut hits: MessageReader<crate::damage::DamageApplied>,
     mut enemies: Query<
         (
@@ -3122,11 +3245,15 @@ fn replace_distant(
     for (entity, mut zombie, pose, health, kind) in &mut enemies {
         if health.state() != LifeState::ActorAlive
             || *kind != crate::rounds::PopulationKind::Ordinary
-            || zombie.stunned > 0.
         {
             continue;
         }
-        let stalled = if map == MapId::Origins {
+        if zombie.stunned > 0. {
+            zombie.path_watch = None;
+            continue;
+        }
+        let stalled = if riding.contains(entity) {
+            zombie.path_watch = None;
             0.
         } else {
             zombie.stalled_seconds(pose.translation, interval)
@@ -3162,8 +3289,33 @@ fn replace_distant(
         let near = (distance < radius * if tunnel { 2.25 } else { 1. } && delta.y.abs() < height)
             || (distance < radius * 3.
                 && forward.dot(delta.normalize_or_zero()) >= (fov * 0.4).cos());
+        // Keep queues within striking distance. A wall between the actor and
+        // player can strand a walker even when they are only a metre apart.
+        let failed_chase = if stalled >= 20. && zombie.completed_emerging() {
+            let eye = origin + Vec3::Y * player.eye_height;
+            let to_actor = pose.translation - eye;
+            let hidden = Dir3::new(to_actor).is_ok_and(|direction| {
+                query
+                    .cast_ray_predicate(
+                        eye,
+                        direction,
+                        to_actor.length(),
+                        false,
+                        &crate::environment::solids([]),
+                        &|id| !actors.contains(id),
+                    )
+                    .is_some()
+            });
+            hidden
+                || distance > (128. * 0.0254_f32).powi(2)
+                    && (stalled >= 40.
+                        || forward.dot(to_actor.normalize_or_zero()) < (fov * 0.5).cos())
+        } else {
+            false
+        };
         if near
             && !failed_entry
+            && !failed_chase
             && !zone_probe.as_ref().is_some_and(|probe| {
                 query
                     .shape_intersections(probe, feet, Quat::IDENTITY, &zone_filter)
@@ -3181,8 +3333,11 @@ fn replace_distant(
         let unknown_damage = matches!(map, MapId::Origins | MapId::TranZit)
             && !zombie.known_damage
             && current < health.maximum();
-        let replace =
-            unknown_damage || living + session.pending as usize > 24 || current >= health.maximum();
+        let replace = failed_entry
+            || failed_chase
+            || unknown_damage
+            || living + session.pending as usize > 24
+            || current >= health.maximum();
         evidence.retired += 1;
         if replace {
             session.pending += 1;

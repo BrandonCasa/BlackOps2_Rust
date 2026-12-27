@@ -21,6 +21,11 @@ pub(super) struct Plugin;
 impl bevy::app::Plugin for Plugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Town>()
+            .add_observer(
+                |removed: On<Remove<Barricade>>, mut nav: ResMut<Navigation>| {
+                    nav.connect_paths(removed.entity);
+                },
+            )
             .add_systems(
                 OnEnter(GameState::StartingSession),
                 setup.in_set(SessionSetup::Player),
@@ -182,6 +187,47 @@ pub(super) struct Sloth {
     frightened: bool,
 }
 
+#[derive(Component)]
+struct Summon {
+    handle: Entity,
+    original: Transform,
+    mood: Mood,
+}
+
+pub(crate) fn summon_sloth(world: &mut World, target: Transform) -> Result<Entity, &'static str> {
+    let (id, original, actor) = world
+        .query_filtered::<(Entity, &Transform, &Sloth), Without<Summon>>()
+        .single(world)
+        .map_err(|_| "Sloth is already summoned")?;
+    if actor.jump.is_some()
+        || actor.job.is_some()
+        || !matches!(
+            actor.mood,
+            Mood::Locked | Mood::Cower | Mood::Roam | Mood::Follow | Mood::Waiting
+        )
+    {
+        return Err("Sloth is busy");
+    }
+    let original = *original;
+    let mood = actor.mood;
+    let handle = world.spawn(SessionEntity).id();
+    let mut entity = world.entity_mut(id);
+    entity.insert((
+        Summon {
+            handle,
+            original,
+            mood,
+        },
+        target,
+    ));
+    let mut actor = entity.get_mut::<Sloth>().unwrap();
+    actor.phase(Mood::Roam);
+    actor.idle("idle");
+    actor.progress = target.translation;
+    actor.vertical = 0.;
+    Ok(handle)
+}
+
 impl Sloth {
     fn phase(&mut self, mood: Mood) {
         self.mood = mood;
@@ -262,6 +308,7 @@ impl Sloth {
 
 fn setup(
     mut commands: Commands,
+    mut nav: ResMut<Navigation>,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
     mut town: ResMut<Town>,
@@ -402,28 +449,36 @@ fn setup(
         } else {
             Volume::new(site)
         };
-        commands.spawn((
-            SessionEntity,
-            Barricade {
-                target: target.into(),
-                pieces,
-                zone: if fountain {
-                    "fountain"
-                } else {
-                    site.get("script_location")
-                }
-                .into(),
-                flag: if fountain {
-                    "courtyard_fountain_open"
-                } else {
-                    site.get("script_flag")
-                }
-                .into(),
-                inward: site.pose.rotation * Vec3::NEG_X,
-                volume,
-                blast: site.get("script_int").parse().ok(),
-            },
-        ));
+        let barrier = commands
+            .spawn((
+                SessionEntity,
+                Barricade {
+                    target: target.into(),
+                    pieces,
+                    zone: if fountain {
+                        "fountain"
+                    } else {
+                        site.get("script_location")
+                    }
+                    .into(),
+                    flag: if fountain {
+                        "courtyard_fountain_open"
+                    } else {
+                        site.get("script_flag")
+                    }
+                    .into(),
+                    inward: site.pose.rotation * Vec3::NEG_X,
+                    volume,
+                    blast: site.get("script_int").parse().ok(),
+                },
+            ))
+            .id();
+        nav.block_clips(
+            barrier,
+            sites(&game, target)
+                .filter(|s| s.get("script_noteworthy") == "clip")
+                .filter_map(|s| Some((&s.pose, s.collider.as_ref()?))),
+        );
     }
 }
 
@@ -462,16 +517,16 @@ fn prompts(
     town: Res<Town>,
     focus: Res<InteractionFocus>,
     mut lock: Query<&mut UseSite, (With<Lock>, Without<Sloth>)>,
-    mut actors: Query<(Entity, &Transform, &Sloth, &mut UseSite)>,
+    mut actors: Query<(Entity, &Transform, &Sloth, &mut UseSite, Has<Summon>)>,
 ) {
     let Ok((player, pp)) = players.single() else {
         return;
     };
-    let Ok((e, pose, actor, mut gift)) = actors.single_mut() else {
+    let Ok((e, pose, actor, mut gift, summoned)) = actors.single_mut() else {
         return;
     };
     if let Ok(mut latch) = lock.single_mut() {
-        if town.open {
+        if town.open || summoned {
             latch.enabled = false;
         } else if assembly.carrying(Recipe::Keys) {
             if latch.hint || !latch.enabled {
@@ -492,7 +547,7 @@ fn prompts(
     };
     let facing = delta.dot(pose.rotation * Vec3::X) >= dot
         && -delta.dot(forward(player).with_y(0.).normalize_or_zero()) >= dot;
-    if town.open
+    if (town.open || summoned)
         && actor.jump.is_none()
         && facing
         && matches!(
@@ -598,22 +653,22 @@ fn gifts(
     mut brushes: ResMut<Brushes>,
     barriers: Query<(Entity, &Barricade)>,
     players: Query<(&Player, &Transform)>,
-    mut actors: Query<(Entity, &Transform, &mut Sloth)>,
+    mut actors: Query<(Entity, &Transform, &mut Sloth, Has<Summon>)>,
 ) {
     let Ok((player, pp)) = players.single() else {
         return;
     };
-    let Ok((entity, pose, mut actor)) = actors.single_mut() else {
+    let Ok((entity, pose, mut actor, summoned)) = actors.single_mut() else {
         return;
     };
     for &Activated(e) in events.read() {
-        if locks.contains(e) && !town.open && inventory.take(Recipe::Keys).is_some() {
+        if locks.contains(e) && !town.open && !summoned && inventory.take(Recipe::Keys).is_some() {
             town.door(&mut commands, &mut brushes, true);
             actor.phase(Mood::Opening);
             actor.play("idle_jail_2_cower", false);
             continue;
         }
-        if entity != e || !town.open {
+        if entity != e || !town.open && !summoned {
             continue;
         }
         if let Some(item) = inventory.take(Recipe::Booze) {
@@ -776,6 +831,7 @@ fn decide(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
+    server: Res<AssetServer>,
     assembly: Res<Assembly>,
     mansion: Res<ghosts::Mansion>,
     mut session: ResMut<Session>,
@@ -786,14 +842,39 @@ fn decide(
     focus: Res<InteractionFocus>,
     zombies: Query<(Entity, &Transform, &Vitality, &Zombie)>,
     mut queue: ResMut<DamageQueue>,
-    mut actors: Query<(Entity, &mut Transform, &mut Sloth), (Without<Player>, Without<Zombie>)>,
+    mut actors: Query<
+        (Entity, &mut Transform, &mut Sloth, Option<&Summon>),
+        (Without<Player>, Without<Zombie>),
+    >,
 ) {
     let Ok((player_entity, p, pp, hp)) = players.single() else {
         return;
     };
-    let Ok((entity, mut pose, mut actor)) = actors.single_mut() else {
+    let Ok((entity, mut pose, mut actor, summoned)) = actors.single_mut() else {
         return;
     };
+    if let Some(summon) = summoned
+        && commands.get_entity(summon.handle).is_err()
+    {
+        actor.stop_holding(&mut commands);
+        jobs::deliver(&mut commands, &server, &game, &mut actor, pose.translation);
+        actor.job = None;
+        actor.captive = None;
+        actor.jump = None;
+        actor.vertical = 0.;
+        actor.run = 0.;
+        actor.injury = 0.;
+        *pose = summon.original;
+        actor.progress = pose.translation;
+        actor.phase(summon.mood);
+        actor.idle(if summon.mood == Mood::Locked {
+            "idle_jail"
+        } else {
+            "idle"
+        });
+        commands.entity(entity).remove::<Summon>();
+        return;
+    }
     let dt = time.delta_secs();
     actor.slowed = (actor.slowed - dt).max(0.);
     actor.run = (actor.run - dt).max(0.);
@@ -1002,6 +1083,12 @@ fn decide(
             if wants && to.length() < 180. * INCH {
                 actor.phase(Mood::Follow);
             } else if done && to.length() > 180. * INCH {
+                // The cell lock now owns his position. Undo must not move him
+                // back outside the closed door.
+                if let Some(summon) = summoned {
+                    commands.entity(summon.handle).try_despawn();
+                    commands.entity(entity).remove::<Summon>();
+                }
                 actor.phase(Mood::Closing);
                 actor.play("cower_2_close_door", false);
                 town.door(&mut commands, &mut brushes, false);
@@ -1103,7 +1190,7 @@ fn travel(
             actor.waypoint = if clear {
                 target
             } else {
-                nav.chase_destination(here, target, Some(previous), &access, |point| {
+                nav.chase_destination(here, target, Some(previous), &access, false, |point| {
                     blocked(point, &filter)
                 })
             };

@@ -1,5 +1,6 @@
 use std::{any::TypeId, collections::VecDeque, path::Path};
 
+use crate::maps::MapId;
 use bevy::{
     camera::{
         primitives::Aabb,
@@ -12,7 +13,14 @@ use serde::Deserialize;
 
 type Bounds = [[f32; 3]; 2];
 
-pub(crate) const CULL_DISTANCE: f32 = 5500.;
+pub(crate) fn cull_distance(map: MapId) -> f32 {
+    match map {
+        // Die Rise builds its skyline from static models out to 65,000 units.
+        // Use the map's outer extent so the towers and their signs stay together.
+        MapId::DieRise => 72_064.,
+        _ => 5500.,
+    }
+}
 
 #[derive(Resource, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -311,6 +319,7 @@ impl SourceVisibility {
         eye: Vec3,
         clip: Mat4,
         forward: Vec3,
+        map: MapId,
     ) {
         self.eye = Some(eye);
         self.clip = clip;
@@ -344,7 +353,7 @@ impl SourceVisibility {
             self.base.push(normalized(plane));
         }
         self.near = forward.extend(0.1 - forward.dot(eye));
-        self.far = (-forward).extend(CULL_DISTANCE + forward.dot(eye));
+        self.far = (-forward).extend(cull_distance(map) + forward.dot(eye));
         self.base.push(self.near);
         self.base.push(self.far);
         self.occluders.clear();
@@ -633,6 +642,7 @@ impl SourceVisibility {
 }
 
 pub(crate) fn update_visibility(
+    map: Option<Res<MapId>>,
     world: Option<Res<VisibilityWorld>>,
     bsp: Option<Res<super::reflection::ReflectionWorld>>,
     cameras: Query<(&Camera, &GlobalTransform), With<super::GameCamera>>,
@@ -668,21 +678,33 @@ pub(crate) fn update_visibility(
         .inverse()
         .transform_vector3(*transform.forward())
         .normalize();
-    visible.update(&world, bsp.cell(eye.to_array()), eye, clip, forward);
+    visible.update(
+        &world,
+        bsp.cell(eye.to_array()),
+        eye,
+        clip,
+        forward,
+        map.as_deref().copied().unwrap_or_default(),
+    );
 }
 
 pub(crate) fn filter_visibility(
     world: Option<Res<VisibilityWorld>>,
     source: Res<SourceVisibility>,
     mut cameras: Query<&mut VisibleEntities, With<super::GameCamera>>,
-    surfaces: Query<(
-        Option<&BspSurface>,
-        Option<&Aabb>,
-        &GlobalTransform,
-        Has<NoFrustumCulling>,
-        Has<super::world::EditedPlacement>,
-        Option<&ChildOf>,
-    )>,
+    authored: Query<
+        (
+            &BspSurface,
+            Option<&super::native_model::NativeModelSurface>,
+        ),
+        (
+            With<GlobalTransform>,
+            Without<NoFrustumCulling>,
+            Without<super::world::EditedPlacement>,
+        ),
+    >,
+    dynamic: Query<(&Aabb, &GlobalTransform), Without<NoFrustumCulling>>,
+    parents: Query<&ChildOf>,
     edits: Query<(), With<super::world::EditedPlacement>>,
 ) {
     let Some(world) = world else {
@@ -700,27 +722,24 @@ pub(crate) fn filter_visibility(
             TypeId::of::<super::native_water::NativeWaterSurface>(),
         ] {
             camera.get_mut(class).retain(|&entity| {
-                let Ok((bsp, bounds, transform, no_culling, edited, parent)) = surfaces.get(entity)
-                else {
-                    return true;
-                };
-                if no_culling {
-                    return true;
-                }
-                // Moved surfaces use transformed bounds. A static model owns
-                // several draw entities, with the edit on their shared parent.
-                if let Some(bsp) = bsp
-                    && !edited
+                // Authored draws only need the visibility table. Fetch a parent
+                // for edited models and world-space bounds for dynamic draws.
+                if let Ok((bsp, model)) = authored.get(entity)
                     && !(has_edits
                         && matches!(bsp, BspSurface::Model(_))
-                        && parent.is_some_and(|p| edits.contains(p.parent())))
+                        && parents
+                            .get(entity)
+                            .is_ok_and(|p| edits.contains(p.parent())))
                 {
                     return match *bsp {
                         BspSurface::World(index) => source.surfaces[index as usize],
-                        BspSurface::Model(index) => source.models[index as usize],
+                        BspSurface::Model(index) => {
+                            source.models[index as usize]
+                                && model.is_none_or(|draw| draw.index_count != 0)
+                        }
                     };
                 }
-                let Some(bounds) = bounds else {
+                let Ok((bounds, transform)) = dynamic.get(entity) else {
                     return true;
                 };
                 let matrix = frame_inverse * transform.to_matrix();
@@ -750,6 +769,21 @@ mod tests {
             model_bounds: vec![],
             cells: vec![],
             occluders: vec![],
+        }
+    }
+
+    #[test]
+    fn die_rise_keeps_the_rooftop_signs_and_their_tower_in_the_same_view() {
+        let world = test_world(0);
+        let eye = Vec3::new(2482.68, 339.37, 3080.59);
+        let forward = Vec3::new(-0.975123, 0.011463, 0.221368);
+        let sign = [[-10001., -2709., -13534.], [-4832., -1456., 5670.]];
+        let tower = [[-6463., -3827., -1958.], [-4517., -1187., 5745.]];
+        let mut visible = SourceVisibility::default();
+        for map in MapId::ALL {
+            visible.update(&world, None, eye, Mat4::IDENTITY, forward, map);
+            assert!(support(visible.far, &sign) > 0.);
+            assert_eq!(support(visible.far, &tower) > 0., map == MapId::DieRise);
         }
     }
 
@@ -797,7 +831,14 @@ mod tests {
         world.validate();
         let mut visible = SourceVisibility::default();
         for _ in 0..2 {
-            visible.update(&world, Some(0), Vec3::ZERO, Mat4::IDENTITY, Vec3::Z);
+            visible.update(
+                &world,
+                Some(0),
+                Vec3::ZERO,
+                Mat4::IDENTITY,
+                Vec3::Z,
+                MapId::Origins,
+            );
             assert!(visible.cells.iter().all(|shown| *shown));
             assert_eq!(visible.tree_visits, 140);
         }

@@ -219,7 +219,13 @@ pub(crate) fn look(
     definition: Option<Res<GameDefinition>>,
     settings: Res<crate::input::ControlSettings>,
     mut players: Query<(&mut Player, &crate::weapons::WeaponInventory)>,
-    transition: Query<(), With<crate::maps::WhosWhoTransition>>,
+    transition: Query<
+        (),
+        Or<(
+            With<crate::maps::WhosWhoTransition>,
+            With<crate::portals::Transit>,
+        )>,
+    >,
     state: Res<State<GameState>>,
 ) {
     if **state != GameState::Playing || !transition.is_empty() {
@@ -247,13 +253,14 @@ pub(crate) fn move_player(
     definition: Res<GameDefinition>,
     time: Res<Time<Fixed>>,
     reserved: Query<&crate::actions::HandReservation>,
-    robot_locks: Query<
+    movement_locks: Query<
         (),
         Or<(
             With<crate::robots::StompReaction>,
             With<crate::robots::RobotTransit>,
             With<crate::tank::TankRescue>,
             With<crate::maps::WhosWhoTransition>,
+            With<crate::maps::Climb>,
         )>,
     >,
     mut players: Query<(
@@ -275,6 +282,7 @@ pub(crate) fn move_player(
             &crate::panzer::CapturedByPanzer,
             Has<crate::maps::DenizenAttack>,
             Option<&MovementScale>,
+            &crate::movement::platforms::PlatformSupport,
         ),
     )>,
     mut commands: Commands,
@@ -283,6 +291,7 @@ pub(crate) fn move_player(
     #[cfg(feature = "dev-tools")] mut jumps: MessageWriter<crate::movement::Jump>,
     surfaces: Query<&crate::movement::physics::SurfaceFlags>,
     sensors: crate::environment::SceneSensors,
+    passengers: Query<Entity, With<crate::maps::OnVehicle>>,
 ) {
     let prone_edge = std::mem::take(&mut input.prone);
     let (mut jump, fire, melee, reload) = input.take_edges();
@@ -312,7 +321,7 @@ pub(crate) fn move_player(
         tactical,
         mines,
         terrain,
-        (captured, denizen, scale),
+        (captured, denizen, scale, platform),
     )) = players.single_mut()
     else {
         return;
@@ -344,7 +353,7 @@ pub(crate) fn move_player(
         *actions = TickActions::default();
         return;
     }
-    if robot_locks.contains(entity)
+    if movement_locks.contains(entity)
         || captured.0.is_some()
         || reserved
             .get(entity)
@@ -476,22 +485,48 @@ pub(crate) fn move_player(
     let step_height = if player.prone || downed || mobility.dive.is_some() {
         m.prone_step
     } else {
-        tuning.step_height
+        tuning.step_height.max(terrain.step_up)
     };
-    let ground = slide.spatial_query.cast_shape(
-        &collider,
-        transform.translation,
-        Quat::IDENTITY,
-        Dir3::NEG_Y,
-        &ShapeCastConfig::from_max_distance(tuning.physics.ground_probe),
-        &filter,
-    );
+    let deck_solids = (platform.entity.is_some() && !passengers.is_empty()).then(|| {
+        let mut solids = filter.clone();
+        solids.excluded_entities.extend(&passengers);
+        solids
+    });
+    let floor_filter = deck_solids.as_ref().unwrap_or(&filter);
+    // A level player box rides on its uphill corner. As a deck levels out,
+    // follow that same surface down even when there is no walking input.
+    let riding = player.grounded && platform.entity.is_some();
+    let probe = if riding {
+        tuning.physics.step_down
+    } else {
+        tuning.physics.ground_probe
+    };
+    let ground = slide
+        .spatial_query
+        .cast_shape(
+            &collider,
+            transform.translation,
+            Quat::IDENTITY,
+            Dir3::NEG_Y,
+            &ShapeCastConfig::from_max_distance(probe),
+            floor_filter,
+        )
+        .filter(|hit| {
+            hit.distance <= tuning.physics.ground_probe || Some(hit.entity) == platform.entity
+        });
+    if riding
+        && let Some(hit) = ground
+        && Some(hit.entity) == platform.entity
+        && hit.normal1.y >= tuning.physics.ground_normal_min
+    {
+        transform.translation.y -= (hit.distance - tuning.physics.skin_width).max(0.);
+    }
     let support = slide.spatial_query.cast_ray_predicate(
         transform.translation - Vec3::Y * (player.height * 0.5 - tuning.physics.skin_width),
         Dir3::NEG_Y,
         tuning.physics.ground_probe + tuning.physics.skin_width,
         false,
-        &filter,
+        floor_filter,
         &|entity| !crate::movement::physics::is_robot_foot(&slide, entity),
     );
     let ground_normal = ground
@@ -501,7 +536,7 @@ pub(crate) fn move_player(
                 hit.entity,
                 hit.point1,
                 hit.normal1,
-                &filter,
+                floor_filter,
                 &tuning.physics,
             )
         })
@@ -517,11 +552,14 @@ pub(crate) fn move_player(
         });
     // Floor resolution can leave a small upward velocity on impact.
     player.grounded = ground_normal.is_some() && (player.velocity.y <= 1e-3 || !mobility.airborne);
-    let surface_flags = support
+    let mut surface_flags = support
         .map(|hit| hit.entity)
         .or_else(|| ground.map(|hit| hit.entity))
         .and_then(|entity| surfaces.get(entity).ok())
         .map_or(0, |surface| surface.0);
+    if terrain.cushioned {
+        surface_flags |= 1;
+    }
     let slick = terrain.slick || surface_flags & 2 != 0;
     let feet = transform.translation - Vec3::Y * player.height * 0.5;
     if mobility.airborne && player.grounded && !launch_dive {
@@ -536,13 +574,32 @@ pub(crate) fn move_player(
             .perks
             .iter()
             .any(|perk| perk.fall_protection && perks.owned.contains(&perk.id));
-        let percent = crate::movement::physics::fall_percent(
+        let mut percent = crate::movement::physics::fall_percent(
             impact_height,
             diving,
             protected,
             surface_flags,
             m,
         );
+        // Broken concrete can stick up through the mattress. On a hard
+        // landing also check the cushion within one step of the footprint.
+        if percent > 0
+            && definition.map == crate::maps::MapId::DieRise
+            && slide
+                .spatial_query
+                .cast_shape_predicate(
+                    &collider,
+                    transform.translation,
+                    Quat::IDENTITY,
+                    Dir3::NEG_Y,
+                    &ShapeCastConfig::from_max_distance(tuning.step_height),
+                    floor_filter,
+                    &|e| surfaces.get(e).is_ok_and(|f| f.0 & 1 != 0),
+                )
+                .is_some_and(|hit| hit.normal1.y >= tuning.physics.ground_normal_min)
+        {
+            percent = 0;
+        }
         landings.write(crate::movement::Landing {
             owner: entity,
             position: feet,
@@ -849,6 +906,7 @@ pub(crate) fn move_player(
         move_velocity,
         time.delta(),
         &filter,
+        deck_solids.as_ref(),
         &tuning.physics,
     );
     let result = motion.slide;
@@ -901,6 +959,7 @@ pub fn slide_character(
         velocity,
         delta,
         filter,
+        None,
         &default(),
     )
     .slide

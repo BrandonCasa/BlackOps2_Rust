@@ -1,6 +1,7 @@
 mod menu;
 pub(crate) mod physics;
 mod tools;
+pub(crate) use tools::SandboxSpawn;
 mod visuals;
 
 use crate::{GameState, gameplay::GameStep, player::Player};
@@ -46,18 +47,18 @@ fn gun_switches_retire_feedback_without_forgetting_the_spawn() {
     let mut cheats = Cheats {
         gun: Gun::Tool,
         spawn: tools::Spawn::Powerup("powerup.nuke".into()),
-        notice: "Tool Gun: powerup.nuke".into(),
+        notice: "Tool Gun: Nuke".into(),
         ..default()
     };
     cheats.equip(Gun::Tool);
-    assert_eq!(cheats.notice, "Tool Gun: powerup.nuke");
+    assert_eq!(cheats.notice, "Tool Gun: Nuke");
     cheats.equip(Gun::Physics);
     assert!(cheats.notice.is_empty());
     cheats.notice = "Aim at an enemy".into();
     cheats.equip(Gun::Weapon);
     assert!(cheats.notice.is_empty());
     cheats.equip(Gun::Tool);
-    assert_eq!(cheats.spawn.label(), "powerup.nuke");
+    assert_eq!(cheats.spawn.label(), "Nuke");
 }
 
 pub struct CheatPlugin;
@@ -131,8 +132,25 @@ pub(crate) fn enemies_active(cheats: Option<Res<Cheats>>) -> bool {
 pub(crate) fn rounds_active(cheats: Option<Res<Cheats>>) -> bool {
     !cheats.is_some_and(|c| c.freeze_rounds)
 }
-pub(crate) fn weapon_equipped(cheats: Option<Res<Cheats>>) -> bool {
-    cheats.is_none_or(|c| c.gun == Gun::Weapon)
+type ForcedMotion = Or<(
+    With<crate::portals::Transit>,
+    With<crate::robots::RobotTransit>,
+    With<crate::robots::StompReaction>,
+    With<crate::tank::TankRescue>,
+    With<crate::maps::WhosWhoTransition>,
+)>;
+type ForcedHands = Or<(
+    ForcedMotion,
+    With<crate::maps::DenizenAttack>,
+    With<crate::maps::DenizenHands>,
+)>;
+
+pub(crate) fn weapon_equipped(
+    cheats: Option<Res<Cheats>>,
+    attacks: Query<(), With<crate::maps::DenizenAttack>>,
+) -> bool {
+    // Denizen removal uses the normal weapon's timed melee strike.
+    cheats.is_none_or(|c| c.gun == Gun::Weapon) || !attacks.is_empty()
 }
 
 fn fly(
@@ -141,8 +159,14 @@ fn fly(
     mut input: ResMut<crate::input::GameInput>,
     controls: Res<crate::input::Actions>,
     mut actions: ResMut<crate::player::TickActions>,
+    forced: Query<(), ForcedMotion>,
     mut players: Query<(&mut Player, &mut Transform, &crate::life::Vitality)>,
 ) {
+    if !forced.is_empty() {
+        input.clear();
+        *actions = default();
+        return;
+    }
     let Ok((mut player, mut pose, life)) = players.single_mut() else {
         return;
     };

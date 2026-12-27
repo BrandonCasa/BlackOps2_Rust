@@ -1,13 +1,13 @@
-import package::rendering::native_gbuffer::{NativeOutput, native_output, primary_direction};
+import package::rendering::native_gbuffer::{NativeOutput, native_output};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_weapon_model_optic::native_optic_fragment;
 import package::rendering::native_weapon_model_staff::native_staff_fragment;
 import package::rendering::native_character_model::{NativeSourceCharacterConstants,
-    native_character_hair, native_character_skin_cutout, native_character_emission, native_character_reveal_emission,
+    native_character_hair, native_character_skin, native_character_emission, native_character_reveal_emission,
     native_character_ember_flicker, native_character_ember, native_character_glass, native_character_fritz, native_character_fill, native_character_cornea};
 import package::rendering::native_model::{NativeModelScene, NativeModelObject, NativeModelVertexInput};
 import package::rendering::native_scripted_model::{
-    NativeModelScriptedScene, NativeModelScriptInputs, NativeModelParallaxConstants,
+    NativeModelScriptedScene, native_lit_view, NativeModelScriptInputs, NativeModelParallaxConstants,
     NativeFlickerConstants, native_model_flicker_fragment,
     NativeClothRevealConstants, native_model_cloth_reveal_fragment,
     native_model_player_icon_fragment,
@@ -116,20 +116,8 @@ fn source(input: Varyings) -> NativeScriptedVaryings {
         input.reflection_correction, input.grid_correction);
 }
 
-// Grid visibility belongs to the selected light. In the lit omni/spot
-// techniques the material's diffuse and specular lobes use its direction
-// and distance falloff in place of the sun (char_skin_56a4d01).
 fn lit_view(vertex: vec3<f32>) -> NativeModelScriptedScene {
-    var lighting = view;
-    if object.primary[0].w > 0.0 {
-        lighting.sun_diffuse = vec4<f32>(0.0);
-        @if(!HYBRID && !TRACED_MATERIAL) {
-            let direct = primary_direction(object.primary, vertex);
-            lighting.sun_position = vec4<f32>(direct.direction, 0.0);
-            lighting.sun_diffuse = vec4<f32>(object.primary[1].rgb * direct.weight, 0.0);
-        }
-    }
-    return lighting;
+    return native_lit_view(view, object.primary, vertex);
 }
 
 fn source_parallax(input: ParallaxVaryings) -> NativeScriptedVaryings {
@@ -383,19 +371,15 @@ fn fragment_falloff_coverage(input: FalloffVaryings) -> NativeOutput { return na
 @fragment
 fn fragment_falloff_coverage_srgb(input: FalloffVaryings) -> @location(0) vec4<f32> { return attachment_srgb(shade_falloff(input, 1u)); }
 
-fn shade_character(input: Varyings, controls: vec3<f32>) -> vec4<f32> {
-    return native_model_phong_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts.vectors[0].x, controls, false,
+fn shade_cloth(input: Varyings) -> vec4<f32> {
+    return native_model_phong_fragment(source(input), scene, lit_view(input.eye_fog.xyz), scripts.vectors[0].x, vec3<f32>(1.0), false,
         input0, sampler0, input1, sampler1, input2, sampler2,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 @fragment
-fn fragment_cloth(input: Varyings) -> NativeOutput { return native_output(shade_character(input, vec3<f32>(1.0))); }
+fn fragment_cloth(input: Varyings) -> NativeOutput { return native_output(shade_cloth(input)); }
 @fragment
-fn fragment_cloth_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_character(input, vec3<f32>(1.0))); }
-@fragment
-fn fragment_skin(input: Varyings) -> NativeOutput { return native_output(shade_character(input, phong_controls.xyz)); }
-@fragment
-fn fragment_skin_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_character(input, phong_controls.xyz)); }
+fn fragment_cloth_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_cloth(input)); }
 
 fn shade_player_icon(input: Varyings) -> vec4<f32> {
     return native_model_player_icon_fragment(source(input), scene, lit_view(input.eye_fog.xyz), phong_controls.xyz,
@@ -482,9 +466,16 @@ fn shade_source_hair(input: Varyings) -> vec4<f32> {
         input0, sampler0, input1, sampler1, input2, sampler2,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
-fn shade_source_skin_cutout(input: Varyings) -> vec4<f32> {
-    return native_character_skin_cutout(source(input), scene, lit_view(input.eye_fog.xyz), scripts, source_character,
-        input0, sampler0, input1, sampler1, input2, sampler2,
+fn shade_source_skin(input: Varyings, cutout: bool) -> vec4<f32> {
+    return native_character_skin(source(input), scene, lit_view(input.eye_fog.xyz), scripts, source_character, cutout,
+        vec3<f32>(0.0), input0, sampler0, input1, sampler1, input2, sampler2, input3, sampler3,
+        model_lighting, model_lighting_sampler, probe, probe_sampler);
+}
+fn shade_source_skin_emission(input: Varyings) -> vec4<f32> {
+    let sample = sample_material(scene.world.texture_mip_scale, input3, sampler3, input.uv) * input.color;
+    let glow = sample.a * sample.rgb * source_character.source[0].w;
+    return native_character_skin(source(input), scene, lit_view(input.eye_fog.xyz), scripts, source_character, false,
+        glow * glow * input.color.a, input0, sampler0, input1, sampler1, input2, sampler2, weapon_normal, weapon_normal_sampler,
         model_lighting, model_lighting_sampler, probe, probe_sampler);
 }
 fn shade_source_character_emission(input: Varyings) -> vec4<f32> {
@@ -502,17 +493,21 @@ fn fragment_source_hair(input: Varyings) -> NativeOutput { return native_output(
 @fragment
 fn fragment_source_hair_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_hair(input)); }
 @fragment
-fn fragment_source_skin_cutout(input: Varyings) -> NativeOutput { return native_output(shade_source_skin_cutout(input)); }
+fn fragment_skin(input: Varyings) -> NativeOutput { return native_output(shade_source_skin(input, false)); }
 @fragment
-fn fragment_source_skin_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_skin_cutout(input)); }
+fn fragment_skin_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_skin(input, false)); }
+@fragment
+fn fragment_source_skin_cutout(input: Varyings) -> NativeOutput { return native_output(shade_source_skin(input, true)); }
+@fragment
+fn fragment_source_skin_cutout_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_skin(input, true)); }
 @fragment
 fn fragment_source_cloth_emission(input: Varyings) -> NativeOutput { return native_output(shade_source_character_emission(input)); }
 @fragment
 fn fragment_source_cloth_emission_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_character_emission(input)); }
 @fragment
-fn fragment_source_skin_emission(input: Varyings) -> NativeOutput { return native_output(shade_source_character_emission(input)); }
+fn fragment_source_skin_emission(input: Varyings) -> NativeOutput { return native_output(shade_source_skin_emission(input)); }
 @fragment
-fn fragment_source_skin_emission_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_character_emission(input)); }
+fn fragment_source_skin_emission_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_source_skin_emission(input)); }
 @fragment
 fn fragment_source_reveal_emission(input: Varyings) -> NativeOutput { return native_output(shade_source_reveal_emission(input, false)); }
 @fragment
@@ -621,7 +616,7 @@ fn vertex_source_cornea(input: CorneaVertexInput) -> CorneaVaryings {
 fn shade_source_cornea(input: CorneaVaryings) -> vec4<f32> {
     let data = NativeScriptedVaryings(input.clip_position, input.fog_color, input.eye_fog, vec4<f32>(0.0), input.normal,
         input.tangent_sign, input.uv, input.grid_coords_and_vis, vec3<f32>(0.0), vec3<f32>(0.0));
-    return native_character_cornea(data, input.fill1, input.fill2, scene, source_character,
+    return native_character_cornea(data, input.fill1, input.fill2, scene, lit_view(input.eye_fog.xyz), source_character,
         input0, sampler0, input1, sampler1, model_lighting, model_lighting_sampler);
 }
 @fragment

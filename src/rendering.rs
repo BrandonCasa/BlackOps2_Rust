@@ -242,6 +242,7 @@ pub(crate) fn setup(
     #[cfg(feature = "renzora")] session: Res<renzora_project_api::EditorSession>,
     #[cfg(feature = "renzora")] scene_cameras: SceneCameras,
     mut commands: Commands,
+    map: Option<Res<crate::maps::MapId>>,
     settings: Res<crate::input::ControlSettings>,
     device: Res<bevy::render::renderer::RenderDevice>,
     gpu: Res<bevy::render::renderer::RenderAdapter>,
@@ -275,7 +276,8 @@ pub(crate) fn setup(
         Projection::Perspective(PerspectiveProjection {
             fov: BASE_FOV_DEGREES.to_radians(),
             near: 4. * crate::assets::SOURCE_UNIT_METERS,
-            far: culling::CULL_DISTANCE * crate::assets::SOURCE_UNIT_METERS,
+            far: culling::cull_distance(map.as_deref().copied().unwrap_or_default())
+                * crate::assets::SOURCE_UNIT_METERS,
             ..default()
         }),
         Transform::from_xyz(0., 2., 0.),

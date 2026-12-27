@@ -29,7 +29,8 @@ def dependencies(catalog, weapons, tracers, zone="zm_tomb"):
         info = weapon["info"]
         required.update(info[key] for key in (
             "viewFlashEffect", "viewShellEjectEffect", "viewLastShotEjectEffect",
-            "meleeImpactEffect", "meleeImpactNoBloodEffect",
+            "meleeSwipeEffect", "meleeImpactEffect", "meleeImpactNoBloodEffect",
+            "projExplosionEffect", "projExplosionEffect2", "projTrailEffect",
         ) if info.get(key))
         tracer = info.get("tracerType")
         if tracer and tracer.lstrip(",") not in tracers:

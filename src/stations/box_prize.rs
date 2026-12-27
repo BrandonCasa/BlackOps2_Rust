@@ -1,5 +1,5 @@
 //! Draw the Mystery Box contents independently of the gameplay random stream.
-use super::{BOX_HOLD, BOX_WEAPONS, BoxPhase, BoxVisual, Stations};
+use super::{BOX_HOLD, BoxPhase, BoxVisual, Stations};
 use crate::{assets::GameDefinition, origins::content::WeaponId};
 use bevy::{
     prelude::*,
@@ -32,19 +32,7 @@ impl Display {
     }
 
     fn load(&mut self, game: &GameDefinition, server: &AssetServer, beacon: bool) {
-        for name in BOX_WEAPONS
-            .iter()
-            .copied()
-            .chain(beacon.then_some("beacon_zm"))
-        {
-            let Some(weapon) = game
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id.0.strip_prefix("weapon.") == Some(name))
-            else {
-                continue;
-            };
+        for weapon in super::box_weapons(game, beacon) {
             let Some(pickup) = weapon.pickup.as_ref() else {
                 continue;
             };

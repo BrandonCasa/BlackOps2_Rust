@@ -135,36 +135,23 @@ fn setup(
 ) {
     *input = default();
     *progress = default();
-    if let Some(beacon) = game
-        .content
-        .weapons
-        .iter_mut()
-        .find(|w| w.id.0 == "weapon.beacon_zm")
-    {
+    let weapons = &mut game.content.weapons;
+    if let Some(index) = weapons.iter().position(|w| w.id.0 == "weapon.beacon_zm") {
+        // Both source tacticals use the same launch, release timing and surface responses.
+        let tactical = weapons
+            .iter()
+            .find(|w| w.id.0 == "weapon.cymbal_monkey_zm")
+            .and_then(|w| w.throwable.clone())
+            .expect("Origins tactical grenade profile");
+        let beacon = &mut weapons[index];
         beacon.throwable = Some(crate::equipment::ThrowableDefinition {
-            slot: crate::equipment::ThrowableSlot::Tactical,
-            initial: 2,
-            capacity: 2,
-            round_award: 0,
+            initial: beacon.magazine,
+            capacity: beacon.reserve,
             prime_seconds: 1.55,
-            throw_seconds: 0.7,
-            release_delay: 0.,
             fuse_seconds: 10.,
-            speed: 20.32,
-            up_speed: 2.54,
-            relative_up_speed: 0.,
-            rotating: false,
-            radius: 2.54,
-            inner_radius: 0.,
-            inner_damage: 5000,
-            outer_damage: 2000,
-            tangent_bounce: [0.5; 32],
-            normal_bounce: [0.25; 32],
+            outer_damage: beacon.mechanics.explosion_damage[1],
             collision_radius: 0.08,
-            collision_half_extents: None,
-            native_launch: None,
-            cook_in_hand: false,
-            sticky: false,
+            ..tactical
         });
     }
     let scene = game
@@ -400,8 +387,17 @@ fn select_interaction(
             continue;
         };
         if let Some(score) = crate::environment::support::use_candidate(
-            entity, shape, pose, state, &spatial, [owner], mode.0,
-            search.eye, search.forward, false, game.tuning.use_radius,
+            entity,
+            shape,
+            pose,
+            state,
+            &spatial,
+            [owner],
+            mode.0,
+            search.eye,
+            search.forward,
+            crate::environment::support::UseAim::Center,
+            game.tuning.use_radius,
         ) {
             let pending = matches!(tablet.stage, 2 | 5)
                 || tablet.stage == 6 && tablet.beacon.is_none();

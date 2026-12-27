@@ -2,6 +2,7 @@ use std::{ops::Range, sync::Arc};
 
 use bevy::{
     core_pipeline::schedule::camera_driver,
+    ecs::entity::EntityHashMap,
     platform::collections::HashMap,
     prelude::*,
     render::{
@@ -83,6 +84,7 @@ impl Mesh {
         index_count: u32,
         material: AssetId<NativeModelMaterial>,
         alpha_cutoff: u8,
+        technique: &str,
     ) {
         if index_count > 0 {
             let uvs = packed_model_uvs(
@@ -91,6 +93,7 @@ impl Mesh {
                 vertex_offset,
                 first_index,
                 index_count,
+                technique,
             );
             self.surfaces.push(Surface {
                 first_vertex: (vertex_offset / 32) as u32,
@@ -268,7 +271,12 @@ pub(super) fn packed_model_uvs(
     vertex_offset: u64,
     first_index: u32,
     index_count: u32,
+    technique: &str,
 ) -> Vec<u32> {
+    // Flag vertex shaders use alpha for wind displacement, then test only
+    // texture opacity. Pinned edges should cast the same shadow as loose ones.
+    let wind =
+        technique.starts_with("mc_lit_sm_flag_") || technique.starts_with("mlv_lit_sm_flag_");
     let first = first_index as usize * 2;
     let end = first + index_count as usize * 2;
     let mut words = Vec::with_capacity(index_count as usize / 3 * 4);
@@ -278,7 +286,7 @@ pub(super) fn packed_model_uvs(
             let vertex = u16::from_le_bytes([pair[0], pair[1]]) as usize;
             let offset = vertex_offset as usize + vertex * 32;
             words.push(packed_uv(vertices, offset));
-            alpha[i] = vertices[offset + 19];
+            alpha[i] = if wind { 255 } else { vertices[offset + 19] };
         }
         words.push(u32::from_le_bytes(alpha));
     }
@@ -327,6 +335,8 @@ pub(super) struct RigidScene {
     edits: usize,
     meshes: HashMap<MeshId, MeshBatch>,
     instances: Vec<(MeshId, [f32; 12])>,
+    slots: EntityHashMap<usize>,
+    moved: Vec<usize>,
     dirty: bool,
 }
 
@@ -357,6 +367,22 @@ struct SurfaceEdit {
 }
 
 impl RigidScene {
+    // A visible, unedited owner contributes one instance. Any change in
+    // membership requires the normal rebuild, including a zero scale.
+    fn update_pose(&mut self, owner: Entity, pose: Option<[f32; 12]>) -> bool {
+        match (self.slots.get(&owner), pose) {
+            (Some(&slot), Some(pose)) => {
+                if self.instances[slot].1 != pose {
+                    self.instances[slot].1 = pose;
+                    self.moved.push(slot);
+                }
+                true
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     /// Split only where visible geometry changes. Every entry in meshes
     /// allocates a BLAS, so a hidden range must not create one merely to
     /// reserve its slot. The original streams stay available for unhide.
@@ -415,30 +441,49 @@ fn extract(
     >,
     changed: Extract<
         Query<
-            (),
             (
-                With<RayGeometry>,
-                Or<(
-                    Changed<RayGeometry>,
-                    Changed<GlobalTransform>,
-                    Changed<InheritedVisibility>,
-                )>,
+                Entity,
+                Ref<RayGeometry>,
+                Ref<GlobalTransform>,
+                Ref<InheritedVisibility>,
             ),
+            Or<(
+                Changed<RayGeometry>,
+                Changed<GlobalTransform>,
+                Changed<InheritedVisibility>,
+            )>,
         >,
     >,
     mut rigid: ResMut<RigidScene>,
 ) {
-    if rigid.owners == owners.iter().len()
-        && rigid.edits == edits.iter().len()
-        && changed.is_empty()
+    let frame = source_frame();
+    let pose = |transform: &GlobalTransform, visibility: &InheritedVisibility| {
+        (visibility.get() && transform.affine().matrix3.determinant() != 0.0)
+            .then(|| rows(transform.to_matrix() * frame))
+    };
+    let owner_count = owners.iter().len();
+    let edit_count = edits.iter().len();
+    if rigid.owners == owner_count
+        && rigid.edits == edit_count
         && !edits.iter().any(|(_, pose, visible, marker, _)| {
             pose.is_changed() || visible.is_changed() || marker.is_added()
         })
+        && changed
+            .iter()
+            .all(|(entity, geometry, transform, visible)| {
+                edit_count == 0
+                    && !geometry.is_changed()
+                    && !transform.is_added()
+                    && !visible.is_added()
+                    && rigid.update_pose(entity, pose(&transform, &visible))
+            })
     {
         return;
     }
-    rigid.owners = owners.iter().len();
-    rigid.edits = edits.iter().len();
+    rigid.owners = owner_count;
+    rigid.edits = edit_count;
+    rigid.slots.clear();
+    rigid.moved.clear();
     rigid.meshes.clear();
     rigid.instances.clear();
     let mut overrides = HashMap::<Entity, Vec<SurfaceEdit>>::default();
@@ -456,10 +501,12 @@ fn extract(
                 copy,
             });
     }
-    let frame = source_frame();
     for (entity, geometry, transform, visibility) in &owners {
-        let pose = (visibility.get() && transform.affine().matrix3.determinant() != 0.0)
-            .then(|| rows(transform.to_matrix() * frame));
+        let pose = pose(transform, visibility);
+        if edit_count == 0 && pose.is_some() {
+            let slot = rigid.instances.len();
+            rigid.slots.insert(entity, slot);
+        }
         let edits = overrides
             .get_mut(&entity)
             .map(Vec::as_mut_slice)
@@ -672,6 +719,7 @@ pub(super) fn build(
     mut scene: ResMut<RayScene>,
 ) {
     if rigid.dirty && !scene.prepare_rigid(&mut context, &assets, &rigid) {
+        rigid.moved.clear();
         return;
     }
     let scene = &mut *scene;
@@ -680,6 +728,7 @@ pub(super) fn build(
     if count > limits.max_tlas_instance_count as usize {
         warn_once!("Ray instance count exceeds the GPU TLAS limit");
         scene.tlas = None;
+        rigid.moved.clear();
         return;
     }
     #[cfg(feature = "dev-tools")]
@@ -688,7 +737,12 @@ pub(super) fn build(
         scene.stats.hidden_models = animated.hidden;
         scene.stats.pending_models = animated.pending();
     }
-    if !rigid.dirty && !animated.changed && count == scene.instance_count && scene.tlas.is_some() {
+    if !rigid.dirty
+        && rigid.moved.is_empty()
+        && !animated.changed
+        && count == scene.instance_count
+        && scene.tlas.is_some()
+    {
         return;
     }
     scene.materials.truncate(scene.rigid_material_count);
@@ -705,6 +759,7 @@ pub(super) fn build(
     {
         warn_once!("Ray material table exceeds GPU addressing limits");
         scene.tlas = None;
+        rigid.moved.clear();
         return;
     }
     let recreate = scene
@@ -712,8 +767,11 @@ pub(super) fn build(
         .as_ref()
         .is_none_or(|tlas| tlas.get().len() < count);
     if recreate {
+        // wgpu visits every slot on each build, including unused capacity.
+        // Leave room for spawning actors without padding whole maps to 16K.
         let capacity = count
             .next_power_of_two()
+            .min(count.saturating_add(512))
             .min(limits.max_tlas_instance_count as usize) as u32;
         scene.tlas = Some(context.render_device().wgpu_device().create_tlas(
             &CreateTlasDescriptor {
@@ -737,7 +795,15 @@ pub(super) fn build(
             ));
         }
         rigid.dirty = false;
+    } else {
+        for &slot in &rigid.moved {
+            tlas[slot]
+                .as_mut()
+                .expect("visible rigid instance")
+                .transform = rigid.instances[slot].1;
+        }
     }
+    rigid.moved.clear();
     for (i, (blas, transform, materials, _)) in animated.instances.iter().enumerate() {
         let offset = scene.materials.len() as u32;
         scene.materials.extend_from_slice(materials);
@@ -805,12 +871,51 @@ pub(super) fn build(
 mod tests {
     use super::*;
 
+    #[test]
+    fn flag_wind_weights_do_not_punch_holes_in_ray_coverage() {
+        let mut vertices = [0u8; 96];
+        for (i, alpha) in [0, 127, 255].into_iter().enumerate() {
+            vertices[i * 32 + 19] = alpha;
+            vertices[i * 32 + 20] = i as u8;
+        }
+        let pack = |technique| packed_model_uvs(&vertices, &[2, 0, 0, 0, 1, 0], 0, 0, 3, technique);
+        assert_eq!(pack("mc_lit_sm_t0c0n0s0_47jq982j"), [2, 0, 1, 0x007f00ff]);
+        for family in [
+            "mc_lit_sm_flag_t0c0n0s0_wee47w07",
+            "mlv_lit_sm_flag_t0c0n0s0_3q9852e4",
+        ] {
+            assert_eq!(pack(family), [2, 0, 1, 0x00ffffff]);
+        }
+    }
+
     fn source(slot: usize, pose: Option<[f32; 12]>) -> SurfaceEdit {
         SurfaceEdit {
             slot,
             pose,
             copy: false,
         }
+    }
+
+    #[test]
+    fn rigid_motion_retains_geometry_and_requires_a_rebuild_for_visibility_changes() {
+        let mut scene = RigidScene::default();
+        let mut mesh = Mesh::new(default());
+        mesh.world_surface(&[0; 108], &[0, 0, 1, 0, 2, 0], 0, 0, 3, None);
+        let geometry = mesh.finish().unwrap();
+        let entity = Entity::PLACEHOLDER;
+        let initial = rows(source_frame());
+        let moved = rows(Mat4::from_translation(Vec3::Y) * source_frame());
+        assert!(scene.update_pose(entity, None));
+        assert!(!scene.update_pose(entity, Some(initial)));
+        scene.append(&geometry, Some(initial), &mut []);
+        scene.slots.insert(entity, 0);
+        let id = scene.instances[0].0;
+        assert!(scene.update_pose(entity, Some(initial)));
+        assert!(scene.moved.is_empty());
+        assert!(scene.update_pose(entity, Some(moved)));
+        assert_eq!(scene.instances, [(id, moved)]);
+        assert_eq!(scene.moved, [0]);
+        assert!(!scene.update_pose(entity, None));
     }
 
     #[test]

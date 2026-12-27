@@ -75,28 +75,34 @@ def _place(run, point, *, aim=None, radius=1.25, clear=False):
 
 
 def _opening(run):
-    start = _game(run.state())
-    run.check(not start["catwalk"]["collapsed"], "Opening catwalk already collapsed")
-    wall = next(w for w in run.state()["wall_buys"] if w["weapon"] == "weapon.lsat_zm")
-    # Turn before landing on the platform. The LSAT purchase releases the boards.
-    aim = wall["position"]
-    for feet in run.candidates(aim, aim, wall["reach"]):
-        direction = [end-start for start, end in zip(feet, aim)]
-        direction[1] -= 1.62
-        run.face(_offset(run.state()["player"]["eye"], direction, 4))
-        if _move(run, feet):
-            run.client.send([dict(op="input", ticks=ticks, held=buttons, aim=aim)
-                             for ticks, buttons in ((5, []), (9, ["interact"]), (4, []))],
-                            label="Buy the wall LSAT before the catwalk gives way")
-            break
-    else:
-        raise ValidationFailure("No supporting floor on the LSAT catwalk")
     state = run.state()
-    if _game(state)["catwalk"]["elapsed"] is None and not _game(state)["catwalk"]["collapsed"]:
-        _place(run, start["catwalk"]["pos"])
-    run.wait(lambda s: s["player"]["weapon"] == "weapon.lsat_zm", seconds=5)
+    start = _game(state)
+    run.check(not start["catwalk"]["collapsed"], "Opening catwalk already collapsed")
+    wall = next(w for w in state["wall_buys"] if w["weapon"] == "weapon.lsat_zm")
+    points = state["round"]["points"]
+    run.client.send(dict(op="assist", god=False, points=points, ammo=False, doors=False),
+                    label="Test the opening with normal fall damage")
+    ramp = [-74.88, 36.0, 2.24]
+    edge = [-74.88, 38.0, 17.5]
+    run.face(ramp)
+    run.client.input(64, ["forward"], aim=ramp, label="Walk from spawn to the ramp")
+    run.face(edge, minimum=18)
+    aim = wall["position"]
+    run.client.send([dict(op="input", ticks=ticks, held=buttons, aim=target)
+                     for ticks, buttons, target in (
+                         (35, ["forward", "sprint"], edge), (28, ["forward", "jump"], edge),
+                         (51, [], aim), (36, ["forward", "sprint"], aim), (12, ["interact"], aim))],
+                    label="Jump from the ramp, catch the catwalk and buy the LSAT")
+    bought = run.wait(lambda s: s["player"]["weapon"] == wall["weapon"], seconds=5)
+    run.check(points - bought["round"]["points"] == wall["price"], "Wrong LSAT price")
     run.wait(lambda s: _game(s)["catwalk"]["collapsed"], seconds=6)
     run.capture("buried_mine_collapse")
+    landed = run.wait(lambda s: s["player"]["grounded"] and s["player"]["feet"][1] < 8,
+                      seconds=10)
+    run.check(landed["player"]["health"] == state["player"]["health"], "Damaged on mine slide")
+    run.check(_game(landed)["breaches"] != 0, "Slide did not break through the floor")
+    run.client.send(dict(op="assist", god=run.assists["god"], points=landed["round"]["points"],
+                         ammo=False, doors=False), label="Resume the assisted route")
     for point in start["boards"]:
         before = _game(run.state())
         if point in before["boards"]:
@@ -105,7 +111,8 @@ def _opening(run):
     state = _game(run.state())
     run.check(state["breaches"] == 7, "Not all three breakaway floors collapsed")
     return dict(collapsed=state["catwalk"]["collapsed"], floors=len(start["boards"]),
-                purchase=wall["weapon"], price=wall["price"])
+                purchase=wall["weapon"], price=points - bought["round"]["points"],
+                landing=landed["player"]["feet"], health=landed["player"]["health"])
 
 
 def _gazebo(run):

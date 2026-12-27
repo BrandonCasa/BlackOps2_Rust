@@ -243,6 +243,13 @@ fn silent_output_advances_the_mixer_without_emitting_reverb() {
         let samples: Vec<_> = bus.decoder().take(1024).collect();
         assert_eq!(samples.iter().all(|&sample| sample == 0.), silent);
         assert_eq!(room.mixer.lock().unwrap().network.cursor, 512);
+        #[cfg(not(feature = "renzora"))]
+        {
+            bus.advance_silently(3);
+            assert_eq!(room.mixer.lock().unwrap().network.cursor, 1280);
+            bus.decoder().next();
+            assert_eq!(room.mixer.lock().unwrap().network.cursor, 1536);
+        }
     }
 }
 
@@ -476,6 +483,18 @@ impl ListenerRoom {
 }
 #[derive(Asset, TypePath)]
 pub(crate) struct RoomBus(Arc<Mutex<WetMixer>>);
+#[cfg(not(feature = "renzora"))]
+impl RoomBus {
+    pub(super) fn advance_silently(&self, blocks: usize) {
+        if blocks == 0 {
+            return;
+        }
+        let mut mixer = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        for _ in 0..blocks {
+            mixer.render(&mut [0.; 512]);
+        }
+    }
+}
 impl Decodable for RoomBus {
     type Decoder = BusSamples;
     fn decoder(&self) -> BusSamples {

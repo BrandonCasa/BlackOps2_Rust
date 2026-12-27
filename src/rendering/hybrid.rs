@@ -262,9 +262,13 @@ struct Light {
     emitter_radius: f32,
 }
 
+// Keep the bounds and row stride in sync with lamps_at in trace.wgsl.
+const GRID_SIDE: usize = 64;
+const GRID_COUNT: usize = GRID_SIDE * GRID_SIDE;
+
 #[derive(ShaderType)]
 struct LightGrid {
-    cells: [UVec2; 1024],
+    cells: [UVec2; GRID_COUNT],
     #[shader(size(runtime))]
     lights: Vec<Light>,
 }
@@ -272,7 +276,7 @@ struct LightGrid {
 impl Default for LightGrid {
     fn default() -> Self {
         Self {
-            cells: [UVec2::ZERO; 1024],
+            cells: [UVec2::ZERO; GRID_COUNT],
             lights: Vec::new(),
         }
     }
@@ -504,13 +508,13 @@ fn extract_lights(
     if !rebuild && *current == output.previous_fx && output.grid.buffer().is_some() {
         return;
     }
-    cells.resize_with(1024, Vec::new);
+    cells.resize_with(GRID_COUNT, Vec::new);
     for &light in fixed.lights.iter().chain(current.iter()) {
         let pos = light.position_radius.xz();
         let radius = light.position_radius.w;
         let cell = |p: Vec2| {
-            (p / 16. + Vec2::splat(16.))
-                .clamp(Vec2::ZERO, Vec2::splat(31.))
+            (p / 8. + Vec2::splat(32.))
+                .clamp(Vec2::ZERO, Vec2::splat((GRID_SIDE - 1) as f32))
                 .as_uvec2()
         };
         let (lo, hi) = if light.projector.y > 0. {
@@ -534,7 +538,7 @@ fn extract_lights(
         };
         for y in lo.y..=hi.y {
             for x in lo.x..=hi.x {
-                cells[(32 * y + x) as usize].push(light);
+                cells[GRID_SIDE * y as usize + x as usize].push(light);
             }
         }
     }
@@ -720,6 +724,7 @@ pub(crate) struct HybridOutput {
 
 fn allocate(
     size: UVec2,
+    history_bytes: u64,
     textures: &mut TextureCache,
     device: &RenderDevice,
     pipelines: &Pipelines,
@@ -753,7 +758,7 @@ fn allocate(
     let history = std::array::from_fn(|_| {
         device.create_buffer(&BufferDescriptor {
             label: Some("Origins temporal radiance"),
-            size: lighting_bytes(size),
+            size: history_bytes,
             usage: BufferUsages::STORAGE,
             mapped_at_creation: false,
         })
@@ -818,9 +823,16 @@ fn prepare(
             continue;
         };
         let limits = device.limits();
+        // RR reads just one packed material per pixel. Keep a full record for
+        // the previous-history binding even at tiny render sizes.
+        let history_bytes = if rr.is_some() {
+            (4 * u64::from(size.x) * u64::from(size.y)).max(24)
+        } else {
+            lighting_bytes(size)
+        };
         if size.min_element() == 0
             || (size.max_element() + 7).div_ceil(8) > limits.max_compute_workgroups_per_dimension
-            || lighting_bytes(size) > storage_limit(&limits)
+            || history_bytes.max(lighting_bytes((size + UVec2::ONE) / 2)) > storage_limit(&limits)
         {
             if previous.is_some() {
                 commands.entity(entity).remove::<HybridOutput>();
@@ -829,9 +841,17 @@ fn prepare(
             continue;
         }
         let mut new = None;
-        let out = match previous.filter(|out| out.size == size) {
+        let out = match previous
+            .filter(|out| out.size == size && (out.uniforms.get().options.w > 0.) == rr.is_some())
+        {
             Some(out) => out.into_inner(),
-            None => new.insert(allocate(size, &mut textures, &device, &pipelines)),
+            None => new.insert(allocate(
+                size,
+                history_bytes,
+                &mut textures,
+                &device,
+                &pipelines,
+            )),
         };
         let mut projection = view.clip_from_view;
         if let Some(jitter) = jitter {
@@ -886,7 +906,7 @@ fn prepare(
                 "Origins hybrid targets {}x{}, internal history {} MiB",
                 size.x,
                 size.y,
-                lighting_bytes(size) * 2 >> 20
+                history_bytes * 2 >> 20
             );
             commands.entity(entity).insert(new);
         }

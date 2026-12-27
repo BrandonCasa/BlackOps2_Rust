@@ -5,7 +5,7 @@ use bevy::{
         primitives::Aabb,
         visibility::{NoFrustumCulling, RenderLayers},
     },
-    ecs::{lifecycle::HookContext, world::DeferredWorld},
+    ecs::{lifecycle::HookContext, query::QueryFilter, world::DeferredWorld},
     mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     prelude::*,
     render::{RenderApp, extract_component::ExtractComponent, sync_world::RenderEntity},
@@ -349,9 +349,9 @@ fn select_lods(
     }
 }
 
-fn bind_native_bones(
+fn bind_native_bones<F: QueryFilter>(
     mut commands: Commands,
-    instances: Query<(Entity, &AnimatedModelInstance), Without<NativeBoneBinding>>,
+    instances: Query<(Entity, &AnimatedModelInstance), (Without<NativeBoneBinding>, F)>,
     models: Res<Assets<AnimatedModel>>,
     inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
     children: Query<&Children>,
@@ -548,7 +548,18 @@ impl Plugin for AnimatedModelPlugin {
             .init_asset_loader::<AnimatedModelLoader>()
             .add_observer(load_native_instance)
             .add_observer(invalidate_native_instance)
-            .add_systems(Update, bind_native_bones)
+            .add_systems(Update, bind_native_bones::<()>)
+            // Bind newly spawned rounds in their first frame. Their whole
+            // flight can fit in the wait for another update and asset pass.
+            .add_systems(
+                SpawnScene,
+                (
+                    bind_native_bones::<With<crate::projectiles::WeaponProjectile>>,
+                    bind_animated_draws::<true, PendingDraws>,
+                )
+                    .chain()
+                    .after(bevy::app::SceneSpawnerSystems::WorldInstanceSpawn),
+            )
             .add_systems(
                 PostUpdate,
                 update_native_bounds
@@ -562,11 +573,11 @@ impl Plugin for AnimatedModelPlugin {
                     .after(bevy::transform::TransformSystems::Propagate)
                     .after(bevy::camera::CameraUpdateSystems)
                     .after(super::culling::update_visibility)
-                    .before(bind_animated_draws),
+                    .before(AnimatedModelSystems::BindDraws),
             )
             .add_systems(
                 PostUpdate,
-                bind_animated_draws
+                bind_animated_draws::<false, ()>
                     .in_set(AnimatedModelSystems::BindDraws)
                     .after(bevy::asset::AssetEventSystems)
                     .after(bevy::transform::TransformSystems::Propagate)
@@ -623,16 +634,28 @@ fn load_native_instance(
     {
         return;
     }
-    let Some(path) = server.get_path(root.0.id()) else {
-        return;
-    };
+    if let Some(instance) = native_model_for_scene(&root.0, &definition, &server) {
+        commands
+            .entity(event.entity)
+            .remove::<(
+                NativeBoneBinding,
+                NativeSkinPalette,
+                AnimatedModelInstance,
+                AnimatedDraws,
+                DynamicLightingOrigin,
+            )>()
+            .insert(instance);
+    }
+}
+
+pub(crate) fn native_model_for_scene(
+    scene: &Handle<WorldAsset>,
+    definition: &crate::assets::GameDefinition,
+    server: &AssetServer,
+) -> Option<AnimatedModelInstance> {
+    let path = server.get_path(scene.id())?;
     let path = path.path().to_string_lossy();
-    let Some(name) = path
-        .strip_prefix("model_export/")
-        .and_then(|p| p.strip_suffix(".glb"))
-    else {
-        return;
-    };
+    let name = path.strip_prefix("model_export/")?.strip_suffix(".glb")?;
     let (name, lod) = if let Some((model, lod)) = name.rsplit_once("_lod") {
         (model, lod.parse().expect("native model scene LOD number"))
     } else {
@@ -645,19 +668,10 @@ fn load_native_instance(
             0,
         )
     };
-    commands
-        .entity(event.entity)
-        .remove::<(
-            NativeBoneBinding,
-            NativeSkinPalette,
-            AnimatedModelInstance,
-            AnimatedDraws,
-            DynamicLightingOrigin,
-        )>()
-        .insert(AnimatedModelInstance {
-            model: server.load(format!("model_export/{name}.native_model")),
-            lod: Some(lod),
-        });
+    Some(AnimatedModelInstance {
+        model: server.load(format!("model_export/{name}.native_model")),
+        lod: Some(lod),
+    })
 }
 
 #[derive(Component, Clone, Copy, ExtractComponent)]
@@ -681,7 +695,47 @@ pub(super) struct AnimatedDraws {
     >,
 }
 
-fn bind_animated_draws(
+// Retry hidden rigs if reflection data arrived after their bone binding.
+// World models still wait for culling and LOD selection.
+type PendingDraws = (
+    Without<AnimatedDraws>,
+    Or<(
+        With<crate::presentation::Rig>,
+        With<super::native_weapon_view::NativeWeaponViewOwner>,
+        With<crate::projectiles::WeaponProjectile>,
+    )>,
+);
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ViewmodelReadiness<'w, 's> {
+    models: Query<'w, 's, Option<&'static AnimatedDraws>, With<AnimatedModelInstance>>,
+    materials: Option<Res<'w, Assets<super::native_model::NativeModelMaterial>>>,
+    probes: Option<Res<'w, super::reflection::ReflectionWorld>>,
+    server: Res<'w, AssetServer>,
+}
+
+impl ViewmodelReadiness<'_, '_> {
+    pub(crate) fn ready(&self, entity: Entity) -> bool {
+        // Synthetic animation players and meshless rigs have no native draw.
+        let (Some(materials), Some(_), Ok(draws)) =
+            (&self.materials, &self.probes, self.models.get(entity))
+        else {
+            return true;
+        };
+        // Wait only for in-flight texture requests. Procedural textures and
+        // fallback handles have no asset-server load to finish.
+        draws.is_some_and(|draws| {
+            draws.materials.values().all(|(handle, _)| {
+                materials.get(handle).is_none_or(|m| {
+                    m.images()
+                        .all(|image| !self.server.load_state(image.id()).is_loading())
+                })
+            })
+        })
+    }
+}
+
+fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
     mut commands: Commands,
     packed: Query<(), With<crate::presentation::camo::PackCamo>>,
     camo: Res<crate::presentation::camo::PackMaterials>,
@@ -690,15 +744,18 @@ fn bind_animated_draws(
     probes: Option<Res<super::reflection::ReflectionWorld>>,
     server: Res<AssetServer>,
     mut materials: ResMut<Assets<super::native_model::NativeModelMaterial>>,
-    mut instances: Query<(
-        Entity,
-        &AnimatedModelInstance,
-        Ref<NativeBoneBinding>,
-        &GlobalTransform,
-        Ref<InheritedVisibility>,
-        Option<&mut AnimatedDraws>,
-        Option<&mut DynamicLightingOrigin>,
-    )>,
+    mut instances: Query<
+        (
+            Entity,
+            &AnimatedModelInstance,
+            Ref<NativeBoneBinding>,
+            &GlobalTransform,
+            Ref<InheritedVisibility>,
+            Option<&mut AnimatedDraws>,
+            Option<&mut DynamicLightingOrigin>,
+        ),
+        F,
+    >,
     sonar_actors: Query<&super::native_sonar::NativeSonarActor>,
     meshes: Query<(
         &GlobalTransform,
@@ -716,7 +773,7 @@ fn bind_animated_draws(
     for (entity, instance, binding, root_transform, visibility, mut draws, lighting_origin) in
         &mut instances
     {
-        if !visibility.get() {
+        if !EARLY && !visibility.get() {
             continue;
         }
         let Some(lod) = instance.lod else {
@@ -762,28 +819,23 @@ fn bind_animated_draws(
                     .set_if_neq(binding.bounds);
             }
         }
-        if draws
-            .as_ref()
-            .is_some_and(|d| d.model == instance.model.id() && d.lod == lod && d.probe == probe)
-            && !changed_models.contains(entity)
-            && !probes.is_changed()
-        {
-            continue;
-        }
-        if let Some(draws) = draws.as_ref() {
-            for &surface in &draws.surfaces {
-                commands.entity(surface).try_despawn();
+        let reusable = draws.as_mut().filter(|d| {
+            d.model == instance.model.id()
+                && (d.is_added() || (!changed_models.contains(entity) && !probes.is_changed()))
+        });
+        let same_lod = reusable.as_ref().is_some_and(|d| d.lod == lod);
+        let mut draw_materials = BTreeMap::new();
+        let mut previous = BTreeMap::new();
+        if let Some(current) = reusable {
+            if current.probe == probe {
+                if same_lod {
+                    continue;
+                }
+                draw_materials = std::mem::take(&mut current.materials);
+            } else {
+                previous = std::mem::take(&mut current.materials);
             }
         }
-        let mut draw_materials = draws
-            .as_mut()
-            .filter(|d| {
-                d.model == instance.model.id()
-                    && d.probe == probe
-                    && !changed_models.contains(entity)
-                    && !probes.is_changed()
-            })
-            .map_or_else(BTreeMap::new, |d| std::mem::take(&mut d.materials));
         let source_probe = &probes.probes[probe];
         let probe_image = super::material::image(&server, &source_probe.reflection_image);
         let sh =
@@ -809,8 +861,20 @@ fn bind_animated_draws(
                             surface.material
                         )
                     });
-                    (materials.add(material), state)
+                    // Each instance owns its handles. A new handle here, after
+                    // asset events, would leave the surface unbound for one frame.
+                    let handle = if let Some((handle, _)) = previous.remove(&surface.material_file)
+                    {
+                        *materials.get_mut(&handle).expect("bound model material") = material;
+                        handle
+                    } else {
+                        materials.add(material)
+                    };
+                    (handle, state)
                 });
+            if same_lod {
+                continue;
+            }
             let mut draw = commands.spawn((
                 ChildOf(binding.mesh),
                 axes,
@@ -847,6 +911,21 @@ fn bind_animated_draws(
                 draw.insert(NoFrustumCulling);
             }
             surfaces.push(draw.id());
+        }
+        if let Some(mut current) = draws {
+            if same_lod {
+                for &surface in &current.surfaces {
+                    commands
+                        .entity(surface)
+                        .insert(super::world::WorldSurfaceLighting(sh));
+                }
+                current.materials = draw_materials;
+                current.probe = probe;
+                continue;
+            }
+            for &surface in &current.surfaces {
+                commands.entity(surface).try_despawn();
+            }
         }
         let ray_geometry = super::hybrid::animation::SkinGeometry::new(
             model,

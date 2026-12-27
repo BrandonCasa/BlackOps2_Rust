@@ -25,10 +25,12 @@ use std::collections::BTreeMap;
 
 mod awards;
 mod ghosts;
+pub(crate) use ghosts::spawn_ghost;
 mod layout;
 mod paralyzer;
 mod quest;
 mod sloth;
+pub(crate) use sloth::summon_sloth;
 mod time_bomb;
 mod town;
 mod vulture;

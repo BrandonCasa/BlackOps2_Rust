@@ -1,11 +1,73 @@
 use super::*;
 use crate::{
     animation::{BlendGraphHandle, ClipAssets, SceneClips},
-    movement::platforms::MovingPlatform,
+    movement::{
+        Mobility,
+        platforms::{MovingPlatform, PlatformSupport},
+    },
+    player::Player,
 };
 use avian3d::prelude::{Collider, CustomPositionIntegration, RigidBody};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+
+#[derive(Component)]
+pub(crate) struct Climb {
+    pub(super) platform: Option<Entity>,
+    pub(super) duration: f32,
+    pub(super) elapsed: f32,
+    pub(super) start: Vec3,
+    pub(super) rim: Vec3,
+    pub(super) end: Vec3,
+}
+
+pub(super) fn climb(
+    mut commands: Commands,
+    platforms: Query<&Transform, Without<Player>>,
+    time: Res<Time<Fixed>>,
+    mut players: Query<(
+        Entity,
+        &mut Player,
+        &mut Transform,
+        &mut Climb,
+        &mut Mobility,
+        &mut PlatformSupport,
+    )>,
+) {
+    let Ok((id, mut player, mut pose, mut climb, mut mobility, mut support)) = players.single_mut()
+    else {
+        return;
+    };
+    climb.elapsed += time.delta_secs();
+    let t = (climb.elapsed / climb.duration).min(1.);
+    let height = t / 0.75;
+    let travel = (t - 0.75) / 0.25;
+    let point = if t < 0.75 {
+        climb
+            .start
+            .lerp(climb.rim, height * height * (3. - 2. * height))
+    } else {
+        climb
+            .rim
+            .lerp(climb.end, travel * travel * (3. - 2. * travel))
+    };
+    support.entity = None;
+    mobility.airborne = false;
+    pose.translation = if let Some(platform) = climb.platform {
+        let Ok(pose) = platforms.get(platform) else {
+            commands.entity(id).remove::<Climb>();
+            return;
+        };
+        pose.transform_point(point)
+    } else {
+        point
+    };
+    player.velocity = Vec3::ZERO;
+    player.grounded = false;
+    if t >= 1. {
+        commands.entity(id).remove::<Climb>();
+    }
+}
 
 #[derive(Deserialize, Clone)]
 struct Surface {
@@ -68,7 +130,7 @@ impl MoverShapes {
     }
 }
 
-pub(super) fn platform(collider: Collider) -> impl Bundle {
+pub(crate) fn platform(collider: Collider) -> impl Bundle {
     (
         MovingPlatform,
         RigidBody::Kinematic,

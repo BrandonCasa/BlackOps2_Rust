@@ -2,8 +2,10 @@ mod assembly;
 mod devices;
 mod interaction;
 mod motion;
+pub(crate) use motion::Motion;
+pub(crate) mod doors;
 mod movers;
-pub(crate) use movers::MoverShapes;
+pub(crate) use movers::{Climb, MoverShapes, platform};
 mod buried;
 mod dierise;
 mod exchange;
@@ -11,14 +13,15 @@ mod power;
 mod profile;
 mod retrieval;
 pub(crate) mod walls;
-pub(crate) use buried::BuriedVision;
+pub(crate) use buried::{BuriedVision, spawn_ghost, summon_sloth};
+pub(crate) use dierise::spawn_leaper;
 pub(crate) use dierise::whos_who::{WhosWhoTransition, WhosWhoVision, has_whos_who};
 pub(crate) use profile::{Profile, Side};
 mod tranzit;
 pub(crate) use assembly::{Assembly, Part, Recipe};
 pub(crate) use tranzit::{
     Blackout, BoardingBus, DenizenAttack, DenizenHands, DenizenHint, Electrified, Jet, Lava,
-    LavaBurn, ReactorGrade,
+    LavaBurn, ReactorGrade, spawn_denizen, summon_avogadro,
 };
 
 use crate::{
@@ -30,6 +33,16 @@ use crate::{
 use bevy::{prelude::*, world_serialization::WorldAssetRoot};
 use interaction::{Activated, UseSite};
 const INCH: f32 = 0.0254;
+
+fn native_angles(text: &str) -> Quat {
+    let mut values = text
+        .split_whitespace()
+        .map(|s| s.parse::<f32>().unwrap().to_radians());
+    let pitch = values.next().unwrap_or_default();
+    let yaw = values.next().unwrap_or_default();
+    let roll = values.next().unwrap_or_default();
+    Quat::from_rotation_y(yaw) * Quat::from_rotation_z(-pitch) * Quat::from_rotation_x(roll)
+}
 
 #[derive(Clone)]
 pub(crate) struct Site {
@@ -139,6 +152,15 @@ impl MapId {
             Self::TranZit => "TranZit",
             Self::DieRise => "Die Rise",
             Self::Buried => "Buried",
+        }
+    }
+
+    pub(crate) fn full_title(self) -> &'static str {
+        match self {
+            Self::Origins => "Origins - Excavation Site 64",
+            Self::TranZit => "TranZit - Green Run",
+            Self::DieRise => "Die Rise - Great Leap Forward",
+            Self::Buried => "Buried - Resolution 1295",
         }
     }
 
@@ -315,6 +337,42 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     if !world.contains_resource::<GameDefinition>() {
         return;
     }
+    let mut perks = Vec::new();
+    let mut walls = Vec::new();
+    for (e, u, t, inaccessible, machine) in world
+        .query::<(
+            Entity,
+            &crate::interactions::Usable,
+            &Transform,
+            Has<Inaccessible>,
+            Option<&crate::perks::PerkMachine>,
+        )>()
+        .iter(world)
+    {
+        use crate::origins::InteractionAction;
+        match &u.source.action {
+            InteractionAction::Perk { perk } => {
+                let enabled =
+                    !inaccessible && machine.is_some_and(crate::perks::PerkMachine::online);
+                perks.push(
+                    json!({"entity":e.to_bits(), "perk":perk, "position":t.translation,
+                    "aim":crate::interactions::perk_use_point(t), "reach":u.source.reach, "enabled":enabled}),
+                );
+            }
+            InteractionAction::Weapon {
+                weapon,
+                price,
+                ammo_price,
+            } => {
+                walls.push(json!({"entity":e.to_bits(), "weapon":weapon, "position":t.translation,
+                    "reach":u.source.reach, "seconds":u.source.hold_seconds, "price":price,"ammo_price":ammo_price,
+                    "enabled":!inaccessible}));
+            }
+            _ => {}
+        }
+    }
+    result["perk_machines"] = json!(perks);
+    result["wall_buys"] = json!(walls);
     match map {
         MapId::DieRise => dierise::inspect(world, result),
         MapId::TranZit => tranzit::inspect(world, result),
@@ -342,43 +400,6 @@ pub(crate) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     if let Some(achievements) = world.get_resource::<crate::achievements::Achievements>() {
         result["achievements"] = json!(achievements.earned);
     }
-    let mut perks = Vec::new();
-    let mut walls = Vec::new();
-    for (e, u, t, inaccessible) in world
-        .query::<(
-            Entity,
-            &crate::interactions::Usable,
-            &Transform,
-            Has<Inaccessible>,
-        )>()
-        .iter(world)
-    {
-        use crate::origins::InteractionAction;
-        match &u.source.action {
-            InteractionAction::Perk { perk } => {
-                let enabled = !inaccessible
-                    && world
-                        .get_resource::<Power>()
-                        .is_some_and(|p| p.perk_online(perk, t.translation));
-                perks.push(
-                    json!({"entity":e.to_bits(), "perk":perk, "position":t.translation,
-                    "aim":crate::interactions::perk_use_point(t), "reach":u.source.reach, "enabled":enabled}),
-                );
-            }
-            InteractionAction::Weapon {
-                weapon,
-                price,
-                ammo_price,
-            } => {
-                walls.push(json!({"entity":e.to_bits(), "weapon":weapon, "position":t.translation,
-                    "reach":u.source.reach, "seconds":u.source.hold_seconds, "price":price,"ammo_price":ammo_price,
-                    "enabled":!inaccessible}));
-            }
-            _ => {}
-        }
-    }
-    result["perk_machines"] = json!(perks);
-    result["wall_buys"] = json!(walls);
     profile::inspect(world, result);
     retrieval::inspect(world, result);
     devices::inspect(world, result);

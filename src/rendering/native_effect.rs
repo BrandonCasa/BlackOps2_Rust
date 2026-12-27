@@ -10,7 +10,7 @@ use bevy::{
     mesh::VertexBufferLayout,
     prelude::*,
     render::{
-        Render, RenderApp, RenderSystems,
+        Render, RenderApp, RenderStartup, RenderSystems,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
         extract_resource::{ExtractResource, ExtractResourcePlugin},
         render_asset::{
@@ -47,6 +47,7 @@ pub struct NativeFxFrame {
     pub(crate) scene: NativeWorldScene,
     pub(crate) z_near: Vec4,
     render_target_size: Vec4,
+    pub(crate) viewport_size: UVec2,
 }
 
 #[derive(Component)]
@@ -103,6 +104,7 @@ impl ExtractComponent<RenderApp> for NativeEffectView {
                 scene: *scene,
                 z_near: view.z_near,
                 render_target_size: view.render_target_size,
+                viewport_size: view.render_target_size.xy().as_uvec2(),
             },
             ExtractedEffectView {
                 float_z: view.float_z.id(),
@@ -279,14 +281,39 @@ pub struct NativeEffectGeometry {
     pub indices: Vec<u8>,
 }
 
+pub type PackedSprite = [[u8; 32]; 4];
+
+#[derive(Clone)]
+pub enum EffectSource<M = Handle<NativeEffectGeometry>> {
+    Sprite(PackedSprite),
+    Mesh(M),
+}
+
+impl EffectSource {
+    pub fn set_mesh(
+        &mut self,
+        meshes: &mut Assets<NativeEffectGeometry>,
+        mesh: NativeEffectGeometry,
+    ) {
+        match self {
+            // A trail starts as a billboard until the first pair of points.
+            Self::Sprite(_) => *self = Self::Mesh(meshes.add(mesh)),
+            Self::Mesh(handle) => {
+                *meshes
+                    .get_mut(handle.id())
+                    .expect("particle owns its geometry") = mesh
+            }
+        }
+    }
+}
+
 #[derive(Component, Clone)]
 #[require(VisibilityClass)]
 #[component(on_add = visibility::add_visibility_class::<NativeEffectDraw>)]
 pub struct NativeEffectDraw {
     pub viewmodel: bool,
-    pub geometry: Handle<NativeEffectGeometry>,
+    pub geometry: EffectSource,
     pub material: Handle<NativeEffectMaterial>,
-    pub vertex_byte_offset: u64,
     pub first_index: u32,
     pub index_count: u32,
     pub sort_center: Vec3,
@@ -295,9 +322,9 @@ pub struct NativeEffectDraw {
 #[derive(Component)]
 pub struct ExtractedEffectDraw {
     viewmodel: bool,
-    geometry: AssetId<NativeEffectGeometry>,
+    geometry: EffectSource<AssetId<NativeEffectGeometry>>,
     material: AssetId<NativeEffectMaterial>,
-    vertex_byte_offset: u64,
+    sprite_base: i32,
     first_index: u32,
     index_count: u32,
     sort_center: Vec3,
@@ -315,9 +342,12 @@ impl ExtractComponent<RenderApp> for NativeEffectDraw {
     fn extract_component(draw: QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
         Some(ExtractedEffectDraw {
             viewmodel: draw.viewmodel,
-            geometry: draw.geometry.id(),
+            geometry: match &draw.geometry {
+                EffectSource::Sprite(vertices) => EffectSource::Sprite(*vertices),
+                EffectSource::Mesh(handle) => EffectSource::Mesh(handle.id()),
+            },
             material: draw.material.id(),
-            vertex_byte_offset: draw.vertex_byte_offset,
+            sprite_base: 0,
             first_index: draw.first_index,
             index_count: draw.index_count,
             sort_center: draw.sort_center,
@@ -337,9 +367,9 @@ impl Plugin for NativeEffectPlugin {
             .init_asset::<NativeEffectMaterial>()
             .add_plugins((
                 ExtractComponentPlugin::<NativeEffectView>::default(),
-                ExtractComponentPlugin::<NativeEffectTransform>::default(),
-                ExtractComponentPlugin::<NativeEffectDraw>::default(),
-                ExtractComponentPlugin::<NativeCloudObject>::default(),
+                ExtractComponentPlugin::<NativeEffectTransform>::extract_visible(),
+                ExtractComponentPlugin::<NativeEffectDraw>::extract_visible(),
+                ExtractComponentPlugin::<NativeCloudObject>::extract_visible(),
                 ExtractResourcePlugin::<NativeOutdoorMap>::default(),
                 UniformComponentPlugin::<NativeFxFrame>::default(),
                 UniformComponentPlugin::<NativeEffectTransform>::default(),
@@ -363,6 +393,7 @@ impl Plugin for NativeEffectPlugin {
             .init_resource::<SpecializedRenderPipelines<EffectPipeline>>()
             .init_resource::<EffectObjectGroup>()
             .init_resource::<DistortionPhases>()
+            .add_systems(RenderStartup, init_sprite_stream)
             .add_render_command::<Transparent3d, (SetItemPipeline, DrawNativeEffect)>()
             .add_systems(
                 Render,
@@ -374,11 +405,31 @@ impl Plugin for NativeEffectPlugin {
     }
 }
 
+// Four packed vertices per sprite. Stream the visible vertices once, keeping
+// each draw's own material, transform, sort key and pass.
+#[derive(Resource)]
+struct SpriteStream {
+    vertices: RawBufferVec<PackedSprite>,
+    indices: Buffer,
+}
+
+fn init_sprite_stream(mut commands: Commands, device: Res<RenderDevice>) {
+    let mut vertices = RawBufferVec::new(BufferUsages::VERTEX);
+    vertices.set_label(Some("native sprite vertices"));
+    commands.insert_resource(SpriteStream {
+        vertices,
+        indices: device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("native sprite indices"),
+            contents: [0u16, 1, 2, 2, 3, 0].map(u16::to_le_bytes).as_flattened(),
+            usage: BufferUsages::INDEX,
+        }),
+    });
+}
+
 struct PreparedEffectGeometry {
     layout: NativeEffectVertexLayout,
     vertices: Buffer,
     indices: Buffer,
-    vertex_bytes: u64,
     index_count: u32,
 }
 
@@ -426,7 +477,6 @@ impl RenderAsset for PreparedEffectGeometry {
             !source.indices.is_empty() && source.indices.len().is_multiple_of(2),
             "native zfeather indices must contain complete Uint16 elements"
         );
-        let vertex_bytes = source.vertices.len() as u64;
         let index_count = u32::try_from(source.indices.len() / 2)
             .expect("native zfeather index count exceeds Uint32");
         // GPU queue writes require four-byte alignment.
@@ -459,7 +509,6 @@ impl RenderAsset for PreparedEffectGeometry {
                 BufferUsages::INDEX,
                 previous.map(|previous| &previous.indices),
             ),
-            vertex_bytes,
             index_count,
         })
     }
@@ -1057,8 +1106,13 @@ fn queue_effects(
         ),
         With<NativeWorldScene>,
     >,
-    draws: Query<&ExtractedEffectDraw>,
+    mut draws: Query<&mut ExtractedEffectDraw>,
+    mut stream: ResMut<SpriteStream>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
 ) {
+    let vertices = &mut stream.vertices;
+    vertices.clear();
     let draw_function = draw_functions
         .read()
         .id::<(SetItemPipeline, DrawNativeEffect)>();
@@ -1081,15 +1135,13 @@ fn queue_effects(
         let depth_ready = images.get(effect_view.float_z).is_some();
         let cloud_filter = cloud_view.map(|view| filtering(&view.sampler));
         for (&entity, &main_entity) in visible.iter_visible() {
-            let Ok(draw) = draws.get(entity) else {
+            let Ok(mut draw) = draws.get_mut(entity) else {
                 continue;
             };
             if draw.index_count == 0 {
                 continue;
             }
-            let (Some(geometry), Some(material)) =
-                (geometries.get(draw.geometry), materials.get(draw.material))
-            else {
+            let Some(material) = materials.get(draw.material) else {
                 continue;
             };
             let cloud = material.program.cloud();
@@ -1103,8 +1155,21 @@ fn queue_effects(
             } else {
                 false
             };
+            let (layout, index_count) = match &draw.geometry {
+                EffectSource::Sprite(bytes) => {
+                    draw.sprite_base = i32::try_from(vertices.push(*bytes) * 4)
+                        .expect("native sprite base vertex overflow");
+                    (NativeEffectVertexLayout::Packed32, 6)
+                }
+                EffectSource::Mesh(id) => {
+                    let Some(geometry) = geometries.get(*id) else {
+                        continue;
+                    };
+                    (geometry.layout, geometry.index_count)
+                }
+            };
             assert!(
-                geometry.layout
+                layout
                     == if cloud {
                         NativeEffectVertexLayout::ParticleCloud8
                     } else {
@@ -1113,17 +1178,11 @@ fn queue_effects(
                 "original effect program requires its own original vertex declaration"
             );
             assert!(
-                draw.vertex_byte_offset
-                    .is_multiple_of(geometry.layout.stride())
-                    && draw.vertex_byte_offset < geometry.vertex_bytes,
-                "native effect draw must bind a complete source vertex range"
-            );
-            assert!(
                 draw.index_count.is_multiple_of(3)
                     && draw
                         .first_index
                         .checked_add(draw.index_count)
-                        .is_some_and(|end| end <= geometry.index_count),
+                        .is_some_and(|end| end <= index_count),
                 "native effect draw must reference complete triangles inside its index buffer"
             );
             let mut state = material.state;
@@ -1168,6 +1227,10 @@ fn queue_effects(
         distortion_phase.recalculate_sort_keys(view);
         distortion_phase.sort();
     }
+    if !vertices.is_empty() {
+        vertices.reserve(vertices.len().next_power_of_two(), &device);
+        vertices.write_buffer(&device, &queue);
+    }
 }
 
 struct DrawNativeEffect;
@@ -1177,6 +1240,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawNativeEffect {
         SRes<EffectObjectGroup>,
         SRes<RenderAssets<PreparedEffectMaterial>>,
         SRes<RenderAssets<PreparedEffectGeometry>>,
+        SRes<SpriteStream>,
     );
     type ViewQuery = (
         &'static DynamicUniformIndex<NativeFxFrame>,
@@ -1193,7 +1257,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawNativeEffect {
         _: &P,
         (frame, view, cloud_view): ROQueryItem<'w, '_, Self::ViewQuery>,
         item: Option<ROQueryItem<'w, '_, Self::ItemQuery>>,
-        (objects, materials, geometries): SystemParamItem<'w, '_, Self::Param>,
+        (objects, materials, geometries, stream): SystemParamItem<'w, '_, Self::Param>,
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
         let Some((draw, object, cloud_object)) = item else {
@@ -1204,9 +1268,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawNativeEffect {
             materials.into_inner(),
             geometries.into_inner(),
         );
-        let (Some(material), Some(geometry)) =
-            (materials.get(draw.material), geometries.get(draw.geometry))
-        else {
+        let Some(material) = materials.get(draw.material) else {
             return RenderCommandResult::Skip;
         };
         if material.program.cloud() {
@@ -1246,11 +1308,24 @@ impl<P: PhaseItem> RenderCommand<P> for DrawNativeEffect {
         if let Some(stencil) = material.state.stencil {
             pass.set_stencil_reference(stencil.reference);
         }
-        pass.set_vertex_buffer(0, geometry.vertices.slice(draw.vertex_byte_offset..));
-        pass.set_index_buffer(geometry.indices.slice(..), IndexFormat::Uint16);
+        let (vertices, indices, base) = match &draw.geometry {
+            EffectSource::Sprite(_) => {
+                let stream = stream.into_inner();
+                let vertices = stream.vertices.buffer().expect("queued native sprite");
+                (vertices, &stream.indices, draw.sprite_base)
+            }
+            EffectSource::Mesh(id) => {
+                let Some(geometry) = geometries.get(*id) else {
+                    return RenderCommandResult::Skip;
+                };
+                (&geometry.vertices, &geometry.indices, 0)
+            }
+        };
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), IndexFormat::Uint16);
         pass.draw_indexed(
             draw.first_index..draw.first_index + draw.index_count,
-            0,
+            base,
             0..1,
         );
         RenderCommandResult::Success

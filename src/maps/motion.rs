@@ -8,7 +8,7 @@ pub(super) fn wait(seconds: f32) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Motion {
+pub(crate) struct Motion {
     time: f32,
     acceleration: f32,
     deceleration: f32,
@@ -33,7 +33,16 @@ impl Motion {
         Self::new(time, 0., 0.)
     }
 
-    pub(super) fn sample(self, elapsed: f32) -> f32 {
+    pub(crate) fn door(seconds: f32, slides: bool) -> Self {
+        let ramp = if seconds >= 0.5 && slides {
+            seconds * 0.25
+        } else {
+            0.
+        };
+        Self::new(seconds, ramp, ramp)
+    }
+
+    pub(crate) fn sample(self, elapsed: f32) -> f32 {
         if elapsed <= 0. {
             return 0.;
         }

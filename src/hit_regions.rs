@@ -460,7 +460,7 @@ pub struct BulletImpact {
     pub point: Vec3,
     pub normal: Vec3,
     pub surface: u8,
-    pub target: Option<Entity>,
+    pub target: Entity,
     pub region: HitRegion,
     pub exit: bool,
 }
@@ -525,7 +525,7 @@ pub fn penetrating(
                     point: origin + *direction * entry,
                     normal: blocker.normal,
                     surface,
-                    target: None,
+                    target: blocker.entity,
                     region: HitRegion::None,
                     exit: false,
                 });
@@ -574,7 +574,7 @@ pub fn penetrating(
                     point: origin + *direction * (entry + thickness),
                     normal,
                     surface: surface as u8,
-                    target: None,
+                    target: blocker.entity,
                     region: HitRegion::None,
                     exit: true,
                 });
@@ -592,7 +592,7 @@ pub fn penetrating(
             point: actor.hit.point,
             normal: -*direction,
             surface: 7,
-            target: Some(actor.target),
+            target: actor.target,
             region: actor.hit.region,
             exit: false,
         });
@@ -617,7 +617,7 @@ pub fn penetrating(
                 point: exit.point,
                 normal: *direction,
                 surface: 7,
-                target: Some(actor.target),
+                target: actor.target,
                 region: exit.region,
                 exit: true,
             });

@@ -7,7 +7,6 @@ struct SourceVertex {
     @location(5) light: vec2<f32>,
     @location(6) layer_uv: vec4<f32>,
     @location(8) basis0: vec4<f32>,
-    @location(9) basis1: vec4<f32>,
 }
 @group(2) @binding(0) var image_0: texture_2d<f32>;
 @group(2) @binding(1) var image_0_sampler: sampler;

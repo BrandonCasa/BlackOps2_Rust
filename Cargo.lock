@@ -4536,6 +4536,7 @@ dependencies = [
  "log",
  "raw-window-handle",
  "resvg",
+ "rodio",
  "serde",
  "serde_json",
  "tracing",

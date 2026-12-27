@@ -5,9 +5,8 @@ use crate::{
     input::GameInput,
     life::{LifeState, Vitality},
     navigation::Navigation,
-    player::TickActions,
     powerups::PowerupEffects,
-    weapons::{WeaponAction, WeaponInventory},
+    weapons::WeaponInventory,
 };
 use avian3d::prelude::SpatialQuery;
 use std::collections::BTreeMap;
@@ -16,6 +15,7 @@ mod view;
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<LampMode>()
+        .add_observer(detach)
         .add_systems(
             OnEnter(GameState::StartingSession),
             (
@@ -80,6 +80,7 @@ impl Lamp {
     }
 }
 struct Portal {
+    digger: Entity,
     hole: Entity,
     smoke: Entity,
     age: f32,
@@ -228,6 +229,7 @@ fn start_portal(
     server: &AssetServer,
     lamp: &mut Lamp,
     floor: Vec3,
+    digger: Entity,
 ) {
     if lamp.portal.is_some() || !lamp.powered {
         return;
@@ -241,6 +243,7 @@ fn start_portal(
         Transform::from_translation(floor),
     );
     lamp.portal = Some(Portal {
+        digger,
         hole,
         smoke,
         age: 0.,
@@ -260,12 +263,12 @@ fn portals(
         Entity,
         &mut Player,
         &mut Transform,
-        &mut crate::movement::platforms::PlatformSupport,
+        &mut crate::movement::Mobility,
     )>,
     mut session: ResMut<Session>,
     spatial: SpatialQuery,
 ) {
-    let (Ok(mut fog), Ok((owner, mut player, mut pose, mut support))) =
+    let (Ok(mut fog), Ok((owner, mut player, mut pose, mut mobility))) =
         (fog.single_mut(), players.single_mut())
     else {
         return;
@@ -286,9 +289,14 @@ fn portals(
         } else {
             commands.entity(owner).remove::<Blackout>();
             fog.destination = None;
-            player.velocity = Vec3::ZERO;
-            pose.translation = floor + Vec3::Y * (player.height * 0.5 + INCH);
-            support.entity = None;
+            crate::portals::relocate(
+                &mut commands,
+                owner,
+                &mut player,
+                &mut pose,
+                &mut mobility,
+                floor + Vec3::Y * INCH,
+            );
             fog.portals += 1;
             fog.vox(&mut commands, &mut session, owner, "teleport");
         }
@@ -434,7 +442,6 @@ pub(super) struct Denizen {
     goal: Vec3,
     scratch: f32,
     loss: u8,
-    swinging: bool,
 }
 impl Denizen {
     fn change(&mut self, phase: Phase) {
@@ -469,7 +476,7 @@ impl Denizen {
             commands.entity(owner).remove::<DenizenAttack>();
         }
         if let Phase::Dig { light: Some(index) } = self.phase {
-            commands.queue(move |world: &mut World| cancel_portal(world, index));
+            commands.queue(move |world: &mut World| cancel_portal(world, index, entity));
         }
         self.change(Phase::Death);
         commands
@@ -479,12 +486,12 @@ impl Denizen {
         fog.kills += 1;
     }
 }
-fn cancel_portal(world: &mut World, index: usize) {
+fn cancel_portal(world: &mut World, index: usize, digger: Entity) {
     let mut q = world.query::<&mut Lamp>();
     let Some(mut lamp) = q.iter_mut(world).find(|lamp| lamp.index == index) else {
         return;
     };
-    let Some(portal) = lamp.portal.take_if(|p| !p.active) else {
+    let Some(portal) = lamp.portal.take_if(|p| !p.active && p.digger == digger) else {
         return;
     };
     world.commands().entity(portal.hole).try_despawn();
@@ -591,7 +598,26 @@ fn spawn(
     let facing = point - near;
     let start = Transform::from_translation(near)
         .with_rotation(Quat::from_rotation_y((-facing.z).atan2(facing.x)));
-    let id = prop(&mut commands, &game, &server, "c_zom_screecher_fb", start);
+    spawn_denizen(
+        &mut commands,
+        &game,
+        &server,
+        start,
+        game.rounds.health(session.round),
+        point,
+    );
+}
+
+pub(crate) fn spawn_denizen(
+    commands: &mut Commands,
+    game: &GameDefinition,
+    server: &AssetServer,
+    start: Transform,
+    health: u32,
+    goal: Vec3,
+) -> Entity {
+    let near = start.translation;
+    let id = prop(commands, game, server, "c_zom_screecher_fb", start);
     let shape = Collider::compound(vec![(
         Vec3::Y * 12. * INCH,
         Quat::IDENTITY,
@@ -605,23 +631,97 @@ fn spawn(
             phase: Phase::Rise,
             age: 0.,
             home: near,
-            health: game.rounds.health(session.round),
+            health,
             sound: None,
             scratch: 0.5,
             loss: 0,
-            swinging: false,
             wait: 0.,
-            goal: point,
+            goal,
         },
     ));
     for effect in [
         "maps/zombie/fx_zmb_screech_hand_dirt_burst",
         "maps/zombie/fx_zmb_screech_body_dirt_billowing",
     ] {
-        native_fx::emit(&mut commands, effect, start);
+        native_fx::emit(commands, effect, start);
     }
-    sound(&mut commands, "zmb_screecher_emerge", near);
-    sound(&mut commands, "zmb_vocals_screecher_spawn", near);
+    sound(commands, "zmb_screecher_emerge", near);
+    sound(commands, "zmb_vocals_screecher_spawn", near);
+    id
+}
+
+fn detach(
+    event: On<Despawn<Denizen>>,
+    mut commands: Commands,
+    actors: Query<&Denizen>,
+    players: Query<Entity, With<DenizenAttack>>,
+) {
+    if let Ok(actor) = actors.get(event.entity) {
+        if let Phase::Dig { light: Some(index) } = actor.phase {
+            let digger = event.entity;
+            commands.queue(move |world: &mut World| cancel_portal(world, index, digger));
+        }
+        if let Some(sound) = actor.sound {
+            commands.entity(sound).try_despawn();
+        }
+        if matches!(actor.phase, Phase::Attack)
+            && let Ok(owner) = players.single()
+        {
+            commands.entity(owner).try_remove::<DenizenAttack>();
+        }
+    }
+}
+
+#[test]
+fn removing_a_denizen_cancels_only_its_unfinished_lamp_portal() {
+    for active in [false, true] {
+        let mut world = World::new();
+        world.add_observer(detach);
+        let [digger, other]: [Entity; 2] = std::array::from_fn(|_| {
+            world
+                .spawn(Denizen {
+                    phase: Phase::Dig { light: Some(0) },
+                    age: 0.,
+                    health: 1,
+                    home: Vec3::ZERO,
+                    sound: None,
+                    wait: 0.,
+                    goal: Vec3::ZERO,
+                    scratch: 0.,
+                    loss: 0,
+                })
+                .id()
+        });
+        let hole = world.spawn_empty().id();
+        let lamp = world
+            .spawn(Lamp {
+                index: 0,
+                origin: Vec3::ZERO,
+                radius: 1.,
+                powered: true,
+                lost_power: false,
+                effect: None,
+                sound: None,
+                portal: Some(Portal {
+                    digger,
+                    hole,
+                    smoke: Entity::PLACEHOLDER,
+                    age: 0.,
+                    active,
+                    sound: None,
+                    floor: Vec3::ZERO,
+                }),
+            })
+            .id();
+
+        world.despawn(other);
+        world.flush();
+        assert!(world.get::<Lamp>(lamp).unwrap().portal.is_some());
+        world.despawn(digger);
+        world.flush();
+        assert_eq!(world.get::<Lamp>(lamp).unwrap().portal.is_some(), active);
+        assert_eq!(world.get_entity(hole).is_ok(), active);
+    }
 }
 
 fn restrict(mut input: ResMut<GameInput>, players: Query<(), (With<Player>, With<DenizenAttack>)>) {
@@ -654,6 +754,7 @@ fn denizens(
         &mut Transform,
         &mut ScriptAnimation,
         &mut Visibility,
+        Has<crate::cheats::SandboxSpawn>,
     )>,
     buses: Query<&Transform, (With<bus::Bus>, Without<Denizen>)>,
     game: Res<GameDefinition>,
@@ -677,10 +778,9 @@ fn denizens(
         .iter()
         .find(|l| l.powered && l.near(foot))
         .map(|l| l.index);
-    let safe = on.0
+    let protected = on.0
         || light.is_some()
         || health.state() != LifeState::Standing
-        || in_any(&fog.safe, body.translation)
         || buses
             .single()
             .is_ok_and(|b| b.translation.distance_squared(foot) < (250. * INCH).powi(2));
@@ -688,8 +788,10 @@ fn denizens(
     let forward = facing * Quat::from_rotation_x(player.pitch) * Vec3::NEG_Z;
     let anchor = Transform::from_translation(foot)
         .with_rotation(facing * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
-    let mut occupied = actors.iter().any(|(_, d, _, _, _)| d.attacking());
-    for (id, mut actor, mut pose, mut anim, mut visible) in &mut actors {
+    let sheltered = in_any(&fog.safe, body.translation);
+    let mut occupied = actors.iter().any(|(_, d, ..)| d.attacking());
+    for (id, mut actor, mut pose, mut anim, mut visible, sandbox) in &mut actors {
+        let safe = protected || !sandbox && sheltered;
         actor.age += dt;
         let point = pose.translation;
         let age = actor.age;
@@ -738,7 +840,7 @@ fn denizens(
                             SoundSource::attached(id),
                         ));
                     }
-                    if safe || !fog.outside || occupied {
+                    if safe || !sandbox && !fog.outside || occupied {
                         if safe && !occupied {
                             fog.vox(&mut commands, &mut session, owner, "flee");
                         }
@@ -773,7 +875,7 @@ fn denizens(
                     if let Some(mut lamp) = lamps.iter_mut().find(|l| Some(l.index) == target) {
                         let floor = ground(&spatial, lamp.origin, owner);
                         pose.translation = floor;
-                        start_portal(&mut commands, &game, &server, &mut lamp, floor);
+                        start_portal(&mut commands, &game, &server, &mut lamp, floor, id);
                     }
                     continue;
                 }
@@ -854,6 +956,7 @@ fn denizens(
                     actor.change(Phase::Attack);
                     commands.entity(id).insert(ColliderDisabled);
                     commands.entity(owner).insert(DenizenAttack {
+                        struck: false,
                         scratch: 0,
                         flash: 0.,
                         progress: 0,
@@ -977,7 +1080,6 @@ fn score(
     mut players: Query<(Entity, &WeaponInventory, Option<&mut DenizenAttack>), With<Player>>,
     effects: Res<PowerupEffects>,
     game: Res<GameDefinition>,
-    actions: Res<TickActions>,
     mut emp: MessageReader<EmpPulse>,
     mut session: ResMut<Session>,
 ) {
@@ -1007,35 +1109,34 @@ fn score(
         }
     }
     let Some(ref mut mark) = claw else { return };
+    if !std::mem::take(&mut mark.struck) {
+        return;
+    }
     for (id, mut d, pose) in &mut actors {
         if !matches!(d.phase, Phase::Attack) {
             continue;
         }
-        let swing = matches!(inventory.action, WeaponAction::Melee { .. });
-        if swing && !d.swinging && actions.melee {
-            let points = match inventory
-                .melee_definition(&game.content.weapons)
-                .map(|w| w.id.0.as_str())
-            {
-                Some("weapon.tazer_knuckles_zm") => 15,
-                Some("weapon.bowie_knife_zm") => 10,
-                _ => 6,
-            };
-            let previous = d.loss;
-            d.loss = previous.saturating_sub(points);
-            if d.loss == 0 {
-                mark.progress += points + if previous > 0 { points - previous } else { 0 };
-            }
-            sound(&mut commands, "zmb_vocals_screecher_pain", pose.translation);
-            if mark.progress >= 30 || effects.insta_kill > 0. {
-                fog.escaped += 1;
-                fog.vox(&mut commands, &mut session, owner, "kill");
-                d.kill(&mut commands, pose, id, owner, &mut fog);
-            } else {
-                fog.vox(&mut commands, &mut session, owner, "cut");
-            }
+        let points = match inventory
+            .melee_definition(&game.content.weapons)
+            .map(|w| w.id.0.as_str())
+        {
+            Some("weapon.tazer_knuckles_zm") => 15,
+            Some("weapon.bowie_knife_zm") => 10,
+            _ => 6,
+        };
+        let previous = d.loss;
+        d.loss = previous.saturating_sub(points);
+        if d.loss == 0 {
+            mark.progress += points + if previous > 0 { points - previous } else { 0 };
         }
-        d.swinging = swing;
+        sound(&mut commands, "zmb_vocals_screecher_pain", pose.translation);
+        if mark.progress >= 30 || effects.insta_kill > 0. {
+            fog.escaped += 1;
+            fog.vox(&mut commands, &mut session, owner, "kill");
+            d.kill(&mut commands, pose, id, owner, &mut fog);
+        } else {
+            fog.vox(&mut commands, &mut session, owner, "cut");
+        }
     }
 }
 

@@ -170,7 +170,7 @@ fn next_wall(here: Vec3, near: &Nearby) -> Option<Job> {
         .map(|(e, t, _)| Job::new(Task::Draw(e), t.translation))
 }
 
-fn deliver(
+pub(super) fn deliver(
     commands: &mut Commands,
     server: &AssetServer,
     game: &GameDefinition,

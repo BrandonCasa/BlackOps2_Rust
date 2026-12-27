@@ -3,10 +3,11 @@ use crate::{
     actions::Rumble,
     life::{LifeState, Vitality},
     movement::MotionFeedback,
+    native_fx::shooting::{Shot, ViewmodelSockets, viewmodel_fx},
     origins::WeaponId,
     player::TickActions,
     powerups::Pickup,
-    presentation::Rig,
+    presentation::{ContinuousFire, Rig},
     weapons::{WeaponAction, WeaponInventory},
 };
 use avian3d::prelude::SpatialQuery;
@@ -60,10 +61,9 @@ pub(crate) struct Jet {
     peak_heat: f32,
     barrel: f32,
     tick: f32,
-    smoke: f32,
+    smoke: Option<(Entity, f32)>,
     engine: Option<Entity>,
     effect: Option<Entity>,
-    vortex: Option<Entity>,
     muzzle: Vec3,
     direction: Vec3,
     targets: u32,
@@ -108,6 +108,7 @@ fn engine(
     server: Res<AssetServer>,
     time: Res<Time<Fixed>>,
     actions: Res<TickActions>,
+    sockets: ViewmodelSockets,
     mut players: Query<(
         Entity,
         &Player,
@@ -117,7 +118,6 @@ fn engine(
         &Vitality,
     )>,
     mut queue: ResMut<DamageQueue>,
-    mut vortices: Query<&mut Transform, (With<Vortex>, Without<Player>)>,
 ) {
     let Ok((owner, player, pose, look, mut inventory, health)) = players.single_mut() else {
         return;
@@ -134,7 +134,13 @@ fn engine(
         && !actions.melee
         && health.state() == LifeState::Standing
         && (actions.fire || actions.fire_held);
-    if held && jet.engine.is_none() {
+    if held
+        && jet.engine.is_none()
+        && let Some(gun) = inventory.active()
+    {
+        commands
+            .entity(owner)
+            .insert(ContinuousFire(gun.definition.clone()));
         audio::emit(
             &mut commands,
             "wpn_jetgun_fire_plr_start",
@@ -147,6 +153,7 @@ fn engine(
         ));
     }
     if !held && let Some(sound) = jet.engine.take() {
+        commands.entity(owner).remove::<ContinuousFire>();
         audio::fade_out(&mut commands, sound, 0.5);
         audio::emit(
             &mut commands,
@@ -161,7 +168,12 @@ fn engine(
             -COOLING_RATE * dt
         })
     .clamp(0., 100.);
-    jet.smoke = (jet.smoke - dt).max(0.);
+    if let Some((smoke, until)) = jet.smoke
+        && (!jet.equipped || jet.heat >= 100. || time.elapsed_secs() >= until)
+    {
+        native_fx::stop(&mut commands, smoke);
+        jet.smoke = None;
+    }
     if jet.equipped {
         let aim = look.aim_rotation(player);
         jet.direction = aim * Vec3::NEG_Z;
@@ -174,23 +186,32 @@ fn engine(
         let turn = jet.spin * SPIN_DEGREES;
         let turn = if jet.spin > 0.01 { turn.max(5.) } else { turn };
         jet.barrel = (jet.barrel + turn * (60. * dt)) % 360.;
-        if jet.heat > 75. && jet.smoke <= 0. {
-            native_fx::emit(
+        if jet.heat > 75.
+            && jet.heat < 100.
+            && jet.smoke.is_none()
+            && let Some(gun) = inventory.active()
+            && let Some(tag) = sockets
+                .get(owner, &gun.definition, false)
+                .and_then(|s| s.flash)
+        {
+            let smoke = viewmodel_fx(
                 &mut commands,
                 "weapon/jet_gun/fx_jetgun_overheat",
-                Transform::from_translation(jet.muzzle),
+                tag,
+                [0.; 3],
+                1.,
             );
-            jet.smoke = 5.;
+            jet.smoke = Some((smoke, time.elapsed_secs() + 5.));
         }
     } else {
         jet.spin = 0.;
     }
     if jet.heat >= 100. && held && inventory.deposit_active().is_ok() {
+        commands.entity(owner).remove::<ContinuousFire>();
         jet.exploded = true;
         jet.explosions += 1;
         jet.spin = 0.;
         jet.heat = 0.;
-        jet.smoke = 0.;
         let point = player.eye(pose) + jet.direction * (12. * INCH);
         native_fx::emit(
             &mut commands,
@@ -258,22 +279,7 @@ fn engine(
             "wpn_jetgun_effect_plr_loop",
             SoundSource::attached(owner),
         ));
-        let effect = native_fx::emit(
-            &mut commands,
-            "weapon/jet_gun/fx_jetgun_on_view",
-            Transform::from_translation(jet.muzzle)
-                .with_rotation(Quat::from_rotation_arc(Vec3::X, jet.direction)),
-        );
-        commands.entity(effect).insert(Vortex);
-        jet.vortex = Some(effect);
         jet.tick = 0.;
-    }
-    if jet.firing
-        && let Some(vortex) = jet.vortex
-        && let Ok(mut target) = vortices.get_mut(vortex)
-    {
-        target.translation = jet.muzzle;
-        target.rotation = Quat::from_rotation_arc(Vec3::X, jet.direction);
     }
     if !jet.firing
         && let Some(sound) = jet.effect.take()
@@ -284,13 +290,8 @@ fn engine(
             "wpn_jetgun_effect_plr_end",
             SoundSource::attached(owner),
         );
-        if let Some(vortex) = jet.vortex.take() {
-            native_fx::stop(&mut commands, vortex)
-        }
     }
 }
-#[derive(Component)]
-struct Vortex;
 
 fn line_of_sight(spatial: &SpatialQuery, from: Vec3, to: Vec3, ignore: &[Entity]) -> bool {
     let ray = to - from;
@@ -315,7 +316,9 @@ fn pulse(
     mut queue: ResMut<DamageQueue>,
     game: Res<GameDefinition>,
     spatial: SpatialQuery,
-    players: Query<Entity, With<Player>>,
+    players: Query<(Entity, &WeaponInventory), With<Player>>,
+    mut shots: MessageWriter<Shot>,
+    sockets: ViewmodelSockets,
     mut zombies: Query<
         (Entity, &Transform, &Vitality, &Zombie, Option<&mut Drag>),
         (Without<Pickup>, Without<BoardingBus>),
@@ -331,9 +334,21 @@ fn pulse(
     }
     jet.tick += 0.25;
     jet.pulses += 1;
-    let Ok(owner) = players.single() else { return };
+    let Ok((owner, inventory)) = players.single() else {
+        return;
+    };
     let muzzle = jet.muzzle;
     let forward = jet.direction;
+    // The view effect is a pair of 125 ms pulses, not a persistent loop.
+    let Some(held) = inventory.active() else {
+        return;
+    };
+    shots.write(Shot::pulse(
+        owner,
+        &held.definition,
+        muzzle,
+        muzzle + forward * DRAG_RANGE,
+    ));
     let rotation = Quat::from_rotation_arc(Vec3::X, -forward);
     native_fx::emit(
         &mut commands,
@@ -384,11 +399,20 @@ fn pulse(
             jet.spin *= 0.5;
             jet.grinds += 1;
             sound(&mut commands, "evt_jetgun_zmb_suck", center);
-            native_fx::emit(
-                &mut commands,
-                "weapon/jet_gun/fx_jetgun_kill",
-                Transform::from_translation(center).with_rotation(rotation),
-            );
+            // The fling triggers weaponPlayEjectBrass before the death clip starts.
+            if let Some(tag) = sockets
+                .get(owner, &held.definition, false)
+                .and_then(|s| s.brass)
+                && let Some(effects) = game
+                    .content
+                    .weapons
+                    .iter()
+                    .find(|w| w.id == held.definition)
+                    .map(|w| &w.effects)
+                && let Some(effect) = &effects.shell
+            {
+                viewmodel_fx(&mut commands, effect, tag, effects.shell_offset, 1.);
+            }
             let (state, variants) = if zombie.crawler() {
                 ("crawl_death", 2)
             } else if zombie
@@ -600,12 +624,26 @@ fn prepare_grind(
     mut commands: Commands,
     mut deaths: MessageReader<crate::damage::EnemyDeath>,
     mut victims: Query<(&Grind, &mut crate::combat_effects::Wounds)>,
+    children: Query<&Children>,
+    rigs: Query<&crate::enemies::ActorRig>,
+    tags: Query<&GlobalTransform>,
 ) {
     for event in deaths.read() {
         let hit = &event.0.impact;
-        if let Ok((_, mut wounds)) = victims.get_mut(hit.target) {
+        if let Ok((grind, mut wounds)) = victims.get_mut(hit.target) {
             if is_jet(hit.source.id()) {
                 wounds.disintegrated = true;
+                let spine = children.get(hit.target).ok().and_then(|children| {
+                    children.iter().find_map(|child| {
+                        let tag = rigs.get(child).ok()?.socket(hit.target, "j_spinelower")?;
+                        Some(tags.get(tag).ok()?.translation())
+                    })
+                });
+                native_fx::emit(
+                    &mut commands,
+                    "maps/zombie/fx_zmb_tranzit_torso_explo",
+                    Transform::from_translation(spine.unwrap_or(grind.start.translation)),
+                );
             } else {
                 commands.entity(hit.target).remove::<Grind>();
             }
@@ -640,11 +678,6 @@ fn grind(
             *visible = Visibility::Hidden;
             if elapsed - time.delta_secs() < effect.at {
                 sound(&mut commands, "evt_jetgun_zmb_grind", effect.muzzle);
-                native_fx::emit(
-                    &mut commands,
-                    "weapon/jet_gun/fx_jetgun_kill_view",
-                    Transform::from_translation(effect.muzzle).with_rotation(effect.start.rotation),
-                );
             }
         } else {
             *visible = Visibility::Inherited;
@@ -777,13 +810,15 @@ fn dials(
             };
             match name.as_str() {
                 "j_barrel" => pose.rotation = Quat::from_rotation_x(jet.barrel.to_radians()),
+                // The needles lie in each joint's YZ plane. Sweep their -Z
+                // tips between the end marks painted on the two dial faces.
                 "j_dial_left" => {
                     pose.rotation = Quat::from_xyzw(0.9116469, 0.05407868, -0.12738398, 0.38697386)
-                        * Quat::from_rotation_z(4.7 * jet.heat / 100.)
+                        * Quat::from_rotation_x((-50. + 170. * jet.heat / 100.).to_radians())
                 }
                 "j_dial_right" => {
                     pose.rotation = Quat::from_xyzw(0.9115315, 0.05441478, -0.12814787, 0.38694623)
-                        * Quat::from_rotation_z(4.7 * jet.spin)
+                        * Quat::from_rotation_x((-60. + 255. * jet.spin).to_radians())
                 }
                 _ => {}
             }

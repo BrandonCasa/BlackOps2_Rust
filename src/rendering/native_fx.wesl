@@ -4,6 +4,39 @@ struct NativeFxFrame {
     scene: NativeWorldScene,
     z_near: vec4<f32>,
     render_target_size: vec4<f32>,
+    viewport_size: vec2<u32>,
+}
+
+// The lens sprites move away from the light on screen. Test the light once
+// per vertex against the opaque scene, before expanding those sprites.
+fn native_flare_alpha(alpha: f32, world_rows: array<vec4<f32>, 4>,
+    frame: NativeFxFrame, float_z: texture_2d<f32>) -> vec4<f32> {
+    let source = vec4<f32>(world_rows[0].w, world_rows[1].w, world_rows[2].w, 1.0);
+    let rows = frame.scene.view_projection_rows;
+    let depth = dot(source, rows[3]);
+    if depth <= frame.z_near.x {
+        return vec4<f32>(0.0);
+    }
+    let ndc = vec2<f32>(dot(source, rows[0]), dot(source, rows[1])) / depth;
+    let edge = 1.0 - max(abs(ndc.x), abs(ndc.y));
+    if edge <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    // DLSS renders into the upper-left region of the full-size depth texture.
+    let size = vec2<i32>(frame.viewport_size);
+    let uv = ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let center = vec2<i32>(uv * vec2<f32>(size));
+    let radius = max(1, size.y / 450);
+    // Leave two inches for lights recessed into their own fixtures.
+    let threshold = frame.z_near.x / max(depth - 2.0, frame.z_near.x);
+    var visible = 0.0;
+    for (var y = -1; y <= 1; y += 1) {
+        for (var x = -1; x <= 1; x += 1) {
+            let pixel = clamp(center + vec2<i32>(x, y) * radius, vec2<i32>(0), size - vec2<i32>(1));
+            visible += select(0.0, 1.0, textureLoad(float_z, pixel, 0).x <= threshold);
+        }
+    }
+    return vec4<f32>(alpha * visible / 9.0 * smoothstep(0.0, 0.05, edge));
 }
 
 struct NativeFxObject {

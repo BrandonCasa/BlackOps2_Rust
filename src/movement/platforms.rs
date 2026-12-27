@@ -14,21 +14,63 @@ use bevy::prelude::*;
 #[derive(Component)]
 pub struct MovingPlatform;
 
+#[derive(Component)]
+pub(crate) struct PassengerDeck {
+    previous: Transform,
+    current: Transform,
+}
+
+impl PassengerDeck {
+    pub(crate) fn new(pose: Transform) -> Self {
+        Self {
+            previous: pose,
+            current: pose,
+        }
+    }
+
+    pub(crate) fn render_pose(&self, t: f32) -> Transform {
+        Transform {
+            translation: self.previous.translation.lerp(self.current.translation, t),
+            rotation: self.previous.rotation.slerp(self.current.rotation, t),
+            scale: self.current.scale,
+        }
+    }
+}
+
 #[derive(Component, Default)]
 pub struct PlatformSupport {
     pub entity: Option<Entity>,
     local_point: Vec3,
     previous_point: Vec3,
+    velocity: Vec3,
 }
+
+impl PlatformSupport {
+    pub(crate) fn carried_velocity(&self) -> Vec3 {
+        if self.entity.is_some() {
+            self.velocity
+        } else {
+            Vec3::ZERO
+        }
+    }
+}
+
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+pub(crate) struct SyncPlatforms;
+
+type RidingActors = Or<(With<Player>, With<crate::maps::OnVehicle>)>;
 
 pub struct PlatformPlugin;
 
 impl Plugin for PlatformPlugin {
     fn build(&self, app: &mut App) {
+        deck_interpolation(app);
         app.register_required_components::<Player, PlatformSupport>()
             .add_systems(
                 FixedUpdate,
-                sync.in_set(GameStep::Movement)
+                sync::<Or<(With<MovingPlatform>, With<crate::maps::OnVehicle>)>>
+                    .in_set(SyncPlatforms)
+                    .in_set(GameStep::Movement)
                     .before(carry)
                     .run_if(in_state(GameState::Playing)),
             )
@@ -41,16 +83,63 @@ impl Plugin for PlatformPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                track
+                // Enemy sweeps in this tick must see where the player is now,
+                // including any displacement from a moving platform.
+                (track, sync::<With<Player>>)
                     .in_set(GameStep::Movement)
                     .after(crate::player::move_player)
+                    .run_if(in_state(GameState::Playing)),
+            )
+            .add_systems(
+                FixedUpdate,
+                // The early sync marks Position and Rotation as changed, so Avian
+                // would discard later Transform edits during writeback. Keep the
+                // rider's walk, the Panzer pull and the lava pit recovery.
+                sync::<RidingActors>
+                    .after(GameStep::Combat)
+                    .before(GameStep::Damage)
                     .run_if(in_state(GameState::Playing)),
             );
     }
 }
 
-pub(crate) fn sync(
-    mut platforms: Query<
+// Physics runs in PostUpdate, after the default interpolation pass.
+// Preserve both fixed poses and use the same render fraction as the eye.
+fn deck_interpolation(app: &mut App) {
+    app.add_systems(First, restore_decks)
+        .add_systems(FixedLast, remember_decks)
+        .add_systems(
+            PostUpdate,
+            render_decks
+                .after(PhysicsSystems::Writeback)
+                .before(bevy::transform::TransformSystems::Propagate),
+        );
+}
+
+fn restore_decks(mut decks: Query<(&PassengerDeck, &mut Transform)>) {
+    for (deck, mut pose) in &mut decks {
+        pose.set_if_neq(deck.current);
+    }
+}
+
+fn remember_decks(mut decks: Query<(&mut PassengerDeck, &Transform)>) {
+    for (mut deck, pose) in &mut decks {
+        deck.previous = deck.current;
+        deck.current = *pose;
+    }
+}
+
+fn render_decks(time: Res<Time<Fixed>>, mut decks: Query<(&PassengerDeck, &mut Transform)>) {
+    let t = time.overstep_fraction();
+    for (deck, mut pose) in &mut decks {
+        if deck.previous != deck.current {
+            *pose = deck.render_pose(t);
+        }
+    }
+}
+
+fn sync<F: bevy::ecs::query::QueryFilter>(
+    mut bodies: Query<
         (
             Entity,
             &Collider,
@@ -60,11 +149,7 @@ pub(crate) fn sync(
             &ColliderAabbMargin,
             Option<&CollisionMargin>,
         ),
-        (
-            Or<(With<MovingPlatform>, With<crate::maps::OnVehicle>)>,
-            Without<ColliderDisabled>,
-            Changed<Transform>,
-        ),
+        (F, Without<ColliderDisabled>, Changed<Transform>),
     >,
     mut physics: PhysicsTransformHelper,
     mut trees: ResMut<ColliderTrees>,
@@ -73,13 +158,13 @@ pub(crate) fn sync(
     length_unit: Res<PhysicsLengthUnit>,
 ) {
     // FixedUpdate runs before Avian syncs transforms in PostUpdate.
-    for (entity, shape, key, mut bounds, mut enlarged, margin, collision_margin) in &mut platforms {
+    for (entity, shape, key, mut bounds, mut enlarged, margin, collision_margin) in &mut bodies {
         if *key == ColliderTreeProxyKey::PLACEHOLDER {
             continue;
         }
         let (position, rotation) = physics
             .update_physics_transform(entity)
-            .expect("Moving platform physics pose");
+            .expect("Kinematic body physics pose");
         *bounds = shape.aabb(
             position.0,
             rotation.0,
@@ -128,7 +213,7 @@ pub(crate) fn carry(
             .compute_affine()
             .transform_point3(support.local_point);
         let displacement = point - support.previous_point;
-        support.previous_point = point;
+        support.velocity = displacement / time.delta_secs();
         if displacement.length_squared() < 0.0000001 {
             continue;
         }
@@ -136,7 +221,7 @@ pub(crate) fn carry(
             collider,
             pose.translation,
             Quat::IDENTITY,
-            displacement / time.delta_secs().max(0.00001),
+            support.velocity,
             time.delta(),
             &MoveAndSlideConfig::default(),
             &crate::environment::player_solids(
@@ -160,50 +245,267 @@ pub(crate) fn carry(
 }
 
 fn track(
+    definition: Res<crate::assets::GameDefinition>,
     query: SpatialQuery,
+    decks: Query<(Entity, &Transform, &Collider), With<PassengerDeck>>,
     sensors: crate::environment::SceneSensors,
     passengers: Query<Entity, With<crate::maps::OnVehicle>>,
     platforms: Query<&Transform, (With<MovingPlatform>, Without<Player>)>,
-    mut players: Query<(Entity, &Player, &Collider, &Transform, &mut PlatformSupport)>,
+    mut players: Query<(
+        Entity,
+        &mut Player,
+        &Collider,
+        &Transform,
+        &mut PlatformSupport,
+    )>,
 ) {
-    for (entity, player, collider, pose, mut support) in &mut players {
-        if !player.grounded && (support.entity.is_none() || player.velocity.y > 1e-3) {
-            if let Some(platform) = support.entity {
-                debug!(?platform, position=?pose.translation, velocity=?player.velocity,
-                    "Moving platform support released while airborne");
-            }
+    for (entity, mut player, collider, pose, mut support) in &mut players {
+        let deck = support.entity.and_then(|id| decks.get(id).ok());
+        let on_deck = deck.is_some();
+        if !player.grounded && !on_deck && (support.entity.is_none() || player.velocity.y > 1e-3) {
             support.entity = None;
             continue;
         }
-        let point = pose.translation;
-        let hit = query.cast_shape(
-            collider,
-            point,
-            Quat::IDENTITY,
-            Dir3::NEG_Y,
-            &ShapeCastConfig::from_max_distance(0.3),
-            &crate::environment::player_solids(
-                std::iter::once(entity).chain(&sensors).chain(&passengers),
-            ),
-        );
-        let Some((hit, platform)) =
-            hit.and_then(|hit| platforms.get(hit.entity).ok().map(|pose| (hit, pose)))
-        else {
-            if let Some(platform) = support.entity {
-                debug!(?platform, position=?pose.translation, velocity=?player.velocity,
-                    floor=?hit.map(|h|(h.entity,h.distance,h.normal1)),
-                    "Moving platform support changed floor");
+        // A jumping passenger stays in the vehicle's frame only while the
+        // same deck is underfoot. A passerby cannot be picked up midair.
+        let probe = if on_deck && !player.grounded {
+            let tuning = &definition.tuning;
+            tuning.jump_speed.powi(2) / (2. * tuning.gravity) + tuning.physics.ground_probe
+        } else {
+            0.3
+        };
+        // A box sweep can touch a seat or a door jamb before it sees
+        // the floor. Check the surface below a rider's centre first.
+        let floor = deck
+            .and_then(|(id, platform, hull)| {
+                let (_, normal) = hull.cast_ray(
+                    platform.translation,
+                    platform.rotation,
+                    pose.translation,
+                    Vec3::NEG_Y,
+                    player.height * 0.5 + probe,
+                    false,
+                )?;
+                (normal.y >= 0.5).then_some((id, platform))
+            })
+            .or_else(|| {
+                let hit = query.cast_shape(
+                    collider,
+                    pose.translation,
+                    Quat::IDENTITY,
+                    Dir3::NEG_Y,
+                    &ShapeCastConfig::from_max_distance(probe),
+                    &crate::environment::player_solids(
+                        std::iter::once(entity).chain(&sensors).chain(&passengers),
+                    ),
+                )?;
+                if !player.grounded && (support.entity != Some(hit.entity) || hit.normal1.y < 0.5) {
+                    return None;
+                }
+                Some((hit.entity, platforms.get(hit.entity).ok()?))
+            });
+        let Some((platform_id, platform)) = floor else {
+            if on_deck && !player.grounded {
+                player.velocity += support.velocity.with_y(0.);
             }
             support.entity = None;
             continue;
         };
-        // A descending platform can briefly outrun an existing rider's ground probe.
-        if !player.grounded && (support.entity != Some(hit.entity) || hit.normal1.y < 0.5) {
-            support.entity = None;
-            continue;
+        let point = pose.translation - Vec3::Y * (player.height * 0.5);
+        if support.entity != Some(platform_id) {
+            support.velocity = Vec3::ZERO;
         }
-        support.entity = Some(hit.entity);
+        support.entity = Some(platform_id);
         support.local_point = platform.compute_affine().inverse().transform_point3(point);
         support.previous_point = point;
+    }
+}
+
+#[cfg(test)]
+fn platform_test_app() -> App {
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ))
+    .insert_resource(Time::<Fixed>::from_hz(60.))
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(7)));
+    app
+}
+
+#[test]
+fn riding_motion_survives_physics_writeback_at_different_frame_rates() {
+    use crate::maps::OnVehicle;
+    use bevy::time::TimeUpdateStrategy;
+
+    #[derive(Resource, Default)]
+    struct Motion {
+        carry: f32,
+        walk: f32,
+    }
+
+    let mut app = platform_test_app();
+    let tick = app.world().resource::<Time<Fixed>>().timestep();
+    app.init_resource::<Motion>().add_systems(
+        FixedUpdate,
+        (
+            |motion: Res<Motion>, mut rider: Single<&mut Transform, With<OnVehicle>>| {
+                if motion.carry != 0. {
+                    rider.translation.x += motion.carry;
+                    rider.rotate_y(motion.carry);
+                }
+            },
+            sync::<With<OnVehicle>>,
+            |motion: Res<Motion>, mut rider: Single<&mut Transform, With<OnVehicle>>| {
+                if motion.walk != 0. {
+                    rider.translation.z += motion.walk;
+                    rider.rotate_y(motion.walk);
+                }
+            },
+            sync::<RidingActors>,
+        )
+            .chain(),
+    );
+    app.finish();
+    let rider = app
+        .world_mut()
+        .spawn((
+            OnVehicle,
+            RigidBody::Kinematic,
+            CustomPositionIntegration,
+            Collider::cuboid(0.762, 1.8288, 0.762),
+            Transform::IDENTITY,
+        ))
+        .id();
+    app.update();
+    app.update();
+
+    let mut expected = Vec3::ZERO;
+    for (ticks, carry, walk) in [
+        (1, 0.1, 0.04),
+        (3, 0.1, 0.04),
+        (1, 0., 0.04),
+        (3, 0.1, 0.),
+        (1, 0., 0.),
+    ] {
+        app.insert_resource(Motion { carry, walk });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(tick * ticks));
+        app.update();
+        expected += Vec3::new(carry, 0., walk) * ticks as f32;
+        let pose = app.world().get::<Transform>(rider).unwrap();
+        let facing = Quat::from_rotation_y(expected.x + expected.z) * Vec3::X;
+        assert!(pose.translation.abs_diff_eq(expected, 1e-5));
+        assert!((pose.rotation * Vec3::X).abs_diff_eq(facing, 1e-5));
+        assert!(
+            app.world()
+                .get::<Position>(rider)
+                .unwrap()
+                .0
+                .abs_diff_eq(expected, 1e-5)
+        );
+        assert!(
+            (app.world().get::<Rotation>(rider).unwrap().0 * Vec3::X).abs_diff_eq(facing, 1e-5)
+        );
+    }
+}
+
+#[test]
+fn passengers_block_walking_without_shoving_a_stationary_rider() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = platform_test_app();
+    app.finish();
+    let other = app
+        .world_mut()
+        .spawn((
+            RigidBody::Kinematic,
+            Collider::cuboid(0.762, 1.8288, 0.762),
+            Transform::from_xyz(0.68, 0.9, 0.),
+        ))
+        .id();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(4., 0.2, 4.),
+        Transform::from_xyz(0., -0.1, 0.),
+    ));
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(move |slide: MoveAndSlide| {
+            let start = Vec3::Y * 0.89;
+            let shape = crate::player::player_bounds(0.35, 1.8);
+            let advance = |origin, velocity| {
+                crate::movement::physics::move_and_slide(
+                    &slide,
+                    &slide.spatial_query,
+                    crate::player::MotionShape {
+                        collider: &shape,
+                        radius: 0.35,
+                        step_height: 0.4572,
+                        grounded: true,
+                    },
+                    origin,
+                    velocity,
+                    std::time::Duration::from_secs_f32(0.1),
+                    &crate::environment::player_solids([]),
+                    Some(&crate::environment::player_solids([other])),
+                    &default(),
+                )
+                .slide
+                .position
+            };
+            let settled = advance(start, Vec3::ZERO);
+            assert!(settled.y >= 0.9 && settled.x.abs() < 1e-4);
+            let blocked = advance(settled - Vec3::X * 0.3, Vec3::X * 4.);
+            assert!((-0.07..-0.045).contains(&blocked.x), "{blocked}");
+        })
+        .unwrap();
+}
+
+#[test]
+fn deck_and_eye_interpolate_together_between_physics_ticks() {
+    let mut app = platform_test_app();
+    app.add_systems(
+        FixedUpdate,
+        (
+            |time: Res<Time<Fixed>>, mut bus: Single<&mut Transform, With<PassengerDeck>>| {
+                bus.translation.x = time.elapsed_secs() * 8.;
+                bus.rotation = Quat::from_rotation_y(time.elapsed_secs());
+            },
+            sync::<With<MovingPlatform>>,
+        )
+            .chain(),
+    );
+    deck_interpolation(&mut app);
+    app.finish();
+    let deck = app
+        .world_mut()
+        .spawn((
+            PassengerDeck::new(Transform::IDENTITY),
+            MovingPlatform,
+            RigidBody::Kinematic,
+            CustomPositionIntegration,
+            Collider::cuboid(8., 1., 2.),
+            Transform::default(),
+        ))
+        .id();
+    for _ in 0..30 {
+        app.update();
+        let time = app.world().resource::<Time<Fixed>>();
+        let t = (time.elapsed_secs() - time.timestep().as_secs_f32()
+            + time.overstep().as_secs_f32())
+        .max(0.);
+        let pose = app.world().get::<GlobalTransform>(deck).unwrap();
+        assert!(
+            (pose.translation().x - t * 8.).abs() < 1e-4,
+            "at {t}: {:?}",
+            pose.translation()
+        );
+        assert!((pose.rotation() * Vec3::X).abs_diff_eq(Quat::from_rotation_y(t) * Vec3::X, 1e-4));
     }
 }

@@ -97,6 +97,9 @@ pub struct Footstep {
 pub struct TerrainMotion {
     pub muddy: bool,
     pub slick: bool,
+    pub cushioned: bool,
+    pub(crate) slide_sound: Option<Entity>,
+    pub step_up: f32,
     pub scale: f32,
     pub clock: f32,
 }
@@ -105,6 +108,9 @@ impl Default for TerrainMotion {
         Self {
             muddy: false,
             slick: false,
+            cushioned: false,
+            slide_sound: None,
+            step_up: 0.,
             scale: 1.,
             clock: 0.,
         }

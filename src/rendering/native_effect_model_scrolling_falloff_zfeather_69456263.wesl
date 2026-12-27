@@ -241,6 +241,8 @@ fn shade(input: Varyings) -> vec4<f32> {
     r0 = vec4<f32>(instruction_36.x, instruction_36.y, instruction_36.z, r0.w);
     let instruction_37 = sqrt((r0).xyzx);
     o0 = vec4<f32>(instruction_37.x, instruction_37.y, instruction_37.z, o0.w);
+    // Soften the polygonal rim exposed by the square-root boost on the vortex rings.
+    o0.a *= smoothstep(0.0, 0.4, input.v2.w);
     if !(o0.a > 0.0) { discard; }
     return o0;
 }

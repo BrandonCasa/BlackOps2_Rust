@@ -239,6 +239,7 @@ impl MaterialDefinition {
         {
             return Err(format!("Invalid native shader layout for {family}"));
         }
+        layout.bind_layers(family);
         let slot = if self.camera_region.starts_with("emissive") {
             3
         } else {
@@ -2330,7 +2331,7 @@ impl MaterialDefinition {
                             "colorMap",
                             Some(1825069840),
                         )?),
-                        temporal: Some(self.texture(server, "WarpMap", "colorMap")?),
+                        mask: Some(self.texture(server, "WarpMap", "colorMap")?),
                         reveal: Some(self.texture(server, "SparkleMap", "colorMap")?),
                         constants: NativeSourceCharacterConstants { source },
                     },
@@ -2411,7 +2412,7 @@ impl MaterialDefinition {
                         },
                         specular: self.texture(server, "SpecularAndGloss", "specularMap")?,
                         emission,
-                        temporal,
+                        mask: temporal,
                         reveal,
                         constants: NativeSourceCharacterConstants { source },
                     },
@@ -2425,6 +2426,7 @@ impl MaterialDefinition {
             if matches!(
                 family,
                 "mc_sw4_3d_char_hair_287j114q"
+                    | "mc_sw4_3d_char_skin_j92387z3"
                     | "mc_sw4_3d_char_skin_3e77jj31"
                     | "mc_sw4_3d_char_cloth_emissive_5ef7226z"
                     | "mc_sw4_3d_char_skin_emissive_189j7w84"
@@ -2434,7 +2436,10 @@ impl MaterialDefinition {
                 use super::native_model::{NativeSourceCharacterConstants, SourceCharacterProgram};
                 let program = match family {
                     "mc_sw4_3d_char_hair_287j114q" => SourceCharacterProgram::Hair,
-                    "mc_sw4_3d_char_skin_3e77jj31" => SourceCharacterProgram::SkinCutout,
+                    "mc_sw4_3d_char_skin_j92387z3" => {
+                        SourceCharacterProgram::Skin { cutout: false }
+                    }
+                    "mc_sw4_3d_char_skin_3e77jj31" => SourceCharacterProgram::Skin { cutout: true },
                     "mc_sw4_3d_char_cloth_emissive_5ef7226z" => {
                         SourceCharacterProgram::ClothEmissive
                     }
@@ -2446,7 +2451,7 @@ impl MaterialDefinition {
                 };
                 let state = match program {
                     SourceCharacterProgram::Hair => self.world_state("gt0")?,
-                    SourceCharacterProgram::SkinCutout
+                    SourceCharacterProgram::Skin { cutout: true }
                     | SourceCharacterProgram::RevealEmissive { cutout: true } => {
                         self.lit_state_with_alpha("ge128")?
                     }
@@ -2461,16 +2466,28 @@ impl MaterialDefinition {
                     self.texture_key(server, "Normal_Map", "normalMap", Some(2485960688))?;
                 let emission = if matches!(
                     program,
-                    SourceCharacterProgram::Hair | SourceCharacterProgram::SkinCutout
+                    SourceCharacterProgram::Hair | SourceCharacterProgram::Skin { .. }
                 ) {
                     None
                 } else {
                     Some(self.texture_key(server, "Emissive_Map", "colorMap", Some(3229466552))?)
                 };
-                let temporal = if matches!(program, SourceCharacterProgram::RevealEmissive { .. }) {
-                    Some(self.texture_key(server, "Temporal_Map", "colorMap", Some(2782436735))?)
-                } else {
-                    None
+                let mask = match program {
+                    SourceCharacterProgram::Skin { .. } | SourceCharacterProgram::SkinEmissive => {
+                        Some(self.texture_key(
+                            server,
+                            "skin rim mask",
+                            "colorMap",
+                            Some(2247950716),
+                        )?)
+                    }
+                    SourceCharacterProgram::RevealEmissive { .. } => Some(self.texture_key(
+                        server,
+                        "Temporal_Map",
+                        "colorMap",
+                        Some(2782436735),
+                    )?),
+                    _ => None,
                 };
                 let mut source = [Vec4::ZERO; 5];
                 match program {
@@ -2480,7 +2497,7 @@ impl MaterialDefinition {
                     SourceCharacterProgram::Hair => {
                         source[0].x = self.constant("ReflectionAmount")?.x
                     }
-                    SourceCharacterProgram::SkinCutout | SourceCharacterProgram::SkinEmissive => {
+                    SourceCharacterProgram::Skin { .. } | SourceCharacterProgram::SkinEmissive => {
                         source[0] = Vec4::new(
                             self.constant_hash("Reflection_Amount", 211931156)?.x,
                             self.constant_hash("Specular_Amount", 1307013020)?.x,
@@ -2536,17 +2553,14 @@ impl MaterialDefinition {
                         },
                         specular: self.texture(server, "SpecularAndGloss", "specularMap")?,
                         emission,
-                        temporal,
+                        mask,
                         reveal: None,
                         constants: NativeSourceCharacterConstants { source },
                     },
                     state,
                 ));
             }
-            if matches!(
-                family,
-                "mc_sw4_3d_char_cloth_4z8fq5wu" | "mc_sw4_3d_char_skin_j92387z3"
-            ) {
+            if family == "mc_sw4_3d_char_cloth_4z8fq5wu" {
                 let (color_map, color_sampler) =
                     self.texture_key(server, "Diffuse_Map", "colorMap", Some(4030327853))?;
                 let (normal_map, normal_sampler) =
@@ -2554,7 +2568,7 @@ impl MaterialDefinition {
                 let (specular_map, specular_sampler) =
                     self.texture(server, "SpecularAndGloss", "specularMap")?;
                 return Ok((
-                    NativeModelMaterial::Character {
+                    NativeModelMaterial::Cloth {
                         base: NativeModelTextures {
                             color_map,
                             color_sampler,
@@ -2565,17 +2579,6 @@ impl MaterialDefinition {
                         },
                         specular_map,
                         specular_sampler,
-                        skin_controls: if family == "mc_sw4_3d_char_skin_j92387z3" {
-                            Some(Vec4::new(
-                                self.constant_hash("Reflection_Amount", 211931156)?.x,
-                                self.constant_hash("Specular_Amount", 1307013020)?.x,
-                                self.constant_hash("Diffuse_Normal_Height_Facing", 1012612089)?
-                                    .x,
-                                0.,
-                            ))
-                        } else {
-                            None
-                        },
                     },
                     self.lit_state()?,
                 ));

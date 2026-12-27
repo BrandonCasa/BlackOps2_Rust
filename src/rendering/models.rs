@@ -287,6 +287,7 @@ impl StaticModelDefinition {
 #[derive(Component)]
 pub(crate) struct NativeModelsRoot {
     images: Vec<Handle<Image>>,
+    placements: Vec<Entity>,
 }
 
 impl NativeModelsRoot {
@@ -568,6 +569,7 @@ impl LoadedModels {
                             surface.tri_count * 3,
                             material.id(),
                             state.alpha_cutoff,
+                            definition.technique_set(),
                         );
                     }
                     rays.finish()
@@ -618,11 +620,9 @@ impl LoadedModels {
             );
         }
         drop(requested);
+        let mut placements = Vec::with_capacity(self.definition.static_models.len());
         let root = commands
             .spawn((
-                NativeModelsRoot {
-                    images: images.into_values().collect(),
-                },
                 Transform::IDENTITY,
                 Visibility::Hidden,
                 Name::new("Origins original static models"),
@@ -645,11 +645,16 @@ impl LoadedModels {
                 .spawn((
                     ChildOf(root),
                     crate::assets::StaticPropRoot,
+                    // Only the child surfaces draw. This unbounded parent uses
+                    // inherited visibility for fixture and ray extraction.
+                    #[cfg(not(feature = "renzora"))]
+                    bevy::camera::visibility::NoCpuCulling,
                     pose,
                     Visibility::Inherited,
                     Name::new(placement.model),
                 ))
                 .id();
+            placements.push(owner);
             if let Some(fixture) = fixture {
                 commands.entity(owner).insert(fixture);
             }
@@ -702,6 +707,10 @@ impl LoadedModels {
             }
             commands.entity(owner).insert(instance);
         }
+        commands.entity(root).insert(NativeModelsRoot {
+            images: images.into_values().collect(),
+            placements,
+        });
     }
 }
 
@@ -785,8 +794,21 @@ pub(crate) fn select_lods(
     // Only visit the affected placements in that case.
     if changed {
         restored.clear();
-        for (owner, instance) in &mut instances {
-            select(owner, instance, None);
+        // The DPVS mask and authored placement list have identical source order.
+        // Avoid loading the large placement component for every offscreen prop.
+        if let Ok(root) = roots.single()
+            && root.placements.len() == visibility.models.len()
+            && root.placements.len() == instances.iter().len()
+        {
+            for (&visible, &owner) in visibility.models.iter().zip(&root.placements) {
+                if visible && let Ok((owner, instance)) = instances.get_mut(owner) {
+                    select(owner, instance, None);
+                }
+            }
+        } else {
+            for (owner, instance) in &mut instances {
+                select(owner, instance, None);
+            }
         }
     } else {
         for entity in restored.read() {
@@ -916,6 +938,38 @@ mod tests {
     }
 
     #[test]
+    fn newly_visible_placements_update_lod_with_a_stationary_camera() {
+        let mut app = App::new();
+        app.init_resource::<SourceVisibility>()
+            .add_systems(Update, select_lods);
+        let position = source_frame().transform_point3(Vec3::X * 100.);
+        app.world_mut().spawn((
+            GameCamera,
+            Camera::default(),
+            GlobalTransform::from_translation(position),
+        ));
+        let mut instance = test_instance();
+        instance.selected = Some(0);
+        let owner = app.world_mut().spawn(instance).id();
+        app.world_mut().spawn(NativeModelsRoot {
+            images: vec![],
+            placements: vec![owner],
+        });
+        let selected = |app: &App| {
+            app.world()
+                .get::<StaticModelInstance>(owner)
+                .unwrap()
+                .selected
+        };
+        app.world_mut().resource_mut::<SourceVisibility>().models = vec![false];
+        app.update();
+        assert_eq!(selected(&app), Some(0));
+        app.world_mut().resource_mut::<SourceVisibility>().models[0] = true;
+        app.update();
+        assert_eq!(selected(&app), None);
+    }
+
+    #[test]
     fn stationary_camera_updates_prop_lod_on_placement_drag_and_undo() {
         let mut app = App::new();
         app.init_resource::<SourceVisibility>()
@@ -924,7 +978,10 @@ mod tests {
             .world_mut()
             .spawn((GameCamera, Camera::default(), GlobalTransform::IDENTITY))
             .id();
-        app.world_mut().spawn(NativeModelsRoot { images: vec![] });
+        app.world_mut().spawn(NativeModelsRoot {
+            images: vec![],
+            placements: vec![],
+        });
         let instance = test_instance();
         let owner = app
             .world_mut()

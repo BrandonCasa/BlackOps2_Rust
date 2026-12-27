@@ -1,6 +1,7 @@
 use crate::{
     GameState,
     assets::GameDefinition,
+    environment::support::UseAim,
     gameplay::{GameStep, Session, SessionEntity},
     input::GameInput,
     life::{LifeState, Vitality},
@@ -357,55 +358,21 @@ fn assemble(
             Visibility::Inherited,
         ));
         if let InteractionAction::Perk { perk } = &source.action {
-            if source.source_trigger.is_some() || definition.map != crate::maps::MapId::Origins {
-                if let Some(profile) = definition.content.perks.iter().find(|p| p.id == *perk) {
-                    entity.insert(crate::perks::PerkMachine::new(perk.clone()));
-                    entity.with_children(|parent| {
-                        for volume in &profile.collision {
-                            if let Some(shape) = Collider::convex_hull(
-                                &volume
-                                    .vertices
-                                    .iter()
-                                    .copied()
-                                    .map(Vec3::from_array)
-                                    .collect::<Vec<_>>(),
-                            ) {
-                                parent.spawn((
-                                    crate::perks::PerkMachineClip,
-                                    RigidBody::Static,
-                                    shape,
-                                    crate::assets::world_collision_layers(volume.contents),
-                                    Transform::from_translation(Vec3::from_array(volume.position)),
-                                ));
-                            }
-                        }
-                    });
-                }
+            let shape = definition
+                .content
+                .perks
+                .iter()
+                .find(|profile| profile.id == *perk)
+                .and_then(|profile| profile.machine_shape.clone())
+                .expect("perk machine collision");
+            entity.insert((
+                crate::perks::PerkMachine::new(perk.clone()),
+                crate::assets::world_collision_layers(0x20001),
+            ));
+            if definition.map == crate::maps::MapId::DieRise {
+                entity.insert(crate::maps::platform(shape));
             } else {
-                let scene = definition
-                    .content
-                    .perks
-                    .iter()
-                    .find(|p| p.id == *perk)
-                    .and_then(|p| p.presentation.as_ref())
-                    .and_then(|id| {
-                        definition
-                            .content
-                            .presentations
-                            .iter()
-                            .find(|p| p.id == *id)
-                    })
-                    .and_then(|p| p.scene.as_ref());
-                if let Some(scene) = scene {
-                    entity.insert(WorldAssetRoot(server.load(scene.clone())));
-                }
-                entity.with_children(|parent| {
-                    parent.spawn((
-                        RigidBody::Static,
-                        Collider::cuboid(1.66, 2.17, 0.9),
-                        Transform::from_xyz(-0.203, 1.085, 0.152),
-                    ));
-                });
+                entity.insert((RigidBody::Static, shape));
             }
         }
         if let InteractionAction::Weapon { weapon, .. } = &source.action {
@@ -606,7 +573,11 @@ fn select_interaction(
                     mode.0,
                     origin,
                     forward,
-                    matches!(source.action, InteractionAction::Generator { .. }),
+                    match source.action {
+                        InteractionAction::Door { .. } => UseAim::Door,
+                        InteractionAction::Generator { .. } => UseAim::LookAt,
+                        _ => UseAim::Center,
+                    },
                     definition.tuning.use_radius,
                 ) {
                     search.submit(entity, score, source.hidden_prompt, Some(trigger));
@@ -630,6 +601,17 @@ fn select_interaction(
             _ => transform.translation,
         };
         if let Some(score) = search.visible(&query, endpoint, source.reach, 0.85, 0.12) {
+            search.offer(entity, score, source.hidden_prompt);
+        } else if matches!(source.action, InteractionAction::Perk { .. })
+            && origin.distance_squared(endpoint) <= source.reach.powi(2)
+            && (origin - transform.translation).dot(*transform.back()) > 0.
+            && let Ok(direction) = Dir3::new(forward)
+            && let Some(hit) = query.cast_ray(origin, direction, source.reach, true, &search.sight)
+            && hit.entity == entity
+        {
+            // Up close the button can be below the view while the player
+            // is looking directly at the front of the machine.
+            let score = crate::environment::support::use_score(hit.distance, 1.);
             search.offer(entity, score, source.hidden_prompt);
         }
     }
@@ -724,6 +706,9 @@ pub(crate) fn interact(
         InteractionAction::Perk { perk } => definition.content.perks.iter().find(|p| p.id == *perk),
         _ => None,
     };
+    if drinking && perk.is_some() {
+        return;
+    }
     if let Some(power) = power.as_ref()
         && let Some(perk) = perk
         && !power.perk_online(&perk.id, pose.translation)
@@ -888,7 +873,7 @@ pub(crate) fn interact(
                         }
                     }
                 }
-                let position = if debris {
+                let position = if debris || definition.map != crate::maps::MapId::Origins {
                     targets
                         .get(entity)
                         .map_or(origin, |(_, _, pose)| pose.translation)
@@ -949,6 +934,7 @@ pub(crate) fn interact(
         focus.rejection = match result {
             Ok(()) => {
                 focus.accepted += 1;
+                focus.prompt.clear();
                 crate::audio::emit(
                     &mut commands,
                     "evt_bottle_dispense",
@@ -1103,7 +1089,7 @@ fn wall_cost(
     }
 }
 
-fn native_door_connection(
+pub(crate) fn native_door_connection(
     source: &std::collections::BTreeMap<String, String>,
     links: &[crate::access::ZoneFlagLinkDefinition],
     connection: &crate::origins::ContentId,

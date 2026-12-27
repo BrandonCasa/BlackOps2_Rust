@@ -1,5 +1,6 @@
 use super::*;
 use crate::movement::platforms::PlatformSupport;
+use avian3d::prelude::{ColliderAabb, SimpleCollider};
 use route::{Event, Route, Stop, Voice};
 
 mod cargo;
@@ -9,6 +10,7 @@ mod route;
 mod windows;
 
 const BUS: &str = "veh_t6_civ_bus_zombie";
+const DOOR_SECONDS: f32 = 40. / 30.;
 
 pub(super) fn install(app: &mut App) {
     windows::install(app);
@@ -20,12 +22,13 @@ pub(super) fn install(app: &mut App) {
         FixedUpdate,
         (
             posture
+                .after(drive)
                 .in_set(GameStep::Movement)
                 .before(crate::player::move_player),
-            (driver::respond, drive, fittings::carry, cargo::carry)
+            (driver::respond, drive, movers::climb, cargo::carry)
                 .chain()
                 .in_set(GameStep::Movement)
-                .before(crate::movement::platforms::sync),
+                .before(crate::movement::platforms::SyncPlatforms),
             (riders, wall_buy, fittings::refresh)
                 .chain()
                 .after(GameStep::Movement)
@@ -73,7 +76,10 @@ pub(super) struct Bus {
     overhead_cd: f32,
     opened: bool,
     door_cd: f32,
+    doorways: [ColliderAabb; 2],
+    door_emitters: [Entity; 2],
     changes: u32,
+    paths_disconnected: bool,
     shape: fittings::Shape,
     diner_hatch: bool,
     torn: bool,
@@ -85,7 +91,6 @@ pub(super) struct Bus {
     check_wheels: f32,
     station: [Volume; 2],
     passenger_time: f32,
-    lights: [Option<Entity>; 7],
     signal: f32,
     enter_left: bool,
     scrapes: u32,
@@ -93,10 +98,64 @@ pub(super) struct Bus {
     plowed: u32,
 }
 
-fn posture(on: Res<OnBus>, mut input: ResMut<crate::input::GameInput>) {
+#[derive(Component)]
+enum BusLight {
+    Headlights(Option<Entity>),
+    Flare(Option<Entity>),
+    Flash(Option<Entity>),
+    Brake(Option<Entity>),
+    Left(Option<Entity>),
+    Right(Option<Entity>),
+    Fire(Option<Entity>),
+}
+
+impl BusLight {
+    fn on_tag(name: &str) -> Option<Self> {
+        Some(match name {
+            "tag_headlights" => Self::Headlights(None),
+            "tag_headlight_left" | "tag_headlight_right" => Self::Flare(None),
+            "tag_flashing_lights" => Self::Flash(None),
+            "tag_brakelights" => Self::Brake(None),
+            "tag_turnsignal_left" => Self::Left(None),
+            "tag_turnsignal_right" => Self::Right(None),
+            _ => return None,
+        })
+    }
+}
+
+fn posture(
+    on: Res<OnBus>,
+    mut input: ResMut<crate::input::GameInput>,
+    buses: Query<(&Bus, &Transform)>,
+    mut players: Query<(&Player, &Transform, &mut crate::environment::TerrainMotion)>,
+    game: Res<GameDefinition>,
+) {
     if on.0 {
         input.sprint = false;
         input.prone = false;
+    }
+    let Ok((player, body, mut terrain)) = players.single_mut() else {
+        return;
+    };
+    terrain.step_up = 0.;
+    let Ok((bus, pose)) = buses.single() else {
+        return;
+    };
+    if !bus.shape.doors_open {
+        return;
+    }
+    // The bottom edge of each door meets the first tread, above a normal
+    // street step. Use the regular swept step only at an open entrance.
+    let feet = body.translation - Vec3::Y * (player.height * 0.5);
+    let point = local(pose, feet);
+    for door in bus.doorways {
+        if (door.min.x..=door.max.x).contains(&point.x)
+            && (door.min.z..=door.max.z + game.tuning.radius * 2.).contains(&point.z)
+        {
+            let tread = pose.transform_point(Vec3::new(point.x, door.min.y, door.max.z));
+            terrain.step_up = (tread.y - feet.y + game.tuning.physics.ground_probe)
+                .clamp(0., game.tuning.step_height * 2.);
+        }
     }
 }
 
@@ -124,6 +183,12 @@ fn setup(
     let mut smash = Volume::new(game.site("trigger_plow"));
     smash.pose.translation = local(&source.pose, smash.pose.translation);
     smash.pose.rotation = source.pose.rotation.inverse() * smash.pose.rotation;
+    let doorways = ["doors_front_", "doors_rear_"].map(|prefix| {
+        game.mover_shapes
+            .collider(BUS, |bone| bone.starts_with(prefix))
+            .expect("bus doorway geometry")
+            .aabb(Vec3::ZERO, Quat::IDENTITY, 0.)
+    });
     let mut bus = Bus {
         smash,
         depot: ["depot_lava_pit", "depot_pit_traverse"].map(|s| Volume::new(game.site(s))),
@@ -148,7 +213,10 @@ fn setup(
         overhead_cd: 0.,
         opened: false,
         door_cd: 0.,
+        door_emitters: fittings::spawn(&mut commands, &game, &source.pose, &doorways),
+        doorways,
         changes: 0,
+        paths_disconnected: false,
         diner_hatch: false,
         torn: false,
         engine: None,
@@ -158,7 +226,6 @@ fn setup(
         check_wheels: 0.,
         station: ["zone_pri", "zone_station_ext"].map(|s| Volume::new(game.site(s))),
         passenger_time: 0.,
-        lights: default(),
         signal: 0.,
         enter_left: false,
         scrapes: 0,
@@ -168,11 +235,12 @@ fn setup(
     bus.engine(&mut commands, Some("zmb_bus_start_move"), 0.);
     commands.entity(id).insert((
         bus,
+        BusLight::Fire(None),
         movers::platform(shape.collider(&game)),
+        crate::movement::platforms::PassengerDeck::new(source.pose),
         crate::environment::support::DamageEmitter::Vehicle("vehicle.bus".into()),
         ScriptAnimation::default(),
     ));
-    fittings::spawn(&mut commands, &game, &source.pose);
     windows::spawn(&mut commands, &game, &server, id, &source.pose);
 }
 
@@ -236,16 +304,16 @@ impl Bus {
     }
     fn toggle_doors(&mut self, commands: &mut Commands) {
         self.opened = !self.opened;
-        self.door_cd = 1.;
+        self.door_cd = DOOR_SECONDS;
         self.changes += 1;
-        self.sfx(
-            commands,
-            if self.opened {
-                "zmb_bus_door_open"
-            } else {
-                "zmb_bus_door_close"
-            },
-        );
+        let alias = if self.opened {
+            "zmb_bus_door_open"
+        } else {
+            "zmb_bus_door_close"
+        };
+        for emitter in self.door_emitters {
+            audio::emit(commands, alias, SoundSource::attached(emitter));
+        }
     }
     fn signal(&mut self, left: bool) {
         self.enter_left = left;
@@ -349,42 +417,56 @@ impl Bus {
             }
         }
     }
-    fn headlamps(&mut self, commands: &mut Commands) {
-        let enabled = self.emp <= 2. && self.emp_pending <= 0.;
+    fn lights_enabled(&self) -> bool {
+        self.emp <= 2. && self.emp_pending <= 0.
+    }
+    fn headlamps(&self, commands: &mut Commands, lights: &mut Query<(Entity, &mut BusLight)>) {
+        let enabled = self.lights_enabled();
         let flash = self.grace > 0. && (10. - self.grace) % 5. < 2.5;
         let brake = self.stop.is_some() && (self.dwell < 5. || (self.dwell - 5.) % 1.6 < 0.8);
         let turn = self.signal > 0. && self.signal % 2. < 1.;
-        let front = inches(382.1, 0., 59.1);
-        let controls = [
-            (true, "headlight", front),
-            (true, "flare", front),
-            (flash, "flashing_lights", inches(376., 0., 131.4)),
-            (brake, "brakelights", inches(-91., 0., 76.7)),
-            (
-                turn && self.enter_left,
-                "turnsignal_left",
-                inches(373.5, 62.9, 46.1),
-            ),
-            (
-                turn && !self.enter_left,
-                "turnsignal_right",
-                inches(373.5, -62.9, 46.1),
-            ),
-            (self.lava_fx, "fire_driving", Vec3::ZERO),
-        ];
-        for (slot, (active, kind, point)) in self.lights.iter_mut().zip(controls) {
-            if active && (enabled || kind == "fire_driving") {
+        for (socket, mut light) in lights {
+            let (slot, active, effect) = match &mut *light {
+                BusLight::Headlights(slot) => {
+                    (slot, enabled, "maps/zombie/fx_zmb_tranzit_bus_headlight")
+                }
+                BusLight::Flare(slot) => {
+                    (slot, enabled, "lens_flares/fx_lf_zmb_tranzit_bus_headlight")
+                }
+                BusLight::Flash(slot) => (
+                    slot,
+                    enabled && flash,
+                    "maps/zombie/fx_zmb_tranzit_bus_flashing_lights",
+                ),
+                BusLight::Brake(slot) => (
+                    slot,
+                    enabled && brake,
+                    "maps/zombie/fx_zmb_tranzit_bus_brakelights",
+                ),
+                BusLight::Left(slot) => (
+                    slot,
+                    enabled && turn && self.enter_left,
+                    "maps/zombie/fx_zmb_tranzit_bus_turnsignal_left",
+                ),
+                BusLight::Right(slot) => (
+                    slot,
+                    enabled && turn && !self.enter_left,
+                    "maps/zombie/fx_zmb_tranzit_bus_turnsignal_right",
+                ),
+                BusLight::Fire(slot) => (
+                    slot,
+                    self.lava_fx,
+                    "maps/zombie/fx_zmb_tranzit_bus_fire_driving",
+                ),
+            };
+            if active {
                 if slot.is_none() {
-                    let name = if kind == "flare" {
-                        "lens_flares/fx_lf_zmb_tranzit_bus_headlight".to_owned()
+                    let pose = if socket == self.id {
+                        Transform::IDENTITY
                     } else {
-                        format!("maps/zombie/fx_zmb_tranzit_bus_{kind}")
+                        Transform::from_matrix(crate::rendering::world::source_frame().inverse())
                     };
-                    let mut pose = Transform::from_translation(point);
-                    if kind == "brakelights" {
-                        pose.rotate_y(std::f32::consts::PI)
-                    }
-                    *slot = Some(native_fx::attach(commands, name, self.id, pose));
+                    *slot = Some(native_fx::attach(commands, effect, socket, pose));
                 }
             } else if let Some(entity) = slot.take() {
                 native_fx::stop(commands, entity)
@@ -426,6 +508,7 @@ fn drive(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut buses: Query<(&mut Bus, &mut Transform)>,
+    mut lights: Query<(Entity, &mut BusLight)>,
     players: Query<(Entity, &Player, &Transform), Without<Bus>>,
     world: Query<&world::WorldState>,
     access: Res<ZoneAccess>,
@@ -525,7 +608,7 @@ fn drive(
             }
         }
     }
-    bus.headlamps(&mut commands);
+    bus.headlamps(&mut commands, &mut lights);
     if let Ok(world) = world.single() {
         bus.wheels(&mut commands, &pose, world, dt);
     }
@@ -609,11 +692,13 @@ fn wall_buy(
 fn riders(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    mut buses: Query<(&mut Bus, &Transform)>,
+    mut buses: Query<(&mut Bus, &Transform, &Collider)>,
     mut on: ResMut<OnBus>,
+    mut navigation: ResMut<crate::navigation::Navigation>,
+    spatial: avian3d::prelude::SpatialQuery,
     players: Query<(Entity, &Transform, &Player, &PlatformSupport)>,
 ) {
-    let (Ok((mut bus, pose)), Ok((owner, player_pose, player, support))) =
+    let (Ok((mut bus, pose, hull)), Ok((owner, player_pose, player, support))) =
         (buses.single_mut(), players.single())
     else {
         return;
@@ -626,6 +711,22 @@ fn riders(
         || ((-86.0..378.).contains(&point.x)
             && point.z.abs() < 60.
             && (29.0..196.).contains(&point.y));
+    // Boarders use the window jump points. Street traffic must go around a stopped bus.
+    let obstructing = !on_board && bus.route.mph == 0.;
+    if obstructing != bus.paths_disconnected {
+        if obstructing {
+            let bounds = hull.aabb(pose.translation, pose.rotation, 0.);
+            bus.paths_disconnected = navigation.disconnect_paths(
+                bus.id,
+                bounds.center(),
+                bounds.min.distance(bounds.max) * 0.5,
+                &spatial,
+            );
+        } else {
+            navigation.connect_paths(bus.id);
+            bus.paths_disconnected = false;
+        }
+    }
     if on_board {
         bus.passenger_time += time.delta_secs()
     }
@@ -662,14 +763,16 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
         return;
     };
     let point = |x, y, z| pose.transform_point(inches(x, y, z)).to_array();
+    let fixed = bus.route.pose();
     result["bus"] = json!({
         "id":bus.id.to_bits(),"position":pose.translation.to_array(),"driver":point(327.,36.5,86.),
         "deck":point(110.,0.,41.),"roof":point(110.,0.,154.),"door":point(58.,-77.,67.),
+        "fixed_position":fixed.translation.to_array(),"fixed_rotation":fixed.rotation.to_array(),
         "node":bus.route.index(),"laps":bus.route.laps.saturating_sub(1),"mph":bus.route.mph,
         "metres":bus.route.travelled,"stopped":bus.stop,"visits":bus.visits,
         "waiting_for_exit":bus.initial,"dwell":bus.dwell,"grace":bus.grace,
         "passenger":world.resource::<OnBus>().0,"ride_seconds":bus.passenger_time,
-        "open":bus.opened,"door_changes":bus.changes,"locked":bus.driver.locked(),
+        "open":bus.opened,"passable":bus.shape.doors_open,"door_changes":bus.changes,"locked":bus.driver.locked(),
         "driver_hits":bus.driver.hits,"emp":bus.emp,"diner_hatch":bus.diner_hatch,
         "ladder":bus.shape.ladder,"plow":bus.shape.plow,"hatch":bus.shape.hatch,
         "scrapes":bus.scrapes,"plowed":bus.plowed,"torn":bus.torn

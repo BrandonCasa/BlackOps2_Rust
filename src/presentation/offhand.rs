@@ -206,7 +206,10 @@ pub(super) fn buildable_selection(
 pub(super) fn select_visible(
     definition: Option<Res<GameDefinition>>,
     owners: Owners,
-    mut views: Query<(&FirstPerson, &mut Visibility, &mut Transform)>,
+    portals: Query<(), With<crate::portals::Transit>>,
+    rigs: Query<(Entity, &Rig)>,
+    assets: crate::rendering::animated_models::ViewmodelReadiness,
+    mut views: Query<(&FirstPerson, &Children, &mut Visibility, &mut Transform)>,
     mut scopes: Query<(&scope::Scope, &mut Visibility), Without<FirstPerson>>,
     motions: Query<&crate::movement::MotionFeedback>,
     camera: Query<&Transform, (With<GameCamera>, Without<FirstPerson>)>,
@@ -221,7 +224,9 @@ pub(super) fn select_visible(
             .as_ref()
             .map(|s| &s.weapon)
             .or_else(|| primary.active().map(|w| &w.definition));
-        let weapon = visible.and_then(|id| definition.content.weapons.iter().find(|w| &w.id == id));
+        let weapon = visible
+            .filter(|_| !portals.contains(owner))
+            .and_then(|id| definition.content.weapons.iter().find(|w| &w.id == id));
         let overlay = weapon.and_then(|w| scope::active(primary, w, selected.is_some()));
         for (scope, mut visibility) in &mut scopes {
             visibility.set_if_neq(if overlay == Some(&scope.0) {
@@ -236,18 +241,31 @@ pub(super) fn select_visible(
                 camera.single().map_or(Quat::IDENTITY, |pose| pose.rotation),
             )
         });
-        for (view, mut visibility, mut pose) in &mut views {
+        for (view, children, mut visibility, mut pose) in &mut views {
             if view.owner != owner {
                 continue;
             }
-            if let Some(weapon) =
-                weapon.filter(|weapon| overlay.is_none() && weapon.id == view.weapon)
-            {
+            // A scene can arrive after this frame's animation pass, several
+            // frames before its counterpart. Reveal the assembled pose together.
+            let ready = weapon.filter(|weapon| {
+                overlay.is_none()
+                    && weapon.id == view.weapon
+                    && children
+                        .iter()
+                        .filter_map(|child| rigs.get(child).ok())
+                        .all(|(entity, rig)| {
+                            rig.knife
+                                || (rig.attached
+                                    && rig.playback.is_some()
+                                    && (*visibility != Visibility::Hidden || assets.ready(entity)))
+                        })
+            });
+            if let Some(weapon) = ready {
                 pose.translation = Vec3::from_array(weapon.view_offset) + feedback.translation;
                 pose.rotation = feedback.rotation * viewmodel_basis();
-                *visibility = Visibility::Inherited;
+                visibility.set_if_neq(Visibility::Inherited);
             } else {
-                *visibility = Visibility::Hidden;
+                visibility.set_if_neq(Visibility::Hidden);
             }
         }
     }

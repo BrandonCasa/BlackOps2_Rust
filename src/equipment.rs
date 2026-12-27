@@ -4,6 +4,7 @@ use crate::{
     gameplay::{GameStep, SessionEntity},
     input::GameInput,
     life::{LifeState, Vitality},
+    movement::platforms::{MovingPlatform, PlatformSupport},
     origins::content::{DamageCategory, WeaponId},
     player::Player,
     weapons::{HitRegion, WeaponInventory},
@@ -41,7 +42,7 @@ pub struct ThrowableDefinition {
     pub cook_in_hand: bool,
     pub sticky: bool,
 }
-#[derive(Clone, serde::Deserialize)]
+#[derive(Clone, Default, serde::Deserialize)]
 pub struct GrenadeLaunch {
     pub right_speed: f32,
     pub horizontal_speed: f32,
@@ -65,22 +66,45 @@ pub struct GrenadeLaunch {
     pub restore_seconds: f32,
 }
 
+const ROLL_SPEED: f32 = 100. * 0.0254;
+const NATIVE_STEP: f32 = 0.05;
+
+impl GrenadeLaunch {
+    pub(crate) fn rolling(rotating: bool, preserve_rotation: bool) -> Self {
+        Self {
+            rolling: true,
+            rotating,
+            preserve_rotation,
+            rest_speed: 20. * 0.0254,
+            friction: [0.01, 0.4],
+            friction_speed: ROLL_SPEED,
+            restitution_max: 0.3,
+            view_kick: [0.175, 0.5, 90.],
+            ..default()
+        }
+    }
+
+    fn retention(&self, speed: f32, dt: f32) -> f32 {
+        let loss = self.friction[usize::from(speed > self.friction_speed)];
+        (1. - loss).powf(dt / NATIVE_STEP)
+    }
+}
+
 fn native_launch_velocity(
     tuning: &ThrowableDefinition,
     rotation: Quat,
     player_velocity: Vec3,
 ) -> Vec3 {
-    let Some(native) = &tuning.native_launch else {
-        return rotation * (Vec3::NEG_Z * tuning.speed + Vec3::Y * tuning.relative_up_speed)
-            + Vec3::Y * tuning.up_speed
-            + player_velocity;
-    };
-    let forward = rotation * Vec3::NEG_Z;
-    let initial = forward * (tuning.speed / 0.0254).round()
-        + rotation * Vec3::X * (native.right_speed / 0.0254).round()
+    // Keep a cardinal throw from losing an inch/sec to quaternion roundoff before truncation.
+    let forward = (rotation * Vec3::NEG_Z).normalize();
+    let up = (rotation * Vec3::Y).normalize();
+    let mut initial = forward * (tuning.speed / 0.0254).round()
         + Vec3::Y * (tuning.up_speed / 0.0254).round()
-        + rotation * Vec3::Y * (tuning.relative_up_speed / 0.0254).round()
-        + forward.with_y(0.).normalize_or_zero() * (native.horizontal_speed / 0.0254).round();
+        + up * (tuning.relative_up_speed / 0.0254).round();
+    if let Some(native) = &tuning.native_launch {
+        initial += (rotation * Vec3::X).normalize() * (native.right_speed / 0.0254).round()
+            + forward.with_y(0.).normalize_or_zero() * (native.horizontal_speed / 0.0254).round();
+    }
     let direction = initial.normalize_or_zero();
     let snapped = Vec3::from_array(initial.to_array().map(f32::trunc)) * 0.0254;
     snapped + direction * direction.dot(player_velocity)
@@ -226,14 +250,64 @@ impl GrenadeInventory {
     }
 }
 
-#[test]
-fn frag_cooks_off_on_the_last_fuse_tick_and_monkey_priming_ends_on_time() {
+#[cfg(test)]
+fn test_weapons() -> Vec<crate::origins::WeaponDefinition> {
     #[derive(serde::Deserialize)]
     struct Catalog {
         weapons: Vec<crate::origins::WeaponDefinition>,
     }
     let Catalog { weapons } =
         crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    weapons
+}
+
+#[test]
+fn frag_inherits_only_motion_along_the_throw_and_keeps_rolling_between_ticks() {
+    let mut frag = test_weapons()
+        .into_iter()
+        .find(|w| w.id.0 == "weapon.frag_grenade_zm")
+        .unwrap()
+        .throwable
+        .unwrap();
+    frag.relative_up_speed = 120. * 0.0254;
+    frag.up_speed = 0.;
+    frag.native_launch = Some(GrenadeLaunch::rolling(true, true));
+    let launch = |motion| native_launch_velocity(&frag, Quat::IDENTITY, motion);
+    let still = launch(Vec3::ZERO);
+    assert!(still.abs_diff_eq(Vec3::new(0., 3.048, -23.368), 1e-5));
+    let east = Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    assert!(
+        native_launch_velocity(&frag, east, Vec3::ZERO)
+            .abs_diff_eq(Vec3::new(23.368, 3.048, 0.), 1e-5)
+    );
+    assert_eq!(launch(Vec3::X * 4.), still);
+    let sprint = launch(Vec3::NEG_Z * 7.);
+    assert!(sprint.y > still.y && sprint.z < still.z);
+    assert!(sprint.normalize().abs_diff_eq(still.normalize(), 1e-5));
+
+    let native = frag.native_launch.unwrap();
+    for (speed, retained) in [(2., 0.99), (5., 0.6)] {
+        let per_tick = native.retention(speed, 1. / 60.);
+        assert!((per_tick.powi(3) - retained).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn tactical_throws_keep_their_world_up_boost_without_side_drift() {
+    let mut monkey = test_weapons()
+        .into_iter()
+        .find(|w| w.id.0 == "weapon.cymbal_monkey_zm")
+        .unwrap()
+        .throwable
+        .unwrap();
+    monkey.up_speed = 100. * 0.0254;
+    let launch = native_launch_velocity(&monkey, Quat::IDENTITY, Vec3::X * 4.);
+    assert!(launch.abs_diff_eq(Vec3::new(0., 2.54, -20.32), 1e-5));
+}
+
+#[test]
+fn frag_cooks_off_on_the_last_fuse_tick_and_monkey_priming_ends_on_time() {
+    let weapons = test_weapons();
     let dt = 1. / 60.;
     for (id, prime_ticks) in [
         ("weapon.frag_grenade_zm", 33),
@@ -305,6 +379,10 @@ pub enum EquipmentError {
 #[derive(Clone, Copy)]
 pub(crate) enum GrenadeMotion {
     Flying(Vec3),
+    Rolling {
+        velocity: Vec3,
+        surface_speed: f32,
+    },
     Resting,
     Attached {
         target: Entity,
@@ -317,11 +395,11 @@ pub struct Grenade {
     pub owner: Entity,
     pub definition: WeaponId,
     motion: GrenadeMotion,
+    trail: Option<Entity>,
     pub remaining: f32,
     elapsed: f32,
     radius: f32,
     fresh: bool,
-    step_age: f32,
     angular_velocity: Vec3,
     angles: Vec3,
     wobble: f32,
@@ -333,7 +411,29 @@ pub struct Grenade {
     pub lure_active: bool,
 }
 impl Grenade {
-    fn advance_time(&mut self, dt: f32, native: bool) -> f32 {
+    pub(crate) fn is_live(&self) -> bool {
+        self.next_safety_check.is_some() && self.remaining > 0.
+    }
+
+    pub(crate) fn warning<'a>(&self, game: &'a GameDefinition) -> Option<&'a ThrowableDefinition> {
+        let fast = match self.motion {
+            GrenadeMotion::Flying(v) => v.length_squared() > ROLL_SPEED * ROLL_SPEED,
+            GrenadeMotion::Rolling { surface_speed, .. } => surface_speed > ROLL_SPEED,
+            GrenadeMotion::Resting | GrenadeMotion::Attached { .. } => false,
+        };
+        if !self.is_live() || fast {
+            return None;
+        }
+        game.content
+            .weapons
+            .iter()
+            .find(|weapon| weapon.id == self.definition)?
+            .throwable
+            .as_ref()
+            .filter(|t| t.slot == ThrowableSlot::Lethal)
+    }
+
+    fn advance_time(&mut self, dt: f32) -> f32 {
         let dt = if self.fresh {
             self.fresh = false;
             0.
@@ -345,18 +445,8 @@ impl Grenade {
         if self.remaining <= THROW_EPSILON {
             self.remaining = 0.;
         }
-        self.elapsed += dt;
-        if !native {
-            return live_dt;
-        }
-        self.step_age += live_dt;
-        if self.step_age + 0.000001 >= 0.05 || self.remaining <= 0. {
-            let step = self.step_age.min(0.05);
-            self.step_age = (self.step_age - step).max(0.);
-            step
-        } else {
-            0.
-        }
+        self.elapsed += live_dt;
+        live_dt
     }
 
     pub fn settled(&self) -> bool {
@@ -443,11 +533,11 @@ pub(crate) fn dig_grenade(
             owner,
             definition: weapon.id.clone(),
             motion: GrenadeMotion::Flying(velocity),
+            trail: None,
             remaining: 3.,
             elapsed: 0.,
             radius: tuning.collision_radius,
             fresh: true,
-            step_age: 0.,
             angular_velocity: Vec3::ZERO,
             angles: Vec3::ZERO,
             wobble: 0.,
@@ -565,6 +655,7 @@ pub struct EquipmentEvidence {
     pub thrown: u32,
     pub cooked_off: u32,
     pub bounces: u32,
+    pub rolling_ticks: u32,
     pub duds: u32,
     pub detonations: u32,
     pub obstructed: u32,
@@ -599,7 +690,12 @@ impl Plugin for EquipmentPlugin {
         );
         crate::mines::install(app);
         crate::lures::install(app);
-        app.init_resource::<BlastQueue>()
+        app.register_required_components::<MovingPlatform, PlatformStart>()
+            .add_systems(
+                FixedFirst,
+                snapshot_platforms.run_if(any_with_component::<Grenade>),
+            )
+            .init_resource::<BlastQueue>()
             .init_resource::<EquipmentEvidence>()
             .add_systems(
                 FixedUpdate,
@@ -698,9 +794,9 @@ pub(crate) fn throw_input(
         Has<crate::perks::PerkDrinking>,
         EquipmentLocks,
         &crate::movement::MotionFeedback,
+        Option<&PlatformSupport>,
     )>,
     mut evidence: ResMut<EquipmentEvidence>,
-    mut impacts: ResMut<crate::damage::DamageQueue>,
 ) {
     for (
         owner,
@@ -714,6 +810,7 @@ pub(crate) fn throw_input(
         drinking,
         locks,
         feedback,
+        platform,
     ) in &mut players
     {
         let standing = health.state() == LifeState::Standing;
@@ -810,6 +907,7 @@ pub(crate) fn throw_input(
                             .native_launch
                             .as_ref()
                             .map(|native| native.restore_seconds)
+                            .filter(|seconds| *seconds > 0.)
                             .unwrap_or_else(|| {
                                 weapons
                                     .definition(&definition.content.weapons)
@@ -823,68 +921,61 @@ pub(crate) fn throw_input(
             }
             if let Some((fuse, cooked, dropped)) = launch {
                 inventory.count = inventory.count.saturating_sub(1);
-                if cooked && tuning.native_launch.is_some() {
-                    impacts.0.push(crate::damage::Impact {
-                        point: Some(transform.translation),
-                        attacker: owner,
-                        target: owner,
-                        source: crate::damage::ImpactSource::Weapon(weapon.id.clone()),
-                        category: DamageCategory::Environmental,
-                        region: HitRegion::None,
-                        amount: 100000,
-                    });
-                }
+                // Zombies disables grenade suicide. A cook-off still resolves the normal blast.
                 let rotation = feedback.aim_rotation(player);
-                let forward = rotation * Vec3::NEG_Z;
-                let eye = player.eye(transform);
-                let position = if tuning.native_launch.is_some() {
-                    if dropped || cooked {
-                        transform.translation + Vec3::Y * (40. * 0.0254 - player.height * 0.5)
-                    } else {
-                        eye
-                    }
+                let position = if dropped || cooked {
+                    transform.translation + Vec3::Y * (40. * 0.0254 - player.height * 0.5)
                 } else {
-                    eye + forward * if cooked || dropped { 0. } else { 0.25 }
+                    player.eye(transform)
                 };
-                let velocity = if cooked || dropped {
+                let carried = platform.map_or(Vec3::ZERO, PlatformSupport::carried_velocity);
+                let velocity = if cooked {
                     Vec3::ZERO
+                } else if dropped {
+                    carried
                 } else {
-                    native_launch_velocity(tuning, rotation, player.velocity)
+                    native_launch_velocity(tuning, rotation, player.velocity) + carried
                 };
                 let seed = owner.to_bits().wrapping_add(evidence.primed as u64);
                 let (angles, angular_velocity) =
                     grenade_spin(tuning, velocity, seed, !cooked && !dropped);
-                let entity = commands
-                    .spawn((
-                        Grenade {
-                            owner,
-                            definition: weapon.id.clone(),
-                            motion: if cooked {
-                                GrenadeMotion::Resting
-                            } else {
-                                GrenadeMotion::Flying(velocity)
-                            },
-                            remaining: fuse,
-                            elapsed: 0.,
-                            radius: tuning.collision_radius,
-                            fresh: true,
-                            step_age: 0.,
-                            angular_velocity,
-                            angles,
-                            wobble: 0.,
-                            curve: 0.,
-                            random: seed,
-                            contacts: 0,
-                            next_safety_check: Some(0.25),
-                            rest_normal: Vec3::ZERO,
-                            lure_active: false,
+                let entity = commands.spawn_empty().id();
+                let pose =
+                    Transform::from_translation(position).with_rotation(source_rotation(angles));
+                let trail = weapon
+                    .mechanics
+                    .projectile_trail
+                    .as_deref()
+                    .filter(|_| !cooked && !dropped)
+                    .map(|name| crate::native_fx::follow(&mut commands, name, entity, pose));
+                commands.entity(entity).insert((
+                    Grenade {
+                        owner,
+                        definition: weapon.id.clone(),
+                        motion: if cooked {
+                            GrenadeMotion::Resting
+                        } else {
+                            GrenadeMotion::Flying(velocity)
                         },
-                        SessionEntity,
-                        Transform::from_translation(position)
-                            .with_rotation(source_rotation(angles)),
-                        Visibility::default(),
-                    ))
-                    .id();
+                        trail,
+                        remaining: fuse,
+                        elapsed: 0.,
+                        radius: tuning.collision_radius,
+                        fresh: true,
+                        angular_velocity,
+                        angles,
+                        wobble: 0.,
+                        curve: 0.,
+                        random: seed,
+                        contacts: 0,
+                        next_safety_check: Some(0.25),
+                        rest_normal: Vec3::ZERO,
+                        lure_active: false,
+                    },
+                    SessionEntity,
+                    pose,
+                    Visibility::default(),
+                ));
                 if let Some(scene) = weapon
                     .pickup
                     .as_ref()
@@ -992,7 +1083,8 @@ fn native_contact(
     normal: Vec3,
     surface: usize,
     gravity: f32,
-) -> (Vec3, bool, Vec3) {
+    dt: f32,
+) -> (Vec3, bool, bool, Vec3) {
     let impact_speed = velocity.dot(normal);
     let mut next = velocity - normal * impact_speed * if native.rolling { 1. } else { 2. };
     let mut displacement = Vec3::ZERO;
@@ -1001,24 +1093,29 @@ fn native_contact(
         if native.rolling {
             let speed = next.length();
             let direction = next.normalize_or_zero();
-            next *= 1. - native.friction[usize::from(speed > native.friction_speed)];
             if impact_speed.abs() >= 25. * 0.0254 {
+                next *= native.retention(speed, NATIVE_STEP);
                 let restitution = tuning.normal_bounce.get(surface).copied().unwrap_or(0.);
                 let restitution = (1. - (1. - restitution) * normal.y)
                     .min(native.restitution_max.max(restitution));
                 next -= normal * (restitution * impact_speed);
             } else {
                 rolling = true;
-                if grenade.random() < native.bump_frequency {
+                // Rolling friction is per 50 ms, even when flight is sampled every fixed tick.
+                let ticks = dt / NATIVE_STEP;
+                next *= native.retention(speed, dt);
+                if native.bump_frequency > 0.
+                    && grenade.random() < 1. - (1. - native.bump_frequency).powf(ticks)
+                {
                     let bump = (native.bump_magnitude * speed).min(native.bump_speed);
-                    if bump > gravity * 0.05 {
+                    if bump > gravity * dt {
                         next += normal * bump;
                     }
                 }
-                if direction.y < 25. && normal.y > 0.7 {
+                if normal.y > 0.7 && (native.wobble_frequency > 0. || native.curve > 0.) {
                     let previous = grenade.wobble;
                     grenade.wobble = (previous
-                        + native.wobble_frequency * speed * 0.05 * std::f32::consts::TAU)
+                        + native.wobble_frequency * speed * dt * std::f32::consts::TAU)
                         .rem_euclid(std::f32::consts::TAU);
                     let oscillation = grenade.wobble.sin() - previous.sin();
                     if speed > 0.01 * 0.0254 {
@@ -1032,7 +1129,7 @@ fn native_contact(
                     if grenade.curve == 0. {
                         grenade.curve = grenade.random() * 2. - 1.;
                     }
-                    next += side * native.curve * grenade.curve;
+                    next += side * native.curve * grenade.curve * ticks;
                 }
                 grenade.angles.y = (-next.z).atan2(next.x);
                 grenade.angles.z = std::f32::consts::FRAC_PI_2;
@@ -1068,18 +1165,57 @@ fn native_contact(
     if resting {
         grenade.angular_velocity = Vec3::ZERO;
     }
-    (next, resting, displacement)
+    (next, resting, rolling, displacement)
 }
 
-fn native_trace(
+#[derive(Component, Default)]
+pub(crate) struct PlatformStart(Option<Transform>);
+
+impl PlatformStart {
+    fn before_move(&self, pose: &Transform) -> Option<Transform> {
+        self.0.filter(|from| from != pose)
+    }
+}
+
+fn snapshot_platforms(mut platforms: Query<(&Transform, &mut PlatformStart)>) {
+    for (pose, mut start) in &mut platforms {
+        start.0 = Some(*pose);
+    }
+}
+
+fn remap_point(point: Vec3, from: &Transform, to: &Transform) -> Vec3 {
+    to.transform_point(from.compute_affine().inverse().transform_point3(point))
+}
+
+fn grenade_trace(
     query: &SpatialQuery,
     start: Vec3,
     delta: Vec3,
+    shape: Option<&Collider>,
     filter: &SpatialQueryFilter,
+    include: &dyn Fn(Entity) -> bool,
 ) -> Option<(Entity, Vec3, Vec3, f32, Option<Vec3>)> {
     let direction = Dir3::new(delta).ok()?;
+    if let Some(shape) = shape {
+        let hit = query.cast_shape_predicate(
+            shape,
+            start,
+            Quat::IDENTITY,
+            direction,
+            &ShapeCastConfig::from_max_distance(delta.length()),
+            filter,
+            include,
+        )?;
+        return Some((
+            hit.entity,
+            start + direction.as_vec3() * hit.distance.max(0.),
+            hit.normal1,
+            (hit.distance / delta.length()).clamp(0., 1.),
+            None,
+        ));
+    }
     let mut hit = query
-        .cast_ray(start, direction, delta.length(), true, filter)
+        .cast_ray_predicate(start, direction, delta.length(), true, filter, include)
         .map(|hit| {
             (
                 hit.entity,
@@ -1092,18 +1228,105 @@ fn native_trace(
     if hit.is_none_or(|(_, _, normal, _, _)| normal.y > 0.7) {
         let end = hit.map_or(start + delta, |(_, point, _, _, _)| point);
         let top = end + Vec3::Y * (0.135 * 0.0254);
-        let length = (0.135 + 1.5) * 0.0254;
-        if let Some(ground) = query.cast_ray(top, Dir3::NEG_Y, length, true, filter) {
+        const CLEARANCE: f32 = 1.5 * 0.0254;
+        let length = 0.135 * 0.0254 + CLEARANCE;
+        if let Some(ground) =
+            query.cast_ray_predicate(top, Dir3::NEG_Y, length, true, filter, include)
+            && ground.normal.y > 0.7
+            && delta.dot(ground.normal) <= 0.
+        {
+            // A raised sill can clear the centre ray but still block a rolling grenade.
+            if direction.y.abs() < 0.7
+                && let Some(edge) = query.cast_ray_predicate(
+                    start + Vec3::Y * CLEARANCE,
+                    direction,
+                    start.distance(end),
+                    true,
+                    filter,
+                    include,
+                )
+                && edge.normal.y.abs() < 0.7
+                && edge.normal.dot(delta) < 0.
+            {
+                return Some((
+                    edge.entity,
+                    start + direction.as_vec3() * edge.distance.max(0.),
+                    edge.normal,
+                    (edge.distance / delta.length()).clamp(0., 1.),
+                    None,
+                ));
+            }
             hit = Some((
                 ground.entity,
-                top + Vec3::Y * (1.5 * 0.0254 - ground.distance),
+                top + Vec3::Y * (CLEARANCE - ground.distance),
                 ground.normal,
-                (ground.distance / length).clamp(0., 1.),
+                hit.map_or(1., |(_, _, _, fraction, _)| fraction),
                 Some(top - Vec3::Y * ground.distance),
             ));
         }
     }
     hit
+}
+
+#[test]
+fn rolling_frag_clears_the_floor_but_catches_the_freight_lip() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ));
+    app.finish();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(2., 0.2, 2.),
+        Transform::from_xyz(0., -0.1, 0.),
+    ));
+    // The Die Rise freight wall starts 1.64 inches above the deck.
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(0.004, 0.1, 0.2),
+        Transform::from_xyz(0.017, 1.64 * 0.0254 + 0.05, 0.),
+    ));
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(|query: SpatialQuery| {
+            let roll = |z| {
+                grenade_trace(
+                    &query,
+                    Vec3::new(0., 1.5 * 0.0254, z),
+                    Vec3::new(0.03, -0.5 * 20.32 / (60. * 60.), 0.),
+                    None,
+                    &SpatialQueryFilter::default(),
+                    &|_| true,
+                )
+                .unwrap()
+            };
+            let (_, flat, normal, fraction, floor) = roll(0.5);
+            assert!(flat.abs_diff_eq(Vec3::new(0.03, 0.0381, 0.5), 1e-5));
+            assert_eq!((normal, fraction), (Vec3::Y, 1.));
+            assert!(floor.is_some());
+            let (_, _, normal, fraction, floor) = roll(0.);
+            assert_eq!(normal, Vec3::NEG_X);
+            assert!((fraction - 0.5).abs() < 1e-4);
+            assert!(floor.is_none());
+        })
+        .unwrap();
+}
+
+fn attach_grenade(target: Entity, pose: &Transform, grenade: &Transform) -> GrenadeMotion {
+    GrenadeMotion::Attached {
+        target,
+        offset: pose
+            .compute_affine()
+            .inverse()
+            .transform_point3(grenade.translation),
+        rotation: pose.rotation.inverse() * grenade.rotation,
+    }
 }
 
 pub(crate) fn flight(
@@ -1115,6 +1338,10 @@ pub(crate) fn flight(
     lava: Query<&crate::maps::Lava>,
     targets: Query<(), (With<Vitality>, With<Transform>, Without<Grenade>)>,
     poses: Query<(&Transform, &GlobalTransform, Has<ChildOf>), Without<Grenade>>,
+    platforms: Query<
+        (Entity, &PlatformStart, &Transform, &ColliderAabb),
+        (Without<Grenade>, Without<ColliderDisabled>),
+    >,
     surfaces: Query<(
         &crate::audio::SurfaceSound,
         Option<&crate::movement::physics::SurfaceFlags>,
@@ -1126,6 +1353,12 @@ pub(crate) fn flight(
     mut lures: ResMut<crate::lures::LureEvidence>,
     mut evidence: ResMut<EquipmentEvidence>,
 ) {
+    if grenades.is_empty() {
+        return;
+    }
+    let moving = platforms
+        .iter()
+        .any(|(_, start, pose, _)| start.before_move(pose).is_some());
     for (entity, mut grenade, mut transform) in &mut grenades {
         let Some(weapon) = definition
             .content
@@ -1138,9 +1371,10 @@ pub(crate) fn flight(
         let Some(tuning) = weapon.throwable.as_ref() else {
             continue;
         };
-        let contacts = grenade.contacts;
+        let was_rolling = matches!(grenade.motion, GrenadeMotion::Rolling { .. });
+        let mut bounced = false;
         let settled = grenade.settled();
-        let motion_dt = grenade.advance_time(time.delta_secs(), tuning.native_launch.is_some());
+        let motion_dt = grenade.advance_time(time.delta_secs());
         if let GrenadeMotion::Attached {
             target,
             offset,
@@ -1161,46 +1395,73 @@ pub(crate) fn flight(
                 grenade.motion = GrenadeMotion::Flying(Vec3::ZERO);
             }
         }
-        if let GrenadeMotion::Flying(mut velocity) = grenade.motion
+        let velocity = match grenade.motion {
+            GrenadeMotion::Flying(v) | GrenadeMotion::Rolling { velocity: v, .. } => Some(v),
+            GrenadeMotion::Resting if moving && !tuning.sticky => Some(Vec3::ZERO),
+            _ => None,
+        };
+        if let Some(mut velocity) = velocity
             && motion_dt > 0.
         {
             let before = velocity;
             let position_before = transform.translation;
             let before_angles = grenade.angles;
             let angular_velocity = grenade.angular_velocity;
-            grenade.angles += angular_velocity * motion_dt;
-            transform.rotation = source_rotation(grenade.angles);
-            let gravity_step = definition.tuning.gravity * motion_dt;
+            if !settled {
+                grenade.angles += angular_velocity * motion_dt;
+                transform.rotation = source_rotation(grenade.angles);
+            }
+            let gravity_step = if settled {
+                0.
+            } else {
+                definition.tuning.gravity * motion_dt
+            };
             let delta = (velocity - Vec3::Y * gravity_step * 0.5) * motion_dt;
             velocity.y -= gravity_step;
-            if let Ok(direction) = Dir3::new(delta) {
-                let shape = tuning.collision_half_extents.map_or_else(
-                    || Collider::sphere(grenade.radius),
-                    |half| Collider::cuboid(half[0] * 2., half[1] * 2., half[2] * 2.),
-                );
+            if delta.is_finite() {
                 let filter = crate::environment::solids([grenade.owner]);
-                let hit = if tuning.native_launch.is_some() {
-                    native_trace(&query, transform.translation, delta, &filter)
-                } else {
-                    query
-                        .cast_shape(
-                            &shape,
-                            transform.translation,
-                            Quat::IDENTITY,
-                            direction,
-                            &ShapeCastConfig::from_max_distance(delta.length()),
+                let shape = tuning.native_launch.is_none().then(|| {
+                    tuning.collision_half_extents.map_or_else(
+                        || Collider::sphere(grenade.radius),
+                        |half| Collider::cuboid(half[0] * 2., half[1] * 2., half[2] * 2.),
+                    )
+                });
+                let mut hit = grenade_trace(
+                    &query,
+                    position_before,
+                    delta,
+                    shape.as_ref(),
+                    &filter,
+                    &|id| {
+                        !moving
+                            || !platforms
+                                .get(id)
+                                .is_ok_and(|(_, start, pose, _)| start.before_move(pose).is_some())
+                    },
+                );
+                // Movers already advanced this tick. Sweep in each new frame so a lift,
+                // wheel arch or door cannot cross the grenade between casts.
+                let end = position_before + delta;
+                for (id, previous, pose, bounds) in &platforms {
+                    let Some(from) = previous.before_move(pose) else {
+                        continue;
+                    };
+                    let start = remap_point(position_before, &from, pose);
+                    let path = ColliderAabb::from_min_max(start.min(end), start.max(end));
+                    if bounds.grow(Vec3::splat(grenade.radius)).intersects(&path)
+                        && let Some(platform_hit) = grenade_trace(
+                            &query,
+                            start,
+                            end - start,
+                            shape.as_ref(),
                             &filter,
+                            &|other| other == id,
                         )
-                        .map(|hit| {
-                            (
-                                hit.entity,
-                                transform.translation + direction.as_vec3() * hit.distance.max(0.),
-                                hit.normal1,
-                                (hit.distance / delta.length()).clamp(0., 1.),
-                                None,
-                            )
-                        })
-                };
+                        && hit.is_none_or(|world_hit| platform_hit.3 < world_hit.3)
+                    {
+                        hit = Some(platform_hit);
+                    }
+                }
                 if let Some((hit_entity, contact, normal, fraction, ground_point)) = hit {
                     transform.translation = contact;
                     if tuning.native_launch.is_some() {
@@ -1209,30 +1470,27 @@ pub(crate) fn flight(
                     } else {
                         transform.translation += normal * 0.003;
                     }
-                    let surface = surfaces.get(hit_entity).map_or(
-                        if targets.contains(hit_entity) {
-                            "flesh"
-                        } else {
-                            "default"
-                        },
-                        |(s, _)| s.0.as_str(),
-                    );
-                    let alias = format!(
-                        "{}_{}",
-                        if tuning.sticky {
+                    let surface = surfaces.get(hit_entity).ok();
+                    let actor = targets.contains(hit_entity);
+                    let alias = || {
+                        let kind = if tuning.sticky || weapon.id.0 == "weapon.beacon_zm" {
                             "wpn_sticky_gren_bounce"
                         } else if weapon.lure.is_some() {
                             "zmb_monkey_land"
                         } else {
                             "wpn_grenade_bounce"
-                        },
-                        surface
-                    );
+                        };
+                        let material = surface
+                            .map_or(if actor { "flesh" } else { "default" }, |(s, _)| {
+                                s.0.as_str()
+                            });
+                        definition.audio.surface_alias(kind, material)
+                    };
                     if tuning.sticky {
                         grenade.rest_normal = normal;
                         crate::audio::emit(
                             &mut commands,
-                            alias,
+                            alias(),
                             crate::audio::SoundSource::World(transform.translation),
                         );
                         transform.rotation = Quat::from_rotation_arc(Vec3::Y, normal);
@@ -1243,32 +1501,31 @@ pub(crate) fn flight(
                             } else {
                                 global.compute_transform()
                             };
-                            GrenadeMotion::Attached {
-                                target: hit_entity,
-                                offset: pose
-                                    .compute_affine()
-                                    .inverse()
-                                    .transform_point3(transform.translation),
-                                rotation: pose.rotation.inverse() * transform.rotation,
-                            }
+                            attach_grenade(hit_entity, &pose, &transform)
                         } else {
                             GrenadeMotion::Resting
                         };
-                        let actor = targets.contains(hit_entity);
                         evidence.actor_attachments += u32::from(actor);
                         evidence.surface_attachments += u32::from(!actor);
                         evidence.record(serde_json::json!({"event":"attach","target":hit_entity.to_bits(),"actor":actor,"position":transform.translation.to_array()}));
                     } else {
-                        let surface_index = surfaces
-                            .get(hit_entity)
-                            .ok()
+                        let surface_index = surface
                             .and_then(|(_, flags)| flags)
-                            .map_or(if targets.contains(hit_entity) { 7 } else { 0 }, |flags| {
+                            .map_or(if actor { 7 } else { 0 }, |flags| {
                                 ((flags.0 >> 20) & 0x3f) as usize
                             });
+                        let platform = platforms.get(hit_entity).ok();
+                        let carried = if let Some((_, start, pose, _)) = platform
+                            && let Some(from) = start.before_move(pose)
+                        {
+                            (contact - remap_point(contact, pose, &from)) / time.delta_secs()
+                        } else {
+                            Vec3::ZERO
+                        };
+                        velocity -= carried;
                         let incident = velocity;
-                        let resting = if let Some(native) = &tuning.native_launch {
-                            let (next, resting, wobble) = native_contact(
+                        let (resting, rolling) = if let Some(native) = &tuning.native_launch {
+                            let (next, resting, rolling, wobble) = native_contact(
                                 &mut grenade,
                                 tuning,
                                 native,
@@ -1276,6 +1533,7 @@ pub(crate) fn flight(
                                 normal,
                                 surface_index,
                                 definition.tuning.gravity,
+                                motion_dt,
                             );
                             velocity = next;
                             if let Ok(direction) = Dir3::new(wobble) {
@@ -1296,7 +1554,7 @@ pub(crate) fn flight(
                                         * (0.1 * 0.0254);
                             }
                             transform.rotation = source_rotation(grenade.angles);
-                            resting
+                            (resting, rolling)
                         } else {
                             let perpendicular = normal * velocity.dot(normal);
                             let tangent = tuning
@@ -1311,37 +1569,40 @@ pub(crate) fn flight(
                                 .unwrap_or(0.);
                             velocity =
                                 (velocity - perpendicular) * tangent - perpendicular * restitution;
-                            normal.y > 0.6 && velocity.length() < 0.5
+                            (normal.y > 0.6 && velocity.length() < 0.5, false)
                         };
-                        if tuning.native_launch.is_none()
-                            || velocity.distance(incident) > 100. * 0.0254
-                        {
+                        let dud = grenade.next_safety_check.is_none();
+                        let audible = !dud
+                            && !rolling
+                            && (velocity.distance_squared(incident) > ROLL_SPEED * ROLL_SPEED
+                                || grenade.contacts == 0 && tuning.native_launch.is_none());
+                        if audible {
                             crate::audio::emit(
                                 &mut commands,
-                                alias,
+                                alias(),
                                 crate::audio::SoundSource::World(transform.translation),
                             );
                         }
                         grenade.motion = if resting {
                             grenade.rest_normal = normal;
-                            GrenadeMotion::Resting
+                            platform.map_or(GrenadeMotion::Resting, |(_, _, pose, _)| {
+                                attach_grenade(hit_entity, pose, &transform)
+                            })
+                        } else if rolling {
+                            GrenadeMotion::Rolling {
+                                velocity: velocity + carried,
+                                surface_speed: velocity.length(),
+                            }
                         } else {
-                            GrenadeMotion::Flying(velocity)
+                            GrenadeMotion::Flying(velocity + carried)
                         };
                         grenade.contacts += 1;
-                        evidence.bounces += 1;
-                        let rolling = tuning
-                            .native_launch
-                            .as_ref()
-                            .is_some_and(|native| native.rolling)
-                            && incident.dot(normal) <= 0.
-                            && incident.dot(normal).abs() < 25. * 0.0254;
-                        if !rolling
-                            || resting
-                            || grenade.contacts <= 4
-                            || grenade.contacts % 16 == 0
-                        {
-                            evidence.record(serde_json::json!({"event":"bounce","entity":entity.to_bits(),
+                        bounced = !rolling || !was_rolling;
+                        evidence.bounces += u32::from(!rolling);
+                        evidence.rolling_ticks += u32::from(rolling);
+                        if bounced || resting || grenade.contacts % 16 == 0 {
+                            evidence.record(serde_json::json!({"event":if bounced {"bounce"} else {"roll"},"entity":entity.to_bits(),
+                                "audible":audible,"dud":dud,"flight_seconds":grenade.elapsed,
                                 "motion":if resting {"resting"} else if rolling {"rolling"} else {"bouncing"},
                                 "normal":normal.to_array(),"surface":surface_index,
                                 "position":transform.translation.to_array(),"position_before":position_before.to_array(),
@@ -1350,7 +1611,7 @@ pub(crate) fn flight(
                                 "rotation":transform.rotation.to_array()}));
                         }
                     }
-                } else {
+                } else if !settled {
                     transform.translation += delta;
                     grenade.motion = GrenadeMotion::Flying(velocity);
                 }
@@ -1359,9 +1620,7 @@ pub(crate) fn flight(
         // The map script polls every 250 ms and on bounce/stationary.
         // A dud may finish rolling, but cannot attract or detonate.
         if let Some(next) = grenade.next_safety_check
-            && (contacts != grenade.contacts
-                || !settled && grenade.settled()
-                || grenade.elapsed >= next)
+            && (bounced || !settled && grenade.settled() || grenade.elapsed >= next)
             && let Ok(lava) = lava.single()
         {
             if lava.lava_at(transform.translation) {
@@ -1375,15 +1634,22 @@ pub(crate) fn flight(
                 grenade.next_safety_check = Some(grenade.elapsed + 0.25);
             }
         }
+        if (bounced || grenade.settled() || !grenade.is_live())
+            && let Some(trail) = grenade.trail.take()
+        {
+            crate::native_fx::finish_trail(&mut commands, trail, *transform);
+        }
         if grenade.next_safety_check.is_none() {
             if grenade.remaining <= 0. {
                 commands.entity(entity).despawn();
             }
             continue;
         }
-        if (weapon.lure.is_some() || weapon.id.0 == "weapon.beacon_zm")
+        let beacon = weapon.id.0 == "weapon.beacon_zm";
+        if (weapon.lure.is_some() || beacon)
+            && !settled
+            && grenade.settled()
             && !grenade.lure_active
-            && matches!(grenade.motion, GrenadeMotion::Resting)
         {
             grenade.lure_active = true;
             grenade.remaining = tuning.fuse_seconds;
@@ -1391,6 +1657,12 @@ pub(crate) fn flight(
             lures.record(serde_json::json!({"event":"activate","bomb":entity.to_bits(),"flight_seconds":grenade.elapsed,"fuse":grenade.remaining,"position":transform.translation.to_array()}));
         }
         if grenade.remaining > 0. {
+            continue;
+        }
+        // The artillery system owns a landed G-Strike. A missed beacon has no
+        // grenade blast of its own, even if it outlives the flight timeout.
+        if beacon {
+            commands.entity(entity).despawn();
             continue;
         }
         if weapon.lure.is_some() {
@@ -1405,7 +1677,11 @@ pub(crate) fn flight(
             &query,
             &effect_colliders,
             center,
-            grenade.rest_normal,
+            if attached {
+                transform.rotation * Vec3::Y
+            } else {
+                grenade.rest_normal
+            },
             attached,
             mechanics.projectile_clipmask,
             mechanics.projectile_explosion_force_normal_up,
@@ -1437,6 +1713,28 @@ pub(crate) fn flight(
         commands.entity(entity).despawn();
     }
 }
+pub(crate) fn blast_blocked(
+    query: &SpatialQuery,
+    center: Vec3,
+    delta: Vec3,
+    owner: Entity,
+    target: Entity,
+    actor: impl Fn(Entity) -> bool,
+) -> bool {
+    Dir3::new(delta).is_ok_and(|direction| {
+        query
+            .cast_ray_predicate(
+                center,
+                direction,
+                delta.length(),
+                true,
+                &crate::environment::solids([target, owner]),
+                &|entity| !actor(entity),
+            )
+            .is_some()
+    })
+}
+
 pub(crate) fn resolve_blasts(
     mut commands: Commands,
     session: Res<crate::session::SessionId>,
@@ -1619,18 +1917,9 @@ pub(crate) fn resolve_blasts(
             if distance > blast.radius {
                 continue;
             }
-            if let Ok(direction) = Dir3::new(delta)
-                && query
-                    .cast_ray_predicate(
-                        center,
-                        direction,
-                        distance,
-                        true,
-                        &crate::environment::solids([target, blast.owner]),
-                        &|entity| !targets.contains(entity),
-                    )
-                    .is_some()
-            {
+            if blast_blocked(&query, center, delta, blast.owner, target, |entity| {
+                targets.contains(entity)
+            }) {
                 evidence.obstructed += 1;
                 evidence.record(serde_json::json!({"event":"obstructed","target":target.to_bits(),"center":center.to_array(),"position":pose.translation.to_array()}));
                 continue;

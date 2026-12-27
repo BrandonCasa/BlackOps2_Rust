@@ -140,7 +140,7 @@ pub(super) fn install(app: &mut App) {
 
 fn choices(game: &crate::assets::GameDefinition, category: Category) -> Vec<(String, Action)> {
     match category {
-        Category::Cheats => vec![
+        Category::Cheats => [
             ("God mode".into(), Action::God),
             ("Noclip / fly".into(), Action::Noclip),
             ("Unlimited ammo".into(), Action::Ammo),
@@ -161,7 +161,12 @@ fn choices(game: &crate::assets::GameDefinition, category: Category) -> Vec<(Str
             ("Give / equip Physics Gun (F3)".into(), Action::PhysicsGun),
             ("Equip normal weapon (F4)".into(), Action::NormalGun),
             ("Undo last Tool Gun spawn".into(), Action::Undo),
-        ],
+        ]
+        .into_iter()
+        .filter(|(_, action)| {
+            !matches!(action, Action::Power) || game.map == crate::maps::MapId::Origins
+        })
+        .collect(),
         Category::Weapons => {
             let mut weapons: Vec<_> = game
                 .content
@@ -180,66 +185,11 @@ fn choices(game: &crate::assets::GameDefinition, category: Category) -> Vec<(Str
                 .map(|weapon| (weapon.name.clone(), Action::Weapon(weapon.id.0.clone())))
                 .collect()
         }
-        Category::Spawns => std::iter::once((
-            "Mystery Box".into(),
-            Action::Spawn(tools::Spawn::MysteryBox),
-        ))
-        .chain(
-            game.content
-                .powerups
-                .iter()
-                .filter(|p| p.presentation.is_some())
-                .filter(|p| {
-                    matches!(
-                        p.id.0.as_str(),
-                        "powerup.nuke"
-                            | "powerup.full_ammo"
-                            | "powerup.insta_kill"
-                            | "powerup.double_points"
-                            | "powerup.fire_sale"
-                            | "powerup.zombie_blood"
-                    )
-                })
-                .map(|p| {
-                    (
-                        spawn_label(&p.id.0),
-                        Action::Spawn(tools::Spawn::Powerup(p.id.0.clone())),
-                    )
-                }),
-        )
-        .chain(
-            game.content
-                .enemies
-                .iter()
-                .filter(|enemy| enemy.presentation.is_some())
-                .map(|enemy| {
-                    (
-                        spawn_label(&enemy.id.0),
-                        Action::Spawn(tools::Spawn::Enemy(enemy.id.0.clone())),
-                    )
-                }),
-        )
-        .collect(),
+        Category::Spawns => tools::choices(game)
+            .into_iter()
+            .map(|spawn| (spawn.label().to_owned(), Action::Spawn(spawn)))
+            .collect(),
     }
-}
-
-fn spawn_label(id: &str) -> String {
-    let mut start = true;
-    id.split_once('.')
-        .map_or(id, |(_, name)| name)
-        .chars()
-        .map(|ch| {
-            let next = if ch == '_' {
-                ' '
-            } else if start {
-                ch.to_ascii_uppercase()
-            } else {
-                ch
-            };
-            start = ch == '_';
-            next
-        })
-        .collect()
 }
 
 fn keyboard(
@@ -434,6 +384,55 @@ fn apply(world: &mut World) {
     }
 }
 
+fn reposition(world: &mut World, destination: Option<Vec3>) {
+    use crate::movement::Mobility;
+    use bevy::ecs::system::SystemState;
+
+    let mut placement = SystemState::<(
+        Commands,
+        Single<(
+            Entity,
+            &mut Player,
+            &mut Transform,
+            &mut Mobility,
+            &mut crate::environment::TerrainMotion,
+            Option<&mut super::Flight>,
+        )>,
+    )>::new(world);
+    let (mut commands, body) = placement.get_mut(world).expect("menu player");
+    let (id, mut player, mut pose, mut mobility, mut terrain, flight) = body.into_inner();
+    let feet = destination.unwrap_or(pose.translation - Vec3::Y * player.height * 0.5);
+    if destination.is_some() {
+        if let Some(sound) = terrain.slide_sound {
+            commands.entity(sound).try_despawn();
+        }
+        *terrain = default();
+        commands.entity(id).remove::<crate::maps::Climb>();
+    }
+    // Keep the current stance and eye transition, including when downed.
+    *mobility = Mobility {
+        stance: mobility.stance,
+        stance_eye: std::mem::take(&mut mobility.stance_eye),
+        fall_origin: feet.y,
+        ..default()
+    };
+    crate::portals::relocate(
+        &mut commands,
+        id,
+        &mut player,
+        &mut pose,
+        &mut mobility,
+        feet,
+    );
+    if let Some(mut flight) = flight {
+        flight.origin = *pose;
+    }
+    placement.apply(world);
+    if destination.is_some() {
+        physics::release(world);
+    }
+}
+
 fn execute(world: &mut World, action: Action) {
     let mut players = world.query_filtered::<Entity, With<Player>>();
     let Ok(player) = players.single(world) else {
@@ -463,23 +462,22 @@ fn execute(world: &mut World, action: Action) {
                     let query = spatial.get(world).expect("game physics is installed");
                     let pose = world.get::<Transform>(player).unwrap();
                     let collider = world.get::<Collider>(player).unwrap();
-                    if !query
+                    let blocked = !query
                         .shape_intersections(
                             collider,
                             pose.translation,
                             pose.rotation,
                             &crate::environment::player_solids([player]),
                         )
-                        .is_empty()
-                    {
-                        world.entity_mut(player).insert(flight.origin);
-                        if let Some(mut pose) = world.get_mut::<Position>(player) {
-                            pose.0 = flight.origin.translation;
-                        }
-                    }
+                        .is_empty();
+                    let fallback = blocked.then(|| {
+                        let height = world.get::<Player>(player).unwrap().height;
+                        flight.origin.translation - Vec3::Y * height * 0.5
+                    });
                     if !flight.collider_disabled {
                         world.entity_mut(player).remove::<ColliderDisabled>();
                     }
+                    reposition(world, fallback);
                 }
             }
             if let Some(mut p) = world.get_mut::<Player>(player) {
@@ -602,13 +600,7 @@ fn execute(world: &mut World, action: Action) {
         }
         Action::SpawnPoint => {
             let spawn = Vec3::from_array(world.resource::<crate::assets::GameDefinition>().spawn);
-            let height = world.get::<Player>(player).unwrap().height;
-            let center = spawn + Vec3::Y * height * 0.5;
-            world.get_mut::<Transform>(player).unwrap().translation = center;
-            if let Some(mut p) = world.get_mut::<Position>(player) {
-                p.0 = center;
-            }
-            world.get_mut::<Player>(player).unwrap().velocity = Vec3::ZERO;
+            reposition(world, Some(spawn));
         }
         Action::ToolGun => {
             let mut c = world.resource_mut::<Cheats>();
@@ -644,6 +636,83 @@ fn execute(world: &mut World, action: Action) {
     if world.resource::<Cheats>().gun != Gun::Physics {
         physics::release(world);
     }
+}
+
+#[test]
+fn menu_teleport_ends_falls_slides_and_grabs_without_reviving_the_player() {
+    use crate::{
+        environment::TerrainMotion,
+        life::{PlayerLethalPolicy, ResolvedDamage, Vitality},
+        movement::{Mobility, Stance, platforms::PlatformSupport},
+        player::PreviousEye,
+    };
+
+    let mut world = World::new();
+    let sound = world.spawn_empty().id();
+    let deck = world.spawn_empty().id();
+    world.init_resource::<physics::PhysicsGun>();
+    world.resource_mut::<physics::PhysicsGun>().held = Some(deck);
+    let mut life = Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloSelfRevive).unwrap();
+    life.apply(ResolvedDamage::new(100).unwrap()).unwrap();
+    let episode = life.downed_episode().unwrap();
+    let origin = Transform::from_xyz(1., 50., 2.);
+    let id = world
+        .spawn((
+            Player {
+                yaw: 1.,
+                pitch: 0.,
+                velocity: -Vec3::Y * 20.,
+                height: 1.,
+                grounded: false,
+                crouched: false,
+                prone: true,
+                eye_height: 0.4,
+            },
+            life,
+            origin,
+            Mobility {
+                stance: Stance::Prone,
+                airborne: true,
+                fall_speed: 20.,
+                fall_origin: 50.,
+                fall_velocity: -20.,
+                ..default()
+            },
+            TerrainMotion {
+                slide_sound: Some(sound),
+                cushioned: true,
+                slick: true,
+                ..default()
+            },
+            PlatformSupport::default(),
+            super::Flight {
+                origin,
+                collider_disabled: false,
+            },
+        ))
+        .id();
+    world.get_mut::<PlatformSupport>(id).unwrap().entity = Some(deck);
+
+    let feet = Vec3::new(4., 0., 6.);
+    reposition(&mut world, Some(feet));
+    let player = world.get::<Player>(id).unwrap();
+    let pose = world.get::<Transform>(id).unwrap();
+    let movement = world.get::<Mobility>(id).unwrap();
+    assert_eq!(
+        world.get::<Vitality>(id).unwrap().downed_episode(),
+        Some(episode)
+    );
+    assert!(player.prone && movement.stance == Stance::Prone && !movement.airborne);
+    assert_eq!((movement.fall_speed, movement.fall_velocity), (0., 0.));
+    assert_eq!(player.velocity, Vec3::ZERO);
+    assert_eq!(pose.translation, feet + Vec3::Y * 0.5);
+    assert_eq!(world.get::<Position>(id).unwrap().0, pose.translation);
+    assert_eq!(world.get::<PreviousEye>(id).unwrap().0, player.eye(pose));
+    assert_eq!(world.get::<super::Flight>(id).unwrap().origin, *pose);
+    assert!(world.get::<PlatformSupport>(id).unwrap().entity.is_none());
+    assert!(world.resource::<physics::PhysicsGun>().held.is_none());
+    assert!(!world.get::<TerrainMotion>(id).unwrap().cushioned);
+    assert!(world.get_entity(sound).is_err());
 }
 
 #[test]
@@ -715,7 +784,14 @@ fn rebuild(
         commands.entity(root).despawn();
     }
     *built = Some(menu.category);
-    panel::spawn(&mut commands, camera, menu.category, rows, &font.0);
+    panel::spawn(
+        &mut commands,
+        camera,
+        game.map,
+        menu.category,
+        rows,
+        &font.0,
+    );
 }
 
 fn search_key(value: &str) -> String {
@@ -966,6 +1042,7 @@ mod tests {
         panel::spawn(
             &mut app.world_mut().commands(),
             camera,
+            crate::maps::MapId::Origins,
             Category::Cheats,
             rows,
             &default(),

@@ -739,8 +739,7 @@ fn actors(
                         } else {
                             ("", movement)
                         };
-                        surface_alias(
-                            &game.audio,
+                        game.audio.surface_alias(
                             format_args!("fly_step_{family}{}", GAITS[gait]),
                             material,
                         )
@@ -783,7 +782,10 @@ fn actors(
             if let Some(alias) = alias
                 && choke.allow()
             {
-                emit(&mut commands, alias, SoundSource::attached(owner));
+                if let Some(voice) = clock.talking.take() {
+                    fade_out(&mut commands, voice, 0.035);
+                }
+                clock.talking = Some(emit(&mut commands, alias, SoundSource::attached(owner)));
             }
         }
         clock.action = Some(zombie.action);
@@ -807,13 +809,24 @@ fn actors(
             } else {
                 alias
             };
-            if clock.talking.is_none() && choke.allow() {
+            if clock.talking.is_none()
+                && !matches!(zombie.action, EnemyAnimation::Attack | EnemyAnimation::Tear)
+                && choke.allow()
+            {
                 let alias = if alive <= 1 {
                     format!("{alias}_loud")
                 } else {
                     alias.into()
                 };
-                clock.talking = Some(emit(&mut commands, alias, SoundSource::attached(owner)));
+                let voice = emit(&mut commands, alias, SoundSource::attached(owner));
+                if alive <= 1 {
+                    // The last zombie still calls louder without masking a nearby shot.
+                    commands.entity(voice).insert(SoundControl {
+                        volume: 0.5,
+                        ..default()
+                    });
+                }
+                clock.talking = Some(voice);
             }
             clock.vocal = 1. + session.random() as f32 / u32::MAX as f32 * 3.;
         }
@@ -938,6 +951,20 @@ fn footstep_movement(speed_squared: f32, root_height: Option<f32>) -> usize {
     let sprint = !crouch && speed_squared >= (170. * SOURCE_UNIT_METERS).powi(2);
     gait(speed_squared, sprint, crouch)
 }
+#[derive(Component)]
+enum GrenadeCue {
+    Semtex {
+        delay: f32,
+        interval: f32,
+        light: Option<Entity>,
+    },
+    Monkey {
+        song: Option<Entity>,
+        voice: f32,
+    },
+    Dud,
+}
+
 fn world(
     mut commands: Commands,
     game: Res<GameDefinition>,
@@ -953,7 +980,10 @@ fn world(
         ),
         With<Player>,
     >,
-    bombs: Query<(Entity, &crate::equipment::Grenade, &Transform)>,
+    mut bombs: Query<(Entity, &crate::equipment::Grenade, Option<&mut GrenadeCue>)>,
+    effects: Res<crate::native_fx::Catalog>,
+    children: Query<&Children>,
+    names: Query<&Name>,
     portals: Res<crate::portals::Portals>,
     targets: Query<(Entity, &crate::portals::Target)>,
     exists: Query<Entity>,
@@ -968,7 +998,8 @@ fn world(
     let Ok((player, pose, health, perks, inventory)) = players.single() else {
         return;
     };
-    if state.player != Some(player) {
+    let new_player = state.player != Some(player);
+    if new_player {
         for entity in state.loops.values() {
             if exists.contains(*entity) {
                 commands.entity(*entity).try_despawn();
@@ -1158,8 +1189,7 @@ fn world(
         .iter()
         .filter(|p| perks.owned.contains(&p.id) && !state.perks.contains(&p.id))
     {
-        let native = perk_music(&perk.id.0);
-        if let Some(native) = native {
+        if let Some(native) = crate::perks::music(&perk.id) {
             emit(&mut commands, "evt_belch", SoundSource::attached(player));
             emit(
                 &mut commands,
@@ -1179,30 +1209,8 @@ fn world(
             }
         }
     }
-    state.perks = perks.owned.clone();
-    for placement in &game.content.placements {
-        if placement.definition.0 == "perk.quick_revive"
-            && perks.solo_purchases >= game.solo_revive.maximum_purchases
-            && !perks.owned.contains(&game.solo_revive.perk)
-        {
-            continue;
-        }
-        if !game
-            .content
-            .perks
-            .iter()
-            .any(|p| p.id.0 == placement.definition.0)
-        {
-            continue;
-        }
-        let Some(native) = perk_music(&placement.definition.0) else {
-            continue;
-        };
-        let p = Vec3::from_array(placement.position);
-        wanted.insert(
-            placement.id.0.clone(),
-            (format!("mus_perks_{native}_jingle"), SoundSource::World(p)),
-        );
+    if state.perks != perks.owned {
+        state.perks.clone_from(&perks.owned);
     }
     if let Some(index) = portals.gramophone
         && let Some((entity, _)) = targets.iter().find(
@@ -1218,28 +1226,101 @@ fn world(
         ][index];
         wanted.insert(alias.into(), (alias.into(), SoundSource::attached(entity)));
     }
-    for (i, emitter) in game.audio.emitters.iter().enumerate() {
-        let p = Vec3::from_array(emitter.position);
-        wanted.insert(
-            format!("ambient.{i}"),
-            (emitter.alias.clone(), SoundSource::World(p)),
-        );
+    let refresh_ambient =
+        new_player || game.is_changed() || state.loops.values().any(|&e| !exists.contains(e));
+    if refresh_ambient {
+        for (i, emitter) in game.audio.emitters.iter().enumerate() {
+            let p = Vec3::from_array(emitter.position);
+            wanted.insert(
+                format!("ambient.{i}"),
+                (emitter.alias.clone(), SoundSource::World(p)),
+            );
+        }
     }
-    for (e, bomb, _) in &bombs {
-        if bomb.lure_active {
-            wanted.insert(
-                format!("monkey.{e:?}"),
-                ("zmb_monkey_song".into(), SoundSource::attached(e)),
-            );
-        } else if bomb.definition.0 == "weapon.sticky_grenade_zm" {
-            wanted.insert(
-                format!("semtex.{e:?}"),
-                ("wpn_semtex_charge".into(), SoundSource::attached(e)),
-            );
+    for (entity, bomb, mut cue) in &mut bombs {
+        let source = SoundSource::attached(entity);
+        match bomb.definition.0.as_str() {
+            "weapon.sticky_grenade_zm" => {
+                let pulse = |commands: &mut Commands| {
+                    emit(commands, "wpn_semtex_alert", source);
+                    const LIGHT: &str = "weapon/crossbow/fx_trail_crossbow_blink_grn_os";
+                    if !effects.contains(LIGHT) {
+                        return None;
+                    }
+                    let tag = children
+                        .iter_descendants(entity)
+                        .find(|&e| names.get(e).is_ok_and(|name| name.as_str() == "tag_fx"))?;
+                    let offset =
+                        Transform::from_matrix(crate::rendering::world::source_frame().inverse());
+                    Some(crate::native_fx::attach(commands, LIGHT, tag, offset))
+                };
+                if let Some(GrenadeCue::Semtex {
+                    delay,
+                    interval,
+                    light,
+                }) = cue.as_deref_mut()
+                {
+                    *delay -= time.delta_secs();
+                    if *delay > 0. && bomb.is_live() {
+                        continue;
+                    }
+                    if let Some(previous) = light.take() {
+                        crate::native_fx::stop(&mut commands, previous);
+                    }
+                    if bomb.is_live() {
+                        *interval = (*interval / 1.2).max(0.08);
+                        *delay += *interval;
+                        *light = pulse(&mut commands);
+                    }
+                } else if bomb.is_live() {
+                    let light = pulse(&mut commands);
+                    commands.entity(entity).insert(GrenadeCue::Semtex {
+                        delay: 0.3,
+                        interval: 0.3,
+                        light,
+                    });
+                }
+            }
+            "weapon.cymbal_monkey_zm" => {
+                if !bomb.is_live() && bomb.remaining > 0. {
+                    if matches!(cue.as_deref(), Some(GrenadeCue::Dud)) {
+                        continue;
+                    }
+                    if let Some(GrenadeCue::Monkey {
+                        song: Some(song), ..
+                    }) = cue.as_deref()
+                    {
+                        commands.entity(*song).try_despawn();
+                    }
+                    emit(&mut commands, "zmb_vox_monkey_scream", source);
+                    commands.entity(entity).insert(GrenadeCue::Dud);
+                } else if bomb.lure_active {
+                    if let Some(GrenadeCue::Monkey { voice, .. }) = cue.as_deref_mut() {
+                        if *voice > 0. {
+                            *voice -= time.delta_secs();
+                            if *voice <= 0. {
+                                emit(&mut commands, "zmb_vox_monkey_explode", source);
+                            }
+                        }
+                    } else {
+                        let song = music
+                            .0
+                            .is_none()
+                            .then(|| emit(&mut commands, "zmb_monkey_song", source));
+                        commands
+                            .entity(entity)
+                            .insert(GrenadeCue::Monkey { song, voice: 6.5 });
+                    }
+                }
+            }
+            _ => {}
         }
     }
     wanted.retain(|_, (alias, _)| game.audio.aliases.contains_key(alias));
     state.loops.retain(|key, e| {
+        if !refresh_ambient && key.starts_with("ambient.") {
+            return true;
+        }
         let keep = wanted.contains_key(key) && exists.contains(*e);
         if !keep && exists.contains(*e) {
             commands.entity(*e).try_despawn();
@@ -1283,20 +1364,6 @@ fn world(
         commands.entity(heartbeat).insert(control);
     }
 }
-fn perk_music(id: &str) -> Option<&'static str> {
-    Some(match id {
-        "perk.quick_revive" => "revive",
-        "perk.juggernog" => "jugganog",
-        "perk.speed_cola" => "speed",
-        "perk.stamin_up" => "stamin",
-        "perk.mule_kick" => "mulekick",
-        "perk.double_tap" => "doubletap",
-        "perk.deadshot" => "deadshot",
-        "perk.electric_cherry" => "cherry",
-        "perk.phd_flopper" => "phdflopper",
-        _ => return None,
-    })
-}
 fn movement(
     mut commands: Commands,
     game: Res<GameDefinition>,
@@ -1336,8 +1403,7 @@ fn movement(
             sprint.sprinting,
             body.crouched,
         );
-        let alias = surface_alias(
-            &game.audio,
+        let alias = game.audio.surface_alias(
             format_args!("fly_step_{}_plr", GAITS[movement]),
             surface_at(step.position),
         );
@@ -1352,7 +1418,9 @@ fn movement(
         } else {
             "fly_land_plr"
         };
-        let alias = surface_alias(&game.audio, prefix, surface_at(landing.position));
+        let alias = game
+            .audio
+            .surface_alias(prefix, surface_at(landing.position));
         emit(&mut commands, alias, source);
     }
     let position = pose.translation;
@@ -1368,7 +1436,7 @@ fn movement(
             let alias = match surface {
                 "water" => "fly_prone_water".to_owned(),
                 "mud" => "fly_prone_mud_plr".to_owned(),
-                _ => surface_alias(&game.audio, "fly_step_prone_plr", surface),
+                _ => game.audio.surface_alias("fly_step_prone_plr", surface),
             };
             emit(&mut commands, alias, source);
         }
@@ -1376,12 +1444,14 @@ fn movement(
         state.crawl_distance = 0.;
     }
 }
-fn surface_alias(audio: &AudioDefinition, prefix: impl std::fmt::Display, surface: &str) -> String {
-    let alias = format!("{prefix}_{surface}");
-    if audio.aliases.contains_key(&alias) {
-        alias
-    } else {
-        format!("{prefix}_default")
+impl AudioDefinition {
+    pub(crate) fn surface_alias(&self, prefix: impl std::fmt::Display, surface: &str) -> String {
+        let alias = format!("{prefix}_{surface}");
+        if self.aliases.contains_key(&alias) {
+            alias
+        } else {
+            format!("{prefix}_default")
+        }
     }
 }
 fn feedback(

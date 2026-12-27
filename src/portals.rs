@@ -17,6 +17,8 @@ mod crystals;
 mod source;
 const OPEN_SECONDS: f32 = 12.;
 const CLOSE_SECONDS: f32 = 5.9666667;
+const FLASH_HOLD: f32 = 0.3;
+const FLASH_FADE: f32 = 0.5;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum PortalPhase {
     #[default]
@@ -40,6 +42,12 @@ pub struct Portals {
     opening_stairs: f32,
     latched: bool,
     cooldown: f32,
+    flash_remaining: f32,
+}
+impl Portals {
+    pub(crate) fn flash_opacity(&self) -> f32 {
+        (self.flash_remaining / FLASH_FADE).clamp(0., 1.)
+    }
 }
 #[derive(Component)]
 pub(crate) struct Transit {
@@ -204,6 +212,7 @@ fn tick(
 ) {
     let dt = time.delta_secs();
     portals.cooldown = (portals.cooldown - dt).max(0.);
+    portals.flash_remaining = (portals.flash_remaining - dt).max(0.);
     for index in 0..4 {
         let phase = &mut portals.entrances[index];
         *phase = match *phase {
@@ -328,6 +337,9 @@ pub fn relocate(
     mobility.peak = feet.y;
     mobility.dive = None;
     commands.entity(entity).insert((
+        // Movement may have already synced this body's old position this tick.
+        // Avian gives a changed Position precedence over Transform on writeback.
+        Position(pose.translation),
         crate::movement::platforms::PlatformSupport::default(),
         crate::player::PreviousEye(player.eye(pose)),
     ));
@@ -534,6 +546,9 @@ fn travel(
                 );
                 player.yaw = transit.destination.yaw;
                 player.pitch = transit.destination.pitch;
+                if health.state() == LifeState::Standing {
+                    portals.flash_remaining = FLASH_HOLD + FLASH_FADE;
+                }
                 commands.entity(transit.effect).try_despawn();
                 commands
                     .entity(entity)
@@ -586,21 +601,31 @@ fn travel(
             "zmb_teleporter_tele_3d",
             crate::audio::SoundSource::World(pose.translation),
         );
+        let room = Vec3::from_array(source::IMAGE_ROOM.feet);
+        let lift = if mobility.stance == crate::movement::Stance::Crouched {
+            20. * 0.0254
+        } else {
+            0.
+        };
         relocate(
             &mut commands,
             entity,
             &mut player,
             &mut pose,
             &mut mobility,
-            Vec3::from_array(source::IMAGE_ROOM.feet),
+            room + Vec3::Y * lift,
         );
         player.yaw = source::IMAGE_ROOM.yaw;
         player.pitch = source::IMAGE_ROOM.pitch;
-        let effect = crate::native_fx::attach(
+        // spawn_stargate_fx_origins places the burst 120 units ahead, facing back into the room.
+        let view = crate::movement::MotionFeedback::rotation(&player, Vec3::ZERO);
+        let effect = crate::native_fx::emit(
             &mut commands,
             "maps/zombie_tomb/fx_tomb_teleport_1p",
-            entity,
-            Transform::from_translation(Vec3::Y * 1.6256),
+            Transform::from_translation(
+                room + (Vec3::Y * 64. + view * Vec3::NEG_Z * 120.) * 0.0254,
+            )
+            .with_rotation(view * Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2)),
         );
         commands.entity(entity).insert((
             Transit {
@@ -619,6 +644,7 @@ fn travel(
 
         portals.trips += 1;
         portals.cooldown = 2.;
+        portals.flash_remaining = FLASH_HOLD + FLASH_FADE;
     }
 }
 
@@ -684,12 +710,48 @@ fn portals_wait_for_other_player_movement_locks_to_end() {
         .unwrap()
         .0 = None;
     world.run_system_once(travel).unwrap();
-    assert!(world.get::<Transit>(player).is_some());
+    let effect = world.get::<Transit>(player).unwrap().effect;
+    let burst = *world.get::<Transform>(effect).unwrap();
+    let room = Vec3::from_array(source::IMAGE_ROOM.feet);
+    let eye = room + Vec3::Y * 1.6256;
+    let center = room + Vec3::Y * 0.9;
+    assert_eq!(world.get::<Position>(player).unwrap().0, center);
+    assert_eq!(world.resource::<Portals>().flash_opacity(), 1.);
+    assert!(burst.translation.distance(eye - Vec3::Z * 3.048) < 0.0001);
+    assert!((burst.rotation * Vec3::X).dot(Vec3::Z) > 0.999);
     assert_eq!(world.resource::<Portals>().trips, 1);
     world.get_mut::<Transit>(player).unwrap().remaining = 0.;
     world.run_system_once(travel).unwrap();
     assert!(world.get::<Transit>(player).is_none());
     assert!(world.get::<ColliderDisabled>(player).is_none());
+    assert!(world.get_entity(effect).is_err());
+
+    let mut portals = world.resource_mut::<Portals>();
+    portals.cooldown = 0.;
+    portals.return_unlocked[0] = true;
+    portals.returns[0] = 18.;
+    world.get_mut::<Transform>(player).unwrap().translation = Vec3::from_array(source::EXITS[0]);
+    world
+        .get_mut::<crate::movement::Mobility>(player)
+        .unwrap()
+        .stance = crate::movement::Stance::Crouched;
+    world.run_system_once(travel).unwrap();
+    let returning = world.get::<Transit>(player).unwrap().effect;
+    assert_eq!(*world.get::<Transform>(returning).unwrap(), burst);
+    let feet = world.get::<Transform>(player).unwrap().translation
+        - Vec3::Y * world.get::<Player>(player).unwrap().height * 0.5;
+    assert!(feet.distance(room + Vec3::Y * 0.508) < 0.0001);
+    assert_eq!(
+        world.get::<Position>(player).unwrap().0,
+        world.get::<Transform>(player).unwrap().translation,
+    );
+    world.get_mut::<Transit>(player).unwrap().remaining = 0.;
+    world.run_system_once(travel).unwrap();
+    assert!(world.get_entity(returning).is_err());
+    assert_eq!(
+        world.get::<Player>(player).unwrap().yaw,
+        source::RETURN_POSES[0][0].yaw
+    );
 }
 
 fn presentation(

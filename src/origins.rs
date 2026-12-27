@@ -16,6 +16,8 @@ pub struct GameDefinition {
     #[serde(skip)]
     pub(crate) sites: Vec<crate::maps::Site>,
     #[serde(skip)]
+    pub(crate) walk_surfaces: std::collections::BTreeMap<u32, Vec<(usize, zones::Brush)>>,
+    #[serde(skip)]
     pub(crate) mover_shapes: crate::maps::MoverShapes,
     pub version: u32,
     #[serde(skip)]
@@ -161,6 +163,7 @@ impl GameDefinition {
             definition.stations = Some(read(&root.join("stations.json")));
             definition.mover_shapes = crate::maps::MoverShapes::load(root);
         }
+        crate::perks::bind_machines(&mut definition, root);
         audio::bind(&mut definition, root);
         weapons::bind(&mut definition, root)
             .unwrap_or_else(|error| panic!("Weapon bindings: {error}"));
@@ -184,9 +187,7 @@ impl GameDefinition {
         if let Some(path) = &definition.navigation_metadata {
             let bytes = std::fs::read(root.join(path))
                 .unwrap_or_else(|error| panic!("Read {path}: {error}"));
-            let zones = navigation::derive_zones(&definition, &bytes, &definition.navigation_zones)
-                .unwrap_or_else(|error| panic!("Navigation zones: {error}"));
-            navigation::bind(&mut definition, &bytes, &zones)
+            navigation::bind(&mut definition, &bytes)
                 .unwrap_or_else(|error| panic!("Navigation graph: {error}"));
         }
         #[derive(Deserialize)]
@@ -218,14 +219,15 @@ impl GameDefinition {
                 )
             })
             .collect();
+        let mut scenes =
+            std::collections::HashMap::with_capacity(definition.content.presentations.len());
+        for presentation in &definition.content.presentations {
+            scenes
+                .entry(&presentation.id)
+                .or_insert(presentation.scene.as_deref());
+        }
         for animation in &mut definition.content.animations {
-            let Some(scene) = definition
-                .content
-                .presentations
-                .iter()
-                .find(|presentation| presentation.id == animation.skeleton)
-                .and_then(|presentation| presentation.scene.as_deref())
-            else {
+            let Some(&Some(scene)) = scenes.get(&animation.skeleton) else {
                 continue;
             };
             let scene = scene.split('#').next().unwrap();

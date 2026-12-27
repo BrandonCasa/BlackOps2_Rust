@@ -295,7 +295,7 @@ fn follow(
             }
         }
     } else {
-        let slot = if bus.opened {
+        let slot = if bus.shape.doors_open {
             if here.x > 180. * INCH {
                 DOORS
             } else {
@@ -546,7 +546,7 @@ pub(super) fn move_zombies(
         w.chasing = true;
     }
     let ignored = moving && in_any(&bus.no_windows, body.transform_point(inches(140., 0., 60.)));
-    let doors = !moving && bus.opened && player.y < 120. * INCH;
+    let doors = !moving && bus.shape.doors_open && player.y < 120. * INCH;
     let mut busy = [false; COUNT];
     let mut roof_free = true;
     let mut attached = 0;
@@ -743,7 +743,7 @@ pub(super) fn move_zombies(
             && delta.y.abs() < 74. * INCH
             && (moving || here.xz().distance_squared(open.jump.xz()) <= (16. * INCH).powi(2));
         if ram || reachable && attached < 6 && zombie.action != EnemyAnimation::Attack {
-            let side = if slot >= 5 && slot < FRONT && bus.opened {
+            let side = if slot >= 5 && slot < FRONT && bus.shape.doors_open {
                 if slot == 5 { 'l' } else { 'r' }
             } else if session.random() % 10 > 5 {
                 'r'

@@ -8,7 +8,10 @@ use bevy::{
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(super) enum Spawn {
-    Enemy(String),
+    Enemy {
+        id: String,
+        label: String,
+    },
     Powerup(String),
     #[default]
     MysteryBox,
@@ -16,10 +19,77 @@ pub(super) enum Spawn {
 impl Spawn {
     pub fn label(&self) -> &str {
         match self {
-            Self::Enemy(id) | Self::Powerup(id) => id,
+            Self::Enemy { label, .. } => label,
+            Self::Powerup(id) => match id.as_str() {
+                "powerup.nuke" => "Nuke",
+                "powerup.full_ammo" => "Max Ammo",
+                "powerup.insta_kill" => "Insta-Kill",
+                "powerup.double_points" => "Double Points",
+                "powerup.fire_sale" => "Fire Sale",
+                "powerup.zombie_blood" => "Zombie Blood",
+                "powerup.carpenter" => "Carpenter",
+                "powerup.random_perk" => "Random Perk",
+                "powerup.bonus_points_player" => "Bonus Points",
+                "powerup.bonus_points_team" => "Team Bonus Points",
+                _ => "Power-up",
+            },
             Self::MysteryBox => "Mystery Box",
         }
     }
+}
+
+pub(super) fn choices(game: &GameDefinition) -> Vec<Spawn> {
+    let mut choices = vec![Spawn::MysteryBox];
+    choices.extend(
+        game.content
+            .powerups
+            .iter()
+            .filter(|p| p.presentation.is_some())
+            .map(|p| Spawn::Powerup(p.id.0.clone())),
+    );
+    let mut variants = Vec::new();
+    let mut numbers = std::collections::BTreeMap::new();
+    for enemy in &game.content.enemies {
+        let Some(body) = &enemy.presentation else {
+            continue;
+        };
+        let id = enemy.id.0.clone();
+        let label = match id.as_str() {
+            "enemy.zombie" => "Zombie",
+            "enemy.panzer" => "Panzer Soldat",
+            "enemy.screecher" => "Denizen",
+            "enemy.avogadro" => "Avogadro",
+            "enemy.leaper" => "Leaper",
+            "enemy.ghost" => "Ghost",
+            "enemy.sloth" => "Sloth",
+            "enemy.actor_zm_tomb_basic_zone_capture.0" => "Generator Defender",
+            _ => {
+                let kind = match enemy.family.as_str() {
+                    "german" => "German Zombie",
+                    "crusader" => "Crusader",
+                    "zm_transit" => "TranZit Zombie",
+                    _ if body.0.contains("_miner_") => "Miner Zombie",
+                    _ if body.0.contains("_sgirl_") => "Saloon Zombie",
+                    _ if body.0.contains("_scientist_") => "Scientist Zombie",
+                    _ if body.0.contains("_soldier_") => "Soldier Zombie",
+                    _ => "Civilian Zombie",
+                };
+                let number = numbers.entry(kind).or_insert(0);
+                *number += 1;
+                variants.push(Spawn::Enemy {
+                    id,
+                    label: format!("{kind} {number:02}"),
+                });
+                continue;
+            }
+        };
+        choices.push(Spawn::Enemy {
+            id,
+            label: label.into(),
+        });
+    }
+    choices.extend(variants);
+    choices
 }
 
 #[derive(Component)]
@@ -28,6 +98,7 @@ pub(crate) struct SandboxSpawn;
 pub(super) struct SpawnHistory(Vec<Entity>);
 #[derive(Resource, Default)]
 pub(super) struct GunInput {
+    gun: Gun,
     pub fire: bool,
     pub held: bool,
     pub secondary: bool,
@@ -35,6 +106,12 @@ pub(super) struct GunInput {
 }
 
 pub(super) fn install(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        select_gun
+            .after(bevy::input::InputSystems)
+            .before(crate::input::collect),
+    );
     app.add_systems(
         FixedLast,
         operate
@@ -46,7 +123,8 @@ fn equipped(cheats: Res<Cheats>, physics: Res<physics::PhysicsGun>) -> bool {
     cheats.gun != Gun::Weapon || physics.held.is_some()
 }
 
-pub(super) fn input(
+fn select_gun(
+    hands: Query<(), super::ForcedHands>,
     mut cheats: ResMut<Cheats>,
     state: Res<State<GameState>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -54,9 +132,8 @@ pub(super) fn input(
     mut game: ResMut<crate::input::GameInput>,
     mut controls: ResMut<crate::input::Actions>,
     mut trigger: ResMut<GunInput>,
-    mut wheel: MessageReader<MouseWheel>,
+    mut inventories: Query<&mut crate::weapons::WeaponInventory, With<Player>>,
 ) {
-    let scroll = wheel.read().map(|event| event.y).sum::<f32>();
     // Focus loss requests pause in Update, after the next fixed tick may already run.
     if **state != GameState::Playing
         || cheats.menu_open
@@ -74,8 +151,37 @@ pub(super) fn input(
     if keys.just_pressed(KeyCode::F4) {
         cheats.equip(Gun::Weapon);
     }
-    if cheats.gun == Gun::Weapon {
+    if !hands.is_empty() {
         *trigger = default();
+        return;
+    }
+    // Several render frames can share a fixed tick. Drop the old gun's
+    // queued presses before collect reads any fresh clicks for the new one.
+    if cheats.gun != trigger.gun {
+        // Tool mode suspends weapon ticks, including the usual ADS release.
+        if cheats.gun != Gun::Weapon
+            && let Ok(mut inventory) = inventories.single_mut()
+        {
+            inventory.stow();
+        }
+        *trigger = GunInput {
+            gun: cheats.gun,
+            ..default()
+        };
+        controls.clear_press(crate::input::Action::Fire);
+        controls.clear_press(crate::input::Action::Aim);
+        game.fire = false;
+    }
+}
+
+pub(super) fn input(
+    mut game: ResMut<crate::input::GameInput>,
+    mut controls: ResMut<crate::input::Actions>,
+    mut trigger: ResMut<GunInput>,
+    mut wheel: MessageReader<MouseWheel>,
+) {
+    let scroll = wheel.read().map(|event| event.y).sum::<f32>();
+    if trigger.gun == Gun::Weapon {
         return;
     }
     trigger.fire |= game.fire;
@@ -159,6 +265,89 @@ fn losing_focus_before_the_fixed_tick_cancels_a_physics_gun_press() {
 }
 
 #[test]
+fn switching_guns_between_ticks_retires_old_clicks_but_accepts_fresh_fire_and_aim() {
+    use crate::input::GameInput;
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::input::{ButtonState, mouse::MouseButtonInput};
+
+    let (mut app, window) = gun_input_app();
+    let world = app.world_mut();
+    let buttons = |world: &mut World, state| {
+        for button in [MouseButton::Left, MouseButton::Right] {
+            world.write_message(MouseButtonInput {
+                button,
+                state,
+                window,
+            });
+        }
+    };
+    let spawned = world.spawn_empty().id();
+    world.insert_resource(SpawnHistory(vec![spawned]));
+    for (from, to) in [
+        (Gun::Physics, Gun::Tool),
+        (Gun::Tool, Gun::Weapon),
+        (Gun::Weapon, Gun::Physics),
+    ] {
+        world.resource_mut::<Cheats>().gun = from;
+        buttons(world, ButtonState::Pressed);
+        buttons(world, ButtonState::Released);
+        world.run_schedule(PreUpdate);
+        world.resource_mut::<Cheats>().gun = to;
+        world.run_schedule(PreUpdate);
+        let trigger = world.resource::<GunInput>();
+        let game = world.resource::<GameInput>();
+        assert!(!trigger.fire && !trigger.secondary && !game.fire && !game.ads);
+        world.run_schedule(FixedLast);
+        assert!(world.get_entity(spawned).is_ok());
+    }
+
+    world.resource_mut::<Cheats>().gun = Gun::Weapon;
+    buttons(world, ButtonState::Pressed);
+    world.run_schedule(PreUpdate);
+    let game = world.resource::<GameInput>();
+    assert!(game.fire && game.fire_held && game.ads);
+    world.resource_mut::<GameInput>().take_edges();
+    world.run_system_once(crate::input::finish_tick).unwrap();
+    world.run_schedule(PreUpdate);
+    let game = world.resource::<GameInput>();
+    assert!(!game.fire && game.fire_held && game.ads);
+}
+
+#[test]
+fn a_denizen_leaves_melee_available_and_does_not_replay_a_held_undo() {
+    use crate::input::GameInput;
+    use bevy::input::{ButtonState, mouse::MouseButtonInput};
+
+    let (mut app, window) = gun_input_app();
+    let world = app.world_mut();
+    let item = world.spawn_empty().id();
+    world.insert_resource(SpawnHistory(vec![item]));
+    let rider = world
+        .spawn(crate::maps::DenizenAttack {
+            struck: false,
+            scratch: 0,
+            flash: 0.,
+            progress: 0,
+        })
+        .id();
+    world.resource_mut::<GameInput>().melee = true;
+    world.write_message(MouseButtonInput {
+        button: MouseButton::Right,
+        state: ButtonState::Pressed,
+        window,
+    });
+    world.run_schedule(PreUpdate);
+    assert!(world.resource::<GameInput>().melee);
+    world.run_schedule(FixedLast);
+    world.despawn(rider);
+    world.run_schedule(PreUpdate);
+    world.run_schedule(FixedLast);
+    assert!(world.get_entity(item).is_ok());
+    assert!(world.resource::<GunInput>().gun == Gun::Tool);
+    assert!(!world.resource::<GameInput>().melee);
+}
+
+#[test]
 fn one_tool_press_across_two_frames_undoes_once_and_does_not_aim_the_weapon() {
     use crate::input::GameInput;
     use bevy::input::{ButtonState, mouse::MouseButtonInput};
@@ -204,7 +393,17 @@ pub(super) fn sightline(player: &Player, pose: &Transform) -> Option<(Vec3, Dir3
     Some((origin, direction))
 }
 
-fn operate(world: &mut World, mut spatial: Local<SystemState<SpatialQuery>>) {
+fn operate(
+    world: &mut World,
+    mut spatial: Local<SystemState<SpatialQuery>>,
+    mut hands: Local<QueryState<(), super::ForcedHands>>,
+) {
+    // A scripted action can take over after input collection in this tick.
+    if !hands.query(world).is_empty() {
+        *world.resource_mut::<GunInput>() = default();
+        physics::release(world);
+        return;
+    }
     let gun = world.resource::<Cheats>().gun;
     let (fire, held, secondary, wheel) = {
         let mut input = world.resource_mut::<GunInput>();
@@ -238,38 +437,30 @@ fn operate(world: &mut World, mut spatial: Local<SystemState<SpatialQuery>>) {
     let Some((player, origin, direction, yaw)) = aim(world) else {
         return;
     };
-    let point = {
-        let query = spatial.get(world).expect("game physics is installed");
-        let point = query.cast_ray(
-            origin,
-            direction,
-            40.,
-            true,
-            &crate::environment::solids([player]),
-        );
-        point.map(|hit| origin + *direction * hit.distance)
+    let query = spatial.get(world).expect("game physics is installed");
+    let filter = crate::environment::solids([player]);
+    let solid = |entity| {
+        world.get::<Sensor>(entity).is_none()
+            && world.get::<crate::life::Vitality>(entity).is_none()
     };
-    let Some(point) = point else {
+    let Some(hit) = query.cast_ray_predicate(origin, direction, 40., true, &filter, &solid) else {
         world.resource_mut::<Cheats>().notice = "Aim at the ground within 40 metres".into();
         return;
     };
-    let floor = {
-        let query = spatial.get(world).expect("game physics is installed");
-        query
-            .cast_ray(
-                point + Vec3::Y * 1.5,
-                Dir3::NEG_Y,
-                4.,
-                true,
-                &crate::environment::solids([player]),
-            )
+    let point = origin + *direction * hit.distance;
+    let floor = if hit.normal.y > 0.5 {
+        point
+    } else {
+        let above = point + Vec3::Y * 1.5;
+        let Some(ground) = query
+            .cast_ray_predicate(above, Dir3::NEG_Y, 4., true, &filter, &solid)
             .filter(|hit| hit.normal.y > 0.5)
-            .map(|hit| point + Vec3::Y * (1.5 - hit.distance + 0.04))
-    };
-    let Some(floor) = floor else {
-        world.resource_mut::<Cheats>().notice = "No supporting ground at the target".into();
-        return;
-    };
+        else {
+            world.resource_mut::<Cheats>().notice = "No supporting ground at the target".into();
+            return;
+        };
+        above - Vec3::Y * ground.distance
+    } + Vec3::Y * 0.04;
     let selection = world.resource::<Cheats>().spawn.clone();
     match spawn(world, &selection, floor, yaw) {
         Ok(entity) => {
@@ -289,7 +480,7 @@ fn spawn(
     world.resource_scope(|world, game: Mut<GameDefinition>| {
         let server = world.resource::<AssetServer>().clone();
         match selection {
-            Spawn::Enemy(id) => {
+            Spawn::Enemy { id, label } => {
                 let enemy = game
                     .content
                     .enemies
@@ -303,24 +494,43 @@ fn spawn(
                         .health(world.resource::<crate::gameplay::Session>().round)
                 }
                 .max(1);
-                let entity = if id == "enemy.panzer" {
-                    let entity = crate::panzer::spawn(
-                        &mut world.commands(),
-                        feet,
-                        health,
-                        false,
-                        crate::panzer::PanzerPhase::Pursuit,
-                        Quat::from_rotation_y(yaw),
-                    );
-                    world
-                        .commands()
-                        .entity(entity)
-                        .remove::<(crate::rounds::PopulationKind, ColliderDisabled)>();
-                    entity
-                } else {
-                    let center = feet + crate::enemies::body_center(enemy, false);
-                    world
-                        .spawn((
+                let pose =
+                    Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(yaw));
+                let entity = match id.as_str() {
+                    "enemy.avogadro" => crate::maps::summon_avogadro(world, pose)?,
+                    "enemy.screecher" => {
+                        let goal = world
+                            .query_filtered::<&Transform, With<Player>>()
+                            .single(world)
+                            .map_err(|_| "Denizen needs a player")?
+                            .translation;
+                        crate::maps::spawn_denizen(
+                            &mut world.commands(),
+                            &game,
+                            &server,
+                            pose,
+                            health,
+                            goal,
+                        )
+                    }
+                    "enemy.ghost" => crate::maps::spawn_ghost(world, &game, pose),
+                    "enemy.sloth" => crate::maps::summon_sloth(world, pose)?,
+                    "enemy.leaper" => crate::maps::spawn_leaper(world, enemy, pose),
+                    "enemy.panzer" => {
+                        let entity = crate::panzer::spawn(
+                            &mut world.commands(),
+                            feet,
+                            health,
+                            false,
+                            crate::panzer::PanzerPhase::Pursuit,
+                            pose.rotation,
+                        );
+                        world.commands().entity(entity).remove::<ColliderDisabled>();
+                        entity
+                    }
+                    _ => {
+                        let center = feet + crate::enemies::body_center(enemy, false);
+                        let mut actor = world.spawn((
                             crate::enemies::Zombie::new(
                                 center,
                                 enemy.id.clone(),
@@ -331,13 +541,33 @@ fn spawn(
                                 .expect("positive sandbox health"),
                             SessionEntity,
                             Visibility::Inherited,
-                            Transform::from_translation(center)
-                                .with_rotation(Quat::from_rotation_y(yaw)),
-                            Name::new(format!("Sandbox {}", id)),
-                        ))
-                        .id()
+                            Transform::from_translation(center).with_rotation(pose.rotation),
+                            Name::new(label.clone()),
+                        ));
+                        if let Some(site) = game
+                            .content
+                            .generators
+                            .iter()
+                            .filter(|site| site.capture_enemy == enemy.id)
+                            .min_by_key(|site| {
+                                bevy::math::FloatOrd(
+                                    Vec3::from_array(site.model_position).distance_squared(feet),
+                                )
+                            })
+                        {
+                            actor.insert(crate::generators::GeneratorDefender::new(
+                                site.id.clone(),
+                                None,
+                            ));
+                        }
+                        actor.id()
+                    }
                 };
-                world.commands().entity(entity).insert(SandboxSpawn);
+                world
+                    .commands()
+                    .entity(entity)
+                    .remove::<crate::rounds::PopulationKind>()
+                    .insert(SandboxSpawn);
                 Ok(entity)
             }
             Spawn::Powerup(id) => {
@@ -353,9 +583,10 @@ fn spawn(
                 Ok(entity)
             }
             Spawn::MysteryBox => {
-                let scene = crate::assets::native_scene(&game, "p6_anim_zm_tm_magic_box")
-                    .ok_or("Mystery Box model is unavailable")?
-                    .clone();
+                let scene =
+                    crate::assets::native_scene(&game, crate::stations::box_model(game.map))
+                        .ok_or("Mystery Box model is unavailable")?
+                        .clone();
                 let index = world
                     .resource_mut::<crate::stations::Stations>()
                     .add_sandbox_box();

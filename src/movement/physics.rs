@@ -271,10 +271,23 @@ pub fn move_and_slide(
     velocity: Vec3,
     delta: std::time::Duration,
     filter: &SpatialQueryFilter,
+    push_filter: Option<&SpatialQueryFilter>,
     tuning: &PhysicsTuning,
 ) -> MotionOutput {
     let mut config = tuning.slide_config();
     config.skin_width = config.skin_width.min(motor.radius * 0.1);
+    // On a turning platform, adjacent axis-aligned bodies can overlap even
+    // while standing still. Let passengers block sweeps, but leave separation
+    // from the player to their own motors. Still resolve the deck and walls.
+    let push = (&config).into();
+    let separate = |p| match push_filter {
+        Some(solids) => p + slide.depenetrate(motor.collider, p, Quat::IDENTITY, &push, solids),
+        None => p,
+    };
+    if push_filter.is_some() {
+        config.depenetration_iterations = 0;
+    }
+    let start = separate(start);
     let mut result = slide.move_and_slide(
         motor.collider,
         start,
@@ -365,6 +378,7 @@ pub fn move_and_slide(
             result.projected_velocity = ground_velocity(result.projected_velocity, normal);
         }
     }
+    result.position = separate(result.position);
     MotionOutput {
         step_adjustment: result.position.y - unstepped_height,
         step_rise,

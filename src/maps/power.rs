@@ -35,11 +35,13 @@ pub(super) fn outages(
     mut zombies: Query<(&Transform, &mut crate::enemies::Zombie)>,
 ) {
     let dt = time.delta_secs();
-    power.jammed = (power.jammed - dt).max(0.);
-    power.outages.retain_mut(|(_, _, remaining)| {
-        *remaining -= dt;
-        *remaining > 0.
-    });
+    if power.jammed != 0. || !power.outages.is_empty() {
+        power.jammed = (power.jammed - dt).max(0.);
+        power.outages.retain_mut(|(_, _, remaining)| {
+            *remaining -= dt;
+            *remaining > 0.
+        });
+    }
     for pulse in events.read() {
         power.outages.push((pulse.center, pulse.radius, 90.));
         if players

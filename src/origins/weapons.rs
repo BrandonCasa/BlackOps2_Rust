@@ -403,13 +403,89 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ads_bob: motion_number("adsBobFactor")?,
             ads_view_bob: motion_number("adsViewBobMult")?,
         };
+        // The War Machine and its upgrade share a three-second fuse, but only
+        // the unupgraded round ricochets instead of exploding on impact.
+        if text("weaponClass") == Some("grenade") && text("forceBounce") == Some("1") {
+            use super::content::{LauncherImpact, LauncherSurface};
+            weapon.mechanics.projectile_lifetime = number("fuseTime")?;
+            weapon.mechanics.launcher = Some(if text("projImpactExplode") == Some("1") {
+                LauncherImpact::Explode
+            } else {
+                let prefix = text("bounceSound")
+                    .filter(|name| game.audio.aliases.contains_key(&format!("{name}_default")))
+                    .unwrap_or("wpn_grenade_bounce");
+                let mut surfaces = BTreeMap::new();
+                for key in source.info.keys() {
+                    let Some(material) = key
+                        .strip_prefix("parallel")
+                        .and_then(|s| s.strip_suffix("Bounce"))
+                    else {
+                        continue;
+                    };
+                    let surface = material.to_ascii_lowercase();
+                    let sound = game.audio.surface_alias(prefix, &surface);
+                    surfaces.insert(
+                        surface,
+                        LauncherSurface {
+                            tangent: number(key)?,
+                            normal: number(&format!("perpendicular{material}Bounce"))?,
+                            sound,
+                        },
+                    );
+                }
+                if !surfaces.contains_key("default") {
+                    return Err(format!("Missing surface response for {name}"));
+                }
+                LauncherImpact::Bounce(surfaces)
+            });
+        } else if text("weaponClass") == Some("grenade") && text("projImpactExplode") == Some("1") {
+            let distance = number("projectileActivateDist")? * crate::assets::SOURCE_UNIT_METERS;
+            if distance > 0. {
+                let cue = |key: &str| {
+                    text(key)
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("Weapon {name} lacks required {key}"))
+                };
+                weapon.mechanics.launcher = Some(super::content::LauncherImpact::ArmAfter {
+                    distance,
+                    effect: cue("projDudEffect")?,
+                    sound: cue("projDudSound")?,
+                });
+            }
+        }
         if let Some(throwable) = &mut weapon.throwable {
             throwable.speed = number("projectileSpeed")? * crate::assets::SOURCE_UNIT_METERS;
             throwable.up_speed = number("projectileSpeedUp")? * crate::assets::SOURCE_UNIT_METERS;
             throwable.relative_up_speed =
                 number("projectileSpeedRelativeUp")? * crate::assets::SOURCE_UNIT_METERS;
             throwable.rotating = text("rotate") == Some("1");
+            if text("isRollingGrenade") == Some("1") && throwable.native_launch.is_none() {
+                throwable.native_launch = Some(crate::equipment::GrenadeLaunch::rolling(
+                    throwable.rotating,
+                    text("keepRolling") == Some("1"),
+                ));
+            }
         }
+        // These T6 impact types have no equivalent in the Origins weapon templates.
+        match text("impactType") {
+            Some("rocket_explode") => weapon.mechanics.impact_type = 9,
+            Some("bolt") => weapon.mechanics.impact_type = 14,
+            _ => {}
+        }
+        // Ray and staff bolts use single-triangle tag models to carry their trail FX.
+        let projectile_scene = if weapon.mechanics.delivery
+            == super::content::WeaponDelivery::Projectile
+            && let Some(model) = text("projectileModel")
+            && !matches!(model, "tag_flash" | "tag_flash_none")
+        {
+            Some(
+                crate::assets::native_scene(game, model)
+                    .ok_or_else(|| format!("Missing projectile model {model} for {name}"))?
+                    .clone(),
+            )
+        } else {
+            None
+        };
         weapon.effects = super::content::WeaponEffects {
             flash: text("viewFlashEffect").map(str::to_owned),
             shell: text("viewShellEjectEffect").map(str::to_owned),
@@ -431,6 +507,8 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ],
             alternate_flash: text("useAltTagFlash") == Some("1"),
             tracer: text("tracerType").map(str::to_owned),
+            projectile_scene,
+            projectile_flesh: text("projExplosionEffect2").map(str::to_owned),
             melee_swipe: text("meleeSwipeEffect").map(str::to_owned),
             melee: text("meleeImpactEffect").map(str::to_owned),
             melee_no_blood: text("meleeImpactNoBloodEffect").map(str::to_owned),
@@ -452,6 +530,12 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 format!("animation.{}", id.0.strip_prefix("actor.").unwrap_or(&id.0))
             });
         for (action, key) in [
+            (WeaponAnimation::Idle, "idleAnimLeft"),
+            (WeaponAnimation::IdleEmpty, "emptyIdleAnimLeft"),
+            (WeaponAnimation::Fire, "fireAnimLeft"),
+            (WeaponAnimation::LastShot, "lastShotAnimLeft"),
+            (WeaponAnimation::Reload, "reloadAnimLeft"),
+            (WeaponAnimation::ReloadEmpty, "reloadEmptyAnimLeft"),
             (WeaponAnimation::AdsEnter, "adsUpAnim"),
             (WeaponAnimation::AdsLeave, "adsDownAnim"),
             (WeaponAnimation::FireIntro, "fireIntroAnim"),
@@ -533,8 +617,20 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         let equipped = equip("raiseSoundPlayer", &raise, &first_raise);
         let first = equip("firstRaiseSoundPlayer", &first_raise, &raise).or(equipped);
         let reload = text("reloadSoundPlayer");
+        let explosion = match text("projExplosionSound") {
+            // The regular Ray Gun plays its impact sound from the effect itself.
+            Some("weap_rgun_exp") if name == "ray_gun_zm" => None,
+            Some("weap_rgun_exp") => Some("wpn_rgun_exp"),
+            Some("wpn_humangun_proj_explode") => Some("wpn_slipgun_explode"),
+            None if weapon.mechanics.impact_type == 9 => Some("wpn_rocket_explode"),
+            declared => declared,
+        };
         for (event, alias) in [
             ("shot", shot),
+            (
+                "explode",
+                explosion.filter(|alias| game.audio.aliases.contains_key(*alias)),
+            ),
             ("last_shot", text("lastShotSoundPlayer").or(shot)),
             ("start_fire", text("startFireSoundPlayer")),
             ("zoom", text("adsZoomSound")),

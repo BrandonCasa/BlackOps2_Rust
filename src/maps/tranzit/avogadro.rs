@@ -161,11 +161,13 @@ enum Leave {
     Bus,
 }
 
+#[derive(Clone)]
 struct Spawn {
     zone: String,
     region: usize,
     pose: Transform,
 }
+#[derive(Clone)]
 struct Bolt {
     entity: Entity,
     source: Vec3,
@@ -173,7 +175,7 @@ struct Bolt {
     age: f32,
     trail: Option<Entity>,
 }
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(super) struct Avogadro {
     state: State,
     next: State,
@@ -228,7 +230,60 @@ pub(super) struct Avogadro {
     shock_in: f32,
     vo: f32,
 }
+// The reactor and tower both follow the same actor. A tool summon borrows
+// it until the encounter ends or its undo handle is removed.
+#[derive(Component)]
+struct Summon {
+    handle: Entity,
+    saved: Avogadro,
+    original: Transform,
+    landing: Transform,
+}
+
+pub(crate) fn summon_avogadro(
+    world: &mut World,
+    landing: Transform,
+) -> Result<Entity, &'static str> {
+    let (id, actor, original) = world
+        .query_filtered::<(Entity, &Avogadro, &Transform), Without<Summon>>()
+        .single(world)
+        .map_err(|_| "Avogadro is already summoned")?;
+    if !matches!(
+        actor.state,
+        State::Chamber | State::Trapped | State::WaitForPlayer | State::Cloud
+    ) {
+        return Err("Avogadro is already active");
+    }
+    let saved = actor.clone();
+    let original = *original;
+    let handle = world.spawn(SessionEntity).id();
+    world.entity_mut(id).insert(Summon {
+        handle,
+        saved,
+        original,
+        landing,
+    });
+    Ok(handle)
+}
+
 impl Avogadro {
+    fn arrive(&mut self, commands: &mut Commands, id: Entity, landing: Transform) {
+        self.origin = landing;
+        self.arrivals += 1;
+        self.health_pulse = 0.;
+        self.vertical = 0.;
+        self.stuck = 0.;
+        self.path_in = 0.;
+        self.change(State::Arrival, "arrival");
+        self.sound = Some(audio::emit_loop(
+            commands,
+            "zmb_avogadro_loop",
+            SoundSource::attached(id),
+        ));
+        sound(commands, "zmb_avogadro_spawn_3d", landing.translation);
+        native_fx::emit(commands, "maps/zombie/fx_zmb_avog_descend", landing);
+    }
+
     fn change(&mut self, state: State, clip: &'static str) {
         self.state = state;
         self.age = 0.;
@@ -419,18 +474,49 @@ fn storm(
     power: Res<Power>,
     switches: Query<&power::Switch>,
     mut session: ResMut<Session>,
-    mut actors: Query<(Entity, &mut Avogadro, &mut Transform)>,
+    mut actors: Query<(Entity, &mut Avogadro, &mut Transform, Option<&mut Summon>)>,
     players: Query<(Entity, &Player, &Transform, &MotionFeedback), Without<Avogadro>>,
     mut clouds: Query<&mut Transform, (Without<Avogadro>, Without<Player>)>,
     access: Res<ZoneAccess>,
     mut fx: ResMut<Exploders>,
     spatial: SpatialQuery,
 ) {
-    let (Ok((id, mut a, mut pose)), Ok((owner, player, body, aim))) =
+    let (Ok((id, mut a, mut pose, summon)), Ok((owner, player, body, aim))) =
         (actors.single_mut(), players.single())
     else {
         return;
     };
+    let summoned = summon.is_some();
+    if let Some(mut summon) = summon {
+        if commands.get_entity(summon.handle).is_err()
+            || a.state == State::Exiting && a.frame >= a.current(&game).seconds
+            || a.state == State::Trapped && !summon.is_added()
+        {
+            if let Some(sound) = a.sound.take() {
+                audio::fade_out(&mut commands, sound, 0.1);
+            }
+            if let Some(trail) = a.phase_trail.take() {
+                native_fx::stop(&mut commands, trail);
+            }
+            if let Some(bolt) = a.bolt.take() {
+                commands.entity(bolt.entity).try_despawn();
+            }
+            std::mem::swap(&mut *a, &mut summon.saved);
+            *pose = summon.original;
+            commands.entity(id).remove::<Summon>();
+            commands.entity(summon.handle).try_despawn();
+            return;
+        }
+        if summon.is_added() {
+            a.thunder = None;
+            if let Some(index) = REGIONS.iter().position(|region| region.occupied(&access)) {
+                a.region = index;
+            }
+            *pose = summon.landing;
+            a.arrive(&mut commands, id, *pose);
+            return;
+        }
+    }
     let dt = time.delta_secs();
     a.age += dt;
     a.vo -= dt;
@@ -558,17 +644,7 @@ fn storm(
             landing.translation = fog::ground(&spatial, landing.translation, id);
             a.close_sound(&mut commands);
             fx.set(region.exploder, false);
-            a.origin = landing;
-            a.arrivals += 1;
-            a.health_pulse = 0.;
-            a.change(State::Arrival, "arrival");
-            a.sound = Some(audio::emit_loop(
-                &mut commands,
-                "zmb_avogadro_loop",
-                SoundSource::attached(id),
-            ));
-            sound(&mut commands, "zmb_avogadro_spawn_3d", landing.translation);
-            native_fx::emit(&mut commands, "maps/zombie/fx_zmb_avog_descend", landing);
+            a.arrive(&mut commands, id, landing);
             *pose = landing;
         }
         State::Arrival => {
@@ -579,7 +655,7 @@ fn storm(
             }
         }
         State::Waiting => {
-            if REGIONS[a.region].occupied(&access) {
+            if summoned || REGIONS[a.region].occupied(&access) {
                 a.vox(&mut commands, owner, "arrive", 60.);
                 a.change(State::Chasing, "run_v1");
             } else if a.age >= 30. {
