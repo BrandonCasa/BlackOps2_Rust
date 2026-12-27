@@ -141,6 +141,7 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
         configure_renderer(&mut app, &mut render_settings, DefaultPlugins.build());
     app.add_plugins(
         default_plugins
+            .disable::<bevy::audio::AudioPlugin>()
             .set(bevy::log::LogPlugin {
                 custom_layer: run_log::layer,
                 ..default()

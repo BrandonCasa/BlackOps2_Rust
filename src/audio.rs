@@ -1,6 +1,4 @@
 use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity, origins::ContentId};
-#[cfg(not(feature = "renzora"))]
-use bevy::audio::{AddAudioSource, AudioSinkPlayback, Volume};
 use bevy::{prelude::*, transform::helper::TransformHelper};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -13,15 +11,18 @@ mod gameplay;
 mod master;
 mod narrative;
 mod obstruction;
+#[cfg(not(feature = "renzora"))]
+mod device;
+#[cfg(not(feature = "renzora"))]
+use device as output;
 #[cfg(feature = "renzora")]
 mod output;
 mod reverb;
 #[cfg(feature = "renzora")]
-use output::{MixTime, RoomOutput};
+use output::MixTime;
+use output::RoomOutput;
 #[cfg(not(feature = "renzora"))]
 type MixTime<'w> = Res<'w, Time<Real>>;
-#[cfg(not(feature = "renzora"))]
-type RoomOutput = AudioPlayer<reverb::RoomBus>;
 pub(crate) use dialogue::voice;
 pub(crate) use narrative::{NarrativeEvent, NarrativeProgress, RobotPurgeReady, samantha};
 
@@ -1165,12 +1166,9 @@ pub struct GameAudioPlugin;
 pub(crate) struct AudioPlayback;
 impl Plugin for GameAudioPlugin {
     fn build(&self, app: &mut App) {
-        #[cfg(feature = "renzora")]
         app.init_asset::<AudioSource>()
             .init_asset_loader::<bevy::audio::AudioLoader>()
             .add_systems(Last, output::submit);
-        #[cfg(not(feature = "renzora"))]
-        app.add_audio_source::<reverb::RoomBus>();
         app.init_resource::<AudioSettings>()
             .init_resource::<Subtitle>()
             .init_resource::<Mixer>()
@@ -1867,7 +1865,7 @@ fn maintain(
         }
     }
 }
-pub(crate) fn stop(
+fn stop(
     mut commands: Commands,
     sounds: Query<Entity, Or<(With<PlayingSound>, With<SoundRequest>)>>,
     mut mixer: ResMut<Mixer>,
@@ -1942,27 +1940,10 @@ fn route(
     server: Res<AssetServer>,
     streams: Res<Assets<AudioSource>>,
     mut room: ResMut<reverb::ListenerRoom>,
-    #[cfg(not(feature = "renzora"))] mut buses: ResMut<Assets<reverb::RoomBus>>,
-    #[cfg(not(feature = "renzora"))] settings: Res<AudioSettings>,
-    #[cfg(not(feature = "renzora"))] mut output: Query<
-        (&mut PlaybackSettings, Option<&mut AudioSink>),
-        With<RoomOutput>,
-    >,
     mut pending: Query<(Entity, &PendingRoom, &mut SemanticPlayback, &PlayingSound)>,
     game: Option<Res<GameDefinition>>,
 ) {
     let Some(game) = game else { return };
-    #[cfg(not(feature = "renzora"))]
-    let master = Volume::Linear(settings.master);
-    #[cfg(not(feature = "renzora"))]
-    if settings.is_changed() {
-        for (mut playback, sink) in &mut output {
-            playback.volume = master;
-            if let Some(mut sink) = sink {
-                sink.set_volume(master);
-            }
-        }
-    }
     for (entity, pending, mut semantic, sound) in &mut pending {
         if matches!(
             server.get_load_state(pending.0.id()),
@@ -1981,11 +1962,7 @@ fn route(
                 #[cfg(feature = "renzora")]
                 commands.spawn((SessionEntity, RoomOutput::new(bus.decoder())));
                 #[cfg(not(feature = "renzora"))]
-                commands.spawn((
-                    SessionEntity,
-                    AudioPlayer::<reverb::RoomBus>(buses.add(bus)),
-                    PlaybackSettings::ONCE.with_volume(master),
-                ));
+                commands.spawn((SessionEntity, RoomOutput::new(bus)));
             }
             semantic.voice = Some(voice);
             commands.entity(entity).remove::<PendingRoom>();
