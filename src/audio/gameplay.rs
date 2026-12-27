@@ -998,7 +998,8 @@ fn world(
     let Ok((player, pose, health, perks, inventory)) = players.single() else {
         return;
     };
-    if state.player != Some(player) {
+    let new_player = state.player != Some(player);
+    if new_player {
         for entity in state.loops.values() {
             if exists.contains(*entity) {
                 commands.entity(*entity).try_despawn();
@@ -1208,7 +1209,9 @@ fn world(
             }
         }
     }
-    state.perks = perks.owned.clone();
+    if state.perks != perks.owned {
+        state.perks.clone_from(&perks.owned);
+    }
     if let Some(index) = portals.gramophone
         && let Some((entity, _)) = targets.iter().find(
             |(_, target)| matches!(target, crate::portals::Target::Gramophone(i) if *i == index),
@@ -1223,12 +1226,17 @@ fn world(
         ][index];
         wanted.insert(alias.into(), (alias.into(), SoundSource::attached(entity)));
     }
-    for (i, emitter) in game.audio.emitters.iter().enumerate() {
-        let p = Vec3::from_array(emitter.position);
-        wanted.insert(
-            format!("ambient.{i}"),
-            (emitter.alias.clone(), SoundSource::World(p)),
-        );
+    let refresh_ambient = new_player
+        || game.is_changed()
+        || state.loops.values().any(|&e| !exists.contains(e));
+    if refresh_ambient {
+        for (i, emitter) in game.audio.emitters.iter().enumerate() {
+            let p = Vec3::from_array(emitter.position);
+            wanted.insert(
+                format!("ambient.{i}"),
+                (emitter.alias.clone(), SoundSource::World(p)),
+            );
+        }
     }
     for (entity, bomb, mut cue) in &mut bombs {
         let source = SoundSource::attached(entity);
@@ -1311,6 +1319,9 @@ fn world(
     }
     wanted.retain(|_, (alias, _)| game.audio.aliases.contains_key(alias));
     state.loops.retain(|key, e| {
+        if !refresh_ambient && key.starts_with("ambient.") {
+            return true;
+        }
         let keep = wanted.contains_key(key) && exists.contains(*e);
         if !keep && exists.contains(*e) {
             commands.entity(*e).try_despawn();

@@ -2,6 +2,7 @@ use crate::{GameState, assets::GameDefinition, gameplay::SessionEntity, origins:
 use bevy::{prelude::*, transform::helper::TransformHelper};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::{Arc, atomic::Ordering},
 };
@@ -1321,11 +1322,13 @@ fn play(
     }
     let mut pending: VecDeque<_> = requests
         .iter()
-        .map(|(entity, request, control)| (entity, request.clone(), control.copied()))
+        .map(|(entity, request, control)| (entity, Cow::Borrowed(request), control.copied()))
         .collect();
     while let Some((entity, mut request, control)) = pending.pop_front() {
-        if let Some(resolved) = resolve_alias(&game, &request.alias) {
-            request.alias = resolved.to_owned();
+        if let Some(resolved) = resolve_alias(&game, &request.alias)
+            && request.alias != resolved
+        {
+            request.to_mut().alias = resolved.to_owned();
         }
         if **state == GameState::GameOver && request.alias != "mus_zombie_game_over" {
             commands.entity(entity).try_despawn();
@@ -1391,7 +1394,7 @@ fn play(
             && native.sound.is_none()
             && let Some(secondary) = &native.secondary
         {
-            request.alias.clone_from(secondary);
+            request.to_mut().alias.clone_from(secondary);
             pending.push_front((entity, request, control));
             continue;
         }
@@ -1404,11 +1407,11 @@ fn play(
             }
             pending.push_back((
                 child,
-                SoundRequest {
+                Cow::Owned(SoundRequest {
                     alias: secondary.clone(),
                     source: request.source,
                     looping: false,
-                },
+                }),
                 control,
             ));
         }
@@ -1593,7 +1596,9 @@ fn play(
             PendingRoom(server.load(sound.path.clone())),
         ));
         lifetimes.0.insert(entity, false);
-        mixer.native_played.insert((request.alias, native_index));
+        if native.never_play_twice {
+            mixer.native_played.insert((request.alias.clone(), native_index));
+        }
         native_voices.push(NativeVoice {
             entity,
             alias: alias_name,
