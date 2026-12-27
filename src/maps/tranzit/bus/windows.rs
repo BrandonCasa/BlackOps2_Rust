@@ -282,25 +282,26 @@ fn animate(
             BoardState::Opening(age) => (piece.pull, age),
             BoardState::Closing(age) => (piece.close, age),
             BoardState::Missing => {
-                *visibility = Visibility::Hidden;
+                visibility.set_if_neq(Visibility::Hidden);
                 continue;
             }
             _ => (piece.close, game.content.animations[piece.close].seconds),
         };
         let track = &game.content.animations[clip];
-        *visibility = if clips.sample(
+        let ready = clips.sample(
             &track.path,
             age,
             false,
             &mut player,
             &mut graph,
             &mut assets,
-        ) {
+        );
+        visibility.set_if_neq(if ready {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
-        *pose = sample(opening.bind, track, age);
+        });
+        pose.set_if_neq(sample(opening.bind, track, age));
     }
 }
 

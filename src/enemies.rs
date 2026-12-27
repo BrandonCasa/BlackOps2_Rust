@@ -1283,7 +1283,7 @@ pub(crate) fn lifecycle(
     let mut previous_body = None;
     for (
         entity,
-        mut zombie,
+        zombie,
         mut transform,
         shape,
         vitality,
@@ -1350,6 +1350,7 @@ pub(crate) fn lifecycle(
             pending_landings.reserve(shape, point);
             Some(point)
         };
+        let zombie = zombie.into_inner();
         if let Some(anchor) = zombie.spawn_anchor.as_mut() {
             anchor.elapsed += dt;
             *transform = anchor.sample();
@@ -1476,6 +1477,12 @@ pub(crate) fn lifecycle(
                 continue;
             }
         }
+        if zombie.barrier_action.is_some() || zombie.tear.is_some() {
+            zombie.motion_clip = zombie
+                .traversal_clip
+                .as_deref()
+                .and_then(|name| zombie.named_clip_index(enemy, &definition, name));
+        }
         if let Some(action) = zombie.barrier_action.as_ref() {
             let Some(window) = definition
                 .content
@@ -1504,7 +1511,7 @@ pub(crate) fn lifecycle(
             let enter = action.enter;
             let origin = action.origin;
             let seconds = action.clip.seconds;
-            let hits = action.clip.hits.clone();
+            let hits = &action.clip.hits;
             while zombie.next_hit < hits.len() && elapsed >= hits[zombie.next_hit] {
                 zombie.next_hit += 1;
                 if reach
@@ -1599,13 +1606,13 @@ pub(crate) fn lifecycle(
                 zombie.elapsed = 0.;
                 zombie.traversal_clip = Some(next.tear_clip.clone());
             } else if tear.pulling {
-                let post = (tear.barrier.clone(), tear.slot);
-                let finished = zombie.elapsed >= board.tear_seconds;
+                let post = (zombie.elapsed >= board.tear_seconds)
+                    .then(|| (tear.barrier.clone(), tear.slot));
                 if !tear.destroyed && zombie.elapsed >= board.destroy_seconds {
                     barriers.destroy(&tear.barrier, tear.board, entity);
                     zombie.tear.as_mut().unwrap().destroyed = true;
                 }
-                if finished {
+                if let Some(post) = post {
                     zombie.barrier_post = Some(post);
                     zombie.tear = None;
                     zombie.traversal_clip = None;
@@ -1625,12 +1632,10 @@ pub(crate) fn lifecycle(
                 continue;
             };
             transform.translation = motion.position(profile, zombie.elapsed);
-            if let Some(root) = definition
-                .content
-                .animations
-                .iter()
-                .find(|clip| clip.id == profile.animation)
-                .and_then(|clip| clip.root_motion.as_ref())
+            zombie.motion_clip = zombie.clip_index(&definition, |clip| clip.id == profile.animation);
+            if let Some(root) = zombie
+                .motion_clip
+                .and_then(|i| definition.content.animations[i].root_motion.as_ref())
             {
                 transform.rotation = motion.rotation
                     * Quat::from_array(root.rotation_at(zombie.elapsed.min(profile.seconds)))

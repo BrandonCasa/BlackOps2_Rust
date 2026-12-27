@@ -1048,10 +1048,9 @@ fn animate(
             continue;
         };
         if state == BoardState::Missing {
-            *visibility = Visibility::Hidden;
+            visibility.set_if_neq(Visibility::Hidden);
             continue;
         }
-        *visibility = Visibility::Inherited;
         let board = &d.boards[visual.index];
         let (elapsed, clip) = match state {
             BoardState::Opening(age) => (age, 1),
@@ -1059,25 +1058,28 @@ fn animate(
             _ => (board.repair_seconds, 0),
         };
         let animation = &definition.content.animations[visual.clips[clip]];
-        if !clips.sample(
+        let ready = clips.sample(
             &animation.path,
             elapsed,
             false,
             &mut player,
             &mut graph,
             &mut assets,
-        ) {
-            *visibility = Visibility::Hidden;
-        }
+        );
+        visibility.set_if_neq(if ready {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
         let root = animation
             .root_motion
             .as_ref()
             .expect("Required source board root motion");
         let seconds = elapsed.clamp(0., root.seconds);
-        *pose = visual.base.mul_transform(
+        pose.set_if_neq(visual.base.mul_transform(
             Transform::from_translation(Vec3::from_array(root.translation_at(seconds)))
                 .with_rotation(Quat::from_array(root.rotation_at(seconds))),
-        );
+        ));
     }
 }
 
