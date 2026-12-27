@@ -25,6 +25,7 @@ use std::collections::BTreeMap;
 
 mod awards;
 mod ghosts;
+pub(crate) use ghosts::spawn_ghost;
 mod layout;
 mod paralyzer;
 mod quest;

@@ -13,14 +13,15 @@ mod power;
 mod profile;
 mod retrieval;
 pub(crate) mod walls;
-pub(crate) use buried::BuriedVision;
+pub(crate) use buried::{BuriedVision, spawn_ghost};
+pub(crate) use dierise::spawn_leaper;
 pub(crate) use dierise::whos_who::{WhosWhoTransition, WhosWhoVision, has_whos_who};
 pub(crate) use profile::{Profile, Side};
 mod tranzit;
 pub(crate) use assembly::{Assembly, Part, Recipe};
 pub(crate) use tranzit::{
     Blackout, BoardingBus, BusAscent, DenizenAttack, DenizenHands, DenizenHint, Electrified, Jet,
-    Lava, LavaBurn, ReactorGrade,
+    Lava, LavaBurn, ReactorGrade, spawn_denizen,
 };
 
 use crate::{

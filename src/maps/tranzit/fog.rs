@@ -15,6 +15,7 @@ mod view;
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<LampMode>()
+        .add_observer(detach)
         .add_systems(
             OnEnter(GameState::StartingSession),
             (
@@ -589,7 +590,26 @@ fn spawn(
     let facing = point - near;
     let start = Transform::from_translation(near)
         .with_rotation(Quat::from_rotation_y((-facing.z).atan2(facing.x)));
-    let id = prop(&mut commands, &game, &server, "c_zom_screecher_fb", start);
+    spawn_denizen(
+        &mut commands,
+        &game,
+        &server,
+        start,
+        game.rounds.health(session.round),
+        point,
+    );
+}
+
+pub(crate) fn spawn_denizen(
+    commands: &mut Commands,
+    game: &GameDefinition,
+    server: &AssetServer,
+    start: Transform,
+    health: u32,
+    goal: Vec3,
+) -> Entity {
+    let near = start.translation;
+    let id = prop(commands, game, server, "c_zom_screecher_fb", start);
     let shape = Collider::compound(vec![(
         Vec3::Y * 12. * INCH,
         Quat::IDENTITY,
@@ -603,22 +623,41 @@ fn spawn(
             phase: Phase::Rise,
             age: 0.,
             home: near,
-            health: game.rounds.health(session.round),
+            health,
             sound: None,
             scratch: 0.5,
             loss: 0,
             wait: 0.,
-            goal: point,
+            goal,
         },
     ));
     for effect in [
         "maps/zombie/fx_zmb_screech_hand_dirt_burst",
         "maps/zombie/fx_zmb_screech_body_dirt_billowing",
     ] {
-        native_fx::emit(&mut commands, effect, start);
+        native_fx::emit(commands, effect, start);
     }
-    sound(&mut commands, "zmb_screecher_emerge", near);
-    sound(&mut commands, "zmb_vocals_screecher_spawn", near);
+    sound(commands, "zmb_screecher_emerge", near);
+    sound(commands, "zmb_vocals_screecher_spawn", near);
+    id
+}
+
+fn detach(
+    event: On<Despawn<Denizen>>,
+    mut commands: Commands,
+    actors: Query<&Denizen>,
+    players: Query<Entity, With<DenizenAttack>>,
+) {
+    if let Ok(actor) = actors.get(event.entity) {
+        if let Some(sound) = actor.sound {
+            commands.entity(sound).try_despawn();
+        }
+        if matches!(actor.phase, Phase::Attack)
+            && let Ok(owner) = players.single()
+        {
+            commands.entity(owner).try_remove::<DenizenAttack>();
+        }
+    }
 }
 
 fn restrict(mut input: ResMut<GameInput>, players: Query<(), (With<Player>, With<DenizenAttack>)>) {
@@ -651,6 +690,7 @@ fn denizens(
         &mut Transform,
         &mut ScriptAnimation,
         &mut Visibility,
+        Has<crate::cheats::SandboxSpawn>,
     )>,
     buses: Query<&Transform, (With<bus::Bus>, Without<Denizen>)>,
     game: Res<GameDefinition>,
@@ -674,10 +714,9 @@ fn denizens(
         .iter()
         .find(|l| l.powered && l.near(foot))
         .map(|l| l.index);
-    let safe = on.0
+    let protected = on.0
         || light.is_some()
         || health.state() != LifeState::Standing
-        || in_any(&fog.safe, body.translation)
         || buses
             .single()
             .is_ok_and(|b| b.translation.distance_squared(foot) < (250. * INCH).powi(2));
@@ -685,8 +724,10 @@ fn denizens(
     let forward = facing * Quat::from_rotation_x(player.pitch) * Vec3::NEG_Z;
     let anchor = Transform::from_translation(foot)
         .with_rotation(facing * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
-    let mut occupied = actors.iter().any(|(_, d, _, _, _)| d.attacking());
-    for (id, mut actor, mut pose, mut anim, mut visible) in &mut actors {
+    let sheltered = in_any(&fog.safe, body.translation);
+    let mut occupied = actors.iter().any(|(_, d, ..)| d.attacking());
+    for (id, mut actor, mut pose, mut anim, mut visible, sandbox) in &mut actors {
+        let safe = protected || !sandbox && sheltered;
         actor.age += dt;
         let point = pose.translation;
         let age = actor.age;
@@ -735,7 +776,7 @@ fn denizens(
                             SoundSource::attached(id),
                         ));
                     }
-                    if safe || !fog.outside || occupied {
+                    if safe || !sandbox && !fog.outside || occupied {
                         if safe && !occupied {
                             fog.vox(&mut commands, &mut session, owner, "flee");
                         }

@@ -18,6 +18,7 @@ use avian3d::prelude::Collider;
 mod awards;
 mod hazards;
 mod leapers;
+pub(crate) use leapers::spawn_leaper;
 mod sliquifier;
 mod tower;
 pub(crate) mod whos_who;

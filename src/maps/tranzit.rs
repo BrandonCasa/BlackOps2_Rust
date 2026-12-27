@@ -22,6 +22,7 @@ mod bus;
 mod dialogue;
 mod doors;
 mod fog;
+pub(crate) use fog::spawn_denizen;
 mod inert;
 mod jet;
 mod tower;

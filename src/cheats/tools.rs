@@ -373,41 +373,63 @@ fn spawn(
                         .health(world.resource::<crate::gameplay::Session>().round)
                 }
                 .max(1);
-                let entity = if id == "enemy.panzer" {
-                    let entity = crate::panzer::spawn(
-                        &mut world.commands(),
-                        feet,
-                        health,
-                        false,
-                        crate::panzer::PanzerPhase::Pursuit,
-                        Quat::from_rotation_y(yaw),
-                    );
-                    world
-                        .commands()
-                        .entity(entity)
-                        .remove::<(crate::rounds::PopulationKind, ColliderDisabled)>();
-                    entity
-                } else {
-                    let center = feet + crate::enemies::body_center(enemy, false);
-                    world
-                        .spawn((
-                            crate::enemies::Zombie::new(
-                                center,
-                                enemy.id.clone(),
-                                crate::rounds::Gait::Run,
-                            ),
-                            crate::enemies::body_shape(enemy, false),
-                            crate::life::Vitality::ordinary_actor(health, health)
-                                .expect("positive sandbox health"),
-                            SessionEntity,
-                            Visibility::Inherited,
-                            Transform::from_translation(center)
-                                .with_rotation(Quat::from_rotation_y(yaw)),
-                            Name::new(label.clone()),
-                        ))
-                        .id()
+                let pose =
+                    Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(yaw));
+                let entity = match id.as_str() {
+                    "enemy.screecher" => {
+                        let goal = world
+                            .query_filtered::<&Transform, With<Player>>()
+                            .single(world)
+                            .map_err(|_| "Denizen needs a player")?
+                            .translation;
+                        crate::maps::spawn_denizen(
+                            &mut world.commands(),
+                            &game,
+                            &server,
+                            pose,
+                            health,
+                            goal,
+                        )
+                    }
+                    "enemy.ghost" => crate::maps::spawn_ghost(world, &game, pose),
+                    "enemy.leaper" => crate::maps::spawn_leaper(world, enemy, pose),
+                    "enemy.panzer" => {
+                        let entity = crate::panzer::spawn(
+                            &mut world.commands(),
+                            feet,
+                            health,
+                            false,
+                            crate::panzer::PanzerPhase::Pursuit,
+                            pose.rotation,
+                        );
+                        world.commands().entity(entity).remove::<ColliderDisabled>();
+                        entity
+                    }
+                    _ => {
+                        let center = feet + crate::enemies::body_center(enemy, false);
+                        world
+                            .spawn((
+                                crate::enemies::Zombie::new(
+                                    center,
+                                    enemy.id.clone(),
+                                    crate::rounds::Gait::Run,
+                                ),
+                                crate::enemies::body_shape(enemy, false),
+                                crate::life::Vitality::ordinary_actor(health, health)
+                                    .expect("positive sandbox health"),
+                                SessionEntity,
+                                Visibility::Inherited,
+                                Transform::from_translation(center).with_rotation(pose.rotation),
+                                Name::new(label.clone()),
+                            ))
+                            .id()
+                    }
                 };
-                world.commands().entity(entity).insert(SandboxSpawn);
+                world
+                    .commands()
+                    .entity(entity)
+                    .remove::<crate::rounds::PopulationKind>()
+                    .insert(SandboxSpawn);
                 Ok(entity)
             }
             Spawn::Powerup(id) => {

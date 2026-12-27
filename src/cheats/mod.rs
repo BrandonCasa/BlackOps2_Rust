@@ -1,6 +1,7 @@
 mod menu;
 pub(crate) mod physics;
 mod tools;
+pub(crate) use tools::SandboxSpawn;
 mod visuals;
 
 use crate::{GameState, gameplay::GameStep, player::Player};
