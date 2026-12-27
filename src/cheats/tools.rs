@@ -274,7 +274,18 @@ pub(super) fn sightline(player: &Player, pose: &Transform) -> Option<(Vec3, Dir3
     Some((origin, direction))
 }
 
-fn operate(world: &mut World, mut spatial: Local<SystemState<SpatialQuery>>) {
+fn operate(
+    world: &mut World,
+    mut spatial: Local<SystemState<SpatialQuery>>,
+    mut portals: Local<QueryState<(), With<crate::portals::Transit>>>,
+) {
+    // Portal entry can follow input collection in the same tick. Release
+    // the grip before the next physics step targets the transition room.
+    if !portals.query(world).is_empty() {
+        *world.resource_mut::<GunInput>() = default();
+        physics::release(world);
+        return;
+    }
     let gun = world.resource::<Cheats>().gun;
     let (fire, held, secondary, wheel) = {
         let mut input = world.resource_mut::<GunInput>();

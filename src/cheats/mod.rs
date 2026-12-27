@@ -142,8 +142,14 @@ fn fly(
     mut input: ResMut<crate::input::GameInput>,
     controls: Res<crate::input::Actions>,
     mut actions: ResMut<crate::player::TickActions>,
+    portals: Query<(), With<crate::portals::Transit>>,
     mut players: Query<(&mut Player, &mut Transform, &crate::life::Vitality)>,
 ) {
+    if !portals.is_empty() {
+        input.clear();
+        *actions = default();
+        return;
+    }
     let Ok((mut player, mut pose, life)) = players.single_mut() else {
         return;
     };
