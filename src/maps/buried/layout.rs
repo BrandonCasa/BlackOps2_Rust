@@ -20,6 +20,9 @@ impl bevy::app::Plugin for Plugin {
                     (ambient, (bookcases, wobble).chain(), hedges)
                         .in_set(GameStep::Movement)
                         .before(crate::movement::platforms::SyncPlatforms),
+                    chute
+                        .in_set(GameStep::Movement)
+                        .before(crate::player::move_player),
                     (breakables, fountains).chain().in_set(GameStep::Rewards),
                 )
                     .run_if(in_state(GameState::Playing)),
@@ -121,6 +124,8 @@ fn ambient(
 #[derive(Resource, Default)]
 pub(super) struct Layout {
     catwalk: Option<Volume>,
+    chute: Option<Volume>,
+    slide_sound: Option<Entity>,
     shaking: Option<f32>,
     pub(super) fallen: bool,
     pub(super) breaches: u8,
@@ -232,6 +237,7 @@ fn setup(
     }
     *layout = Layout {
         catwalk: Some(Volume::new(game.site("start_platform_trig"))),
+        chute: Some(Volume::new(game.site("sndSlide"))),
         maze: Maze {
             inside: Some(Volume::new(game.site("maze_player_volume"))),
             seen: Some(Volume::new(game.site("maze_player_can_see_volume"))),
@@ -497,6 +503,39 @@ fn bookcases(
             },
             pose.translation,
         );
+    }
+}
+
+fn chute(
+    mut commands: Commands,
+    mut layout: ResMut<Layout>,
+    mut players: Query<
+        (
+            Entity,
+            &Transform,
+            &Collider,
+            &mut crate::environment::TerrainMotion,
+        ),
+        With<Player>,
+    >,
+) {
+    let (Some(chute), Ok((id, pose, body, mut terrain))) = (&layout.chute, players.single_mut())
+    else {
+        return;
+    };
+    let inside = chute.touches(pose, body);
+    if inside == terrain.cushioned {
+        return;
+    }
+    terrain.cushioned = inside;
+    terrain.slick = inside;
+    let source = SoundSource::attached(id);
+    if inside {
+        audio::emit(&mut commands, "zmb_slide_start", source);
+        layout.slide_sound = Some(audio::emit_loop(&mut commands, "zmb_slide_loop", source));
+    } else if let Some(sound) = layout.slide_sound.take() {
+        audio::fade_out(&mut commands, sound, 0.1);
+        audio::emit(&mut commands, "zmb_slide_end", source);
     }
 }
 

@@ -546,11 +546,14 @@ pub(crate) fn move_player(
         });
     // Floor resolution can leave a small upward velocity on impact.
     player.grounded = ground_normal.is_some() && (player.velocity.y <= 1e-3 || !mobility.airborne);
-    let surface_flags = support
+    let mut surface_flags = support
         .map(|hit| hit.entity)
         .or_else(|| ground.map(|hit| hit.entity))
         .and_then(|entity| surfaces.get(entity).ok())
         .map_or(0, |surface| surface.0);
+    if terrain.cushioned {
+        surface_flags |= 1;
+    }
     let slick = terrain.slick || surface_flags & 2 != 0;
     let feet = transform.translation - Vec3::Y * player.height * 0.5;
     if mobility.airborne && player.grounded && !launch_dive {
