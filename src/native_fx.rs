@@ -747,7 +747,7 @@ fn spawn(
                 pose.rotation *= if e.kind == 7 && e.rotation_axis == 0xe000_0000 {
                     // Source Z maps to engine Y.
                     Quat::from_rotation_y(angles[2])
-                } else if e.kind == 2 {
+                } else if matches!(e.kind, 1 | 2) {
                     oriented_rotation(angles)
                 } else {
                     Quat::from_euler(EulerRot::YXZ, -angles[1], angles[0], -angles[2])
@@ -1573,13 +1573,13 @@ fn animate(
         } else if e.kind == 6 {
             pose.rotation = initial.rotation
                 * Quat::from_euler(EulerRot::YXZ, -angular[1], angular[0], -angular[2]);
-        } else if e.kind == 2 {
-            // Sprite normals use source +X. Quads face +Z.
+        } else if matches!(e.kind, 1 | 2) {
+            // Both oriented and rotated sprites face source +X. Our quads face +Z.
             pose.rotation = initial.rotation
                 * oriented_rotation(angular)
                 * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
                 * Quat::from_rotation_z(rotation);
-        } else if matches!(e.kind, 1 | 7) {
+        } else if e.kind == 7 {
             pose.rotation = initial.rotation
                 * Quat::from_euler(
                     EulerRot::YXZ,
