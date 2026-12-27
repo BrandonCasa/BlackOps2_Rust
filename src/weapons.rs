@@ -502,6 +502,29 @@ pub struct WeaponIntent {
 }
 
 #[test]
+fn stowing_a_weapon_releases_aim_and_attack_inputs_but_keeps_the_cooldown() {
+    let mut gun = WeaponInventory {
+        ads: 1.,
+        ads_requested: true,
+        charge_level: 2,
+        burst: 3,
+        cooldown: 0.15,
+        pending: WeaponIntent {
+            pressed: true,
+            secondary_pressed: true,
+            ..default()
+        },
+        ..default()
+    };
+    gun.stow();
+    assert_eq!(gun.ads, 0.);
+    assert!(!gun.native_ads_requested());
+    assert_eq!((gun.charge_level, gun.burst), (0, 0));
+    assert!(!gun.pending.pressed && !gun.pending.secondary_pressed);
+    assert_eq!(gun.cooldown, 0.15);
+}
+
+#[test]
 fn ads_reaches_aimed_spread_and_returns_to_hip_on_the_authored_ticks() {
     #[derive(serde::Deserialize)]
     struct Catalog {
@@ -1761,6 +1784,16 @@ impl WeaponInventory {
                 hand.cooldown = cooldown;
             }
         }
+    }
+    pub(crate) fn stow(&mut self) {
+        self.suspend();
+        self.cancel_charge();
+        self.pending = default();
+        self.burst = 0;
+        self.shots_in_run = 0;
+        self.ads = 0.;
+        self.ads_requested = false;
+        self.ads_leaving = false;
     }
     pub(crate) fn restore_offhand(&mut self, seconds: f32) {
         self.cancel_action();

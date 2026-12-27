@@ -132,8 +132,25 @@ pub(crate) fn enemies_active(cheats: Option<Res<Cheats>>) -> bool {
 pub(crate) fn rounds_active(cheats: Option<Res<Cheats>>) -> bool {
     !cheats.is_some_and(|c| c.freeze_rounds)
 }
-pub(crate) fn weapon_equipped(cheats: Option<Res<Cheats>>) -> bool {
-    cheats.is_none_or(|c| c.gun == Gun::Weapon)
+type ForcedMotion = Or<(
+    With<crate::portals::Transit>,
+    With<crate::robots::RobotTransit>,
+    With<crate::robots::StompReaction>,
+    With<crate::tank::TankRescue>,
+    With<crate::maps::WhosWhoTransition>,
+)>;
+type ForcedHands = Or<(
+    ForcedMotion,
+    With<crate::maps::DenizenAttack>,
+    With<crate::maps::DenizenHands>,
+)>;
+
+pub(crate) fn weapon_equipped(
+    cheats: Option<Res<Cheats>>,
+    attacks: Query<(), With<crate::maps::DenizenAttack>>,
+) -> bool {
+    // Denizen removal uses the normal weapon's timed melee strike.
+    cheats.is_none_or(|c| c.gun == Gun::Weapon) || !attacks.is_empty()
 }
 
 fn fly(
@@ -142,10 +159,10 @@ fn fly(
     mut input: ResMut<crate::input::GameInput>,
     controls: Res<crate::input::Actions>,
     mut actions: ResMut<crate::player::TickActions>,
-    portals: Query<(), With<crate::portals::Transit>>,
+    forced: Query<(), ForcedMotion>,
     mut players: Query<(&mut Player, &mut Transform, &crate::life::Vitality)>,
 ) {
-    if !portals.is_empty() {
+    if !forced.is_empty() {
         input.clear();
         *actions = default();
         return;

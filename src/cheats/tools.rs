@@ -124,6 +124,7 @@ fn equipped(cheats: Res<Cheats>, physics: Res<physics::PhysicsGun>) -> bool {
 }
 
 fn select_gun(
+    hands: Query<(), super::ForcedHands>,
     mut cheats: ResMut<Cheats>,
     state: Res<State<GameState>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -131,6 +132,7 @@ fn select_gun(
     mut game: ResMut<crate::input::GameInput>,
     mut controls: ResMut<crate::input::Actions>,
     mut trigger: ResMut<GunInput>,
+    mut inventories: Query<&mut crate::weapons::WeaponInventory, With<Player>>,
 ) {
     // Focus loss requests pause in Update, after the next fixed tick may already run.
     if **state != GameState::Playing
@@ -149,9 +151,19 @@ fn select_gun(
     if keys.just_pressed(KeyCode::F4) {
         cheats.equip(Gun::Weapon);
     }
+    if !hands.is_empty() {
+        *trigger = default();
+        return;
+    }
     // Several render frames can share a fixed tick. Drop the old gun's
     // queued presses before collect reads any fresh clicks for the new one.
     if cheats.gun != trigger.gun {
+        // Tool mode suspends weapon ticks, including the usual ADS release.
+        if cheats.gun != Gun::Weapon
+            && let Ok(mut inventory) = inventories.single_mut()
+        {
+            inventory.stow();
+        }
         *trigger = GunInput {
             gun: cheats.gun,
             ..default()
@@ -302,6 +314,40 @@ fn switching_guns_between_ticks_retires_old_clicks_but_accepts_fresh_fire_and_ai
 }
 
 #[test]
+fn a_denizen_leaves_melee_available_and_does_not_replay_a_held_undo() {
+    use crate::input::GameInput;
+    use bevy::input::{ButtonState, mouse::MouseButtonInput};
+
+    let (mut app, window) = gun_input_app();
+    let world = app.world_mut();
+    let item = world.spawn_empty().id();
+    world.insert_resource(SpawnHistory(vec![item]));
+    let rider = world
+        .spawn(crate::maps::DenizenAttack {
+            struck: false,
+            scratch: 0,
+            flash: 0.,
+            progress: 0,
+        })
+        .id();
+    world.resource_mut::<GameInput>().melee = true;
+    world.write_message(MouseButtonInput {
+        button: MouseButton::Right,
+        state: ButtonState::Pressed,
+        window,
+    });
+    world.run_schedule(PreUpdate);
+    assert!(world.resource::<GameInput>().melee);
+    world.run_schedule(FixedLast);
+    world.despawn(rider);
+    world.run_schedule(PreUpdate);
+    world.run_schedule(FixedLast);
+    assert!(world.get_entity(item).is_ok());
+    assert!(world.resource::<GunInput>().gun == Gun::Tool);
+    assert!(!world.resource::<GameInput>().melee);
+}
+
+#[test]
 fn one_tool_press_across_two_frames_undoes_once_and_does_not_aim_the_weapon() {
     use crate::input::GameInput;
     use bevy::input::{ButtonState, mouse::MouseButtonInput};
@@ -350,11 +396,10 @@ pub(super) fn sightline(player: &Player, pose: &Transform) -> Option<(Vec3, Dir3
 fn operate(
     world: &mut World,
     mut spatial: Local<SystemState<SpatialQuery>>,
-    mut portals: Local<QueryState<(), With<crate::portals::Transit>>>,
+    mut hands: Local<QueryState<(), super::ForcedHands>>,
 ) {
-    // Portal entry can follow input collection in the same tick. Release
-    // the grip before the next physics step targets the transition room.
-    if !portals.query(world).is_empty() {
+    // A scripted action can take over after input collection in this tick.
+    if !hands.query(world).is_empty() {
         *world.resource_mut::<GunInput>() = default();
         physics::release(world);
         return;

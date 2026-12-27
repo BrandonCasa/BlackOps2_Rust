@@ -258,16 +258,18 @@ pub(crate) fn combat(
                 | "weapon.jetgun_upgraded_zm"
         )
     });
+    // Dual-wield fire reads the raw aim binding even with a Denizen latched.
+    let block_fire = scripted_fire || denizens.contains(entity);
     let emissions = inventory.tick(
         dt,
         WeaponIntent {
             suspended,
             sprint: actions.sprint,
-            pressed: !scripted_fire && actions.fire,
-            held: !scripted_fire && actions.fire_held,
-            secondary_pressed: !scripted_fire && actions.secondary_fire,
-            secondary_held: !scripted_fire && actions.secondary_fire_held,
-            reload: !scripted_fire && actions.reload,
+            pressed: !block_fire && actions.fire,
+            held: !block_fire && actions.fire_held,
+            secondary_pressed: !block_fire && actions.secondary_fire,
+            secondary_held: !block_fire && actions.secondary_fire_held,
+            reload: !block_fire && actions.reload,
             melee: actions.melee,
             cycle: actions.cycle_weapon,
             slot: actions.weapon_slot,
