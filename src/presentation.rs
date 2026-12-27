@@ -1485,14 +1485,18 @@ fn animate(
         }
         let finishing_shot =
             selected.is_none() && shot_seek.is_some() && signal == WeaponSignal::Idle;
-        let changed = (rig.sequence != Some(sequence) && !finishing_shot)
+        let changed = (selected.is_none() && rig.sequence != Some(sequence) && !finishing_shot)
             || rig.playback != Some(action)
             || rig.phase != selected.as_ref().map(|s| s.action);
-        let timing = holding_throwable
-            .then_some((1., 0.))
-            .or_else(|| selected.as_ref().and_then(|s| s.timing))
-            .or_else(|| inventory.hand_reload_timing(rig.left))
-            .or_else(|| inventory.presentation_timing(weapon, melee.unwrap_or(weapon)));
+        let timing = if holding_throwable {
+            Some((1., 0.))
+        } else if let Some(selection) = &selected {
+            selection.timing
+        } else {
+            inventory
+                .hand_reload_timing(rig.left)
+                .or_else(|| inventory.presentation_timing(weapon, melee.unwrap_or(weapon)))
+        };
         let animations = &definition.content.animations;
         rig.source_index = clip.and_then(|id| source_index(animations, id, rig.source_index));
         let source_animation = rig.source_index.map(|index| &animations[index]);

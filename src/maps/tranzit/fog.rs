@@ -5,9 +5,8 @@ use crate::{
     input::GameInput,
     life::{LifeState, Vitality},
     navigation::Navigation,
-    player::TickActions,
     powerups::PowerupEffects,
-    weapons::{WeaponAction, WeaponInventory},
+    weapons::WeaponInventory,
 };
 use avian3d::prelude::SpatialQuery;
 use std::collections::BTreeMap;
@@ -434,7 +433,6 @@ pub(super) struct Denizen {
     goal: Vec3,
     scratch: f32,
     loss: u8,
-    swinging: bool,
 }
 impl Denizen {
     fn change(&mut self, phase: Phase) {
@@ -609,7 +607,6 @@ fn spawn(
             sound: None,
             scratch: 0.5,
             loss: 0,
-            swinging: false,
             wait: 0.,
             goal: point,
         },
@@ -854,6 +851,7 @@ fn denizens(
                     actor.change(Phase::Attack);
                     commands.entity(id).insert(ColliderDisabled);
                     commands.entity(owner).insert(DenizenAttack {
+                        struck: false,
                         scratch: 0,
                         flash: 0.,
                         progress: 0,
@@ -977,7 +975,6 @@ fn score(
     mut players: Query<(Entity, &WeaponInventory, Option<&mut DenizenAttack>), With<Player>>,
     effects: Res<PowerupEffects>,
     game: Res<GameDefinition>,
-    actions: Res<TickActions>,
     mut emp: MessageReader<EmpPulse>,
     mut session: ResMut<Session>,
 ) {
@@ -1007,35 +1004,34 @@ fn score(
         }
     }
     let Some(ref mut mark) = claw else { return };
+    if !std::mem::take(&mut mark.struck) {
+        return;
+    }
     for (id, mut d, pose) in &mut actors {
         if !matches!(d.phase, Phase::Attack) {
             continue;
         }
-        let swing = matches!(inventory.action, WeaponAction::Melee { .. });
-        if swing && !d.swinging && actions.melee {
-            let points = match inventory
-                .melee_definition(&game.content.weapons)
-                .map(|w| w.id.0.as_str())
-            {
-                Some("weapon.tazer_knuckles_zm") => 15,
-                Some("weapon.bowie_knife_zm") => 10,
-                _ => 6,
-            };
-            let previous = d.loss;
-            d.loss = previous.saturating_sub(points);
-            if d.loss == 0 {
-                mark.progress += points + if previous > 0 { points - previous } else { 0 };
-            }
-            sound(&mut commands, "zmb_vocals_screecher_pain", pose.translation);
-            if mark.progress >= 30 || effects.insta_kill > 0. {
-                fog.escaped += 1;
-                fog.vox(&mut commands, &mut session, owner, "kill");
-                d.kill(&mut commands, pose, id, owner, &mut fog);
-            } else {
-                fog.vox(&mut commands, &mut session, owner, "cut");
-            }
+        let points = match inventory
+            .melee_definition(&game.content.weapons)
+            .map(|w| w.id.0.as_str())
+        {
+            Some("weapon.tazer_knuckles_zm") => 15,
+            Some("weapon.bowie_knife_zm") => 10,
+            _ => 6,
+        };
+        let previous = d.loss;
+        d.loss = previous.saturating_sub(points);
+        if d.loss == 0 {
+            mark.progress += points + if previous > 0 { points - previous } else { 0 };
         }
-        d.swinging = swing;
+        sound(&mut commands, "zmb_vocals_screecher_pain", pose.translation);
+        if mark.progress >= 30 || effects.insta_kill > 0. {
+            fog.escaped += 1;
+            fog.vox(&mut commands, &mut session, owner, "kill");
+            d.kill(&mut commands, pose, id, owner, &mut fog);
+        } else {
+            fog.vox(&mut commands, &mut session, owner, "cut");
+        }
     }
 }
 

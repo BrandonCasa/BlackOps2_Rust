@@ -178,9 +178,10 @@ pub(crate) fn combat(
     mut hit_evidence: ResMut<crate::hit_regions::HitEvidence>,
     mut firing_evidence: ResMut<crate::perks::FiringEvidence>,
     mut reloads: MessageWriter<crate::perk_effects::ReloadEvent>,
-    (environmental, trigger_targets): (
+    (environmental, trigger_targets, mut denizens): (
         crate::environment::support::ShootableTargets,
         crate::environment::support::DamageTriggerTargets,
+        Query<&mut crate::maps::DenizenAttack>,
     ),
     surfaces: crate::hit_regions::PenetrationSurfaces,
     (mut environment_hits, mut ragdoll_hits): (
@@ -399,6 +400,10 @@ pub(crate) fn combat(
                 (false, weapon.damage, id, Some(index))
             }
             WeaponEmission::Melee => {
+                if let Ok(mut denizen) = denizens.get_mut(entity) {
+                    denizen.struck = true;
+                    continue;
+                }
                 let staff = inventory.melee_definition(&definition.content.weapons);
                 let id = staff.map_or_else(
                     || crate::origins::WeaponId("weapon.knife_zm".into()),

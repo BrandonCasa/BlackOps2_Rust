@@ -32,6 +32,7 @@ pub(crate) use world::{ReactorGrade, WorldState as Lava};
 
 #[derive(Component)]
 pub(crate) struct DenizenAttack {
+    pub struck: bool,
     pub scratch: u8,
     pub flash: f32,
     pub progress: u8,
