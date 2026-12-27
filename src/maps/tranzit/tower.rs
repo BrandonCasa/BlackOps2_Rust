@@ -419,10 +419,10 @@ fn advance(
     } else {
         LampMode::Normal
     };
-    fx.set(
-        416,
-        power.on && !t.maxis.trapped && t.complete != Some(Side::Maxis),
-    );
+    let lit = power.on && !t.maxis.trapped && t.complete != Some(Side::Maxis);
+    if fx.is_active(416) != lit {
+        fx.set(416, lit);
+    }
     t.wait -= dt;
     if t.wait <= 0.
         && let Some(line) = t.lines.pop_front()

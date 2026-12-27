@@ -531,28 +531,31 @@ fn overlapping_contacts(
     triggers: Query<&TriggerState, Without<ColliderDisabled>>,
 ) -> Vec<CollectedContact> {
     let mut contacts = Vec::new();
+    let filter = SpatialQueryFilter::from_mask(TRIGGER_LAYER);
     for (activator, pose, shape, actor, mode) in &actors {
-        for trigger in spatial.shape_intersections(
+        spatial.shape_intersections_callback(
             shape,
             pose.translation,
             pose.rotation,
-            &SpatialQueryFilter::from_mask(TRIGGER_LAYER).with_excluded_entities([activator]),
-        ) {
-            let Ok(state) = triggers.get(trigger) else {
-                continue;
-            };
-            if state.accepts_contact(actor, mode.map(|mode| mode.0)) {
-                contacts.push(CollectedContact {
-                    pending: PendingTrigger {
-                        trigger,
-                        activator,
-                        delete: false,
-                    },
-                    automatic: state.automatic,
-                    delete_at_resume: state.delete_on_activation,
-                });
-            }
-        }
+            &filter,
+            |trigger| {
+                if trigger != activator
+                    && let Ok(state) = triggers.get(trigger)
+                    && state.accepts_contact(actor, mode.map(|mode| mode.0))
+                {
+                    contacts.push(CollectedContact {
+                        pending: PendingTrigger {
+                            trigger,
+                            activator,
+                            delete: false,
+                        },
+                        automatic: state.automatic,
+                        delete_at_resume: state.delete_on_activation,
+                    });
+                }
+                true
+            },
+        );
     }
     contacts
 }
@@ -602,9 +605,8 @@ const LOOK_RANGE: f32 = 15000. * 0.0254;
 fn first_look_target<'a>(
     origin: Vec3,
     direction: Dir3,
-    blockers: Option<f32>,
-    candidates: impl Iterator<Item = (Entity, &'a Collider, Transform, &'a TriggerState)>,
-) -> Option<Entity> {
+    candidates: impl Iterator<Item = (Entity, &'a Collider, &'a Transform, &'a TriggerState)>,
+) -> Option<(Entity, f32)> {
     let (entity, distance, look_at) = candidates
         .filter_map(|(entity, shape, pose, state)| {
             if !state.enabled || state.contents & LOOK_MASK == 0 {
@@ -622,7 +624,7 @@ fn first_look_target<'a>(
                 .map(|(distance, _)| (entity, distance, state.look_at))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))?;
-    (look_at && blockers.is_none_or(|blocker| distance <= blocker)).then_some(entity)
+    look_at.then_some((entity, distance))
 }
 
 fn look(
@@ -636,22 +638,18 @@ fn look(
         let direction =
             Dir3::new(Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.) * Vec3::NEG_Z)
                 .expect("Player view direction is invalid");
-        let blocker = spatial.cast_ray(
+        let Some((trigger, distance)) = first_look_target(eye, direction, triggers.iter()) else {
+            continue;
+        };
+        let blocker = spatial.cast_ray_predicate(
             eye,
             direction,
-            LOOK_RANGE,
+            distance,
             true,
-            &SpatialQueryFilter::from_mask(1u32 | super::brushes::BRUSH_LAYER)
-                .with_excluded_entities([activator]),
+            &SpatialQueryFilter::from_mask(1u32 | super::brushes::BRUSH_LAYER),
+            &|entity| entity != activator,
         );
-        if let Some(trigger) = first_look_target(
-            eye,
-            direction,
-            blocker.map(|blocker| blocker.distance),
-            triggers
-                .iter()
-                .map(|(entity, shape, pose, state)| (entity, shape, *pose, state)),
-        ) {
+        if blocker.is_none_or(|hit| distance <= hit.distance) {
             queue.push(trigger, activator);
         }
     }

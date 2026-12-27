@@ -22,7 +22,7 @@ pub(super) struct ActorEyes {
 }
 
 impl ActorEyes {
-    fn set(&mut self, enabled: bool, inputs: &mut CueParameters) {
+    fn set(&mut self, enabled: bool, mut inputs: Mut<CueParameters>) {
         if enabled == self.enabled {
             return;
         }
@@ -41,7 +41,7 @@ impl ActorEyes {
         alive: bool,
         headless: bool,
         panzer: bool,
-        inputs: &mut CueParameters,
+        inputs: Mut<CueParameters>,
     ) {
         let born = *self.born.get_or_insert(milliseconds);
         if !alive || headless {
@@ -100,6 +100,7 @@ pub(super) fn update(
             commands.entity(entity).remove::<ActorEyes>();
         }
     }
+    let milliseconds = clock.source_milliseconds(&time);
     for (zombie, vitality, wounds, panzer, mut eyes, mut inputs) in &mut actors {
         if zombie.is_added() {
             *eyes = ActorEyes::default();
@@ -107,7 +108,6 @@ pub(super) fn update(
             inputs.luminous_channel = Some((2, 1));
             inputs.script_vectors[2] = [0.; 4];
         }
-        let milliseconds = clock.source_milliseconds(&time);
         let rising = zombie
             .traversal
             .as_ref()
@@ -120,7 +120,7 @@ pub(super) fn update(
             vitality.state() == LifeState::ActorAlive,
             wounds.headless,
             panzer,
-            &mut inputs,
+            inputs,
         );
     }
 }
