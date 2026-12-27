@@ -568,7 +568,7 @@ fn spawn(
             emitter.elapsed += time.delta_secs();
             if emitter.elapsed >= retire_at && !occupied.contains(&entity) {
                 commands.entity(entity).despawn();
-            } else if viewmodel && let Ok(pose) = transforms.0.compute_global_transform(entity) {
+            } else if parented && let Ok(pose) = transforms.0.compute_global_transform(entity) {
                 emitter.previous = Some(pose.compute_transform());
             }
             continue;
@@ -1087,7 +1087,8 @@ fn spawn(
                 }
                 if e.follows_emitter() {
                     particle.initial.translation -= parent.translation;
-                    if viewmodel {
+                    // Keep socket-relative offsets and directions through turns.
+                    if parented {
                         let inverse = parent.rotation.inverse();
                         particle.initial.translation = inverse * particle.initial.translation;
                         particle.initial.rotation = inverse * particle.initial.rotation;
@@ -1097,7 +1098,7 @@ fn spawn(
                     {
                         let offset = particle.initial.translation;
                         particle.emitted_at = previous.translation
-                            + if viewmodel {
+                            + if parented {
                                 previous.rotation * offset
                             } else {
                                 offset
@@ -1369,7 +1370,7 @@ fn animate(
     emitters: Query<(
         &Emitter,
         Has<Stopped>,
-        Has<shooting::ViewmodelFx>,
+        Has<ChildOf>,
         Option<&shooting::MountedShot>,
     )>,
     cameras: Query<
@@ -1390,7 +1391,7 @@ fn animate(
     let exposure = view.map_or(1., |(_, scene)| scene.hdr_control0.x);
     let camera = view.map(|(pose, _)| *pose);
     for (entity, owner, mut p, mut transform, draw, bounds, light) in &mut particles {
-        let Ok((emitter, stopped, viewmodel, frame)) = emitters.get(owner.0) else {
+        let Ok((emitter, stopped, parented, frame)) = emitters.get(owner.0) else {
             commands.entity(entity).try_despawn();
             continue;
         };
@@ -1419,7 +1420,7 @@ fn animate(
                 frame.point(initial.translation)
             };
             initial.rotation = frame.rotation() * initial.rotation;
-        } else if viewmodel
+        } else if parented
             && e.follows_emitter()
             && let Some(parent) = emitter.previous
         {
