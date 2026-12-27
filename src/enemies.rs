@@ -865,7 +865,7 @@ struct TraversalMotion {
     rotation: Quat,
     profile: usize,
 }
-fn scaffold_in_use(
+fn landing_in_use(
     center: Vec3,
     radius: f32,
     climbing: &[Vec3],
@@ -890,9 +890,9 @@ fn a_scaffold_landing_stays_reserved_until_the_climb_ends() {
     let other = Entity::from_raw_u32(2).unwrap();
     let east = Vec3::new(11.5824, 9.20117, -1.2192);
     let radius = 0.381;
-    assert!(!scaffold_in_use(east, radius, &[], &[(actor, east)], actor));
-    assert!(scaffold_in_use(east, radius, &[], &[(other, east)], actor));
-    let in_use = |p, r| scaffold_in_use(p, r, &[east], &[], actor);
+    assert!(!landing_in_use(east, radius, &[], &[(actor, east)], actor));
+    assert!(landing_in_use(east, radius, &[], &[(other, east)], actor));
+    let in_use = |p, r| landing_in_use(p, r, &[east], &[], actor);
     assert!(in_use(east, radius));
     assert!(in_use(east + Vec3::new(0.71, 0., 0.69), radius));
     assert!(!in_use(east + Vec3::X * 0.8, radius));
@@ -901,6 +901,10 @@ fn a_scaffold_landing_stays_reserved_until_the_climb_ends() {
 }
 
 impl TraversalMotion {
+    fn single_file(&self) -> bool {
+        self.alias.starts_with("zm_scaffold_") || self.alias.starts_with("zm_dierise_gap")
+    }
+
     fn ground_endpoints(
         &mut self,
         launch: Vec3,
@@ -1257,14 +1261,14 @@ pub(crate) fn lifecycle(
     let targetable = health.state() == LifeState::Standing && effects.zombie_blood <= 0.;
     let dt = time.delta_secs();
     let mut positions = Vec::new();
-    let mut scaffolds = Vec::new();
+    let mut reserved_landings = Vec::new();
     for (entity, zombie, pose, _, vitality, ..) in &enemies {
         if vitality.state() != LifeState::ActorAlive || zombie.spawn_anchor.is_some() {
             continue;
         }
         if let Some(motion) = &zombie.traversal {
-            if motion.alias.starts_with("zm_scaffold_") {
-                scaffolds.push(motion.end);
+            if motion.single_file() {
+                reserved_landings.push(motion.end);
             }
         } else {
             positions.push((entity, pose.translation));
@@ -1319,7 +1323,7 @@ pub(crate) fn lifecycle(
             let point = if let Some(point) = supported.filter(|point| !occupied(*point)) {
                 point
             } else {
-                if wait <= 0.3 {
+                if wait <= 0.3 || (wait * 10.).floor() == ((wait - dt) * 10.).floor() {
                     return None;
                 }
                 nearby_landing(
@@ -1329,7 +1333,10 @@ pub(crate) fn lifecycle(
                     half_height,
                     &actor_filter,
                     &crate::environment::actor_solids(
-                        [entity, player_entity].into_iter().chain(&sensors),
+                        [entity, player_entity]
+                            .into_iter()
+                            .chain(positions.iter().map(|(other, _)| *other))
+                            .chain(&sensors),
                     ),
                     &navigation,
                     &access,
@@ -2097,21 +2104,24 @@ pub(crate) fn lifecycle(
                                     .map(|hit| hit.distance)
                             },
                         );
-                        if motion.alias.starts_with("zm_scaffold_") {
-                            // Climbers have no collider. Leave the next walker solid at
-                            // the foot of the climb until there is room on the boards.
-                            if scaffold_in_use(
+                        if motion.single_file() {
+                            // Actors in midair have no collider. Queue the next crossing at takeoff.
+                            if landing_in_use(
                                 motion.end,
                                 physics.radius,
-                                &scaffolds,
-                                &positions,
+                                &reserved_landings,
+                                if motion.alias.starts_with("zm_scaffold_") {
+                                    &positions
+                                } else {
+                                    &[]
+                                },
                                 entity,
                             ) {
                                 zombie.velocity = Vec3::ZERO;
                                 zombie.transition(EnemyAnimation::Idle);
                                 continue;
                             }
-                            scaffolds.push(motion.end);
+                            reserved_landings.push(motion.end);
                         }
                     }
                     zombie.traversal = Some(motion);
@@ -2288,7 +2298,7 @@ fn nearby_landing(
     access: &crate::access::ZoneAccess,
     occupied: &impl Fn(Vec3) -> bool,
 ) -> Option<Vec3> {
-    for radius in [0.75, 1.] {
+    for radius in [0.8, 1.2, 1.6] {
         for index in 0..16 {
             let angle = index as f32 * std::f32::consts::TAU / 16.;
             let probe = end + Vec3::new(angle.cos() * radius, 0., angle.sin() * radius);
@@ -2319,14 +2329,16 @@ fn nearby_landing(
             {
                 continue;
             }
-            let delta = candidate - end;
+            // Sweep above the tread. The landing marker can be partly inside a slope.
+            let start = end.with_y(end.y.max(candidate.y) + 0.2);
+            let delta = (candidate - end).with_y(0.);
             let Ok(dir) = Dir3::new(delta) else {
                 continue;
             };
             if query
                 .cast_shape(
                     shape,
-                    end,
+                    start,
                     Quat::IDENTITY,
                     dir,
                     &ShapeCastConfig {
