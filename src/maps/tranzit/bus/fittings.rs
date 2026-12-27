@@ -41,7 +41,8 @@ pub(super) fn spawn(
     game: &GameDefinition,
     bus: &Transform,
     doors: &[ColliderAabb; 2],
-) {
+) -> [Entity; 2] {
+    let mut emitters = Vec::with_capacity(doors.len());
     for site in &game.sites {
         let control = match site.get("targetname") {
             "bus_door_trigger" => Control::Door,
@@ -64,13 +65,19 @@ pub(super) fn spawn(
                 .center()
                 .z;
         }
-        commands.spawn((
-            SessionEntity,
-            site.pose,
-            Fitting { offset, control },
-            prompt,
-        ));
+        let entity = commands
+            .spawn((
+                SessionEntity,
+                site.pose,
+                Fitting { offset, control },
+                prompt,
+            ))
+            .id();
+        if control == Control::Door {
+            emitters.push(entity);
+        }
     }
+    emitters.try_into().expect("front and rear door triggers")
 }
 
 pub(super) fn refresh(

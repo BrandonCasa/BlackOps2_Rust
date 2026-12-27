@@ -77,6 +77,7 @@ pub(super) struct Bus {
     opened: bool,
     door_cd: f32,
     doorways: [ColliderAabb; 2],
+    door_emitters: [Entity; 2],
     changes: u32,
     paths_disconnected: bool,
     shape: fittings::Shape,
@@ -158,6 +159,12 @@ fn setup(
     let mut smash = Volume::new(game.site("trigger_plow"));
     smash.pose.translation = local(&source.pose, smash.pose.translation);
     smash.pose.rotation = source.pose.rotation.inverse() * smash.pose.rotation;
+    let doorways = ["doors_front_", "doors_rear_"].map(|prefix| {
+        game.mover_shapes
+            .collider(BUS, |bone| bone.starts_with(prefix))
+            .expect("bus doorway geometry")
+            .aabb(Vec3::ZERO, Quat::IDENTITY, 0.)
+    });
     let mut bus = Bus {
         smash,
         depot: ["depot_lava_pit", "depot_pit_traverse"].map(|s| Volume::new(game.site(s))),
@@ -182,12 +189,8 @@ fn setup(
         overhead_cd: 0.,
         opened: false,
         door_cd: 0.,
-        doorways: ["doors_front_", "doors_rear_"].map(|prefix| {
-            game.mover_shapes
-                .collider(BUS, |bone| bone.starts_with(prefix))
-                .expect("bus doorway geometry")
-                .aabb(Vec3::ZERO, Quat::IDENTITY, 0.)
-        }),
+        door_emitters: fittings::spawn(&mut commands, &game, &source.pose, &doorways),
+        doorways,
         changes: 0,
         paths_disconnected: false,
         diner_hatch: false,
@@ -207,7 +210,6 @@ fn setup(
         plowed: 0,
     };
     bus.engine(&mut commands, Some("zmb_bus_start_move"), 0.);
-    fittings::spawn(&mut commands, &game, &source.pose, &bus.doorways);
     commands.entity(id).insert((
         bus,
         movers::platform(shape.collider(&game)),
@@ -280,14 +282,14 @@ impl Bus {
         self.opened = !self.opened;
         self.door_cd = DOOR_SECONDS;
         self.changes += 1;
-        self.sfx(
-            commands,
-            if self.opened {
-                "zmb_bus_door_open"
-            } else {
-                "zmb_bus_door_close"
-            },
-        );
+        let alias = if self.opened {
+            "zmb_bus_door_open"
+        } else {
+            "zmb_bus_door_close"
+        };
+        for emitter in self.door_emitters {
+            audio::emit(commands, alias, SoundSource::attached(emitter));
+        }
     }
     fn signal(&mut self, left: bool) {
         self.enter_left = left;
