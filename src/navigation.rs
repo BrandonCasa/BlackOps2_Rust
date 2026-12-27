@@ -1001,6 +1001,59 @@ fn a_leaper_only_return_jump_does_not_open_the_hallway_to_walkers() {
 }
 
 #[test]
+fn buried_quick_revive_redirects_walkers_until_the_machine_disappears() {
+    const INCH: f32 = crate::assets::SOURCE_UNIT_METERS;
+    // Tunnel nodes 2385, 2300 and 2401. Only the direct link crosses the machine.
+    let [start, detour, end] = [
+        Vec3::new(-827., 328., 227.),
+        Vec3::new(-888., 340., 304.),
+        Vec3::new(-1004., 319.07, 234.),
+    ]
+    .map(|p| p * INCH);
+    let mut nav = Navigation::default();
+    for (i, point) in [start, detour, end].into_iter().enumerate() {
+        nav.nodes.push(Node {
+            point,
+            zone: ZoneId("zone.unassigned".into()),
+            native: None,
+            exterior: false,
+        });
+        nav.edges.push(
+            (0..3)
+                .filter(|&to| to != i)
+                .map(|to| Edge {
+                    to,
+                    same_zone: true,
+                    chamber_blocked: false,
+                    prop_blocked: false,
+                    traversal: Traversal::Walk,
+                    animation: None,
+                    blockers: vec![],
+                    cost: 1.,
+                    native: None,
+                })
+                .collect(),
+        );
+    }
+    let pose = Transform::from_translation(Vec3::new(-926.31, 288., 216.76) * INCH)
+        .with_rotation(Quat::from_rotation_y(0.010471365));
+    let shape = Collider::compound(vec![(
+        Vec3::new(0., 42.79, 6.02) * INCH,
+        Quat::IDENTITY,
+        Collider::cuboid(49.45 * INCH, 85.26 * INCH, 35.48 * INCH),
+    )]);
+    let access = ZoneAccess::default();
+    let owner = Entity::from_raw_u32(1).unwrap();
+    assert_eq!(nav.destination(start, end, &access), end);
+    nav.block_clips(owner, std::iter::once((&pose, &shape)));
+    assert_eq!(nav.destination(start, end, &access), detour);
+    assert_eq!(nav.destination(end, start, &access), detour);
+    nav.connect_paths(owner);
+    assert_eq!(nav.destination(start, end, &access), end);
+    assert_eq!(nav.destination(end, start, &access), start);
+}
+
+#[test]
 fn town_walkers_advance_past_the_landing_of_the_car_vault() {
     let mut nav = Navigation::default();
     let [landing, turn, goal] = [

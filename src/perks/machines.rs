@@ -137,7 +137,9 @@ pub(super) fn update(
         Entity,
         &Usable,
         &Transform,
+        &Collider,
         Option<&ColliderAabb>,
+        Has<crate::movement::platforms::MovingPlatform>,
         &mut PerkMachine,
     )>,
     players: Query<
@@ -167,7 +169,7 @@ pub(super) fn update(
     else {
         return;
     };
-    for (entity, usable, pose, bounds, mut machine) in &mut machines {
+    for (entity, usable, pose, shape, bounds, moving, mut machine) in &mut machines {
         let Some(perk) = game
             .content
             .perks
@@ -179,12 +181,18 @@ pub(super) fn update(
         if machine.expiry.is_some_and(|elapsed| elapsed >= 5.) {
             continue;
         }
-        if !machine.paths_disconnected
-            && let Some(radius) = perk.path_bounds_radius
-            && bounds.is_some_and(|b| b.min.is_finite() && b.max.is_finite())
-        {
-            machine.paths_disconnected =
-                navigation.disconnect_paths(entity, pose.translation, radius, &spatial);
+        if !machine.paths_disconnected {
+            if let Some(radius) = perk.path_bounds_radius {
+                if bounds.is_some_and(|b| b.min.is_finite() && b.max.is_finite()) {
+                    machine.paths_disconnected =
+                        navigation.disconnect_paths(entity, pose.translation, radius, &spatial);
+                }
+            } else if !moving {
+                // Model-only machines have no path radius. Sweep walker width
+                // against the placed hull, leaving elevator routes dynamic.
+                navigation.block_clips(entity, std::iter::once((pose, shape)));
+                machine.paths_disconnected = true;
+            }
         }
         let powered = perk
             .generator
