@@ -289,21 +289,22 @@ impl BoxVisual {
         }
     }
 
-    fn set_pose(&mut self, commands: &mut Commands, site: Entity, next: BoxPose) {
+    fn set_pose(&mut self, commands: &mut Commands, site: Entity, next: BoxPose, map: MapId) {
         if self.pose == next {
             return;
         }
         let source = crate::audio::SoundSource::attached(site);
         if next == BoxPose::Leaving {
-            // The effect has its own finite heat and spark sequence at the
-            // old site. It must not move to the next box when the route changes.
-            crate::native_fx::attach(
-                commands,
-                "maps/zombie_tomb/fx_tomb_magicbox_leave",
-                site,
-                Transform::IDENTITY,
-            );
-            for alias in ["zmb_hellbox_rise", "zmb_box_move", "zmb_whoosh"] {
+            if map == MapId::Origins {
+                crate::native_fx::attach(
+                    commands,
+                    "maps/zombie_tomb/fx_tomb_magicbox_leave",
+                    site,
+                    Transform::IDENTITY,
+                );
+                crate::audio::emit(commands, "zmb_hellbox_rise", source);
+            }
+            for alias in ["zmb_box_move", "zmb_whoosh"] {
                 crate::audio::emit(commands, alias, source);
             }
         } else if self.pose == BoxPose::Leaving {
@@ -320,8 +321,8 @@ fn mystery_box_leaves_one_effect_at_the_departing_station() {
     let old = world.spawn_empty().id();
     let new = world.spawn_empty().id();
     let mut visual = BoxVisual::new(2);
-    let mut tick = |pose| {
-        visual.set_pose(&mut world.commands(), old, pose);
+    let mut tick = |map, pose| {
+        visual.set_pose(&mut world.commands(), old, pose, map);
         world.flush();
         let count = world
             .get::<Children>(old)
@@ -333,13 +334,15 @@ fn mystery_box_leaves_one_effect_at_the_departing_station() {
             .count();
         (count, sounds)
     };
-    assert_eq!(tick(BoxPose::Open), (0, 0));
-    assert_eq!(tick(BoxPose::Closed), (0, 0));
-    assert_eq!(tick(BoxPose::Open), (0, 0));
-    assert_eq!(tick(BoxPose::Leaving), (1, 3));
-    assert_eq!(tick(BoxPose::Leaving), (1, 3));
-    assert_eq!(tick(BoxPose::Closed), (1, 4));
-    assert_eq!(tick(BoxPose::Closed), (1, 4));
+    assert_eq!(tick(MapId::Origins, BoxPose::Open), (0, 0));
+    assert_eq!(tick(MapId::Origins, BoxPose::Closed), (0, 0));
+    assert_eq!(tick(MapId::Origins, BoxPose::Open), (0, 0));
+    assert_eq!(tick(MapId::Origins, BoxPose::Leaving), (1, 3));
+    assert_eq!(tick(MapId::Origins, BoxPose::Leaving), (1, 3));
+    assert_eq!(tick(MapId::Origins, BoxPose::Closed), (1, 4));
+    assert_eq!(tick(MapId::Origins, BoxPose::Closed), (1, 4));
+    assert_eq!(tick(MapId::TranZit, BoxPose::Leaving), (1, 6));
+    assert_eq!(tick(MapId::TranZit, BoxPose::Closed), (1, 7));
 }
 
 pub(crate) fn present_boxes(
@@ -371,7 +374,7 @@ pub(crate) fn present_boxes(
             BoxPhase::Relocating { .. } => BoxPose::Leaving,
             BoxPhase::Idle | BoxPhase::Closing { .. } => BoxPose::Closed,
         };
-        visual.set_pose(&mut commands, parent.parent(), desired);
+        visual.set_pose(&mut commands, parent.parent(), desired, game.map);
         let visible = visual.index >= stations.sites
             || stations.normal_box == visual.index
             || effects.fire_sale > 0.
@@ -409,17 +412,19 @@ pub(crate) fn present_boxes(
         if desired == BoxPose::Open {
             visual.open_seconds = Some(duration);
         }
-        let (path, elapsed, looping) = if desired == BoxPose::Open && visual.elapsed >= duration {
-            (
-                paths["o_zombie_dlc4_magic_box_open_idle"]
-                    .as_deref()
-                    .expect("Mystery Box open idle"),
-                visual.elapsed - duration,
-                true,
-            )
-        } else {
-            (path, visual.elapsed.min(duration), false)
-        };
+        let (path, elapsed, looping) =
+            if game.map == MapId::Origins && desired == BoxPose::Open && visual.elapsed >= duration
+            {
+                (
+                    paths["o_zombie_dlc4_magic_box_open_idle"]
+                        .as_deref()
+                        .expect("Mystery Box open idle"),
+                    visual.elapsed - duration,
+                    true,
+                )
+            } else {
+                (path, visual.elapsed.min(duration), false)
+            };
         *visibility = if clips.sample(path, elapsed, looping, &mut player, &mut graph, &mut assets)
         {
             Visibility::Inherited
@@ -674,6 +679,7 @@ impl Plugin for StationPlugin {
             .add_systems(
                 Update,
                 open_fx::present
+                    .run_if(crate::maps::origins_only)
                     .after(present_boxes)
                     .run_if(in_state(GameState::Playing)),
             )
@@ -982,6 +988,33 @@ fn alternate_fire_keeps_the_parent_weapon_out_of_the_box() {
     }
 }
 
+fn box_weapons(
+    game: &GameDefinition,
+    beacon_unlocked: bool,
+) -> impl Iterator<Item = &crate::origins::WeaponDefinition> {
+    let origins = if game.stations.is_none() {
+        BOX_WEAPONS
+    } else {
+        &[]
+    };
+    origins
+        .iter()
+        .copied()
+        .chain(game.stations.iter().flat_map(|layout| {
+            layout
+                .weapons
+                .iter()
+                .map(|id| id.0.trim_start_matches("weapon."))
+        }))
+        .chain((game.stations.is_none() && beacon_unlocked).then_some("beacon_zm"))
+        .filter_map(|id| {
+            game.content
+                .weapons
+                .iter()
+                .find(|w| w.id.0.trim_start_matches("weapon.") == id)
+        })
+}
+
 fn box_candidates(
     definition: &GameDefinition,
     inventory: &WeaponInventory,
@@ -992,23 +1025,9 @@ fn box_candidates(
     let ray_owned = inventory
         .owned_ids()
         .any(|id| id.0.starts_with("weapon.ray_gun") || id.0.starts_with("weapon.raygun_mark2"));
-    BOX_WEAPONS
-        .iter()
-        .copied()
-        .filter(|_| definition.stations.is_none())
-        .chain(definition.stations.iter().flat_map(|layout| {
-            layout
-                .weapons
-                .iter()
-                .map(|id| id.0.trim_start_matches("weapon."))
-        }))
-        .chain((definition.stations.is_none() && beacon_unlocked).then_some("beacon_zm"))
-        .filter_map(|id| {
-            let weapon = definition
-                .content
-                .weapons
-                .iter()
-                .find(|w| w.id.0.strip_prefix("weapon.").unwrap_or(&w.id.0) == id)?;
+    box_weapons(definition, beacon_unlocked)
+        .filter_map(|weapon| {
+            let id = weapon.id.0.trim_start_matches("weapon.");
             if inventory
                 .owned_ids()
                 .any(|id| *id == weapon.id || weapon.upgraded.as_ref() == Some(id))

@@ -54,11 +54,13 @@ pub(super) fn present(
                     ))
                     .id();
                 commands.entity(model).insert(Bear(root));
-                audio::emit(
-                    &mut commands,
-                    "zmb_hellbox_bear",
-                    audio::SoundSource::attached(root),
-                );
+                if game.map == crate::maps::MapId::Origins {
+                    audio::emit(
+                        &mut commands,
+                        "zmb_hellbox_bear",
+                        audio::SoundSource::attached(root),
+                    );
+                }
             }
             (Some(pose), Some(Bear(root))) => {
                 if let Ok(mut transform) = transforms.get_mut(*root) {
