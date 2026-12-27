@@ -8,7 +8,10 @@ use bevy::{
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub(super) enum Spawn {
-    Enemy(String),
+    Enemy {
+        id: String,
+        label: String,
+    },
     Powerup(String),
     #[default]
     MysteryBox,
@@ -16,10 +19,77 @@ pub(super) enum Spawn {
 impl Spawn {
     pub fn label(&self) -> &str {
         match self {
-            Self::Enemy(id) | Self::Powerup(id) => id,
+            Self::Enemy { label, .. } => label,
+            Self::Powerup(id) => match id.as_str() {
+                "powerup.nuke" => "Nuke",
+                "powerup.full_ammo" => "Max Ammo",
+                "powerup.insta_kill" => "Insta-Kill",
+                "powerup.double_points" => "Double Points",
+                "powerup.fire_sale" => "Fire Sale",
+                "powerup.zombie_blood" => "Zombie Blood",
+                "powerup.carpenter" => "Carpenter",
+                "powerup.random_perk" => "Random Perk",
+                "powerup.bonus_points_player" => "Bonus Points",
+                "powerup.bonus_points_team" => "Team Bonus Points",
+                _ => "Power-up",
+            },
             Self::MysteryBox => "Mystery Box",
         }
     }
+}
+
+pub(super) fn choices(game: &GameDefinition) -> Vec<Spawn> {
+    let mut choices = vec![Spawn::MysteryBox];
+    choices.extend(
+        game.content
+            .powerups
+            .iter()
+            .filter(|p| p.presentation.is_some())
+            .map(|p| Spawn::Powerup(p.id.0.clone())),
+    );
+    let mut variants = Vec::new();
+    let mut numbers = std::collections::BTreeMap::new();
+    for enemy in &game.content.enemies {
+        let Some(body) = &enemy.presentation else {
+            continue;
+        };
+        let id = enemy.id.0.clone();
+        let label = match id.as_str() {
+            "enemy.zombie" => "Zombie",
+            "enemy.panzer" => "Panzer Soldat",
+            "enemy.screecher" => "Denizen",
+            "enemy.avogadro" => "Avogadro",
+            "enemy.leaper" => "Leaper",
+            "enemy.ghost" => "Ghost",
+            "enemy.sloth" => "Sloth",
+            "enemy.actor_zm_tomb_basic_zone_capture.0" => "Generator Defender",
+            _ => {
+                let kind = match enemy.family.as_str() {
+                    "german" => "German Zombie",
+                    "crusader" => "Crusader",
+                    "zm_transit" => "TranZit Zombie",
+                    _ if body.0.contains("_miner_") => "Miner Zombie",
+                    _ if body.0.contains("_sgirl_") => "Saloon Zombie",
+                    _ if body.0.contains("_scientist_") => "Scientist Zombie",
+                    _ if body.0.contains("_soldier_") => "Soldier Zombie",
+                    _ => "Civilian Zombie",
+                };
+                let number = numbers.entry(kind).or_insert(0);
+                *number += 1;
+                variants.push(Spawn::Enemy {
+                    id,
+                    label: format!("{kind} {number:02}"),
+                });
+                continue;
+            }
+        };
+        choices.push(Spawn::Enemy {
+            id,
+            label: label.into(),
+        });
+    }
+    choices.extend(variants);
+    choices
 }
 
 #[derive(Component)]
@@ -289,7 +359,7 @@ fn spawn(
     world.resource_scope(|world, game: Mut<GameDefinition>| {
         let server = world.resource::<AssetServer>().clone();
         match selection {
-            Spawn::Enemy(id) => {
+            Spawn::Enemy { id, label } => {
                 let enemy = game
                     .content
                     .enemies
@@ -333,7 +403,7 @@ fn spawn(
                             Visibility::Inherited,
                             Transform::from_translation(center)
                                 .with_rotation(Quat::from_rotation_y(yaw)),
-                            Name::new(format!("Sandbox {}", id)),
+                            Name::new(label.clone()),
                         ))
                         .id()
                 };

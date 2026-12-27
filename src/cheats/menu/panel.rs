@@ -260,7 +260,7 @@ pub(super) fn spawn(
     for (index, (label, action)) in rows.into_iter().enumerate() {
         let detail = match &action {
             Action::Weapon(id) => id.strip_prefix("weapon.").unwrap_or(id),
-            Action::Spawn(tools::Spawn::Enemy(_)) => "Enemy",
+            Action::Spawn(tools::Spawn::Enemy { .. }) => "Enemy",
             Action::Spawn(tools::Spawn::Powerup(_)) => "Power-up",
             Action::Spawn(tools::Spawn::MysteryBox) => "Station",
             _ => "",
@@ -268,7 +268,9 @@ pub(super) fn spawn(
         let detail = detail.to_owned();
         let id = match &action {
             Action::Weapon(id) => id.as_str(),
-            Action::Spawn(spawn) => spawn.label(),
+            Action::Spawn(tools::Spawn::Enemy { id, .. } | tools::Spawn::Powerup(id)) => {
+                id.as_str()
+            }
             _ => "",
         };
         let click = Click::Action(action.clone());

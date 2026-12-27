@@ -185,66 +185,11 @@ fn choices(game: &crate::assets::GameDefinition, category: Category) -> Vec<(Str
                 .map(|weapon| (weapon.name.clone(), Action::Weapon(weapon.id.0.clone())))
                 .collect()
         }
-        Category::Spawns => std::iter::once((
-            "Mystery Box".into(),
-            Action::Spawn(tools::Spawn::MysteryBox),
-        ))
-        .chain(
-            game.content
-                .powerups
-                .iter()
-                .filter(|p| p.presentation.is_some())
-                .filter(|p| {
-                    matches!(
-                        p.id.0.as_str(),
-                        "powerup.nuke"
-                            | "powerup.full_ammo"
-                            | "powerup.insta_kill"
-                            | "powerup.double_points"
-                            | "powerup.fire_sale"
-                            | "powerup.zombie_blood"
-                    )
-                })
-                .map(|p| {
-                    (
-                        spawn_label(&p.id.0),
-                        Action::Spawn(tools::Spawn::Powerup(p.id.0.clone())),
-                    )
-                }),
-        )
-        .chain(
-            game.content
-                .enemies
-                .iter()
-                .filter(|enemy| enemy.presentation.is_some())
-                .map(|enemy| {
-                    (
-                        spawn_label(&enemy.id.0),
-                        Action::Spawn(tools::Spawn::Enemy(enemy.id.0.clone())),
-                    )
-                }),
-        )
-        .collect(),
+        Category::Spawns => tools::choices(game)
+            .into_iter()
+            .map(|spawn| (spawn.label().to_owned(), Action::Spawn(spawn)))
+            .collect(),
     }
-}
-
-fn spawn_label(id: &str) -> String {
-    let mut start = true;
-    id.split_once('.')
-        .map_or(id, |(_, name)| name)
-        .chars()
-        .map(|ch| {
-            let next = if ch == '_' {
-                ' '
-            } else if start {
-                ch.to_ascii_uppercase()
-            } else {
-                ch
-            };
-            start = ch == '_';
-            next
-        })
-        .collect()
 }
 
 fn keyboard(

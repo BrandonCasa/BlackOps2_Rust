@@ -46,18 +46,18 @@ fn gun_switches_retire_feedback_without_forgetting_the_spawn() {
     let mut cheats = Cheats {
         gun: Gun::Tool,
         spawn: tools::Spawn::Powerup("powerup.nuke".into()),
-        notice: "Tool Gun: powerup.nuke".into(),
+        notice: "Tool Gun: Nuke".into(),
         ..default()
     };
     cheats.equip(Gun::Tool);
-    assert_eq!(cheats.notice, "Tool Gun: powerup.nuke");
+    assert_eq!(cheats.notice, "Tool Gun: Nuke");
     cheats.equip(Gun::Physics);
     assert!(cheats.notice.is_empty());
     cheats.notice = "Aim at an enemy".into();
     cheats.equip(Gun::Weapon);
     assert!(cheats.notice.is_empty());
     cheats.equip(Gun::Tool);
-    assert_eq!(cheats.spawn.label(), "powerup.nuke");
+    assert_eq!(cheats.spawn.label(), "Nuke");
 }
 
 pub struct CheatPlugin;
