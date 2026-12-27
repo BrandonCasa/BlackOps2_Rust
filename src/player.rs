@@ -487,14 +487,34 @@ pub(crate) fn move_player(
         solids
     });
     let floor_filter = deck_solids.as_ref().unwrap_or(&filter);
-    let ground = slide.spatial_query.cast_shape(
-        &collider,
-        transform.translation,
-        Quat::IDENTITY,
-        Dir3::NEG_Y,
-        &ShapeCastConfig::from_max_distance(tuning.physics.ground_probe),
-        floor_filter,
-    );
+    // A level player box rides on its uphill corner. As a deck levels out,
+    // follow that same surface down even when there is no walking input.
+    let riding = player.grounded && platform.entity.is_some();
+    let probe = if riding {
+        tuning.physics.step_down
+    } else {
+        tuning.physics.ground_probe
+    };
+    let ground = slide
+        .spatial_query
+        .cast_shape(
+            &collider,
+            transform.translation,
+            Quat::IDENTITY,
+            Dir3::NEG_Y,
+            &ShapeCastConfig::from_max_distance(probe),
+            floor_filter,
+        )
+        .filter(|hit| {
+            hit.distance <= tuning.physics.ground_probe || Some(hit.entity) == platform.entity
+        });
+    if riding
+        && let Some(hit) = ground
+        && Some(hit.entity) == platform.entity
+        && hit.normal1.y >= tuning.physics.ground_normal_min
+    {
+        transform.translation.y -= (hit.distance - tuning.physics.skin_width).max(0.);
+    }
     let support = slide.spatial_query.cast_ray_predicate(
         transform.translation - Vec3::Y * (player.height * 0.5 - tuning.physics.skin_width),
         Dir3::NEG_Y,
