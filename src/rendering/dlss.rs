@@ -226,6 +226,7 @@ fn jitter_native_scene(
         motion.begin(view, &unjittered, &scene, frame.0, history_reset(dlss));
         if let Some(mut effects) = effects {
             effects.scene = *scene;
+            effects.viewport_size = size.0;
         }
         if let Some(mut water) = water {
             water.world = *scene;

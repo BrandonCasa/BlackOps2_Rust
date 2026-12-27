@@ -183,6 +183,13 @@ impl Element {
     fn follows_emitter(&self) -> bool {
         self.flags & 0xc0 == 0x80
     }
+
+    // The continuous GPU flare loops emit a sprite per millisecond. Their
+    // lifetime gives the size of a fixed stack attached to the emitter.
+    fn continuous_flare(&self) -> bool {
+        self.flags & 0x10000 != 0
+            && matches!(self.spawn, Spawn::Loop { interval_ms: 1, count } if count == i32::MAX as u32)
+    }
 }
 #[derive(Deserialize)]
 struct SourceEffect {
@@ -247,6 +254,12 @@ struct EffectParent(Entity);
 struct EffectChildren(Vec<Entity>);
 #[derive(Component, Clone)]
 struct Stopped;
+// Extraction transfers the packed vertices to the render world.
+struct Flare {
+    first: u8,
+    count: u8,
+    alpha: u8,
+}
 #[derive(Component)]
 struct Particle {
     element: usize,
@@ -264,6 +277,7 @@ struct Particle {
     collision_velocity: Vec3,
     resting: bool,
     cloud: Option<cloud::State>,
+    flare: Option<Flare>,
     visible: bool,
 }
 pub(crate) struct NativeFxPlugin;
@@ -646,19 +660,27 @@ fn spawn(
                 emitter.counts[i] = emitter.limits[i];
                 continue;
             }
-            let births = schedule_element(
-                &mut emitter,
-                effect,
-                e,
-                i,
-                parent,
-                time.delta_secs(),
-                &catalog,
-                final_frame,
-            );
-            let prior_count = emitter.counts[i] - births.len() as u32;
             let visible =
                 camera_distance.is_none_or(|distance| in_spawn_range(e.spawn_range, distance));
+            let births = if e.continuous_flare() {
+                if !visible || emitter.counts[i] != 0 || emitter.elapsed < emitter.next[i] {
+                    continue;
+                }
+                emitter.counts[i] = 1;
+                vec![emitter.elapsed]
+            } else {
+                schedule_element(
+                    &mut emitter,
+                    effect,
+                    e,
+                    i,
+                    parent,
+                    time.delta_secs(),
+                    &catalog,
+                    final_frame,
+                )
+            };
+            let prior_count = emitter.counts[i] - births.len() as u32;
             for (birth_index, born) in births.into_iter().enumerate() {
                 if !visible
                     && e.effect_attached.is_none()
@@ -820,6 +842,7 @@ fn spawn(
                             .sample(channel(&catalog, particle_seed, 14)))
                         * 0.0254,
                     cloud: None,
+                    flare: None,
                     visible,
                     collision_offset: Vec3::ZERO,
                     collision_velocity: Vec3::ZERO,
@@ -923,11 +946,6 @@ fn spawn(
                         let native_material = native_materials
                             .get(&handle)
                             .expect("FX material was inserted during loading");
-                        if native_material.program.superflare() {
-                            commands
-                                .entity(particle_entity)
-                                .insert(bevy::camera::visibility::NoFrustumCulling);
-                        }
                         if e.kind == 6 {
                             assert!(
                                 !native_material.program.cloud_outdoor() || outdoor.is_some(),
@@ -1009,15 +1027,48 @@ fn spawn(
                             }
                             // Out-of-range particles can still drive child effects.
                             if visible {
-                                let (geometry, bounds, index_count) = geometry::quad(
-                                    pose,
-                                    pose.rotation * Vec3::Z,
-                                    [127, 127, 127, 255],
-                                    Affine2::IDENTITY,
-                                    e.billboard_trim
-                                        .expect("billboard source trim is required")
-                                        .widths(),
-                                );
+                                let (geometry, bounds, index_count) = if native_material
+                                    .program
+                                    .superflare()
+                                {
+                                    assert!(e.flags & 0x10000 != 0, "Missing flare sprite data");
+                                    commands
+                                        .entity(particle_entity)
+                                        .insert(bevy::camera::visibility::NoFrustumCulling);
+                                    let (first, count) = match e.spawn {
+                                        _ if e.continuous_flare() => (0, e.life_ms.base as u8),
+                                        Spawn::Loop { interval_ms, .. } if interval_ms > 0 => {
+                                            let total = (e.life_ms.base as u32)
+                                                .div_ceil(interval_ms)
+                                                .max(1);
+                                            (((prior_count + birth_index as u32) % total) as u8, 1)
+                                        }
+                                        _ => (0, 1),
+                                    };
+                                    let start = emitter.start_ms.expect("Flare start time") as i32;
+                                    particle.flare = Some(Flare {
+                                        first,
+                                        count,
+                                        alpha: 255,
+                                    });
+                                    geometry::flare(
+                                        first,
+                                        count,
+                                        emitter.seed as u8,
+                                        start as f32 * 0.001,
+                                        255,
+                                    )
+                                } else {
+                                    geometry::quad(
+                                        pose,
+                                        pose.rotation * Vec3::Z,
+                                        [127, 127, 127, 255],
+                                        Affine2::IDENTITY,
+                                        e.billboard_trim
+                                            .expect("billboard source trim is required")
+                                            .widths(),
+                                    )
+                                };
                                 commands.entity(particle_entity).insert((
                                     bounds,
                                     NativeEffectDraw {
@@ -1301,11 +1352,10 @@ fn animate(
     time: Res<Time>,
     catalog: Res<Catalog>,
     map: Res<crate::maps::MapId>,
-    materials: Res<Assets<NativeEffectMaterial>>,
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
     collision: avian3d::prelude::SpatialQuery,
     world_contents: Query<&crate::assets::WorldContents>,
-    emitters: Query<&Emitter>,
+    emitters: Query<(&Emitter, Has<Stopped>)>,
     cameras: Query<
         (
             &GlobalTransform,
@@ -1327,12 +1377,16 @@ fn animate(
     let exposure = view.map_or(1., |(_, scene)| scene.hdr_control0.x);
     let camera = view.map(|(pose, _)| pose.compute_transform());
     for (entity, owner, mut p, mut transform, draw, bounds, light) in &mut particles {
-        let Ok(emitter) = emitters.get(owner.0) else {
+        let Ok((emitter, stopped)) = emitters.get(owner.0) else {
             commands.entity(entity).try_despawn();
             continue;
         };
         let e = &catalog.effects[&emitter.name].elements[p.element];
-        p.age += time.delta_secs();
+        if e.continuous_flare() && !stopped && emitter.retire_at.is_none() {
+            p.age = 0.;
+        } else {
+            p.age += time.delta_secs();
+        }
         if p.age >= p.life {
             if let Some(child) = &e.effect_on_death {
                 emit_child(&mut commands, child, *transform, owner.0);
@@ -1591,12 +1645,29 @@ fn animate(
         color[3] *= camera.map_or(1., |camera| {
             distance_fade(e, camera.translation.distance(pose.translation) / 0.0254)
         });
-        let mut color =
-            lighting::pack(color, e.lighting_fraction as u8, emitter.lighting, exposure);
-        let program = materials
-            .get(&draw.material)
-            .expect("Particle owns its native material")
-            .program;
+        let color = lighting::pack(color, e.lighting_fraction as u8, emitter.lighting, exposure);
+        if let Some(flare) = &mut p.flare {
+            draw.sort_center = pose.translation;
+            draw.index_count = if color[3] == 0 {
+                0
+            } else {
+                u32::from(flare.count) * 6
+            };
+            if color[3] > 0 && flare.alpha != color[3] {
+                flare.alpha = color[3];
+                let start = emitter.start_ms.expect("Flare start time") as i32;
+                let mut geometry = geometries.get_mut(&draw.geometry).expect("Flare geometry");
+                *geometry = geometry::flare(
+                    flare.first,
+                    flare.count,
+                    emitter.seed as u8,
+                    start as f32 * 0.001,
+                    flare.alpha,
+                )
+                .0;
+            }
+            continue;
+        }
         let geometry = if e.kind == 5 {
             geometry::trail(
                 e.trail.as_ref().expect("trail source validated at birth"),
@@ -1632,21 +1703,8 @@ fn animate(
                 },
             )
         } else {
-            let geometry_pose = if program.superflare() {
-                assert!(
-                    e.flags & 0x10000 != 0,
-                    "Original superflare requires GPU sprite data"
-                );
-                color[..3].copy_from_slice(&[0, emitter.seed as u8, 255]);
-                Transform {
-                    scale: Vec3::ZERO,
-                    ..pose
-                }
-            } else {
-                pose
-            };
             Ok(geometry::quad(
-                geometry_pose,
+                pose,
                 pose.rotation * Vec3::Z,
                 color,
                 uv,
@@ -1655,18 +1713,12 @@ fn animate(
                     .widths(),
             ))
         };
-        let (mut updated, updated_bounds, index_count) = geometry.unwrap_or_else(|error| {
+        let (updated, updated_bounds, index_count) = geometry.unwrap_or_else(|error| {
             panic!(
                 "Original FX {} element {}: {error}",
                 emitter.name, p.element
             )
         });
-        if program.superflare() {
-            let started = emitter.start_ms.expect("Source effect start time") as i32 as f32 * 0.001;
-            for vertex in updated.vertices.chunks_exact_mut(32) {
-                vertex[12..16].copy_from_slice(&started.to_le_bytes());
-            }
-        }
         *geometries
             .get_mut(&draw.geometry)
             .expect("particle owns its native geometry") = updated;

@@ -47,6 +47,7 @@ pub struct NativeFxFrame {
     pub(crate) scene: NativeWorldScene,
     pub(crate) z_near: Vec4,
     render_target_size: Vec4,
+    pub(crate) viewport_size: UVec2,
 }
 
 #[derive(Component)]
@@ -103,6 +104,7 @@ impl ExtractComponent<RenderApp> for NativeEffectView {
                 scene: *scene,
                 z_near: view.z_near,
                 render_target_size: view.render_target_size,
+                viewport_size: view.render_target_size.xy().as_uvec2(),
             },
             ExtractedEffectView {
                 float_z: view.float_z.id(),

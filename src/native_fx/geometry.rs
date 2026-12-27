@@ -33,6 +33,57 @@ pub(super) fn pack_normal(normal: Vec3) -> u32 {
         | ((normal.z * 535822336.).round_ties_even() as i32 as u32 & 0x3ff00000)
 }
 
+// The flare vertex shader expands coincident quads. Red selects a lens
+// sprite, and the fourth position component holds the emitter start time.
+pub(super) fn flare(
+    first: u8,
+    count: u8,
+    seed: u8,
+    started: f32,
+    alpha: u8,
+) -> (NativeEffectGeometry, Aabb, u32) {
+    let mut vertices = Vec::with_capacity(usize::from(count) * 128);
+    let mut indices = Vec::with_capacity(usize::from(count) * 12);
+    for i in 0..count {
+        for uv in [Vec2::Y, Vec2::ZERO, Vec2::X, Vec2::ONE] {
+            let start = vertices.len();
+            vertex(
+                &mut vertices,
+                Vec3::ZERO,
+                [first + i, seed, 255, alpha],
+                uv,
+                0,
+            );
+            vertices[start + 12..start + 16].copy_from_slice(&started.to_le_bytes());
+        }
+        for index in [0, 1, 2, 2, 3, 0] {
+            indices.extend_from_slice(&(u16::from(i) * 4 + index).to_le_bytes());
+        }
+    }
+    (
+        NativeEffectGeometry {
+            layout: NativeEffectVertexLayout::Packed32,
+            vertices,
+            indices,
+        },
+        Aabb::from_min_max(Vec3::ZERO, Vec3::ZERO),
+        u32::from(count) * 6,
+    )
+}
+
+#[test]
+fn the_sun_submits_distinct_sprites_in_one_draw() {
+    let (data, _, indices) = flare(0, 30, 11, -63., 127);
+    assert_eq!(indices, 30 * 6);
+    assert_eq!(data.indices.len(), indices as usize * 2);
+    assert_eq!(data.vertices.len(), 30 * 4 * 32);
+    for (i, v) in data.vertices.chunks_exact(32).enumerate() {
+        assert_eq!(v[12..16], (-63_f32).to_le_bytes());
+        assert_eq!(v[16..20], [(i / 4) as u8, 11, 255, 127]);
+    }
+    assert_eq!(&data.indices[12..14], &4_u16.to_le_bytes());
+}
+
 pub(super) fn quad(
     pose: Transform,
     normal: Vec3,
