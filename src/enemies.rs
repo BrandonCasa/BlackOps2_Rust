@@ -2166,7 +2166,6 @@ pub(crate) fn lifecycle(
                 zombie.velocity += separate;
             }
         }
-        zombie.velocity.y = (zombie.velocity.y - definition.tuning.gravity * dt).max(-30.);
         if zombie.action == EnemyAnimation::Attack {
             let rotation = motion
                 .map(|motion| {
@@ -2187,6 +2186,10 @@ pub(crate) fn lifecycle(
             &actor_filter,
             &definition.tuning,
         );
+        if grounded {
+            zombie.velocity.y = zombie.velocity.y.max(0.);
+        }
+        zombie.velocity.y = (zombie.velocity.y - definition.tuning.gravity * dt).max(-30.);
         let before = transform.translation;
         let result = crate::player::slide_character(
             &slide,
