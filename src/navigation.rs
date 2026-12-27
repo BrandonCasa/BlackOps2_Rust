@@ -450,13 +450,52 @@ impl Navigation {
         current: Option<Vec3>,
         access: &ZoneAccess,
     ) -> Vec3 {
-        let Some((start, goal)) = self
-            .nearest(position, access, true)
-            .zip(self.nearest(target, access, false))
-        else {
+        self.chase_destination(position, target, current, access, |_| false)
+    }
+    pub(crate) fn chase_destination(
+        &mut self,
+        position: Vec3,
+        target: Vec3,
+        current: Option<Vec3>,
+        access: &ZoneAccess,
+        blocked: impl FnOnce(Vec3) -> bool,
+    ) -> Vec3 {
+        let Some(goal) = self.nearest(target, access, false) else {
             return position;
         };
+        self.walk_to(position, goal, Some(target), current, access, blocked)
+    }
+    pub(crate) fn entrance_destination(
+        &mut self,
+        position: Vec3,
+        entrance: &crate::access::SpawnEntranceDefinition,
+        current: Option<Vec3>,
+        access: &ZoneAccess,
+        blocked: impl FnOnce(Vec3) -> bool,
+    ) -> Vec3 {
+        let Some(&goal) = self.entrance_nodes.get(&entrance.node) else {
+            return position;
+        };
+        self.walk_to(position, goal, None, current, access, blocked)
+    }
+    fn walk_to(
+        &mut self,
+        position: Vec3,
+        goal: usize,
+        target: Option<Vec3>,
+        current: Option<Vec3>,
+        access: &ZoneAccess,
+        blocked: impl FnOnce(Vec3) -> bool,
+    ) -> Vec3 {
+        let Some(start) = self.nearest(position, access, true) else {
+            return position;
+        };
+        let exact = target.is_none();
+        let target = target.unwrap_or(self.nodes[goal].point);
         let (point, fallback) = self.route(start, goal, target, access);
+        if fallback && exact {
+            return position;
+        }
         // A nearby one-way node can become nearest halfway down a valid walk.
         // Do not turn around to reach a node whose next step is the very same
         // waypoint we're already walking towards (e.g. 978 -> 331 at the dig).
@@ -480,7 +519,23 @@ impl Navigation {
         {
             return current;
         }
-        self.approach(position, start, point)
+        let next = self.approach(position, start, point);
+        // Finish a turn before taking a shortcut through a rail or a wall.
+        if let Some(previous) = current
+            && previous.distance_squared(next) > 0.001
+            && previous.xz().distance_squared(position.xz()) > 0.05_f32.powi(2)
+            && self.nodes[start].point.distance_squared(previous) < 0.001
+            && self.edges[start].iter().any(|edge| {
+                matches!(edge.traversal, Traversal::Walk)
+                    && self.nodes[edge.to].point.distance_squared(next) < 0.001
+                    && self.allowed_from_accessible(start, edge, access)
+            })
+            && blocked(next)
+        {
+            previous
+        } else {
+            next
+        }
     }
     fn approach(&self, position: Vec3, start: usize, point: Vec3) -> Vec3 {
         if self.edges[start].iter().any(|edge| {
@@ -491,25 +546,6 @@ impl Navigation {
             self.nodes[start].point
         } else {
             point
-        }
-    }
-    pub(crate) fn entrance_destination(
-        &mut self,
-        position: Vec3,
-        entrance: &crate::access::SpawnEntranceDefinition,
-        access: &ZoneAccess,
-    ) -> Vec3 {
-        let Some((start, goal)) = self
-            .nearest(position, access, true)
-            .zip(self.entrance_nodes.get(&entrance.node).copied())
-        else {
-            return position;
-        };
-        let (point, fallback) = self.route(start, goal, self.nodes[goal].point, access);
-        if fallback {
-            position
-        } else {
-            self.approach(position, start, point)
         }
     }
     pub(crate) fn entrance_traversal(
@@ -669,38 +705,6 @@ impl Navigation {
             })
             .unwrap_or(position)
     }
-    pub(crate) fn chase_destination(
-        &mut self,
-        position: Vec3,
-        target: Vec3,
-        current: Option<Vec3>,
-        access: &ZoneAccess,
-        blocked: impl FnOnce(Vec3) -> bool,
-    ) -> Vec3 {
-        let next = self.walk_destination(position, target, current, access);
-        let Some(previous) = current else {
-            return next;
-        };
-        // Nearest-node selection can change halfway through a walk. Finish
-        // approaching that node if a shortcut to the next one would hit a rail.
-        if previous.distance_squared(next) > 0.001
-            && previous.xz().distance_squared(position.xz()) > 0.05_f32.powi(2)
-            && self.nearest(position, access, true).is_some_and(|start| {
-                self.nodes[start].point.distance_squared(previous) < 0.001
-                    && self.edges[start].iter().any(|edge| {
-                        matches!(edge.traversal, Traversal::Walk)
-                            && self.nodes[edge.to].point.distance_squared(next) < 0.001
-                            && self.allowed(start, edge, access)
-                    })
-            })
-            && blocked(next)
-        {
-            previous
-        } else {
-            next
-        }
-    }
-
     #[cfg(feature = "dev-tools")]
     pub(crate) fn spawn_candidates(&self) -> impl Iterator<Item = (usize, &Admission)> {
         self.admissions
@@ -1204,6 +1208,17 @@ fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
             assert_eq!(
                 nav.chase_destination(feet, aim, Some(turn), &access, |_| false),
                 next
+            );
+            let entrance = crate::access::SpawnEntranceDefinition {
+                node: ContentId("node.native.964".into()),
+                position: aim.to_array(),
+            };
+            nav.entrance_nodes.insert(entrance.node.clone(), 964);
+            assert_eq!(
+                nav.entrance_destination(feet, &entrance, Some(turn), &access, |p| obstructed(
+                    feet, p
+                )),
+                turn
             );
             let corner = turn.with_y(feet.y);
             assert!(!obstructed(corner, next));

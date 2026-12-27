@@ -1833,8 +1833,25 @@ pub(crate) fn lifecycle(
             zombie.navigation = 0.;
         } else if zombie.navigation <= 0. {
             zombie.navigation = 0.5;
+            let current = refresh.then_some(zombie.destination - Vec3::Y * half_height);
+            let blocked = |next| {
+                let world = crate::environment::actor_solids(
+                    [entity, player_entity]
+                        .into_iter()
+                        .chain(positions.iter().map(|(e, _)| *e))
+                        .chain(&sensors),
+                );
+                crate::navigation::blocked_walk_turn(
+                    &query,
+                    transform.translation,
+                    next + Vec3::Y * half_height,
+                    enemy.physics.map_or(0.3, |physics| physics.radius),
+                    &world,
+                )
+            };
             zombie.destination = if let Some(entrance) = &entrance {
-                navigation.entrance_destination(feet, entrance, &access) + Vec3::Y * half_height
+                navigation.entrance_destination(feet, entrance, current, &access, blocked)
+                    + Vec3::Y * half_height
             } else if distance < 4.
                 && (transform.translation.y - target.y).abs() < 0.7
                 && navigation.direct_allowed(feet, target - Vec3::Y * target_center, &access)
@@ -1845,23 +1862,9 @@ pub(crate) fn lifecycle(
                 navigation.chase_destination(
                     feet,
                     target - Vec3::Y * target_center,
-                    refresh.then_some(zombie.destination - Vec3::Y * half_height),
+                    current,
                     &access,
-                    |next| {
-                        let world = crate::environment::actor_solids(
-                            [entity, player_entity]
-                                .into_iter()
-                                .chain(positions.iter().map(|(e, _)| *e))
-                                .chain(&sensors),
-                        );
-                        crate::navigation::blocked_walk_turn(
-                            &query,
-                            transform.translation,
-                            next + Vec3::Y * half_height,
-                            enemy.physics.map_or(0.3, |physics| physics.radius),
-                            &world,
-                        )
-                    },
+                    blocked,
                 ) + Vec3::Y * half_height
             };
         }
@@ -2207,7 +2210,8 @@ pub(crate) fn lifecycle(
                     let next = navigation
                         .alternate_entrance(feet, entrance, &access)
                         .unwrap_or_else(|| entrance.clone());
-                    let destination = navigation.entrance_destination(feet, &next, &access);
+                    let destination =
+                        navigation.entrance_destination(feet, &next, None, &access, |_| false);
                     if next.node != entrance.node {
                         barriers.release(entity);
                         zombie.source_entrance = Some(next);
