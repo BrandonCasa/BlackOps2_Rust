@@ -387,7 +387,9 @@ fn setup(
             parent.spawn((
                 Hitmarker,
                 native::image(&game, &server, "damage_feedback"),
-                rect(625., 345., 30., 30.),
+                // Only the top square of this 64 x 128 image contains the marker.
+                rect(625., 345., 30., 60.),
+                ZIndex(1),
                 Visibility::Hidden,
             ));
         });
@@ -1107,7 +1109,7 @@ fn combat_feedback(
         ),
     >,
     mut markers: Query<
-        &mut Visibility,
+        (&mut Visibility, &mut ImageNode),
         (
             With<Hitmarker>,
             Without<super::Crosshair>,
@@ -1234,12 +1236,13 @@ fn combat_feedback(
     } else {
         hits.clear();
     }
-    for mut visible in &mut markers {
-        *visible = if cache.hit > 0. {
-            Visibility::Inherited
+    for (mut visible, mut image) in &mut markers {
+        if cache.hit > 0. && **state == GameState::Playing {
+            image.color.set_alpha((cache.hit / 0.04).min(1.));
+            visible.set_if_neq(Visibility::Inherited);
         } else {
-            Visibility::Hidden
-        };
+            visible.set_if_neq(Visibility::Hidden);
+        }
     }
     if let Some(previous) = cache.points
         && previous != session.points
