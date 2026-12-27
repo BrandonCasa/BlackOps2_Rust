@@ -2019,20 +2019,6 @@ pub(crate) fn lifecycle(
                 }
             }
             if !approaching_barrier {
-                let alias = if alias == "zm_mantle_over_40" {
-                    if zombie.crawler {
-                        "barrier_crawl"
-                    } else {
-                        match zombie.gait {
-                            crate::rounds::Gait::Walk => "barrier_walk",
-                            crate::rounds::Gait::Run => "barrier_run",
-                            crate::rounds::Gait::Sprint => "barrier_sprint",
-                        }
-                    }
-                    .to_owned()
-                } else {
-                    alias
-                };
                 if let Some(profiles) = enemy
                     .traversals
                     .get(&alias)
