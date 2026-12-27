@@ -145,7 +145,7 @@ fn world_surface_colliders(
     game: &GameDefinition,
     contents: u32,
     metadata: &serde_json::Value,
-) -> Result<Vec<(usize, Collider)>, String> {
+) -> Result<Vec<((usize, u32), Collider)>, String> {
     use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
     if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
         return Err("Required collision mesh is not a triangle list".into());
@@ -217,8 +217,39 @@ fn world_surface_colliders(
             end = start;
         }
     }
-    let mut groups = std::collections::BTreeMap::<usize, Vec<u32>>::new();
-    for triangle in indices.chunks_exact(3) {
+    let mut walk = Vec::new();
+    if let Some(brushes) = game.walk_surfaces.get(&contents)
+        && let Some(starts) = metadata["brushStarts"].as_array()
+    {
+        walk.resize(indices.len() / 3, 0);
+        for (slot, brush) in brushes {
+            let first = starts
+                .get(*slot)
+                .and_then(|v| v.as_u64())
+                .ok_or("Missing clip brush")? as usize;
+            let end = starts
+                .get(*slot + 1)
+                .and_then(|v| v.as_u64())
+                .map_or(walk.len(), |v| v as usize);
+            let range = indices
+                .get(first * 3..end * 3)
+                .ok_or("Invalid clip brush range")?;
+            for (flag, triangle) in walk[first..end].iter_mut().zip(range.chunks_exact(3)) {
+                let point = |i: u32| {
+                    positions
+                        .get(i as usize)
+                        .copied()
+                        .map(Vec3::from_array)
+                        .ok_or("Missing clip vertex")
+                };
+                let a = point(triangle[0])?;
+                // Exported convex brushes wind inward. Use the source face's outward normal.
+                *flag = brush.walk_flags((point(triangle[2])? - a).cross(point(triangle[1])? - a));
+            }
+        }
+    }
+    let mut groups = std::collections::BTreeMap::new();
+    for (index, triangle) in indices.chunks_exact(3).enumerate() {
         let surface = *surfaces
             .get(triangle[0] as usize)
             .ok_or("Collision triangle references a missing vertex")?;
@@ -229,8 +260,8 @@ fn world_surface_colliders(
             return Err("Collision triangle has inconsistent source _SURFACE IDs".into());
         }
         groups
-            .entry(surface as usize)
-            .or_default()
+            .entry((surface as usize, walk.get(index).copied().unwrap_or(0)))
+            .or_insert_with(Vec::<u32>::new)
             .extend_from_slice(triangle);
     }
     groups
@@ -542,7 +573,7 @@ fn scene_ready(
         };
         if let Some(error) = groups
             .iter()
-            .find_map(|(surface, _)| native_surface_type(*surface).err())
+            .find_map(|((surface, _), _)| native_surface_type(*surface).err())
         {
             panic!("{}", error);
         }
@@ -554,7 +585,7 @@ fn scene_ready(
             WorldTerrain,
             CollisionLayers,
         )>();
-        for (surface, collider) in groups {
+        for ((surface, walk), collider) in groups {
             let mut child = commands.spawn((
                 ChildOf(entity),
                 Transform::default(),
@@ -567,7 +598,7 @@ fn scene_ready(
                 world_collision_layers(contents),
                 crate::audio::SurfaceSound(ENGINE_SURFACES[surface].to_owned()),
                 crate::movement::physics::SurfaceFlags(
-                    (source_flags & !(0x3f << 20))
+                    walk | (source_flags & !(0x3f << 20))
                         | (native_surface_type(surface).expect("surface type validated") << 20),
                 ),
             ));
