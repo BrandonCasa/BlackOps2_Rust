@@ -58,6 +58,8 @@ impl PlatformSupport {
 #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
 pub(crate) struct SyncPlatforms;
 
+type RidingActors = Or<(With<Player>, With<crate::maps::OnVehicle>)>;
+
 pub struct PlatformPlugin;
 
 impl Plugin for PlatformPlugin {
@@ -86,6 +88,16 @@ impl Plugin for PlatformPlugin {
                 (track, sync::<With<Player>>)
                     .in_set(GameStep::Movement)
                     .after(crate::player::move_player)
+                    .run_if(in_state(GameState::Playing)),
+            )
+            .add_systems(
+                FixedUpdate,
+                // The early sync marks Position and Rotation as changed, so Avian
+                // would discard later Transform edits during writeback. Keep the
+                // rider's walk, the Panzer pull and the lava pit recovery.
+                sync::<RidingActors>
+                    .after(GameStep::Combat)
+                    .before(GameStep::Damage)
                     .run_if(in_state(GameState::Playing)),
             );
     }
@@ -325,6 +337,82 @@ fn platform_test_app() -> App {
     .insert_resource(Time::<Fixed>::from_hz(60.))
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(7)));
     app
+}
+
+#[test]
+fn riding_motion_survives_physics_writeback_at_different_frame_rates() {
+    use crate::maps::OnVehicle;
+    use bevy::time::TimeUpdateStrategy;
+
+    #[derive(Resource, Default)]
+    struct Motion {
+        carry: f32,
+        walk: f32,
+    }
+
+    let mut app = platform_test_app();
+    let tick = app.world().resource::<Time<Fixed>>().timestep();
+    app.init_resource::<Motion>().add_systems(
+        FixedUpdate,
+        (
+            |motion: Res<Motion>, mut rider: Single<&mut Transform, With<OnVehicle>>| {
+                if motion.carry != 0. {
+                    rider.translation.x += motion.carry;
+                    rider.rotate_y(motion.carry);
+                }
+            },
+            sync::<With<OnVehicle>>,
+            |motion: Res<Motion>, mut rider: Single<&mut Transform, With<OnVehicle>>| {
+                if motion.walk != 0. {
+                    rider.translation.z += motion.walk;
+                    rider.rotate_y(motion.walk);
+                }
+            },
+            sync::<RidingActors>,
+        )
+            .chain(),
+    );
+    app.finish();
+    let rider = app
+        .world_mut()
+        .spawn((
+            OnVehicle,
+            RigidBody::Kinematic,
+            CustomPositionIntegration,
+            Collider::cuboid(0.762, 1.8288, 0.762),
+            Transform::IDENTITY,
+        ))
+        .id();
+    app.update();
+    app.update();
+
+    let mut expected = Vec3::ZERO;
+    for (ticks, carry, walk) in [
+        (1, 0.1, 0.04),
+        (3, 0.1, 0.04),
+        (1, 0., 0.04),
+        (3, 0.1, 0.),
+        (1, 0., 0.),
+    ] {
+        app.insert_resource(Motion { carry, walk });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(tick * ticks));
+        app.update();
+        expected += Vec3::new(carry, 0., walk) * ticks as f32;
+        let pose = app.world().get::<Transform>(rider).unwrap();
+        let facing = Quat::from_rotation_y(expected.x + expected.z) * Vec3::X;
+        assert!(pose.translation.abs_diff_eq(expected, 1e-5));
+        assert!((pose.rotation * Vec3::X).abs_diff_eq(facing, 1e-5));
+        assert!(
+            app.world()
+                .get::<Position>(rider)
+                .unwrap()
+                .0
+                .abs_diff_eq(expected, 1e-5)
+        );
+        assert!(
+            (app.world().get::<Rotation>(rider).unwrap().0 * Vec3::X).abs_diff_eq(facing, 1e-5)
+        );
+    }
 }
 
 #[test]

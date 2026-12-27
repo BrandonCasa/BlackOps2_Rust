@@ -10,7 +10,7 @@ use crate::{
     powerups::spawn_named,
     rounds::{Gait, PopulationKind, RoundStarted, SpawnZone},
 };
-use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
+use avian3d::prelude::{ColliderDisabled, SpatialQuery, SpatialQueryFilter};
 
 struct Spawn {
     zone: ZoneId,
@@ -437,6 +437,7 @@ fn chase(
             {
                 if leaper.shaft >= 3. {
                     zombie.resume_after_physics();
+                    commands.entity(entity).remove::<ColliderDisabled>();
                     pose.translation =
                         Vec3::new(3780., 1887., -1750.) * INCH + body_center(enemy, false);
                     leaper.shaft = 0.;
