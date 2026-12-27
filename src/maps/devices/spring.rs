@@ -3,6 +3,33 @@ use super::*;
 const RESET: &str = "o_zombie_buildable_tramplesteam_reset";
 const QUICK_RESET: &str = "o_zombie_buildable_tramplesteam_reset_zombie";
 
+fn launch_point(
+    spatial: &SpatialQuery,
+    device: Entity,
+    actor: Entity,
+    origin: Vec3,
+    feet: Vec3,
+) -> Option<Vec3> {
+    // player_fling sweeps an upright box with its bottom at the launch height.
+    let size = 30. * INCH;
+    let start = origin + Vec3::Y * size;
+    let end = feet.with_y(start.y);
+    let travel = end - start;
+    let distance = travel.length();
+    let hit = spatial.cast_shape(
+        &Collider::cuboid(size, size, size),
+        start + Vec3::Y * (size * 0.5),
+        Quat::IDENTITY,
+        Dir3::new(travel).unwrap_or(Dir3::X),
+        &avian3d::prelude::ShapeCastConfig::from_max_distance(distance),
+        &player_solids([actor, device]),
+    );
+    if hit.is_some_and(|h| h.distance < distance || distance == 0.) {
+        return None;
+    }
+    Some(start.midpoint(end))
+}
+
 pub(super) fn release(
     mut commands: Commands,
     mut launched: MessageReader<Launched>,
@@ -92,20 +119,17 @@ pub(super) fn operate(
             {
                 continue;
             }
-            let start = origin + Vec3::Y * 30. * INCH;
-            let end = feet.with_y(start.y);
-            let ray = end - start;
-            if let Ok(dir) = Dir3::new(ray)
-                && spatial
-                    .cast_ray(start, dir, ray.length(), true, &player_solids([actor, id]))
-                    .is_some()
-            {
+            let Some(next) = launch_point(&spatial, id, actor, origin, feet) else {
                 d.remaining -= 5.;
                 triggered = true;
                 continue;
-            }
-            let next = start.midpoint(end);
+            };
             body.translation = next + Vec3::Y * player.height * 0.5;
+            // Launch runs after this tick's platform carry and physics pose sync.
+            commands.entity(actor).insert((
+                avian3d::prelude::Position(body.translation),
+                crate::movement::platforms::PlatformSupport::default(),
+            ));
             player.grounded = false;
             player.velocity = velocity;
             #[cfg(feature = "dev-tools")]
@@ -145,4 +169,35 @@ pub(super) fn operate(
             d.anim = Phase::Launching { fast: !passenger };
         }
     }
+}
+
+#[test]
+fn trample_steam_checks_clearance_beside_the_launch_centerline() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        avian3d::prelude::PhysicsPlugins::new(PostUpdate),
+    ));
+    app.finish();
+    let device = app.world_mut().spawn_empty().id();
+    let player = app.world_mut().spawn_empty().id();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(0.1, 0.2, 0.1),
+        Transform::from_xyz(0.7, 1.1, 0.3),
+    ));
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(move |query: SpatialQuery| {
+            let launch = |x: f32| launch_point(&query, device, player, Vec3::ZERO, Vec3::X * x);
+            assert!(launch(1.2).is_none());
+            assert_eq!(launch(-1.2), Some(Vec3::new(-0.6, 30. * INCH, 0.)));
+        })
+        .unwrap();
 }

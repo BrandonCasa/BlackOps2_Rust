@@ -80,6 +80,7 @@ impl Lamp {
     }
 }
 struct Portal {
+    digger: Entity,
     hole: Entity,
     smoke: Entity,
     age: f32,
@@ -228,6 +229,7 @@ fn start_portal(
     server: &AssetServer,
     lamp: &mut Lamp,
     floor: Vec3,
+    digger: Entity,
 ) {
     if lamp.portal.is_some() || !lamp.powered {
         return;
@@ -241,6 +243,7 @@ fn start_portal(
         Transform::from_translation(floor),
     );
     lamp.portal = Some(Portal {
+        digger,
         hole,
         smoke,
         age: 0.,
@@ -260,12 +263,12 @@ fn portals(
         Entity,
         &mut Player,
         &mut Transform,
-        &mut crate::movement::platforms::PlatformSupport,
+        &mut crate::movement::Mobility,
     )>,
     mut session: ResMut<Session>,
     spatial: SpatialQuery,
 ) {
-    let (Ok(mut fog), Ok((owner, mut player, mut pose, mut support))) =
+    let (Ok(mut fog), Ok((owner, mut player, mut pose, mut mobility))) =
         (fog.single_mut(), players.single_mut())
     else {
         return;
@@ -286,9 +289,14 @@ fn portals(
         } else {
             commands.entity(owner).remove::<Blackout>();
             fog.destination = None;
-            player.velocity = Vec3::ZERO;
-            pose.translation = floor + Vec3::Y * (player.height * 0.5 + INCH);
-            support.entity = None;
+            crate::portals::relocate(
+                &mut commands,
+                owner,
+                &mut player,
+                &mut pose,
+                &mut mobility,
+                floor + Vec3::Y * INCH,
+            );
             fog.portals += 1;
             fog.vox(&mut commands, &mut session, owner, "teleport");
         }
@@ -468,7 +476,7 @@ impl Denizen {
             commands.entity(owner).remove::<DenizenAttack>();
         }
         if let Phase::Dig { light: Some(index) } = self.phase {
-            commands.queue(move |world: &mut World| cancel_portal(world, index));
+            commands.queue(move |world: &mut World| cancel_portal(world, index, entity));
         }
         self.change(Phase::Death);
         commands
@@ -478,12 +486,12 @@ impl Denizen {
         fog.kills += 1;
     }
 }
-fn cancel_portal(world: &mut World, index: usize) {
+fn cancel_portal(world: &mut World, index: usize, digger: Entity) {
     let mut q = world.query::<&mut Lamp>();
     let Some(mut lamp) = q.iter_mut(world).find(|lamp| lamp.index == index) else {
         return;
     };
-    let Some(portal) = lamp.portal.take_if(|p| !p.active) else {
+    let Some(portal) = lamp.portal.take_if(|p| !p.active && p.digger == digger) else {
         return;
     };
     world.commands().entity(portal.hole).try_despawn();
@@ -649,6 +657,10 @@ fn detach(
     players: Query<Entity, With<DenizenAttack>>,
 ) {
     if let Ok(actor) = actors.get(event.entity) {
+        if let Phase::Dig { light: Some(index) } = actor.phase {
+            let digger = event.entity;
+            commands.queue(move |world: &mut World| cancel_portal(world, index, digger));
+        }
         if let Some(sound) = actor.sound {
             commands.entity(sound).try_despawn();
         }
@@ -657,6 +669,58 @@ fn detach(
         {
             commands.entity(owner).try_remove::<DenizenAttack>();
         }
+    }
+}
+
+#[test]
+fn removing_a_denizen_cancels_only_its_unfinished_lamp_portal() {
+    for active in [false, true] {
+        let mut world = World::new();
+        world.add_observer(detach);
+        let [digger, other]: [Entity; 2] = std::array::from_fn(|_| {
+            world
+                .spawn(Denizen {
+                    phase: Phase::Dig { light: Some(0) },
+                    age: 0.,
+                    health: 1,
+                    home: Vec3::ZERO,
+                    sound: None,
+                    wait: 0.,
+                    goal: Vec3::ZERO,
+                    scratch: 0.,
+                    loss: 0,
+                })
+                .id()
+        });
+        let hole = world.spawn_empty().id();
+        let lamp = world
+            .spawn(Lamp {
+                index: 0,
+                origin: Vec3::ZERO,
+                radius: 1.,
+                powered: true,
+                lost_power: false,
+                effect: None,
+                sound: None,
+                portal: Some(Portal {
+                    digger,
+                    hole,
+                    smoke: Entity::PLACEHOLDER,
+                    age: 0.,
+                    active,
+                    sound: None,
+                    floor: Vec3::ZERO,
+                }),
+            })
+            .id();
+
+        world.despawn(other);
+        world.flush();
+        assert!(world.get::<Lamp>(lamp).unwrap().portal.is_some());
+        world.despawn(digger);
+        world.flush();
+        assert_eq!(world.get::<Lamp>(lamp).unwrap().portal.is_some(), active);
+        assert_eq!(world.get_entity(hole).is_ok(), active);
     }
 }
 
@@ -811,7 +875,7 @@ fn denizens(
                     if let Some(mut lamp) = lamps.iter_mut().find(|l| Some(l.index) == target) {
                         let floor = ground(&spatial, lamp.origin, owner);
                         pose.translation = floor;
-                        start_portal(&mut commands, &game, &server, &mut lamp, floor);
+                        start_portal(&mut commands, &game, &server, &mut lamp, floor, id);
                     }
                     continue;
                 }
