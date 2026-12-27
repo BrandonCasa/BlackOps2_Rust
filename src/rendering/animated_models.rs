@@ -762,28 +762,24 @@ fn bind_animated_draws(
                     .set_if_neq(binding.bounds);
             }
         }
-        if draws
-            .as_ref()
-            .is_some_and(|d| d.model == instance.model.id() && d.lod == lod && d.probe == probe)
-            && !changed_models.contains(entity)
-            && !probes.is_changed()
-        {
-            continue;
-        }
-        if let Some(draws) = draws.as_ref() {
-            for &surface in &draws.surfaces {
-                commands.entity(surface).try_despawn();
+        let reusable = draws.as_mut().filter(|d| {
+            d.model == instance.model.id()
+                && !changed_models.contains(entity)
+                && !probes.is_changed()
+        });
+        let same_lod = reusable.as_ref().is_some_and(|d| d.lod == lod);
+        let mut draw_materials = BTreeMap::new();
+        let mut previous = BTreeMap::new();
+        if let Some(current) = reusable {
+            if current.probe == probe {
+                if same_lod {
+                    continue;
+                }
+                draw_materials = std::mem::take(&mut current.materials);
+            } else {
+                previous = std::mem::take(&mut current.materials);
             }
         }
-        let mut draw_materials = draws
-            .as_mut()
-            .filter(|d| {
-                d.model == instance.model.id()
-                    && d.probe == probe
-                    && !changed_models.contains(entity)
-                    && !probes.is_changed()
-            })
-            .map_or_else(BTreeMap::new, |d| std::mem::take(&mut d.materials));
         let source_probe = &probes.probes[probe];
         let probe_image = super::material::image(&server, &source_probe.reflection_image);
         let sh =
@@ -809,8 +805,20 @@ fn bind_animated_draws(
                             surface.material
                         )
                     });
-                    (materials.add(material), state)
+                    // Each instance owns its handles. A new handle here, after
+                    // asset events, would leave the surface unbound for one frame.
+                    let handle = if let Some((handle, _)) = previous.remove(&surface.material_file)
+                    {
+                        *materials.get_mut(&handle).expect("bound model material") = material;
+                        handle
+                    } else {
+                        materials.add(material)
+                    };
+                    (handle, state)
                 });
+            if same_lod {
+                continue;
+            }
             let mut draw = commands.spawn((
                 ChildOf(binding.mesh),
                 axes,
@@ -847,6 +855,21 @@ fn bind_animated_draws(
                 draw.insert(NoFrustumCulling);
             }
             surfaces.push(draw.id());
+        }
+        if let Some(mut current) = draws {
+            if same_lod {
+                for &surface in &current.surfaces {
+                    commands
+                        .entity(surface)
+                        .insert(super::world::WorldSurfaceLighting(sh));
+                }
+                current.materials = draw_materials;
+                current.probe = probe;
+                continue;
+            }
+            for &surface in &current.surfaces {
+                commands.entity(surface).try_despawn();
+            }
         }
         let ray_geometry = super::hybrid::animation::SkinGeometry::new(
             model,
