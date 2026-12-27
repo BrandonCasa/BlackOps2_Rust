@@ -410,6 +410,12 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 number("projectileSpeedRelativeUp")? * crate::assets::SOURCE_UNIT_METERS;
             throwable.rotating = text("rotate") == Some("1");
         }
+        // These T6 impact types have no equivalent in the Origins weapon templates.
+        match text("impactType") {
+            Some("rocket_explode") => weapon.mechanics.impact_type = 9,
+            Some("bolt") => weapon.mechanics.impact_type = 14,
+            _ => {}
+        }
         weapon.effects = super::content::WeaponEffects {
             flash: text("viewFlashEffect").map(str::to_owned),
             shell: text("viewShellEjectEffect").map(str::to_owned),
@@ -431,6 +437,7 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ],
             alternate_flash: text("useAltTagFlash") == Some("1"),
             tracer: text("tracerType").map(str::to_owned),
+            projectile_flesh: text("projExplosionEffect2").map(str::to_owned),
             melee_swipe: text("meleeSwipeEffect").map(str::to_owned),
             melee: text("meleeImpactEffect").map(str::to_owned),
             melee_no_blood: text("meleeImpactNoBloodEffect").map(str::to_owned),
@@ -539,8 +546,20 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         let equipped = equip("raiseSoundPlayer", &raise, &first_raise);
         let first = equip("firstRaiseSoundPlayer", &first_raise, &raise).or(equipped);
         let reload = text("reloadSoundPlayer");
+        let explosion = match text("projExplosionSound") {
+            // The regular Ray Gun plays its impact sound from the effect itself.
+            Some("weap_rgun_exp") if name == "ray_gun_zm" => None,
+            Some("weap_rgun_exp") => Some("wpn_rgun_exp"),
+            Some("wpn_humangun_proj_explode") => Some("wpn_slipgun_explode"),
+            None if weapon.mechanics.impact_type == 9 => Some("wpn_rocket_explode"),
+            declared => declared,
+        };
         for (event, alias) in [
             ("shot", shot),
+            (
+                "explode",
+                explosion.filter(|alias| game.audio.aliases.contains_key(*alias)),
+            ),
             ("last_shot", text("lastShotSoundPlayer").or(shot)),
             ("start_fire", text("startFireSoundPlayer")),
             ("zoom", text("adsZoomSound")),

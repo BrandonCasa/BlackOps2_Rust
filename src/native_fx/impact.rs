@@ -102,10 +102,21 @@ impl super::Catalog {
         normal: Vec3,
     ) {
         let pose = self.explosion_pose(center, normal);
-        if let Some(effect) = self.impact(impact_type, surface, 0) {
+        let impact = self
+            .impact(impact_type, surface, 0)
+            .filter(|name| *name != "impacts/fx_missing_impact");
+        if let Some(effect) = impact {
             super::emit(commands, effect, pose);
         }
-        if let Some(effect) = explicit_effect {
+        // A direct hit needs both the victim response and the explosive payload.
+        let blast = explicit_effect.or_else(|| {
+            if matches!(impact_type, 7..=10) && (surface == 7 || impact.is_none()) {
+                self.impact(impact_type, 0, 0)
+            } else {
+                None
+            }
+        });
+        if let Some(effect) = blast.filter(|effect| Some(*effect) != impact) {
             super::emit(commands, effect, pose);
         }
     }

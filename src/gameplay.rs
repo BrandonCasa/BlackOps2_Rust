@@ -357,15 +357,24 @@ pub(crate) fn combat(
                 continue;
             }
             WeaponEmission::Shot(id) => {
+                let held = inventory
+                    .active()
+                    .expect("emitted shot has an active weapon");
+                let left = held.fires_left(&id);
+                // Sally's offhand definition supplies the hand animation with a dummy round.
+                let payload = if left && id.0 == "weapon.m1911lh_upgraded_zm" {
+                    &held.definition
+                } else {
+                    &id
+                };
                 let (index, weapon) = definition
                     .content
                     .weapons
                     .iter()
                     .enumerate()
-                    .find(|(_, w)| w.id == id)
+                    .find(|(_, w)| &w.id == payload)
                     .expect("emitted shot owns a weapon definition");
                 session.shots += 1;
-                let left = inventory.active().is_some_and(|held| held.fires_left(&id));
                 let source = crate::audio::SoundSource::Entity {
                     entity,
                     offset: Vec3::Y * (player.eye_height - player.height * 0.5),
@@ -504,7 +513,7 @@ pub(crate) fn combat(
             let last = inventory.hand_last_shot(left);
             crate::native_fx::shooting::Shot {
                 owner: entity,
-                weapon: weapon_id.clone(),
+                weapon: weapon.expect("emitted shot has a weapon").id.clone(),
                 view_weapon: held.definition.clone(),
                 left,
                 origin,

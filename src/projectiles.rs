@@ -548,7 +548,7 @@ pub(crate) fn flight(
                     effects.explosion_pose(center, normal),
                 );
             }
-            projectile_sound(&mut commands, &game, weapon, center, "explode");
+            projectile_sound(&mut commands, &game, weapon, center);
             commands.entity(entity).despawn();
             continue;
         }
@@ -597,20 +597,19 @@ pub(crate) fn flight(
                 .and_then(|hit| surfaces.get(hit.entity).ok())
                 .map_or(0, |flags| ((flags.0 >> 20) & 0x3f) as u8)
         };
-        if let Some(effect) = effects.impact(weapon.mechanics.impact_type, surface, 0) {
-            crate::native_fx::emit(
-                &mut commands,
-                effect,
-                effects.explosion_pose(center, normal),
-            );
-        }
-        if let Some(effect) = &weapon.mechanics.projectile_effect {
-            crate::native_fx::emit(
-                &mut commands,
-                effect.clone(),
-                effects.explosion_pose(center, normal),
-            );
-        }
+        let flesh = weapon
+            .effects
+            .projectile_flesh
+            .as_deref()
+            .filter(|_| surface == 7);
+        effects.emit_explosion(
+            &mut commands,
+            weapon.mechanics.impact_type,
+            surface,
+            flesh.or(weapon.mechanics.projectile_effect.as_deref()),
+            center,
+            normal,
+        );
         let charged = matches!(weapon.staff_tier(), Some(2 | 3));
         let whirlwind = charged && weapon.category == DamageCategory::Wind;
         if environment_distance <= solid_distance && environment_distance <= actor_distance {
@@ -647,7 +646,7 @@ pub(crate) fn flight(
                 center,
                 weapon.mechanics.view_motion.explosion_shake,
             );
-            projectile_sound(&mut commands, &game, weapon, center, "explode");
+            projectile_sound(&mut commands, &game, weapon, center);
         } else if weapon.mechanics.explosion_radius > 0. {
             blasts.0.push(crate::equipment::BlastRequest {
                 session: *session,
@@ -664,7 +663,7 @@ pub(crate) fn flight(
                 source: None,
             });
         } else {
-            projectile_sound(&mut commands, &game, weapon, center, "impact");
+            projectile_sound(&mut commands, &game, weapon, center);
         }
         if charged && !matches!(projectile.flight, Flight::LightningBall { .. }) {
             let field_origin = if projectile.detonate || !impact_distance.is_finite() {
@@ -685,12 +684,11 @@ fn projectile_sound(
     game: &GameDefinition,
     weapon: &WeaponDefinition,
     point: Vec3,
-    event: &str,
 ) {
     crate::audio::binding(
         commands,
         game,
-        &format!("{}.{event}", weapon.id.0),
+        &format!("{}.explode", weapon.id.0),
         crate::audio::SoundSource::World(point),
     );
 }
