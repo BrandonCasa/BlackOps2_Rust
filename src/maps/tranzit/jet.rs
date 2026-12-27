@@ -802,13 +802,15 @@ fn dials(
             };
             match name.as_str() {
                 "j_barrel" => pose.rotation = Quat::from_rotation_x(jet.barrel.to_radians()),
+                // The needles lie in each joint's YZ plane. Sweep their -Z
+                // tips between the end marks painted on the two dial faces.
                 "j_dial_left" => {
                     pose.rotation = Quat::from_xyzw(0.9116469, 0.05407868, -0.12738398, 0.38697386)
-                        * Quat::from_rotation_z(4.7 * jet.heat / 100.)
+                        * Quat::from_rotation_x((-50. + 170. * jet.heat / 100.).to_radians())
                 }
                 "j_dial_right" => {
                     pose.rotation = Quat::from_xyzw(0.9115315, 0.05441478, -0.12814787, 0.38694623)
-                        * Quat::from_rotation_z(4.7 * jet.spin)
+                        * Quat::from_rotation_x((-60. + 255. * jet.spin).to_radians())
                 }
                 _ => {}
             }
