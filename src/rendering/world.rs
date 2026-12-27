@@ -506,6 +506,17 @@ impl LoadedWorld {
                 Name::new("Origins original world"),
             ))
             .id();
+        // A moving brush dirties its entire transform root. Keep fixed BSP
+        // draws out of both that traversal and Avian's collider hierarchy.
+        // The loader reveals all world roots together once all images are ready.
+        let brushes = commands
+            .spawn((
+                NativeWorldRoot { images: Vec::new() },
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                Name::new("Origins original brushes"),
+            ))
+            .id();
         let auxiliary_len = self.geometry.auxiliary.len() as u64;
         let mut decal_world = crate::native_fx::decal::World {
             primary: self.geometry.primary.clone(),
@@ -529,7 +540,7 @@ impl LoadedWorld {
                 .unwrap_or_else(|| panic!("Original brush {} has no source model", source.id));
             let owner = commands
                 .spawn((
-                    ChildOf(root),
+                    ChildOf(brushes),
                     source.transform(),
                     Visibility::Inherited,
                     Name::new(source.id.clone()),
