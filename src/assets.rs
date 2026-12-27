@@ -140,7 +140,12 @@ fn native_surface_type(surface: usize) -> Result<u32, String> {
     }
 }
 
-pub(crate) fn world_surface_colliders(mesh: &Mesh) -> Result<Vec<(usize, Collider)>, String> {
+fn world_surface_colliders(
+    mesh: &Mesh,
+    game: &GameDefinition,
+    contents: u32,
+    metadata: &serde_json::Value,
+) -> Result<Vec<(usize, Collider)>, String> {
     use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
     if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
         return Err("Required collision mesh is not a triangle list".into());
@@ -156,7 +161,7 @@ pub(crate) fn world_surface_colliders(mesh: &Mesh) -> Result<Vec<(usize, Collide
     if surfaces.len() != positions.len() {
         return Err("Required collision mesh contains invalid _SURFACE IDs or vertex count".into());
     }
-    let indices: Vec<u32> = if let Some(indices) = mesh.indices() {
+    let mut indices: Vec<u32> = if let Some(indices) = mesh.indices() {
         indices
             .iter()
             .map(|index| {
@@ -170,18 +175,61 @@ pub(crate) fn world_surface_colliders(mesh: &Mesh) -> Result<Vec<(usize, Collide
     if indices.is_empty() || indices.len() % 3 != 0 {
         return Err("Required collision mesh contains no complete triangles".into());
     }
+    if game.map == MapId::DieRise
+        && contents == 0x0802_0000
+        && let Some(starts) = metadata["brushStarts"].as_array()
+    {
+        // An AI-only box hangs across the approach to the lobby drop. Keep the
+        // surrounding walls and floor clips, including the rest of this mesh.
+        let drops: Vec<_> = game
+            .content
+            .navigation_links
+            .iter()
+            .filter(|link| link.source_animation.as_deref() == Some("zm_jump_down_190"))
+            .filter_map(|link| link.negotiation.as_ref())
+            .map(|link| Vec3::from_array(link.start.position))
+            .collect();
+        let mut end = indices.len();
+        for start in starts.iter().rev() {
+            let start = start
+                .as_u64()
+                .filter(|&i| i < (end / 3) as u64)
+                .ok_or("Invalid collision brush boundaries")? as usize
+                * 3;
+            if end - start == 36 {
+                let mut min = Vec3::splat(f32::INFINITY);
+                let mut max = Vec3::splat(f32::NEG_INFINITY);
+                for &i in &indices[start..end] {
+                    let p =
+                        Vec3::from_array(*positions.get(i as usize).ok_or("Missing brush vertex")?);
+                    min = min.min(p);
+                    max = max.max(p);
+                }
+                if drops.iter().any(|p| {
+                    p.xz().cmpgt(min.xz()).all()
+                        && p.xz().cmplt(max.xz()).all()
+                        && p.y < min.y
+                        && max.y <= p.y + 72. * SOURCE_UNIT_METERS
+                }) {
+                    indices.drain(start..end);
+                }
+            }
+            end = start;
+        }
+    }
     let mut groups = std::collections::BTreeMap::<usize, Vec<u32>>::new();
     for triangle in indices.chunks_exact(3) {
-        let ids = triangle
-            .iter()
-            .map(|index| surfaces.get(*index as usize).copied())
-            .collect::<Option<Vec<_>>>()
+        let surface = *surfaces
+            .get(triangle[0] as usize)
             .ok_or("Collision triangle references a missing vertex")?;
-        if ids[0] != ids[1] || ids[0] != ids[2] {
+        if triangle[1..]
+            .iter()
+            .any(|&i| surfaces.get(i as usize) != Some(&surface))
+        {
             return Err("Collision triangle has inconsistent source _SURFACE IDs".into());
         }
         groups
-            .entry(ids[0] as usize)
+            .entry(surface as usize)
             .or_default()
             .extend_from_slice(triangle);
     }
@@ -406,6 +454,7 @@ fn spawn_collision(commands: &mut Commands, server: &AssetServer, definition: &G
 
 fn scene_ready(
     event: On<WorldInstanceReady>,
+    game: Res<GameDefinition>,
     roots: Query<(), With<MapRoot>>,
     children: Query<&Children>,
     parents: Query<&ChildOf>,
@@ -465,7 +514,7 @@ fn scene_ready(
         let groups = match meshes
             .get(&mesh.0)
             .ok_or_else(|| "Required collision mesh asset is missing".to_owned())
-            .and_then(world_surface_colliders)
+            .and_then(|mesh| world_surface_colliders(mesh, &game, contents, &metadata))
         {
             Ok(groups) => groups,
             Err(error) => {
