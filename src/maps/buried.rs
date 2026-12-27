@@ -30,6 +30,7 @@ mod layout;
 mod paralyzer;
 mod quest;
 mod sloth;
+pub(crate) use sloth::summon_sloth;
 mod time_bomb;
 mod town;
 mod vulture;

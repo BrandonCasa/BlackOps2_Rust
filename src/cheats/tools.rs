@@ -376,6 +376,7 @@ fn spawn(
                 let pose =
                     Transform::from_translation(feet).with_rotation(Quat::from_rotation_y(yaw));
                 let entity = match id.as_str() {
+                    "enemy.avogadro" => crate::maps::summon_avogadro(world, pose)?,
                     "enemy.screecher" => {
                         let goal = world
                             .query_filtered::<&Transform, With<Player>>()
@@ -392,6 +393,7 @@ fn spawn(
                         )
                     }
                     "enemy.ghost" => crate::maps::spawn_ghost(world, &game, pose),
+                    "enemy.sloth" => crate::maps::summon_sloth(world, pose)?,
                     "enemy.leaper" => crate::maps::spawn_leaper(world, enemy, pose),
                     "enemy.panzer" => {
                         let entity = crate::panzer::spawn(

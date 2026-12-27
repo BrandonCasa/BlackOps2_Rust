@@ -18,6 +18,7 @@ use avian3d::prelude::{Collider, ColliderDisabled, CollisionLayers, LayerMask, S
 
 mod achievements;
 mod avogadro;
+pub(crate) use avogadro::summon_avogadro;
 mod bus;
 mod dialogue;
 mod doors;
