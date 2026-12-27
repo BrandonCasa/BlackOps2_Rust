@@ -39,9 +39,6 @@ impl Masks {
         definitions: &BTreeMap<String, LightDefinition>,
     ) -> Self {
         let mut masks = Self::default();
-        if crate::maps::MapId::at(root) == crate::maps::MapId::Origins {
-            return masks;
-        }
         let mut layers = BTreeMap::new();
         for (index, light) in primary.iter().enumerate() {
             if light.kind != 2 || light.use_cookie == 0 {

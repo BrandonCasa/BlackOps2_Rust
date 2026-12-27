@@ -738,7 +738,6 @@ impl LoadedWorld {
 }
 
 pub(crate) fn object_constants(
-    map: Option<Res<crate::maps::MapId>>,
     lights: Option<Res<crate::native_fx::lighting::Source>>,
     camera: Query<
         (&GlobalTransform, &bevy::camera::visibility::VisibleEntities),
@@ -761,9 +760,7 @@ pub(crate) fn object_constants(
     let inverse_frame = source_frame().inverse();
     let eye = inverse_frame.transform_point3(camera.translation());
     let to_eye = Mat4::from_translation(-eye) * inverse_frame;
-    let primary = lights
-        .as_deref()
-        .filter(|_| !crate::maps::origins_only(map));
+    let primary = lights.as_deref();
     let model_class = std::any::TypeId::of::<super::native_model::NativeModelSurface>();
     for (class, &entity) in [
         std::any::TypeId::of::<NativeWorldSurface>(),
