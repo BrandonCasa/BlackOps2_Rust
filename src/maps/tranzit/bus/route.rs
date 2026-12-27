@@ -143,6 +143,19 @@ struct Node {
     voice: Option<Voice>,
 }
 impl Node {
+    // A long vehicle rounds a corner before its rear axle reaches the
+    // waypoint. Sample both legs equally, up to one wheelbase each way.
+    fn round_corner(&mut self, previous: Vec3, next: Vec3) {
+        if matches!(self.event, Event::Stop(_)) {
+            return;
+        }
+        let incoming = (previous - self.position).with_y(0.);
+        let outgoing = (next - self.position).with_y(0.);
+        let span = WHEELBASE.min(incoming.length()).min(outgoing.length());
+        self.position +=
+            (incoming.normalize_or_zero() + outgoing.normalize_or_zero()) * (span / 3.);
+    }
+
     fn parse(site: &Site, spawn: bool) -> Self {
         let noteworthy = site.get("script_noteworthy");
         let cue = site.get("script_string");
@@ -252,6 +265,13 @@ impl Route {
                     == 5,
             "incomplete TranZit bus path"
         );
+        let mut previous = nodes[0].position;
+        for i in 1..nodes.len() {
+            let next = nodes.get(i + 1).unwrap_or(&nodes[loop_start]).position;
+            let original = nodes[i].position;
+            nodes[i].round_corner(previous, next);
+            previous = original;
+        }
         for i in 0..nodes.len() {
             let next = nodes.get(i + 1).unwrap_or(&nodes[loop_start]).position;
             let previous = nodes[i.saturating_sub(1)].position;
@@ -373,6 +393,26 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounding_a_bend_preserves_the_grade_straights_and_stops() {
+        let mut node = Node {
+            position: Vec3::Y,
+            tangent: Vec3::ZERO,
+            event: Event::None,
+            length: 0.,
+            speed: None,
+            voice: None,
+        };
+        node.round_corner(Vec3::NEG_X, Vec3::X * 10.);
+        assert_eq!(node.position, Vec3::Y);
+        node.round_corner(Vec3::NEG_X * 3., Vec3::Z * 12.);
+        assert!(node.position.abs_diff_eq(Vec3::new(-1., 1., 1.), 1e-5));
+        node.event = Event::Stop(Stop::Diner);
+        let stop = node.position;
+        node.round_corner(Vec3::NEG_Z, Vec3::X);
+        assert_eq!(node.position, stop);
+    }
 
     #[test]
     fn front_axle_tracks_across_the_loop_seam_and_aligns_at_the_stop() {
