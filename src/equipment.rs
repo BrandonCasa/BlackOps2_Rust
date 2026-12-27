@@ -387,6 +387,7 @@ pub struct Grenade {
     pub owner: Entity,
     pub definition: WeaponId,
     motion: GrenadeMotion,
+    trail: Option<Entity>,
     pub remaining: f32,
     elapsed: f32,
     radius: f32,
@@ -524,6 +525,7 @@ pub(crate) fn dig_grenade(
             owner,
             definition: weapon.id.clone(),
             motion: GrenadeMotion::Flying(velocity),
+            trail: None,
             remaining: 3.,
             elapsed: 0.,
             radius: tuning.collision_radius,
@@ -936,36 +938,43 @@ pub(crate) fn throw_input(
                 let seed = owner.to_bits().wrapping_add(evidence.primed as u64);
                 let (angles, angular_velocity) =
                     grenade_spin(tuning, velocity, seed, !cooked && !dropped);
-                let entity = commands
-                    .spawn((
-                        Grenade {
-                            owner,
-                            definition: weapon.id.clone(),
-                            motion: if cooked {
-                                GrenadeMotion::Resting
-                            } else {
-                                GrenadeMotion::Flying(velocity)
-                            },
-                            remaining: fuse,
-                            elapsed: 0.,
-                            radius: tuning.collision_radius,
-                            fresh: true,
-                            angular_velocity,
-                            angles,
-                            wobble: 0.,
-                            curve: 0.,
-                            random: seed,
-                            contacts: 0,
-                            next_safety_check: Some(0.25),
-                            rest_normal: Vec3::ZERO,
-                            lure_active: false,
+                let entity = commands.spawn_empty().id();
+                let pose =
+                    Transform::from_translation(position).with_rotation(source_rotation(angles));
+                let trail = weapon
+                    .mechanics
+                    .projectile_trail
+                    .as_deref()
+                    .filter(|_| !cooked && !dropped)
+                    .map(|name| crate::native_fx::follow(&mut commands, name, entity, pose));
+                commands.entity(entity).insert((
+                    Grenade {
+                        owner,
+                        definition: weapon.id.clone(),
+                        motion: if cooked {
+                            GrenadeMotion::Resting
+                        } else {
+                            GrenadeMotion::Flying(velocity)
                         },
-                        SessionEntity,
-                        Transform::from_translation(position)
-                            .with_rotation(source_rotation(angles)),
-                        Visibility::default(),
-                    ))
-                    .id();
+                        trail,
+                        remaining: fuse,
+                        elapsed: 0.,
+                        radius: tuning.collision_radius,
+                        fresh: true,
+                        angular_velocity,
+                        angles,
+                        wobble: 0.,
+                        curve: 0.,
+                        random: seed,
+                        contacts: 0,
+                        next_safety_check: Some(0.25),
+                        rest_normal: Vec3::ZERO,
+                        lure_active: false,
+                    },
+                    SessionEntity,
+                    pose,
+                    Visibility::default(),
+                ));
                 if let Some(scene) = weapon
                     .pickup
                     .as_ref()
@@ -1551,6 +1560,11 @@ pub(crate) fn flight(
             } else {
                 grenade.next_safety_check = Some(grenade.elapsed + 0.25);
             }
+        }
+        if (bounced || grenade.settled() || !grenade.is_live())
+            && let Some(trail) = grenade.trail.take()
+        {
+            crate::native_fx::finish_trail(&mut commands, trail, *transform);
         }
         if grenade.next_safety_check.is_none() {
             if grenade.remaining <= 0. {
