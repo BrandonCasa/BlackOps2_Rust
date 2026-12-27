@@ -57,6 +57,11 @@ struct RobotFade;
 struct CrosshairArm(usize);
 #[derive(Component)]
 struct Hitmarker;
+const SCORE_X: f32 = 1102.;
+const SCORE_TOP: f32 = 550.;
+const CHANGE_HEIGHT: f32 = 30.;
+const CHANGE_TOP: f32 = SCORE_TOP - CHANGE_HEIGHT;
+
 #[derive(Component)]
 struct PointChange {
     remaining: f32,
@@ -177,7 +182,7 @@ fn setup(
                     ..native::image(&game, &server, "scorebar_zom_1")
                 },
                 SafeAnchor::right(1092.),
-                rect(1092., 550., 158., 40.),
+                rect(1092., SCORE_TOP, 158., 40.),
             ));
             parent.spawn((
                 Field::Character,
@@ -190,9 +195,9 @@ fn setup(
             ));
             parent.spawn((
                 Field::Points,
-                SafeAnchor::right(1102.),
+                SafeAnchor::right(SCORE_X),
                 NativeText::new("", 40.),
-                rect(1102., 550., 140., 40.),
+                rect(SCORE_X, SCORE_TOP, 140., 40.),
             ));
             parent.spawn((
                 Field::Weapon,
@@ -1256,15 +1261,15 @@ fn combat_feedback(
                 parent.spawn((
                     PointChange {
                         remaining: 0.9,
-                        motion: Vec2::new(-110., (session.points % 101) as f32),
+                        motion: Vec2::new(-110., -((session.points % 101) as f32)),
                     },
                     NativeText::new(format!("{delta:+}"), 23.).color(if delta > 0 {
                         Color::linear_rgb(0.9, 0.9, 0.)
                     } else {
                         Color::linear_rgb(0.21, 0., 0.)
                     }),
-                    SafeAnchor::right(1102.),
-                    rect(1102., 550., 120., 30.),
+                    SafeAnchor::right(SCORE_X),
+                    rect(SCORE_X, CHANGE_TOP, 120., CHANGE_HEIGHT),
                 ));
             });
         }
@@ -1272,8 +1277,8 @@ fn combat_feedback(
     cache.points = Some(session.points);
     for (entity, mut change, mut text, mut node, mut anchor) in &mut changes {
         change.remaining -= time.delta_secs();
-        anchor.x = 1102. + change.motion.x * (1. - change.remaining / 0.9);
-        node.top = px(550. + change.motion.y * (1. - change.remaining / 0.9));
+        anchor.x = SCORE_X + change.motion.x * (1. - change.remaining / 0.9);
+        node.top = px(CHANGE_TOP + change.motion.y * (1. - change.remaining / 0.9));
         text.color.set_alpha((change.remaining / 0.3).clamp(0., 1.));
         if change.remaining <= 0. || **state != GameState::Playing {
             commands.entity(entity).despawn();
@@ -1299,11 +1304,13 @@ fn floating_point_changes_follow_the_right_aligned_score() {
     app.world_mut().spawn(HudRoot);
     app.update();
     let world = app.world_mut();
-    let anchor = world
-        .query_filtered::<&SafeAnchor, With<PointChange>>()
+    let (anchor, node, change) = world
+        .query::<(&SafeAnchor, &Node, &PointChange)>()
         .single(world)
         .unwrap();
     assert_eq!((anchor.x, anchor.side), (1102., 1.));
+    assert_eq!((node.top, node.height), (px(520.), px(30.)));
+    assert!(change.motion.y < 0., "must clear the name and total");
 }
 
 fn powerup_notices(
