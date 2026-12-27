@@ -616,7 +616,7 @@ fn vertex_source_cornea(input: CorneaVertexInput) -> CorneaVaryings {
 fn shade_source_cornea(input: CorneaVaryings) -> vec4<f32> {
     let data = NativeScriptedVaryings(input.clip_position, input.fog_color, input.eye_fog, vec4<f32>(0.0), input.normal,
         input.tangent_sign, input.uv, input.grid_coords_and_vis, vec3<f32>(0.0), vec3<f32>(0.0));
-    return native_character_cornea(data, input.fill1, input.fill2, scene, source_character,
+    return native_character_cornea(data, input.fill1, input.fill2, scene, lit_view(input.eye_fog.xyz), source_character,
         input0, sampler0, input1, sampler1, model_lighting, model_lighting_sampler);
 }
 @fragment

@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{capture_diffuse};
+import package::rendering::native_gbuffer::{capture_diffuse, capture_specular_occlusion};
 import package::rendering::native_model::{NativeModelScene, NativeModelVaryings};
 import package::rendering::native_scripted_model::NativeModelScriptedScene;
 import package::rendering::native_model_variants::native_model_atlas_irradiance;
@@ -29,6 +29,7 @@ fn native_source_lit_lighting(input: NativeModelVaryings, scene: NativeModelScen
     atlas: texture_3d<f32>, atlas_sampler: sampler,
     probe: texture_cube<f32>, probe_sampler: sampler) -> vec3<f32> {
     capture_diffuse(normal, diffuse * diffuse);
+    capture_specular_occlusion(occlusion.x);
     let reflected = native_world_plain_specular_reflection(input.eye_to_vertex.xyz,
         normal, specular, probe, probe_sampler);
     let reflection = (reflected * occlusion.y) * input.reflection_correction;

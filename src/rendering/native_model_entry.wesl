@@ -401,6 +401,7 @@ fn shade_mapped_occlusion(input: Varyings) -> vec4<f32> {
     capture_gloss(specular.a);
     let reflected = native_world_plain_specular_reflection(input.eye_to_vertex.xyz, normal, specular, reflection_probe, reflection_sampler);
     let occ = sample_material(scene.world.texture_mip_scale, occlusion_map, occlusion_sampler, input.uv);
+    capture_specular_occlusion(occ.r);
     let reflection = (reflected * occ.g) * input.reflection_correction;
     let irradiance = native_model_atlas_irradiance(normal, input.grid_coords_and_vis.xyz, scene, model_lighting, model_lighting_sampler) * occ.b;
     let colored = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv) * input.color;

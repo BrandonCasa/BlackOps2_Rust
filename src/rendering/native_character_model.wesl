@@ -96,7 +96,7 @@ fn native_character_highlight(normal: vec3<f32>, eye_vector: vec3<f32>, fill_vec
 }
 
 fn native_character_cornea(input: NativeScriptedVaryings, fill1: vec3<f32>, fill2: vec3<f32>,
-    scene: NativeModelScene, material: NativeSourceCharacterConstants,
+    scene: NativeModelScene, view: NativeModelScriptedScene, material: NativeSourceCharacterConstants,
     normal_map: texture_2d<f32>, normal_sampler: sampler, mask_map: texture_2d<f32>, mask_sampler: sampler,
     atlas: texture_3d<f32>, atlas_sampler: sampler) -> vec4<f32> {
     let geometric = input.normal * inverseSqrt(dot(input.normal, input.normal));
@@ -111,8 +111,8 @@ fn native_character_cornea(input: NativeScriptedVaryings, fill1: vec3<f32>, fill
     let highlight = clamp(fma(h2, material.source[3].y, h1) - 0.05000000074505806, 0.0, 1.0);
     let alpha = sqrt(highlight * sample_material(scene.world.texture_mip_scale, mask_map, mask_sampler, input.uv).r);
     let irradiance = native_model_atlas_irradiance(geometric, input.grid_coords_and_vis.xyz, scene, atlas, atlas_sampler) * 32.0;
-    let sun = input.grid_coords_and_vis.w * scene.world.sun_diffuse.xyz;
-    let lit = fma(vec3<f32>(clamp(dot(scene.world.sun_position.xyz, geometric), 0.0, 1.0)), sun, irradiance);
+    let sun = input.grid_coords_and_vis.w * view.sun_diffuse.xyz;
+    let lit = fma(vec3<f32>(clamp(dot(view.sun_position.xyz, geometric), 0.0, 1.0)), sun, irradiance);
     let intensity = material.source[3].z * material.source[3].z;
     let delta = fma(vec3<f32>(intensity), lit, -input.fog_color);
     let fogged = fma(vec3<f32>(input.eye_fog.w), delta, input.fog_color);
@@ -132,12 +132,23 @@ fn native_character_skin(input: NativeScriptedVaryings, scene: NativeModelScene,
     let vertex = input.color * input.color;
     let color = sample * vertex;
     let rim = sample_material(scene.world.texture_mip_scale, rim_map, rim_sampler, input.uv).r;
+    var specular = sample_material(scene.world.texture_mip_scale, specular_map, specular_sampler, input.uv);
+    if input.clip_position.z > 63.0 / 64.0 && material.source[0].w == 0.0 {
+        // The arm rim mask is solid white. Gloss picks out the wet streaks.
+        // Keep a sharper highlight there with a lower wet-film reflectance.
+        let film = smoothstep(0.25, 0.5, specular.a);
+        let peak = max(specular.r, max(specular.g, specular.b));
+        let ratio = peak * peak / mix(0.05, 0.024, film);
+        let tint = specular.rgb * inverseSqrt(sqrt(1.0 + ratio * ratio));
+        // Broaden sharp lobes before both probe sampling and traced roughness capture.
+        let exponent = exp2(13.0 * specular.a);
+        let gloss = max(0.0, log2(exponent / (1.0 + exponent / 96.0)) / 13.0);
+        specular = vec4<f32>(tint, gloss);
+    }
     let result = native_model_phong_shade_samples(input, scene, view, scripts.vectors[0].x,
         material.source[0].xyz, false, true, color.rgb * color.rgb, 1.0, emission,
         sample_material(scene.world.texture_mip_scale, normal_map, normal_sampler, input.uv).rg,
-        sample_material(scene.world.texture_mip_scale, specular_map, specular_sampler, input.uv),
-        NativeSkin(true, rim),
-        atlas, atlas_sampler, probe, probe_sampler);
+        specular, NativeSkin(true, rim), atlas, atlas_sampler, probe, probe_sampler);
     if cutout && color.a < 0.501960813999176 { discard; }
     return vec4<f32>(result.rgb, select(1.0, color.a, cutout));
 }
