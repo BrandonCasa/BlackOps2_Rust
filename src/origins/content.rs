@@ -283,6 +283,11 @@ pub(crate) struct LauncherSurface {
 pub(crate) enum LauncherImpact {
     Explode,
     Bounce(BTreeMap<String, LauncherSurface>),
+    ArmAfter {
+        distance: f32,
+        effect: String,
+        sound: String,
+    },
 }
 
 #[derive(Clone, Deserialize)]

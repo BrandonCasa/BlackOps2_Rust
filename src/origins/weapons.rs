@@ -438,6 +438,20 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 }
                 LauncherImpact::Bounce(surfaces)
             });
+        } else if text("weaponClass") == Some("grenade") && text("projImpactExplode") == Some("1") {
+            let distance = number("projectileActivateDist")? * crate::assets::SOURCE_UNIT_METERS;
+            if distance > 0. {
+                let cue = |key: &str| {
+                    text(key)
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("Weapon {name} lacks required {key}"))
+                };
+                weapon.mechanics.launcher = Some(super::content::LauncherImpact::ArmAfter {
+                    distance,
+                    effect: cue("projDudEffect")?,
+                    sound: cue("projDudSound")?,
+                });
+            }
         }
         if let Some(throwable) = &mut weapon.throwable {
             throwable.speed = number("projectileSpeed")? * crate::assets::SOURCE_UNIT_METERS;

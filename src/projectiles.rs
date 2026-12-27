@@ -754,8 +754,10 @@ pub(crate) fn flight(
         }
         if !projectile.detonate
             && !impact_distance.is_finite()
-            && weapon.mechanics.launcher.is_none()
-            && !weapon.mechanics.projectile_bounce
+            && (matches!(
+                weapon.mechanics.launcher,
+                Some(LauncherImpact::ArmAfter { .. })
+            ) || weapon.mechanics.launcher.is_none() && !weapon.mechanics.projectile_bounce)
             && !matches!(weapon.category, DamageCategory::Ice)
         {
             commands.entity(entity).despawn();
@@ -832,14 +834,36 @@ pub(crate) fn flight(
             .projectile_flesh
             .as_deref()
             .filter(|_| surface == 7);
-        let emitters = effects.emit_explosion(
-            &mut commands,
-            weapon.mechanics.impact_type,
-            surface,
-            flesh.or(weapon.mechanics.projectile_effect.as_deref()),
-            center,
-            normal,
-        );
+        let dud = match &weapon.mechanics.launcher {
+            Some(LauncherImpact::ArmAfter {
+                distance,
+                effect,
+                sound,
+            }) if projectile.traveled + impact_distance < *distance => Some((effect, sound)),
+            _ => None,
+        };
+        let emitters = if let Some((effect, sound)) = dud {
+            crate::audio::emit(
+                &mut commands,
+                sound.clone(),
+                crate::audio::SoundSource::World(center),
+            );
+            let spark = crate::native_fx::emit(
+                &mut commands,
+                effect,
+                effects.explosion_pose(center, normal),
+            );
+            [Some(spark), None]
+        } else {
+            effects.emit_explosion(
+                &mut commands,
+                weapon.mechanics.impact_type,
+                surface,
+                flesh.or(weapon.mechanics.projectile_effect.as_deref()),
+                center,
+                normal,
+            )
+        };
         if let Some(frame) = anchor
             .or_else(|| target.and_then(|(target, _)| platforms.shared(projectile.owner, target)))
         {
@@ -864,6 +888,11 @@ pub(crate) fn flight(
             {
                 damage.0.push(projectile.direct_hit(weapon, hit));
             }
+        }
+        // The unarmed round still delivers its direct hit, but cannot deal splash damage.
+        if dud.is_some() {
+            commands.entity(entity).despawn();
+            continue;
         }
         if whirlwind || matches!(projectile.flight, Flight::LightningBall { .. }) {
             crate::actions::Rumble::explosion(
@@ -1145,5 +1174,76 @@ fn war_machine_bounces_then_waits_out_its_fuse_while_the_upgrade_bursts_on_conta
         let blasts = &world.resource::<crate::equipment::BlastQueue>().0;
         assert_eq!(blasts.len(), 1);
         assert!(blasts[0].center.distance(rest + travel) < 0.005);
+    }
+}
+
+#[test]
+fn underbarrel_rounds_only_deal_splash_after_crossing_the_arming_distance() {
+    use bevy::ecs::system::RunSystemOnce;
+    let (mut app, _) = launcher_test_app(false);
+    let world = app.world_mut();
+    let mut game = world.resource_mut::<GameDefinition>();
+    let (weapon_index, weapon) = game
+        .content
+        .weapons
+        .iter_mut()
+        .enumerate()
+        .find(|(_, weapon)| weapon.id.0 == "weapon.gl_type95_zm")
+        .unwrap();
+    let speed = weapon.mechanics.projectile_speed;
+    weapon.mechanics.launcher = Some(LauncherImpact::ArmAfter {
+        distance: 375. * crate::assets::SOURCE_UNIT_METERS,
+        effect: "impacts/fx_dud_m203".into(),
+        sound: "wpn_grenade_bounce_flesh".into(),
+    });
+    let owner = world.spawn_empty().id();
+    let enemy = world
+        .spawn((
+            crate::life::Vitality::ordinary_actor(300, 300).unwrap(),
+            crate::hit_regions::Hitboxes::humanoid(1.7, 0.2),
+            Transform::from_xyz(0.6, 0., 0.),
+        ))
+        .id();
+    let mut sounds = world.query::<&crate::audio::SoundRequest>();
+    for (actor, traveled, armed) in [
+        (false, 0., false),
+        (false, 9., true),
+        (true, 0., false),
+        (true, 9.3, true),
+    ] {
+        let before = sounds.iter(world).count();
+        let (origin, direction) = if actor {
+            (Vec3::ZERO, Vec3::X)
+        } else {
+            (Vec3::X * 3., Vec3::NEG_Y)
+        };
+        let round = world
+            .spawn((
+                WeaponProjectile {
+                    owner,
+                    weapon_index,
+                    flight: Flight::Standard,
+                    velocity: direction * speed,
+                    remaining: 3.,
+                    trail: None,
+                    loop_sound: None,
+                    traveled,
+                    detonate: false,
+                },
+                Transform::from_translation(origin),
+            ))
+            .id();
+        world.run_system_once(flight).unwrap();
+        assert!(world.get::<WeaponProjectile>(round).is_none());
+        let direct = std::mem::take(&mut world.resource_mut::<crate::damage::DamageQueue>().0);
+        assert_eq!(direct.len(), usize::from(actor));
+        if actor {
+            assert_eq!(direct[0].target, enemy);
+            assert_eq!(direct[0].amount, 135);
+        }
+        let mut blasts = world.resource_mut::<crate::equipment::BlastQueue>();
+        assert_eq!(blasts.0.len(), usize::from(armed));
+        blasts.0.clear();
+        assert_eq!(sounds.iter(world).count() - before, usize::from(!armed));
     }
 }
