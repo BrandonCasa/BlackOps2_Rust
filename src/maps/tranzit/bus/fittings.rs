@@ -436,7 +436,12 @@ pub(super) fn bones(
                     "tag_light_front_on" => Joint::Light,
                     "left_wheel_01_jnt" | "left_wheel_02_jnt" | "right_wheel_01_jnt"
                     | "right_wheel_02_jnt" => Joint::Wheel,
-                    _ => return None,
+                    name => {
+                        if let Some(light) = BusLight::on_tag(name) {
+                            commands.entity(entity).insert(light);
+                        }
+                        return None;
+                    }
                 };
                 Some((entity, joint))
             })
@@ -452,7 +457,7 @@ pub(super) fn bones(
             Joint::Ladder => bus.shape.hatch,
             Joint::Closed => !bus.shape.hatch && !bus.shape.torn,
             Joint::Torn => !bus.shape.hatch && bus.shape.torn,
-            Joint::Light => bus.emp < 2. && bus.emp_pending <= 0.,
+            Joint::Light => bus.lights_enabled(),
             Joint::Wheel => {
                 transform.rotation = Quat::from_rotation_y(bus.route.travelled / (26.7017 * INCH));
                 continue;

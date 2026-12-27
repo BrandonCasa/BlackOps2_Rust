@@ -91,12 +91,36 @@ pub(super) struct Bus {
     check_wheels: f32,
     station: [Volume; 2],
     passenger_time: f32,
-    lights: [Option<Entity>; 7],
     signal: f32,
     enter_left: bool,
     scrapes: u32,
     bridge_collapsed: bool,
     plowed: u32,
+}
+
+#[derive(Component)]
+enum BusLight {
+    Headlights(Option<Entity>),
+    Flare(Option<Entity>),
+    Flash(Option<Entity>),
+    Brake(Option<Entity>),
+    Left(Option<Entity>),
+    Right(Option<Entity>),
+    Fire(Option<Entity>),
+}
+
+impl BusLight {
+    fn on_tag(name: &str) -> Option<Self> {
+        Some(match name {
+            "tag_headlights" => Self::Headlights(None),
+            "tag_headlight_left" | "tag_headlight_right" => Self::Flare(None),
+            "tag_flashing_lights" => Self::Flash(None),
+            "tag_brakelights" => Self::Brake(None),
+            "tag_turnsignal_left" => Self::Left(None),
+            "tag_turnsignal_right" => Self::Right(None),
+            _ => return None,
+        })
+    }
 }
 
 fn posture(
@@ -202,7 +226,6 @@ fn setup(
         check_wheels: 0.,
         station: ["zone_pri", "zone_station_ext"].map(|s| Volume::new(game.site(s))),
         passenger_time: 0.,
-        lights: default(),
         signal: 0.,
         enter_left: false,
         scrapes: 0,
@@ -212,6 +235,7 @@ fn setup(
     bus.engine(&mut commands, Some("zmb_bus_start_move"), 0.);
     commands.entity(id).insert((
         bus,
+        BusLight::Fire(None),
         movers::platform(shape.collider(&game)),
         crate::movement::platforms::PassengerDeck::new(source.pose),
         crate::environment::support::DamageEmitter::Vehicle("vehicle.bus".into()),
@@ -393,42 +417,56 @@ impl Bus {
             }
         }
     }
-    fn headlamps(&mut self, commands: &mut Commands) {
-        let enabled = self.emp <= 2. && self.emp_pending <= 0.;
+    fn lights_enabled(&self) -> bool {
+        self.emp <= 2. && self.emp_pending <= 0.
+    }
+    fn headlamps(&self, commands: &mut Commands, lights: &mut Query<(Entity, &mut BusLight)>) {
+        let enabled = self.lights_enabled();
         let flash = self.grace > 0. && (10. - self.grace) % 5. < 2.5;
         let brake = self.stop.is_some() && (self.dwell < 5. || (self.dwell - 5.) % 1.6 < 0.8);
         let turn = self.signal > 0. && self.signal % 2. < 1.;
-        let front = inches(382.1, 0., 59.1);
-        let controls = [
-            (true, "headlight", front),
-            (true, "flare", front),
-            (flash, "flashing_lights", inches(376., 0., 131.4)),
-            (brake, "brakelights", inches(-91., 0., 76.7)),
-            (
-                turn && self.enter_left,
-                "turnsignal_left",
-                inches(373.5, 62.9, 46.1),
-            ),
-            (
-                turn && !self.enter_left,
-                "turnsignal_right",
-                inches(373.5, -62.9, 46.1),
-            ),
-            (self.lava_fx, "fire_driving", Vec3::ZERO),
-        ];
-        for (slot, (active, kind, point)) in self.lights.iter_mut().zip(controls) {
-            if active && (enabled || kind == "fire_driving") {
+        for (socket, mut light) in lights {
+            let (slot, active, effect) = match &mut *light {
+                BusLight::Headlights(slot) => {
+                    (slot, enabled, "maps/zombie/fx_zmb_tranzit_bus_headlight")
+                }
+                BusLight::Flare(slot) => {
+                    (slot, enabled, "lens_flares/fx_lf_zmb_tranzit_bus_headlight")
+                }
+                BusLight::Flash(slot) => (
+                    slot,
+                    enabled && flash,
+                    "maps/zombie/fx_zmb_tranzit_bus_flashing_lights",
+                ),
+                BusLight::Brake(slot) => (
+                    slot,
+                    enabled && brake,
+                    "maps/zombie/fx_zmb_tranzit_bus_brakelights",
+                ),
+                BusLight::Left(slot) => (
+                    slot,
+                    enabled && turn && self.enter_left,
+                    "maps/zombie/fx_zmb_tranzit_bus_turnsignal_left",
+                ),
+                BusLight::Right(slot) => (
+                    slot,
+                    enabled && turn && !self.enter_left,
+                    "maps/zombie/fx_zmb_tranzit_bus_turnsignal_right",
+                ),
+                BusLight::Fire(slot) => (
+                    slot,
+                    self.lava_fx,
+                    "maps/zombie/fx_zmb_tranzit_bus_fire_driving",
+                ),
+            };
+            if active {
                 if slot.is_none() {
-                    let name = if kind == "flare" {
-                        "lens_flares/fx_lf_zmb_tranzit_bus_headlight".to_owned()
+                    let pose = if socket == self.id {
+                        Transform::IDENTITY
                     } else {
-                        format!("maps/zombie/fx_zmb_tranzit_bus_{kind}")
+                        Transform::from_matrix(crate::rendering::world::source_frame().inverse())
                     };
-                    let mut pose = Transform::from_translation(point);
-                    if kind == "brakelights" {
-                        pose.rotate_y(std::f32::consts::PI)
-                    }
-                    *slot = Some(native_fx::attach(commands, name, self.id, pose));
+                    *slot = Some(native_fx::attach(commands, effect, socket, pose));
                 }
             } else if let Some(entity) = slot.take() {
                 native_fx::stop(commands, entity)
@@ -470,6 +508,7 @@ fn drive(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut buses: Query<(&mut Bus, &mut Transform)>,
+    mut lights: Query<(Entity, &mut BusLight)>,
     players: Query<(Entity, &Player, &Transform), Without<Bus>>,
     world: Query<&world::WorldState>,
     access: Res<ZoneAccess>,
@@ -569,7 +608,7 @@ fn drive(
             }
         }
     }
-    bus.headlamps(&mut commands);
+    bus.headlamps(&mut commands, &mut lights);
     if let Ok(world) = world.single() {
         bus.wheels(&mut commands, &pose, world, dt);
     }
