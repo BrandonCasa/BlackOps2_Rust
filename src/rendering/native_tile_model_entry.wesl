@@ -2,7 +2,7 @@ import package::rendering::native_gbuffer::{NativeOutput, native_output, capture
 import package::rendering::native_world::sample_material;
 import package::rendering::native_model::{NativeModelScene, NativeModelObject, NativeModelVertexInput};
 import package::rendering::native_scripted_model::{
-    NativeModelScriptedScene, native_scripted_model_vertex_lighting,
+    NativeModelScriptedScene, native_lit_view, native_scripted_model_vertex_lighting,
     native_scripted_bitangent,
 };
 import package::rendering::native_model_variants::{native_model_atlas_irradiance};
@@ -110,15 +110,15 @@ fn tile_surface(input: Varyings) -> TileSurface {
     capture_diffuse(normal, colored * colored);
     return TileSurface(normal, colored * colored, weight, ao);
 }
-fn tile_diffuse_light(input: Varyings, surface: TileSurface) -> vec3<f32> {
+fn tile_diffuse_light(input: Varyings, surface: TileSurface, lighting: NativeModelScriptedScene) -> vec3<f32> {
     let atlas = native_model_atlas_irradiance(surface.normal, input.grid_coords_and_vis.xyz,
         scene, model_lighting, model_lighting_sampler);
     let ambient = ((atlas * surface.ao) * input.grid_correction) * 32.0;
-    let ndotl = clamp(dot(view.sun_position.xyz, surface.normal), 0.0, 1.0);
-    let sun = input.grid_coords_and_vis.w * view.sun_diffuse.rgb;
+    let ndotl = clamp(dot(lighting.sun_position.xyz, surface.normal), 0.0, 1.0);
+    let sun = input.grid_coords_and_vis.w * lighting.sun_diffuse.rgb;
     return fma(vec3<f32>(ndotl), sun, ambient);
 }
-fn tile_specular(input: Varyings, surface: TileSurface) -> vec3<f32> {
+fn tile_specular(input: Varyings, surface: TileSurface, lighting: NativeModelScriptedScene) -> vec3<f32> {
     let sample1 = sample_material(scene.world.texture_mip_scale, micro_specular1, micro_specular1_sampler, input.micro_uv.xy);
     let sample2 = sample_material(scene.world.texture_mip_scale, micro_specular2, micro_specular2_sampler, input.micro_uv.zw);
     let specular = fma(vec4<f32>(surface.layer_weight), sample2 - sample1, sample1);
@@ -136,29 +136,31 @@ fn tile_specular(input: Varyings, surface: TileSurface) -> vec3<f32> {
     let response = clamp(fma(reflectance, vec3<f32>(coefficients.w - fresnel), vec3<f32>(fresnel)), vec3<f32>(0.0), vec3<f32>(1.0));
     let environment = (surface.ao * material.reflection.x) * (radiance * response);
     let half_unnormalized = fma(-input.eye_fog.xyz,
-        vec3<f32>(inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz))), view.sun_position.xyz);
+        vec3<f32>(inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz))), lighting.sun_position.xyz);
     let half_vector = half_unnormalized * inverseSqrt(dot(half_unnormalized, half_unnormalized));
     let ndoth = clamp(dot(surface.normal, half_vector), 0.0, 1.0);
-    let hdotl = clamp(dot(half_vector, view.sun_position.xyz), 0.0, 1.0);
+    let hdotl = clamp(dot(half_vector, lighting.sun_position.xyz), 0.0, 1.0);
     let exponent = exp2(gloss * 13.0);
     let lobe = exp2(log2(ndoth) * exponent) * fma(exponent, 0.125, 0.25);
     let sun_fresnel = fma(fma(-specular.gba, specular.gba, vec3<f32>(1.0)), vec3<f32>(exp2(-10.0 * hdotl)), reflectance);
     let gloss_factor = clamp(gloss + 0.545, 0.0, 1.0);
     let denominator = fma(hdotl * hdotl, gloss_factor, -gloss_factor) + 1.01;
-    let ndotl = clamp(dot(view.sun_position.xyz, surface.normal), 0.0, 1.0);
+    let ndotl = clamp(dot(lighting.sun_position.xyz, surface.normal), 0.0, 1.0);
     let direct = ((sun_fresnel * (lobe * (ndotl / denominator))) * surface.ao)
-        * (input.grid_coords_and_vis.w * view.sun_diffuse.rgb);
+        * (input.grid_coords_and_vis.w * lighting.sun_diffuse.rgb);
     return fma(environment, input.reflection_correction, direct);
 }
 fn shade_diffuse(input: Varyings) -> vec4<f32> {
     let surface = tile_surface(input);
-    let delta = fma(surface.color_squared, tile_diffuse_light(input, surface), -input.fog_color);
+    let lighting = native_lit_view(view, object.primary, input.eye_fog.xyz);
+    let delta = fma(surface.color_squared, tile_diffuse_light(input, surface, lighting), -input.fog_color);
     let fogged = fma(vec3<f32>(input.eye_fog.w), delta, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), 1.0);
 }
 fn shade_specular(input: Varyings) -> vec4<f32> {
     let surface = tile_surface(input);
-    let lit = fma(surface.color_squared, tile_diffuse_light(input, surface), tile_specular(input, surface));
+    let lighting = native_lit_view(view, object.primary, input.eye_fog.xyz);
+    let lit = fma(surface.color_squared, tile_diffuse_light(input, surface, lighting), tile_specular(input, surface, lighting));
     let fogged = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), 1.0);
 }

@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{capture_diffuse, capture_emission, capture_gloss};
+import package::rendering::native_gbuffer::{capture_diffuse, capture_emission, capture_gloss, primary_direction};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_model::{
     NativeModelScene, NativeModelObject, NativeModelVertexInput, native_model_vertex_lighting,
@@ -10,6 +10,24 @@ struct NativeModelScriptedScene {
     sun_diffuse: vec4<f32>,
     game_time: vec4<f32>,
     hero_lighting: array<vec4<f32>, 3>,
+}
+
+// Grid visibility belongs to the selected light. For traced opaque surfaces,
+// only the resolve may add direct light after it has tested the shadow rays.
+fn native_lit_view(view: NativeModelScriptedScene, primary: array<vec4<f32>, 4>,
+    vertex: vec3<f32>) -> NativeModelScriptedScene {
+    var lighting = view;
+    @if(!HYBRID && !TRACED_MATERIAL) {
+        if primary[0].w > 0.0 {
+            let direct = primary_direction(primary, vertex);
+            lighting.sun_position = vec4<f32>(direct.direction, 0.0);
+            lighting.sun_diffuse = vec4<f32>(primary[1].rgb * direct.weight, 0.0);
+        }
+    }
+    @else {
+        lighting.sun_diffuse = vec4<f32>(0.0);
+    }
+    return lighting;
 }
 
 struct NativeModelScriptInputs {

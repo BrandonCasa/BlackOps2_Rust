@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{NativeOutput, native_output, primary_direction};
+import package::rendering::native_gbuffer::{NativeOutput, native_output};
 import package::rendering::native_world::sample_material;
 import package::rendering::native_weapon_model_optic::native_optic_fragment;
 import package::rendering::native_weapon_model_staff::native_staff_fragment;
@@ -7,7 +7,7 @@ import package::rendering::native_character_model::{NativeSourceCharacterConstan
     native_character_ember_flicker, native_character_ember, native_character_glass, native_character_fritz, native_character_fill, native_character_cornea};
 import package::rendering::native_model::{NativeModelScene, NativeModelObject, NativeModelVertexInput};
 import package::rendering::native_scripted_model::{
-    NativeModelScriptedScene, NativeModelScriptInputs, NativeModelParallaxConstants,
+    NativeModelScriptedScene, native_lit_view, NativeModelScriptInputs, NativeModelParallaxConstants,
     NativeFlickerConstants, native_model_flicker_fragment,
     NativeClothRevealConstants, native_model_cloth_reveal_fragment,
     native_model_player_icon_fragment,
@@ -116,20 +116,8 @@ fn source(input: Varyings) -> NativeScriptedVaryings {
         input.reflection_correction, input.grid_correction);
 }
 
-// Grid visibility belongs to the selected light. In the lit omni/spot
-// techniques the material's diffuse and specular lobes use its direction
-// and distance falloff in place of the sun (char_skin_56a4d01).
 fn lit_view(vertex: vec3<f32>) -> NativeModelScriptedScene {
-    var lighting = view;
-    if object.primary[0].w > 0.0 {
-        lighting.sun_diffuse = vec4<f32>(0.0);
-        @if(!HYBRID && !TRACED_MATERIAL) {
-            let direct = primary_direction(object.primary, vertex);
-            lighting.sun_position = vec4<f32>(direct.direction, 0.0);
-            lighting.sun_diffuse = vec4<f32>(object.primary[1].rgb * direct.weight, 0.0);
-        }
-    }
-    return lighting;
+    return native_lit_view(view, object.primary, vertex);
 }
 
 fn source_parallax(input: ParallaxVaryings) -> NativeScriptedVaryings {
