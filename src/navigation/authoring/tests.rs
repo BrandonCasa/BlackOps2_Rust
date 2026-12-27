@@ -724,19 +724,19 @@ fn origins_spawn_room_accepts_edits_and_routes_zombies_through_the_detour() {
                 .unwrap();
             assert!(nav.edges[from][slot].same_zone);
             assert!(nav.nodes[i].disconnectable(waypoint, 1.));
-            assert!(nav.perk_paths.is_empty());
+            assert!(nav.blocked_paths.is_empty());
             assert!(nav.direct_allowed(a, waypoint, access));
             assert_eq!(
                 nav.direct_allowed(a, waypoint, &ZoneAccess::default()),
                 nav.nodes[from].exterior && nav.nodes[i].exterior
             );
-            nav.replace_perk_paths(perk, Some(vec![(from, slot)]));
+            nav.replace_blocked_paths(perk, Some(vec![(from, slot)]));
             assert!(!nav.direct_allowed(a, waypoint, access));
             assert!(nav.direct_allowed(waypoint, a, access));
             assert!(nav.cache.is_empty());
-            nav.connect_perk_paths(perk);
+            nav.connect_paths(perk);
             assert_eq!(nav.destination(a, b, access), waypoint);
-            nav.replace_perk_paths(perk, Some(vec![(from, slot)]));
+            nav.replace_blocked_paths(perk, Some(vec![(from, slot)]));
             // The original climb is still present at its original index.
             assert!(
                 nav.edges[1941]

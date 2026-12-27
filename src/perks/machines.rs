@@ -184,7 +184,7 @@ pub(super) fn update(
             && bounds.is_some_and(|b| b.min.is_finite() && b.max.is_finite())
         {
             machine.paths_disconnected =
-                navigation.disconnect_perk_paths(entity, pose.translation, radius, &spatial);
+                navigation.disconnect_paths(entity, pose.translation, radius, &spatial);
         }
         let powered = perk
             .generator
@@ -301,7 +301,7 @@ pub(super) fn update(
                 );
             }
             if previous < 5. && elapsed >= 5. {
-                navigation.connect_perk_paths(entity);
+                navigation.connect_paths(entity);
                 machine.paths_disconnected = false;
                 crate::native_fx::emit(
                     &mut commands,

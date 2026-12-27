@@ -50,7 +50,7 @@ struct Edge {
     to: usize,
     same_zone: bool,
     chamber_blocked: bool,
-    perk_blocked: bool,
+    prop_blocked: bool,
     traversal: Traversal,
     animation: Option<String>,
     blockers: Vec<ContentId>,
@@ -107,7 +107,7 @@ pub struct Navigation {
     search: RouteSearch,
     pub revision: u32,
     // Each pair indexes edges[from][slot]. The adjacency lists never reorder.
-    perk_paths: HashMap<Entity, Vec<(usize, usize)>>,
+    blocked_paths: HashMap<Entity, Vec<(usize, usize)>>,
 }
 #[derive(Default)]
 struct RouteSearch {
@@ -251,26 +251,26 @@ impl Navigation {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    fn replace_perk_paths(&mut self, owner: Entity, blocked: Option<Vec<(usize, usize)>>) {
-        if self.perk_paths.get(&owner) == blocked.as_ref() {
+    fn replace_blocked_paths(&mut self, owner: Entity, blocked: Option<Vec<(usize, usize)>>) {
+        if self.blocked_paths.get(&owner) == blocked.as_ref() {
             return;
         }
-        if let Some(previous) = self.perk_paths.remove(&owner) {
+        if let Some(previous) = self.blocked_paths.remove(&owner) {
             for (from, slot) in previous {
-                self.edges[from][slot].perk_blocked = false;
+                self.edges[from][slot].prop_blocked = false;
             }
         }
         if let Some(paths) = blocked {
-            self.perk_paths.insert(owner, paths);
+            self.blocked_paths.insert(owner, paths);
         }
-        // Other machines can still block a link this owner just released.
-        for &(from, slot) in self.perk_paths.values().flatten() {
-            self.edges[from][slot].perk_blocked = true;
+        // Other owners can still block a link this owner just released.
+        for &(from, slot) in self.blocked_paths.values().flatten() {
+            self.edges[from][slot].prop_blocked = true;
         }
         self.invalidate();
     }
 
-    pub(crate) fn disconnect_perk_paths(
+    pub(crate) fn disconnect_paths(
         &mut self,
         owner: Entity,
         origin: Vec3,
@@ -281,7 +281,7 @@ impl Navigation {
             return false;
         }
         let shape = Collider::cuboid(30. * 0.0254, 30. * 0.0254, 30. * 0.0254);
-        let filter = SpatialQueryFilter::from_mask(crate::environment::MONSTER_CLIP_LAYER);
+        let filter = crate::environment::actor_solids([]);
         let mut blocked = Vec::new();
         for (from, node) in self.nodes.iter().enumerate() {
             if !node.disconnectable(origin, radius) {
@@ -312,12 +312,12 @@ impl Navigation {
                 }
             }
         }
-        self.replace_perk_paths(owner, Some(blocked));
+        self.replace_blocked_paths(owner, Some(blocked));
         true
     }
 
-    pub(crate) fn connect_perk_paths(&mut self, owner: Entity) {
-        self.replace_perk_paths(owner, None);
+    pub(crate) fn connect_paths(&mut self, owner: Entity) {
+        self.replace_blocked_paths(owner, None);
     }
 
     pub fn refresh_chamber(
@@ -421,7 +421,7 @@ impl Navigation {
     fn allowed_from_accessible(&self, from: usize, e: &Edge, access: &ZoneAccess) -> bool {
         debug_assert!(self.nodes[from].accessible(access));
         !e.chamber_blocked
-            && !e.perk_blocked
+            && !e.prop_blocked
             && e.native.is_none_or(|n| !n.disconnected)
             && (matches!(e.traversal, Traversal::Walk) || e.animation.is_some())
             && (e.same_zone && !self.nodes[from].exterior || self.nodes[e.to].accessible(access))
@@ -848,7 +848,7 @@ fn fallback_tracks_a_moving_target_with_the_same_unreachable_goal_node() {
             to,
             same_zone: true,
             chamber_blocked: false,
-            perk_blocked: false,
+            prop_blocked: false,
             traversal: Traversal::Walk,
             animation: None,
             blockers: vec![],
@@ -945,11 +945,11 @@ fn reset(
         nav.selected_spawn = None;
     }
     nav.revision = 0;
-    nav.perk_paths.clear();
+    nav.blocked_paths.clear();
     if !nav.nodes.is_empty() {
         for edge in nav.edges.iter_mut().flatten() {
             edge.chamber_blocked = false;
-            edge.perk_blocked = false;
+            edge.prop_blocked = false;
         }
         return;
     }
@@ -1008,7 +1008,7 @@ fn reset(
             to,
             same_zone,
             chamber_blocked: false,
-            perk_blocked: false,
+            prop_blocked: false,
             traversal: source.traversal,
             animation: source.source_animation.clone(),
             blockers,
@@ -1134,16 +1134,16 @@ fn chamber_paths_reopen_only_when_all_blockers_are_gone() {
             assert!(!nav.direct_allowed(start, end, &access));
             let slot = nav.edges[1539].iter().position(|e| e.to == 1540).unwrap();
             for owner in owners {
-                nav.replace_perk_paths(owner, Some(vec![(1539, slot)]));
+                nav.replace_blocked_paths(owner, Some(vec![(1539, slot)]));
             }
             nav.refresh_chamber(&query, &HashSet::new());
             assert!(!nav.direct_allowed(start, end, &access));
-            nav.connect_perk_paths(owners[0]);
+            nav.connect_paths(owners[0]);
             assert!(!nav.direct_allowed(start, end, &access));
-            nav.connect_perk_paths(owners[1]);
+            nav.connect_paths(owners[1]);
             assert!(nav.direct_allowed(start, end, &access));
             nav.refresh_chamber(&query, &walls);
-            nav.replace_perk_paths(owners[0], Some(vec![(1539, slot)]));
+            nav.replace_blocked_paths(owners[0], Some(vec![(1539, slot)]));
             assert!(!nav.direct_allowed(start, end, &access));
         })
         .unwrap();
@@ -1153,7 +1153,7 @@ fn chamber_paths_reopen_only_when_all_blockers_are_gone() {
         nav.edges
             .iter()
             .flatten()
-            .all(|e| !e.chamber_blocked && !e.perk_blocked)
+            .all(|e| !e.chamber_blocked && !e.prop_blocked)
     );
 }
 

@@ -78,6 +78,7 @@ pub(super) struct Bus {
     door_cd: f32,
     doorways: [ColliderAabb; 2],
     changes: u32,
+    paths_disconnected: bool,
     shape: fittings::Shape,
     diner_hatch: bool,
     torn: bool,
@@ -188,6 +189,7 @@ fn setup(
                 .aabb(Vec3::ZERO, Quat::IDENTITY, 0.)
         }),
         changes: 0,
+        paths_disconnected: false,
         diner_hatch: false,
         torn: false,
         engine: None,
@@ -649,11 +651,13 @@ fn wall_buy(
 fn riders(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
-    mut buses: Query<(&mut Bus, &Transform)>,
+    mut buses: Query<(&mut Bus, &Transform, &Collider)>,
     mut on: ResMut<OnBus>,
+    mut navigation: ResMut<crate::navigation::Navigation>,
+    spatial: avian3d::prelude::SpatialQuery,
     players: Query<(Entity, &Transform, &Player, &PlatformSupport)>,
 ) {
-    let (Ok((mut bus, pose)), Ok((owner, player_pose, player, support))) =
+    let (Ok((mut bus, pose, hull)), Ok((owner, player_pose, player, support))) =
         (buses.single_mut(), players.single())
     else {
         return;
@@ -666,6 +670,22 @@ fn riders(
         || ((-86.0..378.).contains(&point.x)
             && point.z.abs() < 60.
             && (29.0..196.).contains(&point.y));
+    // Boarders use the window jump points. Street traffic must go around a stopped bus.
+    let obstructing = !on_board && bus.route.mph == 0.;
+    if obstructing != bus.paths_disconnected {
+        if obstructing {
+            let bounds = hull.aabb(pose.translation, pose.rotation, 0.);
+            bus.paths_disconnected = navigation.disconnect_paths(
+                bus.id,
+                bounds.center(),
+                bounds.min.distance(bounds.max) * 0.5,
+                &spatial,
+            );
+        } else {
+            navigation.connect_paths(bus.id);
+            bus.paths_disconnected = false;
+        }
+    }
     if on_board {
         bus.passenger_time += time.delta_secs()
     }
