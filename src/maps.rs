@@ -3,7 +3,7 @@ mod devices;
 mod interaction;
 mod motion;
 pub(crate) use motion::Motion;
-mod doors;
+pub(crate) mod doors;
 mod movers;
 pub(crate) use movers::{MoverShapes, platform};
 mod buried;
@@ -297,10 +297,6 @@ impl Plugin for ScenarioPlugin {
                     .in_set(GameStep::Interactions)
                     .after(interaction::activate)
                     .run_if(in_state(GameState::Playing)),
-            )
-            .add_systems(
-                OnEnter(GameState::StartingSession),
-                doors::assemble.in_set(SessionSetup::World),
             )
             .add_plugins((
                 interaction::Plugin,

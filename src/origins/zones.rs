@@ -128,31 +128,37 @@ pub(crate) fn bind(
     };
     let metadata: Metadata = serde_json::from_slice(metadata)
         .map_err(|e| format!("Invalid external entity metadata: {e}"))?;
-    if !origins {
-        game.sites = metadata
-            .entities
-            .iter()
-            .filter(|entity| {
-                entity.text("origin").is_some()
-                    && (entity.text("targetname").is_some()
-                        || entity.text("script_noteworthy").is_some()
-                        || entity.text("classname") == Some("info_vehicle_node")
-                        || (game.map == crate::maps::MapId::DieRise
-                            && entity.text("classname") == Some("node_pathnode")))
-                    && entity
-                        .text("script_gameobjectname")
-                        .is_none_or(|mode| mode.contains("zclassic"))
+    game.sites = metadata
+        .entities
+        .iter()
+        .filter(|entity| {
+            if entity.text("classname") == Some("script_struct")
+                && entity.text("script_linkname").is_some()
+            {
+                return true;
+            }
+            if origins {
+                return entity.text("script_noteworthy") == Some("jiggle");
+            }
+            entity.text("origin").is_some()
+                && (entity.text("targetname").is_some()
+                    || entity.text("script_noteworthy").is_some()
+                    || entity.text("classname") == Some("info_vehicle_node")
+                    || (game.map == crate::maps::MapId::DieRise
+                        && entity.text("classname") == Some("node_pathnode")))
+                && entity
+                    .text("script_gameobjectname")
+                    .is_none_or(|mode| mode.contains("zclassic"))
+        })
+        .map(|entity| {
+            Ok(crate::maps::Site {
+                id: entity.id,
+                pose: entity.pose()?,
+                fields: entity.source(),
+                collider: None,
             })
-            .map(|entity| {
-                Ok(crate::maps::Site {
-                    id: entity.id,
-                    pose: entity.pose()?,
-                    fields: entity.source(),
-                    collider: None,
-                })
-            })
-            .collect::<Result<_, String>>()?;
-    }
+        })
+        .collect::<Result<_, String>>()?;
     if origins {
         let spawn_entities: BTreeMap<_, _> = metadata
             .entities

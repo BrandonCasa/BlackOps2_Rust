@@ -23,7 +23,7 @@ impl Site {
     }
 }
 
-pub(super) fn assemble(
+pub(crate) fn assemble(
     mut commands: Commands,
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
@@ -34,18 +34,28 @@ pub(super) fn assemble(
         let InteractionAction::Door { connection, .. } = &interaction.action else {
             continue;
         };
-        let trigger = game
-            .environment
-            .triggers
-            .iter()
-            .find(|t| Some(&t.id) == interaction.source_trigger.as_ref())
-            .expect("door trigger");
         let definition = game
             .access
             .doors
             .iter()
             .find(|d| &d.connection == connection)
             .expect("door connection");
+        if game.map == MapId::Origins && !definition.debris {
+            continue;
+        }
+        let trigger = game
+            .environment
+            .triggers
+            .iter()
+            .find(|t| match &interaction.source_trigger {
+                Some(id) => &t.id == id,
+                None => crate::interactions::native_door_connection(
+                    &t.source,
+                    &game.access.flag_links,
+                    connection,
+                ),
+            })
+            .expect("door trigger");
         targets.insert(trigger.source["target"].as_str(), definition);
     }
 
@@ -69,10 +79,25 @@ pub(super) fn assemble(
             }
             _ => continue,
         };
+        let end = if door.debris {
+            let target = part.get("script_linkto");
+            game.sites
+                .iter()
+                .find(|s| s.class() == "script_struct" && s.get("script_linkname") == target)
+                .expect("debris destination")
+                .pose
+        } else {
+            part.door_end()
+        };
+        let delay = part
+            .fields
+            .get("script_delay")
+            .map_or(0., |s| s.parse().expect("door delay"));
         commands.entity(entity).insert(DoorProp::new(
             door,
             part.pose,
-            part.door_end(),
+            end,
+            delay,
             part.fields.get("script_sound").cloned(),
         ));
     }

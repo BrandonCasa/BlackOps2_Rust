@@ -1,6 +1,7 @@
 use crate::{
     GameState,
     assets::GameDefinition,
+    audio::SoundSource,
     environment::VolumeDefinition,
     gameplay::{GameStep, SessionEntity},
     origins::content::{ContentCatalog, ContentId, ZoneId},
@@ -196,6 +197,7 @@ impl DoorProp {
         door: &DoorDefinition,
         start: Transform,
         end: Transform,
+        delay: f32,
         sound: Option<String>,
     ) -> Self {
         Self {
@@ -203,9 +205,9 @@ impl DoorProp {
             start,
             end,
             motion: crate::maps::Motion::door(door.seconds, start.translation != end.translation),
-            age: 0.,
+            age: -delay,
             debris: door.debris,
-            sound,
+            sound: sound.or_else(|| door.debris.then(|| "zmb_whoosh".into())),
         }
     }
 }
@@ -215,6 +217,13 @@ pub struct DoorEvidence {
     pub animated: u32,
     pub sounds: u32,
     pub playing_sounds: u32,
+}
+impl DoorEvidence {
+    fn play(&mut self, commands: &mut Commands, alias: &str, source: SoundSource) {
+        let sound = crate::audio::emit(commands, alias, source);
+        commands.entity(sound).insert(DoorAudio);
+        self.sounds += 1;
+    }
 }
 #[derive(Component)]
 struct DoorAudio;
@@ -430,7 +439,8 @@ impl Plugin for AccessPlugin {
             .init_resource::<DoorEvidence>()
             .add_systems(
                 OnEnter(GameState::StartingSession),
-                assemble.in_set(crate::session::SessionSetup::World),
+                (assemble, crate::maps::doors::assemble)
+                    .in_set(crate::session::SessionSetup::World),
             )
             .add_systems(
                 PostUpdate,
@@ -592,7 +602,7 @@ fn assemble(
                 ));
             }
         }
-        if definition.map != crate::maps::MapId::Origins {
+        if door.debris || definition.map != crate::maps::MapId::Origins {
             continue;
         }
         let sound = door
@@ -613,7 +623,7 @@ fn assemble(
                 end.translation += Vec3::from_array(p.offset);
                 commands.spawn((
                     SessionEntity,
-                    DoorProp::new(door, start, end, sound.cloned()),
+                    DoorProp::new(door, start, end, 0., sound.cloned()),
                     WorldAssetRoot(server.load(scene.clone())),
                     start,
                     Visibility::Inherited,
@@ -640,27 +650,36 @@ fn opening(
         if !access.opened(&prop.connection) {
             continue;
         }
-        if let Some(alias) = prop.sound.take() {
-            let source = if prop.debris {
-                crate::audio::SoundSource::World(prop.start.translation)
-            } else {
-                crate::audio::SoundSource::attached(entity)
-            };
-            let sound = crate::audio::emit(&mut commands, alias, source);
-            commands.entity(sound).insert(DoorAudio);
-            evidence.sounds += 1;
-        }
-        if prop.debris {
-            commands.entity(entity).despawn();
-            evidence.animated += 1;
+        prop.age += time.delta_secs();
+        if prop.age < 0. {
             continue;
         }
-        prop.age += time.delta_secs();
+        if let Some(alias) = prop.sound.take() {
+            evidence.play(&mut commands, &alias, SoundSource::attached(entity));
+        }
         let t = prop.motion.sample(prop.age);
         transform.translation = prop.start.translation.lerp(prop.end.translation, t);
         transform.rotation = prop.start.rotation.slerp(prop.end.rotation, t);
+        if prop.debris {
+            let shake = (std::f32::consts::TAU * 4. * t).sin() * (1. - t);
+            transform.rotate_local_z(shake * 5_f32.to_radians());
+        }
         if t >= 1. {
-            commands.entity(entity).remove::<DoorProp>();
+            if prop.debris {
+                crate::native_fx::emit(
+                    &mut commands,
+                    "misc/fx_zombie_couch_effect",
+                    Transform::from_translation(prop.end.translation),
+                );
+                evidence.play(
+                    &mut commands,
+                    "zmb_couch_slam",
+                    SoundSource::World(prop.end.translation),
+                );
+                commands.entity(entity).despawn();
+            } else {
+                commands.entity(entity).remove::<DoorProp>();
+            }
             evidence.animated += 1;
         }
     }

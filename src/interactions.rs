@@ -1089,7 +1089,7 @@ fn wall_cost(
     }
 }
 
-fn native_door_connection(
+pub(crate) fn native_door_connection(
     source: &std::collections::BTreeMap<String, String>,
     links: &[crate::access::ZoneFlagLinkDefinition],
     connection: &crate::origins::ContentId,
