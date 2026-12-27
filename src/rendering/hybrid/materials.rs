@@ -77,7 +77,7 @@ impl HitTexture {
             | Flicker { base, .. }
             | ClanTag { base, .. }
             | ClothReveal { base, .. }
-            | Character { base, .. }
+            | Cloth { base, .. }
             | TransparentPhong { base, .. } => base.color_map.id(),
             Cornea { mask, .. } => mask.0.id(),
             Effect { textures, .. } => textures.first()?.0.id(),

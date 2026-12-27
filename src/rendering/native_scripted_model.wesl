@@ -390,38 +390,52 @@ fn native_model_phong_shade(
         controls, transparent, hero, diffuse, raw_alpha, emission,
         sample_material(scene.world.texture_mip_scale, normal_map, normal_sampler, input.uv).rg,
         sample_material(scene.world.texture_mip_scale, specular_map, specular_sampler, input.uv),
-        model_lighting, model_lighting_sampler, reflection_probe, reflection_sampler);
+        NativeSkin(false, 0.0), model_lighting, model_lighting_sampler, reflection_probe, reflection_sampler);
 }
+
+struct NativeSkin { enabled: bool, rim: f32 }
 
 fn native_model_phong_shade_samples(
     input: NativeScriptedVaryings,
     scene: NativeModelScene, view: NativeModelScriptedScene,
     specular_suppression: f32, controls: vec3<f32>, transparent: bool, hero: bool,
     diffuse: vec3<f32>, raw_alpha: f32, emission: vec3<f32>,
-    normal_sample: vec2<f32>, specular_sample: vec4<f32>,
+    normal_sample: vec2<f32>, specular_sample: vec4<f32>, skin: NativeSkin,
     model_lighting: texture_3d<f32>, model_lighting_sampler: sampler,
     reflection_probe: texture_cube<f32>, reflection_sampler: sampler,
 ) -> vec4<f32> {
-    let incident = inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz)) * input.eye_fog.xyz;
-    let half_raw = fma(-input.eye_fog.xyz,
-        vec3<f32>(inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz))), view.sun_position.xyz);
-    let half_vector = inverseSqrt(dot(half_raw, half_raw)) * half_raw;
-    let geometric = inverseSqrt(dot(input.normal, input.normal)) * input.normal;
-    let bitangent = native_scripted_bitangent(geometric, input.tangent_sign);
+    let incident = inverseSqrt(max(dot(input.eye_fog.xyz, input.eye_fog.xyz), 1e-12)) * input.eye_fog.xyz;
+    let half_raw = view.sun_position.xyz - incident;
+    let half_vector = inverseSqrt(max(dot(half_raw, half_raw), 1e-12)) * half_raw;
+    let geometric = inverseSqrt(max(dot(input.normal, input.normal), 1e-12)) * input.normal;
+    // Skinning and interpolation can bend the tangent into the normal at a fold.
+    let orthogonal = input.tangent_sign.xyz - geometric * dot(geometric, input.tangent_sign.xyz);
+    let tangent = orthogonal * inverseSqrt(max(dot(orthogonal, orthogonal), 1e-8));
+    let bitangent = cross(geometric, tangent) * input.tangent_sign.w;
     let slopes = fma(normal_sample, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
-    let mapped = fma(vec3<f32>(slopes.y), bitangent,
-        fma(vec3<f32>(slopes.x), input.tangent_sign.xyz, geometric));
-    let normal = inverseSqrt(dot(mapped, mapped)) * mapped;
+    let detail = slopes.x * tangent + slopes.y * bitangent;
+    let mapped = geometric + detail;
+    let normal = inverseSqrt(max(dot(mapped, mapped), 1e-12)) * mapped;
     let ndoth = clamp(dot(normal, half_vector), 0.0, 1.0);
     let hdotsun = clamp(dot(half_vector, view.sun_position.xyz), 0.0, 1.0);
-    let gloss = specular_sample.a;
-    capture_diffuse(normal, diffuse);
+    // Widen undersampled highlights instead of letting threads sparkle as a limb moves.
+    let dx = dpdx(normal);
+    let dy = dpdy(normal);
+    let variance = min(0.18, 0.25 * (dot(dx, dx) + dot(dy, dy)));
+    let gloss = max(0.0, specular_sample.a - variance);
+    let rim = 1.0 - saturate(abs(dot(geometric, incident)));
+    let grazing = rim * rim * rim;
+    // The authored rim mask is black on undead faces and white on exposed arms.
+    // Keep sheen in the incident lighting so unlit silhouettes never glow.
+    let sheen = select(vec3<f32>(0.22 * (1.0 - gloss)), vec3<f32>(0.44, 0.21, 0.12) * skin.rim, skin.enabled);
+    let albedo = select(diffuse, saturate(diffuse * (vec3<f32>(1.0) + grazing * sheen)), hero && !transparent);
+    capture_diffuse(normal, albedo);
     capture_emission(emission);
     capture_gloss(gloss);
     let exponent = exp2(gloss * 13.0);
-    let lobe = exp2(log2(ndoth) * exponent) * fma(exponent, 0.125, 0.25);
+    let lobe = pow(ndoth, exponent) * fma(exponent, 0.125, 0.25);
     let fresnel_direct = exp2(hdotsun * -10.0);
-    let visibility_gloss = clamp(specular_sample.a + 0.5450000166893005, 0.0, 1.0);
+    let visibility_gloss = clamp(gloss + 0.5450000166893005, 0.0, 1.0);
     let specular_gamma = specular_sample.rgb * (1.0 - clamp(specular_suppression, 0.0, 1.0));
     let specular = specular_gamma * specular_gamma;
     let denominator = fma(hdotsun * hdotsun, visibility_gloss, -visibility_gloss) + 1.0099999904632568;
@@ -442,15 +456,16 @@ fn native_model_phong_shade_samples(
     let reflected = clamp(fma(specular, vec3<f32>(coefficients.w - response_a), vec3<f32>(response_a)),
         vec3<f32>(0.0), vec3<f32>(1.0)) * probe * (select(input.color.a, 1.0, transparent) * controls.x);
     var lit = fma(reflected, input.reflection_correction, direct_specular);
-    if transparent { lit /= raw_alpha; }
-    let diffuse_slopes = slopes * controls.z;
-    let diffuse_mapped = fma(vec3<f32>(diffuse_slopes.y), bitangent,
-        fma(vec3<f32>(diffuse_slopes.x), input.tangent_sign.xyz, geometric));
-    let diffuse_normal = diffuse_mapped * inverseSqrt(dot(diffuse_mapped, diffuse_mapped));
+    if transparent { lit /= max(raw_alpha, 1.0 / 255.0); }
+    let diffuse_mapped = geometric + detail * controls.z;
+    let diffuse_normal = diffuse_mapped * inverseSqrt(max(dot(diffuse_mapped, diffuse_mapped), 1e-12));
     let irradiance = native_model_atlas_irradiance(diffuse_normal, input.grid_coords_and_vis.xyz,
         scene, model_lighting, model_lighting_sampler) * select(input.color.a, 1.0, transparent) * 32.0;
-    let diffuse_light = fma(vec3<f32>(clamp(dot(view.sun_position.xyz, diffuse_normal), 0.0, 1.0)), sun, irradiance);
-    lit = fma(diffuse, diffuse_light, lit) + emission;
+    let cosine = dot(view.sun_position.xyz, diffuse_normal);
+    // Warm channels scatter farther across the terminator than blue.
+    let wrap = vec3<f32>(0.24, 0.10, 0.05) * skin.rim;
+    let diffuse_light = fma(saturate((vec3<f32>(cosine) + wrap) / (vec3<f32>(1.0) + wrap)), sun, irradiance);
+    lit = fma(albedo, diffuse_light, lit) + emission;
     if hero && !transparent {
         let hero_input = vec4<f32>(lit, 1.0);
         lit = vec3<f32>(dot(hero_input, view.hero_lighting[0]),
@@ -459,7 +474,7 @@ fn native_model_phong_shade_samples(
     let fogged = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
     let alpha = select(1.0, sqrt(raw_alpha), transparent);
     if transparent && !(alpha > 0.0) { discard; }
-    return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), alpha);
+    return vec4<f32>(sqrt(max(fogged * scene.world.hdr_control0.x, vec3<f32>(0.0))), alpha);
 }
 
 struct NativeClothRevealConstants { source: array<vec4<f32>, 4> }
