@@ -421,7 +421,11 @@ impl Zombie {
     fn stalled_seconds(&mut self, feet: Vec3, elapsed: f32) -> f32 {
         if self.tear.is_some()
             || self.barrier_action.is_some()
+            || self.barrier_wait > 0.
+            || self.tank_animation.is_some()
+            || self.lure.is_some()
             || self.action == EnemyAnimation::Attack
+            || self.completed_emerging() && EnemyLocomotion::for_action(self.action).is_none()
         {
             self.path_watch = None;
             return 0.;
@@ -571,6 +575,9 @@ impl Zombie {
     }
     pub(crate) fn transition(&mut self, action: EnemyAnimation) {
         if self.action != action {
+            if action == EnemyAnimation::Attack {
+                self.path_watch = None;
+            }
             if EnemyLocomotion::for_action(action).is_some() {
                 self.locomotion_seed = self
                     .locomotion_seed
@@ -757,6 +764,29 @@ fn blocked_entrance_timeout_resets_on_progress_and_attacks() {
     assert_eq!(zombie.stalled_seconds(Vec3::X, 10.), 20.);
     zombie.transition(EnemyAnimation::Attack);
     assert_eq!(zombie.stalled_seconds(Vec3::X, 10.), 0.);
+}
+
+#[test]
+fn a_stalled_pursuit_restarts_its_timeout_after_a_strike_or_a_window_wait() {
+    let mut zombie = Zombie::new(
+        Vec3::ZERO,
+        ContentId("enemy.zombie".into()),
+        crate::rounds::Gait::Walk,
+    );
+    for _ in 0..5 {
+        assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+    }
+    zombie.transition(EnemyAnimation::Walk);
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+    assert_eq!(zombie.stalled_seconds(Vec3::X * 0.1, 10.), 10.);
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 20.);
+    zombie.transition(EnemyAnimation::Attack);
+    zombie.transition(EnemyAnimation::Run);
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+    zombie.barrier_wait = 0.5;
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
+    zombie.barrier_wait = 0.;
+    assert_eq!(zombie.stalled_seconds(Vec3::ZERO, 10.), 0.);
 }
 
 #[test]
@@ -1026,7 +1056,10 @@ impl Plugin for EnemyPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                (corpses, replace_distant)
+                (
+                    corpses,
+                    replace_distant.run_if(crate::cheats::enemies_active),
+                )
                     .in_set(GameStep::Zombies)
                     .in_set(EnemyRetirement)
                     .run_if(in_state(GameState::Playing)),
@@ -3059,6 +3092,15 @@ fn replace_distant(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     mut clock: Local<DistanceClock>,
+    riding: Query<
+        (),
+        Or<(
+            With<crate::maps::OnVehicle>,
+            With<crate::maps::BoardingBus>,
+            With<crate::tank::TankMotion>,
+        )>,
+    >,
+    actors: Query<(), Or<(With<Zombie>, With<Player>, With<Sensor>)>>,
     mut hits: MessageReader<crate::damage::DamageApplied>,
     mut enemies: Query<
         (
@@ -3131,11 +3173,15 @@ fn replace_distant(
     for (entity, mut zombie, pose, health, kind) in &mut enemies {
         if health.state() != LifeState::ActorAlive
             || *kind != crate::rounds::PopulationKind::Ordinary
-            || zombie.stunned > 0.
         {
             continue;
         }
-        let stalled = if map == MapId::Origins {
+        if zombie.stunned > 0. {
+            zombie.path_watch = None;
+            continue;
+        }
+        let stalled = if riding.contains(entity) {
+            zombie.path_watch = None;
             0.
         } else {
             zombie.stalled_seconds(pose.translation, interval)
@@ -3171,8 +3217,33 @@ fn replace_distant(
         let near = (distance < radius * if tunnel { 2.25 } else { 1. } && delta.y.abs() < height)
             || (distance < radius * 3.
                 && forward.dot(delta.normalize_or_zero()) >= (fov * 0.4).cos());
+        // Keep queues within striking distance. A wall between the actor and
+        // player can strand a walker even when they are only a metre apart.
+        let failed_chase = if stalled >= 20. && zombie.completed_emerging() {
+            let eye = origin + Vec3::Y * player.eye_height;
+            let to_actor = pose.translation - eye;
+            let hidden = Dir3::new(to_actor).is_ok_and(|direction| {
+                query
+                    .cast_ray_predicate(
+                        eye,
+                        direction,
+                        to_actor.length(),
+                        false,
+                        &crate::environment::solids([]),
+                        &|id| !actors.contains(id),
+                    )
+                    .is_some()
+            });
+            hidden
+                || distance > (128. * 0.0254_f32).powi(2)
+                    && (stalled >= 40.
+                        || forward.dot(to_actor.normalize_or_zero()) < (fov * 0.5).cos())
+        } else {
+            false
+        };
         if near
             && !failed_entry
+            && !failed_chase
             && !zone_probe.as_ref().is_some_and(|probe| {
                 query
                     .shape_intersections(probe, feet, Quat::IDENTITY, &zone_filter)
@@ -3190,8 +3261,11 @@ fn replace_distant(
         let unknown_damage = matches!(map, MapId::Origins | MapId::TranZit)
             && !zombie.known_damage
             && current < health.maximum();
-        let replace =
-            unknown_damage || living + session.pending as usize > 24 || current >= health.maximum();
+        let replace = failed_entry
+            || failed_chase
+            || unknown_damage
+            || living + session.pending as usize > 24
+            || current >= health.maximum();
         evidence.retired += 1;
         if replace {
             session.pending += 1;
