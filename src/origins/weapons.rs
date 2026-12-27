@@ -416,6 +416,20 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             Some("bolt") => weapon.mechanics.impact_type = 14,
             _ => {}
         }
+        // Ray and staff bolts use single-triangle tag models to carry their trail FX.
+        let projectile_scene = if weapon.mechanics.delivery
+            == super::content::WeaponDelivery::Projectile
+            && let Some(model) = text("projectileModel")
+            && !matches!(model, "tag_flash" | "tag_flash_none")
+        {
+            Some(
+                crate::assets::native_scene(game, model)
+                    .ok_or_else(|| format!("Missing projectile model {model} for {name}"))?
+                    .clone(),
+            )
+        } else {
+            None
+        };
         weapon.effects = super::content::WeaponEffects {
             flash: text("viewFlashEffect").map(str::to_owned),
             shell: text("viewShellEjectEffect").map(str::to_owned),
@@ -437,6 +451,7 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ],
             alternate_flash: text("useAltTagFlash") == Some("1"),
             tracer: text("tracerType").map(str::to_owned),
+            projectile_scene,
             projectile_flesh: text("projExplosionEffect2").map(str::to_owned),
             melee_swipe: text("meleeSwipeEffect").map(str::to_owned),
             melee: text("meleeImpactEffect").map(str::to_owned),

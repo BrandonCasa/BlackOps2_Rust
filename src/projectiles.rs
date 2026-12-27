@@ -5,7 +5,10 @@ use crate::{
     origins::{DamageCategory, WeaponDefinition, WeaponId},
 };
 use avian3d::prelude::*;
-use bevy::prelude::*;
+use bevy::{
+    prelude::*,
+    world_serialization::{WorldAsset, WorldAssetRoot},
+};
 
 const PROJECTILE_RADIUS: f32 = 0.0254;
 const FIRE_SHOT_INTERVAL: f32 = 0.35;
@@ -166,13 +169,14 @@ pub struct ProjectileImpact {
 pub struct ProjectilePlugin;
 impl Plugin for ProjectilePlugin {
     fn build(&self, app: &mut App) {
+        app.add_systems(OnEnter(GameState::StartingSession), prepare_models);
         app.add_systems(
             crate::session::SessionTeardown,
             crate::session::clear::<ProjectileImpact>,
         );
         app.add_message::<ProjectileImpact>().add_systems(
             FixedUpdate,
-            (additional, launch_staff, flight, remote_revive)
+            (additional, launch, flight, remote_revive)
                 .chain()
                 .in_set(GameStep::Combat)
                 .after(crate::gameplay::combat)
@@ -181,6 +185,28 @@ impl Plugin for ProjectilePlugin {
         );
     }
 }
+
+#[derive(Resource)]
+struct ProjectileModels(Vec<Option<Handle<WorldAsset>>>);
+
+fn prepare_models(mut commands: Commands, game: Res<GameDefinition>, server: Res<AssetServer>) {
+    // Flight can be shorter than a cold scene load. Retain the shared scene
+    // handles across volleys, indexed by the same weapon slot as the shot.
+    let scenes = game
+        .content
+        .weapons
+        .iter()
+        .map(|weapon| {
+            weapon
+                .effects
+                .projectile_scene
+                .clone()
+                .map(|path| server.load(path))
+        })
+        .collect();
+    commands.insert_resource(ProjectileModels(scenes));
+}
+
 fn additional(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
@@ -268,9 +294,10 @@ fn additional(
     }
 }
 
-fn launch_staff(
+fn launch(
     mut commands: Commands,
     game: Res<GameDefinition>,
+    models: Res<ProjectileModels>,
     added: Query<(Entity, &WeaponProjectile, &Transform), Added<WeaponProjectile>>,
     targets: crate::hit_regions::RayTargets,
     zombies: Query<(), With<crate::enemies::Zombie>>,
@@ -281,6 +308,11 @@ fn launch_staff(
     mut cone: Local<Vec<(Entity, Dir3, f32)>>,
 ) {
     for (entity, projectile, pose) in &added {
+        if let Some(scene) = &models.0[projectile.weapon_index] {
+            commands
+                .entity(entity)
+                .insert((WorldAssetRoot(scene.clone()), Visibility::Inherited));
+        }
         if matches!(projectile.flight, Flight::Standard) {
             continue;
         }
