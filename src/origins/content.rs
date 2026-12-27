@@ -272,6 +272,19 @@ pub struct Rechamber {
     pub shots: u32,
 }
 
+#[derive(Clone)]
+pub(crate) struct LauncherSurface {
+    pub tangent: f32,
+    pub normal: f32,
+    pub sound: String,
+}
+
+#[derive(Clone)]
+pub(crate) enum LauncherImpact {
+    Explode,
+    Bounce(BTreeMap<String, LauncherSurface>),
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct WeaponMechanics {
@@ -333,6 +346,8 @@ pub struct WeaponMechanics {
     pub projectile_speed: f32,
     pub projectile_up_speed: f32,
     pub projectile_bounce: bool,
+    #[serde(skip)]
+    pub(crate) launcher: Option<LauncherImpact>,
     pub projectile_lifetime: f32,
     pub explosion_radius: f32,
     pub explosion_damage: [u32; 2],
@@ -402,6 +417,7 @@ impl Default for WeaponMechanics {
             projectile_speed: 30.,
             projectile_up_speed: 0.,
             projectile_bounce: false,
+            launcher: None,
             projectile_lifetime: 10.,
             explosion_radius: 0.,
             explosion_damage: [0, 0],

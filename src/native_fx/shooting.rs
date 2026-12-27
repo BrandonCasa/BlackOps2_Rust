@@ -63,13 +63,12 @@ impl ShotPlatforms<'_, '_> {
     pub(crate) fn shared(&self, owner: Entity, target: Entity) -> Option<MountedShot> {
         let platform = self.supports.get(owner).ok()?.entity?;
         let (pose, deck) = self.platforms.get(platform).ok()?;
-        (platform == target || deck.is_some() && self.passengers.contains(target)).then_some(
-            MountedShot {
-                platform,
-                fixed: *pose,
-                render: *pose,
-            },
-        )
+        (platform == target || deck.is_some() && self.passengers.contains(target))
+            .then_some(MountedShot::new(platform, *pose))
+    }
+
+    pub(crate) fn pose(&self, platform: Entity) -> Option<&Transform> {
+        self.platforms.get(platform).ok().map(|(pose, _)| pose)
     }
 
     fn muzzle(&self, owner: Entity, point: Vec3, t: f32) -> Option<MountedMuzzle> {
@@ -97,6 +96,14 @@ pub(crate) struct MountedShot {
 }
 
 impl MountedShot {
+    pub(crate) fn new(platform: Entity, pose: Transform) -> Self {
+        Self {
+            platform,
+            fixed: pose,
+            render: pose,
+        }
+    }
+
     pub(super) fn rotation(&self) -> Quat {
         self.render.rotation * self.fixed.rotation.inverse()
     }

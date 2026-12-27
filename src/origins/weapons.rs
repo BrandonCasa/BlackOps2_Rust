@@ -403,6 +403,42 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             ads_bob: motion_number("adsBobFactor")?,
             ads_view_bob: motion_number("adsViewBobMult")?,
         };
+        // The War Machine and its upgrade share a three-second fuse, but only
+        // the unupgraded round ricochets instead of exploding on impact.
+        if text("weaponClass") == Some("grenade") && text("forceBounce") == Some("1") {
+            use super::content::{LauncherImpact, LauncherSurface};
+            weapon.mechanics.projectile_lifetime = number("fuseTime")?;
+            weapon.mechanics.launcher = Some(if text("projImpactExplode") == Some("1") {
+                LauncherImpact::Explode
+            } else {
+                let prefix = text("bounceSound")
+                    .filter(|name| game.audio.aliases.contains_key(&format!("{name}_default")))
+                    .unwrap_or("wpn_grenade_bounce");
+                let mut surfaces = BTreeMap::new();
+                for key in source.info.keys() {
+                    let Some(material) = key
+                        .strip_prefix("parallel")
+                        .and_then(|s| s.strip_suffix("Bounce"))
+                    else {
+                        continue;
+                    };
+                    let surface = material.to_ascii_lowercase();
+                    let sound = game.audio.surface_alias(prefix, &surface);
+                    surfaces.insert(
+                        surface,
+                        LauncherSurface {
+                            tangent: number(key)?,
+                            normal: number(&format!("perpendicular{material}Bounce"))?,
+                            sound,
+                        },
+                    );
+                }
+                if !surfaces.contains_key("default") {
+                    return Err(format!("Missing surface response for {name}"));
+                }
+                LauncherImpact::Bounce(surfaces)
+            });
+        }
         if let Some(throwable) = &mut weapon.throwable {
             throwable.speed = number("projectileSpeed")? * crate::assets::SOURCE_UNIT_METERS;
             throwable.up_speed = number("projectileSpeedUp")? * crate::assets::SOURCE_UNIT_METERS;

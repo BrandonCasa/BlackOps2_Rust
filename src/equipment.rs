@@ -95,11 +95,6 @@ fn native_launch_velocity(
     rotation: Quat,
     player_velocity: Vec3,
 ) -> Vec3 {
-    if tuning.slot == ThrowableSlot::Tactical && tuning.native_launch.is_none() {
-        return rotation * (Vec3::NEG_Z * tuning.speed + Vec3::Y * tuning.relative_up_speed)
-            + Vec3::Y * tuning.up_speed
-            + player_velocity;
-    }
     // Keep a cardinal throw from losing an inch/sec to quaternion roundoff before truncation.
     let forward = (rotation * Vec3::NEG_Z).normalize();
     let up = (rotation * Vec3::Y).normalize();
@@ -295,6 +290,19 @@ fn frag_inherits_only_motion_along_the_throw_and_keeps_rolling_between_ticks() {
         let per_tick = native.retention(speed, 1. / 60.);
         assert!((per_tick.powi(3) - retained).abs() < 1e-5);
     }
+}
+
+#[test]
+fn tactical_throws_keep_their_world_up_boost_without_side_drift() {
+    let mut monkey = test_weapons()
+        .into_iter()
+        .find(|w| w.id.0 == "weapon.cymbal_monkey_zm")
+        .unwrap()
+        .throwable
+        .unwrap();
+    monkey.up_speed = 100. * 0.0254;
+    let launch = native_launch_velocity(&monkey, Quat::IDENTITY, Vec3::X * 4.);
+    assert!(launch.abs_diff_eq(Vec3::new(0., 2.54, -20.32), 1e-5));
 }
 
 #[test]
@@ -915,18 +923,11 @@ pub(crate) fn throw_input(
                 inventory.count = inventory.count.saturating_sub(1);
                 // Zombies disables grenade suicide. A cook-off still resolves the normal blast.
                 let rotation = feedback.aim_rotation(player);
-                let forward = rotation * Vec3::NEG_Z;
-                let eye = player.eye(transform);
-                let position =
-                    if tuning.slot == ThrowableSlot::Lethal || tuning.native_launch.is_some() {
-                        if dropped || cooked {
-                            transform.translation + Vec3::Y * (40. * 0.0254 - player.height * 0.5)
-                        } else {
-                            eye
-                        }
-                    } else {
-                        eye + forward * if cooked || dropped { 0. } else { 0.25 }
-                    };
+                let position = if dropped || cooked {
+                    transform.translation + Vec3::Y * (40. * 0.0254 - player.height * 0.5)
+                } else {
+                    player.eye(transform)
+                };
                 let carried = platform.map_or(Vec3::ZERO, PlatformSupport::carried_velocity);
                 let velocity = if cooked {
                     Vec3::ZERO
@@ -1227,15 +1228,37 @@ fn grenade_trace(
     if hit.is_none_or(|(_, _, normal, _, _)| normal.y > 0.7) {
         let end = hit.map_or(start + delta, |(_, point, _, _, _)| point);
         let top = end + Vec3::Y * (0.135 * 0.0254);
-        let length = (0.135 + 1.5) * 0.0254;
+        const CLEARANCE: f32 = 1.5 * 0.0254;
+        let length = 0.135 * 0.0254 + CLEARANCE;
         if let Some(ground) =
             query.cast_ray_predicate(top, Dir3::NEG_Y, length, true, filter, include)
             && ground.normal.y > 0.7
             && delta.dot(ground.normal) <= 0.
         {
+            // A raised sill can clear the centre ray but still block a rolling grenade.
+            if direction.y.abs() < 0.7
+                && let Some(edge) = query.cast_ray_predicate(
+                    start + Vec3::Y * CLEARANCE,
+                    direction,
+                    start.distance(end),
+                    true,
+                    filter,
+                    include,
+                )
+                && edge.normal.y.abs() < 0.7
+                && edge.normal.dot(delta) < 0.
+            {
+                return Some((
+                    edge.entity,
+                    start + direction.as_vec3() * edge.distance.max(0.),
+                    edge.normal,
+                    (edge.distance / delta.length()).clamp(0., 1.),
+                    None,
+                ));
+            }
             hit = Some((
                 ground.entity,
-                top + Vec3::Y * (1.5 * 0.0254 - ground.distance),
+                top + Vec3::Y * (CLEARANCE - ground.distance),
                 ground.normal,
                 hit.map_or(1., |(_, _, _, fraction, _)| fraction),
                 Some(top - Vec3::Y * ground.distance),
@@ -1243,6 +1266,56 @@ fn grenade_trace(
         }
     }
     hit
+}
+
+#[test]
+fn rolling_frag_clears_the_floor_but_catches_the_freight_lip() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ));
+    app.finish();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(2., 0.2, 2.),
+        Transform::from_xyz(0., -0.1, 0.),
+    ));
+    // The Die Rise freight wall starts 1.64 inches above the deck.
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(0.004, 0.1, 0.2),
+        Transform::from_xyz(0.017, 1.64 * 0.0254 + 0.05, 0.),
+    ));
+    app.update();
+    app.update();
+    app.world_mut()
+        .run_system_once(|query: SpatialQuery| {
+            let roll = |z| {
+                grenade_trace(
+                    &query,
+                    Vec3::new(0., 1.5 * 0.0254, z),
+                    Vec3::new(0.03, -0.5 * 20.32 / (60. * 60.), 0.),
+                    None,
+                    &SpatialQueryFilter::default(),
+                    &|_| true,
+                )
+                .unwrap()
+            };
+            let (_, flat, normal, fraction, floor) = roll(0.5);
+            assert!(flat.abs_diff_eq(Vec3::new(0.03, 0.0381, 0.5), 1e-5));
+            assert_eq!((normal, fraction), (Vec3::Y, 1.));
+            assert!(floor.is_some());
+            let (_, _, normal, fraction, floor) = roll(0.);
+            assert_eq!(normal, Vec3::NEG_X);
+            assert!((fraction - 0.5).abs() < 1e-4);
+            assert!(floor.is_none());
+        })
+        .unwrap();
 }
 
 fn attach_grenade(target: Entity, pose: &Transform, grenade: &Transform) -> GrenadeMotion {
@@ -1400,7 +1473,7 @@ pub(crate) fn flight(
                     let surface = surfaces.get(hit_entity).ok();
                     let actor = targets.contains(hit_entity);
                     let alias = || {
-                        let kind = if tuning.sticky {
+                        let kind = if tuning.sticky || weapon.id.0 == "weapon.beacon_zm" {
                             "wpn_sticky_gren_bounce"
                         } else if weapon.lure.is_some() {
                             "zmb_monkey_land"
@@ -1411,7 +1484,7 @@ pub(crate) fn flight(
                             .map_or(if actor { "flesh" } else { "default" }, |(s, _)| {
                                 s.0.as_str()
                             });
-                        format!("{kind}_{material}")
+                        definition.audio.surface_alias(kind, material)
                     };
                     if tuning.sticky {
                         grenade.rest_normal = normal;
