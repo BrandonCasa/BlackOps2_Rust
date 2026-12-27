@@ -308,38 +308,30 @@ fn operate(world: &mut World, mut spatial: Local<SystemState<SpatialQuery>>) {
     let Some((player, origin, direction, yaw)) = aim(world) else {
         return;
     };
-    let point = {
-        let query = spatial.get(world).expect("game physics is installed");
-        let point = query.cast_ray(
-            origin,
-            direction,
-            40.,
-            true,
-            &crate::environment::solids([player]),
-        );
-        point.map(|hit| origin + *direction * hit.distance)
+    let query = spatial.get(world).expect("game physics is installed");
+    let filter = crate::environment::solids([player]);
+    let solid = |entity| {
+        world.get::<Sensor>(entity).is_none()
+            && world.get::<crate::life::Vitality>(entity).is_none()
     };
-    let Some(point) = point else {
+    let Some(hit) = query.cast_ray_predicate(origin, direction, 40., true, &filter, &solid) else {
         world.resource_mut::<Cheats>().notice = "Aim at the ground within 40 metres".into();
         return;
     };
-    let floor = {
-        let query = spatial.get(world).expect("game physics is installed");
-        query
-            .cast_ray(
-                point + Vec3::Y * 1.5,
-                Dir3::NEG_Y,
-                4.,
-                true,
-                &crate::environment::solids([player]),
-            )
+    let point = origin + *direction * hit.distance;
+    let floor = if hit.normal.y > 0.5 {
+        point
+    } else {
+        let above = point + Vec3::Y * 1.5;
+        let Some(ground) = query
+            .cast_ray_predicate(above, Dir3::NEG_Y, 4., true, &filter, &solid)
             .filter(|hit| hit.normal.y > 0.5)
-            .map(|hit| point + Vec3::Y * (1.5 - hit.distance + 0.04))
-    };
-    let Some(floor) = floor else {
-        world.resource_mut::<Cheats>().notice = "No supporting ground at the target".into();
-        return;
-    };
+        else {
+            world.resource_mut::<Cheats>().notice = "No supporting ground at the target".into();
+            return;
+        };
+        above - Vec3::Y * ground.distance
+    } + Vec3::Y * 0.04;
     let selection = world.resource::<Cheats>().spawn.clone();
     match spawn(world, &selection, floor, yaw) {
         Ok(entity) => {
