@@ -1858,6 +1858,8 @@ pub(crate) fn lifecycle(
         } else {
             0.9
         };
+        // Moving the goal still leaves a valid corner to finish rounding.
+        let refresh = zombie.navigation > 0. && zombie.route_revision == navigation.revision;
         if zombie.route_revision != navigation.revision
             || target.distance_squared(zombie.last_target) > 0.5625
         {
@@ -1865,7 +1867,6 @@ pub(crate) fn lifecycle(
             zombie.route_revision = navigation.revision;
             zombie.last_target = target;
         }
-        let refresh = zombie.navigation > 0.;
         zombie.navigation -= dt;
         if on_vehicle {
             // The moving deck crosses world-space stairs, potholes and window links.

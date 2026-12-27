@@ -546,16 +546,30 @@ impl Navigation {
                 (matches!(edge.traversal, Traversal::Walk) && self.nodes[edge.to].point == point)
                     .then_some(edge.to)
             })
-            && self.edges[back].iter().any(|edge| {
-                matches!(edge.traversal, Traversal::Walk)
+            && let Some(ahead) = self.edges[back].iter().find_map(|edge| {
+                (matches!(edge.traversal, Traversal::Walk)
                     && self.nodes[edge.to].point.distance_squared(current) < 0.0001
-                    && self.allowed(back, edge, access)
+                    && self.allowed(back, edge, access))
+                .then_some(edge.to)
             })
-            && self
+            && (self
                 .route(back, goal, target, access, leaper)
                 .0
                 .distance_squared(current)
                 < 0.0001
+                || self.nodes[ahead]
+                    .native
+                    .is_some_and(|node| node.r#type == 17)
+                    && {
+                        // A parallel takeoff may now be cheaper from behind us.
+                        // Finish approaching this one if it still leads to the goal.
+                        let (next, fallback) = self.route(ahead, goal, target, access, leaper);
+                        !fallback
+                            && self.edges[ahead].iter().any(|edge| {
+                                !matches!(edge.traversal, Traversal::Walk)
+                                    && self.nodes[edge.to].point == next
+                            })
+                    })
         {
             return current;
         }
@@ -564,11 +578,12 @@ impl Navigation {
         if let Some(previous) = current
             && previous.distance_squared(next) > 0.001
             && previous.xz().distance_squared(position.xz()) > 0.05_f32.powi(2)
-            && self.nodes[start].point.distance_squared(previous) < 0.001
-            && self.edges[start].iter().any(|edge| {
+            && let Some(turn) = self.nearest(previous, access, true)
+            && self.nodes[turn].point.distance_squared(previous) < 0.001
+            && self.edges[turn].iter().any(|edge| {
                 matches!(edge.traversal, Traversal::Walk)
                     && self.nodes[edge.to].point.distance_squared(next) < 0.001
-                    && self.allowed_from_accessible(start, edge, access)
+                    && self.allowed_from_accessible(turn, edge, access)
             })
             && blocked(next)
         {
