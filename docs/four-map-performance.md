@@ -78,14 +78,15 @@ At the jail the 30-second run recorded 127 shots and 27 kills. Its worst frame w
 
 ### Farm controls
 
-Two additional 15-second runs kept the Farm starting point and DLSS Performance setting. They are excluded from the three-preset comparison.
+Three additional 15-second runs kept the Farm starting point and DLSS Performance setting. They are excluded from the three-preset comparison.
 
 | Quality setting | Weapon | Shots | Kills | Average FPS | 1% low | Slowest second |
 |---|---|---:|---:|---:|---:|---:|
 | Super Resolution | Dystopic Demolisher | 8 | 10 | 128.8 | 81.7 | 121 |
 | Ray Reconstruction | SLDG HAMR | 121 | 12 | 111.3 | 59.3 | 92 |
+| Super Resolution | SLDG HAMR | 121 | 11 | 129.9 | 82.8 | 118 |
 
-The sub-60 1% low recurred with the HAMR. The Super Resolution trial used the renderer’s own denoising path and cleared 60 on that measure. Differences in view and enemy movement prevent isolating a specific GPU pass from these two trials. The next investigation should compare GPU pass timings during the same camera turns on the Farm with Ray Reconstruction on and off.
+The sub-60 1% low recurred with the HAMR. The Super Resolution trials used the renderer’s own denoising path. Differences in view and enemy movement prevent isolating a specific GPU pass from these two trials. The next investigation should compare GPU pass timings during the same camera turns on the Farm with Ray Reconstruction on and off.
 
 ## What changed during profiling
 
