@@ -699,6 +699,7 @@ pub(crate) fn filter_visibility(
         Has<NoFrustumCulling>,
         Has<super::world::EditedPlacement>,
         Option<&ChildOf>,
+        Option<&super::native_model::NativeModelSurface>,
     )>,
     edits: Query<(), With<super::world::EditedPlacement>>,
 ) {
@@ -717,7 +718,8 @@ pub(crate) fn filter_visibility(
             TypeId::of::<super::native_water::NativeWaterSurface>(),
         ] {
             camera.get_mut(class).retain(|&entity| {
-                let Ok((bsp, bounds, transform, no_culling, edited, parent)) = surfaces.get(entity)
+                let Ok((bsp, bounds, transform, no_culling, edited, parent, model)) =
+                    surfaces.get(entity)
                 else {
                     return true;
                 };
@@ -734,7 +736,10 @@ pub(crate) fn filter_visibility(
                 {
                     return match *bsp {
                         BspSurface::World(index) => source.surfaces[index as usize],
-                        BspSurface::Model(index) => source.models[index as usize],
+                        BspSurface::Model(index) => {
+                            source.models[index as usize]
+                                && model.is_none_or(|draw| draw.index_count != 0)
+                        }
                     };
                 }
                 let Some(bounds) = bounds else {

@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use super::native::{
-    NativeWorldGeometry, NativeWorldObject, NativeWorldScene, NativeWorldState,
-    PreparedNativeGeometry,
+    NativeObjectOffset, NativeObjectUniforms, NativeWorldGeometry, NativeWorldObject,
+    NativeWorldScene, NativeWorldState, PreparedNativeGeometry,
 };
 use super::native_effect::NativeEffectView;
 use bevy::{
@@ -852,7 +852,7 @@ fn prepare_water(
     mut variants: ResMut<SpecializedRenderPipelines<WaterPipeline>>,
     images: Res<RenderAssets<GpuImage>>,
     scenes: Res<ComponentUniforms<WaterScene>>,
-    objects: Res<ComponentUniforms<NativeWorldObject>>,
+    objects: Res<NativeObjectUniforms>,
     materials: Res<RenderAssets<PreparedWaterMaterial>>,
     geometries: Res<RenderAssets<PreparedNativeGeometry>>,
     mut views: Query<(
@@ -1075,7 +1075,7 @@ fn prepare_water(
     }
 }
 
-pub(crate) fn render_water(
+pub(super) fn render_water(
     view: ViewQuery<(
         &super::frame::NativeSceneColor,
         &ViewDepthStencilTexture,
@@ -1088,7 +1088,7 @@ pub(crate) fn render_water(
     objects: Res<WaterObjectGroup>,
     materials: Res<RenderAssets<PreparedWaterMaterial>>,
     geometries: Res<RenderAssets<PreparedNativeGeometry>>,
-    surfaces: Query<(&NativeWaterSurface, &DynamicUniformIndex<NativeWorldObject>)>,
+    surfaces: Query<(&NativeWaterSurface, &NativeObjectOffset)>,
     mut ctx: RenderContext,
 ) {
     let (target, depth, camera, scene, prepared, resolution) = view.into_inner();
@@ -1131,7 +1131,7 @@ pub(crate) fn render_water(
             continue;
         };
         pass.set_render_pipeline(pipeline);
-        pass.set_bind_group(1, object_group, &[object.index()]);
+        pass.set_bind_group(1, object_group, &[object.0]);
         pass.set_bind_group(2, &material.group, &[]);
         if let Some(light) = &prepared.lights[usize::from(surface.primary_light_index)] {
             pass.set_bind_group(3, &light.group, &[]);

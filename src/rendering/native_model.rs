@@ -11,14 +11,14 @@ use super::{
     model_lighting::ModelLightingAtlas,
     native::{
         NativeOrderedDraw, NativeOrderedDraws, NativeWorldGeometry, NativeWorldObject,
-        NativeWorldPass, NativeWorldScene, NativeWorldState, PreparedNativeGeometry,
+        NativeWorldPass, NativeWorldScene, NativeWorldState, OpaqueBins, PreparedNativeGeometry,
     },
 };
 use bevy::render::uniform::DynamicUniformIndex;
 use bevy::{
     asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
     camera::visibility::{self, RenderLayers, VisibilityClass},
-    core_pipeline::core_3d::{Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey},
+    core_pipeline::core_3d::Opaque3d,
     diagnostic::FrameCount,
     ecs::{
         query::ROQueryItem,
@@ -33,14 +33,12 @@ use bevy::{
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         extract_component::{ExtractComponent, ExtractComponentPlugin},
-        mesh::allocator::MeshSlabs,
         render_asset::{
             AssetExtractionError, PrepareAssetError, RenderAsset, RenderAssetPlugin, RenderAssets,
         },
         render_phase::{
-            AddRenderCommand, BinnedRenderPhaseType, DrawFunctions, InputUniformIndex, PhaseItem,
-            RenderCommand, RenderCommandResult, SetItemPipeline, TrackedRenderPass,
-            ViewBinnedRenderPhases,
+            AddRenderCommand, DrawFunctions, PhaseItem, RenderCommand, RenderCommandResult,
+            SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
         },
         render_resource::{
             binding_types::{sampler, texture_2d, texture_3d, texture_cube, uniform_buffer},
@@ -3991,19 +3989,10 @@ fn queue_models(
     script_owners: Res<ModelScriptOwners>,
     weapon_owners: Res<NativeWeaponOwners>,
     mut uniforms: ResMut<ModelUniforms>,
-    mut queued: Local<HashMap<RetainedViewEntity, Vec<MainEntity>>>,
+    mut queued: Local<HashMap<RetainedViewEntity, OpaqueBins>>,
     mut ordered: ResMut<NativeOrderedDraws>,
 ) {
     let (mut motion, geometries, animated, skins, origins, lights) = geometry_inputs;
-    queued.retain(|view, entities| {
-        let Some(phase) = phases.get_mut(view) else {
-            return false;
-        };
-        for entity in entities.drain(..) {
-            phase.remove(entity);
-        }
-        true
-    });
     uniforms.scenes.clear();
     uniforms.weapon_scene = None;
     uniforms.weapon_draws.clear();
@@ -4292,24 +4281,16 @@ fn queue_models(
                     });
                 continue;
             }
-            phase.add(
-                Opaque3dBatchSetKey {
-                    pipeline,
-                    draw_function,
-                    material_bind_group_index: None,
-                    slabs: MeshSlabs::default(),
-                    lightmap_slab: None,
-                },
-                Opaque3dBinKey {
-                    asset_id: surface.geometry.asset_id(),
-                },
+            queued.queue(
+                phase,
                 (entity, main_entity),
-                InputUniformIndex::default(),
-                BinnedRenderPhaseType::NonMesh,
+                pipeline,
+                draw_function,
+                surface.geometry.asset_id(),
             );
-            queued.push(main_entity);
         }
     }
+    OpaqueBins::sweep(&mut queued, &mut phases);
     for draws in ordered.0.values_mut() {
         draws.sort_unstable_by_key(|draw| draw.sort_key);
     }
