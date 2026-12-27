@@ -65,7 +65,7 @@ pub fn spawn(
     weapon_index: usize,
     origin: Vec3,
     direction: Dir3,
-) {
+) -> Option<Entity> {
     let weapon = &game.content.weapons[weapon_index];
     let flight = match (weapon.category, weapon.staff_tier()) {
         (DamageCategory::Wind, Some(1)) => {
@@ -104,7 +104,7 @@ pub fn spawn(
         origin,
         direction,
         flight,
-    );
+    )
 }
 
 fn spawn_one(
@@ -115,7 +115,7 @@ fn spawn_one(
     origin: Vec3,
     direction: Dir3,
     flight: Flight,
-) {
+) -> Option<Entity> {
     let weapon = &game.content.weapons[weapon_index];
     let velocity = *direction * weapon.mechanics.projectile_speed
         + Vec3::Y * weapon.mechanics.projectile_up_speed;
@@ -152,6 +152,7 @@ fn spawn_one(
         pose,
         Name::new(format!("Projectile {}", weapon.id.0)),
     ));
+    trail
 }
 #[derive(Message, Clone)]
 pub struct ProjectileImpact {
@@ -239,18 +240,7 @@ fn additional(
                 offset: origin - pose.translation,
             },
         );
-        shot_effects.write(crate::native_fx::shooting::Shot {
-            owner: sequence.owner,
-            weapon: weapon.id.clone(),
-            view_weapon: held.definition.clone(),
-            left: false,
-            origin,
-            end: None,
-            muzzle: true,
-            eject: true,
-            last: false,
-        });
-        spawn_one(
+        let trail = spawn_one(
             &mut commands,
             sequence.owner,
             &game,
@@ -259,6 +249,18 @@ fn additional(
             Dir3::new(rotation * Vec3::NEG_Z).unwrap_or(Dir3::NEG_Z),
             Flight::Standard,
         );
+        shot_effects.write(crate::native_fx::shooting::Shot {
+            owner: sequence.owner,
+            weapon: weapon.id.clone(),
+            view_weapon: held.definition.clone(),
+            left: false,
+            origin,
+            end: None,
+            trail,
+            muzzle: true,
+            eject: true,
+            last: false,
+        });
         sequence.delay += FIRE_SHOT_INTERVAL;
         if sequence.shots.is_empty() {
             commands.entity(entity).despawn();
@@ -386,10 +388,11 @@ pub(crate) fn flight(
         ),
     >,
     targets: crate::hit_regions::RayTargets,
-    (query, surfaces, armor): (
+    (query, surfaces, armor, platforms): (
         SpatialQuery,
         Query<&crate::movement::physics::SurfaceFlags>,
         Query<&crate::combat_effects::Armor>,
+        crate::native_fx::shooting::ShotPlatforms,
     ),
     mut damage: ResMut<crate::damage::DamageQueue>,
     mut blasts: ResMut<crate::equipment::BlastQueue>,
@@ -602,7 +605,7 @@ pub(crate) fn flight(
             .projectile_flesh
             .as_deref()
             .filter(|_| surface == 7);
-        effects.emit_explosion(
+        let emitters = effects.emit_explosion(
             &mut commands,
             weapon.mechanics.impact_type,
             surface,
@@ -610,6 +613,13 @@ pub(crate) fn flight(
             center,
             normal,
         );
+        if let Some(frame) =
+            target.and_then(|(target, _)| platforms.shared(projectile.owner, target))
+        {
+            for emitter in emitters.into_iter().flatten().chain(projectile.trail) {
+                commands.entity(emitter).try_insert(frame);
+            }
+        }
         let charged = matches!(weapon.staff_tier(), Some(2 | 3));
         let whirlwind = charged && weapon.category == DamageCategory::Wind;
         if environment_distance <= solid_distance && environment_distance <= actor_distance {

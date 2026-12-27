@@ -308,17 +308,12 @@ fn fire(
     gun.pulses += 1;
     let origin = player.eye(pose);
     let direction = feedback.aim_rotation(player) * Vec3::NEG_Z;
-    shots.write(Shot {
+    shots.write(Shot::pulse(
         owner,
-        weapon: weapon.id.clone(),
-        view_weapon: weapon.id.clone(),
-        left: false,
+        &weapon.id,
         origin,
-        end: Some(origin + direction * RANGE),
-        muzzle: true,
-        eject: false,
-        last: false,
-    });
+        origin + direction * RANGE,
+    ));
     if -direction.y > 0.8
         && !access.occupied.iter().any(|z| {
             z.0 == "zone.mansion" || z.0 == "zone.start" && feet(player, pose).y < 1222. * INCH

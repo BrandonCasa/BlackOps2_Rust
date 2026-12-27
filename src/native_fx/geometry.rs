@@ -316,16 +316,26 @@ pub(super) fn trail(
     source: &Trail,
     pose: Transform,
     start: Vec3,
+    eye: Vec3,
     size: Vec2,
     rotation: f32,
     color: [u8; 4],
     uv: Affine2,
 ) -> Result<(NativeEffectGeometry, Aabb, u32), String> {
-    let local_start = pose.compute_affine().inverse().transform_point3(start);
+    let inverse = pose.compute_affine().inverse();
+    let local_start = inverse.transform_vector3(start - pose.translation);
     let source_from_bevy = crate::rendering::world::source_frame().inverse();
+    // Source trail vertices span a cross-section. Extruding in local XY
+    // collapses flat ribbons when the projectile travels down local X.
+    let tangent = (-local_start).try_normalize().unwrap_or(Vec3::X);
+    let right = tangent
+        .cross(inverse.transform_vector3(eye - pose.translation))
+        .try_normalize()
+        .unwrap_or_else(|| tangent.any_orthonormal_vector());
+    let depth = tangent.cross(right);
     let (sin, cos) = rotation.sin_cos();
-    let a = Vec3::new(cos, sin, 0.);
-    let b = Vec3::new(sin, -cos, 0.);
+    let a = right * cos - depth * sin;
+    let b = right * sin + depth * cos;
     let length = local_start.length();
     let sections = if source.split_distance > 0. {
         (length / (source.split_distance * 0.0254)).ceil().max(1.) as usize
@@ -398,4 +408,24 @@ pub(super) fn trail(
         Aabb::from_min_max(minimum, maximum),
         index_count,
     ))
+}
+
+#[test]
+fn ray_gun_ribbon_has_width_across_the_flight_path() {
+    let catalog: super::Catalog =
+        crate::origins::read(std::path::Path::new("gameplay/origins/fx_catalog.json"));
+    let effect = &catalog.effects["weapon/raygun2/fx_zm_raygun2_ug_bolt_emit"];
+    let source = effect.elements[0].trail.as_ref().unwrap();
+    let (_, bounds, _) = trail(
+        source,
+        Transform::IDENTITY,
+        -Vec3::X * 3.,
+        Vec3::Y,
+        Vec2::ONE,
+        0.,
+        [255; 4],
+        Affine2::IDENTITY,
+    )
+    .unwrap();
+    assert!(bounds.half_extents.z > 0.02);
 }

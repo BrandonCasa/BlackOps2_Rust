@@ -1,6 +1,13 @@
 use super::*;
-use crate::{origins::content::WeaponId, presentation::Rig};
-use bevy::{camera::primitives::Aabb, world_serialization::WorldInstanceReady};
+use crate::{
+    movement::platforms::{MovingPlatform, PassengerDeck, PlatformSupport},
+    origins::content::WeaponId,
+    presentation::Rig,
+};
+use bevy::{
+    camera::primitives::Aabb, ecs::system::SystemParam, transform::helper::TransformHelper,
+    world_serialization::WorldInstanceReady,
+};
 use std::collections::HashMap;
 
 #[derive(Message)]
@@ -10,10 +17,166 @@ pub(crate) struct Shot {
     pub view_weapon: WeaponId,
     pub left: bool,
     pub origin: Vec3,
-    pub end: Option<Vec3>,
+    pub end: Option<(Vec3, Option<MountedShot>)>,
+    pub trail: Option<Entity>,
     pub muzzle: bool,
     pub eject: bool,
     pub last: bool,
+}
+
+impl Shot {
+    pub(crate) fn pulse(owner: Entity, weapon: &WeaponId, origin: Vec3, end: Vec3) -> Self {
+        Self {
+            owner,
+            weapon: weapon.clone(),
+            view_weapon: weapon.clone(),
+            left: false,
+            origin,
+            end: Some((end, None)),
+            trail: None,
+            muzzle: true,
+            eject: false,
+            last: false,
+        }
+    }
+}
+
+#[derive(SystemParam)]
+pub(crate) struct ShotPlatforms<'w, 's> {
+    supports: Query<'w, 's, &'static PlatformSupport>,
+    passengers:
+        Query<'w, 's, (), Or<(With<crate::maps::OnVehicle>, With<crate::maps::BoardingBus>)>>,
+    platforms: Query<
+        'w,
+        's,
+        (&'static Transform, Option<&'static PassengerDeck>),
+        (
+            With<MovingPlatform>,
+            Without<crate::projectiles::WeaponProjectile>,
+        ),
+    >,
+}
+
+impl ShotPlatforms<'_, '_> {
+    // Only a shot that terminates on the same platform or one of its
+    // passengers should travel with it. Street hits remain in world space.
+    pub(crate) fn shared(&self, owner: Entity, target: Entity) -> Option<MountedShot> {
+        let platform = self.supports.get(owner).ok()?.entity?;
+        let (pose, deck) = self.platforms.get(platform).ok()?;
+        (platform == target || deck.is_some() && self.passengers.contains(target)).then_some(
+            MountedShot {
+                platform,
+                fixed: *pose,
+                render: *pose,
+            },
+        )
+    }
+
+    fn muzzle(&self, owner: Entity, point: Vec3, t: f32) -> Option<MountedMuzzle> {
+        let platform = self.supports.get(owner).ok()?.entity?;
+        let (pose, deck) = self.platforms.get(platform).ok()?;
+        let frame = deck.map_or(*pose, |deck| deck.render_pose(t));
+        Some(MountedMuzzle {
+            platform,
+            local: frame.rotation.inverse() * (point - frame.translation),
+        })
+    }
+}
+
+#[derive(Component)]
+struct MountedMuzzle {
+    platform: Entity,
+    local: Vec3,
+}
+
+#[derive(Component, Clone, Copy)]
+pub(crate) struct MountedShot {
+    platform: Entity,
+    fixed: Transform,
+    render: Transform,
+}
+
+impl MountedShot {
+    pub(super) fn rotation(&self) -> Quat {
+        self.render.rotation * self.fixed.rotation.inverse()
+    }
+
+    pub(super) fn point(&self, point: Vec3) -> Vec3 {
+        self.render.translation + self.rotation() * (point - self.fixed.translation)
+    }
+}
+
+fn carry_shots(
+    time: Res<Time<Fixed>>,
+    platforms: Query<(&Transform, Option<&PassengerDeck>), With<MovingPlatform>>,
+    mut shots: Query<(
+        &mut MountedShot,
+        Option<&mut Tracer>,
+        Option<&mut Emitter>,
+        Option<&MountedMuzzle>,
+    )>,
+) {
+    for (mut shot, tracer, emitter, muzzle) in &mut shots {
+        let Ok((pose, deck)) = platforms.get(shot.platform) else {
+            continue;
+        };
+        shot.render = deck.map_or(*pose, |deck| deck.render_pose(time.overstep_fraction()));
+        if !shot.is_added() {
+            continue;
+        }
+        if let Some(mut tracer) = tracer {
+            tracer.start = shot.fixed.translation
+                + shot.rotation().inverse() * (tracer.start - shot.render.translation);
+        }
+        // An impact may arrive several physics ticks after the shot. Convert
+        // the pending first segment from its launch frame to the contact frame.
+        if let (Some(mut emitter), Some(muzzle)) = (emitter, muzzle)
+            && muzzle.platform == shot.platform
+        {
+            let start = shot.fixed.translation + shot.fixed.rotation * muzzle.local;
+            if emitter.next.is_empty() {
+                if let Some(previous) = &mut emitter.previous {
+                    previous.translation = start;
+                }
+            } else {
+                for i in 0..emitter.trail_points.len() {
+                    if emitter.counts[i] == 0 {
+                        emitter.trail_points[i] = Some(start);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn boarders_and_riders_share_the_deck_but_street_hits_do_not() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    let contact = Transform::from_xyz(30., 2., 5.).with_rotation(Quat::from_rotation_y(0.6));
+    let platform = world
+        .spawn((MovingPlatform, PassengerDeck::new(contact), contact))
+        .id();
+    let mut support = PlatformSupport::default();
+    support.entity = Some(platform);
+    let owner = world.spawn(support).id();
+    let boarder = world.spawn(crate::maps::BoardingBus).id();
+    let rider = world.spawn(crate::maps::OnVehicle).id();
+    let street = world.spawn_empty().id();
+    let mut frame = world
+        .run_system_once(move |platforms: ShotPlatforms| {
+            assert!(platforms.shared(owner, street).is_none());
+            assert!(platforms.shared(street, rider).is_none());
+            assert!(platforms.shared(owner, rider).is_some());
+            assert!(platforms.shared(owner, platform).is_some());
+            platforms.shared(owner, boarder).unwrap()
+        })
+        .unwrap();
+    frame.render = Transform::from_xyz(34., 2., 7.).with_rotation(Quat::from_rotation_y(-0.2));
+    for end in [Vec3::new(2., 1., 0.), Vec3::new(4., 1.5, 1.)] {
+        let moved = frame.point(contact.transform_point(end));
+        assert!(moved.abs_diff_eq(frame.render.transform_point(end), 1e-5));
+    }
 }
 
 #[derive(Component, Default)]
@@ -67,7 +230,7 @@ pub(super) fn install(app: &mut App) {
         .add_observer(bind_sockets)
         .add_systems(
             Update,
-            (staff_glows, shots, animate_tracers)
+            (staff_glows, shots, carry_shots, animate_tracers)
                 .chain()
                 .after(crate::presentation::PresentationAnimation)
                 .before(super::spawn)
@@ -181,10 +344,10 @@ fn staff_glows(
 
 fn socket_pose(
     entity: Option<Entity>,
-    poses: &Query<&GlobalTransform>,
+    poses: &TransformHelper,
     offset: [f32; 3],
 ) -> Option<Transform> {
-    let matrix = poses.get(entity?).ok()?.to_matrix();
+    let matrix = poses.compute_global_transform(entity?).ok()?.to_matrix();
     if matrix.determinant() == 0. {
         return None;
     }
@@ -201,7 +364,10 @@ fn shots(
     catalog: Res<Catalog>,
     game: Res<GameDefinition>,
     rigs: Query<(&Rig, &Sockets, &Visibility)>,
-    poses: Query<&GlobalTransform>,
+    poses: TransformHelper,
+    platforms: ShotPlatforms,
+    time: Res<Time<Fixed>>,
+    mut trails: Query<&mut Emitter>,
     players: Query<(), With<crate::player::Player>>,
     materials: Res<material::Materials>,
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
@@ -226,7 +392,7 @@ fn shots(
             (true, false) => effects.shell.as_ref(),
         };
         let tracer = effects.tracer.as_ref().zip(shot.end);
-        if muzzle.is_none() && shell.is_none() && tracer.is_none() {
+        if muzzle.is_none() && shell.is_none() && tracer.is_none() && shot.trail.is_none() {
             continue;
         }
         let sockets = rigs
@@ -260,7 +426,21 @@ fn shots(
             pose.rotation *= Quat::from_euler(EulerRot::YXZ, -yaw, pitch, -roll);
             super::emit(&mut commands, effect, pose);
         }
-        let Some((name, end)) = tracer else {
+        // Keep collision on the sight line. Seed the renderer's first segment
+        // at the animated muzzle, even for impacts on the launch tick.
+        if let Some(trail) = shot.trail
+            && let Ok(mut emitter) = trails.get_mut(trail)
+            && let Some(start) = &mut emitter.previous
+            && let Some(socket) = socket_pose(flash, &poses, effects.flash_offset)
+        {
+            start.translation = socket.translation;
+            if let Some(muzzle) =
+                platforms.muzzle(shot.owner, socket.translation, time.overstep_fraction())
+            {
+                commands.entity(trail).insert(muzzle);
+            }
+        }
+        let Some((name, (end, frame))) = tracer else {
             continue;
         };
         let definition = catalog
@@ -278,10 +458,10 @@ fn shots(
         }
         let start = socket_pose(flash, &poses, effects.flash_offset)
             .map_or(shot.origin, |pose| pose.translation);
-        if start.distance(end) <= 5. * 0.0254 {
+        if start.distance(end) <= 5. * 0.0254 || (end - start).dot(end - shot.origin) <= 0. {
             continue;
         }
-        commands.spawn((
+        let mut tracer = commands.spawn((
             SessionEntity,
             Tracer {
                 definition: name.clone(),
@@ -308,6 +488,9 @@ fn shots(
                 sort_center: start,
             },
         ));
+        if let Some(frame) = frame {
+            tracer.insert(frame);
+        }
     }
 }
 
@@ -315,20 +498,23 @@ fn animate_tracers(
     mut commands: Commands,
     catalog: Res<Catalog>,
     time: Res<Time>,
-    cameras: Query<&GlobalTransform, With<crate::rendering::GameCamera>>,
+    cameras: Query<&Transform, (With<crate::rendering::GameCamera>, Without<Tracer>)>,
     mut tracers_query: Query<(
         Entity,
         &mut Tracer,
         &mut Transform,
         &mut Aabb,
         &mut NativeEffectDraw,
+        Option<&MountedShot>,
     )>,
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
 ) {
     let Ok(camera) = cameras.single() else { return };
-    for (entity, mut tracer, mut pose, mut bounds, mut draw) in &mut tracers_query {
+    for (entity, mut tracer, mut pose, mut bounds, mut draw, frame) in &mut tracers_query {
         let definition = &catalog.tracers[&tracer.definition];
-        let delta = tracer.end - tracer.start;
+        let muzzle = frame.map_or(tracer.start, |f| f.point(tracer.start));
+        let end = frame.map_or(tracer.end, |f| f.point(tracer.end));
+        let delta = end - muzzle;
         let distance = delta.length();
         let direction = delta / distance;
         let smoke = definition.kind == "Smoke";
@@ -350,7 +536,7 @@ fn animate_tracers(
             } else {
                 definition.speed * 0.0254
             };
-        let start = tracer.start
+        let start = muzzle
             + direction * travelled
             + if smoke {
                 Vec3::Y * (tracer.age * 2. * 0.0254)
@@ -365,7 +551,7 @@ fn animate_tracers(
             definition,
             direction,
             length,
-            camera.translation() - start,
+            camera.translation - start,
             width,
             fade,
             smoke,

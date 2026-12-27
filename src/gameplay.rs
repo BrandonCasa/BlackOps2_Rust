@@ -169,10 +169,11 @@ pub(crate) fn combat(
         Query<(), With<crate::enemies::Zombie>>,
         Query<&crate::combat_effects::Armor>,
     ),
-    (mut impacts, mut shot_effects, effects): (
+    (mut impacts, mut shot_effects, effects, platforms): (
         ResMut<crate::damage::DamageQueue>,
         MessageWriter<crate::native_fx::shooting::Shot>,
         Res<crate::native_fx::Catalog>,
+        crate::native_fx::shooting::ShotPlatforms,
     ),
     query: SpatialQuery,
     mut hit_evidence: ResMut<crate::hit_regions::HitEvidence>,
@@ -306,6 +307,7 @@ pub(crate) fn combat(
                     left: false,
                     origin,
                     end: None,
+                    trail: None,
                     muzzle: false,
                     eject: true,
                     last: false,
@@ -505,7 +507,7 @@ pub(crate) fn combat(
             let recoil = -*direction * (64. * 0.0254);
             player.velocity += recoil.with_y(recoil.y.min(0.));
         }
-        let shot = |end: Option<Vec3>, muzzle| {
+        let shot = |end, trail, muzzle| {
             let held = inventory
                 .active()
                 .expect("emitted shot has an active weapon");
@@ -518,6 +520,7 @@ pub(crate) fn combat(
                 left,
                 origin,
                 end,
+                trail,
                 muzzle,
                 eject: muzzle && (last || weapon.is_none_or(|w| w.mechanics.rechamber.is_none())),
                 last,
@@ -539,10 +542,7 @@ pub(crate) fn combat(
                 && definition.content.weapons[index].mechanics.delivery
                     == crate::origins::content::WeaponDelivery::Projectile
             {
-                if ray == 0 {
-                    shot_effects.write(shot(None, true));
-                }
-                crate::projectiles::spawn(
+                let trail = crate::projectiles::spawn(
                     &mut commands,
                     entity,
                     &definition,
@@ -550,6 +550,9 @@ pub(crate) fn combat(
                     origin,
                     direction,
                 );
+                if ray == 0 || trail.is_some() {
+                    shot_effects.write(shot(None, trail, ray == 0));
+                }
                 continue;
             }
             let (actor_hits, bullet_trace) = if melee {
@@ -592,15 +595,21 @@ pub(crate) fn combat(
             if let Some((impact_points, distance)) = bullet_trace {
                 let distance =
                     distance.min(environmental_hit.map_or(range, |(_, distance)| distance));
+                let mut frame = None;
                 for impact in impact_points {
-                    if origin.distance(impact.point) > distance + 0.001 {
+                    let travel = origin.distance(impact.point);
+                    if travel > distance + 0.001 {
                         continue;
                     }
-                    let surface = if impact.target.is_some_and(|target| {
-                        armor
-                            .get(target)
+                    let carrier = platforms.shared(entity, impact.target);
+                    if !impact.exit && travel >= distance - 0.001 {
+                        frame = carrier;
+                    }
+                    let surface = if impact.region != crate::weapons::HitRegion::None
+                        && armor
+                            .get(impact.target)
                             .is_ok_and(|armor| !impact.region.head() || !armor.broken)
-                    }) {
+                    {
                         13
                     } else {
                         impact.surface
@@ -611,14 +620,18 @@ pub(crate) fn combat(
                     if let Some(effect) = weapon.and_then(|weapon| {
                         effects.impact(weapon.mechanics.impact_type, surface, flags)
                     }) {
-                        crate::native_fx::emit(
+                        let emitter = crate::native_fx::emit(
                             &mut commands,
                             effect,
                             effects.explosion_pose(impact.point, impact.normal),
                         );
+                        if let Some(carrier) = carrier {
+                            commands.entity(emitter).insert(carrier);
+                        }
                     }
                 }
-                shot_effects.write(shot(Some(origin + *direction * distance), ray == 0));
+                let end = origin + *direction * distance;
+                shot_effects.write(shot(Some((end, frame)), None, ray == 0));
             }
             let category = if melee {
                 crate::origins::DamageCategory::Melee

@@ -3,6 +3,7 @@ use crate::{
     actions::Rumble,
     life::{LifeState, Vitality},
     movement::MotionFeedback,
+    native_fx::shooting::Shot,
     origins::WeaponId,
     player::TickActions,
     powerups::Pickup,
@@ -63,7 +64,6 @@ pub(crate) struct Jet {
     smoke: f32,
     engine: Option<Entity>,
     effect: Option<Entity>,
-    vortex: Option<Entity>,
     muzzle: Vec3,
     direction: Vec3,
     targets: u32,
@@ -117,7 +117,6 @@ fn engine(
         &Vitality,
     )>,
     mut queue: ResMut<DamageQueue>,
-    mut vortices: Query<&mut Transform, (With<Vortex>, Without<Player>)>,
 ) {
     let Ok((owner, player, pose, look, mut inventory, health)) = players.single_mut() else {
         return;
@@ -258,22 +257,7 @@ fn engine(
             "wpn_jetgun_effect_plr_loop",
             SoundSource::attached(owner),
         ));
-        let effect = native_fx::emit(
-            &mut commands,
-            "weapon/jet_gun/fx_jetgun_on_view",
-            Transform::from_translation(jet.muzzle)
-                .with_rotation(Quat::from_rotation_arc(Vec3::X, jet.direction)),
-        );
-        commands.entity(effect).insert(Vortex);
-        jet.vortex = Some(effect);
         jet.tick = 0.;
-    }
-    if jet.firing
-        && let Some(vortex) = jet.vortex
-        && let Ok(mut target) = vortices.get_mut(vortex)
-    {
-        target.translation = jet.muzzle;
-        target.rotation = Quat::from_rotation_arc(Vec3::X, jet.direction);
     }
     if !jet.firing
         && let Some(sound) = jet.effect.take()
@@ -284,13 +268,8 @@ fn engine(
             "wpn_jetgun_effect_plr_end",
             SoundSource::attached(owner),
         );
-        if let Some(vortex) = jet.vortex.take() {
-            native_fx::stop(&mut commands, vortex)
-        }
     }
 }
-#[derive(Component)]
-struct Vortex;
 
 fn line_of_sight(spatial: &SpatialQuery, from: Vec3, to: Vec3, ignore: &[Entity]) -> bool {
     let ray = to - from;
@@ -315,7 +294,8 @@ fn pulse(
     mut queue: ResMut<DamageQueue>,
     game: Res<GameDefinition>,
     spatial: SpatialQuery,
-    players: Query<Entity, With<Player>>,
+    players: Query<(Entity, &WeaponInventory), With<Player>>,
+    mut shots: MessageWriter<Shot>,
     mut zombies: Query<
         (Entity, &Transform, &Vitality, &Zombie, Option<&mut Drag>),
         (Without<Pickup>, Without<BoardingBus>),
@@ -331,9 +311,20 @@ fn pulse(
     }
     jet.tick += 0.25;
     jet.pulses += 1;
-    let Ok(owner) = players.single() else { return };
+    let Ok((owner, inventory)) = players.single() else {
+        return;
+    };
     let muzzle = jet.muzzle;
     let forward = jet.direction;
+    // The view effect is a pair of 125 ms pulses, not a persistent loop.
+    if let Some(held) = inventory.active() {
+        shots.write(Shot::pulse(
+            owner,
+            &held.definition,
+            muzzle,
+            muzzle + forward * DRAG_RANGE,
+        ));
+    }
     let rotation = Quat::from_rotation_arc(Vec3::X, -forward);
     native_fx::emit(
         &mut commands,

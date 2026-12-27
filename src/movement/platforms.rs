@@ -27,6 +27,14 @@ impl PassengerDeck {
             current: pose,
         }
     }
+
+    pub(crate) fn render_pose(&self, t: f32) -> Transform {
+        Transform {
+            translation: self.previous.translation.lerp(self.current.translation, t),
+            rotation: self.previous.rotation.slerp(self.current.rotation, t),
+            scale: self.current.scale,
+        }
+    }
 }
 
 #[derive(Component, Default)]
@@ -103,8 +111,7 @@ fn render_decks(time: Res<Time<Fixed>>, mut decks: Query<(&PassengerDeck, &mut T
     let t = time.overstep_fraction();
     for (deck, mut pose) in &mut decks {
         if deck.previous != deck.current {
-            pose.translation = deck.previous.translation.lerp(deck.current.translation, t);
-            pose.rotation = deck.previous.rotation.slerp(deck.current.rotation, t);
+            *pose = deck.render_pose(t);
         }
     }
 }

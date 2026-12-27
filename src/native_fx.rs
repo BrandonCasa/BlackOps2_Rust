@@ -1087,10 +1087,21 @@ fn spawn(
                 }
                 if e.follows_emitter() {
                     particle.initial.translation -= parent.translation;
+                    if viewmodel {
+                        let inverse = parent.rotation.inverse();
+                        particle.initial.translation = inverse * particle.initial.translation;
+                        particle.initial.rotation = inverse * particle.initial.rotation;
+                    }
                     if e.effect_emitted.is_some()
                         && let Some(previous) = emitter.previous
                     {
-                        particle.emitted_at = particle.initial.translation + previous.translation;
+                        let offset = particle.initial.translation;
+                        particle.emitted_at = previous.translation
+                            + if viewmodel {
+                                previous.rotation * offset
+                            } else {
+                                offset
+                            };
                     }
                 }
                 commands.entity(particle_entity).insert(particle);
@@ -1355,13 +1366,15 @@ fn animate(
     mut geometries: ResMut<Assets<NativeEffectGeometry>>,
     collision: avian3d::prelude::SpatialQuery,
     world_contents: Query<&crate::assets::WorldContents>,
-    emitters: Query<(&Emitter, Has<Stopped>)>,
+    emitters: Query<(
+        &Emitter,
+        Has<Stopped>,
+        Has<shooting::ViewmodelFx>,
+        Option<&shooting::MountedShot>,
+    )>,
     cameras: Query<
-        (
-            &GlobalTransform,
-            &crate::rendering::native::NativeWorldScene,
-        ),
-        With<crate::rendering::GameCamera>,
+        (&Transform, &crate::rendering::native::NativeWorldScene),
+        (With<crate::rendering::GameCamera>, Without<Particle>),
     >,
     mut particles: Query<(
         Entity,
@@ -1375,9 +1388,9 @@ fn animate(
 ) {
     let view = cameras.iter().next();
     let exposure = view.map_or(1., |(_, scene)| scene.hdr_control0.x);
-    let camera = view.map(|(pose, _)| pose.compute_transform());
+    let camera = view.map(|(pose, _)| *pose);
     for (entity, owner, mut p, mut transform, draw, bounds, light) in &mut particles {
-        let Ok((emitter, stopped)) = emitters.get(owner.0) else {
+        let Ok((emitter, stopped, viewmodel, frame)) = emitters.get(owner.0) else {
             commands.entity(entity).try_despawn();
             continue;
         };
@@ -1398,6 +1411,21 @@ fn animate(
             continue;
         }
         let normalized = p.age / p.life;
+        let mut initial = p.initial;
+        if let Some(frame) = frame {
+            initial.translation = if e.follows_emitter() {
+                frame.rotation() * initial.translation
+            } else {
+                frame.point(initial.translation)
+            };
+            initial.rotation = frame.rotation() * initial.rotation;
+        } else if viewmodel
+            && e.follows_emitter()
+            && let Some(parent) = emitter.previous
+        {
+            initial.translation = parent.rotation * initial.translation;
+            initial.rotation = parent.rotation * initial.rotation;
+        }
         let mut displacement = Vec3::ZERO;
         let mut direction = Vec3::ZERO;
         if !e.velocity_samples.is_empty() {
@@ -1408,8 +1436,8 @@ fn animate(
             let step = p.life * 1000.;
             let (local_delta, local_velocity) = a.local.motion(&b.local, t, p.seed, &catalog);
             let (world_delta, world_velocity) = a.world.motion(&b.world, t, p.seed, &catalog);
-            displacement = (p.initial.rotation * local_delta + world_delta) * step;
-            direction = p.initial.rotation * local_velocity + world_velocity;
+            displacement = (initial.rotation * local_delta + world_delta) * step;
+            direction = initial.rotation * local_velocity + world_velocity;
         }
         let mut pose = *transform;
         let previous_position = pose.translation;
@@ -1417,9 +1445,10 @@ fn animate(
             let Some(parent) = emitter.previous else {
                 continue;
             };
-            displacement = displacement * p.initial.scale + parent.translation;
+            let origin = frame.map_or(parent.translation, |f| f.point(parent.translation));
+            displacement = displacement * p.initial.scale + origin;
         }
-        pose.translation = p.initial.translation + displacement;
+        pose.translation = initial.translation + displacement;
         let gravity = e.gravity.sample(channel(&catalog, p.seed, 9)) * 20.32;
         pose.translation.y -= gravity * p.age * p.age * 0.5;
         let uncollided_position = pose.translation;
@@ -1542,16 +1571,16 @@ fn animate(
             pose.rotation = Quat::IDENTITY;
             pose.scale = Vec3::ONE;
         } else if e.kind == 6 {
-            pose.rotation = p.initial.rotation
+            pose.rotation = initial.rotation
                 * Quat::from_euler(EulerRot::YXZ, -angular[1], angular[0], -angular[2]);
         } else if e.kind == 2 {
             // Sprite normals use source +X. Quads face +Z.
-            pose.rotation = p.initial.rotation
+            pose.rotation = initial.rotation
                 * oriented_rotation(angular)
                 * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)
                 * Quat::from_rotation_z(rotation);
         } else if matches!(e.kind, 1 | 7) {
-            pose.rotation = p.initial.rotation
+            pose.rotation = initial.rotation
                 * Quat::from_euler(
                     EulerRot::YXZ,
                     -angular[1],
@@ -1577,7 +1606,7 @@ fn animate(
             pose.translation += pivot;
         }
         if e.kind == 5 {
-            pose.rotation = p.initial.rotation;
+            pose.rotation = initial.rotation;
             pose.scale = p.initial.scale;
         }
         if e.kind == 7 {
@@ -1667,10 +1696,12 @@ fn animate(
             continue;
         }
         let geometry = if e.kind == 5 {
+            let start = p.trail_start.expect("trail start recorded at birth");
             geometry::trail(
                 e.trail.as_ref().expect("trail source validated at birth"),
-                p.initial,
-                p.trail_start.expect("trail start recorded at birth"),
+                initial,
+                frame.map_or(start, |f| f.point(start)),
+                camera.map_or(initial.translation, |camera| camera.translation),
                 size,
                 rotation,
                 color,
