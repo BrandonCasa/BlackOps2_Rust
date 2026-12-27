@@ -854,12 +854,13 @@ pub(crate) fn interact(
     if pressed {
         state.latched = true;
     }
-    let busy = drinking
-        || !matches!(
-            inventory.action,
-            WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
-        )
-        || tactical.busy()
+    if drinking {
+        return;
+    }
+    let busy = !matches!(
+        inventory.action,
+        WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
+    ) || tactical.busy()
         || grenades.busy()
         || mines.busy()
         || reserved.contains(owner);
@@ -927,6 +928,7 @@ pub(crate) fn interact(
                     state.phase = BottlePhase::Idle;
                     state.collected += 1;
                     focus.accepted += 1;
+                    focus.prompt.clear();
                 }
                 Err(error) => focus.rejection = Some(error),
             }

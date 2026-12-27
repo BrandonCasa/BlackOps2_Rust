@@ -597,6 +597,17 @@ fn select_interaction(
         };
         if let Some(score) = search.visible(&query, endpoint, source.reach, 0.85, 0.12) {
             search.offer(entity, score, source.hidden_prompt);
+        } else if matches!(source.action, InteractionAction::Perk { .. })
+            && origin.distance_squared(endpoint) <= source.reach.powi(2)
+            && (origin - transform.translation).dot(*transform.back()) > 0.
+            && let Ok(direction) = Dir3::new(forward)
+            && let Some(hit) = query.cast_ray(origin, direction, source.reach, true, &search.sight)
+            && hit.entity == entity
+        {
+            // Up close the button can be below the view while the player
+            // is looking directly at the front of the machine.
+            let score = crate::environment::support::use_score(hit.distance, 1.);
+            search.offer(entity, score, source.hidden_prompt);
         }
     }
 }
@@ -690,6 +701,9 @@ pub(crate) fn interact(
         InteractionAction::Perk { perk } => definition.content.perks.iter().find(|p| p.id == *perk),
         _ => None,
     };
+    if drinking && perk.is_some() {
+        return;
+    }
     if let Some(power) = power.as_ref()
         && let Some(perk) = perk
         && !power.perk_online(&perk.id, pose.translation)
@@ -915,6 +929,7 @@ pub(crate) fn interact(
         focus.rejection = match result {
             Ok(()) => {
                 focus.accepted += 1;
+                focus.prompt.clear();
                 crate::audio::emit(
                     &mut commands,
                     "evt_bottle_dispense",
