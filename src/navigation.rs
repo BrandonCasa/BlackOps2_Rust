@@ -410,12 +410,17 @@ impl Navigation {
                     break;
                 }
                 let offset = node.point - p;
-                // A walker can stand directly under a path marker after vaulting a car.
-                // Do not keep choosing the lower landing marker behind it.
-                let candidate = if node.native.is_some()
-                    && offset.xz().length_squared() <= (2. * 0.0254_f32).powi(2)
-                    && (0.0..=NATIVE_TRAVERSAL_HEIGHT).contains(&offset.y)
-                {
+                // A marker can sit at chest height. Once a walker is in reach of
+                // a jump start, don't turn back toward a lower landing behind it.
+                let candidate = if node.native.is_some_and(|native| {
+                    let radius_squared = if active && native.r#type == 17 {
+                        TRAVERSAL_RADIUS_SQUARED
+                    } else {
+                        (2. * 0.0254_f32).powi(2)
+                    };
+                    offset.xz().length_squared() <= radius_squared
+                        && (0.0..=NATIVE_TRAVERSAL_HEIGHT).contains(&offset.y)
+                }) {
                     offset.xz().length_squared()
                 } else {
                     offset.length_squared()
