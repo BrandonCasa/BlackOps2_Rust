@@ -1,6 +1,7 @@
 use crate::{GameState, life::Vitality, player::Player};
 use bevy::prelude::*;
 
+mod grenades;
 pub(crate) mod native;
 mod origins;
 mod scoreboard;
@@ -25,6 +26,7 @@ impl Plugin for HudPlugin {
         app.add_plugins(origins::OriginsHudPlugin)
             .add_systems(OnEnter(GameState::StartingSession), setup)
             .add_systems(Update, damage_feedback);
+        grenades::install(app);
     }
 }
 
