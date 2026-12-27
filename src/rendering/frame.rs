@@ -431,6 +431,14 @@ fn prepare_source_color(
     });
 }
 
+fn native_clear_color(camera: &ExtractedCamera, clear: &ClearColor) -> Color {
+    match camera.clear_color {
+        ClearColorConfig::Custom(color) => color,
+        ClearColorConfig::None => Color::BLACK,
+        ClearColorConfig::Default => clear.0,
+    }
+}
+
 pub(crate) fn render_native_opaque(
     world: &World,
     view: ViewQuery<(
@@ -447,11 +455,7 @@ pub(crate) fn render_native_opaque(
 ) {
     let entity = view.entity();
     let (camera, view, color, depth, resolution) = view.into_inner();
-    let clear = match camera.clear_color {
-        ClearColorConfig::Custom(color) => color,
-        ClearColorConfig::None => Color::BLACK,
-        ClearColorConfig::Default => clear.0,
-    };
+    let clear = native_clear_color(camera, &clear);
     let mut attachments = color.material_attachments(true);
     attachments[0].as_mut().unwrap().ops.load = LoadOp::Clear(clear.to_linear().into());
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
@@ -913,12 +917,16 @@ fn snapshot_scene(
         &NativeDepthImage,
         Option<&PreparedWaterView>,
         super::dlss::HasDlss,
+        &ExtractedCamera,
+        Option<&bevy::camera::MainPassResolutionOverride>,
     )>,
     images: Res<RenderAssets<GpuImage>>,
     distortion: Res<super::native_effect::DistortionPhases>,
+    clear: Res<ClearColor>,
+    mut previous: Local<Option<(TextureViewId, UVec2, Color)>>,
     mut ctx: RenderContext,
 ) {
-    let (view, target, frame, water, (sr, rr)) = view.into_inner();
+    let (view, target, frame, water, (sr, rr), camera, resolution) = view.into_inner();
     if !sr
         && !rr
         && !water.is_some_and(PreparedWaterView::has_draws)
@@ -937,6 +945,21 @@ fn snapshot_scene(
         source.sample_count() == 1 && source.size() == resolved.texture_descriptor.size,
         "Original resolved scene must match the resolved main attachment"
     );
+    // All pre-water passes draw in the main viewport. Keep its cleared border
+    // intact for refraction and distortion reads beyond the rendered image.
+    let viewport = resolution
+        .filter(|_| camera.viewport.is_none())
+        .map_or(target.size, |size| size.0);
+    let state = (
+        resolved.texture_view.id(),
+        viewport,
+        native_clear_color(camera, &clear),
+    );
+    let extent = if previous.replace(state) == Some(state) {
+        viewport.to_extents()
+    } else {
+        resolved.texture_descriptor.size
+    };
     // resolvedPostSun and resolvedScene alias the same image.
     ctx.command_encoder().copy_texture_to_texture(
         TexelCopyTextureInfo {
@@ -951,7 +974,7 @@ fn snapshot_scene(
             origin: Origin3d::ZERO,
             aspect: TextureAspect::All,
         },
-        resolved.texture_descriptor.size,
+        extent,
     );
 }
 
