@@ -207,7 +207,8 @@ pub(super) fn select_visible(
     definition: Option<Res<GameDefinition>>,
     owners: Owners,
     portals: Query<(), With<crate::portals::Transit>>,
-    rigs: Query<&Rig>,
+    rigs: Query<(Entity, &Rig)>,
+    assets: crate::rendering::animated_models::ViewmodelReadiness,
     mut views: Query<(&FirstPerson, &Children, &mut Visibility, &mut Transform)>,
     mut scopes: Query<(&scope::Scope, &mut Visibility), Without<FirstPerson>>,
     motions: Query<&crate::movement::MotionFeedback>,
@@ -252,7 +253,12 @@ pub(super) fn select_visible(
                     && children
                         .iter()
                         .filter_map(|child| rigs.get(child).ok())
-                        .all(|rig| rig.knife || (rig.attached && rig.playback.is_some()))
+                        .all(|(entity, rig)| {
+                            rig.knife
+                                || (rig.attached
+                                    && rig.playback.is_some()
+                                    && (*visibility != Visibility::Hidden || assets.ready(entity)))
+                        })
             });
             if let Some(weapon) = ready {
                 pose.translation = Vec3::from_array(weapon.view_offset) + feedback.translation;

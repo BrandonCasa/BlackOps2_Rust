@@ -129,7 +129,8 @@ fn finish_starting_session(
     scenes: Query<(&WorldAssetRoot, Option<&WorldInstance>)>,
     server: Res<AssetServer>,
     spawner: Res<WorldInstanceSpawner>,
-    rigs: Query<&crate::presentation::Rig>,
+    rigs: Query<(Entity, &crate::presentation::Rig)>,
+    viewmodels: crate::rendering::animated_models::ViewmodelReadiness,
     textures: Res<crate::presentation::camo::PackMaterials>,
     native_models: Query<(
         &crate::rendering::animated_models::AnimatedModelInstance,
@@ -152,9 +153,9 @@ fn finish_starting_session(
         })
         || player.is_empty()
         || rigs.is_empty()
-        || rigs
-            .iter()
-            .any(|rig| !rig.ready || (!rig.arms && !rig.attached))
+        || rigs.iter().any(|(entity, rig)| {
+            !rig.ready || (!rig.arms && !rig.attached) || (!rig.knife && !viewmodels.ready(entity))
+        })
     {
         return;
     }
