@@ -783,7 +783,10 @@ fn actors(
             if let Some(alias) = alias
                 && choke.allow()
             {
-                emit(&mut commands, alias, SoundSource::attached(owner));
+                if let Some(voice) = clock.talking.take() {
+                    fade_out(&mut commands, voice, 0.035);
+                }
+                clock.talking = Some(emit(&mut commands, alias, SoundSource::attached(owner)));
             }
         }
         clock.action = Some(zombie.action);
@@ -807,13 +810,24 @@ fn actors(
             } else {
                 alias
             };
-            if clock.talking.is_none() && choke.allow() {
+            if clock.talking.is_none()
+                && !matches!(zombie.action, EnemyAnimation::Attack | EnemyAnimation::Tear)
+                && choke.allow()
+            {
                 let alias = if alive <= 1 {
                     format!("{alias}_loud")
                 } else {
                     alias.into()
                 };
-                clock.talking = Some(emit(&mut commands, alias, SoundSource::attached(owner)));
+                let voice = emit(&mut commands, alias, SoundSource::attached(owner));
+                if alive <= 1 {
+                    // The last zombie still calls louder without masking a nearby shot.
+                    commands.entity(voice).insert(SoundControl {
+                        volume: 0.5,
+                        ..default()
+                    });
+                }
+                clock.talking = Some(voice);
             }
             clock.vocal = 1. + session.random() as f32 / u32::MAX as f32 * 3.;
         }
