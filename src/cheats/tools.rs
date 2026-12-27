@@ -353,9 +353,10 @@ fn spawn(
                 Ok(entity)
             }
             Spawn::MysteryBox => {
-                let scene = crate::assets::native_scene(&game, "p6_anim_zm_tm_magic_box")
-                    .ok_or("Mystery Box model is unavailable")?
-                    .clone();
+                let scene =
+                    crate::assets::native_scene(&game, crate::stations::box_model(game.map))
+                        .ok_or("Mystery Box model is unavailable")?
+                        .clone();
                 let index = world
                     .resource_mut::<crate::stations::Stations>()
                     .add_sandbox_box();

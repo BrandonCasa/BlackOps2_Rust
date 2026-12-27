@@ -693,6 +693,13 @@ impl Plugin for StationPlugin {
         );
     }
 }
+pub(crate) fn box_model(map: MapId) -> &'static str {
+    match map {
+        MapId::Origins => "p6_anim_zm_tm_magic_box",
+        _ => "p6_anim_zm_magic_box",
+    }
+}
+
 fn setup(
     mut commands: Commands,
     mut stations: ResMut<Stations>,
@@ -701,11 +708,10 @@ fn setup(
     server: Res<AssetServer>,
 ) {
     *stations = Stations::default();
+    let scene = crate::assets::native_scene(&game, box_model(game.map)).expect("Mystery Box model");
     if let Some(sites) = &game.stations {
         stations.sites = sites.boxes.len();
         stations.boxes = vec![BoxPhase::Idle; stations.sites];
-        let scene =
-            crate::assets::native_scene(&game, "p6_anim_zm_magic_box").expect("Mystery Box model");
         for (index, site) in sites.boxes.iter().enumerate() {
             commands
                 .spawn((
@@ -737,8 +743,6 @@ fn setup(
     }
     stations.normal_box = [0, 2][session.random() as usize % 2];
     for (index, position) in BOX_POSITIONS.iter().enumerate() {
-        let scene = crate::assets::native_scene(&game, "p6_anim_zm_tm_magic_box")
-            .expect("Origins Mystery Box model");
         let generator = game
             .content
             .generators

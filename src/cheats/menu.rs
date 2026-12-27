@@ -140,7 +140,7 @@ pub(super) fn install(app: &mut App) {
 
 fn choices(game: &crate::assets::GameDefinition, category: Category) -> Vec<(String, Action)> {
     match category {
-        Category::Cheats => vec![
+        Category::Cheats => [
             ("God mode".into(), Action::God),
             ("Noclip / fly".into(), Action::Noclip),
             ("Unlimited ammo".into(), Action::Ammo),
@@ -161,7 +161,12 @@ fn choices(game: &crate::assets::GameDefinition, category: Category) -> Vec<(Str
             ("Give / equip Physics Gun (F3)".into(), Action::PhysicsGun),
             ("Equip normal weapon (F4)".into(), Action::NormalGun),
             ("Undo last Tool Gun spawn".into(), Action::Undo),
-        ],
+        ]
+        .into_iter()
+        .filter(|(_, action)| {
+            !matches!(action, Action::Power) || game.map == crate::maps::MapId::Origins
+        })
+        .collect(),
         Category::Weapons => {
             let mut weapons: Vec<_> = game
                 .content
