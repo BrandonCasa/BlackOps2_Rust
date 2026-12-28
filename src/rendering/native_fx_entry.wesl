@@ -218,7 +218,7 @@ fn fragment_outdoor_feather(input: OutdoorVaryings) -> @location(0) vec4<f32> {
     let fade = particle_fade(sampled_depth, frame.z_near.x, input.uv_depth.z, material.feather_parms.x);
     let color = textureSample(color_map, color_sampler, input.uv_depth.xy) * input.color;
     let height = textureSample(outdoor_map, outdoor_sampler, input.outdoor.xy).a;
-    let outdoor_fade = smoothstep(0.0, 0.125, input.outdoor.z - height);
+    let outdoor_fade = saturate((input.outdoor.z - height) * 8.0);
     let alpha = outdoor_fade * (fade * color.a);
     return vec4<f32>(alpha * color.rgb, alpha);
 }
@@ -292,7 +292,7 @@ fn fragment_outdoor_fog_feather(input: OutdoorFogVaryings) -> @location(0) vec4<
     let result = native_fx_fragment(source, input.position, frame, source_object(),
         color_map, color_sampler, float_z, float_z_sampler, false);
     let height = textureSample(outdoor_map, outdoor_sampler, input.outdoor.xy).a;
-    let outdoor_fade = smoothstep(0.0, 0.125, input.outdoor.z - height);
+    let outdoor_fade = saturate((input.outdoor.z - height) * 8.0);
     let alpha = outdoor_fade * result.a;
     if !(alpha > 0.0) { discard; }
     return vec4<f32>(result.rgb, alpha);

@@ -105,7 +105,8 @@ fn native_cloud_fragment(input: NativeCloudVaryings, object: NativeCloudObject,
     outdoor_map: texture_2d<f32>, outdoor_sampler: sampler) -> vec4<f32> {
     let height = textureSample(outdoor_map, outdoor_sampler, input.outdoor.xy).w;
     let source_color = textureSample(color_map, color_sampler, input.uv) * object.color;
-    let edge = max(fwidth(input.outdoor.z - height), 1e-5);
-    let visibility = smoothstep(-0.5 * edge, 0.5 * edge, input.outdoor.z - height);
+    // All four corners use the particle center. A drop exactly on the
+    // outdoor height is visible, including on a flat height map.
+    let visibility = step(height, input.outdoor.z);
     return vec4<f32>(source_color.xyz * 0.5, source_color.w * visibility);
 }

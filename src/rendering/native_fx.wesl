@@ -63,27 +63,35 @@ fn refracted_uv(uv: vec2<f32>, displaced: vec2<f32>, frame: NativeFxFrame) -> ve
     return clamp(uv + offset * fade, low, high);
 }
 
-// Four bilinear taps cover a tent-shaped footprint. Select the mip from
-// the projected sprite size, keeping even the coarser taps inside its cell.
+// Keep the original flare's center weight. Spread the remaining energy
+// over four diagonal taps, using the mip chain to soften their overlap.
 fn soft_flare_sprite(sheet: texture_2d<f32>, sheet_sampler: sampler,
     uv: vec2<f32>, local: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(sheet));
     let extent = max(fwidth(uv) / max(fwidth(local), vec2<f32>(1e-6)), 1.0 / size);
     let tile = extent * size;
-    let limit = min(f32(textureNumLevels(sheet) - 1u), floor(log2(max(min(tile.x, tile.y) * 0.25, 1.0))));
+    let side = min(tile.x, tile.y);
+    let limit = min(f32(textureNumLevels(sheet) - 1u), floor(log2(max(side * 0.25, 1.0))));
     let span = fwidth(uv) * size;
     let lod = clamp(log2(max(1.0, max(span.x, span.y))), 0.0, limit);
-    let inset = min(0.5 * exp2(ceil(lod)) / size, 0.5 * extent);
+    let spread = clamp(side * 0.015, 1.0, exp2(limit));
+    let halo_lod = max(lod, log2(spread));
+    let inset = min(0.5 * exp2(ceil(halo_lod)) / size, 0.5 * extent);
     let origin = uv - local * extent;
-    let radius = max(inset, extent * 0.01);
-    let lo = clamp(uv - radius, origin + inset, origin + extent - inset);
-    let hi = clamp(uv + radius, origin + inset, origin + extent - inset);
-    let blurred = textureSampleLevel(sheet, sheet_sampler, lo, lod)
-        + textureSampleLevel(sheet, sheet_sampler, hi, lod)
-        + textureSampleLevel(sheet, sheet_sampler, vec2<f32>(lo.x, hi.y), lod)
-        + textureSampleLevel(sheet, sheet_sampler, vec2<f32>(hi.x, lo.y), lod);
+    // Only the cell bounds depend on the coarser mip. Tying the blur
+    // radius to ceil(lod) would make the core pop as the sprite shrinks.
+    let radius = max(1.225, 0.7 * spread) / size;
+    let low = origin + inset;
+    let high = origin + extent - inset;
+    let lo = clamp(uv - radius, low, high);
+    let hi = clamp(uv + radius, low, high);
+    let core = textureSampleLevel(sheet, sheet_sampler, clamp(uv, low, high), lod);
+    let halo = textureSampleLevel(sheet, sheet_sampler, lo, halo_lod)
+        + textureSampleLevel(sheet, sheet_sampler, hi, halo_lod)
+        + textureSampleLevel(sheet, sheet_sampler, vec2<f32>(lo.x, hi.y), halo_lod)
+        + textureSampleLevel(sheet, sheet_sampler, vec2<f32>(hi.x, lo.y), halo_lod);
     let mask = smoothstep(vec2<f32>(0.0), vec2<f32>(0.12), min(local, 1.0 - local));
-    return blurred * (mask.x * mask.y * 0.25);
+    return (0.25 * core + 0.1875 * halo) * (mask.x * mask.y);
 }
 
 struct NativeFxObject {
@@ -141,9 +149,10 @@ fn native_fx_vertex(
 }
 
 fn particle_fade(z: f32, near_plane: f32, particle_depth: f32, scale: f32) -> f32 {
-    // Reverse Z. Ease both ends so the intersection leaves no hard contour.
+    // Preserve the linear depth ramp. Additive sparks and thin electric
+    // filaments can lie entirely within the first few percent of it.
     let distance = near_plane / max(abs(z), 1e-8) - particle_depth;
-    return smoothstep(0.0, 1.0, distance * scale);
+    return saturate(distance * scale);
 }
 
 fn native_fx_fragment(
