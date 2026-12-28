@@ -85,10 +85,7 @@ fn sync_owner(
         {
             inventory.clone_from(authoritative);
         } else {
-            inventory.action = authoritative.action;
-            inventory.signal = authoritative.signal;
-            inventory.ads = authoritative.ads;
-            inventory.charge_level = authoritative.charge_level;
+            inventory.apply_playback(authoritative.playback());
         }
     } else {
         let grenade = game

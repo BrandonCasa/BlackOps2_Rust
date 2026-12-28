@@ -6,7 +6,7 @@ use crate::{
         combat::Control,
         network::{Client, MAX_ZOMBIES_PLAYERS, Server},
     },
-    weapons::{AmmoSnapshot, WeaponAction, WeaponSignal},
+    weapons::{AmmoSnapshot, WeaponPlayback},
 };
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -41,10 +41,7 @@ struct SurvivorFrame {
     downed: f32,
     revive: f32,
     ammo: Option<AmmoSnapshot>,
-    ads: f32,
-    action: WeaponAction,
-    signal: WeaponSignal,
-    sequence: u64,
+    playback: WeaponPlayback,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -117,10 +114,7 @@ impl SurvivorFrame {
             downed: s.downed,
             revive: s.revive,
             ammo,
-            ads: inventory.ads,
-            action: inventory.action,
-            signal: inventory.signal,
-            sequence: inventory.sequence,
+            playback: inventory.playback(),
         }
     }
 
@@ -152,10 +146,7 @@ impl SurvivorFrame {
             inventory.restore_received(weapon, &ammo);
             inventory.set_attachment(&weapon.id, ammo.weapon.attachment);
         }
-        inventory.ads = self.ads;
-        inventory.action = self.action;
-        inventory.signal = self.signal;
-        inventory.sequence = self.sequence;
+        inventory.apply_playback(self.playback);
     }
 }
 

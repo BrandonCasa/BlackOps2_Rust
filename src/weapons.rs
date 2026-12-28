@@ -328,7 +328,7 @@ struct AmmoPool {
     rounds: u32,
     capacity: u32,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct FiredRound {
     elapsed: f32,
     interval: f32,
@@ -343,7 +343,7 @@ impl FiredRound {
         }
     }
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct WeaponHand {
     cooldown: f32,
     reload_requested: bool,
@@ -352,12 +352,109 @@ struct WeaponHand {
     sequence: u64,
     shot: Option<FiredRound>,
 }
-#[derive(Clone)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct HandReload {
     duration: f32,
     remaining: f32,
     transfer: f32,
     transferred: bool,
+}
+
+/// Presentation clocks for a remote weapon. Ammunition and ownership remain
+/// separate so applying a pose can never grant a weapon or advance simulation.
+#[cfg(not(feature = "renzora"))]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct WeaponPlayback {
+    pub(crate) action: WeaponAction,
+    pub(crate) signal: WeaponSignal,
+    pub(crate) sequence: u64,
+    pub(crate) ads: f32,
+    charge: u32,
+    burst_shots: u32,
+    cooldown: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shot: Option<FiredRound>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hands: Option<[WeaponHand; 2]>,
+}
+
+#[cfg(not(feature = "renzora"))]
+impl WeaponInventory {
+    pub(crate) fn playback(&self) -> WeaponPlayback {
+        WeaponPlayback {
+            action: self.action,
+            signal: self.signal,
+            sequence: self.sequence,
+            ads: self.ads,
+            charge: self.charge_level,
+            burst_shots: self.shots_in_run,
+            cooldown: self.cooldown,
+            shot: self.shot,
+            hands: self
+                .active()
+                .is_some_and(|gun| gun.left_magazine.is_some())
+                .then_some(self.hands),
+        }
+    }
+
+    pub(crate) fn apply_playback(&mut self, playback: WeaponPlayback) {
+        self.action = playback.action;
+        self.signal = playback.signal;
+        self.sequence = playback.sequence;
+        self.ads = playback.ads;
+        self.charge_level = playback.charge;
+        self.shots_in_run = playback.burst_shots;
+        self.cooldown = playback.cooldown;
+        self.shot = playback.shot;
+        self.hands = playback.hands.unwrap_or_default();
+    }
+}
+
+#[cfg(not(feature = "renzora"))]
+#[test]
+fn weapon_playback_roundtrip_preserves_shots_without_transferring_ammo() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    for id in ["weapon.c96_zm", "weapon.fivesevendw_zm"] {
+        let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
+        let mut authority = WeaponInventory::default();
+        authority.grant(gun).unwrap();
+        let mut view = authority.clone();
+        for intent in [
+            WeaponIntent {
+                pressed: true,
+                ..default()
+            },
+            WeaponIntent {
+                secondary_pressed: true,
+                ..default()
+            },
+            WeaponIntent {
+                reload: true,
+                ..default()
+            },
+        ] {
+            authority.tick(gun.fire_interval, intent, &weapons);
+            let bytes = serde_json::to_vec(&authority.playback()).unwrap();
+            view.apply_playback(serde_json::from_slice(&bytes).unwrap());
+            assert_eq!(view.playback(), authority.playback());
+            assert_eq!(view.active().unwrap().magazine, gun.magazine);
+            for left in [false, true] {
+                assert_eq!(
+                    view.hand_shot_elapsed(left),
+                    authority.hand_shot_elapsed(left)
+                );
+                assert_eq!(
+                    view.hand_reload_timing(left),
+                    authority.hand_reload_timing(left)
+                );
+            }
+        }
+    }
 }
 
 #[test]
