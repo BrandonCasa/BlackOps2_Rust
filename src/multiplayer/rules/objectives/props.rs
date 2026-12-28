@@ -1,10 +1,41 @@
 use super::{MatchRules, Mode, ObjectiveState, Vec3};
+use crate::assets::SOURCE_UNIT_METERS;
+use bevy::prelude::Quat;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
 pub(crate) struct ObjectiveProp {
     pub model: &'static str,
     pub position: Vec3,
     pub yaw: f32,
     pub carrier: Option<u32>,
+}
+
+impl ObjectiveProp {
+    pub fn placement(&self, elapsed: f32, carrier: Option<(Vec3, f32, f32)>) -> (Vec3, Quat) {
+        if let Some((center, yaw, height)) = carrier {
+            // Carry models are exported in the back attachment's frame, with the pole along -X.
+            let heading = Quat::from_rotation_y(yaw);
+            return (
+                center + heading * Vec3::new(0., 0.2 * height, 0.28),
+                heading * Quat::from_rotation_z(-FRAC_PI_2),
+            );
+        }
+        let mut yaw = self.yaw;
+        let offset = match self.model {
+            // The radio and loose case have centered pivots. Their markers sit one unit off the floor.
+            "t6_wpn_supply_drop_hq" => 0.42,
+            "t6_wpn_briefcase_bomb_world" => 0.25,
+            "p6_dogtags" | "p6_dogtags_friend" => {
+                yaw = elapsed * TAU;
+                (18. + 6. * yaw.cos()) * SOURCE_UNIT_METERS
+            }
+            _ => 0.,
+        };
+        (
+            self.position + Vec3::Y * offset,
+            Quat::from_rotation_y(yaw + FRAC_PI_2),
+        )
+    }
 }
 
 fn flag(faction: Option<&str>, carried: bool) -> &'static str {

@@ -5,6 +5,28 @@ fn point(x: f32) -> Vec3 {
 }
 
 #[test]
+fn world_objectives_rest_on_the_floor_and_carried_flags_stay_upright() {
+    let teams = ["seals", "pla"];
+    let mut flags = arena(Mode::CaptureTheFlag);
+    flags.tick(0.1, &[here(0, 10.)]);
+    let carried = flags.prop(1, Some(1), teams).unwrap();
+    for yaw in [0., 1., -1., std::f32::consts::PI] {
+        let (origin, rotation) = carried.placement(0., Some((Vec3::Y * 0.9, yaw, 1.8)));
+        let forward = bevy::prelude::Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
+        assert!(origin.dot(forward) < -0.2);
+        assert!((rotation * Vec3::NEG_X).y > 0.99);
+    }
+    let search = arena(Mode::SearchAndDestroy);
+    let (case, _) = search.prop(2, Some(0), teams).unwrap().placement(0., None);
+    let mut hq = arena(Mode::Headquarters);
+    hq.tick(30., &[]);
+    let (radio, _) = hq.prop(0, Some(0), teams).unwrap().placement(0., None);
+    // Check local mesh minima against the site origin plus its one-unit clearance.
+    assert!((case.y - 0.273 + 0.0254).abs() < 0.01);
+    assert!((radio.y - 0.444 + 0.0254).abs() < 0.01);
+}
+
+#[test]
 fn flag_models_follow_factions_capture_state_and_the_viewer() {
     let factions = ["fbi", "pmc"];
     let mut ctf = arena(Mode::CaptureTheFlag);

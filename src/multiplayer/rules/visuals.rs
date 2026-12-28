@@ -1,4 +1,4 @@
-use super::{MatchRules, Mode};
+use super::MatchRules;
 use crate::{
     assets::SOURCE_UNIT_METERS,
     multiplayer::{
@@ -9,7 +9,6 @@ use crate::{
     player::Player,
 };
 use bevy::{prelude::*, world_serialization::WorldAssetRoot};
-use std::f32::consts::{FRAC_PI_2, TAU};
 
 pub fn install_objectives(app: &mut App) {
     app.add_systems(
@@ -59,20 +58,16 @@ fn show_objectives(
             }
             continue;
         };
-        let mut position = prop.position;
-        let mut yaw = prop.yaw;
-        if let Some(id) = prop.carrier
-            && let Some((_, player, pose, _)) = soldiers.iter().find(|p| p.0.id == id)
-        {
-            yaw = player.yaw;
-            position = pose.translation + Quat::from_rotation_y(yaw) * Vec3::Z * 0.28;
-        } else if rules.mode == Mode::KillConfirmed {
-            yaw = time.elapsed_secs_wrapped() * TAU;
-            position.y += (18.0 + 6.0 * yaw.cos()) * SOURCE_UNIT_METERS;
-        }
+        let carrier = prop.carrier.and_then(|id| {
+            soldiers
+                .iter()
+                .find(|p| p.0.id == id)
+                .map(|(_, player, pose, _)| (pose.translation, player.yaw, player.height))
+        });
+        let (translation, rotation) = prop.placement(time.elapsed_secs_wrapped(), carrier);
         let pose = Transform {
-            translation: position,
-            rotation: Quat::from_rotation_y(yaw + FRAC_PI_2),
+            translation,
+            rotation,
             scale: Vec3::splat(SOURCE_UNIT_METERS),
         };
         if let Some(existing) = slot
