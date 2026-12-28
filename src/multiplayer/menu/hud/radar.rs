@@ -1,6 +1,6 @@
 use super::{
-    DARK, ENEMY, FRIEND, LocalPlayer, MatchRules, MenuFont, ORANGE, Soldier, Vitality, canvas,
-    frame, health, icon, label, rect, short,
+    ENEMY, FRIEND, LocalPlayer, MatchRules, MenuFont, ORANGE, Soldier, Vitality, canvas, frame,
+    health, icon, label, rect, short,
 };
 use crate::{
     multiplayer::{
@@ -45,16 +45,33 @@ pub(super) fn setup(
                 if map_visible {
                     p.spawn((
                         rect(START.x - 3., START.y - 3., EDGE + 6., EDGE + 6.),
-                        BackgroundColor(DARK),
+                        BackgroundColor(Color::srgba(0.045, 0.11, 0.15, 0.66)),
                     ));
                     p.spawn((
                         Marker::Map,
                         sprite(
                             &server,
                             format!("levels/{}/minimap.png", config.map),
-                            Color::WHITE.with_alpha(0.85),
+                            Color::WHITE,
                         ),
                         rect(START.x, START.y, EDGE, EDGE),
+                    ));
+                    for i in 0..=4 {
+                        let offset = i as f32 * EDGE * 0.25;
+                        let alpha = if i == 0 || i == 4 { 0.6 } else { 0.11 };
+                        let line = Color::srgba(0.64, 0.87, 1., alpha);
+                        p.spawn((
+                            rect(START.x + offset, START.y, 1., EDGE),
+                            BackgroundColor(line),
+                        ));
+                        p.spawn((
+                            rect(START.x, START.y + offset, EDGE, 1.),
+                            BackgroundColor(line),
+                        ));
+                    }
+                    p.spawn((
+                        rect(START.x, START.y - 1., 32., 2.),
+                        BackgroundColor(FRIEND),
                     ));
                     for index in 0..MAX_PLAYERS as usize {
                         p.spawn((

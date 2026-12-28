@@ -4,7 +4,7 @@ mod scoreboard;
 use super::{
     Menu, Page,
     lobby::clock,
-    view::{DARK, MUTED, ORANGE, PALE, canvas, frame, icon, label, short},
+    view::{DARK, ORANGE, PALE, canvas, frame, icon, label, short},
 };
 use crate::{
     hud::native::rect,
@@ -23,6 +23,7 @@ use std::time::Duration;
 
 const FRIEND: Color = Color::srgb(0.31, 0.87, 1.);
 const ENEMY: Color = Color::srgb(1., 0.32, 0.15);
+const MUTED: Color = Color::srgb(0.87, 0.93, 0.98);
 
 #[derive(Component)]
 enum Readout {
@@ -114,7 +115,12 @@ fn setup(
                             rect(69., 617., 248., 34.),
                         ),
                         (Readout::Mode, 16., MUTED, rect(69., 651., 246., 21.)),
-                        (Readout::Weapon, 18., PALE, rect(974., 586., 241., 21.)),
+                        (
+                            Readout::Weapon,
+                            18.,
+                            Color::WHITE,
+                            rect(974., 586., 241., 21.),
+                        ),
                         (
                             Readout::Magazine,
                             42.,
@@ -122,7 +128,12 @@ fn setup(
                             rect(1009., 606., 105., 51.),
                         ),
                         (Readout::Reserve, 24., MUTED, rect(1120., 621., 95., 33.)),
-                        (Readout::Gear, 15., PALE, rect(977., 654., 239., 21.)),
+                        (
+                            Readout::Gear,
+                            16.,
+                            Color::WHITE,
+                            rect(977., 654., 239., 21.),
+                        ),
                         (Readout::Health, 17., FRIEND, rect(151., 593., 140., 23.)),
                     ] {
                         let right =
@@ -135,10 +146,14 @@ fn setup(
                     if !rules.mode.party() {
                         for index in 0..3 {
                             let y = 450. + index as f32 * 35.;
-                            p.spawn((rect(1006., y, 228., 30.), BackgroundColor(DARK)));
+                            p.spawn((
+                                rect(1006., y, 228., 30.),
+                                BackgroundColor(Color::srgba(0.025, 0.055, 0.076, 0.73)),
+                            ));
+                            p.spawn((rect(1231., y, 3., 30.), BackgroundColor(FRIEND)));
                             p.spawn((
                                 Readout::Reward(index),
-                                label(&face, "", 16., MUTED),
+                                label(&face, "", 16., Color::WHITE),
                                 rect(1018., y + 6., 215., 22.),
                             ));
                         }
