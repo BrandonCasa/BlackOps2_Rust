@@ -173,6 +173,24 @@ struct Hit {
     emission: vec3f,
 }
 
+fn emission_at(pixel: vec2u) -> vec3f {
+    let glow = textureLoad(atlas, pixel, 0);
+    let encoded = glow.rgb / max(glow.a, 1.0 / 255.0);
+    return encoded * encoded;
+}
+
+// Each texel has its own HDR divisor. Filtering the packed texels makes a
+// hot ember nearly disappear next to black. Blend radiance inside the tile.
+fn hit_emission(origin: vec2u, uv: vec2f) -> vec3f {
+    let pixel = uv * 64.0 - 0.5;
+    let lo = vec2u(vec2i(floor(pixel)) + 64) % vec2u(64);
+    let hi = (lo + 1u) % vec2u(64);
+    let f = fract(pixel);
+    let a = mix(emission_at(origin + lo), emission_at(origin + vec2u(hi.x, lo.y)), f.x);
+    let b = mix(emission_at(origin + vec2u(lo.x, hi.y)), emission_at(origin + hi), f.x);
+    return mix(a, b, f.y);
+}
+
 fn intersect(p: vec3f, direction: vec3f) -> Hit {
     var q: ray_query<vertex_return>;
     rayQueryInitialize(&q, scene, RayDesc(RAY_FLAG_NONE, 0x01u, BIAS, MAX_RAY, p, direction));
@@ -195,17 +213,15 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
         return Hit(hit.t, faceForward(n, direction, n), tile.w != 0u, vec3f(0), vec3f(0));
     }
     // Bilinear secondary hits without bleeding into adjacent 64x64 tiles.
-    let pixel = clamp(hit_uv(hit, id) * 64.0, vec2f(0.5), vec2f(63.5));
+    let uv = hit_uv(hit, id);
+    let pixel = clamp(uv * 64.0, vec2f(0.5), vec2f(63.5));
     let texel = 1.0 / vec2f(textureDimensions(atlas));
     let color = textureSampleLevel(atlas, projected_sampler, (vec2f(tile.xy) + pixel) * texel, 0.0).rgb;
     var emission = vec3f(0);
     if tile.z >= 2u {
         let index = tile.z - 2u;
         let origin = vec2u(index % 64u, index / 64u) * 64u;
-        // Emission alpha divides HDR radiance.
-        let glow = textureSampleLevel(atlas, projected_sampler, (vec2f(origin) + pixel) * texel, 0.0);
-        let encoded = glow.rgb / max(glow.a, 1.0 / 255.0);
-        emission = encoded * encoded;
+        emission = hit_emission(origin, uv);
     }
     return Hit(hit.t, faceForward(n, direction, n), false, color * color, emission);
 }
