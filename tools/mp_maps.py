@@ -164,8 +164,7 @@ def preview(zone, output, work):
         image.resize((1280, 720), Image.Resampling.LANCZOS).save(output / "preview.png")
 
 
-def minimap(rows, path, output):
-    from PIL import Image
+def minimap(rows, path=None, output=None):
     from scripts.cod.metadata import minimap_frame
 
     corners = [list(map(float, e["origin"].split())) for e in rows if e.get("targetname") == "minimap_corner"]
@@ -173,14 +172,16 @@ def minimap(rows, path, output):
     north = float(spawn.get("northyaw", 0))
     frame = minimap_frame(*corners, north)
     # Rotate the square into world X/Z so the HUD only needs a scale and translation.
-    with Image.open(path) as image:
-        image = image.convert("RGBA").rotate(north - 90, expand=True)
-        image.save(output / "minimap.png")
+    if path is not None:
+        from PIL import Image
+        with Image.open(path) as image:
+            image = image.convert("RGBA").rotate(north - 90, expand=True)
+            image.save(output / "minimap.png")
     points = [xyz([*frame[key], 0])[::2] for key in ("top_left", "top_right", "bottom_left", "bottom_right")]
     return [[fn(axis) for axis in zip(*points)] for fn in (min, max)]
 
 
-def gameplay(zone, assets, backend):
+def gameplay(zone, assets, backend, *, dedicated=False):
     from scripts.cod.entities import parse_ents
     from map_collision import export_collision
 
@@ -191,12 +192,15 @@ def gameplay(zone, assets, backend):
     game = match_data(zone.stem, rows, models)
     game["collision_modes"], game["collision_surface_flags"] = write_collision(
         assets / "collision.glb", assets / "collision.bin", rows)
-    save(assets / "environment.json", environment(rows, placements, models, manifest["models"]))
     backend.dump(str(zone), str(work / "path"), "pathdata")
     pathdata, = (work / "path").rglob("*.pathdata.json")
     shutil.copyfile(pathdata, assets / "pathdata.json")
-    preview(zone, assets, work / "loading")
-    save(assets / "entities.json", {"entities": rows})
+    if dedicated:
+        game["minimap"] = minimap(rows)
+    else:
+        save(assets / "environment.json", environment(rows, placements, models, manifest["models"]))
+        preview(zone, assets, work / "loading")
+        save(assets / "entities.json", {"entities": rows})
     save(assets / "match.json", game)
     (assets / "collision.glb").unlink()
     (assets / "clipmap.json").unlink()
