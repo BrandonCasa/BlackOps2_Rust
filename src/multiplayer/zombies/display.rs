@@ -51,6 +51,19 @@ fn local_slot(client: Option<&Client>) -> Option<u8> {
     client.map_or(Some(0), Client::slot)
 }
 
+#[cfg(feature = "dev-tools")]
+pub(super) fn ready_rigs(world: &mut World) -> (bool, std::collections::HashSet<Entity>) {
+    if !world.contains_resource::<GameInput>() {
+        return (false, default());
+    }
+    let mut rigs = world.query::<&crate::presentation::Rig>();
+    let arms = rigs.iter(world).any(|rig| rig.arms && rig.ready);
+    let weapon = rigs
+        .iter(world)
+        .any(|rig| !rig.arms && !rig.knife && rig.ready && rig.attached);
+    (arms && weapon, actors::ready(world))
+}
+
 fn leave_match(
     keys: Res<ButtonInput<KeyCode>>,
     survival: Res<Survival>,

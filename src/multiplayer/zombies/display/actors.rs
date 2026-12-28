@@ -293,6 +293,30 @@ fn move_models(
     }
 }
 
+#[cfg(feature = "dev-tools")]
+pub(super) fn ready(world: &mut World) -> std::collections::HashSet<Entity> {
+    use crate::rendering::animated_models::NativeSkinPalette;
+    let mut actors = world.query::<(&Actor, &Children)>();
+    actors
+        .iter(world)
+        .filter_map(|(actor, children)| {
+            let mut found = false;
+            for child in children.iter() {
+                if let Some(clips) = world.get::<SceneClips>(child) {
+                    if !clips.ready
+                        || world.get::<NativeSkinPalette>(child).is_none()
+                        || world.get::<Visibility>(child) == Some(&Visibility::Hidden)
+                    {
+                        return None;
+                    }
+                    found = true;
+                }
+            }
+            found.then_some(actor.owner)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

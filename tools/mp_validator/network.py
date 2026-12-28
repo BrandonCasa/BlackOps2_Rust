@@ -184,3 +184,82 @@ def test_network(exe: Path, log_dir: Path):
             assert closed["slot"] is None and closed["lobby"] is None
     return {"clients": 2, "melee_kills": 1, "slot_reused": b, "private_join": True,
             "full_rejected": True, "password_rejected": True, "server_stop_detected": True}
+
+
+def _view(origin, target, height):
+    dx, dy, dz = [b - a for a, b in zip(origin, target)]
+    yaw = math.atan2(-dx, -dz)
+    pitch = math.atan2(dy + height, math.hypot(dx, dz))
+    return {"yaw": yaw, "pitch": pitch}
+
+
+def _capture(client, label, expected):
+    state = client.wait(expected, timeout=90)
+    frame = state["frame"]
+    settled = client.wait(lambda s: expected(s) and s["frame"] >= frame + 16, timeout=90)
+    client.save(label, settled)
+    capture = client.screenshot(label)
+    assert capture.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    return str(capture)
+
+
+def test_coop_render(exe: Path, log_dir: Path, zone="origins"):
+    """Exercise the graphical client against authoritative co-op actors."""
+    from runner import Game
+
+    directory = log_dir / f"coop-render-{zone}"
+    dedicated = ["--dedicated", "zombies", "--map", zone, "--bind", f"{HOST}:0"]
+    with Game(exe, dedicated, directory, name="host", paused=True) as server:
+        address = server.state()["server"]["addr"]
+        join = ["--join", address, "--name", "Scout"]
+        with Game(exe, join, directory, name="camera") as viewer, \
+                Game(exe, _join(address, "Ranger"), directory, name="teammate") as ally:
+            initial = server.step(24)
+            a, b = _joined(viewer, "Scout"), _joined(ally, "Ranger")
+            assert a != b and initial["server"]["players"] == 2
+            origin = _player(initial, a)["position"]
+            spawn_yaw = _player(initial, a)["yaw"]
+            for angle in (0, math.pi / 2, -math.pi / 2, math.pi):
+                server.place(b, origin)
+                server.control(b, movement=[0, 1], yaw=spawn_yaw + angle)
+                state = server.step(52)
+                target = _player(state, b)["position"]
+                if math.dist(target, origin) >= 2.4:
+                    break
+            else:
+                raise AssertionError("No open co-op spawn path for a full-body view")
+            view = _view(origin, target, -.48)
+            viewer.control(a, **view)
+            server.control(a, **view)
+            server.control(b, **_view(target, origin, 0))
+            state = server.step(18)
+            target = _player(state, b)["position"]
+
+            def team(s):
+                return (len(s["players"]) == 2
+                        and all(p["rig_ready"] for p in s["players"])
+                        and math.dist(_player(s, b)["position"], target) < .2)
+
+            teammate = _capture(viewer, "survivors", team)
+            for _ in range(90):
+                state = server.step(12)
+                origin = _player(state, a)["position"]
+                enemy = min(state["walkers"], default=None,
+                            key=lambda w: math.dist(origin, w["position"]))
+                if enemy and math.dist(origin, enemy["position"]) < 5:
+                    break
+            else:
+                raise AssertionError("A live walker did not approach the survivors")
+            view = _view(origin, enemy["position"], .38)
+            viewer.control(a, **view)
+            server.control(a, **view)
+            state = server.step(4)
+            assert state["survival"]["round"] == 1
+
+            def horde(s):
+                return any(w["id"] == enemy["id"] and w["rig_ready"]
+                           and math.dist(w["position"], enemy["position"]) < .5
+                           for w in s["walkers"])
+
+            encounter = _capture(viewer, "walker", horde)
+            return {"teammate": teammate, "walker": encounter, "map": zone}

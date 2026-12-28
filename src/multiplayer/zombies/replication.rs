@@ -276,8 +276,9 @@ pub(super) fn receive_frame(
 #[cfg(feature = "dev-tools")]
 pub(super) fn inspect(world: &mut World) -> serde_json::Value {
     use serde_json::json;
-    let mut players = world.query::<(&Survivor, &Transform, &Vitality)>();
-    let mut walkers = world.query::<(&Walker, &Transform, &Vitality)>();
+    let (view_ready, rigs) = super::display::ready_rigs(world);
+    let mut players = world.query::<(Entity, &Survivor, &Transform, &Vitality)>();
+    let mut walkers = world.query::<(Entity, &Walker, &Transform, &Vitality)>();
     let game = world.resource::<GameDefinition>();
     let local = match world.get_resource::<Client>() {
         Some(client) => client.slot(),
@@ -285,10 +286,11 @@ pub(super) fn inspect(world: &mut World) -> serde_json::Value {
             .contains_resource::<crate::input::GameInput>()
             .then_some(0),
     };
-    let mut players = players.iter(world).map(|(s, pose, life)| {
+    let mut players = players.iter(world).map(|(entity, s, pose, life)| {
         let weapon = s.inventory.definition(&game.content.weapons);
         json!({
             "id": s.id, "name": s.name, "local": local == Some(s.id),
+            "rig_ready": if local == Some(s.id) { view_ready } else { rigs.contains(&entity) },
             "prompt": s.prompt,
             "position": pose.translation.to_array(), "velocity": s.player.velocity.to_array(),
             "yaw": s.player.yaw, "pitch": s.player.pitch, "grounded": s.player.grounded,
@@ -303,9 +305,10 @@ pub(super) fn inspect(world: &mut World) -> serde_json::Value {
     }).collect::<Vec<_>>();
     let mut walkers = walkers
         .iter(world)
-        .map(|(walker, pose, life)| {
+        .map(|(entity, walker, pose, life)| {
             json!({
                 "id": walker.id, "position": pose.translation.to_array(),
+                "rig_ready": rigs.contains(&entity),
                 "health": life.current().unwrap_or_default(), "attack": walker.attack,
             })
         })
