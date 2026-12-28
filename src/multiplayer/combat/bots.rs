@@ -32,7 +32,19 @@ pub(super) struct Bot {
     waypoint: Option<Vec3>,
     last_position: Vec3,
     obstruction: f32,
+    detour: f32,
     reaction: f32,
+}
+
+const ARRIVAL: f32 = 0.28;
+
+impl Bot {
+    fn pending_turn(&self, here: Vec3) -> Option<Vec3> {
+        // The shared graph lets callers finish a tight turn before following
+        // the next link. Release that turn at the same radius we stop walking.
+        self.waypoint
+            .filter(|point| point.xz().distance_squared(here.xz()) > ARRIVAL * ARRIVAL)
+    }
 }
 
 impl Bot {
@@ -132,7 +144,7 @@ pub(super) fn think(
         let enemy = |other: &Soldier| {
             other.id != soldier.id && (!rules.mode.team_based() || soldier.team != other.team)
         };
-        if tick.is_multiple_of(6) || bot.waypoint.is_none() {
+        if tick.is_multiple_of(6) || bot.waypoint.is_none() && bot.tracking.is_none() {
             let mut best = f32::INFINITY;
             let mut seen = None;
             let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
@@ -183,7 +195,8 @@ pub(super) fn think(
         let magazine = inventory.active().map_or(0, |held| held.magazine);
         let empty = magazine == 0 && inventory.reserve(weapon) == 0;
         let knife = weapon.mechanics.delivery == WeaponDelivery::Melee || empty;
-        if (tick.is_multiple_of(12) || bot.waypoint.is_none()) && !engaged {
+        bot.detour = (bot.detour - dt).max(0.);
+        if (tick.is_multiple_of(12) || bot.waypoint.is_none()) && !engaged && bot.detour == 0. {
             let goal = objective.or_else(|| {
                 players
                     .iter()
@@ -206,25 +219,34 @@ pub(super) fn think(
                         &player_solids([entity]),
                     )
                 };
-                let direct = goal.distance_squared(here) < 16. && !blocked(goal);
+                let direct = goal.distance_squared(here) < 12. * 12.
+                    && (goal.y - here.y).abs() < 1.
+                    && !blocked(goal);
                 let mut waypoint = goal;
                 if let Some(graph) = paths.as_deref_mut()
                     && !direct
                 {
-                    waypoint =
-                        graph.chase_destination(here, goal, bot.waypoint, &access, false, blocked);
+                    waypoint = graph.chase_destination(
+                        here,
+                        goal,
+                        bot.pending_turn(here),
+                        &access,
+                        false,
+                        blocked,
+                    );
                     if bot.obstruction > 0.8
                         && let Some(old) = bot.waypoint
                     {
                         waypoint = graph.alternate(here, goal, old, &access);
                         bot.obstruction = 0.;
+                        bot.detour = 0.7;
                     }
                 }
                 bot.waypoint = Some(waypoint);
             }
         }
         if input.current.movement != [0.; 2]
-            && here.distance_squared(bot.last_position) < (dt * 0.25).powi(2)
+            && here.xz().distance_squared(bot.last_position.xz()) < (dt * 0.25).powi(2)
         {
             bot.obstruction += dt;
         } else {
@@ -244,7 +266,7 @@ pub(super) fn think(
             let aligned = turn(player.yaw, target_angles.x).abs() < 0.065
                 && (player.pitch - target_angles.y).abs() < 0.065
                 && bot.reaction == 0.;
-            next.melee = distance < 1.35 && aligned;
+            next.melee = distance < 1.35 && aligned && !input.current.melee;
             next.ads = !knife && distance > 8.;
             let interval = (weapon.fire_interval / dt).ceil() as u64 + 2;
             next.fire = aligned
@@ -267,7 +289,7 @@ pub(super) fn think(
             }
         } else if let Some(point) = bot.waypoint {
             let delta = point - here;
-            if delta.xz().length_squared() > 0.28 * 0.28 {
+            if delta.xz().length_squared() > ARRIVAL * ARRIVAL {
                 movement = delta.with_y(0.);
                 aim = Some(angles(movement));
                 next.sprint = delta.length_squared() > 6.25;
@@ -302,6 +324,17 @@ pub(super) fn think(
             .and_then(|p| p.ready.iter().position(|ready| *ready));
         input.current = next.normalized().unwrap_or_default();
     }
+}
+
+#[test]
+fn a_bot_releases_a_completed_turn_even_if_the_path_node_is_above_foot_height() {
+    let waypoint = Vec3::new(0., 0.55, 0.);
+    let bot = Bot {
+        waypoint: Some(waypoint),
+        ..default()
+    };
+    assert_eq!(bot.pending_turn(Vec3::X * 0.2), None);
+    assert_eq!(bot.pending_turn(Vec3::X * 0.5), Some(waypoint));
 }
 
 #[test]
