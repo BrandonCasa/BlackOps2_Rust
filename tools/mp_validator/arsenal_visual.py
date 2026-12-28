@@ -11,6 +11,25 @@ def local_rig(state):
     return next((actor for actor in state["arsenal"]["actors"] if actor["local"]), None)
 
 
+def compare_finish(plain, tiger):
+    from PIL import Image, ImageChops
+
+    receiver = (.56, .59, .74, .78)
+
+    def blue_fraction(path):
+        with Image.open(path) as image:
+            bounds = tuple(round(value * size) for value, size in zip(receiver, image.size * 2))
+            red, _, blue = image.crop(bounds).convert("RGB").split()
+            excess = ImageChops.subtract(blue, red)
+            return sum(excess.histogram()[20:]) / (excess.width * excess.height)
+
+    # A failed material can also change pixels by making the receiver disappear.
+    changed = changed_fraction(plain, tiger, receiver)
+    painted = blue_fraction(tiger) - blue_fraction(plain)
+    assert changed > .06 and painted > .05, f"Blue Tiger: {changed:.3%} changed, {painted:.3%} bluer"
+    return {"camo_pixels": changed, "blue_coverage_gain": painted}
+
+
 def validate(game):
     match = Match(game, "tdm")
     slot = match.a
@@ -58,6 +77,5 @@ def validate(game):
     movement = math.dist(hip["sockets"]["tag_flash"], aim["sockets"]["tag_flash"])
     assert movement > .01, f"ADS did not move the rifle muzzle ({movement:.4f} m)"
     assert math.dist(cameras["an94-none"], cameras["an94-tiger_blue"]) < .001, cameras
-    pixels = changed_fraction(images["an94-none"], images["an94-tiger_blue"], (.56, .59, .74, .78))
-    assert pixels > .06, f"Blue Tiger camo did not reach the framebuffer ({pixels:.3%})"
-    return {"images": images, "coated": hip["coated"], "movement_m": movement, "camo_pixels": pixels}
+    finish = compare_finish(images["an94-none"], images["an94-tiger_blue"])
+    return {"images": images, "coated": hip["coated"], "movement_m": movement, **finish}
