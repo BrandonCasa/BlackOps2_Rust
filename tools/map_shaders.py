@@ -186,7 +186,7 @@ class MapPort(dxbc.Port):
         # A reflection is N * (-2 * dot(I,N)) + I. Read N before the destination
         # overwrites it. Nonreflective directional lighting instead normalizes N
         # immediately before computing its response to the lightmap.
-        if self.has_probe and opcode == "mad" and mask in ("xyz", "yzw") and (
+        if self.has_probe and opcode == "mad" and mask in ("xyz", "xyw", "xzw", "yzw") and (
             re.fullmatch(r"r\d+\.[xyzw]{4}", args[0])
             and re.fullmatch(r"-r\d+\.([xyzw])\1\1\1", args[1])
             and re.fullmatch(r"r\d+\.[xyzw]{4}", args[2])

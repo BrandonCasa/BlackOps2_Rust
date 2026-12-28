@@ -156,6 +156,13 @@ class ShaderInputs(unittest.TestCase):
         self.assertEqual(self.reflection("r1.xyz", "r2.xyzx", "-r1.xyzw", "r3.xyzx"), [])
         self.assertEqual(self.reflection("r1.xy", "r2.xyzx", "-r1.xxxx", "r3.xyzx"), [])
 
+    def test_probe_normal_follows_noncontiguous_reflection_register_channels(self):
+        for mask, lanes in (("xyw", "xyxz"), ("xzw", "xxyz")):
+            self.assertEqual(
+                self.reflection(f"r1.{mask}", f"r2.{lanes}", "-r1.xxxx", f"r3.{lanes}"),
+                [f"    surface_normal = (r2.{lanes}).{mask};"],
+            )
+
     def test_capture_normal_before_reflection_overwrites_register(self):
         self.assertEqual(self.reflection("r4.xyz", "r4.xyzx", "-r1.wwww", "r2.xyzx"),
                          ["    surface_normal = (r4.xyzx).xyz;"])
