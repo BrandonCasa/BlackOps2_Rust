@@ -25,7 +25,12 @@ def validate(game):
     images = {}
 
     def capture(name, weapon, enemy=False):
-        start = game.state()["frame"]
+        # Manual fixed steps advance combat, but the gun animation and HUD run
+        # on rendered frames. Let both sample the current pose before pausing.
+        resumed = game.pause(False)
+        game.wait(lambda state: state["tick"] >= resumed["tick"] + 48, timeout=60)
+        match.state = game.pause(True)
+        start = match.state["frame"]
 
         def ready(state):
             if state["frame"] < start + 45:
