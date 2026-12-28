@@ -715,6 +715,117 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
 }
 
 #[test]
+fn zombies_source_timing_and_motion_survive_weapon_binding() {
+    use serde_json::json;
+    use std::fs;
+
+    let mut game: GameDefinition = super::read(Path::new("gameplay/origins/game.json"));
+    let root = std::env::temp_dir().join(format!("origins-bind-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let write = |file: &str, data: serde_json::Value| {
+        fs::write(root.join(file), serde_json::to_vec(&data).unwrap()).unwrap();
+    };
+    write(
+        "weapons.json",
+        json!({
+            "weapons": [{"id": "weapon.dsr50_zm", "name": "DSR 50", "category": "bullet",
+                         "damage": 100, "magazine": 4, "reserve": 48, "fire_interval": 1.0,
+                         "reload_seconds": 3.0}],
+            "presentations": [], "animations": [], "ui_assets": [], "definitions": [],
+            "localized_strings": []
+        }),
+    );
+    write("source-hands.json", json!({(game.map.characters()[0]): {}}));
+    write("source-viewmodel-clips.json", json!({}));
+    let mut info = BTreeMap::new();
+    let mut keys = |prefix: &str, names: &str| {
+        for name in names.split_whitespace() {
+            info.insert(format!("{prefix}{name}"), "1");
+        }
+    };
+    keys(
+        "",
+        "sprintDurationScale hipSpreadStandMin hipSpreadDuckedMin hipSpreadProneMin adsSpread
+        hipSpreadMax hipSpreadDuckedMax hipSpreadProneMax hipSpreadDecayRate hipSpreadFireAdd
+        hipSpreadTurnAdd hipSpreadMoveAdd hipSpreadDuckedDecay hipSpreadProneDecay
+        gunMaxPitch gunMaxYaw adsViewKickCenterDuckedScale adsViewKickCenterProneScale
+        posMoveRate posProneMoveRate posRotRate posProneRotRate explosionCameraShakeScale
+        explosionCameraShakeDuration explosionCameraShakeRadius hipIdleAmount adsIdleAmount
+        hipIdleSpeed adsIdleSpeed idleCrouchFactor idleProneFactor sprintBobH sprintBobV dtpBobH
+        dtpBobV sprintScale dtpScale adsBobFactor adsViewBobMult",
+    );
+    for prefix in ["sway", "adsSway"] {
+        keys(
+            prefix,
+            "MaxAngle LerpSpeed PitchScale YawScale HorizScale VertScale",
+        );
+    }
+    for prefix in ["hip", "ads"] {
+        keys(
+            prefix,
+            "ViewKickPitchMin ViewKickPitchMax ViewKickYawMin ViewKickYawMax
+            ViewKickMinMagnitude ViewKickCenterSpeed GunKickPitchMin GunKickPitchMax GunKickYawMin
+            GunKickYawMax GunKickAccel GunKickSpeedMax GunKickSpeedDecay GunKickStaticDecay
+            GunKickReducedKickBullets GunKickReducedKickPercent",
+        );
+    }
+    for prefix in ["stand", "ducked", "prone", "strafe", "sprint", "dtp"] {
+        keys(prefix, "MoveF MoveR MoveU OfsF OfsR OfsU RotP RotY RotR");
+    }
+    for (key, value) in [
+        ("fireTime", "0.4"),
+        ("boltAction", "1"),
+        ("rechamberTime", "1.1"),
+        ("rechamberBoltTime", "0.7"),
+        ("adsGunKickReducedKickPercent", "75"),
+        ("hipSpreadProneMin", "2.5"),
+        ("adsSwayPitchScale", "-2"),
+        ("explosionCameraShakeDuration", "500"),
+        ("explosionCameraShakeRadius", "100"),
+    ] {
+        info.insert(key.to_owned(), value);
+    }
+    let source = |info: &BTreeMap<String, &str>| {
+        write(
+            "source-weapons.json",
+            json!({"dsr50_zm": {"info": info, "scene": "", "clip_bindings": {}}}),
+        )
+    };
+    source(&info);
+    bind(&mut game, &root).unwrap();
+    let gun = &game.content.weapons[0];
+    assert_eq!(gun.fire_interval, 0.4);
+    let cycle = gun.mechanics.rechamber.unwrap();
+    assert_eq!(
+        (cycle.seconds, cycle.bolt_seconds, cycle.shots),
+        (1.1, 0.7, 1)
+    );
+    assert_eq!(gun.mechanics.spread, [1., 1., 2.5, 1.]);
+    let motion = &gun.mechanics.view_motion;
+    assert_eq!(motion.kick[1].reduced_scale, 0.75);
+    assert_eq!(motion.ads_sway[2], -2.);
+    assert_eq!(
+        motion.explosion_shake,
+        [1., 0.5, 100. * crate::assets::SOURCE_UNIT_METERS]
+    );
+    info.insert("adsSwayPitchScale".into(), "NaN");
+    source(&info);
+    assert!(
+        bind(&mut game, &root)
+            .unwrap_err()
+            .contains("nonfinite motion value adsSwayPitchScale")
+    );
+    info.remove("adsSwayPitchScale");
+    source(&info);
+    assert!(
+        bind(&mut game, &root)
+            .unwrap_err()
+            .contains("lacks required motion value adsSwayPitchScale")
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn pickup_parts_preserve_the_dsr_scope_and_magazine_in_weapon_space() {
     let info = BTreeMap::from([
         ("attachWorldModel1".into(), "scope".into()),
