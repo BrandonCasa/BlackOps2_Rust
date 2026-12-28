@@ -295,6 +295,35 @@ fn full_lobby_assigns_distinct_slots_and_flushes_a_large_world_frame() {
 }
 
 #[test]
+fn press_and_release_arriving_together_remain_in_wire_order() {
+    let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
+    let mut client = connect(&mut server, "Guest", "");
+    assert_eq!(server.drain::<bool>().count(), 1);
+    assert!(client.send(&true));
+    assert!(client.send(&false));
+    let mut edges = Vec::new();
+    wait_until(|| {
+        server.poll();
+        client.poll();
+        edges.extend(server.drain::<bool>());
+        edges.len() == 2
+    });
+    assert_eq!(
+        edges,
+        [
+            Event::Input {
+                slot: 0,
+                value: true
+            },
+            Event::Input {
+                slot: 0,
+                value: false
+            },
+        ]
+    );
+}
+
+#[test]
 fn paused_consumer_keeps_the_last_input_when_the_backlog_is_full() {
     let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
     let mut client = connect(&mut server, "Guest", "");
