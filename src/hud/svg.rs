@@ -139,6 +139,37 @@ mod tests {
     }
 
     #[test]
+    fn multiplayer_ui_renders_as_local_vector_images() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("gameplay/multiplayer/ui");
+        for name in [
+            "ammo",
+            "arrow",
+            "damage",
+            "hit",
+            "locked",
+            "player",
+            "point",
+            "point_empty",
+            "rank",
+            "reticle",
+            "score",
+            "selection",
+            "waypoint",
+        ] {
+            let path = root.join(format!("{name}.svg"));
+            let svg = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            assert!(!svg.contains("<image") && !svg.contains("<text"), "{name}");
+            let image = render(svg.as_bytes()).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            let size = image.size();
+            let pixels = image.data.unwrap();
+            let base = &pixels[..(size.x * size.y * 4) as usize];
+            let coverage = base.chunks_exact(4).filter(|p| p[3] > 0).count();
+            assert!(coverage > 0 && coverage < base.len() / 4, "{name}");
+            assert!(image.texture_descriptor.mip_level_count > 1, "{name}");
+        }
+    }
+
+    #[test]
     fn authored_ui_renders_and_matches_catalogs() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("gameplay/origins");
         let mut paths = BTreeSet::from([root.join("ui/mtl_t6_attach_rfo_reticle.svg")]);

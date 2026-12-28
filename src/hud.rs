@@ -13,6 +13,11 @@ mod victis;
 mod vulture;
 mod widgets;
 
+#[cfg(not(feature = "renzora"))]
+pub(crate) fn install_svg(app: &mut App) {
+    app.init_asset_loader::<svg::SvgLoader>();
+}
+
 #[derive(Component)]
 pub(crate) struct Crosshair;
 #[derive(Component)]
