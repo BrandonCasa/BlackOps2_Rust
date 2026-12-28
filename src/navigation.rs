@@ -1734,6 +1734,29 @@ fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
 }
 
 #[test]
+fn a_purchase_and_a_fresh_game_each_invalidate_routes_once() {
+    let mut world = World::new();
+    world.init_resource::<Navigation>();
+    world.init_resource::<ZoneAccess>();
+    let mut schedule = Schedule::default();
+    schedule.add_systems(refresh);
+    schedule.run(&mut world);
+    let revision = world.resource::<Navigation>().revision;
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Navigation>().revision, revision);
+    world
+        .resource_mut::<ZoneAccess>()
+        .open
+        .insert(ContentId("test.door".into()));
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Navigation>().revision, revision + 1);
+    *world.resource_mut::<ZoneAccess>() = default();
+    schedule.run(&mut world);
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Navigation>().revision, revision + 2);
+}
+
+#[test]
 fn an_exterior_entrance_does_not_unlock_its_indoor_neighbor() {
     use bevy::ecs::system::RunSystemOnce;
 
