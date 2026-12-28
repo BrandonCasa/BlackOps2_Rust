@@ -3,7 +3,7 @@
 struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }
 fn display_linear(input: Input) -> vec4<f32> {
     let color = textureLoad(composed, vec2<i32>(input.position.xy), 0);
-    let u = clamp(color.rgb + vec3<f32>(brightness_offset.x), vec3<f32>(0.0), vec3<f32>(1.0));
+    let u = saturate(color.rgb + brightness_offset.x);
     // Film stores luminance in alpha. The final image is opaque, including
     // when a viewport samples it as a UI image instead of a swapchain.
     return vec4<f32>(u * u, 1.0);
@@ -13,8 +13,8 @@ fn display_linear(input: Input) -> vec4<f32> {
 }
 @fragment fn fragment_unorm(input: Input) -> @location(0) vec4<f32> {
     let color = display_linear(input);
-    let encoded = select(color.rgb * vec3<f32>(12.92),
-        vec3<f32>(1.055) * pow(color.rgb, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+    let encoded = select(color.rgb * 12.92,
+        fma(vec3<f32>(1.055), pow(color.rgb, vec3<f32>(1.0 / 2.4)), vec3<f32>(-0.055)),
         color.rgb > vec3<f32>(0.0031308));
     return vec4<f32>(encoded, color.a);
 }

@@ -46,26 +46,9 @@ struct VertexInput {
     @location(2) lightmap_uv: vec2<f32>,
 }
 
-struct Varyings {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) position_lightmap: vec4<f32>,
-    @location(1) @interpolate(perspective, centroid) eye_and_clip_w: vec4<f32>,
-    @location(2) normal_uv0: vec4<f32>,
-    @location(3) normal_uv1: vec4<f32>,
-    @location(4) color: vec4<f32>,
-    @location(5) reflection_correction: vec3<f32>,
-}
-
 @vertex
-fn vertex(input: VertexInput) -> Varyings {
-    let result = native_water_vertex(NativeWaterVertexInput(input.position, input.color, input.lightmap_uv), scene, material, object);
-    return Varyings(result.clip_position, result.position_lightmap, result.eye_and_clip_w,
-        result.normal_uv0, result.normal_uv1, result.color, result.reflection_correction);
-}
-
-fn source_varyings(input: Varyings) -> NativeWaterVaryings {
-    return NativeWaterVaryings(input.clip_position, input.position_lightmap, input.eye_and_clip_w,
-        input.normal_uv0, input.normal_uv1, input.color, input.reflection_correction);
+fn vertex(input: VertexInput) -> NativeWaterVaryings {
+    return native_water_vertex(NativeWaterVertexInput(input.position, input.color, input.lightmap_uv), scene, material, object);
 }
 
 fn point_light() -> NativeWaterPointLight {
@@ -81,16 +64,16 @@ fn cookie() -> NativeWaterSpotCookie {
 }
 
 @fragment
-fn fragment(input: Varyings) -> NativeOutput {
-    return native_output(native_water_fragment(source_varyings(input), scene, material,
+fn fragment(input: NativeWaterVaryings) -> NativeOutput {
+    return native_output(native_water_fragment(input, scene, material,
         normal_map00, normal_sampler00, normal_map01, normal_sampler01,
         float_z, float_z_sampler, resolved_post_sun, resolved_post_sun_sampler,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler));
 }
 
 @fragment
-fn fragment_sun(input: Varyings) -> NativeOutput {
-    return native_output(native_water_sun_fragment(source_varyings(input), scene, material,
+fn fragment_sun(input: NativeWaterVaryings) -> NativeOutput {
+    return native_output(native_water_sun_fragment(input, scene, material,
         NativeWaterSunLight(light.position, light.diffuse),
         normal_map00, normal_sampler00, normal_map01, normal_sampler01,
         float_z, float_z_sampler, resolved_post_sun, resolved_post_sun_sampler,
@@ -98,8 +81,8 @@ fn fragment_sun(input: Varyings) -> NativeOutput {
 }
 
 @fragment
-fn fragment_spot(input: Varyings) -> NativeOutput {
-    return native_output(native_water_spot_fragment(source_varyings(input), scene, material,
+fn fragment_spot(input: NativeWaterVaryings) -> NativeOutput {
+    return native_output(native_water_spot_fragment(input, scene, material,
         projected_light(), NativeWaterSpotCone(light.cone_control1, light.cone_control2), cookie(),
         normal_map00, normal_sampler00, normal_map01, normal_sampler01,
         float_z, float_z_sampler, resolved_post_sun, resolved_post_sun_sampler,
@@ -108,8 +91,8 @@ fn fragment_spot(input: Varyings) -> NativeOutput {
 }
 
 @fragment
-fn fragment_square(input: Varyings) -> NativeOutput {
-    return native_output(native_water_square_fragment(source_varyings(input), scene, material, projected_light(), cookie(),
+fn fragment_square(input: NativeWaterVaryings) -> NativeOutput {
+    return native_output(native_water_square_fragment(input, scene, material, projected_light(), cookie(),
         normal_map00, normal_sampler00, normal_map01, normal_sampler01,
         float_z, float_z_sampler, resolved_post_sun, resolved_post_sun_sampler,
         attenuation_map, attenuation_sampler,
@@ -117,16 +100,16 @@ fn fragment_square(input: Varyings) -> NativeOutput {
 }
 
 @fragment
-fn fragment_round(input: Varyings) -> NativeOutput {
-    return native_output(native_water_round_fragment(source_varyings(input), scene, material, projected_light(),
+fn fragment_round(input: NativeWaterVaryings) -> NativeOutput {
+    return native_output(native_water_round_fragment(input, scene, material, projected_light(),
         normal_map00, normal_sampler00, normal_map01, normal_sampler01,
         float_z, float_z_sampler, resolved_post_sun, resolved_post_sun_sampler,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler));
 }
 
 @fragment
-fn fragment_omni(input: Varyings) -> NativeOutput {
-    return native_output(native_water_omni_fragment(source_varyings(input), scene, material, point_light(),
+fn fragment_omni(input: NativeWaterVaryings) -> NativeOutput {
+    return native_output(native_water_omni_fragment(input, scene, material, point_light(),
         normal_map00, normal_sampler00, normal_map01, normal_sampler01,
         float_z, float_z_sampler, resolved_post_sun, resolved_post_sun_sampler,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler));

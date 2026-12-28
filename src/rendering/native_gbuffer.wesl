@@ -1,3 +1,4 @@
+import package::rendering::native_brdf::direct_specular;
 import package::rendering::native_projector::{native_projector, projected_light};
 
 struct NativeOutput {
@@ -11,7 +12,7 @@ var<private> guide_roughness: f32 = 0.78;
 var<private> guide_diffuse: vec3<f32>;
 var<private> guide_emission: f32;
 var<private> primary_visibility: f32 = 1.0;
-var<private> primary_gloss: f32 = -1.0;
+var<private> has_gloss: bool;
 var<private> primary_f0: vec3<f32> = vec3<f32>(0.04);
 var<private> primary_occlusion: f32 = 1.0;
 
@@ -28,15 +29,33 @@ fn capture_primary_visibility(value: f32) {
 }
 
 fn capture_diffuse(normal: vec3<f32>, linear_albedo: vec3<f32>) {
-    guide_normal = normal;
+    // Interpolated and translated normals need not be unit length. Preserve
+    // zero as the unlit sentinel for both ray queries and reconstruction.
+    guide_normal = normal * inverseSqrt(max(dot(normal, normal), 1e-12));
     guide_diffuse = linear_albedo;
 }
 
-fn capture_gloss(gloss: f32) {
-    @if(!HYBRID) { primary_gloss = gloss; }
-    @if(HYBRID) {
-        guide_roughness = clamp(1.0 - gloss, 0.08, 1.0);
-    }
+// Convert the pixel's normal variance into a wider microfacet distribution.
+// Limit the footprint at discontinuities so silhouettes don't acquire a matte rim.
+fn pixel_variance(normal: vec3<f32>) -> f32 {
+    let dx = dpdx(normal);
+    let dy = dpdy(normal);
+    return min(0.025, 0.08 * (dot(dx, dx) + dot(dy, dy)));
+}
+
+fn filtered_roughness(roughness: f32, variance: f32) -> f32 {
+    let alpha = roughness * roughness;
+    return sqrt(sqrt(min(1.0, alpha * alpha + variance)));
+}
+
+// The translated T6 programs encode gloss as a probe mip in [0, 4].
+// Reuse the same normal footprint for raster reflections and traced guides.
+fn probe_mip(normal: vec3<f32>, level: f32) -> f32 {
+    let width = filtered_roughness(saturate(level * 0.25), pixel_variance(normal));
+    // Reserve sub-0.0625 roughness for water, without blurring mirror probes.
+    guide_roughness = max(width, 0.08);
+    has_gloss = true;
+    return 4.0 * width;
 }
 
 fn capture_water(normal: vec3<f32>, tint: vec3<f32>) {
@@ -56,26 +75,13 @@ fn native_output(encoded: vec4<f32>) -> NativeOutput {
     var output: NativeOutput;
     output.color = encoded;
     @if(HYBRID) {
-        @if(ANIMATED) { guide_roughness = -guide_roughness; }
-        output.normal_roughness = vec4<f32>(guide_normal.x, guide_normal.z, -guide_normal.y, guide_roughness);
+        // Negative roughness marks moving geometry for temporal reprojection.
+        var roughness = guide_roughness;
+        @if(ANIMATED) { roughness = -roughness; }
+        output.normal_roughness = vec4<f32>(guide_normal.x, guide_normal.z, -guide_normal.y, roughness);
         output.albedo_emission = vec4<f32>(guide_diffuse, guide_emission);
     }
     return output;
-}
-
-// Lit omni/spot use the gloss channel to shape the Blinn lobe. The
-// specular map stores sqrt(F0), or a constant F0 of .04 on gloss alone.
-fn primary_reflection(vertex: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
-    if primary_gloss < 0.0 { return vec3<f32>(0.0); }
-    let half_vector = direction - vertex * inverseSqrt(max(dot(vertex, vertex), 1e-12));
-    let half_direction = half_vector * inverseSqrt(max(dot(half_vector, half_vector), 1e-12));
-    let nl_half = clamp(dot(half_direction, direction), 0.0, 1.0);
-    let nh = clamp(dot(guide_normal, half_direction), 0.0, 1.0);
-    let exponent = exp2(primary_gloss * 13.0);
-    let lobe = pow(nh, exponent) * fma(exponent, 0.125, 0.25);
-    let geometry = fma(nl_half * nl_half - 1.0, min(primary_gloss + 0.545, 1.0), 1.01);
-    let fresnel = fma(vec3<f32>(1.0) - primary_f0, vec3<f32>(exp2(-10.0 * nl_half)), primary_f0);
-    return fresnel * ((lobe / geometry) * primary_occlusion);
 }
 
 struct PrimaryRay {
@@ -109,7 +115,11 @@ fn direct_color(
 ) -> vec4<f32> {
     let cosine = saturate(dot(guide_normal, direction));
     if cosine == 0.0 || scale == 0.0 { return encoded; }
-    let surface = guide_diffuse + primary_reflection(vertex, direction);
+    var surface = guide_diffuse;
+    if has_gloss {
+        let view = -vertex * inverseSqrt(max(dot(vertex, vertex), 1e-12));
+        surface += direct_specular(guide_normal, view, direction, guide_roughness, primary_f0) * primary_occlusion;
+    }
     let direct = surface * radiance * (cosine * scale);
     // LitTrans stores sqrt(opacity) and premultiplied color.
     let linear = fma(direct, vec3<f32>(encoded.a * encoded.a), encoded.rgb * encoded.rgb);

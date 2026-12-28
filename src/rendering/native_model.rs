@@ -339,6 +339,25 @@ impl NativeEffectModelProgram {
         Self::WaterReveal,
         Self::OrbScroll,
     ];
+    fn entry_points(self) -> (&'static str, &'static str) {
+        match self {
+            Self::DistortOpaque => ("vertex_unlit", "distort_opaque"),
+            Self::DistortAlpha => ("vertex_unlit", "distort_alpha"),
+            Self::ScrollingFeather => ("vertex_unlit", "scrolling_feather"),
+            Self::ScrollingFalloff => ("vertex_unlit", "scrolling_falloff"),
+            Self::ElectricDisc => ("vertex_unlit", "electric_disc"),
+            Self::LightSphere => ("vertex_sphere", "light_sphere"),
+            Self::Portal => ("vertex_portal", "portal"),
+            Self::SkyPillar => ("vertex_unlit", "sky_pillar"),
+            Self::ElectricSphere => ("vertex", "electric_sphere"),
+            Self::ElectricSphereAlpha => ("vertex", "electric_sphere_alpha"),
+            Self::IceBlizzard => ("vertex", "ice_blizzard"),
+            Self::IceStatic => ("vertex", "ice_static"),
+            Self::Tendril => ("vertex_unlit", "tendril"),
+            Self::WaterReveal => ("vertex", "water_reveal"),
+            Self::OrbScroll => ("vertex", "orb_scroll"),
+        }
+    }
     fn texture_count(self) -> usize {
         match self {
             Self::DistortOpaque => 1,
@@ -380,17 +399,6 @@ impl NativeEffectModelProgram {
                 | Self::ElectricSphere
                 | Self::ElectricSphereAlpha
                 | Self::IceBlizzard
-        )
-    }
-    fn atlas_owner(self) -> bool {
-        matches!(
-            self,
-            Self::ElectricSphere
-                | Self::ElectricSphereAlpha
-                | Self::IceBlizzard
-                | Self::IceStatic
-                | Self::WaterReveal
-                | Self::OrbScroll
         )
     }
     fn atlas_texture(self) -> bool {
@@ -1345,7 +1353,8 @@ impl NativeModelFamily {
             Self::SourceCharacter(SourceCharacterProgram::RevealEmissive { cutout: true }) => {
                 "fragment_source_reveal_emission_cutout"
             }
-            Self::Effect(_) | Self::Map(_) => "fragment",
+            Self::Effect(program) => program.entry_points().1,
+            Self::Map(_) => "fragment",
             Self::SourceLit(SourceLitProgram::BlendedHero) => "fragment_source_blended_hero",
             Self::SourceLit(SourceLitProgram::GeometricHero) => "fragment_source_geometric_hero",
             Self::SourceLit(SourceLitProgram::NormalHero) => "fragment_source_normal_hero",
@@ -1627,7 +1636,7 @@ impl NativeModelFamily {
             return layout.grid || layout.lighting;
         }
         if let Self::Effect(program) = self {
-            return program.atlas_owner();
+            return program.probe();
         }
         !matches!(
             self,
@@ -1947,74 +1956,8 @@ impl Plugin for NativeModelPlugin {
         let unlit_shader = load_embedded_asset!(app, "native_unlit_model_entry.wesl");
         embedded_asset!(app, "native_plinth_model_entry.wesl");
         let plinth_shader = load_embedded_asset!(app, "native_plinth_model_entry.wesl");
-        embedded_asset!(
-            app,
-            "native_effect_model_scrolling_alpha2_distort_z58wq263.wesl"
-        );
-        embedded_asset!(
-            app,
-            "native_effect_model_scrolling_alpha2_distort_qwj8139f.wesl"
-        );
-        embedded_asset!(
-            app,
-            "native_effect_model_scrolling_falloff_zfeather_69456263.wesl"
-        );
-        embedded_asset!(app, "native_effect_model_scrolling_falloff_2ff9qe6w.wesl");
-        embedded_asset!(app, "native_effect_model_zm_elec_disc_w323fq8j.wesl");
-        embedded_asset!(app, "native_effect_model_light_sphere_46j58w7u.wesl");
-        embedded_asset!(app, "native_effect_model_portal_e96z3z92.wesl");
-        embedded_asset!(app, "native_effect_model_zmb_sky_pillar_on_6821fw2w.wesl");
-        embedded_asset!(app, "native_effect_model_zm_sphere_elec_9j108eq6.wesl");
-        embedded_asset!(app, "native_effect_model_zm_sphere_elec_535e0f02.wesl");
-        embedded_asset!(
-            app,
-            "native_effect_model_zm_ice_script_static_blizzard_45q67691.wesl"
-        );
-        embedded_asset!(
-            app,
-            "native_effect_model_zm_ice_script_static_877zz4j0.wesl"
-        );
-        embedded_asset!(app, "native_effect_model_zmb_sphere_tendril_j0598qze.wesl");
-        embedded_asset!(
-            app,
-            "native_effect_model_water_on_surface_reveal_77320z68.wesl"
-        );
-        embedded_asset!(app, "native_effect_model_unlit_scroll_jq69qew7.wesl");
-        let effect_shaders = [
-            load_embedded_asset!(
-                app,
-                "native_effect_model_scrolling_alpha2_distort_z58wq263.wesl"
-            ),
-            load_embedded_asset!(
-                app,
-                "native_effect_model_scrolling_alpha2_distort_qwj8139f.wesl"
-            ),
-            load_embedded_asset!(
-                app,
-                "native_effect_model_scrolling_falloff_zfeather_69456263.wesl"
-            ),
-            load_embedded_asset!(app, "native_effect_model_scrolling_falloff_2ff9qe6w.wesl"),
-            load_embedded_asset!(app, "native_effect_model_zm_elec_disc_w323fq8j.wesl"),
-            load_embedded_asset!(app, "native_effect_model_light_sphere_46j58w7u.wesl"),
-            load_embedded_asset!(app, "native_effect_model_portal_e96z3z92.wesl"),
-            load_embedded_asset!(app, "native_effect_model_zmb_sky_pillar_on_6821fw2w.wesl"),
-            load_embedded_asset!(app, "native_effect_model_zm_sphere_elec_9j108eq6.wesl"),
-            load_embedded_asset!(app, "native_effect_model_zm_sphere_elec_535e0f02.wesl"),
-            load_embedded_asset!(
-                app,
-                "native_effect_model_zm_ice_script_static_blizzard_45q67691.wesl"
-            ),
-            load_embedded_asset!(
-                app,
-                "native_effect_model_zm_ice_script_static_877zz4j0.wesl"
-            ),
-            load_embedded_asset!(app, "native_effect_model_zmb_sphere_tendril_j0598qze.wesl"),
-            load_embedded_asset!(
-                app,
-                "native_effect_model_water_on_surface_reveal_77320z68.wesl"
-            ),
-            load_embedded_asset!(app, "native_effect_model_unlit_scroll_jq69qew7.wesl"),
-        ];
+        embedded_asset!(app, "native_effect_model.wesl");
+        let effect_shader = load_embedded_asset!(app, "native_effect_model.wesl");
 
         load_shader_library!(app, "native_weapon_model_code.wesl");
         load_shader_library!(app, "native_model_draw.wesl");
@@ -2040,7 +1983,7 @@ impl Plugin for NativeModelPlugin {
                 sonar_shader,
                 objective_shader,
                 projected_shader,
-                effect_shaders,
+                effect_shader,
             ))
             .init_resource::<SpecializedRenderPipelines<ModelPipeline>>()
             .init_resource::<ModelUniforms>()
@@ -2077,7 +2020,7 @@ pub(crate) struct ModelPipeline {
     sonar_shader: Handle<Shader>,
     objective_shader: Handle<Shader>,
     projected_shader: Handle<Shader>,
-    effect_shaders: [Handle<Shader>; 15],
+    effect_shader: Handle<Shader>,
     effect_layouts: [BindGroupLayoutDescriptor; 15],
     unlit_scale_layout: BindGroupLayoutDescriptor,
     tile_layouts: [BindGroupLayoutDescriptor; 2],
@@ -2134,7 +2077,7 @@ impl ModelPipeline {
         sonar_shader: Handle<Shader>,
         objective_shader: Handle<Shader>,
         projected_shader: Handle<Shader>,
-        effect_shaders: [Handle<Shader>; 15],
+        effect_shader: Handle<Shader>,
     ) -> Self {
         let textures = BindGroupLayoutEntries::sequential(
             ShaderStages::FRAGMENT,
@@ -2339,7 +2282,7 @@ impl ModelPipeline {
             BindGroupLayoutDescriptor::new("original source effect-model inputs", &entries)
         });
         Self {
-            effect_shaders,
+            effect_shader,
             effect_layouts,
             shader,
             scripted_shader,
@@ -2898,8 +2841,8 @@ impl SpecializedRenderPipeline for ModelPipeline {
             &self.sonar_shader
         } else if matches!(key.family, NativeModelFamily::Reticle(_)) {
             &self.reticle_shader
-        } else if let NativeModelFamily::Effect(program) = key.family {
-            &self.effect_shaders[program as usize]
+        } else if matches!(key.family, NativeModelFamily::Effect(_)) {
+            &self.effect_shader
         } else if key.family.depth() {
             &self.plinth_shader
         } else if matches!(
@@ -2993,10 +2936,9 @@ impl SpecializedRenderPipeline for ModelPipeline {
                         "vertex_projected"
                     } else if key.family == NativeModelFamily::Cornea {
                         "vertex_source_cornea"
-                    } else if matches!(
-                        key.family,
-                        NativeModelFamily::Effect(_) | NativeModelFamily::Map(_)
-                    ) {
+                    } else if let NativeModelFamily::Effect(program) = key.family {
+                        program.entry_points().0
+                    } else if matches!(key.family, NativeModelFamily::Map(_)) {
                         "vertex"
                     } else if key.family == NativeModelFamily::Sonar {
                         "vertex_sonar"

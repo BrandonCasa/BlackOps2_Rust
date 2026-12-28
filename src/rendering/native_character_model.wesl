@@ -1,4 +1,4 @@
-import package::rendering::native_world::sample_material;
+import package::rendering::native_world::{unit_direction, sample_material, ember_flicker};
 import package::rendering::native_model_variants::native_model_atlas_irradiance;
 import package::rendering::native_model::NativeModelScene;
 import package::rendering::native_scripted_model::{NativeModelScriptedScene,
@@ -76,36 +76,30 @@ fn native_character_fritz(input: NativeScriptedVaryings, scene: NativeModelScene
 fn native_character_fill(direction: vec3<f32>, scene: NativeModelScene) -> vec3<f32> {
     let fill = vec3<f32>(dot(direction, scene.world.inverse_view_rows[0].xyz),
         dot(direction, scene.world.inverse_view_rows[1].xyz), dot(direction, scene.world.inverse_view_rows[2].xyz));
-    return -(fill * inverseSqrt(dot(fill, fill)));
+    return -fill * inverseSqrt(max(dot(fill, fill), 1e-12));
 }
 fn native_character_highlight(normal: vec3<f32>, eye_vector: vec3<f32>, fill_vector: vec3<f32>, size: f32, sharpness: f32) -> f32 {
-    let one_minus = 1.0 - sharpness;
-    let upper = fma(one_minus, 0.18000000715255737, 0.7200000286102295);
-    let lower = fma(-one_minus, 0.18000000715255737, 0.7200000286102295);
-    let reciprocal_range = 1.0 / (upper - lower);
-    let reciprocal_size = 1.0 / max(size, 9.999999747378752e-06);
-    let fill = fill_vector * inverseSqrt(dot(fill_vector, fill_vector));
-    let half_raw = fma(-eye_vector, vec3<f32>(inverseSqrt(dot(-eye_vector, -eye_vector))), -fill);
-    let half_vector = half_raw * inverseSqrt(dot(half_raw, half_raw));
-    let power = exp2(log2(clamp(dot(normal, half_vector), 0.0, 1.0)) * reciprocal_size);
-    let weight = clamp(reciprocal_range * (power - lower), 0.0, 1.0);
-    let curve = (weight * weight) * fma(weight, -2.0, 3.0);
-    let facing = clamp((dot(normal, -fill) + 0.20000000298023224) * 5.0, 0.0, 1.0);
-    let facing_curve = (facing * facing) * fma(facing, -2.0, 3.0);
-    return facing_curve * curve;
+    let fill = fill_vector * inverseSqrt(max(dot(fill_vector, fill_vector), 1e-12));
+    let eye = eye_vector * inverseSqrt(max(dot(eye_vector, eye_vector), 1e-12));
+    let h = -eye - fill;
+    let half_vector = h * inverseSqrt(max(dot(h, h), 1e-12));
+    let power = pow(saturate(dot(normal, half_vector)), 1.0 / max(size, 1e-5));
+    // A sharp corneal glint can cross a whole pixel between frames.
+    let width = max(0.18 * (1.0 - sharpness), max(0.5 * fwidth(power), 1e-4));
+    let spot = smoothstep(0.72 - width, 0.72 + width, power);
+    return smoothstep(-0.2, 0.0, dot(normal, -fill)) * spot;
 }
 
 fn native_character_cornea(input: NativeScriptedVaryings, fill1: vec3<f32>, fill2: vec3<f32>,
     scene: NativeModelScene, view: NativeModelScriptedScene, material: NativeSourceCharacterConstants,
     normal_map: texture_2d<f32>, normal_sampler: sampler, mask_map: texture_2d<f32>, mask_sampler: sampler,
     atlas: texture_3d<f32>, atlas_sampler: sampler) -> vec4<f32> {
-    let geometric = input.normal * inverseSqrt(dot(input.normal, input.normal));
+    let geometric = unit_direction(input.normal);
     let bitangent = native_scripted_bitangent(geometric, input.tangent_sign);
     let slopes = fma(sample_material(scene.world.texture_mip_scale, normal_map, normal_sampler, input.uv).rg,
         vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
     let mapped = fma(vec3<f32>(slopes.x), input.tangent_sign.xyz, slopes.y * bitangent);
-    let normal_raw = fma(input.normal, vec3<f32>(inverseSqrt(dot(input.normal, input.normal))), mapped);
-    let normal = normal_raw * inverseSqrt(dot(normal_raw, normal_raw));
+    let normal = normalize(geometric + mapped);
     let h1 = native_character_highlight(normal, input.eye_fog.xyz, fill1, material.source[0].w, material.source[1].x) * material.source[1].y;
     let h2 = native_character_highlight(normal, input.eye_fog.xyz, fill2, material.source[2].w, material.source[3].x);
     let highlight = clamp(fma(h2, material.source[3].y, h1) - 0.05000000074505806, 0.0, 1.0);
@@ -178,9 +172,8 @@ fn native_character_reveal_emission(input: NativeScriptedVaryings, scene: Native
     temporal_map: texture_2d<f32>, temporal_sampler: sampler,
     atlas: texture_3d<f32>, atlas_sampler: sampler, probe: texture_cube<f32>, probe_sampler: sampler) -> vec4<f32> {
     let temporal = sample_material(scene.world.texture_mip_scale, temporal_map, temporal_sampler, input.uv).r;
-    let thresholds = vec2<f32>(scripts.vectors[3].x) + vec2<f32>(0.05999999865889549, -0.029999999329447746);
-    let ramps = clamp((vec2<f32>(temporal) - thresholds) * vec2<f32>(-8.333333015441895, 16.66666603088379), vec2<f32>(0.0), vec2<f32>(1.0));
-    let curves = (ramps * ramps) * fma(ramps, vec2<f32>(-2.0), vec2<f32>(3.0));
+    let delta = temporal - scripts.vectors[3].x;
+    let curves = vec2<f32>(1.0 - smoothstep(-0.06, 0.06, delta), smoothstep(-0.03, 0.03, delta));
     let sample = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv);
     let base = sample * input.color;
     let state1 = base.r * material.source[2].rgb;
@@ -203,19 +196,8 @@ fn native_character_reveal_emission(input: NativeScriptedVaryings, scene: Native
 }
 
 fn native_character_ember_flicker(seconds: f32, material: NativeSourceCharacterConstants) -> f32 {
-    let ticks = fma(seconds, 10.0, -fract(seconds * 10.0));
-    let seed = fma(ticks, 0.10000000149011612, material.source[2].w);
-    let weights = vec4<f32>(81.23948669433594, 17.348024368286133, 37.34983825683594, 59.394840240478516);
-    var state = vec4<f32>(seed);
-    state.x = fract(dot(state, weights));
-    state.y = fract(dot(state.xwww, weights));
-    state.z = fract(dot(state.xyww, weights));
-    state.w = fract(dot(state, weights));
-    state.x = fract(dot(state, weights));
-    state.y = fract(dot(state, weights));
-    state.z = fract(dot(state, weights));
-    let random = fract(dot(state, weights));
-    return fma(random, material.source[2].y - material.source[2].z, material.source[2].z);
+    let controls = material.source[2];
+    return ember_flicker(seconds, controls.w, controls.z, controls.y);
 }
 
 fn native_character_ember(input: NativeScriptedVaryings, flicker: f32,

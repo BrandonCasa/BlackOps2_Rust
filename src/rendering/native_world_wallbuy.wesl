@@ -1,6 +1,7 @@
-import package::rendering::native_world::sample_material;
-import package::rendering::native_world::{NativeWorldScene, NativeWorldObject,
-    native_world_unpack_direction};
+import package::rendering::native_world::{
+    world_direction, sample_material, parallax_ray, layer_uv, NativeWorldScene, NativeWorldObject,
+    native_world_unpack_direction,
+};
 import package::rendering::native_world_plain::{NativeWorldGeometricVertexInput,
     native_world_position_fog};
 
@@ -37,20 +38,10 @@ fn native_wallbuy_vertex(
         scene, object);
     let decoded_normal = native_world_unpack_direction(input.packed_normal);
     let decoded_tangent = native_world_unpack_direction(input.packed_tangent);
-    let transformed_normal = vec3<f32>(dot(decoded_normal, object.world_rows[0].xyz),
-        dot(decoded_normal, object.world_rows[1].xyz), dot(decoded_normal, object.world_rows[2].xyz));
-    let transformed_tangent = vec3<f32>(dot(decoded_tangent, object.world_rows[0].xyz),
-        dot(decoded_tangent, object.world_rows[1].xyz), dot(decoded_tangent, object.world_rows[2].xyz));
-    let normal = inverseSqrt(dot(transformed_normal, transformed_normal)) * transformed_normal;
-    let tangent = inverseSqrt(dot(transformed_tangent, transformed_tangent)) * transformed_tangent;
+    let normal = world_direction(decoded_normal, object);
+    let tangent = world_direction(decoded_tangent, object);
     let bitangent = -sign(input.position.w) * cross(normal, tangent);
-    let eye = -position.eye_to_vertex;
-    let direction = inverseSqrt(dot(eye, eye)) * eye;
-    let facing = dot(direction, normal);
-    var parallax = vec2<f32>(0.0);
-    if facing > 0.0 {
-        parallax = -vec2<f32>(dot(direction, tangent), dot(direction, bitangent)) / facing;
-    }
+    let parallax = parallax_ray(position.eye_to_vertex, normal, tangent, bitangent);
     let uv = native_world_parallax_uv(input.uv, parallax,
         material.depth.x + 9.999999747378752e-06, material, game_time_seconds);
     return NativeWallbuyVaryings(position.clip_position, uv,
@@ -59,17 +50,9 @@ fn native_wallbuy_vertex(
 
 fn native_world_parallax_uv(source_uv: vec2<f32>, ray: vec2<f32>, depth: f32,
     material: NativeWorldParallaxLayer, game_time_seconds: f32) -> vec2<f32> {
-    var uv = (ray * depth) * material.scale_offset.xy;
-    uv = fma(source_uv - material.rotation_origin.zw, material.scale_offset.xy, uv);
-    uv = fma(material.scale_offset.zw, material.scale_offset.xy, uv);
-    let angle = (fma(material.rotation_origin.y, game_time_seconds, 1.0)
-        * material.rotation_origin.x) * 6.2831854820251465;
-    let sine = sin(angle);
-    let cosine = cos(angle);
-    let rotated = vec2<f32>(dot(vec2<f32>(cosine, sine), uv),
-        dot(vec2<f32>(-sine, cosine), uv));
-    uv = fma(game_time_seconds * material.scroll_alpha_hdr.xy, material.scale_offset.xy, rotated);
-    return uv + material.rotation_origin.zw;
+    return layer_uv(source_uv, ray, material.scale_offset.xy, material.scale_offset.zw,
+        material.scroll_alpha_hdr.xy, material.rotation_origin.zw, material.rotation_origin.xy,
+        depth, game_time_seconds);
 }
 
 fn native_wallbuy_fragment(

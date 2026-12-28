@@ -237,6 +237,8 @@ fn jitter_native_scene(
         }
         if let Some(mut water) = water {
             water.world = *scene;
+            water.render_target_size.x = size.0.x as f32;
+            water.render_target_size.y = size.0.y as f32;
         }
     }
 }

@@ -13,13 +13,15 @@ struct FragmentInput {
 fn fragment(input: FragmentInput) -> @location(0) f32 {
     let pixel = vec2<i32>(input.position.xy);
     @if(MULTISAMPLED) {
-        var depth = textureLoad(source_depth, pixel, 0);
-        for (var sample_index = 1u; sample_index < textureNumSamples(source_depth); sample_index++) {
-            depth = max(depth, textureLoad(source_depth, pixel, i32(sample_index)));
+        // Effects and ray queries use the nearest covered sample at edges.
+        let count = i32(textureNumSamples(source_depth));
+        var nearest = textureLoad(source_depth, pixel, 0);
+        for (var i = 1; i < count; i++) {
+            nearest = max(nearest, textureLoad(source_depth, pixel, i));
         }
-        return depth;
+        return nearest;
     }
-    @if(!MULTISAMPLED) {
+    @else {
         return textureLoad(source_depth, pixel, 0);
     }
 }

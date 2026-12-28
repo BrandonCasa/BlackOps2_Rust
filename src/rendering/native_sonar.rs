@@ -24,7 +24,6 @@ use bevy::{
         texture::GpuImage,
         view::ViewTarget,
     },
-    shader::load_shader_library,
     transform::TransformSystems,
 };
 use serde::Deserialize;
@@ -276,13 +275,13 @@ impl RenderAsset for PreparedSonarMaterial {
 
 #[derive(Resource)]
 pub(crate) struct SonarPipeline {
-    shaders: [Handle<Shader>; 4],
+    shader: Handle<Shader>,
     scene: BindGroupLayoutDescriptor,
     draw: BindGroupLayoutDescriptor,
     textures: BindGroupLayoutDescriptor,
 }
 impl SonarPipeline {
-    fn new(shaders: [Handle<Shader>; 4]) -> Self {
+    fn new(shader: Handle<Shader>) -> Self {
         let scene = BindGroupLayoutDescriptor::new(
             "MMS source scene",
             &BindGroupLayoutEntries::single(
@@ -312,7 +311,7 @@ impl SonarPipeline {
             ),
         );
         Self {
-            shaders,
+            shader,
             scene,
             draw,
             textures,
@@ -327,12 +326,12 @@ pub(crate) struct SonarKey {
 impl SpecializedRenderPipeline for SonarPipeline {
     type Key = SonarKey;
     fn specialize(&self, key: SonarKey) -> RenderPipelineDescriptor {
-        let shader = &self.shaders[match key.program {
-            SonarProgram::Overlay => 0,
-            SonarProgram::Thermal => 1,
-            SonarProgram::ThermalChar => 2,
-            SonarProgram::ThermalSolid => 3,
-        }];
+        let (vertex, fragment) = match key.program {
+            SonarProgram::Overlay => ("overlay_vertex", "overlay"),
+            SonarProgram::Thermal => ("vertex", "thermal"),
+            SonarProgram::ThermalChar => ("vertex", "character"),
+            SonarProgram::ThermalSolid => ("vertex", "solid"),
+        };
         let mut layout = vec![self.scene.clone(), self.draw.clone()];
         if matches!(
             key.program,
@@ -344,8 +343,8 @@ impl SpecializedRenderPipeline for SonarPipeline {
             label: Some("T6 MMS actual actor/thermal draw".into()),
             layout,
             vertex: VertexState {
-                shader: shader.clone(),
-                entry_point: Some("vertex".into()),
+                shader: self.shader.clone(),
+                entry_point: Some(vertex.into()),
                 buffers: vec![VertexBufferLayout {
                     array_stride: 32,
                     step_mode: VertexStepMode::Vertex,
@@ -370,8 +369,8 @@ impl SpecializedRenderPipeline for SonarPipeline {
                 ..default()
             },
             fragment: Some(FragmentState {
-                shader: shader.clone(),
-                entry_point: Some("fragment".into()),
+                shader: self.shader.clone(),
+                entry_point: Some(fragment.into()),
                 targets: vec![Some(ColorTargetState {
                     format: TextureFormat::Rgba8Unorm,
                     blend: key.state.blend,
@@ -444,17 +443,8 @@ impl Plugin for NativeSonarPlugin {
                 PostUpdate,
                 bind_surfaces.after(super::animated_models::AnimatedModelSystems::BindDraws),
             );
-        load_shader_library!(app, "native_sonar_common.wesl");
-        embedded_asset!(app, "native_sonar_overlay.wesl");
-        embedded_asset!(app, "native_sonar_thermal.wesl");
-        embedded_asset!(app, "native_sonar_thermal_char.wesl");
-        embedded_asset!(app, "native_sonar_thermal_solid.wesl");
-        let pipeline = SonarPipeline::new([
-            load_embedded_asset!(app, "native_sonar_overlay.wesl"),
-            load_embedded_asset!(app, "native_sonar_thermal.wesl"),
-            load_embedded_asset!(app, "native_sonar_thermal_char.wesl"),
-            load_embedded_asset!(app, "native_sonar_thermal_solid.wesl"),
-        ]);
+        embedded_asset!(app, "native_sonar.wesl");
+        let pipeline = SonarPipeline::new(load_embedded_asset!(app, "native_sonar.wesl"));
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

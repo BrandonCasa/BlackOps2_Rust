@@ -647,6 +647,8 @@ fn create_pipelines(mut commands: Commands, device: Res<RenderDevice>) {
             concat!(
                 include_str!("hybrid/trace.wgsl"),
                 "\n",
+                include_str!("native_brdf.wesl"),
+                "\n",
                 include_str!("native_projector.wesl")
             )
             .into(),

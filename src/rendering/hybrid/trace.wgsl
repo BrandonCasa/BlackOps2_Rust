@@ -194,14 +194,16 @@ fn intersect(p: vec3f, direction: vec3f) -> Hit {
     if tile.z == 0u {
         return Hit(hit.t, faceForward(n, direction, n), tile.w != 0u, vec3f(0), vec3f(0));
     }
-    let pixel = min(vec2u(hit_uv(hit, id) * 64.0), vec2u(63));
-    let color = textureLoad(atlas, tile.xy + pixel, 0).rgb;
+    // Bilinear secondary hits without bleeding into adjacent 64x64 tiles.
+    let pixel = clamp(hit_uv(hit, id) * 64.0, vec2f(0.5), vec2f(63.5));
+    let texel = 1.0 / vec2f(textureDimensions(atlas));
+    let color = textureSampleLevel(atlas, projected_sampler, (vec2f(tile.xy) + pixel) * texel, 0.0).rgb;
     var emission = vec3f(0);
     if tile.z >= 2u {
         let index = tile.z - 2u;
         let origin = vec2u(index % 64u, index / 64u) * 64u;
         // Emission alpha divides HDR radiance.
-        let glow = textureLoad(atlas, origin + pixel, 0);
+        let glow = textureSampleLevel(atlas, projected_sampler, (vec2f(origin) + pixel) * texel, 0.0);
         let encoded = glow.rgb / max(glow.a, 1.0 / 255.0);
         emission = encoded * encoded;
     }
@@ -250,6 +252,7 @@ struct Candidate {
     power: f32,
     dir: vec3f,
     distance: f32,
+    angular_radius: f32,
     id: u32,
 }
 
@@ -277,7 +280,7 @@ fn lamps_at(p: vec3f, n: vec3f, budget: u32) -> Lamps {
         let rgb = light.rgb_inner.rgb * (dot(n, dir) * falloff(light, -dir, d));
         let power = luminance(rgb);
         if power <= max(0.0001, select(second.power, spare.power, budget == 2u)) { continue; }
-        let candidate = Candidate(rgb, power, dir, d - light.shell, i);
+        let candidate = Candidate(rgb, power, dir, d - light.shell, light.emitter_radius / d, i);
         if power > first.power {
             spare = second;
             second = first;
@@ -511,19 +514,13 @@ fn previous_at(pixel: vec2i, size: vec2u, expected_depth: f32, n: vec3f,
     return h;
 }
 
-fn sun_specular(v: vec3f, n: vec3f, roughness: f32, f0: f32) -> f32 {
-    let l = view.sun_direction.xyz;
-    let nl = dot(n, l);
-    let nv = dot(n, v);
-    if nl <= 0.0 || nv <= 0.0 {
-        return 0.0;
-    }
-    let h = normalize(l + v);
-    let a = max(roughness * roughness, 0.02);
-    let nh = saturate(dot(n, h));
-    let f = nh * nh * (a * a - 1.0) + 1.0;
-    return (a * a / (f * f)) * smith(nl, a) * smith(nv, a)
-        * fresnel(f0, dot(v, h)) / (4.0 * nl * nv);
+// Candidate RGB already includes the incidence cosine and range falloff.
+// Reuse the selected light and its shadow ray for the glossy lobe.
+fn local_light(c: Candidate, visibility: f32, diffuse: vec3f, n: vec3f, v: vec3f,
+    roughness: f32, f0: f32) -> vec3f {
+    if visibility <= 0.0 || c.power <= 0.0 { return vec3f(0); }
+    let width = sqrt(min(1.0, roughness * roughness + 0.5 * c.angular_radius));
+    return c.rgb * visibility * (diffuse + direct_specular(n, v, c.dir, width, vec3f(f0)));
 }
 
 fn ndc_at(pixel: vec2u, size: vec2u) -> vec2f {
@@ -957,8 +954,10 @@ fn trace(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     let sun = view.sun_rgb.xyz * (cosine * visibility.x);
-    let local = lights.first.rgb * visibility.y + lights.second.rgb * visibility.z + lights.spare.rgb * visibility.w;
-    let direct = diffuse * (sun + local) + sun * sun_specular(v, n, roughness, f0);
+    let direct = sun * (diffuse + direct_specular(n, v, view.sun_direction.xyz, roughness, vec3f(f0)))
+        + local_light(lights.first, visibility.y, diffuse, n, v, roughness, f0)
+        + local_light(lights.second, visibility.z, diffuse, n, v, roughness, f0)
+        + local_light(lights.spare, visibility.w, diffuse, n, v, roughness, f0);
     let exposure = view.sun_direction.w;
     let path = gather(pixel, size, receiver, n, roughness, diffuse, water, tile_base);
     var indirect = path.radiance * (attenuation * exposure);

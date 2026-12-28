@@ -49,19 +49,18 @@ fn cloud_output(world: vec4<f32>, input: vec4<f32>, uv: vec2<f32>,
     return output;
 }
 
-fn native_cloud_rain_vertex(packed: vec4<f32>, frame: NativeFxFrame,
-    object: NativeCloudObject) -> NativeCloudVaryings {
+// Rain stretches with the wind, vertical sprites with camera up. They
+// share the same cylindrical billboard and packed corner convention.
+fn cloud_streak(packed: vec4<f32>, frame: NativeFxFrame, object: NativeCloudObject,
+    axis: vec3<f32>) -> NativeCloudVaryings {
     let uv = cloud_corner(packed);
-    let corner = uv - vec2<f32>(0.5);
+    let corner = (uv - 0.5) * object.cloud_matrix.xy;
     let input = vec4<f32>(packed.xyz, 1.0);
     var world = cloud_world(input, object);
-    let inverse_radius = inverseSqrt(dot(world.xy, world.xy));
-    let side = vec3<f32>(-world.y * inverse_radius, 0.0, -world.x * inverse_radius);
-    let velocity = object.velocity_world.xyz;
-    let width_direction = fma(velocity.yzx, side.yzx, -(side * velocity.zxy));
-    let width = corner.x * object.cloud_matrix.x * width_direction;
-    let length = corner.y * object.cloud_matrix.y * velocity;
-    world = vec4<f32>(world.xyz + width + length, world.w);
+    let inverse_radius = inverseSqrt(max(dot(world.xy, world.xy), 1e-12));
+    let side = vec3<f32>(-world.y, 0.0, -world.x) * inverse_radius;
+    let width_direction = fma(axis.yzx, side.yzx, -(side * axis.zxy));
+    world = vec4<f32>(world.xyz + corner.x * width_direction + corner.y * axis, world.w);
     return cloud_output(world, input, uv, frame, object);
 }
 
@@ -106,5 +105,7 @@ fn native_cloud_fragment(input: NativeCloudVaryings, object: NativeCloudObject,
     outdoor_map: texture_2d<f32>, outdoor_sampler: sampler) -> vec4<f32> {
     let height = textureSample(outdoor_map, outdoor_sampler, input.outdoor.xy).w;
     let source_color = textureSample(color_map, color_sampler, input.uv) * object.color;
-    return vec4<f32>(source_color.xyz * 0.5, select(source_color.w, 0.0, input.outdoor.z < height));
+    let edge = max(fwidth(input.outdoor.z - height), 1e-5);
+    let visibility = smoothstep(-0.5 * edge, 0.5 * edge, input.outdoor.z - height);
+    return vec4<f32>(source_color.xyz * 0.5, source_color.w * visibility);
 }

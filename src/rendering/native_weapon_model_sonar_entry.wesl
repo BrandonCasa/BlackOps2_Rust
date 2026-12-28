@@ -1,8 +1,8 @@
+import package::rendering::native_world::{source_noise, NativeWorldObject};
 import package::rendering::native_model::{NativeModelScene, NativeModelObject};
 import package::rendering::native_model_draw::NativeModelDrawMatrices;
-import package::rendering::native_world::NativeWorldObject;
 import package::rendering::native_world_plain::{NativeWorldGeometricVertexInput, native_world_position_fog};
-import package::rendering::native_weapon_model_code::{NativeSonarConstants, native_sonar_noise, native_sonar_fragment};
+import package::rendering::native_weapon_model_code::{NativeSonarConstants, native_sonar_fragment};
 @group(0) @binding(0) var<uniform> scene: NativeModelScene;
 @group(1) @binding(0) var<uniform> object: NativeModelObject;
 @group(1) @binding(2) var<uniform> weapon: NativeModelDrawMatrices;
@@ -28,7 +28,7 @@ struct Varyings {
     let output = native_world_position_fog(
         NativeWorldGeometricVertexInput(input.position, vec4<f32>(1.0), input.uv, vec3<f32>(0.0), vec2<f32>(0.0)),
         scene.world, NativeWorldObject(object.world_rows, vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(1.0), object.primary));
-    return Varyings(output.clip_position, input.uv, vec4<f32>(output.fog_color, output.normal_fog.w), native_sonar_noise(scene.world.game_time.w).zw);
+    return Varyings(output.clip_position, input.uv, vec4<f32>(output.fog_color, output.normal_fog.w), source_noise(scene.world.game_time.w).zw);
 }
 fn shade(input: Varyings) -> vec4<f32> {
     return native_sonar_fragment(input.uv, input.position.xy, code.target_size.xy,
@@ -38,8 +38,3 @@ fn shade(input: Varyings) -> vec4<f32> {
         sonar_color, sonar_color_sampler, sonar_depth, sonar_depth_sampler);
 }
 @fragment fn fragment_sonar(input: Varyings) -> @location(0) vec4<f32> { return shade(input); }
-@fragment fn fragment_sonar_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    let encoded = shade(input);
-    let linear = select(encoded.rgb / vec3<f32>(12.92), pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)), encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}

@@ -1,12 +1,12 @@
-import package::rendering::native_gbuffer::{capture_water};
-import package::rendering::native_world::sample_material;
-import package::rendering::native_world::{NativeWorldScene, NativeWorldObject};
+import package::rendering::native_projector::spot_feather;
+import package::rendering::native_gbuffer::{capture_water, pixel_variance};
+import package::rendering::native_world::{sample_material, scene_fog, NativeWorldScene, NativeWorldObject};
 
 struct NativeWaterScene {
     world: NativeWorldScene,
     game_time: vec4<f32>,
     z_near: vec4<f32>,
-    render_target_size: vec4<f32>,
+    render_target_size: vec4<f32>, // xy viewport, zw inverse texture size
 }
 
 struct NativeWaterMaterial {
@@ -55,42 +55,22 @@ struct NativeWaterVertexInput {
     lightmap_uv: vec2<f32>,
 }
 
-struct NativeWaterUnlitVertexInput {
-    position: vec3<f32>,
-    uv: vec2<f32>,
-}
-
 struct NativeWaterVaryings {
-    clip_position: vec4<f32>,
-    position_lightmap: vec4<f32>,
-    // TEXCOORD1 requires perspective centroid interpolation. W is clip W in inches.
-    eye_and_clip_w: vec4<f32>,
-    normal_uv0: vec4<f32>,
-    normal_uv1: vec4<f32>,
-    color: vec4<f32>,
-    reflection_correction: vec3<f32>,
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) position_lightmap: vec4<f32>,
+    // W is the clip depth in inches.
+    @location(1) @interpolate(perspective, centroid) eye_and_clip_w: vec4<f32>,
+    @location(2) normal_uv0: vec4<f32>,
+    @location(3) normal_uv1: vec4<f32>,
+    @location(4) color: vec4<f32>,
+    @location(5) reflection_correction: vec3<f32>,
 }
 
-struct NativeWaterUnlitVaryings {
-    clip_position: vec4<f32>,
-    uv: vec2<f32>,
-    normal_uv0: vec4<f32>,
-    normal_uv1: vec4<f32>,
-    reflection_correction: vec3<f32>,
-}
-
-struct NativeWaterVertexBase {
-    clip_position: vec4<f32>,
-    eye_to_vertex: vec3<f32>,
-    normal_uv0: vec4<f32>,
-    normal_uv1: vec4<f32>,
-    reflection_correction: vec3<f32>,
-}
-
-fn native_water_vertex_base(
-    position: vec3<f32>, scene: NativeWaterScene,
+fn native_water_vertex(
+    input: NativeWaterVertexInput, scene: NativeWaterScene,
     material: NativeWaterMaterial, object: NativeWorldObject,
-) -> NativeWaterVertexBase {
+) -> NativeWaterVaryings {
+    let position = input.position;
     let homogeneous = vec4<f32>(position, 1.0);
     let relative = vec4<f32>(dot(homogeneous, object.world_rows[0]),
         dot(homogeneous, object.world_rows[1]), dot(homogeneous, object.world_rows[2]),
@@ -109,37 +89,15 @@ fn native_water_vertex_base(
         + object.reflection_lighting_sh0.w;
     let correction = vec3<f32>(1.0) / max(sh * object.reflection_lighting_sh0.rgb,
         vec3<f32>(0.10000000149011612));
-    return NativeWaterVertexBase(clip, relative.xyz, low_uv, high_uv, correction);
-}
-
-fn native_water_vertex(
-    input: NativeWaterVertexInput, scene: NativeWaterScene,
-    material: NativeWaterMaterial, object: NativeWorldObject,
-) -> NativeWaterVaryings {
-    let base = native_water_vertex_base(input.position, scene, material, object);
-    return NativeWaterVaryings(base.clip_position, vec4<f32>(input.position.xy, input.lightmap_uv),
-        vec4<f32>(base.eye_to_vertex, base.clip_position.w), base.normal_uv0,
-        base.normal_uv1, input.color, base.reflection_correction);
-}
-
-fn native_water_unlit_vertex(
-    input: NativeWaterUnlitVertexInput, scene: NativeWaterScene,
-    material: NativeWaterMaterial, object: NativeWorldObject,
-) -> NativeWaterUnlitVaryings {
-    let base = native_water_vertex_base(input.position, scene, material, object);
-    return NativeWaterUnlitVaryings(base.clip_position, input.uv, base.normal_uv0,
-        base.normal_uv1, base.reflection_correction);
-}
-
-fn native_water_unlit_fragment(material: NativeWaterMaterial) -> vec4<f32> {
-    return vec4<f32>(sqrt((material.color_n.rgb + material.color_s.rgb) * 0.5), material.color_n.a);
+    return NativeWaterVaryings(clip, vec4<f32>(position.xy, input.lightmap_uv),
+        vec4<f32>(relative.xyz, clip.w), low_uv, high_uv, input.color, correction);
 }
 
 struct NativeWaterSurface {
     normal: vec3<f32>,
     incident: vec3<f32>,
-    distance: f32,
     fresnel: f32,
+    variance: f32,
     water_color: vec4<f32>,
     depth_amount: f32,
     refracted: vec3<f32>,
@@ -172,21 +130,27 @@ fn native_water_surface(
     let mapped = vec3<f32>(slopes, 1.0);
     let normal = inverseSqrt(dot(mapped, mapped)) * mapped;
     let distance_squared = dot(input.eye_and_clip_w.xyz, input.eye_and_clip_w.xyz);
-    let incident = inverseSqrt(distance_squared) * input.eye_and_clip_w.xyz;
+    let incident = inverseSqrt(max(distance_squared, 1e-12)) * input.eye_and_clip_w.xyz;
     let facing = clamp(dot(normal, -incident), 0.0, 1.0);
-    let fresnel = native_water_fresnel(facing, material.control0);
+    let fresnel = saturate(native_water_fresnel(facing, material.control0));
     let water_color = fma(vec4<f32>(facing), material.color_s - material.color_n, material.color_n);
     capture_water(normal, water_color.rgb);
     let screen_uv = input.clip_position.xy * scene.render_target_size.zw;
     let z_sample = textureSample(float_z, float_z_sampler, screen_uv).r;
     let thickness = scene.z_near.x / max(z_sample, 1e-12) - input.eye_and_clip_w.w;
     let depth_amount = clamp(thickness * material.control1.w, 0.0, 1.0);
-    let offset_pixels = normal.xy * 8.0;
-    let refract_xy = fma(offset_pixels, vec2<f32>(sqrt(depth_amount)), input.clip_position.xy);
-    let refract_sample = textureSample(refract_map, refract_sampler,
-        refract_xy * scene.render_target_size.zw);
-    let refracted = (refract_sample.rgb * refract_sample.rgb) / scene.world.hdr_control0.x;
-    return NativeWaterSurface(normal, incident, sqrt(distance_squared), fresnel,
+    // Reject offsets that would pull foreground silhouettes into the water.
+    // Fade back to the undistorted lookup near shore and at viewport edges.
+    let pixels = scene.render_target_size.xy;
+    let edge = min(input.clip_position.xy, pixels - input.clip_position.xy) - 0.5;
+    let fade = smoothstep(0.0, 9.0, min(edge.x, edge.y));
+    let offset = normal.xy * (8.0 * fade * sqrt(depth_amount)) * scene.render_target_size.zw;
+    let candidate = textureSampleLevel(float_z, float_z_sampler, screen_uv + offset, 0.0).r;
+    let clearance = scene.z_near.x / max(candidate, 1e-12) - input.eye_and_clip_w.w;
+    let uv = screen_uv + offset * smoothstep(0.0, 1.0, clearance);
+    let refract_sample = textureSampleLevel(refract_map, refract_sampler, uv, 0.0);
+    let refracted = (refract_sample.rgb * refract_sample.rgb) / max(scene.world.hdr_control0.x, 1e-6);
+    return NativeWaterSurface(normal, incident, fresnel, pixel_variance(normal),
         water_color, depth_amount, refracted);
 }
 
@@ -216,9 +180,9 @@ fn native_water_reflected(
     input: NativeWaterVaryings, surface: NativeWaterSurface, base_light: vec3<f32>,
     reflection_probe: texture_cube<f32>, reflection_sampler: sampler,
 ) -> vec3<f32> {
-    let direction = fma(surface.normal,
-        vec3<f32>(-2.0 * dot(surface.incident, surface.normal)), surface.incident);
-    let sample = textureSampleLevel(reflection_probe, reflection_sampler, direction, 0.0);
+    let direction = reflect(surface.incident, surface.normal);
+    let mip = 0.5 * log2(1.0 + 1024.0 * surface.variance);
+    let sample = textureSampleLevel(reflection_probe, reflection_sampler, direction, mip);
     let probe = (1.0 / (sample.a + 9.999999974752427e-07)) * sample.rgb;
     return surface.fresnel * ((base_light * probe) * input.reflection_correction);
 }
@@ -227,33 +191,21 @@ fn native_water_compose(
     input: NativeWaterVaryings, surface: NativeWaterSurface,
     diffuse_light: vec3<f32>, reflected: vec3<f32>,
 ) -> vec3<f32> {
-    let tint = (1.0 - surface.fresnel) * surface.water_color.rgb;
-    let delta = fma(tint, diffuse_light, -surface.refracted);
-    let opacity = (surface.water_color.a * input.color.a) * surface.depth_amount;
-    let refracted_diffuse = fma(vec3<f32>(opacity), delta, surface.refracted);
-    return fma(reflected, vec3<f32>(surface.depth_amount), refracted_diffuse);
+    let opacity = saturate(surface.water_color.a * input.color.a) * surface.depth_amount;
+    let transmitted = mix(surface.refracted, surface.water_color.rgb * diffuse_light, opacity);
+    // Both the clear and tinted fractions give up energy to the reflection.
+    let transmission = 1.0 - surface.fresnel * surface.depth_amount;
+    return transmitted * transmission + reflected * surface.depth_amount;
 }
 
 fn native_water_finish(
     input: NativeWaterVaryings, scene: NativeWaterScene,
     surface: NativeWaterSurface, lit: vec3<f32>,
 ) -> vec4<f32> {
-    let sun_amount = clamp(fma(scene.world.sun_fog.y,
-        dot(scene.world.sun_fog_dir.xyz, surface.incident), scene.world.sun_fog.x), 0.0, 1.0);
-    let fog = fma(vec4<f32>(sun_amount), scene.world.sun_fog_color - scene.world.fog_color,
-        scene.world.fog_color);
-    let height_term = fma(scene.world.fog_consts.w, input.eye_and_clip_w.z, scene.world.fog_consts.x);
-    let height_exp = exp2(min(height_term, 64.0) * 1.4426950216293335);
-    let height_integral = select(height_term + 1.0, height_exp, height_term < 0.0);
-    let height_delta = input.eye_and_clip_w.z * scene.world.fog_consts.w;
-    let near_horizontal = abs(height_delta) < 9.999999747378752e-05;
-    let denominator = select(height_delta, 1.0, near_horizontal);
-    let integral = select((height_integral - scene.world.fog_consts2.x) / denominator,
-        clamp(scene.world.fog_consts2.x, 0.0, 1.0), near_horizontal) * scene.world.fog_consts.y;
-    let fog_amount = 1.0 - min(exp2(fma(integral, surface.distance, scene.world.fog_consts.z)), 1.0);
-    let amount = (fog.a * fog_amount) * surface.depth_amount;
+    let fog = scene_fog(input.eye_and_clip_w.xyz, scene.world);
+    let amount = fog.a * surface.depth_amount;
     let fogged = fma(vec3<f32>(amount), fog.rgb - lit, lit);
-    return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), 0.0);
+    return vec4<f32>(sqrt(max(fogged * scene.world.hdr_control0.x, vec3<f32>(0.0))), 0.0);
 }
 
 fn native_water_fragment(
@@ -290,8 +242,12 @@ fn native_water_direct_specular(
     let half_direction = inverseSqrt(half_squared) * half_vector;
     let n_dot_h = clamp(dot(surface.normal, half_direction), 0.0, 1.0);
     if n_dot_h <= 0.0 { return vec3<f32>(0.0); }
-    let powers = exp2(vec2<f32>(log2(n_dot_h)) * material.control0.xy);
-    let lobe = dot(powers, material.control1.xy);
+    // Broaden the two authored highlights when waves become subpixel.
+    // The (power + 2) ratio preserves the integrated cosine-lobe energy.
+    let power = material.control0.xy;
+    let broadened = power / (1.0 + power * surface.variance);
+    let energy = (broadened + 2.0) / (power + 2.0);
+    let lobe = dot(pow(vec2<f32>(n_dot_h), broadened) * energy, material.control1.xy);
     let h_dot_l = clamp(dot(half_direction, direction), 0.0, 1.0);
     let fresnel = native_water_fresnel(h_dot_l, material.control0);
     let denominator = 4.0 * clamp(dot(half_direction, -surface.incident), 0.0, 1.0);
@@ -392,10 +348,8 @@ fn native_water_spot_fragment(
     let projected = native_water_projected_position(input, light);
     let range = clamp(fma(vec2<f32>(projected.z), light.light.falloff_a.zw,
         light.light.falloff_b.zw), vec2<f32>(0.0), vec2<f32>(1.0));
-    let powers = exp2(log2(abs(projected.xxyy * cone.control1)) * cone.control2.x);
-    let norms = exp2(log2(powers.zw + powers.xy) * cone.control2.y);
-    let shape = clamp((norms.y - 1.0) / (norms.y - norms.x), 0.0, 1.0);
-    let falloff = native_water_smooth_falloff(range.x * range.y) * native_water_smooth_falloff(shape);
+    let shape = spot_feather(abs(projected.xxyy * cone.control1), cone.control2.x);
+    let falloff = native_water_smooth_falloff(range.x * range.y) * shape;
     let factor = falloff * native_water_distance_attenuation(input, light.light);
     let cookie_color = native_water_cookie(projected, cookie, attenuation_map, attenuation_sampler);
     let sample = native_water_light_sample(input, light.light, (factor * cookie_color) * light.light.diffuse.rgb);

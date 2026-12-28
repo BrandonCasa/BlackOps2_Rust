@@ -1,3 +1,5 @@
+import package::rendering::dlss_inputs::{can_reproject, motion_vector};
+
 struct MotionObject {
     clip: mat4x4<f32>,
     current: mat4x4<f32>,
@@ -30,12 +32,9 @@ fn fragment(input: VertexOutput) -> Output {
     let relative_z = select(z, z - 63.0 / 64.0, z > 63.0 / 64.0);
     if abs(z - input.position.z) > max(relative_z * 0.0001, 0.0000002) { discard; }
     var output: Output;
-    let valid = input.current.w > 0.0 && input.previous.w > 0.0;
-    if valid {
-        output.motion = (input.current.xy / input.current.w - input.previous.xy / input.previous.w) * vec2<f32>(0.5, -0.5);
-    }
+    output.motion = motion_vector(input.current, input.previous);
     @if(!RR) {
-        output.bias = select(1.0, object.reactive.x, valid);
+        output.bias = select(1.0, object.reactive.x, can_reproject(input.current, input.previous));
         output.reactive = output.bias;
     }
     return output;

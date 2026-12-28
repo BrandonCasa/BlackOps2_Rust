@@ -1,9 +1,10 @@
-import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss, capture_specular_occlusion};
-import package::rendering::native_world::sample_material;
+import package::rendering::native_world::{
+    unit_direction, normal_slope, slope_normal, sample_material, gloss_probe, NativeWorldObject,
+};
+import package::rendering::native_gbuffer::{capture_diffuse, capture_specular_occlusion};
 import package::rendering::native_model::{
     NativeModelScene, NativeModelObject, NativeModelVaryings,
 };
-import package::rendering::native_world::{NativeWorldObject};
 import package::rendering::native_world_plain::{
     NativeWorldGeometricVertexInput, native_world_plain_base_vertex,
     native_world_plain_specular_reflection,
@@ -81,11 +82,8 @@ fn native_model_mapped_normal(
     input: NativeModelVaryings,
     normal_sample: vec2<f32>,
 ) -> vec3<f32> {
-    let slopes = fma(normal_sample, vec2<f32>(4.015748023986816),
-        vec2<f32>(-2.0157480239868164));
-    let mapped = fma(vec3<f32>(slopes.y), input.bitangent,
-        fma(vec3<f32>(slopes.x), input.tangent, input.normal_fog.xyz));
-    return inverseSqrt(dot(mapped, mapped)) * mapped;
+    let slopes = normal_slope(normal_sample);
+    return slope_normal(slopes, input.normal_fog.xyz, input.tangent, input.bitangent);
 }
 
 fn native_model_atlas_irradiance(
@@ -143,8 +141,7 @@ fn native_model_geometric_diffuse_fragment(
     color_map: texture_2d<f32>, color_sampler: sampler,
     model_lighting: texture_3d<f32>, model_lighting_sampler: sampler,
 ) -> vec4<f32> {
-    let normal = inverseSqrt(dot(input.normal_fog.xyz, input.normal_fog.xyz))
-        * input.normal_fog.xyz;
+    let normal = unit_direction(input.normal_fog.xyz);
     let color_sample = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv);
     let result = native_model_diffuse_lighting(normal, input.grid_coords_and_vis.xyz,
         input.normal_fog, input.fog_color, color_sample.rgb * input.color.rgb,
@@ -289,19 +286,9 @@ fn native_model_vertex_occlusion_fragment(
 ) -> vec4<f32> {
     let normal_sample = sample_material(scene.world.texture_mip_scale, normal_map, normal_sampler, input.uv);
     let normal = native_model_mapped_normal(input, normal_sample.rg);
-    let incident = inverseSqrt(dot(input.eye_to_vertex.xyz, input.eye_to_vertex.xyz))
-        * input.eye_to_vertex.xyz;
-    let direction = fma(normal, vec3<f32>(-2.0 * dot(incident, normal)), incident);
-    let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
     let color_sample = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv);
-    let gloss = color_sample.a;
-    capture_gloss(gloss);
-    let probe_sample = textureSampleLevel(reflection_probe, reflection_sampler,
-        direction, fma(-4.0, gloss, 4.0));
-    let probe = (1.0 / (probe_sample.a + 9.999999974752427e-07)) * probe_sample.rgb;
-    let strength = fma(gloss, min(fresnel, gloss * 0.4749999940395355),
-        fma(gloss, 0.027499999850988388, 0.014999999664723873));
-    let reflected = ((strength * probe) * input.color.a) * input.reflection_correction;
+    let probe = gloss_probe(input.eye_to_vertex.xyz, normal, color_sample.a, reflection_probe, reflection_sampler);
+    let reflected = (probe * input.color.a) * input.reflection_correction;
     let irradiance = native_model_atlas_irradiance(normal,
         input.grid_coords_and_vis.xyz, scene, model_lighting, model_lighting_sampler)
         * input.color.a * input.grid_correction;
@@ -338,7 +325,7 @@ fn native_model_geometric_specular_fragment(
     atlas: texture_3d<f32>, atlas_sampler: sampler,
     probe: texture_cube<f32>, probe_sampler: sampler,
 ) -> vec4<f32> {
-    let normal = inverseSqrt(dot(input.normal_fog.xyz, input.normal_fog.xyz)) * input.normal_fog.xyz;
+    let normal = unit_direction(input.normal_fog.xyz);
     let specular = sample_material(scene.world.texture_mip_scale, specular_map, specular_sampler, input.uv);
     let reflected = native_world_plain_specular_reflection(input.eye_to_vertex.xyz,
         normal, specular, probe, probe_sampler);
@@ -375,9 +362,7 @@ fn native_model_detail_diffuse_fragment(
     let scale = vec2<f32>(4.015748023986816);
     let bias = vec2<f32>(-2.0157480239868164);
     let slopes = fma(vec2<f32>(detail_scale.z), fma(detail, scale, bias), fma(base, scale, bias));
-    let mapped = fma(vec3<f32>(slopes.y), input.bitangent,
-        fma(vec3<f32>(slopes.x), input.tangent, input.normal_fog.xyz));
-    let normal = mapped * inverseSqrt(dot(mapped, mapped));
+    let normal = slope_normal(slopes, input.normal_fog.xyz, input.tangent, input.bitangent);
     let color = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv).rgb * input.color.rgb;
     return vec4<f32>(native_model_diffuse_lighting(normal, input.grid_coords_and_vis.xyz,
         input.normal_fog, input.fog_color, color, input.grid_correction, scene,

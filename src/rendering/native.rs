@@ -1096,6 +1096,7 @@ impl Plugin for NativeWorldPlugin {
                 RenderAssetPlugin::<PreparedNativeMaterial, GpuImage>::default(),
                 RenderAssetPlugin::<PreparedNativeGeometry>::default(),
             ));
+        load_shader_library!(app, "native_brdf.wesl");
         load_shader_library!(app, "native_projector.wesl");
         load_shader_library!(app, "native_gbuffer.wesl");
         load_shader_library!(app, "native_world.wesl");

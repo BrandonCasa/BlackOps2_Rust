@@ -1,8 +1,7 @@
-import package::rendering::native_gbuffer::{capture_primary_visibility, capture_diffuse, capture_gloss, capture_reflectance};
-import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
-    NativeWorldScene, NativeWorldObject, NativeWorldVertexInput, NativeWorldVaryings,
-    native_world_unpack_direction, native_omni_diffuse,
+    unit_direction, world_direction, normal_slope, slope_normal, world_position_fog, probe_correction,
+    sample_material, gloss_probe, surface_probe, world_lighting, NativeWorldScene, NativeWorldObject,
+    NativeWorldVertexInput, NativeWorldVaryings, native_world_unpack_direction, native_omni_diffuse,
 };
 
 struct NativeWorldGeometricVertexInput {
@@ -18,44 +17,7 @@ fn native_world_position_fog(
     scene: NativeWorldScene,
     object: NativeWorldObject,
 ) -> NativeWorldVaryings {
-    let position = vec4<f32>(input.position, 1.0);
-    let world_position = vec4<f32>(
-        dot(position, object.world_rows[0]),
-        dot(position, object.world_rows[1]),
-        dot(position, object.world_rows[2]),
-        dot(position, object.world_rows[3]),
-    );
-    var output: NativeWorldVaryings;
-    output.clip_position = vec4<f32>(
-        dot(world_position, scene.view_projection_rows[0]),
-        dot(world_position, scene.view_projection_rows[1]),
-        dot(world_position, scene.view_projection_rows[2]),
-        dot(world_position, scene.view_projection_rows[3]),
-    );
-    output.color = input.color * object.color;
-    output.uv_lightmap = vec4<f32>(input.uv, input.lightmap_uv);
-
-    let height_term = fma(scene.fog_consts.w, world_position.z, scene.fog_consts.x);
-    let height_exp = exp2(min(height_term, 64.0) * 1.4426950216293335);
-    let height_integral = select(height_term + 1.0, height_exp, height_term < 0.0);
-    let height_delta = world_position.z * scene.fog_consts.w;
-    let near_horizontal = abs(height_delta) < 9.999999747378752e-05;
-    let denominator = select(height_delta, 1.0, near_horizontal);
-    let fog_integral = select(
-        (height_integral - scene.fog_consts2.x) / denominator,
-        clamp(scene.fog_consts2.x, 0.0, 1.0),
-        near_horizontal,
-    ) * scene.fog_consts.y;
-    let distance_squared = dot(world_position.xyz, world_position.xyz);
-    let direction = inverseSqrt(distance_squared) * world_position.xyz;
-    let sun_amount = clamp(fma(scene.sun_fog.y, dot(scene.sun_fog_dir.xyz, direction), scene.sun_fog.x), 0.0, 1.0);
-    let fog_amount = 1.0 - min(exp2(fma(fog_integral, sqrt(distance_squared), scene.fog_consts.z)), 1.0);
-    let fog = fma(vec4<f32>(sun_amount), scene.sun_fog_color - scene.fog_color, scene.fog_color);
-    output.fog_color = fog.xyz;
-    output.eye_to_vertex = world_position.xyz;
-
-    output.normal_fog = vec4<f32>(vec3<f32>(0.0), fma(-fog_amount, fog.w, 1.0));
-    return output;
+    return world_position_fog(input.position, input.color, input.uv, input.lightmap_uv, scene, object);
 }
 
 fn native_world_plain_base_vertex(
@@ -65,12 +27,7 @@ fn native_world_plain_base_vertex(
 ) -> NativeWorldVaryings {
     var output = native_world_position_fog(input, scene, object);
     let decoded_normal = native_world_unpack_direction(input.packed_normal);
-    let transformed_normal = vec3<f32>(
-        dot(decoded_normal, object.world_rows[0].xyz),
-        dot(decoded_normal, object.world_rows[1].xyz),
-        dot(decoded_normal, object.world_rows[2].xyz),
-    );
-    let normal = inverseSqrt(dot(transformed_normal, transformed_normal)) * transformed_normal;
+    let normal = world_direction(decoded_normal, object);
     output.normal_fog = vec4<f32>(normal, output.normal_fog.w);
     return output;
 }
@@ -84,12 +41,7 @@ fn native_world_diffuse_vertex(
         input.uv, input.packed_normal, input.lightmap_uv);
     var output = native_world_plain_base_vertex(geometric, scene, object);
     let decoded_tangent = native_world_unpack_direction(input.packed_tangent);
-    let transformed_tangent = vec3<f32>(
-        dot(decoded_tangent, object.world_rows[0].xyz),
-        dot(decoded_tangent, object.world_rows[1].xyz),
-        dot(decoded_tangent, object.world_rows[2].xyz),
-    );
-    let tangent = inverseSqrt(dot(transformed_tangent, transformed_tangent)) * transformed_tangent;
+    let tangent = world_direction(decoded_tangent, object);
     output.tangent = tangent;
     output.bitangent = sign(input.position.w) * cross(output.normal_fog.xyz, tangent);
     return output;
@@ -101,17 +53,7 @@ fn native_world_geometric_specular_vertex(
     object: NativeWorldObject,
 ) -> NativeWorldVaryings {
     var output = native_world_plain_base_vertex(input, scene, object);
-    let normal = output.normal_fog.xyz;
-    let quadratic = vec4<f32>(normal.z * normal.x, normal.y * normal.z, normal.x * normal.y,
-        fma(normal.x, normal.x, -normal.y * normal.y));
-    let reflection_linear = dot(object.reflection_lighting_sh1, vec4<f32>(normal, 1.0));
-    let reflection_quadratic = dot(object.reflection_lighting_sh2, quadratic);
-    let reflection_scale = fma(object.reflection_lighting_sh0.w, normal.z * normal.z,
-        reflection_quadratic + reflection_linear);
-    output.reflection_correction = vec3<f32>(1.0) / max(
-        reflection_scale * object.reflection_lighting_sh0.xyz,
-        vec3<f32>(0.10000000149011612),
-    );
+    output.reflection_correction = probe_correction(output.normal_fog.xyz, object);
     return output;
 }
 
@@ -119,10 +61,8 @@ fn native_world_plain_mapped_normal(
     input: NativeWorldVaryings,
     normal_sample: vec2<f32>,
 ) -> vec3<f32> {
-    let slopes = fma(normal_sample, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
-    let mapped_normal = fma(vec3<f32>(slopes.y), input.bitangent,
-        fma(vec3<f32>(slopes.x), input.tangent, input.normal_fog.xyz));
-    return inverseSqrt(dot(mapped_normal, mapped_normal)) * mapped_normal;
+    let slopes = normal_slope(normal_sample);
+    return slope_normal(slopes, input.normal_fog.xyz, input.tangent, input.bitangent);
 }
 
 fn native_world_diffuse_fragment(
@@ -136,34 +76,21 @@ fn native_world_diffuse_fragment(
 ) -> vec4<f32> {
     let normal_sample = sample_material(scene.texture_mip_scale, normal_map, normal_sampler, input.uv_lightmap.xy);
     let normal = native_world_plain_mapped_normal(input, normal_sample.rg);
-    let lm_uv = input.uv_lightmap.zw;
-    let other_uv = fma(lm_uv.xyxy, vec4<f32>(1.0, 0.3333333432674408, 1.0, 0.3333333432674408),
-        vec4<f32>(0.0, 0.3333333432674408, 0.0, 0.6666666865348816));
-    let direction_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.zw);
-    capture_primary_visibility(direction_sample.a);
-    let directional_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.xy);
-    let light_direction = fma(direction_sample.rgb, vec3<f32>(2.0), vec3<f32>(-1.0));
-    let cosine = clamp(dot(light_direction, normal), 0.0, 1.0);
-    let directional = (1.0 / (directional_sample.a + 9.999999974752427e-07)) * directional_sample.rgb;
-    let directed_light = cosine * directional;
-    let ambient_uv = lm_uv * vec2<f32>(1.0, 0.3333333432674408);
-    let ambient_sample = textureSample(lightmap_secondary, lightmap_sampler, ambient_uv);
-    let ambient_reciprocal_alpha = 1.0 / (ambient_sample.a + 9.999999974752427e-07);
-    let light = fma(ambient_sample.rgb, vec3<f32>(ambient_reciprocal_alpha), directed_light);
     let colored = color_sample.rgb * input.color.rgb;
     let diffuse = colored * colored;
-    capture_diffuse(normal, diffuse);
+    let lit = world_lighting(input.uv_lightmap.zw, input.normal_fog.xyz, input.reflection_correction,
+        normal, diffuse, vec3<f32>(0.0), lightmap_secondary, lightmap_sampler);
     if blended {
         let fog_color = opacity * input.fog_color;
-        let fog_delta = fma(light * diffuse, vec3<f32>(opacity), -fog_color);
+        let fog_delta = fma(lit, vec3<f32>(opacity), -fog_color);
         let fogged = fma(vec3<f32>(input.normal_fog.w), fog_delta, fog_color);
         return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), sqrt(opacity));
     }
-    var fog_delta = fma(diffuse, light, -input.fog_color);
+    var fog_delta = lit - input.fog_color;
     @if(!HYBRID) {
         if scene.omni_lights.enabled.x != 0.0 {
             let omni = native_omni_diffuse(scene.omni_lights, input.eye_to_vertex, normal);
-            fog_delta = fma(diffuse, omni, diffuse * light) - input.fog_color;
+            fog_delta += diffuse * omni;
         }
     }
     let fogged = fma(vec3<f32>(input.normal_fog.w), fog_delta, input.fog_color);
@@ -176,22 +103,8 @@ fn native_world_plain_specular_reflection(
     specular_sample: vec4<f32>,
     reflection_probe: texture_cube<f32>, reflection_sampler: sampler,
 ) -> vec3<f32> {
-    let incident = inverseSqrt(dot(eye_to_vertex, eye_to_vertex)) * eye_to_vertex;
-    let reflection_direction = fma(normal, vec3<f32>(-2.0 * dot(incident, normal)), incident);
-    let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
-    let gloss = specular_sample.a;
-    capture_gloss(gloss);
-    let sample = textureSampleLevel(reflection_probe, reflection_sampler, reflection_direction, fma(-4.0, gloss, 4.0));
-    let probe = (1.0 / (sample.a + 9.999999974752427e-07)) * sample.rgb;
-    let coefficients = fma(vec4<f32>(gloss),
-        vec4<f32>(1.0416667461395264, 0.4749999940395355, 0.018229199573397636, 0.25),
-        vec4<f32>(0.0, 0.0, -0.015625, 0.75));
-    let specular = specular_sample.rgb * specular_sample.rgb;
-    capture_reflectance(specular);
-    let response_a = fma(coefficients.x, min(fresnel, coefficients.y), coefficients.z);
-    let factor = clamp(fma(specular, vec3<f32>(coefficients.w - response_a), vec3<f32>(response_a)),
-        vec3<f32>(0.0), vec3<f32>(1.0));
-    return probe * factor;
+    return surface_probe(eye_to_vertex, normal, specular_sample.a, specular_sample.rgb * specular_sample.rgb,
+        reflection_probe, reflection_sampler);
 }
 
 fn native_world_plain_specular_lighting(
@@ -204,25 +117,9 @@ fn native_world_plain_specular_lighting(
     blended: bool,
     opacity: f32,
 ) -> vec4<f32> {
-    let lm_uv = input.uv_lightmap.zw;
-    let ambient_uv = lm_uv * vec2<f32>(1.0, 0.3333333432674408);
-    let ambient_sample = textureSample(lightmap_secondary, lightmap_sampler, ambient_uv);
-    let ambient = (1.0 / (ambient_sample.a + 9.999999974752427e-07)) * ambient_sample.rgb;
-    let other_uv = fma(lm_uv.xyxy, vec4<f32>(1.0, 0.3333333432674408, 1.0, 0.3333333432674408),
-        vec4<f32>(0.0, 0.3333333432674408, 0.0, 0.6666666865348816));
-    let directional_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.xy);
-    let direction_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.zw);
-    capture_primary_visibility(direction_sample.a);
-    let light_direction = fma(direction_sample.rgb, vec3<f32>(2.0), vec3<f32>(-1.0));
-    let directional = (1.0 / (directional_sample.a + 9.999999974752427e-07)) * directional_sample.rgb;
-    let diffuse_light = fma(directional, vec3<f32>(clamp(dot(light_direction, normal), 0.0, 1.0)), ambient);
-    let reflection_light = fma(directional, vec3<f32>(clamp(dot(light_direction, input.normal_fog.xyz), 0.0, 1.0)), ambient)
-        * input.reflection_correction;
-    let reflection = reflected * reflection_light;
     let colored = color_sample.rgb * input.color.rgb;
-    let diffuse = colored * colored;
-    capture_diffuse(normal, diffuse);
-    let lit = fma(diffuse, diffuse_light, reflection);
+    let lit = world_lighting(input.uv_lightmap.zw, input.normal_fog.xyz, input.reflection_correction,
+        normal, colored * colored, reflected, lightmap_secondary, lightmap_sampler);
     if blended {
         let fog_color = opacity * input.fog_color;
         let fog_delta = fma(lit, vec3<f32>(opacity), -fog_color);
@@ -262,7 +159,7 @@ fn native_world_geometric_specular_fragment(
     reflection_probe: texture_cube<f32>, reflection_sampler: sampler,
     blended: bool,
 ) -> vec4<f32> {
-    let normal = inverseSqrt(dot(input.normal_fog.xyz, input.normal_fog.xyz)) * input.normal_fog.xyz;
+    let normal = unit_direction(input.normal_fog.xyz);
     let specular = sample_material(scene.texture_mip_scale, specular_map, specular_sampler, input.uv_lightmap.xy);
     let reflected = native_world_plain_specular_reflection(input.eye_to_vertex, normal,
         specular, reflection_probe, reflection_sampler);
@@ -277,17 +174,9 @@ fn native_world_geometric_gloss_fragment(
     lightmap_secondary: texture_2d<f32>, lightmap_sampler: sampler,
     reflection_probe: texture_cube<f32>, reflection_sampler: sampler,
 ) -> vec4<f32> {
-    let incident = inverseSqrt(dot(input.eye_to_vertex, input.eye_to_vertex)) * input.eye_to_vertex;
-    let normal = inverseSqrt(dot(input.normal_fog.xyz, input.normal_fog.xyz)) * input.normal_fog.xyz;
-    let direction = fma(normal, vec3<f32>(-2.0 * dot(incident, normal)), incident);
-    let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
+    let normal = normalize(input.normal_fog.xyz);
     let color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
-    let gloss = color.a;
-    capture_gloss(gloss);
-    let probe_sample = textureSampleLevel(reflection_probe, reflection_sampler, direction, fma(-4.0, gloss, 4.0));
-    let probe = (1.0 / (probe_sample.a + 9.999999974752427e-07)) * probe_sample.rgb;
-    let strength = fma(gloss, min(fresnel, gloss * 0.4749999940395355),
-        fma(gloss, 0.027499999850988388, 0.014999999664723873));
-    return native_world_plain_specular_lighting(input, scene, normal, strength * probe,
+    let reflected = gloss_probe(input.eye_to_vertex, normal, color.a, reflection_probe, reflection_sampler);
+    return native_world_plain_specular_lighting(input, scene, normal, reflected,
         color, lightmap_secondary, lightmap_sampler, false, 1.0);
 }

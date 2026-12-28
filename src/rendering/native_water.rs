@@ -460,7 +460,8 @@ pub struct WaterScene {
     pub(crate) world: NativeWorldScene,
     game_time: Vec4,
     z_near: Vec4,
-    render_target_size: Vec4,
+    // Active viewport extent and inverse full attachment extent.
+    pub(super) render_target_size: Vec4,
 }
 
 #[derive(Component)]

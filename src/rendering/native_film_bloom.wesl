@@ -10,44 +10,51 @@ struct BloomConstants {
 @group(0) @binding(3) var low_image: texture_2d<f32>;
 struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }
 
-// D3D saturate maps NaN to zero.
-fn source_saturate(value: vec4<f32>) -> vec4<f32> {
-    return select(clamp(value, vec4<f32>(0.0), vec4<f32>(1.0)), vec4<f32>(0.0), value != value);
-}
-fn four_taps(uv: vec2<f32>, offset: vec2<f32>) -> vec4<f32> {
+// Average radiance, not the square-root encoded scene. A small bright
+// emitter should survive downsampling even when only one tap sees it.
+fn downsample_light(uv: vec2<f32>, offset: vec2<f32>, decode: bool) -> vec4<f32> {
     let a = textureSample(source_image, linear_clamp, uv - offset);
     let b = textureSample(source_image, linear_clamp, uv + vec2<f32>(offset.x, -offset.y));
     let c = textureSample(source_image, linear_clamp, uv + vec2<f32>(-offset.x, offset.y));
     let d = textureSample(source_image, linear_clamp, uv + offset);
-    return ((a + b) + c) + d;
+    // The scene's 4x exposure cancels the 1/4 box weight.
+    if decode { return a * a + b * b + c * c + d * d; }
+    return (a + b + c + d) * 0.25;
 }
+
 @fragment fn downsample(input: Input) -> @location(0) vec4<f32> {
-    let encoded = four_taps(input.uv, controls.step.xy).rgb * 0.25;
-    let linear = (encoded * encoded) * 4.0;
-    let y = dot(linear, vec3<f32>(0.21258544921875, 0.7151947021484375, 0.0722198486328125));
+    let linear = downsample_light(input.uv, controls.step.xy, true).rgb;
+    let y = dot(linear, vec3<f32>(0.2126, 0.7152, 0.0722));
     let t = controls.thresholds;
-    let reciprocal = vec4<f32>(1.0) / (t.zzzw - t.xxxy);
-    let ramp = source_saturate((vec4<f32>(y) - t.xxxy) * reciprocal);
-    let eased = (ramp * ramp) * fma(ramp.zzzw, vec4<f32>(-2.0), vec4<f32>(3.0));
-    let mapped = source_saturate(fma(vec4<f32>(linear, y) * eased, controls.input_scale, controls.input_bias));
-    return fma(exp2(log2(mapped) * controls.gamma), controls.output_scale, controls.output_bias);
+    // A zero-width knee is a hard threshold. Avoid 0/0 on black frames.
+    let width = max(t.zw - t.xy, vec2<f32>(1e-6));
+    let ramp = smoothstep(vec2<f32>(0.0), width, vec2<f32>(y) - t.xy);
+    let mapped = saturate(fma(vec4<f32>(linear, y) * ramp.xxxy, controls.input_scale, controls.input_bias));
+    return fma(pow(mapped, controls.gamma), controls.output_scale, controls.output_bias);
 }
+
 @fragment fn convolution(input: Input) -> @location(0) vec4<f32> {
-    return four_taps(input.uv, controls.step.xy * 0.75) * 0.25;
+    return downsample_light(input.uv, controls.step.xy * 0.75, false);
 }
-fn blur(uv: vec2<f32>, axis: vec2<f32>, perpendicular: vec2<f32>) -> vec4<f32> {
-    let center = uv + perpendicular * 0.5;
-    var result = textureSample(source_image, linear_clamp, center + axis * -2.299999952316284) * 0.234375;
-    result = fma(textureSample(source_image, linear_clamp, center + axis * -4.099999904632568), vec4<f32>(0.01953125), result);
-    result = fma(textureSample(source_image, linear_clamp, center + axis * -0.5), vec4<f32>(0.4921875), result);
-    result = fma(textureSample(source_image, linear_clamp, center + axis * 1.2999999523162842), vec4<f32>(0.234375), result);
-    return fma(textureSample(source_image, linear_clamp, center + axis * 3.0999999046325684), vec4<f32>(0.01953125), result);
+
+// Nine-tap binomial kernel folded into five bilinear reads. Both axes
+// are centered on the output pixel, with weights summing to one.
+fn blur(uv: vec2<f32>, axis: vec2<f32>) -> vec4<f32> {
+    let inner = axis * (112.0 / 84.0);
+    let outer = axis * (28.0 / 9.0);
+    let center = textureSample(source_image, linear_clamp, uv);
+    let near = textureSample(source_image, linear_clamp, uv - inner)
+             + textureSample(source_image, linear_clamp, uv + inner);
+    let far = textureSample(source_image, linear_clamp, uv - outer)
+            + textureSample(source_image, linear_clamp, uv + outer);
+    return (center * 70.0 + near * 84.0 + far * 9.0) / 256.0;
 }
+
 @fragment fn blur_y(input: Input) -> @location(0) vec4<f32> {
-    return blur(input.uv, vec2<f32>(0.0, controls.step.y), vec2<f32>(controls.step.x, 0.0));
+    return blur(input.uv, vec2<f32>(0.0, controls.step.y));
 }
 @fragment fn blur_x(input: Input) -> @location(0) vec4<f32> {
-    return blur(input.uv, vec2<f32>(controls.step.x, 0.0), vec2<f32>(0.0, controls.step.y));
+    return blur(input.uv, vec2<f32>(controls.step.x, 0.0));
 }
 @fragment fn combine(input: Input) -> @location(0) vec4<f32> {
     let low = textureSample(low_image, linear_clamp, input.uv);

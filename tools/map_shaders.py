@@ -24,6 +24,8 @@ def common_source():
     # Keep the exported shaders self-contained. Standalone and editor use
     # different Bevy asset sources, while these uniform contracts are identical.
     gbuffer = (RENDERING / "native_gbuffer.wesl").read_text(encoding="utf-8")
+    gbuffer = gbuffer.replace("import package::rendering::native_brdf::direct_specular;",
+                              source("native_brdf", "direct_specular"))
     projector = "import package::rendering::native_projector::{native_projector, projected_light};"
     if projector in gbuffer:
         gbuffer = gbuffer.replace(projector, (RENDERING / "native_projector.wesl").read_text(encoding="utf-8"))
@@ -278,7 +280,7 @@ class MapPort(dxbc.Port):
             expression = expression.replace("textureSample(", f"sample_material({self.scene}.texture_mip_scale, ", 1)
         if "textureSampleLevel(reflection_probe," in expression:
             level = expression.rsplit(", ", 1)[1][:-1]
-            self.lines.append(f"    capture_gloss(1.0 - ({level}) * 0.25);")
+            expression = expression.rsplit(", ", 1)[0] + f", probe_mip(surface_normal, {level}))"
         before = self.temp
         guide = None
         opcode, args = self.instruction
@@ -495,8 +497,12 @@ def module(family, records, technique, model, header):
         header += "    @location(13) primary: vec4<f32>,\n"
         if model:
             header += "    @location(14) visibility: f32,\n"
-    header += """    @location(12) geometric_normal: vec3<f32>,
-}
+    # The translated pixel program supplies its own normal when present.
+    # Only the remaining techniques need an extra vertex transform and varying.
+    geometric = "normal" not in ps.captured
+    if geometric:
+        header += "    @location(12) geometric_normal: vec3<f32>,\n"
+    header += """}
 @vertex fn vertex(input: SourceVertex) -> SourceVaryings {
 """
     vert += f"\n    var result: SourceVaryings;\n    result.position = o{vs.output_builtin};\n"
@@ -506,16 +512,21 @@ def module(family, records, technique, model, header):
         vert += f"    result.primary = vec4<f32>(primary_vertex, {vs.primary_fog});\n"
         if model:
             vert += f"    result.visibility = {vs.primary_visibility};\n"
-    vert += """    let decoded = select(2.0 * input.normal.xyz, 2.0 * input.normal.xyz - vec3<f32>(2.0),
+    if geometric:
+        vert += """    let decoded = select(2.0 * input.normal.xyz, 2.0 * input.normal.xyz - vec3<f32>(2.0),
         input.normal.xyz >= vec3<f32>(0.5));
     result.geometric_normal = vec3<f32>(dot(decoded, object.world_rows[0].xyz),
         dot(decoded, object.world_rows[1].xyz), dot(decoded, object.world_rows[2].xyz));
-    return result;
+"""
+    vert += """    return result;
 }
 @fragment fn fragment(input: SourceVaryings) -> NativeOutput {
     var surface_diffuse = vec3<f32>(0.0);
-    var surface_normal = normalize(input.geometric_normal);
 """
+    if geometric:
+        vert += "    let surface_normal = input.geometric_normal;\n"
+    else:
+        vert += "    var surface_normal: vec3<f32>;\n"
     pixel += """
     if material.alpha_test.x == 1.0 && !(o0.a > 0.0) { discard; }
     if material.alpha_test.x == 128.0 && o0.a < 0.501960813999176 { discard; }
