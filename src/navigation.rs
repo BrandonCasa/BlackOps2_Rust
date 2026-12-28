@@ -973,6 +973,38 @@ impl Navigation {
     }
 }
 #[test]
+fn walking_routes_respect_directed_links_and_authored_costs() {
+    let mut nav = Navigation::default();
+    let access = ZoneAccess::default();
+    let [start, turn, end] = [Vec3::ZERO, Vec3::Z * 4., Vec3::X * 3.];
+    for point in [start, turn, end] {
+        nav.nodes.push(Node {
+            point,
+            zone: ZoneId("zone.unassigned".into()),
+            native: None,
+            exterior: false,
+        });
+    }
+    let edge = |to, cost| Edge {
+        to,
+        cost,
+        same_zone: true,
+        traversal: Traversal::Walk,
+        chamber_blocked: false,
+        prop_blocked: false,
+        animation: None,
+        blockers: vec![],
+        native: None,
+    };
+    nav.edges = vec![vec![edge(2, 10.), edge(1, 4.)], vec![edge(2, 5.)], vec![]];
+    assert!(nav.direct_allowed(start, end, &access));
+    assert!(!nav.direct_allowed(end, start, &access));
+    assert_eq!(nav.destination(start, end, &access), turn);
+    assert_eq!(nav.destination(turn, end, &access), end);
+    assert_eq!(nav.route(2, 0, start, &access, false), (end, true));
+}
+
+#[test]
 fn a_leaper_only_return_jump_does_not_open_the_hallway_to_walkers() {
     let mut nav = Navigation::default();
     let mut access = ZoneAccess::default();
