@@ -101,20 +101,33 @@ def _join(address, name):
     return ["--join", address, "--headless", "--name", name]
 
 
-def _deny_wrong_password(exe, address, log_dir):
-    home = log_dir / "denied"
+def _expect_rejection(exe, address, log_dir, reason, *, wrong_password=False):
+    home = log_dir / ("wrong-password" if wrong_password else "full")
     home.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, LOCALAPPDATA=str(home.resolve()))
-    env.pop("ORIGINS_MP_BRP_PORT", None)
-    env[PASSWORD] = secrets.token_urlsafe(24)
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("ORIGINS_MP_", "ORIGINS_VALIDATOR_", "ORIGINS_MATCH_"))}
+    env["LOCALAPPDATA"] = str(home.resolve())
+    if wrong_password:
+        env[PASSWORD] = secrets.token_urlsafe(24)
     attempt = subprocess.run(
         [str(exe.resolve()), *_join(address, "Denied")], env=env,
         cwd=Path(__file__).resolve().parents[2], timeout=20, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    assert attempt.returncode != 0 and b"Incorrect lobby password" in attempt.stdout, (
-        "The process did not report the expected password rejection"
-    )
+    assert attempt.returncode != 0 and reason.encode() in attempt.stdout, reason
+    if wrong_password:
+        assert env[PASSWORD].encode() not in attempt.stdout
+
+
+def _face(server, observer, client, slot, yaw):
+    client.control(slot, yaw=yaw)
+
+    def turned(state):
+        actor = _player(state, slot)
+        return actor is not None and abs(actor["yaw"] - yaw) < .01
+
+    server.wait(turned)
+    observer.wait(turned)
 
 
 def test_network(exe: Path, log_dir: Path):
@@ -122,6 +135,7 @@ def test_network(exe: Path, log_dir: Path):
 
     dedicated = ["--dedicated", "mp", "--map", "mp_nuketown_2020", "--bots", "0",
                  "--mode", "tdm", "--bind", f"{HOST}:0"]
+    dedicated.extend(["--capacity", "2"])
     public = {PASSWORD: ""}
     with Game(exe, [*dedicated, "--public"], log_dir, name="public", env=public) as server:
         session = server.wait(lambda s: s["ready"] and s["server"])["server"]
@@ -135,22 +149,38 @@ def test_network(exe: Path, log_dir: Path):
                 b = _joined(second, "Bravo")
                 assert (a, b) == (0, 1)
                 assert _advertisement(address)["players"] == 2
+                _face(server, second, first, a, 1.125)
+                _expect_rejection(exe, address, log_dir, "The lobby is full")
+                _face(server, second, first, a, -.75)
+                assert server.state()["server"]["players"] == 2
                 _combat(server, first, second, a, b)
             server.wait(lambda s: s["server"]["players"] == 1 and not _player(s, b))
             first.wait(lambda s: not _player(s, b))
+            with socket.create_connection((HOST, int(address.rsplit(":", 1)[1])), timeout=3):
+                # A client that is still completing admission has no slot.
+                _face(server, first, first, a, 1.5)
+                assert _advertisement(address)["players"] == 1
             with Game(exe, _join(address, "Charlie"), log_dir, name="charlie", env=public) as third:
                 assert _joined(third, "Charlie") == b
                 updated = first.wait(lambda s: _player(s, b) and _player(s, b)["name"] == "Charlie")
                 assert updated["rules"]["players"][str(b)]["deaths"] == 0
+                assert updated["rules"]["players"][str(a)]["kills"] == 1
+                _face(server, first, third, b, 2.125)
+                third.release(b)
+                first.release(a)
         server.wait(lambda s: s["server"]["players"] == 0 and not s["players"])
 
     private = {PASSWORD: secrets.token_urlsafe(24)}
     with Game(exe, dedicated, log_dir, name="private", env=private) as server:
         address = server.wait(lambda s: s["ready"] and s["server"])["server"]["addr"]
         assert _advertisement(address) is None
-        _deny_wrong_password(exe, address, log_dir)
+        _expect_rejection(exe, address, log_dir, "Incorrect lobby password", wrong_password=True)
         assert server.state()["server"]["players"] == 0
         with Game(exe, _join(address, "Friend"), log_dir, name="friend", env=private) as client:
             assert _joined(client, "Friend") == 0
             server.wait(lambda s: s["server"]["players"] == 1)
-    return {"clients": 2, "melee_kills": 1, "slot_reused": b, "private_join": True}
+            server.stop()
+            closed = client.wait(lambda s: s["client"]["error"] is not None)["client"]
+            assert closed["slot"] is None and closed["lobby"] is None
+    return {"clients": 2, "melee_kills": 1, "slot_reused": b, "private_join": True,
+            "full_rejected": True, "password_rejected": True, "server_stop_detected": True}
