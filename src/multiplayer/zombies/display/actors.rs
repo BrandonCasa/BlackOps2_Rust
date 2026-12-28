@@ -35,6 +35,8 @@ pub(super) fn install(app: &mut App) {
 enum Pose {
     #[default]
     Idle,
+    Pistol,
+    PistolAim,
     Walk,
     Run,
     Attack,
@@ -228,7 +230,15 @@ fn spawn(
     }
 }
 
-fn human_pose(s: &Survivor, life: &Vitality) -> Pose {
+fn alert_pose(class: Option<&str>, ads: f32) -> Pose {
+    match class {
+        Some("pistol") if ads > 0.2 => Pose::PistolAim,
+        Some("pistol") => Pose::Pistol,
+        _ => Pose::Idle,
+    }
+}
+
+fn human_pose(s: &Survivor, life: &Vitality, game: &GameDefinition) -> Pose {
     let moving = s.player.velocity.xz().length_squared() > 0.04;
     match life.state() {
         LifeState::Standing if s.player.prone => {
@@ -247,7 +257,12 @@ fn human_pose(s: &Survivor, life: &Vitality) -> Pose {
         }
         LifeState::Standing if s.inventory.signal == WeaponSignal::Melee => Pose::Attack,
         LifeState::Standing if moving => Pose::Run,
-        LifeState::Standing => Pose::Idle,
+        LifeState::Standing => alert_pose(
+            s.inventory
+                .definition(&game.content.weapons)
+                .and_then(|weapon| weapon.mechanics.weapon_class.as_deref()),
+            s.inventory.ads,
+        ),
         LifeState::Downed => Pose::Down,
         _ => Pose::Dead,
     }
@@ -255,6 +270,7 @@ fn human_pose(s: &Survivor, life: &Vitality) -> Pose {
 
 fn move_models(
     time: Res<Time>,
+    game: Res<GameDefinition>,
     sources: Query<(&Transform, &Vitality, Option<&Survivor>, Option<&Walker>), Without<Actor>>,
     mut actors: Query<(&mut Actor, &mut Transform)>,
 ) {
@@ -268,7 +284,7 @@ fn move_models(
         let mut feet = actor.position;
         if let Some(s) = player {
             feet.y -= s.player.height * 0.5;
-            actor.set_pose(human_pose(s, life), dt, 0.);
+            actor.set_pose(human_pose(s, life, &game), dt, 0.);
         } else if let Some(walker) = walker {
             let next = if walker.attack > 0.35 {
                 Pose::Attack
@@ -320,6 +336,13 @@ pub(super) fn ready(world: &mut World) -> std::collections::HashSet<Entity> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_sidearms_switch_from_ready_to_aiming_with_the_weapon() {
+        assert_eq!(alert_pose(Some("pistol"), 0.), Pose::Pistol);
+        assert_eq!(alert_pose(Some("pistol"), 1.), Pose::PistolAim);
+        assert_eq!(alert_pose(Some("rifle"), 1.), Pose::Idle);
+    }
 
     #[test]
     fn remote_idle_frames_do_not_interrupt_a_twenty_hertz_walk() {

@@ -13,8 +13,10 @@ pub(super) struct Cast {
     shared: BTreeMap<String, String>,
 }
 
-const HUMAN_CLIPS: [(Pose, &str); 9] = [
-    (Pose::Idle, "pb_hold_idle"),
+const HUMAN_CLIPS: [(Pose, &str); 11] = [
+    (Pose::Idle, "pb_stand_alert"),
+    (Pose::Pistol, "pb_stand_alert_pistol"),
+    (Pose::PistolAim, "pb_stand_ads_pistol"),
     (Pose::Run, "pb_combatrun_forward_loop"),
     (Pose::Attack, "p_knife_stand_pistol"),
     (Pose::Crouch, "pb_crouch_alert_pistol"),
