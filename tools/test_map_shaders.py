@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import track_map_shaders as tracking
+from map_shaders import materials
 
 
 class ShaderCatalog(unittest.TestCase):
@@ -56,6 +57,20 @@ class ShaderCatalog(unittest.TestCase):
         tracking.refresh(self.library, self.reports)
         for level in tracking.LEVELS:
             self.assertEqual((self.sources / level / "lit.wesl").read_text(), f"// {level}\n")
+
+    def test_bsp_models_and_effects_supply_shader_families(self):
+        assets = self.library / "buried"
+        for name in ("floor", "stain", "cart"):
+            tracking.write(assets / f"materials/{name}.json", json.dumps({"techniqueSet": name + "_shader"}))
+        surface = {"materialFile": "materials/floor.json"}
+        tracking.write(assets / "world.json", json.dumps({"surfaces": [surface, surface]}))
+        model = {"lods": [{"surfaces": [{"materialFile": "materials/cart.json"}]}]}
+        tracking.write(assets / "model_export/cart.native_model", json.dumps(model))
+        stain = {"type": 11, "visuals": [{"decal_materials": [None, ",stain"]}]}
+        tracking.write(assets / "fx_catalog.json", json.dumps({"effects": {"smoke": {"elements": [stain]}}}))
+        self.assertEqual([(name, model) for name, _, model, _ in materials(assets)], [
+            ("floor_shader", False), ("stain_shader", False), ("cart_shader", True),
+        ])
 
 
 if __name__ == "__main__":
