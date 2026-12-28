@@ -298,6 +298,11 @@ def main():
             for zone in zones:
                 check(f"render-{zone}", lambda: local(f"render-{zone}", ["--mp", "--map", zone], capture, False))
             if DEFAULT_MAP in zones:
+                from first_person import validate as first_person
+                from arsenal_visual import validate as coated_weapon
+                args = ["--mp", "--mode", "tdm", "--map", DEFAULT_MAP, "--bots", "5"]
+                check("render-weapons", lambda: local("render-weapons", args, first_person))
+                check("render-camo", lambda: local("render-camo", args, coated_weapon))
                 check("render-ctf", lambda: local("render-ctf", ["--mp", "--mode", "ctf", "--map",
                                                        DEFAULT_MAP, "--bots", "5"], test_objective_render))
     print(f"{sum(row['passed'] for row in results.values())}/{len(results)} passed in {options.log_dir}")
