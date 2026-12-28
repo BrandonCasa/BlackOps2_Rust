@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import track_map_shaders as tracking
 import dxbc_to_wesl as dxbc
-from map_shaders import MapPort, materials, vertex_fields
+from map_shaders import MapPort, materials, module, vertex_fields
 
 
 class ShaderInputs(unittest.TestCase):
@@ -53,6 +53,22 @@ class ShaderInputs(unittest.TestCase):
         self.assertEqual(vertex.operand("cb0[126]"), "vec4<f32>(0.0)")
         with self.assertRaises(KeyError):
             vertex.operand("cb0[127]")
+
+    def translate_without_vertex_fog(self, family):
+        vs = self.inputs()
+        vs.inputs, vs.outputs, vs.output_builtin = {}, {}, 0
+        vs.captured.add("position")
+        vs.translate = lambda: "    var o0: vec4<f32>;"
+        ps = self.inputs("ps")
+        ps.translate = lambda: "    var o0: vec4<f32>;"
+        with patch("map_shaders.MapPort", side_effect=[vs, ps]), patch(
+            "map_shaders.texture_bindings", return_value=("", ["lightmapSamplerSecondary"])
+        ):
+            return module(family, {"vs": {}, "ps": {}}, "", False, "")
+
+    def test_regular_lightmap_requires_primary_fog_and_directional_coverage(self):
+        with self.assertRaisesRegex(ValueError, "Missing primary light vertex or fog"):
+            self.translate_without_vertex_fog("lit_sm_r0c0")
 
     @staticmethod
     def reflection(dest, source, scale, camera):
