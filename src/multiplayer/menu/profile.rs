@@ -1,6 +1,6 @@
 use super::{
     arsenal::Loadout,
-    network::MAX_NAME,
+    network::{MAX_NAME, valid_name},
     rules::{Profile, default_streaks, valid_streaks},
 };
 use serde::{Deserialize, Serialize};
@@ -51,16 +51,13 @@ impl PlayerFile {
         if file.selected >= file.classes.len()
             || file.classes.len() != Loadout::presets().len()
             || file.class_names.len() != file.classes.len()
-            || file.class_names.iter().any(|name| {
-                name.trim().is_empty()
-                    || name.chars().count() > MAX_CLASS_NAME
-                    || name.chars().any(char::is_control)
-            })
+            || file
+                .class_names
+                .iter()
+                .any(|name| !valid_name(name, MAX_CLASS_NAME))
             || !valid_streaks(&file.streaks)
             || !(65.0..=120.0).contains(&file.fov)
-            || file.name.trim().is_empty()
-            || file.name.chars().count() > MAX_NAME
-            || file.name.chars().any(char::is_control)
+            || !valid_name(&file.name, MAX_NAME)
         {
             return Err("Invalid multiplayer profile settings".into());
         }

@@ -82,8 +82,14 @@ fn frame(mut driver: ResMut<Driver>, mut launches: MessageReader<Launch>) {
             Launch::Disconnected(_) => json!({"type": "disconnected"}),
             Launch::Campaign => json!({"type": "campaign"}),
             Launch::Zombies(map) => json!({"type": "zombies", "map": map}),
-            Launch::ZombiesHost { lobby, .. } => json!({"type": "zombies_host", "map": lobby.map}),
-            Launch::ZombiesJoin { map, .. } => json!({"type": "zombies_join", "map": map}),
+            Launch::Multiplayer(config) if crate::maps::MapId::parse(&config.map).is_some() => {
+                let kind = if config.host.is_some() {
+                    "zombies_host"
+                } else {
+                    "zombies_join"
+                };
+                json!({"type": kind, "map": config.map})
+            }
             Launch::Multiplayer(config) => json!({
                 "type": "multiplayer", "map": config.map, "mode": config.mode, "bots": config.bots,
                 "host": config.host, "join": config.connect.is_some(), "loadout": config.loadout,

@@ -92,10 +92,7 @@ impl MatchConfig {
         if self.connect.is_some() && self.host.is_some() {
             return Err("Choose either host or join".into());
         }
-        if self.name.trim().is_empty()
-            || self.name.chars().count() > network::MAX_NAME
-            || self.name.chars().any(char::is_control)
-        {
+        if !network::valid_name(&self.name, network::MAX_NAME) {
             return Err("Invalid player name".into());
         }
         if !(50.0..=150.0).contains(&self.fov) {
@@ -118,16 +115,6 @@ pub enum Launch {
     Disconnected(String),
     Campaign,
     Zombies(String),
-    ZombiesHost {
-        lobby: network::Lobby,
-        password: String,
-    },
-    ZombiesJoin {
-        address: SocketAddr,
-        name: String,
-        password: String,
-        map: String,
-    },
     Multiplayer(MatchConfig),
     Quit,
 }

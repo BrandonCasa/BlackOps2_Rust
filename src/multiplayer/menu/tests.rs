@@ -224,21 +224,13 @@ fn private_credentials_survive_join_but_never_enter_menu_state_or_save() {
                 .unwrap()
                 .contains("test-secret")
         );
-        match choose(&mut menu, "Join Server").unwrap() {
-            Launch::Multiplayer(config) => {
-                assert_eq!(family, "Multiplayer");
-                assert_eq!(config.connect.unwrap().port(), network::DEFAULT_PORT);
-                assert_eq!(config.password, "test-secret");
-            }
-            Launch::ZombiesJoin {
-                address, password, ..
-            } => {
-                assert_eq!(family, "Zombies");
-                assert_eq!(address.port(), network::DEFAULT_PORT);
-                assert_eq!(password, "test-secret");
-            }
-            _ => panic!(),
-        }
+        let Some(Launch::Multiplayer(config)) = choose(&mut menu, "Join Server") else {
+            panic!()
+        };
+        assert_eq!(config.connect.unwrap().port(), network::DEFAULT_PORT);
+        assert_eq!(config.password, "test-secret");
+        assert_eq!(config.map, menu.lobby.map_id());
+        assert_eq!(config.bots, 0);
         press(&mut menu, MenuCommand::Back);
         assert!(menu.lobby.password.is_empty());
         press(&mut menu, MenuCommand::Back);

@@ -482,11 +482,15 @@ impl Menu {
     fn config(&self) -> MatchConfig {
         MatchConfig {
             asset_root: self.lobby.root.clone(),
-            map: maps()[self.lobby.map].id.into(),
+            map: self.lobby.map_id().into(),
             mode: self.lobby.mode,
             settings: self.lobby.settings,
             name: self.player.name.clone(),
-            bots: self.lobby.bots,
+            bots: if self.lobby.zombies {
+                0
+            } else {
+                self.lobby.bots
+            },
             loadout: self.player.current().clone(),
             streaks: self.player.streaks.clone(),
             fov: self.player.fov,
@@ -534,22 +538,19 @@ impl Menu {
         } else {
             String::new()
         };
-        if self.lobby.zombies {
-            let map = match listing {
-                Some(entry) => MapId::parse(&entry.lobby.map).ok_or("Unknown Zombies map.")?,
-                None => self.lobby.zombie,
-            };
-            return Ok(Launch::ZombiesJoin {
-                address,
-                name: self.player.name.clone(),
-                password,
-                map: map.key().to_owned(),
-            });
-        }
         let mut config = self.config();
         config.bots = 0;
         config.password = password;
         config.connect = Some(address);
+        if self.lobby.zombies {
+            if let Some(entry) = listing {
+                config.map = MapId::parse(&entry.lobby.map)
+                    .ok_or("Unknown Zombies map.")?
+                    .key()
+                    .to_owned();
+            }
+            return Ok(Launch::Multiplayer(config));
+        }
         if let Some(entry) = listing {
             config.map = entry.lobby.map.clone();
             config.mode = Mode::parse(&entry.lobby.mode).ok_or("Unsupported game mode.")?;
@@ -644,10 +645,11 @@ impl Menu {
                     ));
                 }
                 return Ok(Some(if matches!(action, HostZombies) {
-                    Launch::ZombiesHost {
-                        lobby: self.host(),
+                    Launch::Multiplayer(MatchConfig {
+                        host: Some(self.host()),
                         password: self.lobby.password.clone(),
-                    }
+                        ..self.config()
+                    })
                 } else {
                     Launch::Zombies(id.key().to_owned())
                 }));

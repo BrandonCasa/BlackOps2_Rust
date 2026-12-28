@@ -49,7 +49,7 @@ fn pump(server: Option<ResMut<Server>>, client: Option<ResMut<Client>>) {
     }
 }
 
-fn valid_name(name: &str, limit: usize) -> bool {
+pub(super) fn valid_name(name: &str, limit: usize) -> bool {
     !name.trim().is_empty() && name.chars().count() <= limit && !name.chars().any(char::is_control)
 }
 

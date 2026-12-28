@@ -39,7 +39,7 @@ pub fn run(args: Vec<OsString>) -> Result<AppExit, String> {
     } else {
         options.selection
     };
-    let app = prepare(&root, launch, options.headless, options.bind);
+    let app = prepare(&root, launch, options.headless);
     let mut app = match app {
         Ok(app) => app,
         Err(reason) if from_menu => menu_app(&root, Some(reason)),
@@ -140,7 +140,6 @@ fn asset_root() -> Result<PathBuf, String> {
 struct Options {
     root: PathBuf,
     headless: bool,
-    bind: Option<SocketAddr>,
     selection: Launch,
 }
 
@@ -154,7 +153,6 @@ impl Options {
         let mut public = false;
         let mut zombies = false;
         let mut map = None;
-        let mut bind = None;
         let mut bots = None;
         let mut capacity = None;
         let mut match_selected = false;
@@ -209,7 +207,7 @@ impl Options {
                     capacity = Some(value()?.parse::<u8>().map_err(|_| "Invalid lobby size")?)
                 }
                 "--bind" => {
-                    bind = Some(
+                    config.bind = Some(
                         value()?
                             .parse::<SocketAddr>()
                             .map_err(|_| "Invalid server address")?,
@@ -232,7 +230,7 @@ impl Options {
         if host && config.connect.is_some() {
             return Err("Cannot join a game while hosting".into());
         }
-        if !host && (bind.is_some() || public || capacity.is_some()) {
+        if !host && (config.bind.is_some() || public || capacity.is_some()) {
             return Err("Use --host or --dedicated to configure a server".into());
         }
         let root = match root {
@@ -249,12 +247,10 @@ impl Options {
             return Ok(Self {
                 root,
                 headless,
-                bind,
                 selection: Launch::Menu,
             });
         }
         config.asset_root = root.clone();
-        config.bind = bind;
         config.password = env::var("ORIGINS_MATCH_PASSWORD").unwrap_or_default();
         if let Some(name) = map {
             if let Some(id) = MapId::parse(&name) {
@@ -316,29 +312,15 @@ impl Options {
                 bots: config.bots,
             });
         }
-        let selection = if zombies && host {
-            Launch::ZombiesHost {
-                lobby: config.host.take().unwrap(),
-                password: config.password,
-            }
-        } else {
-            Launch::Multiplayer(config)
-        };
         Ok(Self {
             root,
             headless,
-            bind,
-            selection,
+            selection: Launch::Multiplayer(config),
         })
     }
 }
 
-fn prepare(
-    root: &Path,
-    launch: Launch,
-    headless: bool,
-    bind: Option<SocketAddr>,
-) -> Result<App, String> {
+fn prepare(root: &Path, launch: Launch, headless: bool) -> Result<App, String> {
     let mut config = match launch {
         Launch::Menu => return Ok(menu_app(root, None)),
         Launch::Disconnected(reason) => return Ok(menu_app(root, Some(reason))),
@@ -364,27 +346,6 @@ fn prepare(
             );
             return Ok(app);
         }
-        Launch::ZombiesHost { lobby, password } => MatchConfig {
-            map: lobby.map.clone(),
-            bots: 0,
-            host: Some(lobby),
-            password,
-            bind,
-            ..default()
-        },
-        Launch::ZombiesJoin {
-            address,
-            name,
-            password,
-            map,
-        } => MatchConfig {
-            map,
-            name,
-            password,
-            connect: Some(address),
-            bots: 0,
-            ..default()
-        },
         Launch::Multiplayer(config) => config,
         Launch::Quit | Launch::Campaign => return Err("Invalid session type".into()),
     };
@@ -600,12 +561,25 @@ mod tests {
     }
 
     #[test]
+    fn survival_host_keeps_the_selected_player_and_interface() {
+        let options = parse("--host --map origins --name Sam --bind 127.0.0.1:49761").unwrap();
+        let Launch::Multiplayer(config) = options.selection else {
+            panic!()
+        };
+        assert!(!options.headless);
+        assert_eq!(config.name, "Sam");
+        assert_eq!(config.bind, Some("127.0.0.1:49761".parse().unwrap()));
+        assert!(config.host.unwrap().zombies);
+    }
+
+    #[test]
     fn survival_sessions_are_limited_to_their_own_maps() {
         for map in MapId::ALL {
             let options = parse(&format!("--dedicated zombies --map {}", map.zone())).unwrap();
-            let Launch::ZombiesHost { lobby, .. } = options.selection else {
+            let Launch::Multiplayer(config) = options.selection else {
                 panic!()
             };
+            let lobby = config.host.unwrap();
             assert!(options.headless);
             assert!(lobby.zombies);
             assert_eq!(lobby.map, map.key());
