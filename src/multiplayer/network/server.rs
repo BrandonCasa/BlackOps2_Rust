@@ -14,6 +14,7 @@ use std::{
     collections::VecDeque,
     io,
     net::{SocketAddr, TcpListener, TcpStream},
+    time::Instant,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,6 +29,7 @@ struct Peer {
     challenge: Challenge,
     slot: Option<u8>,
     received_input: bool,
+    closing: Option<Instant>,
     queued: u8,
 }
 
@@ -45,6 +47,7 @@ impl Peer {
             challenge,
             slot: None,
             received_input: false,
+            closing: None,
             queued: 0,
         })
     }
@@ -128,8 +131,7 @@ impl Server {
                     .iter()
                     .any(|event| matches!(event, Event::Joined { slot, .. } if *slot == id))
             {
-                let _ = self.peers[index].reject(Rejection::Finished);
-                self.disconnect(index);
+                self.end_pending(index);
             }
         }
     }
@@ -138,9 +140,17 @@ impl Server {
         if self.closed
             && let Some(index) = self.peers.iter().position(|peer| peer.slot == Some(slot))
         {
-            let _ = self.peers[index].reject(Rejection::Finished);
-            self.disconnect(index);
+            self.end_pending(index);
         }
+    }
+
+    fn end_pending(&mut self, index: usize) {
+        // The client may already have sent its first ping. Dropping a socket
+        // with unread data can reset it before the rejection is delivered.
+        self.release_slot(index);
+        let peer = &mut self.peers[index];
+        peer.closing = Some(Instant::now());
+        let _ = peer.reject(Rejection::Finished);
     }
 
     fn join(&mut self, index: usize, bytes: &[u8]) -> io::Result<()> {
@@ -177,7 +187,12 @@ impl Server {
     }
 
     fn disconnect(&mut self, index: usize) {
-        let Some(slot) = self.peers.swap_remove(index).slot else {
+        self.release_slot(index);
+        self.peers.swap_remove(index);
+    }
+
+    fn release_slot(&mut self, index: usize) {
+        let Some(slot) = self.peers[index].slot.take() else {
             return;
         };
         // If the simulation never observed this join, there's no player to remove.
@@ -197,11 +212,20 @@ impl Server {
 
     fn receive(&mut self, index: usize) -> io::Result<()> {
         self.peers[index].channel.flush()?;
+        if self.peers[index]
+            .closing
+            .is_some_and(|start| start.elapsed() >= HANDSHAKE_TIMEOUT)
+        {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         for _ in 0..32 {
             let peer = &mut self.peers[index];
             let Some((kind, bytes)) = peer.channel.next(MAX_INPUT)? else {
                 break;
             };
+            if peer.closing.is_some() {
+                continue;
+            }
             match (peer.slot, kind) {
                 (None, JOIN) => self.join(index, &bytes)?,
                 (Some(slot), INPUT) => {
