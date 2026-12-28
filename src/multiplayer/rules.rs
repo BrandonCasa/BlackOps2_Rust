@@ -175,6 +175,10 @@ impl MatchRules {
         self.player(id).is_some_and(|player| player.alive)
     }
 
+    pub(super) fn at_round_start(&self) -> bool {
+        self.phase == Phase::Playing && self.round_ticks == 0
+    }
+
     pub fn can_respawn(&self, id: u32) -> bool {
         let Some(player) = self.player(id) else {
             return false;

@@ -436,14 +436,14 @@ impl Occupants {
         let preferred = candidates
             .into_iter()
             .find(|&kind| level.spawns.iter().any(|s| s.kind == kind));
-        let rank = |(index, point): (usize, &Spawn)| {
-            let mut enemy_distance = 35_f32;
+        let rank = |index: usize, point: &Spawn| {
+            let mut nearest_enemy_sq = 35_f32 * 35.;
             let mut occupied = false;
             for &(other, position) in &self.positions {
-                let distance = point.position.distance_squared(position);
-                occupied |= distance < 1.1 * 1.1;
+                let distance_sq = point.position.distance_squared(position);
+                occupied |= distance_sq < 1.1 * 1.1;
                 if !mode.team_based() || team != other {
-                    enemy_distance = enemy_distance.min(distance.sqrt());
+                    nearest_enemy_sq = nearest_enemy_sq.min(distance_sq);
                 }
             }
             let noise = sample(seed.wrapping_add(index as u64)) * 2.;
@@ -452,13 +452,14 @@ impl Occupants {
             } else {
                 0.
             };
-            priority + noise + enemy_distance - if occupied { 1000. } else { 0. }
+            priority + noise + nearest_enemy_sq.sqrt() - if occupied { 1000. } else { 0. }
         };
         let (_, spawn) = level
             .spawns
             .iter()
             .enumerate()
-            .max_by(|&a, &b| rank(a).total_cmp(&rank(b)))
+            .map(|(i, point)| (rank(i, point), point))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
             .expect("validated multiplayer spawn points");
         self.reserve(team, spawn.position);
         spawn
@@ -501,10 +502,16 @@ pub(super) fn roster(
     config: Res<MatchConfig>,
     mut peers: ResMut<Peers>,
     mut rules: ResMut<MatchRules>,
-    players: Query<(Entity, &Soldier, &Player, &Transform, &Vitality)>,
+    mut players: Query<(
+        Entity,
+        &mut Soldier,
+        &Player,
+        &Transform,
+        &Vitality,
+        &mut Wounds,
+    )>,
     devices: Query<(Entity, &Device)>,
     shots: Query<(Entity, &Projectile)>,
-    mut wounds: Query<&mut Wounds>,
     mut feed: ResMut<KillFeed>,
 ) {
     if (battle.tick != 1 && !peers.changed) || rules.phase == Phase::Finished {
@@ -526,7 +533,7 @@ pub(super) fn roster(
     let bot_count = config.bots.min(capacity.saturating_sub(human_count));
     let mut occupied = Occupants::default();
     let mut existing_bots = 0;
-    for (entity, soldier, player, transform, life) in &players {
+    for (entity, soldier, player, transform, life, _) in &players {
         let bot = soldier.id >= FIRST_BOT;
         let departing = if bot {
             soldier.id >= FIRST_BOT + u32::from(bot_count)
@@ -563,7 +570,8 @@ pub(super) fn roster(
             commands.entity(entity).despawn();
         }
     }
-    for mut wound in &mut wounds {
+    for (_, mut soldier, _, _, _, mut wound) in &mut players {
+        soldier.killer.take_if(|id| !present(*id));
         wound.attackers.retain(|&(id, _)| present(id));
     }
     feed.0
@@ -646,6 +654,7 @@ pub(super) fn respawn(
     if !pending {
         return;
     }
+    let round_start = rules.at_round_start();
     let mut occupied = Occupants::default();
     for (_, soldier, player, pose, life, ..) in &players {
         if health(life) != 0 {
@@ -664,7 +673,7 @@ pub(super) fn respawn(
             soldier.id,
             soldier.name.clone(),
             choice,
-            soldier.killer.is_none(),
+            round_start,
         );
         // Holding a button through death is not a second grenade, melee or streak press.
         pawn.input.previous = input.previous;

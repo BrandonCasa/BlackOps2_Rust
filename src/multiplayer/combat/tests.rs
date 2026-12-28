@@ -134,6 +134,7 @@ fn a_loading_client_replaces_the_last_bot_only_when_ready() {
         .query_filtered::<Entity, With<super::LocalPlayer>>()
         .single(&world)
         .unwrap();
+    world.get_mut::<Soldier>(host).unwrap().killer = Some(1);
     world
         .get_mut::<Wounds>(host)
         .unwrap()
@@ -157,7 +158,29 @@ fn a_loading_client_replaces_the_last_bot_only_when_ready() {
     assert!(world.get::<Soldier>(previous).is_none());
     assert!(world.get::<Device>(own).is_some());
     assert!(world.get::<Device>(old).is_none());
+    assert_eq!(world.get::<Soldier>(host).unwrap().killer, None);
     assert!(world.get::<Wounds>(host).unwrap().attackers.is_empty());
+}
+
+#[test]
+fn a_world_death_uses_the_normal_respawn_points() {
+    use crate::multiplayer::Spawn;
+    let (mut app, [player, _]) = fixture();
+    let world = app.world_mut();
+    world.resource_mut::<Level>().spawns.push(Spawn {
+        kind: "mp_tdm_spawn_allies_start".into(),
+        position: Vec3::new(-10., 0.05, 0.),
+        yaw: 0.,
+    });
+    world.write_message(super::damage::Impact::world(player, 100));
+    app.update();
+    assert_eq!(health(app.world().get::<Vitality>(player).unwrap()), 0);
+    for _ in 0..100 {
+        app.update();
+    }
+    let world = app.world();
+    assert_eq!(health(world.get::<Vitality>(player).unwrap()), 100);
+    assert_eq!(world.get::<Transform>(player).unwrap().translation.x, 5.);
 }
 
 #[test]
