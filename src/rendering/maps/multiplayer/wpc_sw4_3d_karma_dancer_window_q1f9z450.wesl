@@ -107,7 +107,7 @@ struct SourceVaryings {
 }
 @fragment fn fragment(input: SourceVaryings) -> NativeOutput {
     var surface_diffuse = vec3<f32>(0.0);
-    var surface_normal = normalize(input.geometric_normal);
+    let surface_normal = input.geometric_normal;
     let size = vec2<f32>(textureDimensions(image_0));
     let target_size = vec4<f32>(size, vec2<f32>(1.0) / size);
     var o0: vec4<f32>;

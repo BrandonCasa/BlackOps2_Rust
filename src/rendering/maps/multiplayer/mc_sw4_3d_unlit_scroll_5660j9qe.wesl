@@ -23,7 +23,6 @@ struct SourceVaryings {
     @location(3) v3: vec4<f32>,
     @location(4) v4: vec4<f32>,
     @location(5) v5: vec4<f32>,
-    @location(12) geometric_normal: vec3<f32>,
 }
 @vertex fn vertex(input: SourceVertex) -> SourceVaryings {
     var o0: vec4<f32>;
@@ -188,15 +187,11 @@ struct SourceVaryings {
     result.v3 = o3;
     result.v4 = o4;
     result.v5 = o5;
-    let decoded = select(2.0 * input.normal.xyz, 2.0 * input.normal.xyz - vec3<f32>(2.0),
-        input.normal.xyz >= vec3<f32>(0.5));
-    result.geometric_normal = vec3<f32>(dot(decoded, object.world_rows[0].xyz),
-        dot(decoded, object.world_rows[1].xyz), dot(decoded, object.world_rows[2].xyz));
     return result;
 }
 @fragment fn fragment(input: SourceVaryings) -> NativeOutput {
     var surface_diffuse = vec3<f32>(0.0);
-    var surface_normal = normalize(input.geometric_normal);
+    var surface_normal: vec3<f32>;
     var o0: vec4<f32>;
     var r0: vec4<f32>;
     var r1: vec4<f32>;
@@ -233,8 +228,7 @@ struct SourceVaryings {
     r0 = vec4<f32>(instruction_13.x, r0.y, r0.z, r0.w);
     let instruction_14 = fma((r0).xxxx, vec4<f32>(1.0416667461395264), vec4<f32>(0.0026042000390589237));
     r0 = vec4<f32>(instruction_14.x, r0.y, r0.z, r0.w);
-    capture_gloss(1.0 - ((vec4<f32>(0.0)).x) * 0.25);
-    let instruction_15 = textureSampleLevel(reflection_probe, reflection_probe_sampler, ((r3).xyzx).xyz, (vec4<f32>(0.0)).x);
+    let instruction_15 = textureSampleLevel(reflection_probe, reflection_probe_sampler, ((r3).xyzx).xyz, probe_mip(surface_normal, (vec4<f32>(0.0)).x));
     r3 = instruction_15;
     let instruction_16 = ((r3).wwww) + (vec4<f32>(9.999999974752427e-07));
     r0 = vec4<f32>(r0.x, instruction_16.y, r0.z, r0.w);
