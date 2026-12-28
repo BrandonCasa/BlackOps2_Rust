@@ -30,9 +30,9 @@ pub(in crate::multiplayer::combat) struct Blast {
 }
 
 impl Blast {
-    pub fn new(owner: u32, center: Vec3, radius: f32, damage: [u32; 2]) -> Self {
+    pub fn new(owner: impl Into<Option<u32>>, center: Vec3, radius: f32, damage: [u32; 2]) -> Self {
         Self {
-            owner: Some(owner),
+            owner: owner.into(),
             center,
             radius,
             inner: 0.,
@@ -75,6 +75,8 @@ impl Projectile {
         Prop {
             id: entity.to_bits(),
             kind: self.kind,
+            streak: None,
+            age: self.age,
             owner: self.owner,
             position: self.position,
             direction: self.forward,
@@ -152,6 +154,10 @@ pub(in crate::multiplayer::combat) fn launch(
         "weapon.smaw_mp" | "weapon.fhj18_mp" | "weapon.usrpg_mp" => Item::Rocket,
         _ => Item::Shell,
     };
+    let mut blast = Blast::new(owner, position, m.explosion_radius, m.explosion_damage);
+    if weapon.id.0 == "weapon.m32_mp" {
+        blast.cause = KillCause::Streak;
+    }
     commands.spawn(Projectile {
         kind,
         owner,
@@ -166,7 +172,7 @@ pub(in crate::multiplayer::combat) fn launch(
             f32::INFINITY
         },
         direct: weapon.damage,
-        blast: Blast::new(owner, position, m.explosion_radius, m.explosion_damage),
+        blast,
         tuning: None,
         attached: None,
         locked,
@@ -286,7 +292,7 @@ pub(in crate::multiplayer::combat) fn projectiles(
         {
             let cause = match shot.kind {
                 Item::Axe => KillCause::Axe,
-                Item::Shell | Item::Rocket => KillCause::Explosive,
+                Item::Shell | Item::Rocket => shot.blast.cause,
                 _ => KillCause::Gun,
             };
             impacts.write(Impact::hit(

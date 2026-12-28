@@ -255,6 +255,7 @@ pub(super) fn resolve(
                 }
                 soldier.killer = attacker;
                 soldier.respawn = 1.5;
+                soldier.status.remote = None;
                 commands
                     .entity(entity)
                     .insert((Visibility::Hidden, ColliderDisabled));

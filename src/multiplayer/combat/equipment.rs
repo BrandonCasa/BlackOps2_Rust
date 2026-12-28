@@ -100,6 +100,7 @@ impl Throw {
 #[derive(Component)]
 pub(in crate::multiplayer::combat) struct Device {
     pub kind: Item,
+    pub streak: Option<super::streaks::Streak>,
     pub owner: u32,
     pub position: Vec3,
     pub forward: Vec3,
@@ -116,6 +117,7 @@ impl Device {
     pub fn new(kind: Item, owner: u32, position: Vec3, forward: Vec3, lifetime: f32) -> Self {
         Self {
             kind,
+            streak: None,
             owner,
             position,
             forward,
@@ -133,6 +135,8 @@ impl Device {
         Prop {
             id: entity.to_bits(),
             kind: self.kind,
+            streak: self.streak,
+            age: self.age,
             owner: self.owner,
             position: self.position,
             direction: self.forward,
@@ -320,7 +324,7 @@ pub(super) fn use_equipment(
     let dt = time.delta_secs();
     for (mut soldier, player, pose, life, input, mobility, mut hand, mut inventory) in &mut players
     {
-        if health(life) == 0 {
+        if health(life) == 0 || soldier.remote_camera() {
             continue;
         }
         let (now, prev) = (input.current, input.previous);

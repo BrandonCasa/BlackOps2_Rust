@@ -67,7 +67,7 @@ pub(super) fn fire(
             continue;
         }
         let (now, previous) = (controls.current, controls.previous);
-        let suspended = throwing.busy() || mobility.busy();
+        let suspended = throwing.busy() || mobility.busy() || soldier.remote_camera();
         let Some(weapon) = inventory.definition(&soldier.weapons) else {
             continue;
         };
@@ -256,7 +256,9 @@ pub(super) fn fire(
                     } else {
                         (damage as f32 * scale).max(1.) as u32
                     };
-                    let cause = if hit.hit.region.head() {
+                    let cause = if weapon.id.0 == "weapon.minigun_mp" {
+                        KillCause::Streak
+                    } else if hit.hit.region.head() {
                         KillCause::Headshot
                     } else {
                         KillCause::Gun

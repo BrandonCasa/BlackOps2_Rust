@@ -75,6 +75,7 @@ pub struct Soldier {
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Status {
+    remote: Option<streaks::Remote>,
     sprint_out: f32,
     flash: f32,
     concussion: f32,
@@ -87,6 +88,10 @@ struct Status {
 }
 
 impl Soldier {
+    pub fn remote_camera(&self) -> bool {
+        self.status.remote.is_some()
+    }
+
     pub fn jammed(&self) -> bool {
         (self.status.emp > 0. || self.status.counter_radar > 0.)
             && !self.loadout.has_perk("hard_wired")
@@ -189,6 +194,7 @@ impl Plugin for CombatPlugin {
         controls::install(app, self.headless);
         if !self.headless {
             presentation::install(app);
+            super::rules::install_objectives(app);
         }
     }
 }

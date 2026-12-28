@@ -267,9 +267,8 @@ pub(super) fn mode_class(rules: &MatchRules, id: u32, chosen: &Loadout) -> Loado
     };
     let mut loadout = Loadout::empty();
     let mut gun = Gun::new(weapon);
-    if let Some(attachment) = rules.attachment(id) {
-        gun.attachments.push(attachment.to_owned());
-    }
+    gun.attachments
+        .extend(rules.attachments(id).map(str::to_owned));
     loadout.primary = Some(gun);
     if rules.mode == Mode::SticksAndStones {
         loadout.secondary = Some(Gun::new("knife_ballistic_mp"));
@@ -565,7 +564,7 @@ pub(super) fn objectives(
             .map(|(_, soldier, player, pose, _, input)| Presence {
                 id: soldier.id,
                 position: feet(player, pose),
-                interacting: input.current.interact,
+                interacting: input.current.interact && !soldier.remote_camera(),
             }),
     );
     rules.tick(time.delta_secs(), &present);

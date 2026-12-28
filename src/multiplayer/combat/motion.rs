@@ -369,6 +369,11 @@ pub(super) fn move_players(
             modifiers.weapon_speed = weapon.mechanics.movement;
             modifiers.sprint_duration = weapon.mechanics.sprint_duration_scale;
         }
+        let current = if soldier.remote_camera() {
+            Control::looking(input.current.yaw, input.current.pitch)
+        } else {
+            input.current
+        };
         let landing = step_player(
             &mut player,
             &mut pose,
@@ -376,7 +381,7 @@ pub(super) fn move_players(
             &mut sprint,
             &mut mobility,
             &mut inventory,
-            input.current,
+            current,
             input.previous,
             &battle.tuning,
             time.delta(),
