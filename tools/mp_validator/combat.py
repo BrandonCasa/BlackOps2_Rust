@@ -90,6 +90,7 @@ def test_combat(game):
     assert prone["prone"] and prone["height"] < crouched["height"] < standing["height"], prone
     raised = command(m, a, .8, jump=True)
     assert not raised["crouched"] and not raised["prone"] and raised["grounded"], raised
+    game.save("mobility", {"walk": walk, "sprint": run, "jump": jumping, "prone": prone})
 
     # Team protection and a single partially damaging body shot.
     pose(m, a)
@@ -137,12 +138,13 @@ def test_combat(game):
     assert m.stats(a)["kills"] == 1 and m.stats(a)["headshots"] == 1, m.stats(a)
     assert m.stats(ally)["assists"] == 1 and m.stats(b)["deaths"] == 1
     assert m.rules["scores"][m.team] == 1
+    game.save("headshot", m.state)
     command(m, a, .45)
     assert m.player(b)["health"] == 0
     m.respawn(b)
     fresh = m.player(b)
     assert fresh["health"] == 100 and fresh["weapon"] == "an94_mp" and fresh["loadout"] == new_class
-    assert fresh["sprint_remaining"] > 7.
+    assert fresh["sprint_remaining"] > 1.75 * initial["sprint_remaining"], fresh
     pose(m, b)
     ghost = command(m, b, 1.2, movement=[0., 1.])
     assert ghost["status"]["ghosted"], ghost
@@ -155,7 +157,7 @@ def test_combat(game):
     dropped, = [d for d in devices(m, b, "Kit") if abs(d["position"][2] - 3.) < .25]
     m.move_to(a, dropped["position"])
     m.step(.5)
-    picked = command(m, a, 1.25, interact=True)
+    picked = command(m, a, 1.9, interact=True)
     assert picked["weapon"] == "an94_mp" and picked["magazine"] == quiet["magazine"], picked
     assert picked["loadout"]["primary"] == new_class["primary"] and devices(m, a, "Kit")
     suppressed = command(m, a, .1, fire=True)
@@ -254,12 +256,15 @@ def test_equipment(game):
     m = Match(game, "tdm")
     a, b = m.a, m.b
     checked = []
+    def checked_item(item):
+        checked.append(item)
+        game.save("used", {"ticks": m.ticks, "equipment": checked})
     pose(m, a)
     cooking = command(m, a, 2., lethal=True)
     assert cooking["throwing"] and cooking["grenades"] == 1
     cooked = command(m, a, 2.3, lethal=True)
     assert cooked["health"] == 0 and cooked["killer"] is None, cooked
-    checked.append("frag_grenade_mp")
+    checked_item("frag_grenade_mp")
 
     equip(m, kit(lethal="sticky_grenade_mp", perks=("flak_jacket", None, None)))
     pose(m, a)
@@ -267,12 +272,12 @@ def test_equipment(game):
     assert devices(m, a, "Semtex") and sticky["health"] == 100
     m.step(2.)
     assert 0 < m.player(a)["health"] < 100 and not devices(m, a, "Semtex"), m.player(a)
-    checked.append("sticky_grenade_mp")
+    checked_item("sticky_grenade_mp")
 
     equip(m, kit(lethal="hatchet_mp"))
     m.duel(a, b, "lethal")
     assert m.player(a)["grenades"] == 0
-    checked.append("hatchet_mp")
+    checked_item("hatchet_mp")
 
     for item, kind in (("bouncingbetty_mp", "Betty"), ("satchel_charge_mp", "C4"), ("claymore_mp", "Claymore")):
         equip(m, kit(lethal=item))
@@ -287,7 +292,7 @@ def test_equipment(game):
         else:
             m.step(.4)
         assert m.player(b)["health"] == 0 and m.player(b)["killer"] == a, (item, m.player(b))
-        checked.append(item)
+        checked_item(item)
         m.respawn(b)
 
     for item, status in (("concussion_grenade_mp", "concussion"), ("flash_grenade_mp", "flash"),
@@ -301,7 +306,7 @@ def test_equipment(game):
         assert victim["status"][status] > 0., (item, victim)
         if status == "emp":
             assert victim["jammed"]
-        checked.append(item)
+        checked_item(item)
         m.step(6.)
 
     equip(m, kit(tactical="willy_pete_mp"))
@@ -310,7 +315,7 @@ def test_equipment(game):
     assert devices(m, a, "Smoke")
     m.step(12.5)
     assert not devices(m, a, "Smoke")
-    checked.append("willy_pete_mp")
+    checked_item("willy_pete_mp")
 
     equip(m, kit(tactical="tactical_insertion_mp"))
     pose(m, a, [8., -.60, 8.])
@@ -321,7 +326,7 @@ def test_equipment(game):
     m.respawn(a)
     assert math.dist(m.player(a)["position"], insertion) < .2, m.player(a)
     assert not devices(m, a, "Insertion")
-    checked.append("tactical_insertion_mp")
+    checked_item("tactical_insertion_mp")
 
     perks = countermeasures(m)
 
@@ -337,7 +342,8 @@ def test_equipment(game):
     assert not devices(m, b, "Trophy") and devices(m, a, "Trophy")
     throw(m, b, pitch=-.45)
     assert not devices(m, b, "Frag") and m.player(b)["health"] == 100
-    checked.extend(["trophy_system_mp", "pda_hack_mp"])
+    checked_item("trophy_system_mp")
+    checked_item("pda_hack_mp")
 
     catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
     assert set(checked) == {item["id"] for item in catalog["lethal"] + catalog["tactical"]}
@@ -349,6 +355,21 @@ def test_streaks(game):
     a, b = m.a, m.b
     catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
     rewards = [item["id"] for item in catalog["scorestreaks"]]
+    # Wait out active support before earning the next set, without idling for
+    # long-lived sentry guns after a group that only deployed handheld weapons.
+    lifetimes = {
+        "spyplane": 30, "counteruav": 30, "spyplane_direction": 45,
+        "missile_drone": 20, "supply_drop": 55, "microwave_turret": 90,
+        "planemortar": 5, "auto_turret": 90, "ai_tank_drop": 60,
+        "helicopter_comlink": 45, "helicopter_guard": 45, "straferun": 18,
+        "dogs": 45, "missile_swarm": 20,
+    }
+    supports = {
+        "missile_drone": "Hunter", "supply_drop": "Package", "microwave_turret": "Guardian",
+        "planemortar": "Lightning", "auto_turret": "Sentry", "ai_tank_drop": "Tank",
+        "helicopter_comlink": "Chopper", "helicopter_guard": "Escort", "straferun": "Warthog",
+        "dogs": "Dogs", "missile_swarm": "Swarm",
+    }
     triggered = []
     for start in range(0, len(rewards), 3):
         group = rewards[start:start + 3]
@@ -384,10 +405,12 @@ def test_streaks(game):
                 exited = command(m, a, .15, interact=True)
                 assert exited["status"]["remote"] is None, (name, exited)
             else:
-                assert any(d["streak"] for d in player["devices"]), (name, player)
+                assert any(d["streak"] == supports[name] for d in player["devices"]), (name, player)
             triggered.append(name)
+            game.save("used", {"ticks": m.ticks, "scorestreaks": triggered, "earned_score": m.stats(a)["score"]})
         command(m, a, .1)
-        m.step(91.)
+        m.step(1 + max(lifetimes.get(name, 0) for name in group))
+        assert not [d for d in m.player(a)["devices"] if d["streak"]], group
         for slot in m.ids:
             m.respawn(slot)
         m.park()
