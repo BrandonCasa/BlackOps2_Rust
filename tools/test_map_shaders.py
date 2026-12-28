@@ -236,6 +236,21 @@ class ShaderCatalog(unittest.TestCase):
         self.assertEqual((self.sources / "dierise/lit.wesl").read_text(), body)
         self.assertEqual(len(list((self.sources / "multiplayer").glob("*.wesl"))), 1)
 
+    def test_checked_multiplayer_catalog_requires_bound_materials_and_exact_code(self):
+        level = "mp_raid"
+        assets, reports = self.library / level, self.reports / level
+        self.stage(level, "test_lit", "fn lit() {}\n")
+        tracking.refresh_multiplayer(self.library, self.reports, [level])
+        tracking.write(assets / "materials/example.json", '{"techniqueSet":"test_lit"}')
+        with self.assertRaisesRegex(ValueError, "Missing test_lit shader binding"):
+            tracking.check(level, assets, reports)
+        self.stage(level, "test_lit", "fn changed() {}\n")
+        with self.assertRaisesRegex(ValueError, "differs from the checked-in program"):
+            tracking.check(level, assets, reports)
+        tracking.write(reports / "map-shaders.json", "{}")
+        with self.assertRaisesRegex(ValueError, "families differ"):
+            tracking.check(level, assets, reports)
+
 
 if __name__ == "__main__":
     unittest.main()
