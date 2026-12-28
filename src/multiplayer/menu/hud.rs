@@ -26,6 +26,13 @@ const FRIEND: Color = Color::srgb(0.31, 0.87, 1.);
 const ENEMY: Color = Color::srgb(1., 0.32, 0.15);
 const MUTED: Color = Color::srgb(0.87, 0.93, 0.98);
 
+fn text_shadow() -> TextShadow {
+    TextShadow {
+        offset: Vec2::splat(1.),
+        ..default()
+    }
+}
+
 #[derive(Component)]
 struct HudLayer;
 
@@ -271,7 +278,7 @@ fn setup(
                 p.spawn((
                     Readout::Hint,
                     label(&face, "", 21., Color::WHITE),
-                    TextShadow::default(),
+                    text_shadow(),
                     rect(296., 55., 688., 36.),
                 ))
                 .insert(TextLayout::no_wrap().with_justify(Justify::Center));
@@ -279,7 +286,7 @@ fn setup(
                     p.spawn((
                         Readout::Feed(index),
                         label(&face, "", 16., PALE),
-                        TextShadow::default(),
+                        text_shadow(),
                         rect(55., 422. + index as f32 * 22., 470., 23.),
                     ));
                 }

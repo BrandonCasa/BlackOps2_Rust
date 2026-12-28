@@ -105,7 +105,7 @@ pub(super) fn setup(
                     p.spawn((
                         Marker::Label(index),
                         label(&face, "", 17., Color::WHITE),
-                        TextShadow::default(),
+                        super::text_shadow(),
                         rect(0., 0., 116., 24.),
                         Visibility::Hidden,
                     ))
