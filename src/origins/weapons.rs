@@ -123,6 +123,157 @@ impl WeaponAnimation {
 }
 
 impl WeaponDefinition {
+    pub(crate) fn bind_motion(&mut self, info: &BTreeMap<String, String>) -> Result<(), String> {
+        let name = self.id.0.strip_prefix("weapon.").unwrap_or(&self.id.0);
+        let text = |key: &str| info.get(key).filter(|v| !v.is_empty()).map(String::as_str);
+        let number = |key: &str| -> Result<f32, String> {
+            text(key)
+                .unwrap_or("0")
+                .parse::<f32>()
+                .map_err(|_| format!("Weapon {name} has invalid {key}"))
+        };
+        let motion_number = |key: &str| -> Result<f32, String> {
+            let value = text(key)
+                .ok_or_else(|| format!("Weapon {name} lacks required motion value {key}"))?
+                .parse::<f32>()
+                .map_err(|_| format!("Weapon {name} has invalid motion value {key}"))?;
+            if !value.is_finite() {
+                return Err(format!("Weapon {name} has nonfinite motion value {key}"));
+            }
+            Ok(value)
+        };
+        let sway = |prefix: &str| -> Result<[f32; 6], String> {
+            Ok([
+                motion_number(&format!("{prefix}MaxAngle"))?,
+                motion_number(&format!("{prefix}LerpSpeed"))?,
+                motion_number(&format!("{prefix}PitchScale"))?,
+                motion_number(&format!("{prefix}YawScale"))?,
+                motion_number(&format!("{prefix}HorizScale"))?,
+                motion_number(&format!("{prefix}VertScale"))?,
+            ])
+        };
+        let fire_time = number("fireTime")?;
+        if fire_time > 0. {
+            self.fire_interval = fire_time;
+        }
+        self.mechanics.burst_delay = number("burstFireDelay")?;
+        self.mechanics.intro_fire_shots = number("introFireLength")? as u32;
+        self.mechanics.intro_fire_seconds = number("introFireTime")?;
+        self.mechanics.last_fire_seconds = number("lastFireTime")?;
+        if text("boltAction") == Some("1") {
+            self.mechanics.rechamber = Some(super::content::Rechamber {
+                seconds: number("rechamberTime")?,
+                bolt_seconds: number("rechamberBoltTime")?,
+                shots: (number("shotsBeforeRechamber")? as u32).max(1),
+            });
+        }
+        self.mechanics.sprint_duration_scale = motion_number("sprintDurationScale")?;
+        self.mechanics.spread = [
+            motion_number("hipSpreadStandMin")?,
+            motion_number("hipSpreadDuckedMin")?,
+            motion_number("hipSpreadProneMin")?,
+            motion_number("adsSpread")?,
+        ];
+        self.mechanics.hip_spread = Some(super::content::WeaponHipSpread {
+            maximum: [
+                motion_number("hipSpreadMax")?,
+                motion_number("hipSpreadDuckedMax")?,
+                motion_number("hipSpreadProneMax")?,
+            ],
+            decay: motion_number("hipSpreadDecayRate")?,
+            fire_add: motion_number("hipSpreadFireAdd")?,
+            turn_add: motion_number("hipSpreadTurnAdd")?,
+            move_add: motion_number("hipSpreadMoveAdd")?,
+            stance_decay: [
+                motion_number("hipSpreadDuckedDecay")?,
+                motion_number("hipSpreadProneDecay")?,
+            ],
+        });
+        let kick = |prefix: &str| -> Result<super::content::KickProfile, String> {
+            let value = |key: &str| motion_number(&format!("{prefix}{key}"));
+            let range = |key: &str| -> Result<_, String> {
+                Ok([value(&format!("{key}Min"))?, value(&format!("{key}Max"))?])
+            };
+            Ok(super::content::KickProfile {
+                view_pitch: range("ViewKickPitch")?,
+                view_yaw: range("ViewKickYaw")?,
+                minimum: value("ViewKickMinMagnitude")?,
+                center: value("ViewKickCenterSpeed")?,
+                gun_pitch: range("GunKickPitch")?,
+                gun_yaw: range("GunKickYaw")?,
+                acceleration: value("GunKickAccel")?,
+                speed_limit: value("GunKickSpeedMax")?,
+                speed_decay: value("GunKickSpeedDecay")?,
+                static_decay: value("GunKickStaticDecay")?,
+                reduced_shots: value("GunKickReducedKickBullets")? as u32,
+                reduced_scale: value("GunKickReducedKickPercent")? * 0.01,
+            })
+        };
+        let vector = |prefix: &str, axes: [char; 3]| -> Result<_, String> {
+            let [x, y, z] = axes.map(|axis| motion_number(&format!("{prefix}{axis}")));
+            Ok([x?, y?, z?])
+        };
+        let offset = |prefix: &str| vector(prefix, ['F', 'R', 'U']);
+        let movement = |prefix: &str, suffix: &str| -> Result<_, String> {
+            Ok(super::content::WeaponMovement {
+                offset: offset(&format!("{prefix}{suffix}"))?,
+                angles: vector(&format!("{prefix}Rot"), ['P', 'Y', 'R'])?,
+                minimum_speed: number(&format!("{prefix}MoveMinSpeed"))?,
+            })
+        };
+        self.mechanics.view_motion = super::content::WeaponViewMotion {
+            kick: [kick("hip")?, kick("ads")?],
+            gun_limit: [motion_number("gunMaxPitch")?, motion_number("gunMaxYaw")?],
+            center_stance: [
+                motion_number("adsViewKickCenterDuckedScale")?,
+                motion_number("adsViewKickCenterProneScale")?,
+            ],
+            movement: [
+                movement("stand", "Move")?,
+                movement("ducked", "Move")?,
+                movement("prone", "Move")?,
+            ],
+            stance_offset: [offset("duckedOfs")?, offset("proneOfs")?],
+            strafe: movement("strafe", "Move")?,
+            sprint: movement("sprint", "Ofs")?,
+            dive: movement("dtp", "Ofs")?,
+            move_rate: [
+                motion_number("posMoveRate")?,
+                motion_number("posProneMoveRate")?,
+            ],
+            rotate_rate: [
+                motion_number("posRotRate")?,
+                motion_number("posProneRotRate")?,
+            ],
+            explosion_shake: [
+                motion_number("explosionCameraShakeScale")?,
+                motion_number("explosionCameraShakeDuration")? * 0.001,
+                motion_number("explosionCameraShakeRadius")? * crate::assets::SOURCE_UNIT_METERS,
+            ],
+            sway: sway("sway")?,
+            ads_sway: sway("adsSway")?,
+            idle_amount: [
+                motion_number("hipIdleAmount")?,
+                motion_number("adsIdleAmount")?,
+            ],
+            idle_speed: [
+                motion_number("hipIdleSpeed")?,
+                motion_number("adsIdleSpeed")?,
+            ],
+            idle_stance: [
+                motion_number("idleCrouchFactor")?,
+                motion_number("idleProneFactor")?,
+            ],
+            sprint_bob: [motion_number("sprintBobH")?, motion_number("sprintBobV")?],
+            dive_bob: [motion_number("dtpBobH")?, motion_number("dtpBobV")?],
+            sprint_cycle: motion_number("sprintScale")?,
+            dive_cycle: motion_number("dtpScale")?,
+            ads_bob: motion_number("adsBobFactor")?,
+            ads_view_bob: motion_number("adsViewBobMult")?,
+        };
+        Ok(())
+    }
+
     pub(crate) fn equip_animation(
         &self,
         signal: crate::weapons::WeaponSignal,
@@ -201,9 +352,10 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             .0
             .strip_prefix("weapon.")
             .ok_or_else(|| format!("Invalid source weapon ID {}", weapon.id.0))?;
-        let Some(source) = facts.get(name) else {
+        let Some((name, source)) = facts.get_key_value(name) else {
             continue;
         };
+        let name = name.as_str();
         weapon.model_parts = source.parts.clone();
         let required_parts = (1..=8)
             .filter(|index| {
@@ -264,145 +416,7 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 .parse::<f32>()
                 .map_err(|_| format!("Weapon {name} has invalid {key}"))
         };
-        let motion_number = |key: &str| -> Result<f32, String> {
-            let value = text(key)
-                .ok_or_else(|| format!("Weapon {name} lacks required motion value {key}"))?
-                .parse::<f32>()
-                .map_err(|_| format!("Weapon {name} has invalid motion value {key}"))?;
-            if !value.is_finite() {
-                return Err(format!("Weapon {name} has nonfinite motion value {key}"));
-            }
-            Ok(value)
-        };
-        let sway = |prefix: &str| -> Result<[f32; 6], String> {
-            Ok([
-                motion_number(&format!("{prefix}MaxAngle"))?,
-                motion_number(&format!("{prefix}LerpSpeed"))?,
-                motion_number(&format!("{prefix}PitchScale"))?,
-                motion_number(&format!("{prefix}YawScale"))?,
-                motion_number(&format!("{prefix}HorizScale"))?,
-                motion_number(&format!("{prefix}VertScale"))?,
-            ])
-        };
-        let fire_time = number("fireTime")?;
-        if fire_time > 0. {
-            weapon.fire_interval = fire_time;
-        }
-        weapon.mechanics.burst_delay = number("burstFireDelay")?;
-        weapon.mechanics.intro_fire_shots = number("introFireLength")? as u32;
-        weapon.mechanics.intro_fire_seconds = number("introFireTime")?;
-        weapon.mechanics.last_fire_seconds = number("lastFireTime")?;
-        if text("boltAction") == Some("1") {
-            weapon.mechanics.rechamber = Some(super::content::Rechamber {
-                seconds: number("rechamberTime")?,
-                bolt_seconds: number("rechamberBoltTime")?,
-                shots: (number("shotsBeforeRechamber")? as u32).max(1),
-            });
-        }
-        weapon.mechanics.sprint_duration_scale = motion_number("sprintDurationScale")?;
-        weapon.mechanics.spread = [
-            motion_number("hipSpreadStandMin")?,
-            motion_number("hipSpreadDuckedMin")?,
-            motion_number("hipSpreadProneMin")?,
-            motion_number("adsSpread")?,
-        ];
-        weapon.mechanics.hip_spread = Some(super::content::WeaponHipSpread {
-            maximum: [
-                motion_number("hipSpreadMax")?,
-                motion_number("hipSpreadDuckedMax")?,
-                motion_number("hipSpreadProneMax")?,
-            ],
-            decay: motion_number("hipSpreadDecayRate")?,
-            fire_add: motion_number("hipSpreadFireAdd")?,
-            turn_add: motion_number("hipSpreadTurnAdd")?,
-            move_add: motion_number("hipSpreadMoveAdd")?,
-            stance_decay: [
-                motion_number("hipSpreadDuckedDecay")?,
-                motion_number("hipSpreadProneDecay")?,
-            ],
-        });
-        let kick = |prefix: &str| -> Result<super::content::KickProfile, String> {
-            let value = |key: &str| motion_number(&format!("{prefix}{key}"));
-            let range = |key: &str| -> Result<_, String> {
-                Ok([value(&format!("{key}Min"))?, value(&format!("{key}Max"))?])
-            };
-            Ok(super::content::KickProfile {
-                view_pitch: range("ViewKickPitch")?,
-                view_yaw: range("ViewKickYaw")?,
-                minimum: value("ViewKickMinMagnitude")?,
-                center: value("ViewKickCenterSpeed")?,
-                gun_pitch: range("GunKickPitch")?,
-                gun_yaw: range("GunKickYaw")?,
-                acceleration: value("GunKickAccel")?,
-                speed_limit: value("GunKickSpeedMax")?,
-                speed_decay: value("GunKickSpeedDecay")?,
-                static_decay: value("GunKickStaticDecay")?,
-                reduced_shots: value("GunKickReducedKickBullets")? as u32,
-                reduced_scale: value("GunKickReducedKickPercent")? * 0.01,
-            })
-        };
-        let vector = |prefix: &str, axes: [char; 3]| -> Result<_, String> {
-            let [x, y, z] = axes.map(|axis| motion_number(&format!("{prefix}{axis}")));
-            Ok([x?, y?, z?])
-        };
-        let offset = |prefix: &str| vector(prefix, ['F', 'R', 'U']);
-        let movement = |prefix: &str, suffix: &str| -> Result<_, String> {
-            Ok(super::content::WeaponMovement {
-                offset: offset(&format!("{prefix}{suffix}"))?,
-                angles: vector(&format!("{prefix}Rot"), ['P', 'Y', 'R'])?,
-                minimum_speed: number(&format!("{prefix}MoveMinSpeed"))?,
-            })
-        };
-        weapon.mechanics.view_motion = super::content::WeaponViewMotion {
-            kick: [kick("hip")?, kick("ads")?],
-            gun_limit: [motion_number("gunMaxPitch")?, motion_number("gunMaxYaw")?],
-            center_stance: [
-                motion_number("adsViewKickCenterDuckedScale")?,
-                motion_number("adsViewKickCenterProneScale")?,
-            ],
-            movement: [
-                movement("stand", "Move")?,
-                movement("ducked", "Move")?,
-                movement("prone", "Move")?,
-            ],
-            stance_offset: [offset("duckedOfs")?, offset("proneOfs")?],
-            strafe: movement("strafe", "Move")?,
-            sprint: movement("sprint", "Ofs")?,
-            dive: movement("dtp", "Ofs")?,
-            move_rate: [
-                motion_number("posMoveRate")?,
-                motion_number("posProneMoveRate")?,
-            ],
-            rotate_rate: [
-                motion_number("posRotRate")?,
-                motion_number("posProneRotRate")?,
-            ],
-            explosion_shake: [
-                motion_number("explosionCameraShakeScale")?,
-                motion_number("explosionCameraShakeDuration")? * 0.001,
-                motion_number("explosionCameraShakeRadius")? * crate::assets::SOURCE_UNIT_METERS,
-            ],
-            sway: sway("sway")?,
-            ads_sway: sway("adsSway")?,
-            idle_amount: [
-                motion_number("hipIdleAmount")?,
-                motion_number("adsIdleAmount")?,
-            ],
-            idle_speed: [
-                motion_number("hipIdleSpeed")?,
-                motion_number("adsIdleSpeed")?,
-            ],
-            idle_stance: [
-                motion_number("idleCrouchFactor")?,
-                motion_number("idleProneFactor")?,
-            ],
-            sprint_bob: [motion_number("sprintBobH")?, motion_number("sprintBobV")?],
-            dive_bob: [motion_number("dtpBobH")?, motion_number("dtpBobV")?],
-            sprint_cycle: motion_number("sprintScale")?,
-            dive_cycle: motion_number("dtpScale")?,
-            ads_bob: motion_number("adsBobFactor")?,
-            ads_view_bob: motion_number("adsViewBobMult")?,
-        };
+        weapon.bind_motion(&source.info)?;
         // The War Machine and its upgrade share a three-second fuse, but only
         // the unupgraded round ricochets instead of exploding on impact.
         if text("weaponClass") == Some("grenade") && text("forceBounce") == Some("1") {
