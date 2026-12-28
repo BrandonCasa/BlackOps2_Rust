@@ -767,22 +767,109 @@ pub(crate) fn move_player(
         && mobility.jump_recovery == 0.
         && !slick
         && drinking.is_none();
+    if jump_started {
+        commands.write_message(crate::environment::Footstep {
+            owner: entity,
+            position: feet,
+        });
+        sprint.on_takeoff();
+        inventory.jump_spread();
+        #[cfg(feature = "dev-tools")]
+        jumps.write(crate::movement::Jump {
+            owner: entity,
+            position: feet,
+            velocity: player.velocity.with_y(tuning.jump_speed),
+        });
+    }
+    advance_motion(
+        &mut player,
+        &mut transform,
+        &collider,
+        &mut mobility,
+        tuning,
+        &slide,
+        &filter,
+        deck_solids.as_ref(),
+        MotionStep {
+            delta: time.delta(),
+            direction: input.movement,
+            speed,
+            speed_scale,
+            sprinting: sprint.sprinting,
+            ads: input.ads || inventory.ads > 0.,
+            downed,
+            launch_dive,
+            jump_started,
+            slick,
+            step_height,
+            ground_normal,
+        },
+    );
+
+    if transform.translation.y < -100. {
+        transform.translation =
+            Vec3::from_array(definition.spawn) + Vec3::Y * (player.height * 0.5);
+        player.velocity = Vec3::ZERO;
+        mobility.airborne = false;
+        mobility.dive = None;
+    }
+}
+
+pub(crate) struct MotionStep {
+    pub delta: std::time::Duration,
+    pub direction: Vec2,
+    pub speed: f32,
+    pub speed_scale: f32,
+    pub sprinting: bool,
+    pub ads: bool,
+    pub downed: bool,
+    pub launch_dive: bool,
+    pub jump_started: bool,
+    pub slick: bool,
+    pub step_height: f32,
+    pub ground_normal: Option<Vec3>,
+}
+
+/// Integrate the same controller for local players, network participants and bots.
+/// The caller resolves stance, perk modifiers, jump eligibility and moving platforms.
+pub(crate) fn advance_motion(
+    player: &mut Player,
+    transform: &mut Transform,
+    collider: &Collider,
+    mobility: &mut crate::movement::Mobility,
+    tuning: &crate::assets::Tuning,
+    slide: &MoveAndSlide,
+    filter: &SpatialQueryFilter,
+    push_filter: Option<&SpatialQueryFilter>,
+    step: MotionStep,
+) {
+    let MotionStep {
+        delta,
+        direction,
+        speed,
+        speed_scale,
+        sprinting,
+        ads,
+        downed,
+        launch_dive,
+        jump_started,
+        slick,
+        step_height,
+        ground_normal,
+    } = step;
+    let dt = delta.as_secs_f32();
+    let m = &tuning.mobility;
+    let feet = transform.translation - Vec3::Y * player.height * 0.5;
     let motion_grounded = player.grounded && !launch_dive && !jump_started;
     let desired = tuning.physics.wish_velocity(
-        input.movement,
+        direction,
         player.yaw,
         if motion_grounded || downed {
             speed
         } else {
-            tuning.walk_speed
-                * speed_scale
-                * if player.prone || input.ads || inventory.ads > 0. {
-                    0.4
-                } else {
-                    1.
-                }
+            tuning.walk_speed * speed_scale * if player.prone || ads { 0.4 } else { 1. }
         },
-        sprint.sprinting && motion_grounded,
+        sprinting && motion_grounded,
         motion_grounded,
     );
     if launch_dive {
@@ -798,20 +885,8 @@ pub(crate) fn move_player(
             player.velocity.y.min(0.)
         };
     } else if jump_started {
-        commands.write_message(crate::environment::Footstep {
-            owner: entity,
-            position: feet,
-        });
-        sprint.on_takeoff();
-        inventory.jump_spread();
         player.velocity.y = tuning.jump_speed;
         mobility.jump_recovery = m.jump_recovery;
-        #[cfg(feature = "dev-tools")]
-        jumps.write(crate::movement::Jump {
-            owner: entity,
-            position: feet,
-            velocity: player.velocity,
-        });
     }
     if let Some(dive) = mobility.dive {
         let dive_grounded = motion_grounded;
@@ -834,7 +909,7 @@ pub(crate) fn move_player(
             player.velocity *= retained;
         }
         let wish = tuning.physics.wish_velocity(
-            input.movement,
+            direction,
             player.yaw,
             tuning.walk_speed * speed_scale * 0.4,
             false,
@@ -894,19 +969,19 @@ pub(crate) fn move_player(
         mobility.fall_speed = mobility.fall_speed.max(gravity_step - player.velocity.y);
     }
     let motion = crate::movement::physics::move_and_slide(
-        &slide,
+        slide,
         &slide.spatial_query,
         MotionShape {
-            collider: &collider,
+            collider,
             radius: tuning.radius,
             step_height,
             grounded: player.grounded,
         },
         transform.translation,
         move_velocity,
-        time.delta(),
-        &filter,
-        deck_solids.as_ref(),
+        delta,
+        filter,
+        push_filter,
         &tuning.physics,
     );
     let result = motion.slide;
@@ -926,14 +1001,6 @@ pub(crate) fn move_player(
         player.velocity.y -= gravity_step * 0.5;
     }
     player.velocity *= step_scale;
-
-    if transform.translation.y < -100. {
-        transform.translation =
-            Vec3::from_array(definition.spawn) + Vec3::Y * (player.height * 0.5);
-        player.velocity = Vec3::ZERO;
-        mobility.airborne = false;
-        mobility.dive = None;
-    }
 }
 
 pub struct MotionShape<'a> {
