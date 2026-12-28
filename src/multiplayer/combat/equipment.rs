@@ -105,6 +105,16 @@ struct Armed {
     tactical: bool,
 }
 
+impl Armed {
+    fn consume(&self, soldier: &mut Soldier) {
+        if self.tactical {
+            soldier.tactical -= 1;
+        } else {
+            soldier.grenades -= 1;
+        }
+    }
+}
+
 #[derive(Component, Default)]
 pub(in crate::multiplayer) struct Throw {
     armed: Option<Armed>,
@@ -112,6 +122,30 @@ pub(in crate::multiplayer) struct Throw {
 }
 
 impl Throw {
+    pub(super) fn interrupt(
+        &mut self,
+        commands: &mut Commands,
+        soldier: &mut Soldier,
+        position: Vec3,
+    ) {
+        // Only a cookable grenade is live before release. Recovery belongs
+        // to a projectile that has already left the hand.
+        if let Some(armed) = self.armed.take()
+            && armed.tuning.cook_in_hand
+            && let Some(fuse) = armed.slot.state.interrupted_fuse(&armed.tuning)
+        {
+            armed.consume(soldier);
+            commands.spawn(Projectile::thrown(
+                &armed,
+                soldier.id,
+                position,
+                Vec3::ZERO,
+                Vec3::NEG_Y,
+                fuse,
+            ));
+        }
+    }
+
     pub fn busy(&self) -> bool {
         self.armed.is_some() || self.replica.is_some()
     }
@@ -371,7 +405,6 @@ fn prime(soldier: &Soldier, tactical: bool) -> Option<Armed> {
         tuning.throw_seconds *= 0.5;
     }
     let mut slot = GrenadeInventory::new(weapon.id, &tuning);
-    slot.count = charges as u32;
     slot.state = ThrowState::Priming {
         remaining: tuning.prime_seconds,
     };
@@ -461,7 +494,7 @@ pub(super) fn use_equipment(
         } else {
             now.lethal
         };
-        let Some((fuse, in_hand)) = armed.slot.advance(held, &armed.tuning, dt) else {
+        let Some((fuse, _)) = armed.slot.advance(held, &armed.tuning, dt) else {
             if !armed.slot.busy() {
                 hand.armed = None;
             }
@@ -515,21 +548,10 @@ pub(super) fn use_equipment(
                 eye
             };
             commands.spawn(Projectile::thrown(
-                kind,
-                owner,
-                position,
-                velocity,
-                forward,
-                &armed.tuning,
-                fuse,
-                in_hand,
+                armed, owner, position, velocity, forward, fuse,
             ));
         }
-        if armed.tactical {
-            soldier.tactical -= 1;
-        } else {
-            soldier.grenades -= 1;
-        }
+        armed.consume(&mut soldier);
         armed.slot.state = ThrowState::Recovery {
             remaining: (armed.tuning.throw_seconds - armed.tuning.release_delay).max(0.),
         };

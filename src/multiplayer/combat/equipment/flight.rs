@@ -4,7 +4,7 @@ use super::super::{
     health,
     presentation::{Effect, Prop},
 };
-use super::{Device, Item, hostile};
+use super::{Armed, Device, Item, hostile};
 use crate::{
     environment::solids,
     equipment::{ThrowableDefinition, blast_blocked},
@@ -58,7 +58,9 @@ pub(in crate::multiplayer::combat) struct Projectile {
     kind: Item,
     pub owner: u32,
     position: Vec3,
-    velocity: Vec3,
+    // A dropped grenade starts at rest and must still fall. Only settled
+    // or attached projectiles stop integrating motion.
+    velocity: Option<Vec3>,
     forward: Vec3,
     age: f32,
     lifetime: f32,
@@ -101,7 +103,11 @@ impl Projectile {
         }
         self.owner = defender.id;
         self.blast.owner = Some(defender.id);
-        self.velocity = crate::equipment::native_launch_velocity(tuning, rotation, player.velocity);
+        self.velocity = Some(crate::equipment::native_launch_velocity(
+            tuning,
+            rotation,
+            player.velocity,
+        ));
         self.position = eye;
         self.forward = rotation * Vec3::NEG_Z;
         self.age = 0.;
@@ -123,15 +129,15 @@ impl Projectile {
     }
 
     pub(super) fn thrown(
-        kind: Item,
+        armed: &Armed,
         owner: u32,
         position: Vec3,
         velocity: Vec3,
         forward: Vec3,
-        tuning: &ThrowableDefinition,
         fuse: f32,
-        in_hand: bool,
     ) -> Self {
+        let kind = armed.kind;
+        let tuning = &armed.tuning;
         let mut blast = Blast::new(
             owner,
             position,
@@ -158,17 +164,11 @@ impl Projectile {
             kind,
             owner,
             position,
-            velocity,
+            velocity: Some(velocity),
             forward,
             age: 0.,
             lifetime: 10.,
-            fuse: if in_hand {
-                0.
-            } else if timed {
-                fuse
-            } else {
-                f32::INFINITY
-            },
+            fuse: if timed { fuse } else { f32::INFINITY },
             direct: if kind == Item::Axe { 125 } else { 0 },
             blast,
             tuning: Some(tuning.clone()),
@@ -202,7 +202,7 @@ pub(in crate::multiplayer::combat) fn launch(
         owner,
         position,
         forward: *direction,
-        velocity: *direction * m.projectile_speed + Vec3::Y * m.projectile_up_speed,
+        velocity: Some(*direction * m.projectile_speed + Vec3::Y * m.projectile_up_speed),
         age: 0.,
         lifetime: m.projectile_lifetime.max(3.),
         fuse: if kind == Item::Shell && m.fuse_seconds > 0. {
@@ -253,22 +253,22 @@ pub(in crate::multiplayer::combat) fn projectiles(
             commands.entity(entity).despawn();
             continue;
         }
-        if shot.velocity == Vec3::ZERO {
+        let Some(velocity) = &mut shot.velocity else {
             continue;
-        }
+        };
         if let Some(target) = shot.locked
             && let Ok((_, device)) = devices.get(target)
         {
-            let speed = shot.velocity.length();
-            shot.velocity = (device.position - shot.position).normalize_or_zero() * speed;
+            let speed = velocity.length();
+            *velocity = (device.position - shot.position).normalize_or_zero() * speed;
         }
         let gravity = match shot.kind {
             Item::Rocket => 0.,
             Item::Bolt | Item::Blade => battle.tuning.gravity * 0.25,
             _ => battle.tuning.gravity,
         };
-        let delta = shot.velocity * dt - Vec3::Y * (gravity * dt * dt * 0.5);
-        shot.velocity.y -= gravity * dt;
+        let delta = *velocity * dt - Vec3::Y * (gravity * dt * dt * 0.5);
+        velocity.y -= gravity * dt;
         let Ok(direction) = Dir3::new(delta) else {
             continue;
         };
@@ -346,7 +346,7 @@ pub(in crate::multiplayer::combat) fn projectiles(
                 blasts.write(shot.blast.clone());
             }
             Item::Bolt | Item::Semtex => {
-                shot.velocity = Vec3::ZERO;
+                shot.velocity = None;
                 if shot.kind == Item::Bolt {
                     shot.fuse = 1.;
                 }
@@ -362,11 +362,11 @@ pub(in crate::multiplayer::combat) fn projectiles(
                     .and_then(|hit| surfaces.get(hit.entity).ok())
                     .map_or(0, |flags| ((flags.0 >> 20) & 31) as usize);
                 let tuning = shot.tuning.as_ref().unwrap();
-                let perpendicular = normal * shot.velocity.dot(normal);
-                shot.velocity = (shot.velocity - perpendicular) * tuning.tangent_bounce[surface]
+                let perpendicular = normal * velocity.dot(normal);
+                *velocity = (*velocity - perpendicular) * tuning.tangent_bounce[surface]
                     - perpendicular * tuning.normal_bounce[surface];
-                if normal.y > 0.65 && shot.velocity.length_squared() < 0.25 {
-                    shot.velocity = Vec3::ZERO;
+                if normal.y > 0.65 && velocity.length_squared() < 0.25 {
+                    shot.velocity = None;
                 }
                 continue;
             }

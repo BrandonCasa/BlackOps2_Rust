@@ -133,6 +133,18 @@ pub enum ThrowState {
         remaining: f32,
     },
 }
+
+impl ThrowState {
+    pub(crate) fn interrupted_fuse(self, tuning: &ThrowableDefinition) -> Option<f32> {
+        match self {
+            Self::Priming { .. } => Some(tuning.fuse_seconds),
+            Self::Cooking { remaining } => Some(remaining),
+            Self::Releasing { fuse, .. } => Some(fuse),
+            Self::Ready | Self::Recovery { .. } => None,
+        }
+    }
+}
+
 // Several seconds of 60 Hz fuse ticks can leave a few microseconds at expiry.
 const THROW_EPSILON: f32 = 0.00001;
 
@@ -891,12 +903,7 @@ pub(crate) fn throw_input(
             let mut launch = None;
             match inventory.state {
                 state if !standing => {
-                    let fuse = match state {
-                        ThrowState::Priming { .. } => Some(tuning.fuse_seconds),
-                        ThrowState::Cooking { remaining } => Some(remaining),
-                        ThrowState::Releasing { fuse, .. } => Some(fuse),
-                        ThrowState::Ready | ThrowState::Recovery { .. } => None,
-                    };
+                    let fuse = state.interrupted_fuse(tuning);
                     if !matches!(state, ThrowState::Ready) {
                         evidence.record(
                             serde_json::json!({"event":"interrupted","weapon":weapon.id.0,

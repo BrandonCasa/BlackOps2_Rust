@@ -189,6 +189,49 @@ fn world_damage_waits_for_opponents_before_affecting_health_or_lives() {
 }
 
 #[test]
+fn killing_a_player_cooking_a_frag_drops_it_with_the_remaining_fuse() {
+    use super::{
+        damage::Impact,
+        equipment::{Projectile, Throw},
+    };
+    use crate::multiplayer::rules::KillCause;
+
+    let (mut app, [holder, opponent]) = fixture();
+    app.world_mut()
+        .get_mut::<CommandsForTick>(holder)
+        .unwrap()
+        .current
+        .lethal = true;
+    // The frag takes 0.55 s to prime and has a 3.5 s fuse.
+    for _ in 0..180 {
+        app.update();
+    }
+    app.world_mut()
+        .write_message(Impact::hit(holder, 1, Vec3::ZERO, 100, KillCause::Gun));
+    app.update();
+    let world = app.world_mut();
+    assert!(!world.get::<Throw>(holder).unwrap().busy());
+    assert_eq!(world.get::<Soldier>(holder).unwrap().grenades, 0);
+    let mut shots = world.query::<(Entity, &Projectile)>();
+    let (id, shot) = shots.single(world).unwrap();
+    let start = shot.prop(id).position;
+    assert_eq!(shot.owner, 0);
+    for _ in 0..30 {
+        app.update();
+    }
+    let world = app.world();
+    assert!(world.get::<Projectile>(id).unwrap().prop(id).position.y < start.y);
+    assert_eq!(health(world.get::<Vitality>(opponent).unwrap()), 100);
+    for _ in 0..45 {
+        app.update();
+    }
+    let world = app.world();
+    assert!(world.get::<Projectile>(id).is_none());
+    assert_eq!(health(world.get::<Vitality>(opponent).unwrap()), 0);
+    assert_eq!(world.resource::<MatchRules>().players[&0].kills, 1);
+}
+
+#[test]
 fn headless_match_applies_hits_then_respawns_selected_class() {
     let (mut app, [attacker, victim]) = fixture();
     let prior = app

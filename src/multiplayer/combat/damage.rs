@@ -1,4 +1,4 @@
-use super::{Soldier, health, players::feet, presentation::Effect};
+use super::{Soldier, equipment::Throw, health, players::feet, presentation::Effect};
 use crate::{
     life::{ResolvedDamage, Vitality},
     movement::MotionFeedback,
@@ -126,6 +126,7 @@ pub(super) fn resolve(
         &mut Recovery,
         &mut MotionFeedback,
         &WeaponInventory,
+        &mut Throw,
     )>,
 ) {
     let dt = time.delta_secs();
@@ -137,7 +138,7 @@ pub(super) fn resolve(
         impacts.clear();
         return;
     }
-    for (_, mut soldier, _, _, mut life, mut wounds, mut recovery, _, _) in &mut players {
+    for (_, mut soldier, _, _, mut life, mut wounds, mut recovery, ..) in &mut players {
         soldier.hit_marker = (soldier.hit_marker - 5. * dt).max(0.);
         soldier.damage_flash = (soldier.damage_flash - 1.8 * dt).max(0.);
         let state = &mut soldier.status;
@@ -178,6 +179,7 @@ pub(super) fn resolve(
             mut recovery,
             mut feedback,
             held,
+            mut hand,
         )) = players.get_mut(impact.target)
         else {
             continue;
@@ -247,6 +249,7 @@ pub(super) fn resolve(
         if health(&life) == 0 {
             let position = feet(player, pose);
             if rules.kill(impact.attacker, id, position, impact.cause) {
+                hand.interrupt(&mut commands, &mut soldier, pose.translation);
                 for (helper, damage) in wounds.attackers.drain(..) {
                     if Some(helper) != attacker
                         && rules
