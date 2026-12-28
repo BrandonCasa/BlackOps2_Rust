@@ -2,8 +2,7 @@ use super::{
     MatchConfig,
     rules::{MatchRules, Mode, Site},
 };
-use crate::assets::{WorldCollider, WorldContents, world_collision_layers};
-use avian3d::prelude::{Collider, RigidBody};
+use crate::assets::SurfaceCollider;
 use bevy::prelude::*;
 use serde::Deserialize;
 use std::{collections::BTreeMap, fs};
@@ -57,17 +56,11 @@ impl Level {
         }
         MatchRules::validate_sites(config.mode, &level.objectives)?;
         let collision = level.collision(&file("collision.bin")?, config.mode)?;
-        for (contents, flags, collider) in collision {
-            app.world_mut().spawn((
-                RigidBody::Static,
-                Transform::IDENTITY,
-                WorldCollider,
-                WorldContents(contents),
-                world_collision_layers(contents),
-                crate::movement::physics::SurfaceFlags(flags),
-                collider,
-            ));
-        }
+        app.world_mut().spawn_batch(
+            collision
+                .into_iter()
+                .map(|shape| (Transform::IDENTITY, shape)),
+        );
         app.insert_resource(MatchRules::with_settings(
             config.mode,
             config.settings,
@@ -82,7 +75,7 @@ impl Level {
         Ok(())
     }
 
-    fn collision(&self, mut data: &[u8], mode: Mode) -> Result<Vec<(u32, u32, Collider)>, String> {
+    fn collision(&self, mut data: &[u8], mode: Mode) -> Result<Vec<SurfaceCollider>, String> {
         fn word(data: &mut &[u8]) -> Result<u32, String> {
             let (head, rest) = data
                 .split_first_chunk::<4>()
@@ -136,7 +129,7 @@ impl Level {
                 .get(&group)
                 .copied()
                 .unwrap_or(0);
-            shapes.push((contents, flags, Collider::trimesh(points, indices)));
+            shapes.push(SurfaceCollider::new(contents, flags, points, indices)?);
         }
         if !data.is_empty()
             || shapes.is_empty()
@@ -188,11 +181,11 @@ mod tests {
         let mesh = mesh();
         let all = level.collision(&mesh, Mode::SearchAndDestroy).unwrap();
         assert_eq!(all.len(), 2);
-        assert_eq!(all[1].0, 0x10000);
+        assert_eq!(all[1].contents.0, 0x10000);
         let tdm = level.collision(&mesh, Mode::TeamDeathmatch).unwrap();
         assert_eq!(tdm.len(), 1);
-        assert_eq!(tdm[0].0, 1);
-        assert_eq!(tdm[0].1, 7 << 20);
+        assert_eq!(tdm[0].contents.0, 1);
+        assert_eq!(tdm[0].flags.0, 7 << 20);
     }
 
     #[test]

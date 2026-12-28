@@ -1,4 +1,4 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{borrow::Cow, ffi::OsString, path::PathBuf};
 
 use avian3d::prelude::*;
 use bevy::{
@@ -143,7 +143,7 @@ pub(crate) fn world_collision_layers(contents: u32) -> CollisionLayers {
     CollisionLayers::new(membership, LayerMask::ALL)
 }
 // The exporter's riotshield and slush entries shift the T6 player and tallgrass IDs.
-pub(crate) fn native_surface_type(surface: usize) -> Result<u32, String> {
+fn native_surface_type(surface: usize) -> Result<u32, String> {
     match surface {
         0..=28 => Ok(surface as u32),
         29 => Ok(31),
@@ -165,19 +165,49 @@ pub(crate) fn collision_contents(metadata: &serde_json::Value) -> Option<u32> {
     collision_bits(&metadata["contents"]).or_else(|| (metadata["group"] == "soup").then_some(1))
 }
 
-pub(crate) fn collision_flags(metadata: &serde_json::Value) -> Option<u32> {
+fn collision_flags(metadata: &serde_json::Value) -> Option<u32> {
     metadata
         .get("surface_flags")
         .map_or(Some(0), collision_bits)
 }
 
-pub(crate) fn world_surface_colliders(
+#[derive(Bundle)]
+pub(crate) struct SurfaceCollider {
+    body: RigidBody,
+    collider: Collider,
+    world: WorldCollider,
+    pub contents: WorldContents,
+    layers: CollisionLayers,
+    pub flags: crate::movement::physics::SurfaceFlags,
+}
+
+impl SurfaceCollider {
+    pub fn new(
+        contents: u32,
+        flags: u32,
+        vertices: Vec<Vec3>,
+        triangles: Vec<[u32; 3]>,
+    ) -> Result<Self, String> {
+        let collider = Collider::try_trimesh(vertices, triangles)
+            .map_err(|error| format!("Invalid collision geometry: {error:?}"))?;
+        Ok(Self {
+            body: RigidBody::Static,
+            collider,
+            world: WorldCollider,
+            contents: WorldContents(contents),
+            layers: world_collision_layers(contents),
+            flags: crate::movement::physics::SurfaceFlags(flags),
+        })
+    }
+}
+
+fn mesh_surface_colliders(
     mesh: &Mesh,
     game: &GameDefinition,
     contents: u32,
     metadata: &serde_json::Value,
-) -> Result<Vec<((usize, u32), Collider)>, String> {
-    use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
+) -> Result<Vec<(usize, SurfaceCollider)>, String> {
+    use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
     if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
         return Err("Required collision mesh is not a triangle list".into());
     }
@@ -189,23 +219,35 @@ pub(crate) fn world_surface_colliders(
     let Some(VertexAttributeValues::Float32(surfaces)) = mesh.attribute(ATTRIBUTE_SURFACE) else {
         return Err("Required collision mesh has no Float32 _SURFACE attribute".into());
     };
+    let indices: Cow<'_, [u32]> = match mesh.indices() {
+        Some(Indices::U32(values)) => Cow::Borrowed(values),
+        Some(Indices::U16(values)) => Cow::Owned(values.iter().copied().map(u32::from).collect()),
+        None => {
+            let len =
+                u32::try_from(positions.len()).map_err(|_| "Collision vertex count exceeds u32")?;
+            Cow::Owned((0..len).collect())
+        }
+    };
+    world_surface_colliders(positions, surfaces, &indices, game, contents, metadata)
+}
+
+pub(crate) fn world_surface_colliders(
+    positions: &[[f32; 3]],
+    surfaces: &[f32],
+    indices: &[u32],
+    game: &GameDefinition,
+    contents: u32,
+    metadata: &serde_json::Value,
+) -> Result<Vec<(usize, SurfaceCollider)>, String> {
+    let source_flags = collision_flags(metadata).ok_or("Invalid collision surface_flags")?;
     if surfaces.len() != positions.len() {
         return Err("Required collision mesh contains invalid _SURFACE IDs or vertex count".into());
     }
-    let mut indices: Vec<u32> = if let Some(indices) = mesh.indices() {
-        indices
-            .iter()
-            .map(|index| {
-                u32::try_from(index).map_err(|_| "Collision vertex index exceeds u32".to_owned())
-            })
-            .collect::<Result<_, _>>()?
-    } else {
-        (0..u32::try_from(positions.len()).map_err(|_| "Collision vertex count exceeds u32")?)
-            .collect()
-    };
-    if indices.is_empty() || indices.len() % 3 != 0 {
+    let (triangles, remainder) = indices.as_chunks::<3>();
+    if triangles.is_empty() || !remainder.is_empty() {
         return Err("Required collision mesh contains no complete triangles".into());
     }
+    let mut triangles = Cow::Borrowed(triangles);
     if game.map == MapId::DieRise
         && contents == 0x0802_0000
         && let Some(starts) = metadata["brushStarts"].as_array()
@@ -220,17 +262,16 @@ pub(crate) fn world_surface_colliders(
             .filter_map(|link| link.negotiation.as_ref())
             .map(|link| Vec3::from_array(link.start.position))
             .collect();
-        let mut end = indices.len();
+        let mut end = triangles.len();
         for start in starts.iter().rev() {
             let start = start
                 .as_u64()
-                .filter(|&i| i < (end / 3) as u64)
-                .ok_or("Invalid collision brush boundaries")? as usize
-                * 3;
-            if end - start == 36 {
+                .filter(|&i| i < end as u64)
+                .ok_or("Invalid collision brush boundaries")? as usize;
+            if end - start == 12 {
                 let mut min = Vec3::splat(f32::INFINITY);
                 let mut max = Vec3::splat(f32::NEG_INFINITY);
-                for &i in &indices[start..end] {
+                for &i in triangles[start..end].as_flattened() {
                     let p =
                         Vec3::from_array(*positions.get(i as usize).ok_or("Missing brush vertex")?);
                     min = min.min(p);
@@ -242,7 +283,7 @@ pub(crate) fn world_surface_colliders(
                         && p.y < min.y
                         && max.y <= p.y + 72. * SOURCE_UNIT_METERS
                 }) {
-                    indices.drain(start..end);
+                    triangles.to_mut().drain(start..end);
                 }
             }
             end = start;
@@ -252,7 +293,7 @@ pub(crate) fn world_surface_colliders(
     if let Some(brushes) = game.walk_surfaces.get(&contents)
         && let Some(starts) = metadata["brushStarts"].as_array()
     {
-        walk.resize(indices.len() / 3, 0);
+        walk.resize(triangles.len(), 0);
         for (slot, brush) in brushes {
             let first = starts
                 .get(*slot)
@@ -262,10 +303,10 @@ pub(crate) fn world_surface_colliders(
                 .get(*slot + 1)
                 .and_then(|v| v.as_u64())
                 .map_or(walk.len(), |v| v as usize);
-            let range = indices
-                .get(first * 3..end * 3)
+            let range = triangles
+                .get(first..end)
                 .ok_or("Invalid clip brush range")?;
-            for (flag, triangle) in walk[first..end].iter_mut().zip(range.chunks_exact(3)) {
+            for (flag, &[a, b, c]) in walk[first..end].iter_mut().zip(range) {
                 let point = |i: u32| {
                     positions
                         .get(i as usize)
@@ -273,17 +314,20 @@ pub(crate) fn world_surface_colliders(
                         .map(Vec3::from_array)
                         .ok_or("Missing clip vertex")
                 };
-                let a = point(triangle[0])?;
+                let a = point(a)?;
                 // Exported convex brushes wind inward. Use the source face's outward normal.
-                *flag = brush.walk_flags((point(triangle[2])? - a).cross(point(triangle[1])? - a));
+                *flag = brush.walk_flags((point(c)? - a).cross(point(b)? - a));
             }
         }
     }
     let mut groups = std::collections::BTreeMap::new();
-    for (index, triangle) in indices.chunks_exact(3).enumerate() {
+    for (index, triangle) in triangles.iter().enumerate() {
         let surface = *surfaces
             .get(triangle[0] as usize)
             .ok_or("Collision triangle references a missing vertex")?;
+        if surface < 0. || surface.fract() != 0. {
+            return Err("Collision triangle has an invalid _SURFACE ID".into());
+        }
         if triangle[1..]
             .iter()
             .any(|&i| surfaces.get(i as usize) != Some(&surface))
@@ -292,28 +336,28 @@ pub(crate) fn world_surface_colliders(
         }
         groups
             .entry((surface as usize, walk.get(index).copied().unwrap_or(0)))
-            .or_insert_with(Vec::<u32>::new)
-            .extend_from_slice(triangle);
+            .or_insert_with(Vec::new)
+            .push(*triangle);
     }
     groups
         .into_iter()
-        .map(|(surface, indices)| {
+        .map(|((surface, walk), mut triangles)| {
+            let native = native_surface_type(surface)?;
             let mut remap = std::collections::HashMap::new();
             let mut vertices = Vec::new();
-            let triangles = indices
-                .chunks_exact(3)
-                .map(|triangle| {
-                    std::array::from_fn(|corner| {
-                        let original = triangle[corner];
-                        *remap.entry(original).or_insert_with(|| {
-                            let index = vertices.len() as u32;
-                            vertices.push(Vec3::from_array(positions[original as usize]));
-                            index
-                        })
-                    })
-                })
-                .collect();
-            Ok((surface, Collider::trimesh(vertices, triangles)))
+            for index in triangles.as_flattened_mut() {
+                let original = *index;
+                *index = *remap.entry(original).or_insert_with(|| {
+                    let index = vertices.len() as u32;
+                    vertices.push(Vec3::from_array(positions[original as usize]));
+                    index
+                });
+            }
+            let flags = walk | (source_flags & !(0x3f << 20)) | (native << 20);
+            Ok((
+                surface,
+                SurfaceCollider::new(contents, flags, vertices, triangles)?,
+            ))
         })
         .collect()
 }
@@ -595,25 +639,13 @@ fn scene_ready(
         let groups = match meshes
             .get(&mesh.0)
             .ok_or_else(|| "Required collision mesh asset is missing".to_owned())
-            .and_then(|mesh| world_surface_colliders(mesh, &game, contents, &metadata))
+            .and_then(|mesh| mesh_surface_colliders(mesh, &game, contents, &metadata))
         {
             Ok(groups) => groups,
             Err(error) => {
                 panic!("Collision mesh {:?}: {error}", mesh.0.path());
             }
         };
-        let source_flags = collision_flags(&metadata).unwrap_or_else(|| {
-            panic!(
-                "Collision mesh {:?} has invalid exported surface_flags",
-                mesh.0.path()
-            );
-        });
-        if let Some(error) = groups
-            .iter()
-            .find_map(|((surface, _), _)| native_surface_type(*surface).err())
-        {
-            panic!("{}", error);
-        }
         commands.entity(entity).remove::<(
             Collider,
             RigidBody,
@@ -622,22 +654,14 @@ fn scene_ready(
             WorldTerrain,
             CollisionLayers,
         )>();
-        for ((surface, walk), collider) in groups {
+        for (surface, collider) in groups {
             let mut child = commands.spawn((
                 ChildOf(entity),
                 Transform::default(),
                 Visibility::default(),
                 Name::new(format!("Collision surface {}", ENGINE_SURFACES[surface])),
-                RigidBody::Static,
                 collider,
-                WorldCollider,
-                WorldContents(contents),
-                world_collision_layers(contents),
                 crate::audio::SurfaceSound(ENGINE_SURFACES[surface].to_owned()),
-                crate::movement::physics::SurfaceFlags(
-                    walk | (source_flags & !(0x3f << 20))
-                        | (native_surface_type(surface).expect("surface type validated") << 20),
-                ),
             ));
             if metadata["group"] == "soup" {
                 child.insert(WorldTerrain);
@@ -744,6 +768,96 @@ mod tests {
         let bad = serde_json::json!({"contents": -1, "surface_flags": "bad value"});
         assert_eq!(collision_contents(&bad), None);
         assert_eq!(collision_flags(&bad), None);
+    }
+
+    #[test]
+    fn solo_and_dedicated_collision_agree_on_winding_surface_flags_and_layers() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::{Indices, PrimitiveTopology};
+
+        let game: GameDefinition =
+            crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+        let positions = [
+            [0., 0., 0.],
+            [0., 0., 1.],
+            [1., 0., 0.],
+            [1., 0., 0.],
+            [0., 0., 1.],
+            [1., 0., 1.],
+        ];
+        let surfaces = [31., 31., 31., 29., 29., 29.];
+        let metadata = serde_json::json!({"surface_flags": "0x700404"});
+        let raw = world_surface_colliders(
+            &positions,
+            &surfaces,
+            &[0, 1, 2, 3, 4, 5],
+            &game,
+            1,
+            &metadata,
+        )
+        .unwrap();
+        assert_eq!(raw.len(), 2);
+        for ((surface, shape), (id, native, first)) in raw.iter().zip([(29, 31, 3), (31, 29, 0)]) {
+            assert_eq!(*surface, id);
+            assert_eq!(shape.flags.0, (native << 20) | 0x404);
+            assert_eq!(shape.layers, world_collision_layers(1));
+            let mesh = shape.collider.shape().as_trimesh().unwrap();
+            assert_eq!(mesh.indices(), &[[0, 1, 2]]);
+            let vertices: Vec<_> = mesh.vertices().iter().map(|p| p.to_array()).collect();
+            assert_eq!(vertices, positions[first..first + 3]);
+        }
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions.to_vec())
+        .with_inserted_attribute(ATTRIBUTE_SURFACE, surfaces.to_vec());
+        for index in [
+            None,
+            Some(Indices::U16((0..6).collect())),
+            Some(Indices::U32((0..6).collect())),
+        ] {
+            if let Some(index) = index {
+                mesh.insert_indices(index);
+            }
+            let groups = mesh_surface_colliders(&mesh, &game, 1, &metadata).unwrap();
+            assert_eq!(groups.len(), raw.len());
+            for ((id, body), (surface, source)) in groups.iter().zip(&raw) {
+                assert_eq!(id, surface);
+                assert_eq!(body.flags.0, source.flags.0);
+                let actual = body.collider.shape().as_trimesh().unwrap();
+                let expected = source.collider.shape().as_trimesh().unwrap();
+                assert_eq!(actual.vertices(), expected.vertices());
+                assert_eq!(actual.indices(), expected.indices());
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_collision_surfaces_are_rejected_before_spawning() {
+        let game: GameDefinition =
+            crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+        let positions = [[0., 0., 0.], [0., 0., 1.], [1., 0., 0.]];
+        for surfaces in [
+            [-1.; 3],
+            [0.5; 3],
+            [30.; 3],
+            [33.; 3],
+            [0., 0., 1.],
+            [f32::NAN; 3],
+        ] {
+            assert!(
+                world_surface_colliders(
+                    &positions,
+                    &surfaces,
+                    &[0, 1, 2],
+                    &game,
+                    1,
+                    &serde_json::Value::Null
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]
