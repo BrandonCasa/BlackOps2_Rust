@@ -78,6 +78,13 @@ fn attenuation(distance: f32, [near, far]: [f32; 2]) -> f32 {
     (1. - (distance - near) / (far - near)).max(0.) / (1. + (distance - near) * 0.07)
 }
 
+fn playback_rate(rate: f32) -> f32 {
+    // The banks are 48 kHz. Exact binary steps yield multiples of 375 Hz, so
+    // rodio's reduced source/destination ratio fits its u32 phase accumulator
+    // even on 192 kHz devices. Arbitrary pitch ratios can be coprime.
+    (rate * 128.).round().clamp(1., 512.) / 128.
+}
+
 pub(super) fn play(
     mut commands: Commands,
     mut mixer: Local<Mixer>,
@@ -159,7 +166,7 @@ pub(super) fn play(
             AudioPlayer::new(voice.source.clone()),
             PlaybackSettings {
                 volume: Volume::Linear(voice.gain),
-                speed: voice.rate.max(0.01),
+                speed: playback_rate(voice.rate),
                 ..settings
             },
         ));
@@ -173,6 +180,25 @@ pub(super) fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weapon_pitch_does_not_overflow_the_resampler_at_high_output_rates() {
+        fn gcd(mut a: u32, mut b: u32) -> u32 {
+            while b != 0 {
+                (a, b) = (b, a % b);
+            }
+            a
+        }
+        for pitch in [0.8782, 0.9857, 1., 1.0001, 1.0011, 1.0037, 1.015] {
+            let speed = playback_rate(pitch);
+            assert!((speed - pitch).abs() < 0.004);
+            let from = (48_000. * speed) as u32;
+            for to in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 384_000] {
+                let divisor = gcd(from, to);
+                assert!((from / divisor).checked_mul(to / divisor).is_some());
+            }
+        }
+    }
 
     #[test]
     fn distance_gain_respects_the_source_range() {
