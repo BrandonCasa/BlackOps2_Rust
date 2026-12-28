@@ -53,7 +53,7 @@ impl OwnedWeapon {
 const SWITCH_EPSILON: f32 = 0.00001;
 
 #[cfg(test)]
-fn test_weapons() -> &'static [WeaponDefinition] {
+pub(crate) fn test_weapons() -> &'static [WeaponDefinition] {
     #[derive(serde::Deserialize)]
     struct Catalog {
         weapons: Vec<WeaponDefinition>,

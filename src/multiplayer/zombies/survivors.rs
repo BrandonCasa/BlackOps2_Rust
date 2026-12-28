@@ -7,13 +7,13 @@ use crate::{
     life::{DamageOutcome, LifeState, ResolvedDamage, ReviveRestoration, Vitality},
     movement::{Mobility, SprintState},
     multiplayer::combat::{MovementModifiers, step_player},
-    navigation::Navigation,
     origins::InteractionAction,
     player_health::Recovery,
     weapons::{self, WeaponEmission, WeaponIntent},
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
+use std::fmt::Write;
 
 pub(super) fn hurt(
     life: &mut Vitality,
@@ -106,11 +106,32 @@ pub(super) fn movement(
     }
 }
 
+// Placements stay fixed for the match. Only door access and the player's
+// inventory change as survivors approach a purchase.
+pub(super) struct PurchaseSites(Vec<(usize, Vec3)>);
+
+impl FromWorld for PurchaseSites {
+    fn from_world(world: &mut World) -> Self {
+        let content = &world.resource::<GameDefinition>().content;
+        let mut sites = Vec::new();
+        for (index, site) in content.interactions.iter().enumerate() {
+            if matches!(
+                site.action,
+                InteractionAction::Weapon { .. } | InteractionAction::Door { .. }
+            ) && let Some(placement) = content.placements.iter().find(|p| p.id == site.placement)
+            {
+                sites.push((index, Vec3::from_array(placement.position)));
+            }
+        }
+        Self(sites)
+    }
+}
+
 pub(super) fn interact(
     mut commands: Commands,
     game: Res<GameDefinition>,
+    sites: Local<PurchaseSites>,
     mut access: ResMut<ZoneAccess>,
-    mut navigation: ResMut<Navigation>,
     survival: Res<Survival>,
     blockers: Query<(Entity, &DoorBlocker)>,
     mut players: Query<(&mut Survivor, &Vitality, &Input, &Transform)>,
@@ -140,20 +161,19 @@ pub(super) fn interact(
         }
         let pressed = input.0.interact && !survivor.previous.interact;
         let feet = pose.translation - Vec3::Y * survivor.player.height * 0.5;
-        let closest = content
-            .interactions
+        let closest = sites
+            .0
             .iter()
-            .filter_map(|site| {
-                match &site.action {
-                    InteractionAction::Weapon { .. } => (),
-                    InteractionAction::Door { connection, .. } if !access.opened(connection) => (),
-                    _ => return None,
+            .filter_map(|&(index, point)| {
+                let site = &content.interactions[index];
+                if let InteractionAction::Door { connection, .. } = &site.action
+                    && access.opened(connection)
+                {
+                    return None;
                 }
-                let placement = content.placements.iter().find(|p| p.id == site.placement)?;
-                let point = Vec3::from_array(placement.position);
-                let distance = point
-                    .distance(feet.with_y(point.y.clamp(feet.y, feet.y + survivor.player.height)));
-                (distance <= site.reach).then_some((distance, &site.action))
+                let near = feet.with_y(point.y.clamp(feet.y, feet.y + survivor.player.height));
+                let distance = point.distance_squared(near);
+                (distance <= site.reach * site.reach).then_some((distance, &site.action))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, action)) = closest else { continue };
@@ -176,7 +196,7 @@ pub(super) fn interact(
                     *price
                 };
                 let suffix = if owned { " ammo" } else { "" };
-                survivor.prompt = format!("Buy {}{suffix}  [{cost}]", gun.name);
+                write!(survivor.prompt, "Buy {}{suffix}  [{cost}]", gun.name).unwrap();
                 if !pressed || survivor.points < cost {
                     continue;
                 }
@@ -190,7 +210,7 @@ pub(super) fn interact(
                 }
             }
             InteractionAction::Door { connection, price } => {
-                survivor.prompt = format!("Open door  [{price}]");
+                write!(survivor.prompt, "Open door  [{price}]").unwrap();
                 if !pressed || survivor.points < *price || access.unlock(&game, connection).is_err()
                 {
                     continue;
@@ -201,7 +221,6 @@ pub(super) fn interact(
                 for (entity, blocker) in &blockers {
                     if access.opened(&blocker.0) {
                         commands.entity(entity).try_despawn();
-                        navigation.connect_paths(entity);
                     }
                 }
             }

@@ -4,6 +4,8 @@ mod display;
 mod encounters;
 mod replication;
 mod survivors;
+#[cfg(test)]
+mod tests;
 
 use super::{
     LevelReady, MatchConfig,
