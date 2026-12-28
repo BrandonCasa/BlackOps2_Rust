@@ -93,6 +93,7 @@ fn listen_server_reserves_local_slot_and_excludes_wrong_password_and_overflow() 
     let mut server = Server::bind(loopback(), game, "lan-only".into()).unwrap();
     server.reserve_host();
     server.reserve_host();
+    assert!(!server.broadcast(&0));
     let rejected = connect(&mut server, "Visitor", "wrong");
     assert_eq!(rejected.error(), Some(Rejection::Password.message()));
     assert_eq!(rejected.slot(), None);
@@ -100,6 +101,7 @@ fn listen_server_reserves_local_slot_and_excludes_wrong_password_and_overflow() 
     assert!(server.drain::<()>().next().is_none());
     let guest = connect(&mut server, "Friend", "lan-only");
     assert_eq!(guest.slot(), Some(1));
+    assert!(server.broadcast(&1));
     let full = connect(&mut server, "Late", "lan-only");
     assert_eq!(full.error(), Some(Rejection::Full.message()));
     assert_eq!(server.players(), 2);
