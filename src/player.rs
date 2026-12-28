@@ -964,3 +964,81 @@ pub fn slide_character(
     )
     .slide
 }
+
+#[test]
+fn origins_walk_jump_and_landing_use_fixed_step_gravity() {
+    use bevy::ecs::system::RunSystemOnce;
+    use std::{path::Path, time::Duration};
+
+    #[derive(serde::Deserialize)]
+    struct Weapons {
+        weapons: Vec<crate::origins::WeaponDefinition>,
+    }
+    let mut game: GameDefinition = crate::origins::read(Path::new("gameplay/origins/game.json"));
+    let source: Weapons = crate::origins::read(Path::new("gameplay/origins/weapons.json"));
+    game.content.weapons = source
+        .weapons
+        .into_iter()
+        .filter(|w| w.id.0 == "weapon.frag_grenade_zm")
+        .collect();
+    let tuning = game.tuning.clone();
+    game.spawn = [0., tuning.physics.skin_width, 0.];
+    game.yaw = 0.;
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ))
+    .register_required_components::<Player, crate::movement::platforms::PlatformSupport>()
+    .insert_resource(game)
+    .insert_resource(Time::<Fixed>::from_hz(60.))
+    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1. / 60.),
+    ))
+    .init_resource::<GameInput>()
+    .init_resource::<TickActions>()
+    .init_resource::<crate::input::ControlSettings>()
+    .init_resource::<crate::input::Actions>()
+    .add_message::<crate::environment::Footstep>()
+    .add_message::<crate::movement::Landing>()
+    .add_systems(FixedUpdate, move_player);
+    #[cfg(feature = "dev-tools")]
+    app.add_message::<crate::movement::Jump>();
+    app.finish();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(40., 1., 40.),
+        Transform::from_xyz(0., -0.5, 0.),
+    ));
+    app.world_mut().run_system_once(spawn_player).unwrap();
+    let id = app
+        .world_mut()
+        .query_filtered::<Entity, With<Player>>()
+        .single(app.world())
+        .unwrap();
+    app.world_mut().resource_mut::<GameInput>().movement = Vec2::Y;
+    for _ in 0..60 {
+        app.update();
+    }
+    let player = app.world().get::<Player>(id).unwrap();
+    let ground = app.world().get::<Transform>(id).unwrap().translation;
+    assert!(player.grounded);
+    assert!((player.velocity.z + tuning.walk_speed).abs() < 0.001);
+    assert!((-5.0..-4.0).contains(&ground.z));
+    app.world_mut().resource_mut::<GameInput>().jump = true;
+    app.update();
+    let player = app.world().get::<Player>(id).unwrap();
+    let airborne = app.world().get::<Transform>(id).unwrap().translation;
+    assert!(!player.grounded);
+    assert!((player.velocity.y - (tuning.jump_speed - tuning.gravity / 60.)).abs() < 0.001);
+    let step = (tuning.jump_speed - tuning.gravity / 120.) / 60.;
+    assert!((airborne.y - ground.y - step).abs() < 0.001);
+    for _ in 0..45 {
+        app.update();
+    }
+    assert!(app.world().get::<Player>(id).unwrap().grounded);
+    assert!((app.world().get::<Transform>(id).unwrap().translation.y - ground.y).abs() < 0.01);
+}
