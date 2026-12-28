@@ -1,0 +1,358 @@
+use super::{Input, Survival, Survivor, Walker};
+use crate::{
+    assets::GameDefinition,
+    life::{LifeState, PlayerLethalPolicy, ResolvedDamage, Vitality},
+    multiplayer::{
+        combat::Control,
+        network::{Client, MAX_ZOMBIES_PLAYERS, Server},
+    },
+    weapons::{AmmoSnapshot, WeaponAction, WeaponSignal},
+};
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Default, Resource, Serialize, Deserialize)]
+pub(super) struct Frame {
+    round: u32,
+    remaining: u32,
+    intermission: f32,
+    over: bool,
+    survivors: [Option<SurvivorFrame>; MAX_ZOMBIES_PLAYERS as usize],
+    walkers: HashMap<u32, WalkerFrame>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SurvivorFrame {
+    name: String,
+    prompt: String,
+    position: Vec3,
+    velocity: Vec3,
+    yaw: f32,
+    pitch: f32,
+    height: f32,
+    eye_height: f32,
+    grounded: bool,
+    crouched: bool,
+    prone: bool,
+    life: HumanLife,
+    points: u32,
+    kills: u32,
+    downed: f32,
+    revive: f32,
+    ammo: Option<AmmoSnapshot>,
+    ads: f32,
+    action: WeaponAction,
+    signal: WeaponSignal,
+    sequence: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WalkerFrame {
+    position: Vec3,
+    rotation: Quat,
+    health: u32,
+    maximum: u32,
+    attack: f32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct HumanLife {
+    health: u32,
+    maximum: u32,
+    downed: bool,
+}
+
+impl HumanLife {
+    fn capture(life: Vitality) -> Self {
+        Self {
+            health: match life.state() {
+                LifeState::Standing | LifeState::Downed => life.current().unwrap_or_default(),
+                _ => 0,
+            },
+            maximum: life.maximum(),
+            downed: life.state() == LifeState::Downed,
+        }
+    }
+
+    fn restore(&self) -> Option<Vitality> {
+        let mut life = Vitality::human(
+            self.health.max(1),
+            self.maximum,
+            if self.downed { self.health } else { 1 },
+            PlayerLethalPolicy::DownWithEligibleTeammate,
+        )
+        .ok()?;
+        if self.downed {
+            life.apply(ResolvedDamage::new(self.health).ok()?).ok()?;
+        } else if self.health == 0 {
+            life.kill_human().ok()?;
+        }
+        Some(life)
+    }
+}
+
+impl SurvivorFrame {
+    fn capture(s: &Survivor, pose: &Transform, life: Vitality, game: &GameDefinition) -> Self {
+        let player = &s.player;
+        let inventory = &s.inventory;
+        let ammo = inventory
+            .definition(&game.content.weapons)
+            .and_then(|weapon| inventory.ammo_snapshot(weapon));
+        Self {
+            name: s.name.clone(),
+            prompt: s.prompt.clone(),
+            position: pose.translation,
+            velocity: player.velocity,
+            yaw: player.yaw,
+            pitch: player.pitch,
+            height: player.height,
+            eye_height: player.eye_height,
+            grounded: player.grounded,
+            crouched: player.crouched,
+            prone: player.prone,
+            life: HumanLife::capture(life),
+            points: s.points,
+            kills: s.kills,
+            downed: s.downed,
+            revive: s.revive,
+            ammo,
+            ads: inventory.ads,
+            action: inventory.action,
+            signal: inventory.signal,
+            sequence: inventory.sequence,
+        }
+    }
+
+    fn apply(self, s: &mut Survivor, game: &GameDefinition) {
+        s.name = self.name;
+        s.prompt = self.prompt;
+        let player = &mut s.player;
+        player.velocity = self.velocity;
+        player.yaw = self.yaw;
+        player.pitch = self.pitch;
+        player.height = self.height;
+        player.eye_height = self.eye_height;
+        player.grounded = self.grounded;
+        player.crouched = self.crouched;
+        player.prone = self.prone;
+        s.points = self.points;
+        s.kills = self.kills;
+        s.downed = self.downed;
+        s.revive = self.revive;
+        let inventory = &mut s.inventory;
+        if let Some(ammo) = self.ammo
+            && let Some(weapon) = game
+                .content
+                .weapons
+                .iter()
+                .find(|weapon| weapon.id == ammo.weapon.definition)
+        {
+            inventory.equip_from_menu(weapon);
+            inventory.restore_received(weapon, &ammo);
+            inventory.set_attachment(&weapon.id, ammo.weapon.attachment);
+        }
+        inventory.ads = self.ads;
+        inventory.action = self.action;
+        inventory.signal = self.signal;
+        inventory.sequence = self.sequence;
+    }
+}
+
+pub(super) fn install(app: &mut App) {
+    if app.world().contains_resource::<Server>() {
+        app.init_resource::<Frame>();
+    }
+}
+
+pub(super) fn send_input(mut client: ResMut<Client>, players: Query<(&Survivor, &Input)>) {
+    if let Some(slot) = client.slot()
+        && let Some((_, input)) = players.iter().find(|(s, _)| s.id == slot)
+    {
+        client.send(&input.0);
+    }
+}
+
+pub(super) fn broadcast(
+    mut server: ResMut<Server>,
+    mut frame: ResMut<Frame>,
+    mut skip: Local<u8>,
+    game: Res<GameDefinition>,
+    survival: Res<Survival>,
+    players: Query<(&Survivor, &Transform, &Vitality)>,
+    enemies: Query<(&Walker, &Transform, &Vitality)>,
+) {
+    if !server.has_remote_players() {
+        *skip = 0;
+        return;
+    }
+    if *skip > 0 {
+        *skip -= 1;
+        return;
+    }
+    // Publish at 20 Hz while the host continues simulating at 60 Hz.
+    *skip = 2;
+    frame.round = survival.round;
+    frame.remaining = survival.remaining;
+    frame.intermission = survival.intermission;
+    frame.over = survival.over;
+    frame.survivors.fill_with(|| None);
+    for (s, pose, life) in &players {
+        frame.survivors[s.id as usize] = Some(SurvivorFrame::capture(s, pose, *life, &game));
+    }
+    frame.walkers.clear();
+    for (walker, pose, life) in &enemies {
+        if let Some(health) = life.current() {
+            frame.walkers.insert(
+                walker.id,
+                WalkerFrame {
+                    position: pose.translation,
+                    rotation: pose.rotation,
+                    health,
+                    maximum: life.maximum(),
+                    attack: walker.attack,
+                },
+            );
+        }
+    }
+    server.broadcast(&*frame);
+}
+
+pub(super) fn receive_frame(
+    mut commands: Commands,
+    mut client: ResMut<Client>,
+    game: Res<GameDefinition>,
+    mut survival: ResMut<Survival>,
+    mut players: Query<(Entity, &mut Survivor, &mut Transform, &mut Vitality), Without<Walker>>,
+    mut enemies: Query<(Entity, &mut Walker, &mut Transform, &mut Vitality), Without<Survivor>>,
+) {
+    let Some(mut frame) = client.snapshot::<Frame>() else {
+        return;
+    };
+    survival.round = frame.round;
+    survival.remaining = frame.remaining;
+    survival.intermission = frame.intermission;
+    survival.over = frame.over;
+    // Consume entries as we update persistent entities. Leftovers are new arrivals.
+    for (entity, mut s, mut pose, mut life) in &mut players {
+        let Some(state) = frame.survivors[s.id as usize].take() else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        if let Some(received) = state.life.restore() {
+            *life = received;
+            pose.translation = state.position;
+            state.apply(&mut s, &game);
+        }
+    }
+    for (slot, state) in frame.survivors.into_iter().enumerate() {
+        let Some(state) = state else { continue };
+        let Some(life) = state.life.restore() else {
+            continue;
+        };
+        let mut survivor = Survivor::new(slot as u8, state.name.clone(), &game);
+        let pose = Transform::from_translation(state.position);
+        let input = Control {
+            yaw: state.yaw,
+            pitch: state.pitch,
+            ..default()
+        };
+        state.apply(&mut survivor, &game);
+        commands.spawn((survivor, pose, life, Input(input), Visibility::Inherited));
+    }
+    for (entity, mut enemy, mut pose, mut life) in &mut enemies {
+        let Some(state) = frame.walkers.remove(&enemy.id) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        if let Ok(received) = Vitality::ordinary_actor(state.health, state.maximum) {
+            *life = received;
+            pose.translation = state.position;
+            pose.rotation = state.rotation;
+            enemy.attack = state.attack;
+        }
+    }
+    for (id, state) in frame.walkers {
+        if let Ok(life) = Vitality::ordinary_actor(state.health, state.maximum) {
+            let mut walker = Walker::new(id);
+            walker.attack = state.attack;
+            let pose = Transform::from_translation(state.position).with_rotation(state.rotation);
+            commands.spawn((walker, pose, life, Visibility::Inherited));
+        }
+    }
+}
+
+#[cfg(feature = "dev-tools")]
+pub(super) fn inspect(world: &mut World) -> serde_json::Value {
+    use serde_json::json;
+    let mut players = world.query::<(&Survivor, &Transform, &Vitality)>();
+    let mut walkers = world.query::<(&Walker, &Transform, &Vitality)>();
+    let game = world.resource::<GameDefinition>();
+    let local = match world.get_resource::<Client>() {
+        Some(client) => client.slot(),
+        None => world
+            .contains_resource::<crate::input::GameInput>()
+            .then_some(0),
+    };
+    let mut players = players.iter(world).map(|(s, pose, life)| {
+        let weapon = s.inventory.definition(&game.content.weapons);
+        json!({
+            "id": s.id, "name": s.name, "local": local == Some(s.id),
+            "prompt": s.prompt,
+            "position": pose.translation.to_array(), "velocity": s.player.velocity.to_array(),
+            "yaw": s.player.yaw, "pitch": s.player.pitch, "grounded": s.player.grounded,
+            "health": HumanLife::capture(*life).health, "maximum": life.maximum(),
+            "state": format!("{:?}", life.state()),
+            "points": s.points, "kills": s.kills, "downed": s.downed, "revive": s.revive,
+            "weapon": weapon.map(|weapon| weapon.id.0.trim_start_matches("weapon.")),
+            "magazine": s.inventory.active().map_or(0, |gun| gun.magazine),
+            "reserve": weapon.map_or(0, |gun| s.inventory.reserve(gun)),
+            "signal": s.inventory.signal, "sequence": s.inventory.sequence, "ads": s.inventory.ads,
+        })
+    }).collect::<Vec<_>>();
+    let mut walkers = walkers
+        .iter(world)
+        .map(|(walker, pose, life)| {
+            json!({
+                "id": walker.id, "position": pose.translation.to_array(),
+                "health": life.current().unwrap_or_default(), "attack": walker.attack,
+            })
+        })
+        .collect::<Vec<_>>();
+    players.sort_unstable_by_key(|p| p["id"].as_u64());
+    walkers.sort_unstable_by_key(|p| p["id"].as_u64());
+    json!({"players": players, "walkers": walkers})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replicated_humans_distinguish_downs_from_terminal_damage() {
+        let mut authority =
+            Vitality::human(37, 250, 1, PlayerLethalPolicy::DownWithEligibleTeammate).unwrap();
+        for state in [
+            LifeState::Standing,
+            LifeState::Downed,
+            LifeState::HumanTerminal,
+        ] {
+            let bytes = serde_json::to_vec(&HumanLife::capture(authority)).unwrap();
+            let replica = serde_json::from_slice::<HumanLife>(&bytes)
+                .unwrap()
+                .restore()
+                .unwrap();
+            assert_eq!(replica.state(), state);
+            assert_eq!(replica.maximum(), 250);
+            assert_eq!(
+                HumanLife::capture(replica).health,
+                HumanLife::capture(authority).health
+            );
+            if state == LifeState::Standing {
+                authority.apply(ResolvedDamage::new(37).unwrap()).unwrap();
+            } else {
+                authority.kill_human().unwrap();
+            }
+        }
+    }
+}
