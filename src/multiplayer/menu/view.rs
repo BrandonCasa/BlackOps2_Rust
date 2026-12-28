@@ -454,6 +454,35 @@ impl Screen<'_> {
         }
     }
 
+    fn map_panel(
+        &self,
+        parent: &mut ChildSpawnerCommands,
+        level: &crate::multiplayer::MapInfo,
+        mode: Mode,
+        subtitle: String,
+    ) {
+        panel(parent);
+        self.image(
+            parent,
+            &format!("levels/{}/preview.png", level.id),
+            rect(629., 164., 552., 310.5),
+        );
+        self.text(
+            parent,
+            level.name.to_uppercase(),
+            36.,
+            Color::WHITE,
+            rect(646., 493., 500., 41.),
+        );
+        self.text(
+            parent,
+            format!("{}    /    {subtitle}", mode.title().to_uppercase()),
+            20.,
+            ORANGE,
+            rect(647., 539., 510., 30.),
+        );
+    }
+
     fn preview(&self, parent: &mut ChildSpawnerCommands) {
         let menu = self.menu;
         let focused = menu.rows.get(menu.selected).map(|row| &row.choice);
@@ -465,30 +494,11 @@ impl Screen<'_> {
                     Some(Choice::Match(MatchOption::Map(index))) => *index,
                     _ => menu.lobby.map,
                 };
-                let level = &maps()[index];
-                panel(parent);
-                self.image(
+                self.map_panel(
                     parent,
-                    &format!("levels/{}/preview.png", level.id),
-                    rect(629., 164., 552., 310.5),
-                );
-                self.text(
-                    parent,
-                    level.name.to_uppercase(),
-                    36.,
-                    Color::WHITE,
-                    rect(646., 493., 500., 41.),
-                );
-                self.text(
-                    parent,
-                    format!(
-                        "{}    /    {} BOTS",
-                        mode.title().to_uppercase(),
-                        menu.lobby.bots
-                    ),
-                    20.,
-                    ORANGE,
-                    rect(647., 539., 510., 30.),
+                    &maps()[index],
+                    mode,
+                    format!("{} BOTS", menu.lobby.bots),
                 );
             }
             Page::Modes | Page::FindMatch => {
@@ -517,6 +527,14 @@ impl Screen<'_> {
                 );
             }
             Page::Search | Page::Browser | Page::Connect => {
+                if let Some(Choice::Match(MatchOption::Join(addr))) = focused
+                    && let Some(listing) = menu.lobby.listing(*addr)
+                    && let Some(level) = maps().iter().find(|map| map.id == listing.lobby.map)
+                    && let Some(mode) = Mode::parse(&listing.lobby.mode)
+                {
+                    self.map_panel(parent, level, mode, format!("{} MS", listing.ping_ms));
+                    return;
+                }
                 panel(parent);
                 self.image(
                     parent,
@@ -705,8 +723,10 @@ impl Screen<'_> {
                 Color::WHITE,
                 rect(645., 484., 510., 45.),
             );
-            if let Some(error) = class.validate().err() {
+            if let Err(error) = class.validate() {
                 self.paragraph(parent, &error, ORANGE, rect(645., 529., 510., 44.));
+            } else if let Some(details) = slot.weapon_details(class, id) {
+                self.text(parent, details, 18., PALE, rect(645., 532., 514., 25.));
             }
             return;
         }

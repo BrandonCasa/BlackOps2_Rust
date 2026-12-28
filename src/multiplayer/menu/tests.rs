@@ -25,6 +25,44 @@ fn choose(menu: &mut Menu, label: &str) -> Option<Launch> {
 }
 
 #[test]
+fn a_search_can_become_an_advertised_lobby_with_the_same_mode() {
+    let mut menu = menu();
+    for choice in [
+        "Multiplayer",
+        "Public Match",
+        "Game Mode",
+        "Domination",
+        "Find Match",
+        "Host LAN Match",
+    ] {
+        choose(&mut menu, choice);
+    }
+    assert_eq!(menu.page, Page::Private);
+    assert_eq!(menu.lobby.mode, rules::Mode::Domination);
+    assert_eq!(menu.status().values[4], "LAN");
+    press(&mut menu, MenuCommand::Back);
+    assert_eq!(menu.page, Page::FindMatch);
+}
+
+#[test]
+fn weapon_previews_use_current_modifiers_without_mutating_the_draft() {
+    let gun = arsenal::Gun::new("an94_mp");
+    let class = arsenal::Loadout {
+        primary: Some(gun),
+        ..arsenal::Loadout::empty()
+    };
+    let original = class.clone();
+    let base = Slot::Weapon(true)
+        .weapon_details(&class, "an94_mp")
+        .unwrap();
+    let modified = Slot::Attachments(true)
+        .weapon_details(&class, "dualclip")
+        .unwrap();
+    assert_ne!(base, modified);
+    assert_eq!(class, original);
+}
+
+#[test]
 fn hovered_rows_stay_put_until_navigation_leaves_the_view() {
     let mut menu = menu();
     for choice in ["Multiplayer", "Private Match", "Map"] {

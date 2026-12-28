@@ -48,6 +48,7 @@ pub(super) enum MatchOption {
     FriendlyFire,
     Reset,
     Refresh,
+    CreatePublic,
     Join(SocketAddr),
     Connect,
 }
@@ -133,6 +134,10 @@ impl LobbyState {
     pub fn stop_search(&mut self) {
         self.searching = false;
         self.listings.clear();
+    }
+
+    pub fn listing(&self, address: SocketAddr) -> Option<&Listing> {
+        self.listings.iter().find(|entry| entry.addr == address)
     }
 
     fn address(&self) -> Result<SocketAddr, String> {
@@ -371,6 +376,8 @@ impl Menu {
             Page::Search => vec![
                 Row::new("Cancel Search", Choice::Back)
                     .hint("Looking for public games on your local network."),
+                row("Host LAN Match", CreatePublic)
+                    .hint("Stop searching and set up a public lobby for this game mode."),
             ],
             Page::Browser => {
                 let mut rows = vec![
@@ -592,12 +599,16 @@ impl Menu {
                 }));
             }
             Refresh => lobby.search(),
+            CreatePublic => {
+                self.back();
+                self.lobby.hosting = self::Hosting::Public;
+                self.lobby.password.clear();
+                self.open(Page::Private);
+            }
             Join(addr) => {
                 let listing = self
                     .lobby
-                    .listings
-                    .iter()
-                    .find(|item| item.addr == addr)
+                    .listing(addr)
                     .ok_or("Server unavailable. Refresh the list.")?;
                 return self.join(addr, Some(listing)).map(Some);
             }

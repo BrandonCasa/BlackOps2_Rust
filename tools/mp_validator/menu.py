@@ -348,6 +348,11 @@ def test_menu(game):
     menu.capture("matchmaking")
     menu.choose("Cancel Search")
     assert menu.ui["page"] == "Public Match"
+    menu.choose("Find Match")
+    menu.choose("Host LAN Match")
+    assert menu.ui["page"] == "Private Match" and menu.value("Lobby") == "LAN"
+    assert menu.value("Password") == "None"
+    menu.back("Public Match")
     menu.back("Multiplayer")
     direct_connect(menu, False)
     menu.back("Main Menu")

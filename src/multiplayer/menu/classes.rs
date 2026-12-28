@@ -71,15 +71,60 @@ impl Slot {
         }
     }
 
+    pub fn weapon_details(self, class: &Loadout, id: &str) -> Option<String> {
+        let gun = match self {
+            Self::Weapon(_) => Gun::new(id),
+            Self::Attachments(primary) => {
+                let mut gun = gun(class, primary)?.clone();
+                if !gun.has(id) {
+                    if !class.can_attach(primary, id) {
+                        return Some("REMOVE A CONFLICTING ATTACHMENT FIRST".into());
+                    }
+                    gun.attachments.push(id.to_owned());
+                }
+                gun
+            }
+            _ => return None,
+        };
+        let definition = gun.definition()?;
+        Some(format!(
+            "DAMAGE {}      /      MAG {}      /      RELOAD {:.1} S",
+            definition.damage, definition.magazine, definition.reload_seconds,
+        ))
+    }
+
     fn options(self, class: &Loadout) -> Vec<Row> {
         let entries = catalog();
         let mut rows = vec![Row::new("Remove", Choice::ClearSlot(self))];
-        let mut item =
-            |id: &str, equipped: bool, note: &str| {
-                rows.push(Row::new(entries.label(id), Choice::Item(self, id.to_owned()))
-                .value(if equipped { "EQUIPPED" } else { note })
-                .hint("Select an item to equip it. Select an equipped item again to remove it."));
+        let mut item = |id: &str, equipped: bool, note: &str| {
+            let hint = match id {
+                "perk1_greed" => "Equip two perks from tier one.",
+                "perk2_greed" => "Equip two perks from tier two.",
+                "perk3_greed" => "Equip two perks from tier three.",
+                "primary_gunfighter" => "Fit a third attachment on your primary weapon.",
+                "secondary_gunfighter" => "Fit a second attachment on your secondary weapon.",
+                "overkill" => "Use a second primary weapon in your secondary slot.",
+                "danger_close" => "Carry two pieces of lethal equipment.",
+                "tactician" => "Replace lethal equipment with tactical equipment.",
+                "lightweight" => "Move faster and avoid fall damage.",
+                "ghost" => "Stay off enemy UAV sweeps while moving.",
+                "dexterity" => "Recover from sprinting more quickly.",
+                "scavenger" => "Recover supplies from enemy packs.",
+                "hardline" => "Earn scorestreaks more quickly.",
+                "blind_eye" => "Avoid automated targeting by hostile scorestreaks.",
+                "extreme_conditioning" => "Sprint for longer.",
+                _ if matches!(self, Self::Camo(_)) => "Camouflage costs no class points.",
+                _ if matches!(self, Self::Tactical) => {
+                    "Select twice to carry two. Delete clears this slot."
+                }
+                _ => "Select to equip. Delete clears this slot.",
             };
+            rows.push(
+                Row::new(entries.label(id), Choice::Item(self, id.to_owned()))
+                    .value(if equipped { "EQUIPPED" } else { note })
+                    .hint(hint),
+            );
+        };
         match self {
             Self::Weapon(primary) => {
                 for weapon in &entries.weapons {
