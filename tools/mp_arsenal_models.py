@@ -29,6 +29,7 @@ OBJECTIVES = (
     "fxuse_oneflag_flagbase_cylinder", "p6_dogtags", "p6_dogtags_friend", "p_glo_scavenger_pack",
     "p_glo_scavenger_pack_obj", "t6_wpn_briefcase_bomb_world", "t6_wpn_drop_box",
     "t6_wpn_drop_box_panel", "t6_wpn_uav_radio_world",
+    "prop_suitcase_bomb", "t6_wpn_supply_drop_hq",
 )
 FACTIONS = {"seals": "seal6", "cd": "cordis", "pla": "pla", "isa": "isa", "fbi": "fbi", "pmc": "pmc"}
 ROLES = ("assault", "smg", "lmg", "sniper", "shotgun")
@@ -141,11 +142,24 @@ def used_models(objects, soldiers, weapons):
     return names - {""}
 
 
-def prepare_materials(scene):
+def prepare_materials(scene, images):
     """Retain compressed color/normal textures and distinguish optics from opaque metal."""
+    def texture(image):
+        textures = scene.setdefault("textures", [])
+        refs = scene.setdefault("images", [])
+        textures.append(dict(source=len(refs)))
+        refs.append(dict(uri=f"../images/{image}.dds"))
+        return dict(index=len(textures) - 1)
+
     for material in scene.get("materials", []):
         name = material["name"]
         pbr = material.setdefault("pbrMetallicRoughness", {})
+        if "baseColorTexture" not in pbr and name in images.materials:
+            maps = images.textures(name)
+            if color := maps.get("colorMap") or maps.get("Color_Map"):
+                pbr.update(baseColorTexture=texture(color), metallicFactor=0)
+            if normal := maps.get("normalMap"):
+                material["normalTexture"] = texture(normal)
         if "clan_tag" in name or "player_icon" in name:
             # There is no personal emblem until the user selects one.
             material.update(alphaMode="MASK", alphaCutoff=.5)
@@ -177,7 +191,7 @@ def export_models(sources, paths, used, images, output, zone, temporary):
     roots = {}
     for name in sorted(used):
         scene, data = read_glb(str(paths[name]))
-        prepare_materials(scene)
+        prepare_materials(scene, images)
         for texture in scene.get("images", []):
             textures.add(Path(texture["uri"]).stem)
         if scene.get("skins"):

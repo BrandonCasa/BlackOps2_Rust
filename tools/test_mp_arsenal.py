@@ -1,0 +1,122 @@
+"""Small exporter tests plus integrity checks on a locally exported multiplayer library."""
+
+import json
+from pathlib import Path
+import struct
+import unittest
+
+from mp_arsenal_catalog import CATALOG, option_id
+from mp_arsenal_models import piece, weapon
+
+
+ROOT = CATALOG.parents[2]
+ART = ROOT / "target/assets/multiplayer/arsenal"
+
+
+class ArsenalTests(unittest.TestCase):
+    def test_class_ids_are_unambiguous(self):
+        items = json.loads(CATALOG.read_bytes())
+        slots = ("weapons", "attachments", "camos", "perks", "wildcards", "lethal", "tactical", "scorestreaks")
+        ids = [row["id"] for slot in slots for row in items[slot]]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertNotEqual(option_id("camo_ghost"), "ghost")
+        self.assertIn(option_id("camo_ghost"), ids)
+
+    def test_world_and_view_offsets_are_separate(self):
+        info = dict(attachViewModel7="clip", attachWorldModel7="clip_world",
+                    attachViewModelOffsetZ7="-4", attachViewModelOffsetRoll7="-15",
+                    attachWorldModelOffsetX7="7", attachWorldModelTag7="tag_weapon")
+        view = piece(info, True, "7")
+        world = piece(info, False, "7")
+        self.assertEqual(view["offset"], [0., 0., -4.])
+        self.assertEqual(view["angles"], [0., 0., -15.])
+        self.assertEqual(world["offset"], [7., 0., 0.])
+        self.assertEqual(world["tag"], "tag_weapon")
+
+    def test_combo_animation_overrides_a_single_mod_without_duplicating_its_mesh(self):
+        info = dict(gunModel="base", worldModel="body", idleAnim="idle",
+                    attachmentUniques="au_test_dualclip+grip\nau_test_dualclip")
+        mods = {
+            "au_test_dualclip": dict(viewModel="fastmag", disableBaseWeaponClip=1, reloadAnim="reload_fast"),
+            "au_test_dualclip+grip": dict(viewModel="fastmag", reloadAnim="reload_fast_grip"),
+        }
+        result = weapon(info, mods)
+        single, combo = result["variants"]
+        self.assertTrue(single["replace_mag"])
+        self.assertEqual(single["view"]["model"], "fastmag")
+        self.assertIsNone(combo["view"])
+        self.assertEqual(combo["requires"], ["dualclip", "grip"])
+        self.assertEqual(combo["actions"], {"reloadAnim": "reload_fast_grip"})
+
+
+def gltf(path):
+    with path.open("rb") as data:
+        magic, version, size, length, tag = struct.unpack("<4sIII4s", data.read(20))
+        if magic != b"glTF" or version != 2 or tag != b"JSON" or size != path.stat().st_size:
+            raise ValueError(f"Invalid GLB {path}")
+        return json.loads(data.read(length))
+
+
+@unittest.skipUnless((ART / "manifest.json").exists(), "requires a local multiplayer export")
+class ExportedArsenalTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.data = json.loads((ART / "manifest.json").read_bytes())
+        cls.items = json.loads(CATALOG.read_bytes())
+
+    def test_every_map_has_the_full_faction_set(self):
+        maps = self.data["actors"]
+        self.assertEqual(len(maps["teams"]), 32)
+        for pair in maps["teams"].values():
+            for side in pair:
+                self.assertEqual(set(maps["groups"][side]), {"assault", "smg", "lmg", "sniper", "shotgun"})
+                for rig in maps["groups"][side].values():
+                    for name in rig.values():
+                        self.assertIn(name, self.data["roots"])
+
+    def test_references_resolve_locally(self):
+        for lookup in self.data["objects"].values():
+            for name in lookup.values():
+                self.assertTrue((ART / "models" / (name + ".glb")).is_file(), name)
+        for path in (ART / "models").glob("*.glb"):
+            for texture in gltf(path).get("images", []):
+                source = (path.parent / texture["uri"]).resolve()
+                self.assertTrue(source.is_relative_to(ART.resolve()))
+                self.assertTrue(source.is_file(), source)
+        for sound in self.data["sounds"].values():
+            for voice in sound:
+                if voice["file"]:
+                    self.assertTrue((ART / "audio" / voice["file"]).is_file())
+
+    def test_each_clip_label_targets_its_own_animation(self):
+        groups = {}
+        for name, record in self.data["clips"].items():
+            path, index = record["path"].split("#Animation")
+            groups.setdefault(path, {})[int(index)] = name
+        for path, clips in groups.items():
+            filename = ART / path.removeprefix("library://multiplayer/arsenal/")
+            animations = gltf(filename)["animations"]
+            for index, name in clips.items():
+                self.assertEqual(animations[index]["name"], name)
+                self.assertTrue(animations[index]["channels"], name)
+
+    def test_catalog_completeness(self):
+        self.assertEqual(set(self.items["specs"]), set(self.data["weapons"]))
+        camos = {c["id"] for c in self.items["camos"]} - {"none"}
+        self.assertEqual(set().union(*(row.keys() for row in self.data["camos"]["bindings"].values())), camos)
+        for style in self.data["camos"]["finishes"]:
+            for filename in style["textures"]:
+                self.assertTrue((ART / filename).is_file(), filename)
+        for category in ("weapons", "camos", "attachments", "perks", "lethal", "tactical", "wildcards", "scorestreaks"):
+            for item in self.items[category]:
+                if item["id"] != "none":
+                    self.assertTrue((ART / "icons" / (item["id"] + ".png")).is_file())
+        for row in self.items["weapons"]:
+            weapon_data = self.data["weapons"][row["id"]]
+            self.assertIn(weapon_data["actions"]["idleAnim"], self.data["clips"])
+            for field in ("view", "world"):
+                self.assertTrue((ART / "models" / (weapon_data[field] + ".glb")).is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()
