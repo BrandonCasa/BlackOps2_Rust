@@ -99,6 +99,7 @@ pub(super) fn think(
     access: Local<ZoneAccess>,
     query: SpatialQuery,
     devices: Query<&Device>,
+    #[cfg(feature = "dev-tools")] scripted: Query<(), With<super::ScriptedControl>>,
     players: Query<(
         Entity,
         &Soldier,
@@ -114,6 +115,10 @@ pub(super) fn think(
     }
     let dt = time.delta_secs();
     for (entity, mut bot, mut input) in &mut bots {
+        #[cfg(feature = "dev-tools")]
+        if scripted.contains(entity) {
+            continue;
+        }
         let Ok((_, soldier, player, pose, life, inventory)) = players.get(entity) else {
             continue;
         };

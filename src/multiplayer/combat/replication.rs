@@ -3,7 +3,7 @@
 use super::{
     Battle, CommandsForTick, Control, KillFeed, LocalPlayer, Soldier, Status,
     bots::Bot,
-    equipment::{Device, Projectile},
+    equipment::{Device, Item, Projectile, Throw},
     health,
     players::{self, Pawn, Selection},
     presentation::{Effect, Prop, ReplicaProps},
@@ -160,6 +160,7 @@ struct Actor {
     sprinting: bool,
     hp: u32,
     equipment: [u8; 2],
+    throwing: Option<(Item, bool)>,
     hit: f32,
     hurt: f32,
     status: Status,
@@ -189,6 +190,7 @@ pub(super) fn send_frame(
         &Vitality,
         &WeaponInventory,
         &SprintState,
+        &Throw,
     )>,
     devices: Query<(Entity, &Device)>,
     shots: Query<(Entity, &Projectile)>,
@@ -214,7 +216,7 @@ pub(super) fn send_frame(
             .chain(shots.iter().map(|(id, shot)| shot.prop(id)))
             .collect(),
     };
-    for (player, pose, soldier, life, inventory, sprint) in &players {
+    for (player, pose, soldier, life, inventory, sprint, hand) in &players {
         let Some(active) = inventory.active() else {
             continue;
         };
@@ -233,6 +235,7 @@ pub(super) fn send_frame(
             sprinting: sprint.sprinting,
             hp: health(life),
             equipment: [soldier.grenades, soldier.tactical],
+            throwing: hand.phase(),
             hit: soldier.hit_marker,
             hurt: soldier.damage_flash,
             status: soldier.status.clone(),
@@ -357,6 +360,7 @@ pub(super) fn receive_frame(
         &mut MotionFeedback,
         &mut RemotePose,
         &mut PreviousEye,
+        &mut Throw,
         Has<LocalPlayer>,
     )>,
 ) {
@@ -393,11 +397,13 @@ pub(super) fn receive_frame(
                 mut feedback,
                 mut remote,
                 _,
+                mut hand,
                 _,
             )) = actors
                 .iter_mut()
                 .find(|(_, _, _, soldier, ..)| soldier.id == actor.id)
             {
+                hand.replica = actor.throwing;
                 remote.goal = actor.position;
                 remote.remaining =
                     if actor.position.distance_squared(pose.translation) > 4. || battle.headless {
@@ -446,6 +452,7 @@ pub(super) fn receive_frame(
                     &mut pawn.sprint,
                     &mut pawn.feedback,
                 );
+                pawn.throwing.replica = actor.throwing;
                 pawn.position.translation = actor.position;
                 pawn.previous_eye.0 = pawn.player.eye(&pawn.position);
                 if actor.hp == 0 {
@@ -469,7 +476,7 @@ pub(super) fn receive_frame(
             }
         }
     }
-    for (_, player, mut pose, _, _, _, _, _, mut remote, mut previous_eye, _) in &mut actors {
+    for (_, player, mut pose, _, _, _, _, _, mut remote, mut previous_eye, _, _) in &mut actors {
         previous_eye.0 = player.eye(&pose);
         if remote.remaining != 0 {
             pose.translation = pose

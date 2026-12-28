@@ -5,6 +5,7 @@ use bevy::{
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
+use bevy_pbr::{MeshMaterial3d, StandardMaterial};
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Startup, prepare)

@@ -87,6 +87,8 @@ pub(super) fn fire(
         let hand_weapon = weapon.mechanics.delivery == WeaponDelivery::Melee;
         let melee = (now.melee && !previous.melee) || (hand_weapon && now.fire && !previous.fire);
         let sprint_out = weapon.mechanics.sprint_seconds[2];
+        let requires_lock = weapon.id.0 == "weapon.fhj18_mp";
+        let can_lock = requires_lock || weapon.id.0 == "weapon.smaw_mp";
         if sprint.sprinting {
             let recovery = if soldier.loadout.has_perk("dexterity") {
                 0.5
@@ -99,8 +101,7 @@ pub(super) fn fire(
         soldier.status.sprint_out = (soldier.status.sprint_out - dt).max(0.);
         let eye = player.eye(pose);
         let aim = feedback.aim_rotation(player);
-        let requires_lock = weapon.id.0 == "weapon.fhj18_mp";
-        let locked = if now.ads && (requires_lock || weapon.id.0 == "weapon.smaw_mp") {
+        let locked = if now.ads && can_lock {
             let forward = aim * Vec3::NEG_Z;
             devices
                 .iter()

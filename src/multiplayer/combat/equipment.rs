@@ -106,11 +106,32 @@ struct Armed {
 }
 
 #[derive(Component, Default)]
-pub(super) struct Throw(Option<Armed>);
+pub(in crate::multiplayer) struct Throw {
+    armed: Option<Armed>,
+    pub(super) replica: Option<(Item, bool)>,
+}
 
 impl Throw {
     pub fn busy(&self) -> bool {
-        self.0.is_some()
+        self.armed.is_some() || self.replica.is_some()
+    }
+
+    pub(super) fn phase(&self) -> Option<(Item, bool)> {
+        self.armed
+            .as_ref()
+            .map(|armed| {
+                let releasing = matches!(
+                    armed.slot.state,
+                    ThrowState::Releasing { .. } | ThrowState::Recovery { .. }
+                );
+                (armed.kind, releasing)
+            })
+            .or(self.replica)
+    }
+
+    pub fn visual(&self) -> Option<(&'static str, bool)> {
+        let (item, releasing) = self.phase()?;
+        Some((item.model_id()?, releasing))
     }
 }
 
@@ -376,10 +397,12 @@ pub(super) fn use_equipment(
                 continue;
             }
             if lethal || tactical {
-                hand.0 = prime(&soldier, tactical);
+                hand.armed = prime(&soldier, tactical);
             }
         }
-        let Some(armed) = &mut hand.0 else { continue };
+        let Some(armed) = &mut hand.armed else {
+            continue;
+        };
         let held = if armed.tactical {
             now.tactical
         } else {
@@ -387,7 +410,7 @@ pub(super) fn use_equipment(
         };
         let Some((fuse, in_hand)) = armed.slot.advance(held, &armed.tuning, dt) else {
             if !armed.slot.busy() {
-                hand.0 = None;
+                hand.armed = None;
             }
             continue;
         };
@@ -407,7 +430,7 @@ pub(super) fn use_equipment(
                         .total_cmp(&eye.distance_squared(b.position))
                 });
             let Some(mut device) = target else {
-                hand.0 = None;
+                hand.armed = None;
                 continue;
             };
             device.owner = owner;

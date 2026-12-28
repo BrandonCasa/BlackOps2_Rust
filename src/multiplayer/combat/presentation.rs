@@ -22,6 +22,7 @@ use bevy::{
     prelude::*,
     world_serialization::{WorldAsset, WorldAssetRoot},
 };
+use bevy_pbr::MeshMaterial3d;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 

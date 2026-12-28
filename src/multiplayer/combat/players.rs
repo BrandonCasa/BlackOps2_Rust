@@ -167,7 +167,7 @@ pub(super) struct Pawn {
     pub input: CommandsForTick,
     recovery: Recovery,
     wounds: Wounds,
-    throwing: Throw,
+    pub throwing: Throw,
 }
 
 pub(super) fn vitality(maximum: u32, health: u32) -> Vitality {

@@ -27,6 +27,7 @@ pub use controls::Control;
 #[cfg(feature = "dev-tools")]
 pub use controls::ScriptedControl;
 pub use damage::{Elimination, KillFeed};
+pub(super) use equipment::Throw;
 pub use motion::{MovementModifiers, step_player};
 #[cfg(feature = "dev-tools")]
 pub use players::{choose_class, choose_streaks, inspect_players};
