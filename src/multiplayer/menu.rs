@@ -52,21 +52,27 @@ pub enum MenuCommand {
     Bind(Binding),
 }
 
-#[derive(Resource, Default, Serialize)]
-pub struct MenuStatus {
-    pub sequence: u64,
-    pub page: String,
-    pub selected: usize,
-    pub rows: Vec<String>,
-    pub values: Vec<String>,
-    pub editing: bool,
-    pub capturing: bool,
-    pub detail: String,
-    pub error: Option<String>,
-    pub map: String,
-    pub mode: String,
-    pub class: usize,
-    pub points: usize,
+#[cfg(any(test, feature = "dev-tools"))]
+#[derive(Serialize)]
+pub(super) struct MenuStatus<'a> {
+    sequence: u64,
+    page: &'static str,
+    selected: usize,
+    rows: Vec<&'a str>,
+    values: Vec<&'a str>,
+    editing: bool,
+    capturing: bool,
+    detail: &'a str,
+    error: Option<&'a str>,
+    map: &'static str,
+    mode: &'static str,
+    class: usize,
+    points: usize,
+}
+
+#[cfg(feature = "dev-tools")]
+pub(super) fn status(world: &World) -> Option<MenuStatus<'_>> {
+    world.get_resource::<Menu>().map(Menu::status)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -615,24 +621,22 @@ impl Menu {
         Ok(None)
     }
 
-    fn status(&self) -> MenuStatus {
-        let detail = self
-            .rows
-            .get(self.selected)
-            .map_or_else(String::new, |r| r.hint.clone());
+    #[cfg(any(test, feature = "dev-tools"))]
+    fn status(&self) -> MenuStatus<'_> {
+        let detail = self.rows.get(self.selected).map_or("", |r| r.hint.as_str());
         let is_class = matches!(self.page, Page::Class | Page::Items(_));
         MenuStatus {
             sequence: self.sequence,
-            page: self.page.title().into(),
+            page: self.page.title(),
             selected: self.selected,
-            rows: self.rows.iter().map(|row| row.label.clone()).collect(),
-            values: self.rows.iter().map(|row| row.value.clone()).collect(),
+            rows: self.rows.iter().map(|row| row.label.as_str()).collect(),
+            values: self.rows.iter().map(|row| row.value.as_str()).collect(),
             editing: self.edit.is_some(),
             capturing: self.capture.is_some(),
             detail,
-            error: self.error.clone(),
-            map: self.lobby.map_id().into(),
-            mode: self.lobby.mode.id().into(),
+            error: self.error.as_deref(),
+            map: self.lobby.map_id(),
+            mode: self.lobby.mode.id(),
             class: if is_class {
                 self.class
             } else {
@@ -685,7 +689,6 @@ fn install(app: &mut App) {
     view::install(app);
     app.add_message::<Launch>()
         .add_message::<MenuCommand>()
-        .init_resource::<MenuStatus>()
         .init_resource::<InputBlocked>()
         .add_systems(Startup, setup)
         .add_systems(

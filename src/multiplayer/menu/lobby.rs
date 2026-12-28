@@ -457,7 +457,10 @@ impl Menu {
                     ),
                     password(),
                     row("Refresh", Refresh)
-                        .value(format!("{} servers", lobby.listings().count()))
+                        .value(match lobby.listings().count() {
+                            1 => "1 server".to_owned(),
+                            n => format!("{n} servers"),
+                        })
                         .hint("Available games refresh every two seconds."),
                 ];
                 for entry in lobby.listings() {

@@ -1,6 +1,6 @@
 use super::{
-    Choice, Field, Loadout, Menu, MenuCommand, MenuStatus, Page, Slot, arsenal::catalog,
-    lobby::MatchOption, maps, rules::Mode,
+    Choice, Field, Loadout, Menu, MenuCommand, Page, Slot, arsenal::catalog, lobby::MatchOption,
+    maps, rules::Mode,
 };
 use crate::{hud::native::rect, input::menu::MenuFont};
 use bevy::{
@@ -187,12 +187,10 @@ pub(super) fn draw(
     face: Res<MenuFont>,
     server: Res<AssetServer>,
     root: Query<Entity, With<MenuRoot>>,
-    mut status: ResMut<MenuStatus>,
 ) {
     if !menu.is_changed() {
         return;
     }
-    *status = menu.status();
     for entity in &root {
         commands.entity(entity).despawn();
     }

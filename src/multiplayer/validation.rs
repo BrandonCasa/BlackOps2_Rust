@@ -2,7 +2,7 @@
 use super::{
     Connection, Launch, LevelReady, MatchConfig,
     combat::{self, Control, ScriptedControl, Soldier},
-    menu::{MenuCommand, MenuStatus},
+    menu::{self, MenuCommand},
     network::{Client, Server},
     rules::MatchRules,
     zombies::{self, Survival, Survivor},
@@ -30,7 +30,7 @@ pub(super) fn intercept() -> bool {
         && env::var_os("ORIGINS_MP_BRP_INTERCEPT").is_some()
 }
 
-pub(super) fn background(window: &mut Window) {
+pub(super) fn background(mut window: Window) -> Window {
     if env::var_os("ORIGINS_MP_BRP_PORT").is_some()
         && env::var_os("ORIGINS_MP_BACKGROUND").is_some()
     {
@@ -39,6 +39,7 @@ pub(super) fn background(window: &mut Window) {
         window.visible = false;
         window.resolution = bevy::window::WindowResolution::new(1600, 900);
     }
+    window
 }
 
 pub(super) fn install(app: &mut App) {
@@ -120,7 +121,7 @@ fn state(_: In<Option<Value>>, world: &mut World) -> BrpResult {
 
 fn snapshot(world: &mut World) -> Value {
     let driver = world.resource::<Driver>();
-    let menu = world.get_resource::<MenuStatus>();
+    let menu = menu::status(world);
     let config = world.get_resource::<MatchConfig>();
     let mut value = json!({
         "ready": (config.is_none() && menu.is_some()) || world.contains_resource::<LevelReady>() && driver.tick > 0 && !driver.pause_after_start,

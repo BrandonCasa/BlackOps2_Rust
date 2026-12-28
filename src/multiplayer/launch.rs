@@ -452,7 +452,7 @@ fn window(root: &Path, level: &Path, title: &str) -> App {
         ..default()
     };
     let plugins = crate::configure_renderer(&mut app, &mut settings, DefaultPlugins.build());
-    let mut primary = Window {
+    let primary = Window {
         title: title.to_owned(),
         mode: bevy::window::WindowMode::BorderlessFullscreen(
             bevy::window::MonitorSelection::Primary,
@@ -463,7 +463,7 @@ fn window(root: &Path, level: &Path, title: &str) -> App {
         ..default()
     };
     #[cfg(feature = "dev-tools")]
-    super::validation::background(&mut primary);
+    let primary = super::validation::background(primary);
     app.register_asset_source(
         "library",
         AssetSourceBuilder::platform_default(&root.to_string_lossy(), None),

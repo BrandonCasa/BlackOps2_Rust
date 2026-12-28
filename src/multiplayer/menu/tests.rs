@@ -147,7 +147,7 @@ fn gun_game_sets_are_specific_to_gun_game_and_reset_with_the_mode() {
         choose(&mut menu, choice);
     }
     assert_eq!(menu.lobby.settings.gun_selection, 0);
-    assert!(!menu.status().rows.iter().any(|s| s == "Weapon set"));
+    assert!(!menu.status().rows.contains(&"Weapon set"));
 }
 
 #[test]
