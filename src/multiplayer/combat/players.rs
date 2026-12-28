@@ -1,6 +1,10 @@
 use super::{
-    Battle, CommandsForTick, Control, LocalPlayer, Soldier, bots::Bot, damage::Wounds,
-    equipment::Throw, health, replication::Peers,
+    Battle, CommandsForTick, Control, LocalPlayer, Soldier,
+    bots::Bot,
+    damage::Wounds,
+    equipment::{Device, Item, Throw},
+    health,
+    replication::Peers,
 };
 use crate::{
     environment::PLAYER_INGRESS_LAYER,
@@ -212,6 +216,16 @@ impl Soldier {
         self.grenades = self.loadout.lethal.len() as u8;
         self.tactical = self.loadout.tactical.len() as u8;
         self.weapons = self.loadout.definitions();
+        if self.loadout.has_perk("fast_hands") {
+            for weapon in &mut self.weapons {
+                let m = &mut weapon.mechanics;
+                m.equip_seconds *= 0.5;
+                m.quick_equip_seconds *= 0.5;
+                m.empty_equip_seconds *= 0.5;
+                m.unequip_seconds *= 0.5;
+                m.empty_unequip_seconds *= 0.5;
+            }
+        }
         let mut inventory = WeaponInventory::default();
         // Extra definitions cover the off hand of dual weapons.
         let slots = usize::from(self.loadout.primary.is_some())
@@ -247,7 +261,7 @@ impl Soldier {
     }
 }
 
-fn mode_class(rules: &MatchRules, id: u32, chosen: &Loadout) -> Loadout {
+pub(super) fn mode_class(rules: &MatchRules, id: u32, chosen: &Loadout) -> Loadout {
     let Some(weapon) = rules.weapon(id) else {
         return chosen.clone();
     };
@@ -464,6 +478,7 @@ pub(super) fn respawn(
     level: Res<Level>,
     config: Res<MatchConfig>,
     mut rules: ResMut<MatchRules>,
+    mut devices: Query<&mut Device>,
     mut players: Query<(
         Entity,
         &mut Soldier,
@@ -497,7 +512,7 @@ pub(super) fn respawn(
         if health(life) != 0 || soldier.respawn > 0. || !rules.respawn(soldier.id) {
             continue;
         }
-        let pawn = spawn(
+        let mut pawn = spawn(
             &battle,
             &level,
             &mut rules,
@@ -507,6 +522,17 @@ pub(super) fn respawn(
             choice,
             soldier.killer.is_none(),
         );
+        if let Some(mut insertion) = devices.iter_mut().find(|device| {
+            device.kind == Item::Insertion && device.owner == soldier.id && device.health > 0
+        }) {
+            let forward = insertion.forward;
+            let yaw = (-forward.x).atan2(-forward.z);
+            pawn.position.translation = insertion.position + Vec3::Y * (0.5 * pawn.player.height);
+            pawn.previous_eye.0 = pawn.player.eye(&pawn.position);
+            pawn.player.yaw = yaw;
+            pawn.input.current = Control::looking(yaw, 0.);
+            insertion.health = 0;
+        }
         commands
             .entity(entity)
             .remove::<ColliderDisabled>()

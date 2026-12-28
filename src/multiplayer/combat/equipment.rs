@@ -1,0 +1,510 @@
+use super::{CommandsForTick, Soldier, health, players::feet, presentation::Prop};
+use crate::{
+    equipment::{GrenadeInventory, ThrowState, ThrowableDefinition, native_launch_velocity},
+    life::Vitality,
+    movement::Mobility,
+    multiplayer::{
+        arsenal::Gun,
+        rules::{MatchRules, Phase},
+    },
+    player::Player,
+    weapons::{AmmoSnapshot, WeaponInventory},
+};
+use avian3d::prelude::SpatialQuery;
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+mod flight;
+pub(in crate::multiplayer::combat) use flight::{Blast, Projectile, blasts, launch, projectiles};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(in crate::multiplayer::combat) enum Item {
+    Frag,
+    Semtex,
+    Axe,
+    Betty,
+    C4,
+    Claymore,
+    Stun,
+    Flash,
+    Emp,
+    Smoke,
+    Sensor,
+    Shock,
+    BlackHat,
+    Trophy,
+    Insertion,
+    Blade,
+    Rocket,
+    Bolt,
+    Shell,
+    Kit,
+    CarePackage,
+    Sentry,
+    Guardian,
+    Car,
+    Drone,
+    Tank,
+    Helicopter,
+    Jet,
+    Dog,
+}
+
+impl Item {
+    fn equipment(id: &str) -> Option<Self> {
+        Some(match id {
+            "frag_grenade_mp" => Self::Frag,
+            "sticky_grenade_mp" => Self::Semtex,
+            "hatchet_mp" => Self::Axe,
+            "bouncingbetty_mp" => Self::Betty,
+            "satchel_charge_mp" => Self::C4,
+            "claymore_mp" => Self::Claymore,
+            "concussion_grenade_mp" => Self::Stun,
+            "willy_pete_mp" => Self::Smoke,
+            "sensor_grenade_mp" => Self::Sensor,
+            "emp_grenade_mp" => Self::Emp,
+            "proximity_grenade_mp" => Self::Shock,
+            "pda_hack_mp" => Self::BlackHat,
+            "flash_grenade_mp" => Self::Flash,
+            "trophy_system_mp" => Self::Trophy,
+            "tactical_insertion_mp" => Self::Insertion,
+            _ => return None,
+        })
+    }
+
+    pub fn airborne(self) -> bool {
+        matches!(self, Self::Drone | Self::Helicopter | Self::Jet)
+    }
+
+    fn explosive(self) -> bool {
+        matches!(self, Self::Betty | Self::Claymore | Self::C4)
+    }
+}
+
+struct Armed {
+    kind: Item,
+    slot: GrenadeInventory,
+    tuning: ThrowableDefinition,
+    tactical: bool,
+}
+
+#[derive(Component, Default)]
+pub(super) struct Throw(Option<Armed>);
+
+impl Throw {
+    pub fn busy(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+#[derive(Component)]
+pub(in crate::multiplayer::combat) struct Device {
+    pub kind: Item,
+    pub owner: u32,
+    pub position: Vec3,
+    pub forward: Vec3,
+    pub health: u32,
+    pub age: f32,
+    pub lifetime: f32,
+    pub pulse: f32,
+    pub charges: u8,
+    blast: Option<Blast>,
+    loot: Option<(Gun, AmmoSnapshot)>,
+}
+
+impl Device {
+    pub fn new(kind: Item, owner: u32, position: Vec3, forward: Vec3, lifetime: f32) -> Self {
+        Self {
+            kind,
+            owner,
+            position,
+            forward,
+            lifetime,
+            health: 40,
+            age: 0.,
+            pulse: 0.,
+            charges: 2,
+            blast: None,
+            loot: None,
+        }
+    }
+
+    pub fn prop(&self, entity: Entity) -> Prop {
+        Prop {
+            id: entity.to_bits(),
+            kind: self.kind,
+            owner: self.owner,
+            position: self.position,
+            direction: self.forward,
+        }
+    }
+
+    pub fn intersection(&self, origin: Vec3, direction: Dir3, range: f32) -> Option<f32> {
+        let radius = match self.kind {
+            Item::Kit | Item::Smoke | Item::Axe | Item::Blade => return None,
+            Item::Helicopter | Item::Jet => 2.5,
+            Item::Tank | Item::Sentry | Item::Guardian | Item::Dog => 0.55,
+            Item::Drone | Item::Car | Item::CarePackage => 0.4,
+            _ => 0.19,
+        };
+        let along = (self.position - origin).dot(*direction);
+        if along <= 0. || along > range || self.health == 0 {
+            return None;
+        }
+        let distance = (self.position - origin - *direction * along).length_squared();
+        (distance <= radius * radius).then_some(along)
+    }
+
+    pub fn blocks_sight(&self, start: Vec3, direction: Dir3, length: f32) -> bool {
+        if self.kind != Item::Smoke || self.health == 0 {
+            return false;
+        }
+        let delta = self.position - start;
+        let closest = direction.dot(delta).clamp(0., length);
+        (delta - *direction * closest).length_squared() <= (self.age * 5.).min(4.5).powi(2)
+    }
+
+    pub fn damage(&mut self, attacker: u32, amount: u32, rules: &MatchRules) {
+        if self.owner == attacker || hostile(rules, self.owner, attacker) {
+            self.health = self.health.saturating_sub(amount);
+        }
+    }
+}
+
+pub(super) fn hostile(rules: &MatchRules, owner: u32, other: u32) -> bool {
+    owner != other
+        && (!rules.mode.team_based()
+            || rules
+                .player(owner)
+                .zip(rules.player(other))
+                .is_some_and(|(a, b)| a.team != b.team))
+}
+
+pub(super) fn drop_kit(
+    commands: &mut Commands,
+    soldier: &Soldier,
+    held: &WeaponInventory,
+    position: Vec3,
+) {
+    let Some(weapon) = held.definition(&soldier.weapons) else {
+        return;
+    };
+    let Some(ammo) = held.ammo_snapshot(weapon) else {
+        return;
+    };
+    let Some(gun) = soldier
+        .loadout
+        .primary
+        .iter()
+        .chain(&soldier.loadout.secondary)
+        .nth(held.active_slot())
+    else {
+        return;
+    };
+    let mut device = Device::new(
+        Item::Kit,
+        soldier.id,
+        position + Vec3::Y * 0.12,
+        Vec3::X,
+        25.,
+    );
+    device.loot = Some((gun.clone(), ammo));
+    commands.spawn(device);
+}
+
+fn collect(
+    device: &mut Device,
+    player: &mut Soldier,
+    inventory: &mut WeaponInventory,
+    interact: bool,
+) -> bool {
+    match device.kind {
+        Item::Axe
+            if player.loadout.lethal.iter().any(|id| id == "hatchet_mp")
+                && player.grenades < player.loadout.lethal.len() as u8 =>
+        {
+            player.grenades += 1;
+            true
+        }
+        Item::Blade => player
+            .weapons
+            .iter()
+            .find(|w| w.id.0 == "weapon.knife_ballistic_mp")
+            .is_some_and(|weapon| inventory.recover_blade(weapon)),
+        Item::Kit if interact => {
+            let Some((gun, ammo)) = &device.loot else {
+                return false;
+            };
+            let Some(definition) = gun.definition() else {
+                return false;
+            };
+            if inventory
+                .owned()
+                .any(|(_, owned)| owned.definition == definition.id)
+            {
+                return inventory.refill_weapon(&definition);
+            }
+            if inventory.receive(&definition).is_err() {
+                return false;
+            }
+            inventory.restore_received(&definition, ammo);
+            if !player.weapons.iter().any(|d| d.id == definition.id) {
+                player.weapons.push(definition);
+            }
+            true
+        }
+        Item::Kit if player.loadout.has_perk("scavenger") && device.owner != player.id => {
+            let mut collected = false;
+            for weapon in &player.weapons {
+                collected |= inventory.refill_weapon(weapon);
+            }
+            let lethal = player.loadout.lethal.len() as u8;
+            let tactical = player.loadout.tactical.len() as u8;
+            collected |= player.grenades < lethal || player.tactical < tactical;
+            player.grenades = lethal;
+            player.tactical = tactical;
+            collected
+        }
+        _ => false,
+    }
+}
+
+fn prime(soldier: &Soldier, tactical: bool) -> Option<Armed> {
+    let (charges, weapons) = if tactical {
+        (soldier.tactical, &soldier.loadout.tactical)
+    } else {
+        (soldier.grenades, &soldier.loadout.lethal)
+    };
+    let id = weapons.get(charges.checked_sub(1)? as usize)?;
+    let kind = Item::equipment(id)?;
+    let weapon = Gun::new(id).definition()?;
+    let mut tuning = weapon.throwable?;
+    if soldier.loadout.has_perk("fast_hands") {
+        tuning.prime_seconds *= 0.5;
+        tuning.release_delay *= 0.5;
+        tuning.throw_seconds *= 0.5;
+    }
+    let mut slot = GrenadeInventory::new(weapon.id, &tuning);
+    slot.count = charges as u32;
+    slot.state = ThrowState::Priming {
+        remaining: tuning.prime_seconds,
+    };
+    Some(Armed {
+        kind,
+        slot,
+        tuning,
+        tactical,
+    })
+}
+
+pub(super) fn use_equipment(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    rules: Res<MatchRules>,
+    mut players: Query<(
+        &mut Soldier,
+        &Player,
+        &Transform,
+        &Vitality,
+        &CommandsForTick,
+        &Mobility,
+        &mut Throw,
+        &mut WeaponInventory,
+    )>,
+    mut devices: Query<&mut Device>,
+    query: SpatialQuery,
+) {
+    if rules.phase != Phase::Playing {
+        return;
+    }
+    let dt = time.delta_secs();
+    for (mut soldier, player, pose, life, input, mobility, mut hand, mut inventory) in &mut players
+    {
+        if health(life) == 0 {
+            continue;
+        }
+        let (now, prev) = (input.current, input.previous);
+        let here = feet(player, pose);
+        let eye = player.eye(pose);
+        let rotation = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.);
+        let forward = rotation * Vec3::NEG_Z;
+        if !hand.busy() && !mobility.busy() {
+            for mut device in &mut devices {
+                if device.health != 0
+                    && device.position.distance_squared(here) < 1.35 * 1.35
+                    && collect(
+                        &mut device,
+                        &mut soldier,
+                        &mut inventory,
+                        now.interact && !prev.interact,
+                    )
+                {
+                    device.health = 0;
+                    break;
+                }
+            }
+            let lethal = now.lethal && !prev.lethal;
+            let tactical = now.tactical && !prev.tactical;
+            if lethal
+                && let Some(mut device) = devices
+                    .iter_mut()
+                    .find(|d| d.kind == Item::C4 && d.owner == soldier.id && d.health != 0)
+            {
+                device.health = 0;
+                continue;
+            }
+            if lethal || tactical {
+                hand.0 = prime(&soldier, tactical);
+            }
+        }
+        let Some(armed) = &mut hand.0 else { continue };
+        let held = if armed.tactical {
+            now.tactical
+        } else {
+            now.lethal
+        };
+        let Some((fuse, in_hand)) = armed.slot.advance(held, &armed.tuning, dt) else {
+            if !armed.slot.busy() {
+                hand.0 = None;
+            }
+            continue;
+        };
+        let kind = armed.kind;
+        let owner = soldier.id;
+        if kind == Item::BlackHat {
+            let target = devices
+                .iter_mut()
+                .filter(|d| {
+                    d.health > 0
+                        && hostile(&rules, owner, d.owner)
+                        && (d.position - eye).normalize_or_zero().dot(forward) > 0.975
+                        && !matches!(d.kind, Item::Smoke | Item::Axe | Item::Blade | Item::Kit)
+                })
+                .min_by(|a, b| {
+                    eye.distance_squared(a.position)
+                        .total_cmp(&eye.distance_squared(b.position))
+                });
+            let Some(mut device) = target else {
+                hand.0 = None;
+                continue;
+            };
+            device.owner = owner;
+        } else if kind == Item::Insertion {
+            for mut device in &mut devices {
+                if device.kind == Item::Insertion && device.owner == owner {
+                    device.health = 0;
+                }
+            }
+            commands.spawn(Device::new(
+                kind,
+                owner,
+                here + Vec3::Y * 0.04,
+                forward,
+                180.,
+            ));
+        } else {
+            let velocity = native_launch_velocity(&armed.tuning, rotation, player.velocity);
+            let position = if kind == Item::Claymore {
+                let delta = forward.with_y(0.).normalize_or_zero();
+                let range = Dir3::new(delta)
+                    .ok()
+                    .and_then(|dir| {
+                        query.cast_ray(eye, dir, 0.7, true, &crate::environment::solids([]))
+                    })
+                    .map_or(0.7, |wall| (wall.distance - 0.12).max(0.));
+                eye + delta * range
+            } else {
+                eye
+            };
+            commands.spawn(Projectile::thrown(
+                kind,
+                owner,
+                position,
+                velocity,
+                forward,
+                &armed.tuning,
+                fuse,
+                in_hand,
+            ));
+        }
+        if armed.tactical {
+            soldier.tactical -= 1;
+        } else {
+            soldier.grenades -= 1;
+        }
+        armed.slot.state = ThrowState::Recovery {
+            remaining: (armed.tuning.throw_seconds - armed.tuning.release_delay).max(0.),
+        };
+    }
+}
+
+pub(super) fn deployables(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    rules: Res<MatchRules>,
+    mut devices: Query<(Entity, &mut Device)>,
+    players: Query<(&Soldier, &Player, &Transform, &Vitality)>,
+    query: SpatialQuery,
+    mut blasts: MessageWriter<Blast>,
+) {
+    let dt = time.delta_secs();
+    for (entity, mut device) in &mut devices {
+        device.age += dt;
+        device.pulse -= dt;
+        let kind = device.kind;
+        if device.age >= device.lifetime
+            || rules.phase != Phase::Playing
+            || rules.player(device.owner).is_none()
+        {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        if kind == Item::Sensor && device.pulse <= 0. && device.health > 0 {
+            device.pulse = 0.8;
+            if let Some(blast) = device.blast.clone() {
+                blasts.write(blast);
+            }
+        }
+        if device.age > 0.6 && matches!(kind, Item::Betty | Item::Claymore | Item::Shock) {
+            for (soldier, player, pose, life) in &players {
+                if health(life) == 0 || !hostile(&rules, device.owner, soldier.id) {
+                    continue;
+                }
+                let delta = pose.translation - device.position;
+                let distance = delta.length();
+                let Ok(direction) = Dir3::new(delta) else {
+                    continue;
+                };
+                if distance > 3.5
+                    || (kind == Item::Betty && player.crouched)
+                    || (kind == Item::Claymore && direction.dot(device.forward) < 0.54)
+                    || query
+                        .cast_ray(
+                            device.position,
+                            direction,
+                            distance,
+                            true,
+                            &crate::environment::solids([]),
+                        )
+                        .is_some()
+                {
+                    continue;
+                }
+                device.health = 0;
+                break;
+            }
+        }
+        if device.health == 0 {
+            if (kind.explosive() || kind == Item::Shock)
+                && let Some(mut blast) = device.blast.take()
+            {
+                blast.owner = Some(device.owner);
+                if kind == Item::Betty {
+                    blast.center.y += 0.9;
+                }
+                blasts.write(blast);
+            }
+            commands.entity(entity).despawn();
+        }
+    }
+}

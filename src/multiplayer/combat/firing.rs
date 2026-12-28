@@ -1,7 +1,7 @@
 use super::{
     Battle, CommandsForTick, Soldier,
     damage::Impact,
-    equipment::{self, Device, Throw},
+    equipment::{self, Device, Item, Throw},
     health,
     presentation::Effect,
 };
@@ -30,7 +30,7 @@ pub(super) fn fire(
     query: SpatialQuery,
     mut impacts: MessageWriter<Impact>,
     mut effects: MessageWriter<Effect>,
-    mut devices: Query<&mut Device>,
+    mut devices: Query<(Entity, &mut Device)>,
     mut players: Query<(
         Entity,
         &Player,
@@ -97,7 +97,41 @@ pub(super) fn fire(
         }
         let was_sprinting = soldier.status.sprint_out > 0.;
         soldier.status.sprint_out = (soldier.status.sprint_out - dt).max(0.);
-        let ready = !hand_weapon && soldier.status.sprint_out == 0.;
+        let eye = player.eye(pose);
+        let aim = feedback.aim_rotation(player);
+        let requires_lock = weapon.id.0 == "weapon.fhj18_mp";
+        let locked = if now.ads && (requires_lock || weapon.id.0 == "weapon.smaw_mp") {
+            let forward = aim * Vec3::NEG_Z;
+            devices
+                .iter()
+                .filter(|(_, device)| {
+                    device.health > 0
+                        && (device.kind.airborne() || device.kind == Item::Tank)
+                        && equipment::hostile(&rules, soldier.id, device.owner)
+                })
+                .filter_map(|(id, device)| {
+                    let delta = device.position - eye;
+                    let direction = Dir3::new(delta).ok()?;
+                    let dot = direction.dot(forward);
+                    (dot > 0.96
+                        && query
+                            .cast_ray(
+                                eye,
+                                direction,
+                                delta.length(),
+                                true,
+                                &crate::environment::solids([]),
+                            )
+                            .is_none())
+                    .then_some((id, dot))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(entity, _)| entity)
+        } else {
+            None
+        };
+        let ready =
+            !hand_weapon && soldier.status.sprint_out == 0. && (!requires_lock || locked.is_some());
         let intent = WeaponIntent {
             suspended,
             sprint: sprint.sprinting,
@@ -119,8 +153,6 @@ pub(super) fn fire(
             dt,
             &soldier.weapons,
         );
-        let eye = player.eye(pose);
-        let aim = feedback.aim_rotation(player);
         for event in events {
             let id = soldier.id;
             let shot = match event {
@@ -181,7 +213,7 @@ pub(super) fn fire(
                 let direction =
                     weapons::spread_direction(aim, spread, seed.wrapping_add(pellet as u64 * 19));
                 if mechanics.delivery == WeaponDelivery::Projectile {
-                    equipment::launch(&mut commands, id, weapon, eye, direction);
+                    equipment::launch(&mut commands, id, weapon, eye, direction, locked);
                     continue;
                 }
                 let trace = hit_regions::penetrating(
@@ -197,7 +229,7 @@ pub(super) fn fire(
                 let mut end = trace.distance;
                 if let Some((mut device, distance)) = devices
                     .iter_mut()
-                    .filter_map(|device| {
+                    .filter_map(|(_, device)| {
                         device
                             .intersection(eye, direction, end)
                             .map(|t| (device, t))

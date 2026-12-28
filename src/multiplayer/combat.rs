@@ -73,7 +73,7 @@ pub struct Soldier {
     status: Status,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Status {
     sprint_out: f32,
     flash: f32,
@@ -116,8 +116,10 @@ impl Plugin for CombatPlugin {
             tick: 0,
         })
         .add_message::<damage::Impact>()
+        .add_message::<equipment::Blast>()
         .add_message::<presentation::Effect>()
         .init_resource::<KillFeed>()
+        .init_resource::<presentation::ReplicaProps>()
         .init_resource::<replication::Peers>()
         .configure_sets(
             FixedUpdate,
@@ -163,10 +165,11 @@ impl Plugin for CombatPlugin {
                 equipment::projectiles,
                 streaks::activate,
                 streaks::advance,
-                damage::resolve,
+                equipment::deployables,
                 players::objectives,
+                equipment::blasts,
+                damage::resolve,
                 players::update_mode_weapons,
-                motion::feedback,
             )
                 .chain()
                 .in_set(CombatSet::Simulation)
@@ -176,6 +179,7 @@ impl Plugin for CombatPlugin {
         .add_systems(
             FixedUpdate,
             (
+                motion::feedback,
                 replication::send_frame.run_if(resource_exists::<Server>),
                 replication::send_commands.run_if(resource_exists::<Client>),
             )
