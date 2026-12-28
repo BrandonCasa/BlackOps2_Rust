@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import track_map_shaders as tracking
 import dxbc_to_wesl as dxbc
-from map_shaders import MapPort, materials, module, technique_name, vertex_fields
+from map_shaders import MapPort, materials, module, technique_name, texture_bindings, validate, vertex_fields
 
 
 class ShaderInputs(unittest.TestCase):
@@ -81,6 +81,24 @@ class ShaderInputs(unittest.TestCase):
         self.assertEqual(technique_name("water", techset, "lit"), "pool_refract")
         with self.assertRaisesRegex(ValueError, "Missing emissive technique"):
             technique_name("water", techset, "emissive")
+
+    def texture_inputs(self, name, assignment):
+        ps = self.inputs("ps")
+        ps.resources = {"t0": ("Diffuse", "2d"), "s0": ("Diffuse", ""),
+                        "t1": (name, "2d"), "s1": (name, "")}
+        layout = dict(lighting=False, depth=False, probe=False)
+        source, textures = texture_bindings(ps, "Diffuse = material.colorMap; " + assignment, layout)
+        return ps, source, textures
+
+    def test_lightmaps_use_code_samplers_without_a_material_texture(self):
+        ps, source, textures = self.texture_inputs("lightmapSamplerSecondary", "")
+        self.assertEqual(textures, ["colorMap", "lightmapSamplerSecondary"])
+        self.assertEqual(ps.material_images, {"image_0"})
+        self.assertEqual(ps.sampler_vars["s1"], "image_1_sampler")
+        self.assertIn("@group(2) @binding(3) var image_1_sampler: sampler", source)
+        validate({"textures": [{"name": "colorMap"}]}, {"textures": textures, "constants": []})
+        with self.assertRaisesRegex(ValueError, "Expected one colorMap binding"):
+            validate({"textures": []}, {"textures": textures, "constants": []})
 
     @staticmethod
     def reflection(dest, source, scale, camera):
