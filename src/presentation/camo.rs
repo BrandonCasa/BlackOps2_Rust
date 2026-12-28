@@ -193,3 +193,12 @@ fn parameters(name: &str) -> Option<(bool, Vec4)> {
         _ => return None,
     })
 }
+
+#[test]
+fn unmodified_weapons_do_not_use_pack_materials() {
+    assert!(parameters("unpainted").is_none());
+    assert_eq!(
+        parameters("mc/mtl_t6_wpn_ar_scarh_camo1"),
+        Some((false, Vec4::new(1.14, 1.54, 0.0, 0.13)))
+    );
+}

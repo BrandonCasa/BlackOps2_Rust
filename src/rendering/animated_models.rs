@@ -946,3 +946,35 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
         });
     }
 }
+
+#[test]
+fn rigid_scene_models_retain_their_authored_mesh_and_identity_palette() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    let mut assets = Assets::<AnimatedModel>::default();
+    let model = assets.add(AnimatedModel {
+        definition: ModelDefinition {
+            bounds: [[-1.; 3], [1.; 3]],
+            bone_names: vec!["root".into()],
+            root_bone_count: 1,
+            lod_ramp_type: 0,
+            lods: vec![ModelLod { dist: 250., surfaces: Vec::new() }],
+            vertices_file: String::new(),
+            indices_file: String::new(),
+            blends_file: String::new(),
+            bind_file: String::new(),
+        },
+        vertices: default(),
+        indices: default(),
+        blends: default(),
+        bind: default(),
+        materials: default(),
+    });
+    world.insert_resource(assets);
+    let root = world.spawn(AnimatedModelInstance { model, lod: Some(0) }).id();
+    let mesh = world.spawn((ChildOf(root), Mesh3d::default())).id();
+    world.run_system_once(bind_native_bones::<()>).unwrap();
+    assert_eq!(world.get::<NativeBoneBinding>(root).unwrap().mesh, mesh);
+    assert_eq!(world.get::<NativeSkinPalette>(root).unwrap().0, [Mat4::IDENTITY]);
+}
