@@ -41,6 +41,7 @@ fn create_a_class_checks_slots_conflicts_and_budget_after_deserialization() {
         let json = serde_json::to_string(&loadout).unwrap();
         let restored: Loadout = serde_json::from_str(&json).unwrap();
         restored.validate().unwrap();
+        assert!(restored.valid_after_pickups());
         assert_eq!(loadout, restored);
     }
     let mut class = Loadout::empty();
@@ -220,4 +221,24 @@ fn invalid_loadouts_cannot_select_unlisted_modes_or_auxiliary_weapons() {
         };
         assert!(class.validate().is_err());
     }
+}
+
+#[test]
+fn exchanges_replicate_without_relaxing_spawn_budgets_or_accepting_unknown_guns() {
+    let mut kit = Loadout::default();
+    let mut gun = Gun::new("an94_mp");
+    gun.attachments.push("silencer".into());
+    kit.secondary = Some(gun);
+    assert!(kit.validate().is_err());
+    assert!(kit.valid_after_pickups());
+    kit.secondary
+        .as_mut()
+        .unwrap()
+        .attachments
+        .push("unknown".into());
+    assert!(!kit.valid_after_pickups());
+    kit.secondary = Some(Gun::new("unknown_mp"));
+    assert!(!kit.valid_after_pickups());
+    kit.secondary = Some(Gun::new("frag_grenade_mp"));
+    assert!(!kit.valid_after_pickups());
 }

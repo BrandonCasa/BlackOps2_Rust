@@ -13,8 +13,8 @@ use crate::{
     movement::{MotionFeedback, SprintState},
     multiplayer::{
         MatchConfig,
-        arsenal::{Gun, Loadout, catalog},
-        network::{Client, Event, InputBuffer, MAX_NAME, MAX_PLAYERS, Server},
+        arsenal::{Gun, Loadout},
+        network::{Client, Event, InputBuffer, MAX_NAME, MAX_PLAYERS, Server, valid_name},
         rules::{MatchRules, valid_streaks},
     },
     player::{Player, PreviousEye},
@@ -254,26 +254,34 @@ pub(super) struct RemotePose {
     remaining: u8,
 }
 
-// A traded gun can exceed the spawn budget or occupy the other slot. Only
-// server snapshots carry traded weapons. Client selections always use Pick 10.
-fn valid_equipment(class: &Loadout) -> bool {
-    if class.validate().is_ok() {
-        return true;
+// Human and bot IDs occupy separate ranges. Validate the whole roster before
+// applying any part of a snapshot, then consume one entry per existing pawn.
+const ACTOR_SLOTS: usize = players::FIRST_BOT as usize + MAX_PLAYERS as usize;
+
+fn index_actors<'a>(
+    actors: &'a [Actor<'a>],
+    rules: &MatchRules,
+) -> Option<[Option<&'a Actor<'a>>; ACTOR_SLOTS]> {
+    if actors.len() > MAX_PLAYERS as usize || rules.players.len() > MAX_PLAYERS as usize {
+        return None;
     }
-    let mut kit = class.clone();
-    let guns = [kit.primary.take(), kit.secondary.take()];
-    kit.validate().is_ok()
-        && guns.into_iter().flatten().all(|gun| {
-            if gun.weapon == "knife_held_mp" {
-                return gun == Gun::new("knife_held_mp");
-            }
-            catalog().weapon(&gun.weapon).is_some() && gun.validate(3).is_ok()
-        })
+    let mut slots = [None; ACTOR_SLOTS];
+    for actor in actors {
+        let slot = slots.get_mut(actor.id as usize)?;
+        if (u32::from(MAX_PLAYERS)..players::FIRST_BOT).contains(&actor.id)
+            || slot.is_some()
+            || !actor.valid(rules)
+        {
+            return None;
+        }
+        *slot = Some(actor);
+    }
+    Some(slots)
 }
 
 impl Actor<'_> {
     fn valid(&self, rules: &MatchRules) -> bool {
-        self.name.chars().count() <= MAX_NAME
+        valid_name(&self.name, MAX_NAME)
             && self.position.is_finite()
             && self.velocity.is_finite()
             && self.height.iter().all(|&h| (0.1..=2.5).contains(&h))
@@ -283,7 +291,7 @@ impl Actor<'_> {
             && rules
                 .player(self.id)
                 .is_some_and(|player| player.team < rules.settings.team_count)
-            && (rules.mode.party() || valid_equipment(&self.class))
+            && (rules.mode.party() || self.class.valid_after_pickups())
     }
 
     fn apply(
@@ -382,109 +390,105 @@ pub(super) fn receive_frame(
             && frame.rules.mode == rules.mode
             && frame.rules.round > 0
             && frame.rules.settings.validate(frame.rules.mode).is_ok()
-            && frame.players.len() <= MAX_PLAYERS as usize
-            && frame.players.iter().all(|actor| actor.valid(&frame.rules))
     });
-    if let Some(frame) = incoming {
+    if let Some(frame) = incoming
+        && let Some(mut roster) = index_actors(&frame.players, &frame.rules)
+    {
         *last_tick = frame.tick;
         *rules = frame.rules.into_owned();
         *feed = frame.feed.into_owned();
         props.0 = frame.props;
         effects.write_batch(frame.effects);
-        for (entity, _, _, soldier, ..) in &actors {
-            if !frame.players.iter().any(|actor| actor.id == soldier.id) {
+        for (
+            entity,
+            mut player,
+            pose,
+            mut soldier,
+            mut life,
+            mut inventory,
+            mut sprint,
+            mut feedback,
+            mut remote,
+            _,
+            mut hand,
+            local,
+        ) in &mut actors
+        {
+            let Some(actor) = roster[soldier.id as usize].take() else {
                 commands.entity(entity).despawn();
+                continue;
+            };
+            hand.replica = actor.throwing;
+            remote.goal = actor.position;
+            remote.remaining =
+                if actor.position.distance_squared(pose.translation) > 4. || battle.headless {
+                    1
+                } else {
+                    3
+                };
+            if (health(&life) == 0) != (actor.hp == 0) {
+                commands.entity(entity).insert(if actor.hp == 0 {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                });
             }
+            actor.apply(
+                &battle,
+                &rules,
+                local,
+                &mut player,
+                &mut soldier,
+                &mut life,
+                &mut inventory,
+                &mut sprint,
+                &mut feedback,
+            );
         }
-        for actor in frame.players {
-            let local = actor.id == slot as u32;
-            if let Some((
-                entity,
-                mut player,
-                pose,
-                mut soldier,
-                mut life,
-                mut inventory,
-                mut sprint,
-                mut feedback,
-                mut remote,
-                _,
-                mut hand,
-                _,
-            )) = actors
-                .iter_mut()
-                .find(|(_, _, _, soldier, ..)| soldier.id == actor.id)
-            {
-                hand.replica = actor.throwing;
-                remote.goal = actor.position;
-                remote.remaining =
-                    if actor.position.distance_squared(pose.translation) > 4. || battle.headless {
-                        1
-                    } else {
-                        3
-                    };
-                if (health(&life) == 0) != (actor.hp == 0) {
-                    commands.entity(entity).insert(if actor.hp == 0 {
-                        Visibility::Hidden
-                    } else {
-                        Visibility::Inherited
-                    });
-                }
-                actor.apply(
-                    &battle,
-                    &rules,
-                    local,
-                    &mut player,
-                    &mut soldier,
-                    &mut life,
-                    &mut inventory,
-                    &mut sprint,
-                    &mut feedback,
-                );
-            } else {
-                let class = players::mode_class(&rules, actor.id, &actor.class);
-                let mut pawn = Pawn::new(
-                    &battle,
-                    actor.id,
-                    actor.name.to_string(),
-                    rules.player(actor.id).unwrap().team,
-                    actor.position - Vec3::Y * actor.height[0] * 0.5,
-                    actor.angles[0],
-                    class,
-                    rules.settings.hardcore,
-                );
-                actor.apply(
-                    &battle,
-                    &rules,
-                    false,
-                    &mut pawn.player,
-                    &mut pawn.soldier,
-                    &mut pawn.vitality,
-                    &mut pawn.inventory,
-                    &mut pawn.sprint,
-                    &mut pawn.feedback,
-                );
-                pawn.throwing.replica = actor.throwing;
-                pawn.position.translation = actor.position;
-                pawn.previous_eye.0 = pawn.player.eye(&pawn.position);
-                if actor.hp == 0 {
-                    pawn.visibility = Visibility::Hidden;
-                }
-                let mut entity = commands.spawn((
-                    Name::new(actor.name.into_owned()),
-                    pawn,
-                    ColliderDisabled,
-                    RemotePose {
-                        goal: actor.position,
-                        remaining: 0,
-                    },
-                ));
-                if local {
-                    entity.insert(LocalPlayer);
-                }
-                if actor.id >= players::FIRST_BOT {
-                    entity.insert(Bot::default());
-                }
+        for actor in roster.into_iter().flatten() {
+            let local = actor.id == u32::from(slot);
+            let class = players::mode_class(&rules, actor.id, &actor.class);
+            let mut pawn = Pawn::new(
+                &battle,
+                actor.id,
+                actor.name.to_string(),
+                rules.player(actor.id).unwrap().team,
+                actor.position - Vec3::Y * actor.height[0] * 0.5,
+                actor.angles[0],
+                class,
+                rules.settings.hardcore,
+            );
+            actor.apply(
+                &battle,
+                &rules,
+                false,
+                &mut pawn.player,
+                &mut pawn.soldier,
+                &mut pawn.vitality,
+                &mut pawn.inventory,
+                &mut pawn.sprint,
+                &mut pawn.feedback,
+            );
+            pawn.throwing.replica = actor.throwing;
+            pawn.position.translation = actor.position;
+            pawn.previous_eye.0 = pawn.player.eye(&pawn.position);
+            if actor.hp == 0 {
+                pawn.visibility = Visibility::Hidden;
+            }
+            let mut entity = commands.spawn((
+                Name::new(actor.name.to_string()),
+                pawn,
+                ColliderDisabled,
+                RemotePose {
+                    goal: actor.position,
+                    remaining: 0,
+                },
+            ));
+            if local {
+                entity.insert(LocalPlayer);
+            }
+            if actor.id >= players::FIRST_BOT {
+                entity.insert(Bot::default());
             }
         }
     }
@@ -504,23 +508,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exchanges_replicate_without_relaxing_spawn_budgets_or_accepting_unknown_guns() {
-        let mut kit = Loadout::default();
-        let mut gun = Gun::new("an94_mp");
-        gun.attachments.push("silencer".into());
-        kit.secondary = Some(gun);
-        assert!(kit.validate().is_err());
-        assert!(valid_equipment(&kit));
-        kit.secondary
-            .as_mut()
-            .unwrap()
-            .attachments
-            .push("unknown".into());
-        assert!(!valid_equipment(&kit));
-        kit.secondary = Some(Gun::new("unknown_mp"));
-        assert!(!valid_equipment(&kit));
-        kit.secondary = Some(Gun::new("frag_grenade_mp"));
-        assert!(!valid_equipment(&kit));
+    fn snapshots_require_unique_ids_in_the_human_and_bot_ranges() {
+        use crate::multiplayer::rules::Mode;
+
+        let mut rules = MatchRules::new(Mode::TeamDeathmatch, &[]);
+        let actor = |id| Actor {
+            id,
+            name: "Guest".into(),
+            class: Cow::Owned(Loadout::default()),
+            position: Vec3::ZERO,
+            velocity: Vec3::ZERO,
+            angles: [0.; 2],
+            height: [1.8, 1.6],
+            grounded: true,
+            sprinting: false,
+            hp: 100,
+            equipment: [1, 2],
+            throwing: None,
+            hit: 0.,
+            hurt: 0.,
+            status: default(),
+            respawn: 0.,
+            killer: None,
+            gun: "weapon.mp7_mp".into(),
+            clip: 30,
+            other: None,
+            reserve: 60,
+            playback: WeaponInventory::default().playback(),
+        };
+        let bot = players::FIRST_BOT;
+        let reserved = u32::from(MAX_PLAYERS);
+        for id in [0, bot, reserved, u32::MAX] {
+            assert!(rules.join(id, 0));
+        }
+        let actors = [actor(bot), actor(0)];
+        let slots = index_actors(&actors, &rules).unwrap();
+        assert_eq!(slots[0].unwrap().id, 0);
+        assert_eq!(slots[bot as usize].unwrap().id, bot);
+        assert!(index_actors(&[actor(0), actor(0)], &rules).is_none());
+        assert!(index_actors(&[actor(reserved)], &rules).is_none());
+        assert!(index_actors(&[actor(u32::MAX)], &rules).is_none());
     }
 
     #[test]

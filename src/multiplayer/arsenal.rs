@@ -249,7 +249,11 @@ impl Loadout {
             .chain(&self.secondary)
             .map(|g| 1 + g.attachments.len())
             .sum::<usize>()
-            + self.perks.iter().map(Vec::len).sum::<usize>()
+            + self.gear_points()
+    }
+
+    fn gear_points(&self) -> usize {
+        self.perks.iter().map(Vec::len).sum::<usize>()
             + self.lethal.len()
             + self.tactical.len()
             + self.wildcards.len()
@@ -298,16 +302,8 @@ impl Loadout {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        let list = catalog();
         if self.points() > Self::LIMIT {
             return Err("Remove an item to stay within Pick 10".into());
-        }
-        if self.wildcards.len() > 3
-            || self.wildcards.iter().enumerate().any(|(i, id)| {
-                self.wildcards[..i].contains(id) || !list.wildcards.iter().any(|c| c.id == *id)
-            })
-        {
-            return Err("Choose up to three different wildcards".into());
         }
         if let Some(gun) = &self.primary {
             if !self.can_equip_primary(&gun.weapon) {
@@ -320,6 +316,30 @@ impl Loadout {
                 return Err("Choose a secondary weapon or equip Overkill".into());
             }
             gun.validate(self.capacity(false))?;
+        }
+        self.validate_gear()
+    }
+
+    // Traded guns can occupy either slot and do not count toward the spawn budget.
+    pub(super) fn valid_after_pickups(&self) -> bool {
+        self.gear_points() <= Self::LIMIT
+            && self.validate_gear().is_ok()
+            && self.primary.iter().chain(&self.secondary).all(|gun| {
+                if gun.weapon == "knife_held_mp" {
+                    return gun.camo == "none" && gun.attachments.is_empty();
+                }
+                catalog().weapon(&gun.weapon).is_some() && gun.validate(3).is_ok()
+            })
+    }
+
+    fn validate_gear(&self) -> Result<(), String> {
+        let list = catalog();
+        if self.wildcards.len() > 3
+            || self.wildcards.iter().enumerate().any(|(i, id)| {
+                self.wildcards[..i].contains(id) || !list.wildcards.iter().any(|c| c.id == *id)
+            })
+        {
+            return Err("Choose up to three different wildcards".into());
         }
         for (i, choices) in self.perks.iter().enumerate() {
             let tier = i + 1;
