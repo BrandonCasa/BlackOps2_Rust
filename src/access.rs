@@ -687,3 +687,44 @@ fn opening(
         }
     }
 }
+
+#[test]
+fn unlocked_door_releases_collision_then_completes_one_animation() {
+    use bevy::ecs::system::RunSystemOnce;
+
+    let door = DoorDefinition {
+        connection: ContentId("test.door".into()),
+        connections: Vec::new(),
+        debris: false,
+        seconds: 1.,
+        props: Vec::new(),
+        blocks: Vec::new(),
+        sound: None,
+    };
+    let start = Transform::IDENTITY;
+    let end = Transform::from_xyz(4., 0., 0.);
+    let mut world = World::new();
+    world.init_resource::<ZoneAccess>();
+    world.init_resource::<DoorEvidence>();
+    let mut step = Time::<Fixed>::from_hz(60.);
+    step.advance_by(std::time::Duration::from_millis(500));
+    world.insert_resource(step);
+    let blocker = world.spawn(DoorBlocker(door.connection.clone())).id();
+    let leaf = world
+        .spawn((DoorProp::new(&door, start, end, 0., None), start))
+        .id();
+    world.run_system_once(opening).unwrap();
+    assert!(world.get::<DoorBlocker>(blocker).is_some());
+    assert_eq!(world.get::<Transform>(leaf), Some(&start));
+
+    world.resource_mut::<ZoneAccess>().open.insert(door.connection);
+    world.run_system_once(opening).unwrap();
+    assert!(world.get::<DoorBlocker>(blocker).is_none());
+    assert!((world.get::<Transform>(leaf).unwrap().translation.x - 2.).abs() < 0.0001);
+    world.run_system_once(opening).unwrap();
+    assert_eq!(world.get::<Transform>(leaf), Some(&end));
+    assert!(world.get::<DoorProp>(leaf).is_none());
+    world.run_system_once(opening).unwrap();
+    let evidence = world.resource::<DoorEvidence>();
+    assert_eq!((evidence.removed, evidence.animated), (1, 1));
+}
