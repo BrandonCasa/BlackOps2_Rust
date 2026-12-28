@@ -58,7 +58,6 @@ pub(super) fn rounds(
             }
             *access = collision::initial_access(&game);
             commands.spawn_batch(collision::door_bodies(&game, &access));
-            commands.run_system_cached(crate::navigation::reset);
         }
         *survival = default();
         *session = default();

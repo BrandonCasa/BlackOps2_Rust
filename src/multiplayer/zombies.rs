@@ -217,6 +217,7 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
                     survivors::movement,
                     survivors::interact,
                     survivors::shoot,
+                    crate::navigation::refresh,
                     encounters::chase,
                     crate::player_health::regenerate::<Survivor>,
                     survivors::revive,

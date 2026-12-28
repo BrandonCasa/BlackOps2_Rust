@@ -1716,7 +1716,7 @@ impl Navigation {
     }
 }
 
-fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
+pub(crate) fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
     if !access.is_changed() {
         return;
     }
