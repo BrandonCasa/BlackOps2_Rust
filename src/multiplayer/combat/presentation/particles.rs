@@ -1,6 +1,6 @@
 use super::{CombatCamera, CombatSet, Effect, Item, ReplicaProps};
 use crate::{
-    multiplayer::scene::{Gear, NativePass},
+    multiplayer::scene::{Effect as EffectMaterial, EffectPass},
     weapons::sample,
 };
 use bevy::{
@@ -18,13 +18,13 @@ pub(super) fn install(app: &mut App) {
 #[derive(Resource)]
 pub(super) struct Palette {
     pub cube: Handle<Mesh>,
-    pub steel: Handle<Gear>,
+    pub steel: Handle<EffectMaterial>,
     card: Handle<Mesh>,
-    tracer: Handle<Gear>,
-    blood: Handle<Gear>,
-    flame: Handle<Gear>,
-    dust: Handle<Gear>,
-    smoke: Handle<Gear>,
+    tracer: Handle<EffectMaterial>,
+    blood: Handle<EffectMaterial>,
+    flame: Handle<EffectMaterial>,
+    dust: Handle<EffectMaterial>,
+    smoke: Handle<EffectMaterial>,
 }
 
 #[derive(Component)]
@@ -66,13 +66,13 @@ fn mask() -> Image {
 
 fn prepare(
     mut commands: Commands,
-    mut materials: ResMut<Assets<Gear>>,
+    mut materials: ResMut<Assets<EffectMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let soft = images.add(mask());
     let mut material = |color, texture: bool, blend| {
-        materials.add(Gear {
+        materials.add(EffectMaterial {
             base: StandardMaterial {
                 base_color: color,
                 base_color_texture: texture.then(|| soft.clone()),
@@ -81,7 +81,7 @@ fn prepare(
                 cull_mode: None,
                 ..default()
             },
-            extension: NativePass {},
+            extension: EffectPass {},
         })
     };
     commands.insert_resource(Palette {
@@ -152,7 +152,7 @@ fn emit(
                       scale: f32,
                       gravity: f32,
                       spin: f32,
-                      material: &Handle<Gear>| {
+                      material: &Handle<EffectMaterial>| {
         let size = Vec3::splat(scale);
         commands.spawn((
             Particle {
