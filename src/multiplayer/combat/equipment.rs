@@ -337,27 +337,12 @@ fn collect(
         {
             let mut collected = false;
             for weapon in &player.weapons {
-                let reserve = inventory.reserve(weapon);
-                if reserve >= weapon.reserve || weapon.magazine == 0 {
-                    continue;
-                }
-                let Some(owned) = inventory
+                if inventory
                     .owned()
-                    .find(|(_, held)| held.definition == weapon.id)
-                    .map(|(_, held)| held.clone())
-                else {
-                    continue;
-                };
-                inventory.restore_received(
-                    weapon,
-                    &AmmoSnapshot {
-                        weapon: owned,
-                        reserve: reserve.saturating_add(weapon.magazine),
-                        reserve_capacity: weapon.reserve,
-                        magazine_capacity: weapon.magazine,
-                    },
-                );
-                collected = true;
+                    .any(|(_, held)| held.definition == weapon.id)
+                {
+                    collected |= inventory.add_reserve(weapon, weapon.magazine) > 0;
+                }
             }
             let lethal = player.loadout.lethal.len() as u8;
             let tactical = player.loadout.tactical.len() as u8;

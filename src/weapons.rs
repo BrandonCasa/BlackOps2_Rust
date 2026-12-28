@@ -1,4 +1,4 @@
-use crate::origins::content::{ContentId, FirePattern, WeaponDefinition, WeaponId};
+use crate::origins::content::{FirePattern, WeaponDefinition, WeaponId};
 use bevy::prelude::*;
 use std::collections::BTreeMap;
 
@@ -112,7 +112,18 @@ fn weapon_swap_completes_each_raise_and_drop_on_its_authored_tick() {
     }
 }
 
+const REVIVE_AMMO: &str = "ammo.staff_revive";
+
 impl WeaponDefinition {
+    fn ammo_key(&self) -> &str {
+        if self.id.0 == "weapon.staff_revive_zm" {
+            return REVIVE_AMMO;
+        }
+        self.ammo_group
+            .as_ref()
+            .map_or(&self.id.0, |group| &group.0)
+    }
+
     fn upgraded_staff(&self) -> bool {
         self.id.0.starts_with("weapon.staff_") && self.id.0.contains("_upgraded")
     }
@@ -471,6 +482,34 @@ fn shot_playback_tracks_each_hand_without_restarting_on_following_ticks() {
 }
 
 #[test]
+fn ammo_updates_keep_both_magazines_and_only_refill_missing_reserve() {
+    let gun = test_weapons()
+        .iter()
+        .find(|w| w.id.0 == "weapon.fivesevendw_zm")
+        .unwrap();
+    let mut inventory = WeaponInventory::default();
+    inventory.grant(gun).unwrap();
+    inventory
+        .set_ammo(gun, 3, Some(5), gun.reserve - 2)
+        .unwrap();
+    assert_eq!(inventory.add_reserve(gun, gun.magazine), 2);
+    assert_eq!(inventory.add_reserve(gun, gun.magazine), 0);
+    let snapshot = inventory.ammo_snapshot(gun).unwrap();
+    assert_eq!(snapshot.reserve, gun.reserve);
+    assert_eq!(snapshot.weapon.magazine, 3);
+    assert_eq!(snapshot.weapon.left_magazine, Some(5));
+
+    let mut upgraded = gun.clone();
+    upgraded.magazine += 4;
+    upgraded.reserve += 10;
+    inventory.restore_received(&upgraded, &snapshot);
+    let restored = inventory.active().unwrap();
+    assert_eq!(restored.magazine, 7);
+    assert_eq!(restored.left_magazine, Some(9));
+    assert_eq!(inventory.reserve(&upgraded), upgraded.reserve);
+}
+
+#[test]
 fn dual_reload_waits_only_for_the_hand_still_firing() {
     let weapons = test_weapons();
     let right = weapons
@@ -541,7 +580,7 @@ pub struct WeaponInventory {
     slots: [Option<OwnedWeapon>; 4],
     active: usize,
     capacity: usize,
-    ammunition: BTreeMap<ContentId, AmmoPool>,
+    ammunition: BTreeMap<String, AmmoPool>,
     pub action: WeaponAction,
     cooldown: f32,
     hands: [WeaponHand; 2],
@@ -560,7 +599,7 @@ pub struct WeaponInventory {
     melee_override: Option<WeaponId>,
     zoom_level: usize,
     stored_staff: BTreeMap<WeaponId, AmmoSnapshot>,
-    weapon_ammo: BTreeMap<WeaponId, (ContentId, u32, u32)>,
+    weapon_ammo: BTreeMap<WeaponId, (String, u32, u32)>,
     ads_leaving: bool,
     ads_requested: bool,
     spread_amount: f32,
@@ -1136,7 +1175,7 @@ impl WeaponInventory {
             let magazine = self.active().expect("equipped revive staff").magazine;
             let reserve = self
                 .ammunition
-                .remove(&ContentId("ammo.staff_revive".into()))
+                .remove(REVIVE_AMMO)
                 .expect("equipped revive staff has its own ammunition");
             self.revive_ammo
                 .insert(original.definition.clone(), (magazine, reserve));
@@ -1210,7 +1249,7 @@ impl WeaponInventory {
             return false;
         };
         let active = self.slots[self.active].take().expect("active weapon");
-        let group = Self::group(alternate);
+        let group = alternate.ammo_key();
         let initial = AmmoPool {
             rounds: alternate.mechanics.starting_reserve,
             capacity: alternate.reserve,
@@ -1220,11 +1259,11 @@ impl WeaponInventory {
                 .revive_ammo
                 .remove(&active.definition)
                 .unwrap_or((alternate.magazine, initial));
-            self.ammunition.insert(group, reserve);
+            self.ammunition.insert(group.to_owned(), reserve);
             self.staff_backup = Some(active);
             magazine
         } else {
-            let magazine = if Self::group(current) == group {
+            let magazine = if current.ammo_key() == group {
                 active.magazine
             } else {
                 self.alternate_ammo
@@ -1233,10 +1272,10 @@ impl WeaponInventory {
             };
             self.weapon_ammo.insert(
                 alternate.id.clone(),
-                (group.clone(), alternate.magazine, alternate.reserve),
+                (group.to_owned(), alternate.magazine, alternate.reserve),
             );
             self.alternate_backup = Some(active);
-            self.ammunition.entry(group).or_insert(initial);
+            self.ammunition.entry(group.to_owned()).or_insert(initial);
             magazine
         };
         self.slots[self.active] = Some(OwnedWeapon {
@@ -1469,8 +1508,8 @@ impl WeaponInventory {
         }
         self.restore_staff_mode();
         for slot in 0..self.capacity {
-            if let Some(weapon) = self.slots[slot]
-                .take_if(|w| w.definition.0.starts_with("weapon.staff_"))
+            if let Some(weapon) =
+                self.slots[slot].take_if(|w| w.definition.0.starts_with("weapon.staff_"))
             {
                 self.store_staff(&weapon);
             }
@@ -1498,63 +1537,59 @@ impl WeaponInventory {
     }
     pub fn ammo_snapshot(&self, definition: &WeaponDefinition) -> Option<AmmoSnapshot> {
         let weapon = self.active()?.clone();
-        let pool = self.ammunition.get(&Self::group(definition));
         Some(AmmoSnapshot {
             weapon,
-            reserve: pool.map_or(0, |p| p.rounds),
+            reserve: self.reserve(definition),
             reserve_capacity: definition.reserve,
             magazine_capacity: definition.magazine,
         })
     }
     pub fn restore_received(&mut self, definition: &WeaponDefinition, snapshot: &AmmoSnapshot) {
-        for weapon in self
-            .slots
-            .iter_mut()
-            .flatten()
-            .filter(|w| w.definition == definition.id)
-        {
-            if definition.id == snapshot.weapon.definition {
-                weapon.shots_since_cycle = snapshot.weapon.shots_since_cycle;
-                weapon.rechamber_elapsed = snapshot.weapon.rechamber_elapsed;
-            }
-            weapon.magazine = snapshot
+        // An upgrade fills the additional capacity without replacing spent rounds.
+        let extra = definition
+            .magazine
+            .saturating_sub(snapshot.magazine_capacity);
+        let reserve = definition.reserve.saturating_sub(snapshot.reserve_capacity);
+        if let Some(weapon) = self.set_ammo(
+            definition,
+            snapshot.weapon.magazine.saturating_add(extra),
+            snapshot
                 .weapon
-                .magazine
-                .saturating_add(
-                    definition
-                        .magazine
-                        .saturating_sub(snapshot.magazine_capacity),
-                )
-                .min(definition.magazine);
-            weapon.left_magazine = snapshot.weapon.left_magazine.map(|n| {
-                n.saturating_add(
-                    definition
-                        .magazine
-                        .saturating_sub(snapshot.magazine_capacity),
-                )
-                .min(definition.magazine)
-            });
+                .left_magazine
+                .map(|n| n.saturating_add(extra)),
+            snapshot.reserve.saturating_add(reserve),
+        ) && definition.id == snapshot.weapon.definition
+        {
+            weapon.shots_since_cycle = snapshot.weapon.shots_since_cycle;
+            weapon.rechamber_elapsed = snapshot.weapon.rechamber_elapsed;
         }
-        let pool = self.ammunition.entry(Self::group(definition)).or_default();
-        pool.capacity = definition.reserve;
-        pool.rounds = snapshot
-            .reserve
-            .saturating_add(definition.reserve.saturating_sub(snapshot.reserve_capacity))
-            .min(pool.capacity);
     }
     pub fn fill_received(&mut self, definition: &WeaponDefinition) {
-        for weapon in self
+        self.set_ammo(
+            definition,
+            definition.magazine,
+            definition.dual_weapon.as_ref().map(|_| definition.magazine),
+            definition.reserve,
+        );
+    }
+    pub(crate) fn set_ammo(
+        &mut self,
+        definition: &WeaponDefinition,
+        magazine: u32,
+        left: Option<u32>,
+        reserve: u32,
+    ) -> Option<&mut OwnedWeapon> {
+        let weapon = self
             .slots
             .iter_mut()
             .flatten()
-            .filter(|w| w.definition == definition.id)
-        {
-            weapon.magazine = definition.magazine;
-            weapon.left_magazine = definition.dual_weapon.as_ref().map(|_| definition.magazine);
-        }
-        let pool = self.ammunition.entry(Self::group(definition)).or_default();
+            .find(|w| w.definition == definition.id)?;
+        let pool = self.ammunition.get_mut(definition.ammo_key())?;
+        weapon.magazine = magazine.min(definition.magazine);
+        weapon.left_magazine = left.map(|n| n.min(definition.magazine));
         pool.capacity = definition.reserve;
-        pool.rounds = definition.reserve;
+        pool.rounds = reserve.min(pool.capacity);
+        Some(weapon)
     }
     pub fn active_slot(&self) -> usize {
         self.active
@@ -1580,18 +1615,9 @@ impl WeaponInventory {
         let weapon = self.active()?;
         definitions.iter().find(|d| d.id == weapon.definition)
     }
-    fn group(definition: &WeaponDefinition) -> ContentId {
-        if definition.id.0 == "weapon.staff_revive_zm" {
-            return ContentId("ammo.staff_revive".into());
-        }
-        definition
-            .ammo_group
-            .clone()
-            .unwrap_or_else(|| ContentId(definition.id.0.clone()))
-    }
     pub fn reserve(&self, definition: &WeaponDefinition) -> u32 {
         self.ammunition
-            .get(&Self::group(definition))
+            .get(definition.ammo_key())
             .map_or(0, |p| p.rounds)
     }
     pub fn temporary(definition: &WeaponDefinition, reserve_clips: u32) -> Self {
@@ -1601,7 +1627,7 @@ impl WeaponInventory {
             .expect("empty temporary inventory");
         let reserve = definition.magazine.saturating_mul(reserve_clips);
         inventory.ammunition.insert(
-            Self::group(definition),
+            definition.ammo_key().to_owned(),
             AmmoPool {
                 rounds: reserve,
                 capacity: reserve,
@@ -1617,7 +1643,7 @@ impl WeaponInventory {
             return false;
         };
         let gun = self.slots[slot].as_mut().unwrap();
-        let Some(pool) = self.ammunition.get_mut(&Self::group(definition)) else {
+        let Some(pool) = self.ammunition.get_mut(definition.ammo_key()) else {
             return false;
         };
         let total = pool.rounds + gun.magazine;
@@ -1671,7 +1697,7 @@ impl WeaponInventory {
                 };
                 inventory
                     .ammunition
-                    .get_mut(&Self::group(definition))
+                    .get_mut(definition.ammo_key())
                     .expect("temporary ammunition pool")
                     .rounds = reserve;
             }
@@ -1685,7 +1711,7 @@ impl WeaponInventory {
     }
     pub fn debit_ammunition(&mut self, definition: &WeaponDefinition, amount: u32) {
         let stock = self.reserve(definition);
-        if let Some(pool) = self.ammunition.get_mut(&Self::group(definition)) {
+        if let Some(pool) = self.ammunition.get_mut(definition.ammo_key()) {
             pool.rounds = stock.saturating_sub(amount);
         }
         let magazine_used = amount.saturating_sub(stock);
@@ -1701,15 +1727,20 @@ impl WeaponInventory {
             weapon.magazine = weapon.magazine.saturating_sub(magazine_used);
         }
     }
-    pub fn grant(&mut self, definition: &WeaponDefinition) -> Result<usize, InventoryError> {
+    fn grant_ammo(&mut self, definition: &WeaponDefinition) {
+        let group = definition.ammo_key();
         self.weapon_ammo.insert(
             definition.id.clone(),
-            (
-                Self::group(definition),
-                definition.magazine,
-                definition.reserve,
-            ),
+            (group.to_owned(), definition.magazine, definition.reserve),
         );
+        let pool = self.ammunition.entry(group.to_owned()).or_default();
+        pool.capacity = pool.capacity.max(definition.reserve);
+        pool.rounds = pool
+            .rounds
+            .max(definition.mechanics.starting_reserve)
+            .min(pool.capacity);
+    }
+    pub fn grant(&mut self, definition: &WeaponDefinition) -> Result<usize, InventoryError> {
         if self.owned().any(|(_, w)| w.definition == definition.id) {
             return Err(InventoryError::AlreadyOwned);
         }
@@ -1717,12 +1748,7 @@ impl WeaponInventory {
             .iter()
             .position(Option::is_none)
             .ok_or(InventoryError::Full)?;
-        let pool = self.ammunition.entry(Self::group(definition)).or_default();
-        pool.capacity = pool.capacity.max(definition.reserve);
-        pool.rounds = pool
-            .rounds
-            .max(definition.mechanics.starting_reserve)
-            .min(pool.capacity);
+        self.grant_ammo(definition);
         self.slots[slot] = Some(OwnedWeapon::new(definition));
         Ok(slot)
     }
@@ -1731,14 +1757,6 @@ impl WeaponInventory {
         slot: usize,
         definition: &WeaponDefinition,
     ) -> Result<(), InventoryError> {
-        self.weapon_ammo.insert(
-            definition.id.clone(),
-            (
-                Self::group(definition),
-                definition.magazine,
-                definition.reserve,
-            ),
-        );
         if slot >= self.capacity {
             return Err(InventoryError::InvalidSlot);
         }
@@ -1760,12 +1778,7 @@ impl WeaponInventory {
         if let Some(previous) = self.slots[slot].replace(OwnedWeapon::new(definition)) {
             self.store_staff(&previous);
         }
-        let pool = self.ammunition.entry(Self::group(definition)).or_default();
-        pool.capacity = pool.capacity.max(definition.reserve);
-        pool.rounds = pool
-            .rounds
-            .max(definition.mechanics.starting_reserve)
-            .min(pool.capacity);
+        self.grant_ammo(definition);
         if slot == self.active {
             self.equip_new(definition);
         }
@@ -1796,13 +1809,13 @@ impl WeaponInventory {
                 .as_ref()
                 .and_then(|w| definitions.iter().find(|d| d.id == w.definition))
             {
-                let group = Self::group(definition);
+                let group = definition.ammo_key();
                 let shared = self
                     .owned()
                     .filter_map(|(_, w)| definitions.iter().find(|d| d.id == w.definition))
-                    .any(|d| Self::group(d) == group);
+                    .any(|d| d.ammo_key() == group);
                 if !shared {
-                    self.ammunition.remove(&group);
+                    self.ammunition.remove(group);
                 }
             }
             if self.active == 2 {
@@ -1823,38 +1836,44 @@ impl WeaponInventory {
         for (_, pool) in self.revive_ammo.values_mut() {
             pool.rounds = pool.capacity;
         }
-        if let Some(pool) = self
-            .ammunition
-            .get_mut(&ContentId("ammo.staff_revive".into()))
-        {
+        if let Some(pool) = self.ammunition.get_mut(REVIVE_AMMO) {
             pool.rounds = pool.capacity;
         }
-        for owned in self.slots.iter().flatten()
+        for owned in self
+            .slots
+            .iter()
+            .flatten()
             .chain(&self.staff_backup)
             .chain(&self.alternate_backup)
         {
             let Some(weapon) = definitions.iter().find(|d| d.id == owned.definition) else {
                 continue;
             };
-            let alternate = weapon.attachments.get(owned.attachment_name())
+            let alternate = weapon
+                .attachments
+                .get(owned.attachment_name())
                 .and_then(|a| a.alternate.as_ref())
                 .and_then(|id| definitions.iter().find(|d| d.id == *id));
             for definition in std::iter::once(weapon).chain(alternate) {
-                let pool = self.ammunition.entry(Self::group(definition)).or_default();
+                let pool = self
+                    .ammunition
+                    .entry(definition.ammo_key().to_owned())
+                    .or_default();
                 pool.capacity = pool.capacity.max(definition.reserve);
                 pool.rounds = pool.capacity;
             }
         }
     }
     pub fn refill_weapon(&mut self, definition: &WeaponDefinition) -> bool {
-        let Some(pool) = self.ammunition.get_mut(&Self::group(definition)) else {
-            return false;
+        self.add_reserve(definition, u32::MAX) > 0
+    }
+    pub(crate) fn add_reserve(&mut self, definition: &WeaponDefinition, rounds: u32) -> u32 {
+        let Some(pool) = self.ammunition.get_mut(definition.ammo_key()) else {
+            return 0;
         };
-        if pool.rounds >= pool.capacity {
-            return false;
-        }
-        pool.rounds = pool.capacity;
-        true
+        let added = rounds.min(pool.capacity.saturating_sub(pool.rounds));
+        pool.rounds += added;
+        added
     }
     pub fn receive(&mut self, definition: &WeaponDefinition) -> Result<usize, InventoryError> {
         if !matches!(
@@ -1888,7 +1907,10 @@ impl WeaponInventory {
         Ok(slot)
     }
     pub(crate) fn equip_from_menu(&mut self, weapon: &WeaponDefinition) {
-        if self.active().is_some_and(|held| held.definition == weapon.id) {
+        if self
+            .active()
+            .is_some_and(|held| held.definition == weapon.id)
+        {
             return;
         }
         // An alternate fire mode can temporarily occupy the parent weapon's slot.
@@ -2019,7 +2041,7 @@ impl WeaponInventory {
         let Some(weapon) = self.slots[self.active].as_mut() else {
             return;
         };
-        let Some(pool) = self.ammunition.get_mut(&Self::group(definition)) else {
+        let Some(pool) = self.ammunition.get_mut(definition.ammo_key()) else {
             return;
         };
         let transfer = definition
@@ -2086,8 +2108,8 @@ impl WeaponInventory {
         let magazines = [&mut weapon.magazine, left];
         let pool = self
             .ammunition
-            .entry(Self::group(definitions[0]))
-            .or_default();
+            .get_mut(definitions[0].ammo_key())
+            .expect("equipped dual weapon has an ammunition pool");
         let triggers = [
             (intent.pressed, intent.held),
             (intent.secondary_pressed, intent.secondary_held),
@@ -2562,8 +2584,8 @@ impl WeaponInventory {
                     };
                 } else if let Some(target) = target
                     && let Some(next) = self.slots[target]
-                    .as_ref()
-                    .and_then(|w| definitions.iter().find(|d| d.id == w.definition))
+                        .as_ref()
+                        .and_then(|w| definitions.iter().find(|d| d.id == w.definition))
                 {
                     if target != self.active {
                         self.restore_staff_mode();

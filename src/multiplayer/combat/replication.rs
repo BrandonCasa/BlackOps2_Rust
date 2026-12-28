@@ -345,12 +345,7 @@ impl Actor<'_> {
             return;
         };
         inventory.equip_from_menu(weapon);
-        if let Some(mut ammo) = inventory.ammo_snapshot(weapon) {
-            ammo.weapon.magazine = self.clip;
-            ammo.weapon.left_magazine = self.other;
-            ammo.reserve = self.reserve;
-            inventory.restore_received(weapon, &ammo);
-        }
+        inventory.set_ammo(weapon, self.clip, self.other, self.reserve);
         let fired = inventory.sequence != self.playback.sequence
             && self.playback.signal == WeaponSignal::Fire;
         inventory.apply_playback(self.playback);

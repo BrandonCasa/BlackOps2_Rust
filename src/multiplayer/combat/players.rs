@@ -719,14 +719,8 @@ pub(super) fn update_mode_weapons(
         }
         if rules.mode == Mode::OneInTheChamber {
             let bullets = rules.player(soldier.id).unwrap().bullets as u32;
-            if let Some(definition) = inventory.definition(&soldier.weapons)
-                && (inventory.active().unwrap().magazine != bullets
-                    || inventory.reserve(definition) != 0)
-                && let Some(mut ammo) = inventory.ammo_snapshot(definition)
-            {
-                ammo.weapon.magazine = bullets;
-                ammo.reserve = 0;
-                inventory.restore_received(definition, &ammo);
+            if let Some(definition) = inventory.definition(&soldier.weapons) {
+                inventory.set_ammo(definition, bullets, None, 0);
             }
         }
     }
