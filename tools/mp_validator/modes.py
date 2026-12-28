@@ -442,6 +442,38 @@ def test_mode(game, mode):
     }
 
 
+def test_objective_render(game):
+    """Follow a CTF flag from home to a teammate's back and through a capture."""
+    m = Match(game, "ctf")
+    assert m.state["map"] == "mp_nuketown_2020"
+    assert m.team == 0 and m.player(m.a)["local"]
+    carrier = next(i for i in m.ids if i != m.a and m.player(i)["team"] == m.team)
+    flag = m.objectives[1]["position"]
+    home = m.rules["bases"][m.team]
+    images = {}
+
+    def photograph(name):
+        frame = game.state()["frame"]
+        state = game.wait(lambda s: s["frame"] >= frame + 40, timeout=120.)
+        game.save(name, state)
+        images[name] = str(game.screenshot(name))
+
+    # The lane from the west garden to the flag is clear in the exported collision.
+    m.place(m.a, [flag[0], flag[1] + 1.05, flag[2] + 3.8], pitch=-0.12)
+    m.step(2.)
+    assert m.player(m.a)["grounded"] and m.objectives[1]["carrier"] is None
+    photograph("enemy-base")
+    m.move_to(carrier, flag, yaw=-0.7)
+    m.step(0.8)
+    assert m.objectives[1]["carrier"] == carrier
+    photograph("flag-carrier")
+    m.move_to(carrier, home)
+    m.step(0.4)
+    assert m.stats(carrier)["captures"] == 1 and m.rules["scores"][:2] == [1, 0]
+    assert m.objectives[1]["carrier"] is None and m.objectives[1]["position"] == flag
+    return {"images": images, "carrier": carrier, "score": m.rules["scores"][:2]}
+
+
 def test_modifiers(game):
     m = Match(game, "tdm")
     assert m.rules["settings"]["hardcore"]
