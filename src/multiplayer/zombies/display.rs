@@ -14,6 +14,7 @@ use bevy::{
 mod actors;
 mod first_person;
 mod hud;
+mod sounds;
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct LocalInput;
@@ -43,6 +44,7 @@ pub(super) fn install(app: &mut App) {
     first_person::install(app);
     actors::install(app);
     hud::install(app);
+    sounds::install(app);
 }
 
 fn local_slot(client: Option<&Client>) -> Option<u8> {
