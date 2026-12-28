@@ -7,6 +7,88 @@ fn game() -> GameDefinition {
 }
 
 #[test]
+fn admission_waits_for_a_loaded_client_before_starting_survival() {
+    use crate::multiplayer::network::{
+        Lobby, MAX_ZOMBIES_PLAYERS, NetworkPlugin,
+        tests::{connect, loopback, wait_until},
+    };
+
+    fn tick(app: &mut App) {
+        app.world_mut().run_schedule(PreUpdate);
+        app.world_mut().run_schedule(FixedUpdate);
+    }
+
+    let lobby = Lobby {
+        name: "Survival".into(),
+        map: "origins".into(),
+        mode: "survival".into(),
+        zombies: true,
+        capacity: MAX_ZOMBIES_PLAYERS,
+        bots: 0,
+        public: false,
+    };
+    let mut server = Server::bind(loopback(), lobby, String::new()).unwrap();
+    let client = connect(&mut server, "Guest", "");
+    assert_eq!(client.slot(), Some(0));
+    let mut host = App::new();
+    host.insert_resource(server)
+        .init_resource::<ColliderTrees>()
+        .init_resource::<Session>()
+        .add_systems(
+            FixedUpdate,
+            encounters::rounds.in_set(SurvivalStep::Simulate),
+        );
+    let mut guest = App::new();
+    guest.insert_resource(client);
+    for app in [&mut host, &mut guest] {
+        app.add_plugins(NetworkPlugin)
+            .insert_resource(game())
+            .init_resource::<Time<Fixed>>()
+            .init_resource::<Survival>()
+            .configure_sets(
+                FixedUpdate,
+                (
+                    SurvivalStep::Receive,
+                    SurvivalStep::Simulate,
+                    SurvivalStep::Publish,
+                )
+                    .chain(),
+            );
+        replication::install(app);
+    }
+    let mut players = host.world_mut().query::<(&Survivor, &Input)>();
+    for _ in 0..6 {
+        tick(&mut guest);
+        tick(&mut host);
+    }
+    assert_eq!(host.world().resource::<Server>().players(), 1);
+    assert!(players.iter(host.world()).next().is_none());
+    assert_eq!(host.world().resource::<Survival>().round, 0);
+
+    guest.insert_resource(LevelReady);
+    let mut controls = guest.world_mut().query::<&mut Input>();
+    wait_until(|| {
+        tick(&mut guest);
+        tick(&mut host);
+        controls.single(guest.world()).is_ok()
+    });
+    assert_eq!(host.world().resource::<Survival>().round, 1);
+    assert_eq!(players.single(host.world()).unwrap().0.name, "Guest");
+    controls.single_mut(guest.world_mut()).unwrap().0.fire = true;
+    wait_until(|| {
+        tick(&mut guest);
+        tick(&mut host);
+        players.single(host.world()).unwrap().1.0.fire
+    });
+    drop(guest);
+    wait_until(|| {
+        tick(&mut host);
+        players.iter(host.world()).next().is_none()
+    });
+    assert_eq!(host.world().resource::<Survival>().round, 0);
+}
+
+#[test]
 fn two_survivors_at_the_same_exit_pay_once_and_lose_the_door_prompt() {
     use crate::access::{DoorBlocker, ZoneAccess};
     use crate::origins::InteractionAction;

@@ -29,7 +29,7 @@ def _joined(game, name):
 def _advertisement(address):
     host, port = address.rsplit(":", 1)
     assert host == HOST
-    query = b"ORIGLAN\x01" + secrets.token_bytes(8)
+    query = b"ORIGLAN\x02" + secrets.token_bytes(8)
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind((HOST, 0))
         probe.settimeout(1)

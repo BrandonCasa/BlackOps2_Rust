@@ -27,6 +27,8 @@ Use `--host` in place of `--dedicated mp` or `--dedicated zombies` to play on th
 
 In multiplayer, `--capacity` includes the playing host and bots. When all seats are occupied, a joining player replaces a bot once their map and class are ready. Vacant seats refill up to the configured bot count.
 
+In Zombies, joining reserves a seat while the map loads. The host spawns the survivor once the client reports that the level is ready. A dedicated server waits for the first survivor before starting round one.
+
 Join from the game menu or use the command below with the host's LAN IP and chosen port. The client selects the host's game and map automatically.
 
 ```powershell

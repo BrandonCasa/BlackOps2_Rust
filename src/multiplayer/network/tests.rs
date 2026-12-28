@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-pub(super) fn loopback() -> SocketAddr {
+pub fn loopback() -> SocketAddr {
     (Ipv4Addr::LOCALHOST, 0).into()
 }
 
@@ -22,7 +22,7 @@ pub(super) fn lobby() -> Lobby {
     }
 }
 
-pub(super) fn wait_until(mut ready: impl FnMut() -> bool) {
+pub fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !ready() {
         assert!(Instant::now() < deadline, "loopback connection timed out");
@@ -30,7 +30,7 @@ pub(super) fn wait_until(mut ready: impl FnMut() -> bool) {
     }
 }
 
-fn connect(server: &mut Server, name: &str, password: &str) -> Client {
+pub fn connect(server: &mut Server, name: &str, password: &str) -> Client {
     let mut client =
         Client::connect(server.local_addr().unwrap(), name.into(), password.into()).unwrap();
     wait_until(|| {

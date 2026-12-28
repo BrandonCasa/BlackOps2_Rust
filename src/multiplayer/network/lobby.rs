@@ -1,4 +1,6 @@
-use super::{MAX_NAME, MAX_PLAYERS, MAX_ZOMBIES_PLAYERS, invalid, random, valid_name};
+use super::{
+    DISCOVERY_PREFIX, MAX_NAME, MAX_PLAYERS, MAX_ZOMBIES_PLAYERS, invalid, random, valid_name,
+};
 use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -11,7 +13,6 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-const QUERY: &[u8; 8] = b"ORIGLAN\x01";
 const REFRESH: Duration = Duration::from_secs(2);
 const EXPIRY: Duration = Duration::from_secs(6);
 const MAX_LISTINGS: usize = 128;
@@ -119,7 +120,7 @@ impl Discovery {
             let Ok((n, addr)) = self.socket.recv_from(&mut request) else {
                 break;
             };
-            if n != 16 || !request.starts_with(QUERY) || !on_lan(addr.ip()) {
+            if n != 16 || !request.starts_with(DISCOVERY_PREFIX) || !on_lan(addr.ip()) {
                 continue;
             }
             self.advert.players = players;
@@ -167,7 +168,7 @@ impl Browser {
         socket.set_nonblocking(true)?;
         socket.set_broadcast(true)?;
         let mut request = [0; 16];
-        request[..8].copy_from_slice(QUERY);
+        request[..8].copy_from_slice(DISCOVERY_PREFIX);
         request[8..].copy_from_slice(&random::<8>()?);
         Ok(Self {
             socket,

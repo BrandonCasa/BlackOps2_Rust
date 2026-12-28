@@ -10,7 +10,7 @@ mod tests;
 use super::{
     LevelReady, MatchConfig,
     combat::Control,
-    network::{Client, Event, InputBuffer, MAX_ZOMBIES_PLAYERS, Server},
+    network::{Client, Server},
 };
 use crate::{
     GameState,
@@ -84,10 +84,7 @@ impl Survivor {
         let position = Vec3::from_array(game.spawn) + Vec3::Y * (profile.standing_height * 0.5);
         (
             Self::new(id, name, game),
-            Input(Control {
-                yaw: game.yaw,
-                ..default()
-            }),
+            Input(Control::looking(game.yaw, 0.)),
             Transform::from_translation(position),
             Visibility::Inherited,
             RigidBody::Kinematic,
@@ -201,92 +198,25 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
     replication::install(app);
     #[cfg(feature = "dev-tools")]
     app.add_systems(FixedUpdate, override_input.in_set(SurvivalStep::Override));
-    if client {
+    if !client {
         app.add_systems(
             FixedUpdate,
             (
-                replication::receive_frame.in_set(SurvivalStep::Receive),
-                replication::send_input.in_set(SurvivalStep::Publish),
-            ),
-        );
-    } else {
-        app.add_systems(
-            FixedUpdate,
-            (
-                receive.in_set(SurvivalStep::Receive),
-                (
-                    encounters::rounds,
-                    survivors::movement,
-                    survivors::interact,
-                    survivors::shoot,
-                    crate::navigation::refresh,
-                    encounters::chase,
-                    crate::player_health::regenerate::<Survivor>,
-                    survivors::revive,
-                )
-                    .chain()
-                    .in_set(SurvivalStep::Simulate)
-                    .run_if(resource_exists::<LevelReady>),
-                replication::broadcast.in_set(SurvivalStep::Publish),
-            ),
+                encounters::rounds,
+                survivors::movement,
+                survivors::interact,
+                survivors::shoot,
+                crate::navigation::refresh,
+                encounters::chase,
+                crate::player_health::regenerate::<Survivor>,
+                survivors::revive,
+            )
+                .chain()
+                .in_set(SurvivalStep::Simulate)
+                .run_if(resource_exists::<LevelReady>),
         );
     }
     Ok(())
-}
-
-fn receive(
-    mut commands: Commands,
-    mut server: ResMut<Server>,
-    game: Res<GameDefinition>,
-    time: Res<Time<Fixed>>,
-    mut players: Query<(Entity, &Survivor, &mut Input)>,
-    mut pending: Local<[Option<InputBuffer<Control>>; MAX_ZOMBIES_PLAYERS as usize]>,
-) {
-    let mut slots = [None; MAX_ZOMBIES_PLAYERS as usize];
-    for (entity, player, _) in &players {
-        slots[player.id as usize] = Some(entity);
-    }
-    for event in server.drain::<Control>() {
-        match event {
-            Event::Joined { slot, name } => {
-                let entity = commands.spawn(Survivor::spawn(slot, name, &game)).id();
-                slots[slot as usize] = Some(entity);
-                pending[slot as usize] = Some(InputBuffer::default());
-            }
-            Event::Left { slot } => {
-                pending[slot as usize] = None;
-                if let Some(entity) = slots[slot as usize].take() {
-                    commands.entity(entity).despawn();
-                }
-            }
-            Event::Input { slot, value } => {
-                if let Some(buffer) = &mut pending[slot as usize]
-                    && let Some(control) = value.normalized()
-                {
-                    buffer.push(control);
-                }
-            }
-        }
-    }
-    for (slot, buffer) in slots.into_iter().zip(pending.iter_mut()) {
-        let (Some(entity), Some(buffer)) = (slot, buffer) else {
-            continue;
-        };
-        let next = buffer.sample(time.delta_secs());
-        if let Ok((_, _, mut input)) = players.get_mut(entity) {
-            if let Some(control) = next {
-                input.0 = control;
-            } else if buffer.stale() {
-                input.0 = Control {
-                    yaw: input.0.yaw,
-                    pitch: input.0.pitch,
-                    ..default()
-                };
-            }
-        } else if let Some(control) = next {
-            commands.entity(entity).insert(Input(control));
-        }
-    }
 }
 
 #[cfg(feature = "dev-tools")]

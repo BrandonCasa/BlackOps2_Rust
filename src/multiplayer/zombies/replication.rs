@@ -1,11 +1,11 @@
-use super::{Input, Survival, Survivor, Walker};
+use super::{Input, LevelReady, Survival, SurvivalStep, Survivor, Walker};
 use crate::{
     access::ZoneAccess,
     assets::GameDefinition,
     life::{LifeState, PlayerLethalPolicy, ResolvedDamage, Vitality},
     multiplayer::{
         combat::Control,
-        network::{Client, MAX_ZOMBIES_PLAYERS, Server},
+        network::{Client, Event, InputBuffer, MAX_ZOMBIES_PLAYERS, Server},
     },
     origins::content::ContentId,
     weapons::{AmmoSnapshot, WeaponPlayback},
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Default, Resource, Serialize, Deserialize)]
-pub(super) struct Frame {
+struct Frame {
     round: u32,
     remaining: u32,
     intermission: f32,
@@ -155,20 +155,109 @@ impl SurvivorFrame {
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<ZoneAccess>();
-    if app.world().contains_resource::<Server>() {
-        app.init_resource::<Frame>();
+    if app.world().contains_resource::<Client>() {
+        app.add_systems(
+            FixedUpdate,
+            (
+                receive_frame.in_set(SurvivalStep::Receive),
+                send_input
+                    .in_set(SurvivalStep::Publish)
+                    .run_if(resource_exists::<LevelReady>),
+            ),
+        );
+    } else {
+        app.init_resource::<Frame>().add_systems(
+            FixedUpdate,
+            (
+                receive.in_set(SurvivalStep::Receive),
+                broadcast.in_set(SurvivalStep::Publish),
+            ),
+        );
     }
 }
 
-pub(super) fn send_input(mut client: ResMut<Client>, players: Query<(&Survivor, &Input)>) {
-    if let Some(slot) = client.slot()
+#[derive(Serialize, Deserialize)]
+enum Request {
+    Ready,
+    Control(Control),
+}
+
+fn send_input(
+    ready: Res<LevelReady>,
+    mut client: ResMut<Client>,
+    players: Query<(&Survivor, &Input)>,
+) {
+    // A client has a network slot before loading, but no survivor until this arrives.
+    if ready.is_added() {
+        client.send(&Request::Ready);
+    } else if let Some(slot) = client.slot()
         && let Some((_, input)) = players.iter().find(|(s, _)| s.id == slot)
     {
-        client.send(&input.0);
+        client.send(&Request::Control(input.0));
     }
 }
 
-pub(super) fn broadcast(
+enum Remote {
+    Loading(String),
+    Playing(Entity, InputBuffer<Control>),
+}
+
+fn receive(
+    mut commands: Commands,
+    mut server: ResMut<Server>,
+    game: Res<GameDefinition>,
+    time: Res<Time<Fixed>>,
+    mut players: Query<&mut Input>,
+    mut peers: Local<[Option<Remote>; MAX_ZOMBIES_PLAYERS as usize]>,
+) {
+    for event in server.drain::<Request>() {
+        match event {
+            Event::Joined { slot, name } => {
+                peers[slot as usize] = Some(Remote::Loading(name));
+            }
+            Event::Left { slot } => {
+                if let Some(Remote::Playing(entity, _)) = peers[slot as usize].take() {
+                    commands.entity(entity).despawn();
+                }
+            }
+            Event::Input {
+                slot,
+                value: Request::Ready,
+            } => {
+                let peer = &mut peers[slot as usize];
+                if let Some(Remote::Loading(name)) = peer {
+                    let pawn = Survivor::spawn(slot, std::mem::take(name), &game);
+                    *peer = Some(Remote::Playing(commands.spawn(pawn).id(), default()));
+                }
+            }
+            Event::Input {
+                slot,
+                value: Request::Control(value),
+            } => {
+                if let Some(Remote::Playing(_, buffer)) = &mut peers[slot as usize]
+                    && let Some(control) = value.normalized()
+                {
+                    buffer.push(control);
+                }
+            }
+        }
+    }
+    for peer in peers.iter_mut().flatten() {
+        let Remote::Playing(entity, buffer) = peer else {
+            continue;
+        };
+        let Ok(mut input) = players.get_mut(*entity) else {
+            continue;
+        };
+        if let Some(control) = buffer.sample(time.delta_secs()) {
+            input.0 = control;
+        } else if buffer.stale() {
+            input.0 = Control::looking(input.0.yaw, input.0.pitch);
+        }
+    }
+}
+
+fn broadcast(
     mut server: ResMut<Server>,
     mut frame: ResMut<Frame>,
     mut skip: Local<u8>,
@@ -217,7 +306,7 @@ pub(super) fn broadcast(
     server.broadcast(&*frame);
 }
 
-pub(super) fn receive_frame(
+fn receive_frame(
     mut commands: Commands,
     mut client: ResMut<Client>,
     game: Res<GameDefinition>,
@@ -256,11 +345,7 @@ pub(super) fn receive_frame(
         };
         let mut survivor = Survivor::new(slot as u8, state.name.clone(), &game);
         let pose = Transform::from_translation(state.position);
-        let input = Control {
-            yaw: state.yaw,
-            pitch: state.pitch,
-            ..default()
-        };
+        let input = Control::looking(state.yaw, state.pitch);
         state.apply(&mut survivor, &game);
         commands.spawn((survivor, pose, life, Input(input), Visibility::Inherited));
     }

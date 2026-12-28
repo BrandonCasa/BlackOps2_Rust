@@ -8,7 +8,7 @@ mod input;
 mod lobby;
 mod server;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub use client::Client;
 pub(crate) use input::InputBuffer;
@@ -24,7 +24,9 @@ pub const MAX_NAME: usize = 24;
 pub const MAX_PLAYERS: u8 = 18;
 pub const MAX_ZOMBIES_PLAYERS: u8 = 4;
 
-const VERSION: u16 = 1;
+// Discovery and direct joins must agree on the gameplay protocol.
+const DISCOVERY_PREFIX: &[u8; 8] = b"ORIGLAN\x02";
+const VERSION: u16 = DISCOVERY_PREFIX[7] as u16;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(180);
 const TIMEOUT: Duration = Duration::from_secs(45);

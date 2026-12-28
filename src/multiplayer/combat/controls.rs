@@ -59,7 +59,7 @@ impl Control {
         }
     }
 
-    pub(super) fn looking(yaw: f32, pitch: f32) -> Self {
+    pub(crate) fn looking(yaw: f32, pitch: f32) -> Self {
         Self {
             yaw,
             pitch,
