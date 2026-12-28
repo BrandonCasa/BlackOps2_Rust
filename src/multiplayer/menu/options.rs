@@ -1,6 +1,15 @@
 use super::{Action, Choice, ControlSettings, Field, Menu, Page, Row};
 use crate::input::PressMode;
 
+pub(super) fn action_name(action: Action) -> &'static str {
+    match action {
+        Action::Mine => "Scorestreak 1",
+        Action::Buildable => "Scorestreak 2",
+        Action::Drone => "Scorestreak 3",
+        _ => action.label(),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Setting {
     Fov,
@@ -64,16 +73,11 @@ impl Menu {
                 .filter(|action| {
                     !matches!(
                         action,
-                        Action::Mine
-                            | Action::Drone
-                            | Action::Buildable
-                            | Action::StaffSecondary
-                            | Action::WeaponThree
-                            | Action::Restart
+                        Action::StaffSecondary | Action::WeaponThree | Action::Restart
                     )
                 })
                 .map(|action| {
-                    Row::new(action.label(), Choice::Rebind(action))
+                    Row::new(action_name(action), Choice::Rebind(action))
                         .value(controls.label(action))
                         .hint("Select to rebind. Delete clears a binding. Escape cancels.")
                 })

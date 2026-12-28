@@ -290,7 +290,11 @@ impl Screen<'_> {
             let progress = &menu.player.profile;
             self.text(
                 parent,
-                format!("LEVEL {}     /     {} XP", progress.level(), progress.xp),
+                format!(
+                    "LV {}    /    {}",
+                    progress.level(),
+                    progress.rank().to_uppercase()
+                ),
                 15.,
                 MUTED,
                 rect(951., 88., 231., 18.),
@@ -486,6 +490,9 @@ impl Screen<'_> {
             }
             Page::Record | Page::Prestige => {
                 let profile = &menu.player.profile;
+                let record = menu
+                    .record_filter
+                    .map_or_else(|| profile.career(), |mode| profile.record(mode));
                 panel(parent);
                 self.text(
                     parent,
@@ -504,27 +511,34 @@ impl Screen<'_> {
                         "XP to next level",
                         profile.next_level_xp().saturating_sub(profile.xp),
                     ),
-                    ("Matches", profile.matches),
-                    ("Wins", profile.wins),
-                    ("Kills", profile.kills),
-                    ("Deaths", profile.deaths),
+                    ("Matches", record.matches),
+                    ("Wins", record.wins),
+                    ("Kills", record.kills),
+                    ("Deaths", record.deaths),
+                    ("Score", record.score),
+                    ("Best streak", record.best_streak),
+                    ("Assists", record.assists),
+                    ("Headshots", record.headshots),
+                    ("Captures", record.captures),
+                    ("Defends", record.defends),
                 ];
                 for (i, (name, value)) in stats.into_iter().enumerate() {
-                    let y = 243. + i as f32 * 50.;
-                    parent.spawn((rect(646., y - 8., 514., 1.), BackgroundColor(RULE)));
+                    let y = 243. + (i % 6) as f32 * 50.;
+                    let x = 646. + (i / 6) as f32 * 273.;
+                    parent.spawn((rect(x, y - 8., 243., 1.), BackgroundColor(RULE)));
                     self.text(
                         parent,
                         name.to_uppercase(),
-                        21.,
+                        17.,
                         PALE,
-                        rect(646., y, 390., 32.),
+                        rect(x, y + 3., 149., 32.),
                     );
                     self.right(
                         parent,
                         value.to_string(),
-                        24.,
+                        21.,
                         Color::WHITE,
-                        rect(956., y, 196., 32.),
+                        rect(x + 138., y, 103., 32.),
                     );
                 }
             }
@@ -730,7 +744,7 @@ impl Screen<'_> {
             )
         } else if let Some(action) = self.menu.capture {
             (
-                action.label(),
+                super::options::action_name(action),
                 "PRESS A KEY OR MOUSE BUTTON".into(),
                 "Delete to unbind    /    Esc to cancel",
             )

@@ -149,6 +149,7 @@ enum Choice {
     Item(Slot, String),
     ClearSlot(Slot),
     SetStreak(usize, String),
+    RecordFilter,
     Prestige,
     Match(MatchOption),
     Edit(Field),
@@ -205,6 +206,7 @@ struct Menu {
     edit: Option<(Field, String)>,
     capture: Option<Action>,
     apply_class: bool,
+    record_filter: Option<rules::Mode>,
 }
 
 impl Menu {
@@ -241,6 +243,7 @@ impl Menu {
             edit: None,
             capture: None,
             apply_class: false,
+            record_filter: None,
         }
     }
 
@@ -312,6 +315,9 @@ impl Menu {
                 self.class_rows()
             }
             Page::Record => vec![
+                Row::new("Stats", Choice::RecordFilter)
+                    .value(self.record_filter.map_or("Career", rules::Mode::title))
+                    .hint("Use left or right to inspect individual game modes."),
                 Row::new("Player name", Choice::Edit(Field::Name)).value(&self.player.name),
                 Row::open(
                     Page::Prestige,
@@ -443,6 +449,16 @@ impl Menu {
                 match choice {
                     Choice::Setting(setting) => self.change_setting(setting, step, controls)?,
                     Choice::Match(option) => return self.change_match(option, step),
+                    Choice::RecordFilter => {
+                        let modes = rules::Mode::ALL;
+                        let current = modes
+                            .iter()
+                            .position(|m| Some(*m) == self.record_filter)
+                            .unwrap_or(modes.len());
+                        let delta = if step < 0 { modes.len() } else { 1 };
+                        self.record_filter =
+                            modes.get((current + delta) % (modes.len() + 1)).copied();
+                    }
                     _ if step != 0 => (),
                     Choice::Open(page) => {
                         if let Page::Items(Slot::Attachments(primary) | Slot::Camo(primary)) = page
@@ -593,6 +609,12 @@ fn setup(
     );
     if let Some(failure) = failure {
         menu.error = Some(failure.0.clone());
+    }
+    if let Some(config) = config {
+        menu.lobby.map = maps().iter().position(|m| m.id == config.map).unwrap_or(0);
+        menu.lobby.mode = config.mode;
+        menu.lobby.settings = config.settings;
+        menu.lobby.bots = config.bots;
     }
     menu.refresh(&controls);
     commands.insert_resource(menu);
