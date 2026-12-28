@@ -102,7 +102,7 @@ def _join(address, name):
 
 
 def _expect_rejection(exe, address, log_dir, reason, *, wrong_password=False):
-    home = log_dir / ("wrong-password" if wrong_password else "full")
+    home = log_dir / ("wrong-password" if wrong_password else "rejected")
     home.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items()
            if not k.startswith(("ORIGINS_MP_", "ORIGINS_VALIDATOR_", "ORIGINS_MATCH_"))}
@@ -182,8 +182,42 @@ def test_network(exe: Path, log_dir: Path):
             server.stop()
             closed = client.wait(lambda s: s["client"]["error"] is not None)["client"]
             assert closed["slot"] is None and closed["lobby"] is None
+    finished = test_finished_admission(exe, log_dir)
     return {"clients": 2, "melee_kills": 1, "slot_reused": b, "private_join": True,
-            "full_rejected": True, "password_rejected": True, "server_stop_detected": True}
+            "full_rejected": True, "password_rejected": True, "server_stop_detected": True,
+            "finished_match": finished}
+
+
+def test_finished_admission(exe: Path, log_dir: Path):
+    from runner import Game
+
+    args = ["--dedicated", "mp", "--map", "mp_nuketown_2020", "--mode", "tdm",
+            "--public", "--bind", f"{HOST}:0", "--capacity", "4", "--bots", "2",
+            "--score-limit", "1"]
+    directory = log_dir / "finished"
+    with Game(exe, args, directory, paused=True, name="host", env={PASSWORD: ""}) as server:
+        start = server.state()
+        address = start["server"]["addr"]
+        assert _advertisement(address)["lobby"] == start["server"]["lobby"]
+        a, b = start["players"]
+        assert a["team"] != b["team"]
+        for p in (a, b):
+            server.control(p["id"])
+        server.step(90)
+        server.place(a["id"], [8., -.6, 4.])
+        server.place(b["id"], [8., -.6, 3.])
+        server.control(a["id"], pitch=-.18, melee=True)
+        result = server.step(50)
+        assert result["rules"]["phase"] == "Finished", result["rules"]
+        assert result["rules"]["scores"][a["team"]] == 1
+        server.save("scoreboard", result)
+        assert _advertisement(address) is None
+        _expect_rejection(exe, address, directory, "The match has ended")
+        after = server.step(6)
+        assert after["server"]["players"] == 0
+        assert after["rules"]["phase"] == "Finished"
+        assert after["rules"]["scores"] == result["rules"]["scores"]
+    return {"discovery_removed": True, "admission_rejected": True}
 
 
 def test_coop_doors(exe: Path, log_dir: Path):
