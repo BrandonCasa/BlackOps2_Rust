@@ -10,20 +10,38 @@ struct BloomConstants {
 @group(0) @binding(3) var low_image: texture_2d<f32>;
 struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }
 
-// Average radiance, not the square-root encoded scene. A small bright
-// emitter should survive downsampling even when only one tap sees it.
-fn downsample_light(uv: vec2<f32>, offset: vec2<f32>, decode: bool) -> vec4<f32> {
-    let a = textureSample(source_image, linear_clamp, uv - offset);
-    let b = textureSample(source_image, linear_clamp, uv + vec2<f32>(offset.x, -offset.y));
-    let c = textureSample(source_image, linear_clamp, uv + vec2<f32>(-offset.x, offset.y));
-    let d = textureSample(source_image, linear_clamp, uv + offset);
-    // The scene's 4x exposure cancels the 1/4 box weight.
-    if decode { return a * a + b * b + c * c + d * d; }
-    return (a + b + c + d) * 0.25;
+// Integrate radiance over the source pixels covered by a bloom texel.
+// Fixed offsets can skip an entire thin light as it moves across the frame.
+fn scene_light(input: Input) -> vec3<f32> {
+    let source = textureDimensions(source_image);
+    let output = vec2u(round(1.0 / fwidth(input.uv)));
+    let cell = vec2u(input.position.xy);
+    let first = (cell * source + output / 2u) / output;
+    let last = ((cell + 1u) * source + output / 2u) / output;
+
+    // Up to 6x6 groups of four texels cover a 4K frame. Spread them over larger footprints.
+    let span = vec2f(max(last - first, vec2u(1u)));
+    let size = min(span, vec2f(12.0));
+    let origin = vec2f(first) * controls.step.xy;
+    let stride = controls.step.xy * (span / size);
+    var energy = vec3f(0.0);
+    for (var y = 1.0; y <= size.y; y += 2.0) {
+        for (var x = 1.0; x <= size.x; x += 2.0) {
+            let uv = fma(vec2f(x, y), stride, origin);
+            let r = textureGather(0, source_image, linear_clamp, uv);
+            let g = textureGather(1, source_image, linear_clamp, uv);
+            let b = textureGather(2, source_image, linear_clamp, uv);
+            // Discard the extra column or row on odd footprints in WGSL gather order.
+            let valid = select(vec2f(0.0), vec2f(1.0), vec2f(x, y) < size);
+            let mask = vec4f(valid.y, valid.x * valid.y, valid.x, 1.0);
+            energy += vec3f(dot(r * r, mask), dot(g * g, mask), dot(b * b, mask));
+        }
+    }
+    return energy * (4.0 / (size.x * size.y));
 }
 
 @fragment fn downsample(input: Input) -> @location(0) vec4<f32> {
-    let linear = downsample_light(input.uv, controls.step.xy, true).rgb;
+    let linear = scene_light(input);
     let y = dot(linear, vec3<f32>(0.2126, 0.7152, 0.0722));
     let t = controls.thresholds;
     // A zero-width knee is a hard threshold. Avoid 0/0 on black frames.
@@ -34,7 +52,13 @@ fn downsample_light(uv: vec2<f32>, offset: vec2<f32>, decode: bool) -> vec4<f32>
 }
 
 @fragment fn convolution(input: Input) -> @location(0) vec4<f32> {
-    return downsample_light(input.uv, controls.step.xy * 0.75, false);
+    let uv = input.uv;
+    let offset = controls.step.xy * 0.75;
+    let a = textureSample(source_image, linear_clamp, uv - offset);
+    let b = textureSample(source_image, linear_clamp, uv + vec2<f32>(offset.x, -offset.y));
+    let c = textureSample(source_image, linear_clamp, uv + vec2<f32>(-offset.x, offset.y));
+    let d = textureSample(source_image, linear_clamp, uv + offset);
+    return (a + b + c + d) * 0.25;
 }
 
 // Nine-tap binomial kernel folded into five bilinear reads. Both axes
