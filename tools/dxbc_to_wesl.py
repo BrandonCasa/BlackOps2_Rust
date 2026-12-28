@@ -130,13 +130,15 @@ class Port:
                 value=self.operand(args[2]); t=f'angle{self.temp}'
                 self.lines.append(f'    let {t} = {value};')
                 self.write(args[0],f'sin({t})'); self.write(args[1],f'cos({t})'); continue
-            if opcode in ('sample','sample_l','sample_d'):
+            if opcode in ('sample','sample_l','sample_d','sample_b'):
                 coord=self.operand(args[1]); texture=args[2].split('.')[0]; samp=args[3]
                 dims=self.resources[texture][1]; coords='xyz' if dims in ('cube','3d') else 'xy'
                 texvar=self.texture_vars[texture]; sampler=self.sampler_vars[samp]
                 rhs=f'textureSample({texvar}, {sampler}, ({coord}).{coords})'
                 if opcode=='sample_l':
                     lod=self.operand(args[4]); rhs=f'textureSampleLevel({texvar}, {sampler}, ({coord}).{coords}, ({lod}).x)'
+                elif opcode=='sample_b':
+                    bias=self.operand(args[4]); rhs=f'textureSampleBias({texvar}, {sampler}, ({coord}).{coords}, ({bias}).x)'
                 elif opcode=='sample_d':
                     dx,dy=(self.operand(a) for a in args[4:])
                     rhs=f'textureSampleGrad({texvar}, {sampler}, ({coord}).{coords}, ({dx}).{coords}, ({dy}).{coords})'

@@ -146,6 +146,32 @@ class MapPort(dxbc.Port):
             126: "vec4<f32>(0.0)",
         })
 
+    def spillway_edges(self):
+        """Keep Hydro's animated spillway on the world pass with hard intersections."""
+        from itertools import chain
+
+        # The separate effect-depth group is bound only on model draws. The
+        # spillway computes (soft opacity, 1 - opacity) before applying its
+        # distance fade. Start at full opacity and retain that fade and foam.
+        lines = [line.strip() for line in self.body.splitlines()
+                 if line.strip() and not line.strip().startswith(("dcl_", "//"))]
+        prefix = lines[:10]
+        if ([line.split()[0] for line in prefix] != [
+                "div", "sample", "max", "div", "add", "max", "div", "min", "mul_sat", "add"]
+                or not prefix[-1].startswith("add r0.y, -r0.x, ")
+                or self.resources.get("t1", (None,))[0] != "floatZSampler"
+                or "t1.xyzw" not in prefix[1] or "cb0[58]" not in prefix[3]):
+            raise ValueError("Unexpected spillway depth calculation")
+        del self.resources["t1"]
+        # Hydro's script can override the distortion and two flow offsets via
+        # bloomScale and motionblurDirectionAndMagnitude. No override is set
+        # for the initial state, so both offsets start at the texture origin.
+        self.dynamic[2, 5] = self.dynamic[2, 6] = "vec4<f32>(0.0)"
+        for _ in range(sum(line.count("l(") for line in prefix)):
+            next(self.immediates)
+        self.immediates = chain([(0x3f800000, 0, 0, 0)], self.immediates)
+        self.body = "\n".join(["mov r0.xy, l(1.0, 0.0, 0.0, 0.0)", *lines[10:]])
+
     def trace_inputs(self, dest):
         """Track the source pixel shader's linear diffuse, mapped normal and emitted light."""
         opcode, args = self.instruction
@@ -308,6 +334,10 @@ def vertex_fields(vs, family):
         ("NORMAL", 0): "input.normal",
         ("TEXCOORD", 2): "input.tangent",
     }
+    if family == "wpc_cod7wetblend_7q54z448":
+        # Mirage's fountain binds its tangent frame through two texcoords.
+        vs.fields["TEXCOORD", 2] = "input.normal"
+        vs.fields["TEXCOORD", 3] = "input.tangent"
     if vertex_lit:
         fields.append((5, "light", 4))
         vs.fields["TEXCOORD", 1] = "input.light"
@@ -386,8 +416,12 @@ def texture_bindings(ps, technique, layout):
 def module(family, records, technique, model, header):
     constants = {}
     vs, ps = (MapPort(stage, records[stage], technique, model, constants) for stage in ("vs", "ps"))
-    if "_cod7water" in family:
+    if "_cod7water" in family or family.startswith("wpc_sw4_3d_water_simple_"):
         vs.water_controls()
+    if family == "wpc_sw4_3d_water_simple_e199ww6q" and not model:
+        # No scripted lift or radial displacement is active on the base map.
+        vs.code_constants.update({i: "vec4<f32>(0.0)" for i in range(127, 131)})
+        ps.spillway_edges()
     fields, layout = vertex_fields(vs, family)
     layout.update(probe=False, lighting=False, depth=False)
     textures_header, textures = texture_bindings(ps, technique, layout)

@@ -50,6 +50,14 @@ class ShaderInputs(unittest.TestCase):
         self.assertEqual(layout, dict(uv=0, transforms=0, vertex_lit=False))
         self.assertNotIn(("TEXCOORD", 3), vs.fields)
 
+    def test_fountain_texcoords_are_a_tangent_frame_instead_of_a_second_uv(self):
+        vs = self.inputs()
+        vs.inputs = {4: ("TEXCOORD", 2), 5: ("TEXCOORD", 3)}
+        _, layout = vertex_fields(vs, "wpc_cod7wetblend_7q54z448")
+        self.assertEqual(layout, dict(uv=0, transforms=0, vertex_lit=False))
+        self.assertEqual(vs.fields["TEXCOORD", 2], "input.normal")
+        self.assertEqual(vs.fields["TEXCOORD", 3], "input.tangent")
+
     def test_lightmapped_blend_without_sm_still_addresses_the_auxiliary_uv(self):
         vs = self.inputs()
         vs.inputs = {0: ("TEXCOORD", 3)}
@@ -171,6 +179,25 @@ class ShaderInputs(unittest.TestCase):
         self.assertEqual(ps.texture_vars["t1"], "float_z")
         self.assertIn("@group(3) @binding(0) var<uniform> frame: NativeFxFrame", source)
         self.assertIn("@group(3) @binding(1) var float_z: texture_2d<f32>", source)
+
+    def test_spillway_preserves_following_instructions_and_rejects_unknown_prefixes(self):
+        ps = self.inputs("ps")
+        ps.body = "\n".join([
+            "div r0.xy, v0.xyxx, cb0[95].xyxx", "sample r0.xyzw, r0.xyxx, t1.xyzw, s1",
+            "max r0.x, r0.x, l(0)", "div r0.x, cb0[58].x, r0.x", "add r0.x, r0.x, -v1.w",
+            "max r0.y, r0.x, l(0)", "div r0.y, l(1), r0.y", "min r0.y, r0.y, l(1)",
+            "mul_sat r0.x, r0.y, r0.x", "add r0.y, -r0.x, l(1)", "mov o0.xyzw, l(2)",
+        ])
+        ps.resources = {"t1": ("floatZSampler", "2d"), "t2": ("EmissiveMap", "2d")}
+        ps.immediates = iter([(0,)] * 5 + [(0x40000000,)])
+        ps.spillway_edges()
+        self.assertEqual(ps.operand("cb2[5]"), "vec4<f32>(0.0)")
+        self.assertEqual(ps.operand("cb2[6]"), "vec4<f32>(0.0)")
+        self.assertEqual(list(ps.immediates), [(0x3f800000, 0, 0, 0), (0x40000000,)])
+        self.assertEqual(set(ps.resources), {"t2"})
+        self.assertTrue(ps.body.endswith("mov o0.xyzw, l(2)"))
+        with self.assertRaisesRegex(ValueError, "Unexpected spillway"):
+            ps.spillway_edges()
 
     @staticmethod
     def reflection(dest, source, scale, camera):
