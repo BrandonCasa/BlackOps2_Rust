@@ -56,7 +56,14 @@ fn private_servers_do_not_open_a_discovery_socket() {
     let private = Server::bind(addr, lobby(), String::new()).unwrap();
     assert_eq!(private.local_addr().unwrap(), addr);
     drop(private);
-    assert!(Server::bind(addr, public, String::new()).is_err());
+    assert!(Server::bind(addr, public.clone(), String::new()).is_err());
+
+    // An automatically allocated TCP port may be reassigned in this situation.
+    let mut candidate = TcpListener::bind(addr).unwrap();
+    let discovery = Discovery::bind(loopback(), &mut candidate, &public, false).unwrap();
+    let chosen = candidate.local_addr().unwrap();
+    assert_ne!(chosen, addr);
+    assert_eq!(chosen, discovery.socket.local_addr().unwrap());
 }
 
 #[test]

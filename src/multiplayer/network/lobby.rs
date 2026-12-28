@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
     time::{Duration, Instant},
 };
 
@@ -77,8 +77,29 @@ fn on_lan(ip: IpAddr) -> bool {
 }
 
 impl Discovery {
-    pub(super) fn bind(addr: SocketAddr, lobby: &Lobby, locked: bool) -> io::Result<Self> {
-        let socket = UdpSocket::bind(addr)?;
+    pub(super) fn bind(
+        requested: SocketAddr,
+        listener: &mut TcpListener,
+        lobby: &Lobby,
+        locked: bool,
+    ) -> io::Result<Self> {
+        let socket = match UdpSocket::bind(listener.local_addr()?) {
+            Ok(socket) => socket,
+            Err(error)
+                if requested.port() == 0
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+                    ) =>
+            {
+                // TCP and UDP have independent reservations. When the OS picked
+                // a TCP-only port, let UDP choose the shared port instead.
+                let socket = UdpSocket::bind(requested)?;
+                *listener = TcpListener::bind(socket.local_addr()?)?;
+                socket
+            }
+            Err(error) => return Err(error),
+        };
         socket.set_nonblocking(true)?;
         Ok(Self {
             socket,

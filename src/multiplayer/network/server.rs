@@ -70,12 +70,12 @@ impl Server {
     pub fn bind(addr: SocketAddr, lobby: Lobby, password: String) -> io::Result<Self> {
         lobby.validate()?;
         let key = access_key(&password)?;
-        let listener = TcpListener::bind(addr)?;
-        listener.set_nonblocking(true)?;
+        let mut listener = TcpListener::bind(addr)?;
         let discovery = lobby
             .public
-            .then(|| Discovery::bind(listener.local_addr()?, &lobby, key.is_some()))
+            .then(|| Discovery::bind(addr, &mut listener, &lobby, key.is_some()))
             .transpose()?;
+        listener.set_nonblocking(true)?;
         Ok(Self {
             listener,
             discovery,
