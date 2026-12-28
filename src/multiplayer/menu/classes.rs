@@ -125,10 +125,35 @@ impl Slot {
                 "hardline" => "Earn scorestreaks more quickly.",
                 "blind_eye" => "Avoid automated targeting by hostile scorestreaks.",
                 "extreme_conditioning" => "Sprint for longer.",
-                _ if matches!(self, Self::Camo(_)) => "Camouflage costs no class points.",
-                _ if matches!(self, Self::Tactical) => {
-                    "Select twice to carry two. Delete clears this slot."
+                "flak_jacket" => "Take less damage from explosions.",
+                "toughness" => "Flinch less when an enemy hits you.",
+                "cold_blooded" => "Stay hidden from enemy sensor grenades.",
+                "fast_hands" => "Switch weapons and ready equipment faster.",
+                "hard_wired" => "Keep your radar working through enemy interference.",
+                "engineer" => "Spot enemy equipment and delay proximity triggers.",
+                "tactical_mask" => "Recover faster from flashbangs and concussions.",
+                "dead_silence" => "Reduce the distance at which enemies hear your movement.",
+                "awareness" => "Hear enemy movement from farther away.",
+                "frag_grenade_mp" => "Hold to cook the grenade. Release to throw.",
+                "sticky_grenade_mp" => "Throw a timed explosive that sticks on impact.",
+                "hatchet_mp" => "Throw a combat axe. Collect it to use it again.",
+                "bouncingbetty_mp" => "Place a proximity mine. Crouching avoids the trigger.",
+                "satchel_charge_mp" => "Throw a charge and detonate it remotely.",
+                "claymore_mp" => "Place a mine that detects enemies in front of it.",
+                "concussion_grenade_mp" => "Slow nearby enemies. Select twice to carry two.",
+                "willy_pete_mp" => "Create a smoke screen to block lines of sight.",
+                "sensor_grenade_mp" => "Reveal nearby enemies with repeated sensor pulses.",
+                "emp_grenade_mp" => "Disrupt enemy electronics in the blast radius.",
+                "proximity_grenade_mp" => "Shock enemies who approach this trap.",
+                "pda_hack_mp" => "Take control of nearby enemy equipment.",
+                "flash_grenade_mp" => "Temporarily blind enemies caught in the blast.",
+                "trophy_system_mp" => "Intercept incoming grenades and rockets.",
+                "tactical_insertion_mp" => "Mark the location of your next spawn.",
+                "dualoptic" | "vzoom" => {
+                    "Use Fire mode / zoom while aiming to switch magnification."
                 }
+                "sf" => "Use Fire mode / zoom to switch firing modes.",
+                _ if matches!(self, Self::Camo(_)) => "Camouflage costs no class points.",
                 _ => "Select to equip. Delete clears this slot.",
             };
             rows.push(
@@ -334,7 +359,13 @@ impl Menu {
                             } else {
                                 value
                             })
-                            .hint("Choose an item. Delete clears this slot."),
+                            .hint(match slot {
+                                Slot::Tactical => "Select an item twice to carry two where allowed. Delete clears this slot.",
+                                Slot::Lethal if self.draft.wildcard("danger_close") => {
+                                    "With Danger Close, select the same item twice to carry two where allowed."
+                                }
+                                _ => "Choose an item. Delete clears this slot.",
+                            }),
                     );
                 }
                 rows.push(
@@ -381,6 +412,7 @@ impl Menu {
                     };
                     Row::new(&reward.name, Choice::SetStreak(index, reward.id.clone()))
                         .value(format!("{}{}", reward.score, note))
+                        .hint(streak_hint(&reward.id))
                 })
                 .collect(),
             _ => unreachable!(),
@@ -397,5 +429,33 @@ impl Menu {
         self.save_player();
         self.back();
         Ok(())
+    }
+}
+
+fn streak_hint(id: &str) -> &'static str {
+    match id {
+        "spyplane" => "Reveal enemies on your team's radar.",
+        "rcbomb" => "Drive a remote-controlled explosive car.",
+        "missile_drone" => "Launch a drone that seeks out a hostile target.",
+        "supply_drop" => "Call in a package containing a random reward.",
+        "counteruav" => "Jam enemy radar.",
+        "microwave_turret" => "Deploy a Guardian to cover an approach.",
+        "remote_missile" => "Guide a missile toward enemy positions.",
+        "planemortar" => "Call in a targeted air strike.",
+        "auto_turret" => "Deploy an automated gun to defend an area.",
+        "minigun" => "Equip a high-rate-of-fire minigun.",
+        "m32" => "Equip a rapid grenade launcher.",
+        "qrdrone" => "Pilot a small armed drone.",
+        "ai_tank_drop" => "Deploy an armored ground drone.",
+        "helicopter_comlink" => "Call in an attack helicopter.",
+        "spyplane_direction" => "Track enemy positions with orbital surveillance.",
+        "helicopter_guard" => "Call in an armed escort to protect you.",
+        "emp" => "Disrupt enemy electronics across the map.",
+        "straferun" => "Call in strafing runs over the battlefield.",
+        "remote_mortar" => "Direct missiles from an airborne platform.",
+        "helicopter_player_gunner" => "Control an airborne gunship.",
+        "dogs" => "Deploy a pack of attack dogs.",
+        "missile_swarm" => "Send a swarm of Hunter Killer drones after enemies.",
+        _ => "Choose a reward to earn in a single life.",
     }
 }

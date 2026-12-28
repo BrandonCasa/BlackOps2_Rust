@@ -6,6 +6,7 @@ pub(super) fn action_name(action: Action) -> &'static str {
         Action::Mine => "Scorestreak 1",
         Action::Buildable => "Scorestreak 2",
         Action::Drone => "Scorestreak 3",
+        Action::StaffSecondary => "Fire mode / zoom",
         _ => action.label(),
     }
 }
@@ -84,12 +85,7 @@ impl Menu {
             ],
             Page::Bindings => Action::ALL
                 .into_iter()
-                .filter(|action| {
-                    !matches!(
-                        action,
-                        Action::StaffSecondary | Action::WeaponThree | Action::Restart
-                    )
-                })
+                .filter(|action| !matches!(action, Action::WeaponThree | Action::Restart))
                 .map(|action| {
                     Row::new(action_name(action), Choice::Rebind(action))
                         .value(controls.label(action))

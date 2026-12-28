@@ -10,7 +10,7 @@ Launch the game without a map argument or use `--menu`. Choose **Multiplayer** t
 | Back or cancel | Right click | Esc |
 | Clear a slot, field, or binding | | Delete |
 
-Press Enter to save a text field. Press Esc to discard it. During a multiplayer match, Esc opens the match menu and Tab shows the scoreboard by default. **Choose Class** changes your loadout on the next spawn. Control bindings can be changed in **Options → Key Bindings**.
+Press Enter to save a text field. Press Esc to discard it. During a multiplayer match, Esc opens the match menu and Tab shows the scoreboard by default. **Choose Class** changes your loadout on the next spawn. Press X to switch firing modes or adjust a compatible scope while aiming. Control bindings can be changed in **Options → Key Bindings**.
 
 **Create a Class** has five slots. Select a class to change weapons, attachments, camouflage, perks, equipment and wildcards. Select **Save and equip** to apply the draft, including any new name. Backing out discards it. Camouflage costs no points. Edit **Scorestreaks** separately to choose three distinct rewards.
 

@@ -45,6 +45,15 @@ fn a_search_can_become_an_advertised_lobby_with_the_same_mode() {
 }
 
 #[test]
+fn multiplayer_exposes_the_shared_alternate_weapon_binding() {
+    let mut menu = menu();
+    choose(&mut menu, "Options");
+    choose(&mut menu, "Key Bindings");
+    choose(&mut menu, "Fire mode / zoom");
+    assert_eq!(menu.capture, Some(Action::StaffSecondary));
+}
+
+#[test]
 fn weapon_previews_use_current_modifiers_without_mutating_the_draft() {
     let gun = arsenal::Gun::new("an94_mp");
     let class = arsenal::Loadout {

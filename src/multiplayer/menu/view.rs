@@ -540,7 +540,11 @@ impl Screen<'_> {
                     parent,
                     &maps()[index],
                     mode,
-                    format!("{} BOTS", menu.lobby.bots),
+                    if menu.lobby.bots == 1 {
+                        "1 BOT".into()
+                    } else {
+                        format!("{} BOTS", menu.lobby.bots)
+                    },
                 );
             }
             Page::Modes | Page::FindMatch => {
@@ -603,10 +607,11 @@ impl Screen<'_> {
                 );
                 self.text(
                     parent,
-                    if menu.page == Page::Search {
-                        mode.title().to_uppercase()
-                    } else {
-                        "LOCAL NETWORK".into()
+                    match menu.page {
+                        Page::Search => mode.title().to_uppercase(),
+                        Page::Connect if menu.lobby.zombies => "ZOMBIES".into(),
+                        Page::Connect => "MULTIPLAYER".into(),
+                        _ => "LOCAL NETWORK".into(),
                     },
                     26.,
                     ORANGE,
@@ -795,6 +800,9 @@ impl Screen<'_> {
             let title = if i == 0 { "PRIMARY" } else { "SECONDARY" };
             self.text(parent, title, 16., MUTED, rect(x, 234., 230., 20.));
             if let Some(gun) = gun {
+                if gun.camo != "none" {
+                    self.gear(parent, &gun.camo, rect(x + 194., 231., 44., 22.));
+                }
                 self.gear(parent, &gun.weapon, rect(x, 258., 238., 119.));
                 self.text(
                     parent,
@@ -823,12 +831,12 @@ impl Screen<'_> {
             .chain(&class.wildcards);
         parent.spawn((rect(645., 444., 514., 1.), BackgroundColor(RULE)));
         for (i, item) in gear.take(10).enumerate() {
-            let (y, h) = if class.wildcards.contains(item) {
-                (473., 23.)
+            let x = 644. + i as f32 * 52.;
+            if class.wildcards.contains(item) {
+                self.gear(parent, item, rect(x - 18., 464., 82., 41.));
             } else {
-                (462., 46.)
-            };
-            self.gear(parent, item, rect(644. + i as f32 * 52., y, 46., h));
+                self.gear(parent, item, rect(x, 462., 46., 46.));
+            }
         }
         let status = class
             .validate()
@@ -836,7 +844,7 @@ impl Screen<'_> {
             .filter(|message| menu.error.as_ref() != Some(message))
             .unwrap_or_else(|| {
                 format!(
-                    "{} PERKS     /     {} EQUIPMENT     /     {} WILDCARDS",
+                    "PERKS  {}     /     EQUIPMENT  {}     /     WILDCARDS  {}",
                     class.perks.iter().map(Vec::len).sum::<usize>(),
                     class.lethal.len() + class.tactical.len(),
                     class.wildcards.len()
