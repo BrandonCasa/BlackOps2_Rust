@@ -110,7 +110,8 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
         &source,
         format!("images/{zone}_lut_win.ktx2"),
     )?;
-    app.insert_resource(vision).insert_state(GameState::Playing);
+    app.add_plugins((bevy_light::LightPlugin, bevy_pbr::PbrPlugin::default()))
+        .insert_resource(vision).insert_state(GameState::Playing);
     load(app, &root, "world.json", zone, environment, props);
     app.add_plugins(AnimatedModelPlugin);
     Ok(())

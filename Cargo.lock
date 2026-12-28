@@ -4532,6 +4532,8 @@ dependencies = [
  "avian3d",
  "bevy",
  "bevy_input",
+ "bevy_light",
+ "bevy_pbr",
  "blake3",
  "getrandom",
  "interprocess",

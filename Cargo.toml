@@ -81,13 +81,15 @@ bevy_world_serialization = { path = "vendor/bevy/crates/bevy_world_serialization
 
 [features]
 default = ["game"]
-game = ["dep:blake3", "dep:getrandom", "dep:bevy", "dep:avian3d", "dep:bevy_input", "dep:wgpu", "dep:resvg", "dep:rodio"]
+game = ["dep:blake3", "dep:getrandom", "dep:bevy", "dep:bevy_light", "dep:bevy_pbr", "dep:avian3d", "dep:bevy_input", "dep:wgpu", "dep:resvg", "dep:rodio"]
 dev-tools = ["bevy/bevy_remote", "dep:interprocess"]
 profile-tracy = ["bevy/trace_tracy", "bevy/debug", "dep:tracy-client"]
 profile-tracy-memory = ["profile-tracy", "bevy/trace_tracy_memory"]
 profile-chrome = ["bevy/trace_chrome", "bevy/debug"]
 
 [dependencies]
+bevy_light = { version = "=0.20.1", optional = true }
+bevy_pbr = { version = "=0.20.1", optional = true, features = ["bevy_gltf"] }
 blake3 = { version = "=1.8.7", optional = true }
 getrandom = { version = "=0.4.3", optional = true }
 wgpu = { optional = true, version = "=30.0.1", default-features = false, features = ["vulkan", "wgsl"] }
