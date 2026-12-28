@@ -242,3 +242,16 @@ fn exchanges_replicate_without_relaxing_spawn_budgets_or_accepting_unknown_guns(
     kit.secondary = Some(Gun::new("frag_grenade_mp"));
     assert!(!kit.valid_after_pickups());
 }
+
+#[test]
+fn traded_weapons_must_have_distinct_inventory_ids() {
+    let mut kit = Loadout::default();
+    kit.primary.clone_from(&kit.secondary);
+    assert!(!kit.valid_after_pickups());
+    kit.primary.as_mut().unwrap().attachments.push("dw".into());
+    assert!(kit.valid_after_pickups());
+    let weapons = kit.definitions();
+    assert_ne!(weapons[0].id, weapons[1].id);
+    kit.secondary.clone_from(&kit.primary);
+    assert!(!kit.valid_after_pickups());
+}

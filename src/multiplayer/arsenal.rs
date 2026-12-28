@@ -322,6 +322,14 @@ impl Loadout {
 
     // Traded guns can occupy either slot and do not count toward the spawn budget.
     pub(super) fn valid_after_pickups(&self) -> bool {
+        // A matching definition refills the existing gun on pickup. Dual
+        // pistols have their own inventory ID even with the same base gun.
+        if let (Some(a), Some(b)) = (&self.primary, &self.secondary)
+            && a.weapon == b.weapon
+            && a.has("dw") == b.has("dw")
+        {
+            return false;
+        }
         self.gear_points() <= Self::LIMIT
             && self.validate_gear().is_ok()
             && self.primary.iter().chain(&self.secondary).all(|gun| {
