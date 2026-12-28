@@ -1,5 +1,8 @@
 use super::{CombatCamera, CombatSet, Effect, Item, ReplicaProps};
-use crate::weapons::sample;
+use crate::{
+    multiplayer::scene::{Gear, NativePass},
+    weapons::sample,
+};
 use bevy::{
     asset::RenderAssetUsages,
     prelude::*,
@@ -15,13 +18,13 @@ pub(super) fn install(app: &mut App) {
 #[derive(Resource)]
 pub(super) struct Palette {
     pub cube: Handle<Mesh>,
-    pub steel: Handle<StandardMaterial>,
+    pub steel: Handle<Gear>,
     card: Handle<Mesh>,
-    tracer: Handle<StandardMaterial>,
-    blood: Handle<StandardMaterial>,
-    flame: Handle<StandardMaterial>,
-    dust: Handle<StandardMaterial>,
-    smoke: Handle<StandardMaterial>,
+    tracer: Handle<Gear>,
+    blood: Handle<Gear>,
+    flame: Handle<Gear>,
+    dust: Handle<Gear>,
+    smoke: Handle<Gear>,
 }
 
 #[derive(Component)]
@@ -63,31 +66,28 @@ fn mask() -> Image {
 
 fn prepare(
     mut commands: Commands,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<Gear>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let soft = images.add(mask());
-    let steel = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.14, 0.18, 0.14),
-        metallic: 0.28,
-        perceptual_roughness: 0.6,
-        ..default()
-    });
     let mut material = |color, texture: bool, blend| {
-        materials.add(StandardMaterial {
-            base_color: color,
-            base_color_texture: texture.then(|| soft.clone()),
-            alpha_mode: blend,
-            unlit: true,
-            cull_mode: None,
-            ..default()
+        materials.add(Gear {
+            base: StandardMaterial {
+                base_color: color,
+                base_color_texture: texture.then(|| soft.clone()),
+                alpha_mode: blend,
+                unlit: true,
+                cull_mode: None,
+                ..default()
+            },
+            extension: NativePass {},
         })
     };
     commands.insert_resource(Palette {
         cube: meshes.add(Cuboid::default()),
         card: meshes.add(Rectangle::default()),
-        steel,
+        steel: material(Color::srgb(0.14, 0.18, 0.14), false, AlphaMode::Blend),
         tracer: material(
             Color::linear_rgba(4.4, 2.6, 0.7, 0.68),
             false,
@@ -152,7 +152,7 @@ fn emit(
                       scale: f32,
                       gravity: f32,
                       spin: f32,
-                      material: &Handle<StandardMaterial>| {
+                      material: &Handle<Gear>| {
         let size = Vec3::splat(scale);
         commands.spawn((
             Particle {
