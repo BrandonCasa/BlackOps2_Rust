@@ -68,7 +68,13 @@ fn leave_match(
     let Ok((window, mut cursor)) = windows.single_mut() else {
         return;
     };
-    let finished = survival.over || client.as_deref().and_then(Client::error).is_some();
+    if let Some(reason) = client.as_deref().and_then(Client::error) {
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+        launch.write(Launch::Disconnected(format!("Disconnected. {reason}")));
+        return;
+    }
+    let finished = survival.over;
     let leave = window.focused
         && (keys.just_pressed(KeyCode::Escape) || (finished && keys.just_pressed(KeyCode::Enter)));
     let grab = !finished && !leave && window.visible && window.focused;

@@ -106,6 +106,7 @@ struct Welcome {
 #[derive(Serialize, Deserialize)]
 enum Rejection {
     Full,
+    Finished,
     Password,
     Name,
     Reserved,
@@ -115,6 +116,7 @@ impl Rejection {
     fn message(&self) -> &'static str {
         match self {
             Self::Full => "The lobby is full",
+            Self::Finished => "The match has ended",
             Self::Password => "Incorrect lobby password",
             Self::Name => "Invalid player name",
             Self::Reserved => "Slot reserved for the host",

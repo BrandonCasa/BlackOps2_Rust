@@ -59,6 +59,7 @@ impl Peer {
 pub struct Server {
     listener: TcpListener,
     discovery: Option<Discovery>,
+    closed: bool,
     lobby: Lobby,
     key: Option<[u8; 32]>,
     host: bool,
@@ -79,6 +80,7 @@ impl Server {
         Ok(Self {
             listener,
             discovery,
+            closed: false,
             lobby,
             key,
             host: false,
@@ -111,7 +113,40 @@ impl Server {
         }
     }
 
+    /// Keep playing clients connected for the scoreboard, but stop discovery
+    /// and cancel any joins the simulation has not consumed yet.
+    pub fn close_admission(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        self.discovery = None;
+        for index in (0..self.peers.len()).rev() {
+            if let Some(id) = self.peers[index].slot
+                && self
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, Event::Joined { slot, .. } if *slot == id))
+            {
+                let _ = self.peers[index].reject(Rejection::Finished);
+                self.disconnect(index);
+            }
+        }
+    }
+
+    pub fn reject_unspawned(&mut self, slot: u8) {
+        if self.closed
+            && let Some(index) = self.peers.iter().position(|peer| peer.slot == Some(slot))
+        {
+            let _ = self.peers[index].reject(Rejection::Finished);
+            self.disconnect(index);
+        }
+    }
+
     fn join(&mut self, index: usize, bytes: &[u8]) -> io::Result<()> {
+        if self.closed {
+            return self.peers[index].reject(Rejection::Finished);
+        }
         let join: Join = serde_json::from_slice(bytes)?;
         if !valid_name(&join.name, MAX_NAME) {
             return self.peers[index].reject(Rejection::Name);

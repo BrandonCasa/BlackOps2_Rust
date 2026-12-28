@@ -156,6 +156,36 @@ fn leaving_frees_slot_and_discards_old_inputs_before_reuse() {
 }
 
 #[test]
+fn finished_matches_stop_listing_and_reject_late_joiners() {
+    let mut game = lobby();
+    game.public = true;
+    let mut server = Server::bind(loopback(), game, String::new()).unwrap();
+    let existing = connect(&mut server, "Playing", "");
+    assert_eq!(existing.slot(), Some(0));
+    let mut waiting = connect(&mut server, "Selecting", "");
+    assert_eq!(waiting.slot(), Some(1));
+    assert_eq!(server.drain::<()>().count(), 2);
+    let mut pending = connect(&mut server, "Loading", "");
+    assert_eq!(pending.slot(), Some(2));
+    server.close_admission();
+    server.close_admission();
+    server.reject_unspawned(1);
+    wait_until(|| {
+        pending.poll();
+        waiting.poll();
+        pending.error().is_some() && waiting.error().is_some()
+    });
+    assert_eq!(pending.error(), Some(Rejection::Finished.message()));
+    assert_eq!(waiting.error(), Some(Rejection::Finished.message()));
+    assert_eq!(server.drain::<()>().next(), Some(Event::Left { slot: 1 }));
+    let _released = std::net::UdpSocket::bind(server.local_addr().unwrap()).unwrap();
+    let rejected = connect(&mut server, "Waiting", "");
+    assert_eq!(rejected.error(), Some(Rejection::Finished.message()));
+    assert_eq!(server.players(), 1);
+    assert_eq!(server.drain::<()>().count(), 0);
+}
+
+#[test]
 fn server_shutdown_clears_session_and_prevents_stale_sends() {
     let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
     let mut client = connect(&mut server, "Player", "");
