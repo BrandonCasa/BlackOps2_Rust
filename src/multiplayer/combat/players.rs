@@ -248,12 +248,10 @@ impl Pawn {
 }
 
 impl Soldier {
-    pub(super) fn equip(&mut self) -> WeaponInventory {
-        self.grenades = self.loadout.lethal.len() as u8;
-        self.tactical = self.loadout.tactical.len() as u8;
-        self.weapons = self.loadout.definitions();
+    fn class_weapons(&self) -> Vec<crate::origins::WeaponDefinition> {
+        let mut weapons = self.loadout.definitions();
         if self.loadout.has_perk("fast_hands") {
-            for weapon in &mut self.weapons {
+            for weapon in &mut weapons {
                 let m = &mut weapon.mechanics;
                 m.equip_seconds *= 0.5;
                 m.quick_equip_seconds *= 0.5;
@@ -262,6 +260,41 @@ impl Soldier {
                 m.empty_unequip_seconds *= 0.5;
             }
         }
+        weapons
+    }
+
+    pub(super) fn replace_gun(&mut self, slot: usize, gun: Gun) {
+        // Selection is the class for the next spawn. The current loadout follows
+        // the physical guns, including their sights, camo and off-hand definitions.
+        let kit = &mut self.loadout;
+        if kit.primary.is_none() {
+            kit.primary = kit
+                .secondary
+                .take()
+                .or_else(|| Some(Gun::new("knife_held_mp")));
+        }
+        if slot == 0 {
+            kit.primary = Some(gun);
+        } else {
+            kit.secondary = Some(gun);
+        }
+        let mut weapons = self.class_weapons();
+        for weapon in self.weapons.drain(..) {
+            if matches!(
+                weapon.id.0.as_str(),
+                "weapon.knife_held_mp" | "weapon.m32_mp" | "weapon.minigun_mp"
+            ) && !weapons.iter().any(|other| other.id == weapon.id)
+            {
+                weapons.push(weapon);
+            }
+        }
+        self.weapons = weapons;
+    }
+
+    pub(super) fn equip(&mut self) -> WeaponInventory {
+        self.grenades = self.loadout.lethal.len() as u8;
+        self.tactical = self.loadout.tactical.len() as u8;
+        self.weapons = self.class_weapons();
         let mut inventory = WeaponInventory::default();
         // Extra definitions cover the off hand of dual weapons.
         let slots = usize::from(self.loadout.primary.is_some())

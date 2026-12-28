@@ -4,7 +4,7 @@ use crate::{
     life::Vitality,
     movement::Mobility,
     multiplayer::{
-        arsenal::Gun,
+        arsenal::{Gun, catalog},
         rules::{MatchRules, Phase},
     },
     player::Player,
@@ -149,7 +149,13 @@ pub(in crate::multiplayer::combat) struct Device {
     pub charges: u8,
     triggered: Option<f32>,
     blast: Option<Blast>,
-    loot: Option<(Gun, AmmoSnapshot)>,
+    loot: Option<Pickup>,
+}
+
+struct Pickup {
+    gun: Gun,
+    ammo: AmmoSnapshot,
+    index: usize,
 }
 
 impl Device {
@@ -178,12 +184,7 @@ impl Device {
             streak: self.streak,
             in_flight: false,
             age: self.age,
-            loot: self.loot.as_ref().and_then(|(gun, _)| {
-                crate::multiplayer::arsenal::catalog()
-                    .weapons
-                    .iter()
-                    .position(|entry| gun.weapon == entry.id)
-            }),
+            loot: self.loot.as_ref().map(|drop| drop.index),
             owner: self.owner,
             position: self.position,
             direction: self.forward,
@@ -237,21 +238,24 @@ pub(super) fn drop_kit(
     held: &WeaponInventory,
     position: Vec3,
 ) {
-    let Some(weapon) = held.definition(&soldier.weapons) else {
-        return;
-    };
-    let Some(ammo) = held.ammo_snapshot(weapon) else {
-        return;
-    };
-    let Some(gun) = soldier
+    if let Some(kit) = weapon_drop(soldier, held, position) {
+        commands.spawn(kit);
+    }
+}
+
+fn weapon_drop(soldier: &Soldier, held: &WeaponInventory, position: Vec3) -> Option<Device> {
+    let weapon = held.definition(&soldier.weapons)?;
+    let ammo = held.ammo_snapshot(weapon)?;
+    let gun = soldier
         .loadout
         .primary
         .iter()
         .chain(&soldier.loadout.secondary)
-        .nth(held.active_slot())
-    else {
-        return;
-    };
+        .nth(held.active_slot())?;
+    let index = catalog()
+        .weapons
+        .iter()
+        .position(|entry| gun.weapon == entry.id)?;
     let mut device = Device::new(
         Item::Kit,
         soldier.id,
@@ -259,11 +263,16 @@ pub(super) fn drop_kit(
         Vec3::X,
         25.,
     );
-    device.loot = Some((gun.clone(), ammo));
-    commands.spawn(device);
+    device.loot = Some(Pickup {
+        gun: gun.clone(),
+        ammo,
+        index,
+    });
+    Some(device)
 }
 
 fn collect(
+    commands: &mut Commands,
     device: &mut Device,
     player: &mut Soldier,
     inventory: &mut WeaponInventory,
@@ -283,7 +292,7 @@ fn collect(
             .find(|w| w.id.0 == "weapon.knife_ballistic_mp")
             .is_some_and(|weapon| inventory.recover_blade(weapon)),
         Item::Kit if interact => {
-            let Some((gun, ammo)) = &device.loot else {
+            let Some(Pickup { gun, ammo, .. }) = &device.loot else {
                 return false;
             };
             let Some(definition) = gun.definition() else {
@@ -295,12 +304,19 @@ fn collect(
             {
                 return inventory.refill_weapon(&definition);
             }
-            if inventory.receive(&definition).is_err() {
+            if inventory.active_slot() >= 2 {
                 return false;
             }
+            let old = (inventory.owned().count() == inventory.capacity())
+                .then(|| weapon_drop(player, inventory, device.position - Vec3::Y * 0.12))
+                .flatten();
+            let Ok(slot) = inventory.receive(&definition) else {
+                return false;
+            };
             inventory.restore_received(&definition, ammo);
-            if !player.weapons.iter().any(|d| d.id == definition.id) {
-                player.weapons.push(definition);
+            player.replace_gun(slot, gun.clone());
+            if let Some(old) = old {
+                commands.spawn(old);
             }
             true
         }
@@ -393,6 +409,7 @@ pub(super) fn use_equipment(
                 if device.health != 0
                     && device.position.distance_squared(here) < 1.35 * 1.35
                     && collect(
+                        &mut commands,
                         &mut device,
                         &mut soldier,
                         &mut inventory,
