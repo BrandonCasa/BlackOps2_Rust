@@ -1,4 +1,6 @@
 use super::{KillCause, MatchRules, Mode, Phase, Standing};
+use crate::multiplayer::arsenal::{Gun, catalog};
+use std::sync::OnceLock;
 
 const LADDER: [(&str, &str); 20] = [
     ("beretta93r_mp", "tacknife"),
@@ -23,7 +25,7 @@ const LADDER: [(&str, &str); 20] = [
     ("knife_ballistic_mp", ""),
 ];
 
-const ROTATION: &[&str] = &[
+const CLOSE_QUARTERS: [&str; 20] = [
     "fiveseven_mp",
     "fnp45_mp",
     "kard_mp",
@@ -39,6 +41,14 @@ const ROTATION: &[&str] = &[
     "insas_mp",
     "vector_mp",
     "qcw05_mp",
+    "m32_wager_mp",
+    "smaw_mp",
+    "usrpg_mp",
+    "crossbow_mp",
+    "knife_ballistic_mp",
+];
+
+const MARKSMAN: [&str; 20] = [
     "hk416_mp",
     "scar_mp",
     "tar21_mp",
@@ -56,23 +66,30 @@ const ROTATION: &[&str] = &[
     "as50_mp",
     "dsr50_mp",
     "ballista_mp",
-    "m32_wager_mp",
-    "minigun_wager_mp",
-    "smaw_mp",
     "usrpg_mp",
     "crossbow_mp",
     "knife_ballistic_mp",
-    "peacekeeper_mp",
 ];
 
+fn sharpshooter_pool() -> &'static [&'static str] {
+    static POOL: OnceLock<Vec<&str>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        catalog()
+            .weapons
+            .iter()
+            .map(|w| w.id.as_str())
+            .filter(|id| !matches!(*id, "fhj18_mp" | "riotshield_mp"))
+            .chain(["m32_wager_mp", "minigun_wager_mp"])
+            .collect()
+    })
+}
+
 pub(super) fn rotation(mut seed: u64) -> [u8; 7] {
-    let mut available = std::array::from_fn::<_, { ROTATION.len() }, _>(|i| i as u8);
-    std::array::from_fn(|i| {
-        let count = available.len() - i;
-        let choice = seed as usize % count;
-        seed /= count as u64;
-        available.swap(choice, count - 1);
-        available[count - 1]
+    let mut available = (0..sharpshooter_pool().len() as u8).collect::<Vec<_>>();
+    std::array::from_fn(|_| {
+        let choice = seed as usize % available.len();
+        seed /= available.len() as u64;
+        available.swap_remove(choice)
     })
 }
 
@@ -81,27 +98,68 @@ fn tier(player: &Standing) -> usize {
 }
 
 impl MatchRules {
+    fn gun_tier(&self, player: &Standing) -> (&'static str, &'static str) {
+        let selection = match self.settings.gun_selection {
+            3 => (self.match_id % 3) as u8,
+            value => value,
+        };
+        let tier = tier(player);
+        match selection {
+            1 => (CLOSE_QUARTERS[tier], ""),
+            2 => {
+                let gun = MARKSMAN[tier];
+                (gun, if gun == "ballista_mp" { "is" } else { "" })
+            }
+            _ => LADDER[tier],
+        }
+    }
+
+    fn rotation_index(&self) -> usize {
+        let elapsed = self.settings.time_limit as f32 - self.remaining;
+        (elapsed as usize / 45).min(self.rotation.len() - 1)
+    }
+
     pub fn weapon(&self, id: u32) -> Option<&'static str> {
         let player = self.player(id)?;
         match self.mode {
-            Mode::GunGame => Some(LADDER[tier(player)].0),
+            Mode::GunGame => Some(self.gun_tier(player).0),
             Mode::OneInTheChamber => Some("kard_wager_mp"),
             Mode::SticksAndStones => Some("crossbow_mp"),
-            Mode::Sharpshooter => {
-                let elapsed = self.settings.time_limit as f32 - self.remaining;
-                let index = (elapsed as usize / 45) % self.rotation.len();
-                ROTATION.get(self.rotation[index] as usize).copied()
-            }
+            Mode::Sharpshooter => sharpshooter_pool()
+                .get(self.rotation[self.rotation_index()] as usize)
+                .copied(),
             _ => None,
         }
     }
 
-    pub fn attachment(&self, id: u32) -> Option<&'static str> {
-        if self.mode != Mode::GunGame {
-            return None;
+    pub fn attachments(&self, id: u32) -> impl Iterator<Item = &'static str> {
+        let mut selected = [None; 2];
+        if self.mode == Mode::GunGame
+            && let Some(player) = self.player(id)
+        {
+            let attachment = self.gun_tier(player).1;
+            selected[0] = (!attachment.is_empty()).then_some(attachment);
+        } else if self.mode == Mode::Sharpshooter
+            && let Some(weapon) = self.weapon(id).and_then(|id| catalog().weapon(id))
+        {
+            let options = &weapon.attachments;
+            let roll = self.match_id.rotate_left(self.rotation_index() as u32 * 9);
+            let pick = |seed: u32| {
+                options
+                    .get(seed as usize % (options.len() + 1))
+                    .map(String::as_str)
+                    .filter(|&name| name != "dw")
+            };
+            selected[0] = pick(roll as u32);
+            if let (Some(first), Some(second)) = (selected[0], pick((roll >> 32) as u32))
+                && first != second
+            {
+                let mut gun = Gun::new(&weapon.id);
+                gun.attachments.push(first.to_owned());
+                selected[1] = gun.fits(second).then_some(second);
+            }
         }
-        let attachment = LADDER[tier(self.player(id)?)].1;
-        (!attachment.is_empty()).then_some(attachment)
+        selected.into_iter().flatten()
     }
 
     pub fn fire(&mut self, id: u32) -> bool {

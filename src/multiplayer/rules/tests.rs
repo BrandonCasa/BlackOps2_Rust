@@ -306,7 +306,7 @@ fn gun_game_melee_sets_back_one_tier_and_twenty_gun_kills_win() {
     let mut game = arena(Mode::GunGame);
     assert_eq!(game.weapon(0), Some("beretta93r_mp"));
     frag(&mut game, 0, 1);
-    assert_eq!(game.attachment(0), Some("dw"));
+    assert!(game.attachments(0).eq(["dw"]));
     game.respawn(1);
     game.kill(Some(1), 0, Vec3::ZERO, KillCause::Melee);
     assert_eq!(game.players[&1].score, 0);
@@ -319,6 +319,37 @@ fn gun_game_melee_sets_back_one_tier_and_twenty_gun_kills_win() {
         game.respawn(1);
     }
     assert_eq!(game.winner, Some(Winner::Player(0)));
+}
+
+#[test]
+fn private_gun_game_sets_keep_their_order_and_serialize_the_selection() {
+    let openers = ["beretta93r_mp", "fiveseven_mp", "hk416_mp"];
+    for selection in 0..=3 {
+        let mut json = serde_json::to_value(Mode::GunGame.defaults()).unwrap();
+        json["gun_selection"] = serde_json::json!(selection);
+        let settings = serde_json::from_value(json).unwrap();
+        let mut game = MatchRules::with_settings(Mode::GunGame, settings, &[]);
+        game.join(0, 0);
+        game.join(1, 0);
+        let opener = game.weapon(0).unwrap();
+        if selection == 3 {
+            assert!(openers.contains(&opener));
+        } else {
+            assert_eq!(opener, openers[selection]);
+        }
+        assert_eq!(opener, game.weapon(1).unwrap());
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..19 {
+            assert!(seen.insert(game.weapon(0).unwrap()));
+            frag(&mut game, 0, 1);
+            game.respawn(1);
+        }
+        assert_eq!(game.weapon(0), Some("knife_ballistic_mp"));
+        assert_eq!(
+            serde_json::to_value(&game.settings).unwrap()["gun_selection"],
+            selection
+        );
+    }
 }
 
 #[test]
@@ -353,6 +384,8 @@ fn sharpshooter_rotates_seven_common_weapons_then_doubles_the_final_score() {
     let mut seen = std::collections::HashSet::new();
     for round in 0..7 {
         assert_eq!(game.weapon(0), game.weapon(1));
+        assert!(game.attachments(0).eq(game.attachments(1)));
+        assert!(game.attachments(0).all(|item| item != "dw"));
         assert!(seen.insert(game.weapon(0).unwrap()));
         if round == 6 {
             frag(&mut game, 0, 1);

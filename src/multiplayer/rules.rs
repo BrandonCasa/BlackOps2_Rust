@@ -116,7 +116,11 @@ impl MatchRules {
             players: BTreeMap::new(),
             objectives: Vec::new(),
             bases: [Vec3::ZERO; 2],
-            rotation: party::rotation(match_id),
+            rotation: if mode == Mode::Sharpshooter {
+                party::rotation(match_id)
+            } else {
+                [0; 7]
+            },
             clock: Round {
                 limit: settings.time_limit * HZ,
                 sites: sites.to_vec(),

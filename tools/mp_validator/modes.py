@@ -5,6 +5,8 @@ import math
 
 def mode_args(mode):
     """Short public match settings for the regression run. Leave weapon rotations intact."""
+    if mode == "modifiers":
+        return ["--teams", "3", "--hardcore", "--score-limit", "2", "--time-limit", "90"]
     limits = {
         "tdm": (6, 120),
         "dm": (2, 60),
@@ -102,7 +104,7 @@ class Match:
             self.respawn(slot)
         self.park()
 
-    def duel(self, attacker, victim, action="melee"):
+    def duel(self, attacker, victim, action="melee", *, friendly=False):
         self.respawn(attacker)
         self.respawn(victim)
         before = self.stats(attacker)["kills"]
@@ -133,7 +135,7 @@ class Match:
         self.game.control(attacker)
         assert self.stats(victim)["deaths"] == deaths + 1, (
             action, weapon, self.player(attacker), self.player(victim))
-        assert self.stats(attacker)["kills"] == before + 1, (action, weapon)
+        assert self.stats(attacker)["kills"] == before + (0 if friendly else 1), (action, weapon)
 
     def win(self, slot):
         assert self.finished, (self.rules["mode"], self.rules["phase"], self.rules["scores"])
@@ -370,3 +372,28 @@ def test_mode(game, mode):
         "mode": mode, "winner": match.rules["winner"], "rounds": match.rules["round"],
         "ticks": match.ticks, "kills": sum(p["kills"] for p in match.rules["players"].values()),
     }
+
+
+def test_modifiers(game):
+    m = Match(game, "tdm")
+    assert m.rules["settings"]["hardcore"]
+    teams = [[i for i in m.ids if m.player(i)["team"] == team] for team in range(3)]
+    assert [len(members) for members in teams] == [2, 2, 2]
+    assert all(m.player(i)["health"] == 30 for i in m.ids)
+    attacker, friendly = teams[0]
+    m.duel(attacker, friendly, friendly=True)
+    assert m.rules["scores"][:3] == [0, 0, 0]
+    assert m.stats(friendly)["respawn_delay"] > 8.
+    m.step(5.)
+    assert m.player(friendly)["health"] == 0
+    m.respawn(friendly)
+    assert m.player(friendly)["health"] == 30
+    m.park()
+    m.duel(teams[2][0], teams[1][0], "fire")
+    assert m.rules["scores"][:3] == [0, 0, 1]
+    m.park()
+    m.duel(attacker, teams[1][1])
+    m.duel(attacker, teams[2][0])
+    m.win(attacker)
+    assert m.rules["scores"][:3] == [2, 0, 1]
+    return {"teams": 3, "starting_health": 30, "friendly_fire": True, "ticks": m.ticks}

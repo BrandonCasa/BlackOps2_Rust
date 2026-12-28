@@ -148,6 +148,7 @@ impl Mode {
             score_limit,
             round_limit,
             team_count: if self.team_based() { 2 } else { 1 },
+            gun_selection: 0,
             hardcore: false,
             friendly_fire: false,
         }
@@ -173,6 +174,8 @@ pub struct MatchSettings {
     pub score_limit: u32,
     pub round_limit: u8,
     pub team_count: u8,
+    #[serde(default)]
+    pub gun_selection: u8,
     pub hardcore: bool,
     pub friendly_fire: bool,
 }
@@ -194,6 +197,9 @@ impl MatchSettings {
         };
         if !teams.contains(&self.team_count) {
             return Err(format!("Invalid team count for {}", mode.title()));
+        }
+        if self.gun_selection > 3 {
+            return Err("Unknown Gun Game weapon set".to_owned());
         }
         if self.score_limit > 100_000 || self.time_limit > 86_400 || self.round_limit > 99 {
             return Err("Match limit exceeds the supported range".to_owned());
