@@ -29,6 +29,21 @@ def layers(zone, current):
     yield current
 
 
+def water_techniques(source):
+    techniques = source.record["techniqueSet"].record
+    return [
+        dict(slot=index, name=entry["name"], flags=entry["flags"], passCount=entry["passCount"])
+        for index in range(36)
+        if (entry := techniques[f"techniques[{index}]"]) is not None
+    ]
+
+
+def forward_water(material):
+    # This pool pass reads resolvedPostSun, which exists only after opaque rendering.
+    if material["techniqueSet"] == "wpc_cod7water_q516wf90" and material["cameraRegion"] == "litOpaque":
+        material["cameraRegion"] = "litTrans"
+
+
 def objective(row):
     name = row.get("targetname")
     label = row.get("script_label", "").lstrip("_").lower()

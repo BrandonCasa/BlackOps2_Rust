@@ -341,6 +341,7 @@ def model_sources():
         yield source_walk
 
 
+mp_surfaces = {surface['material'].lstrip(',') for surface in data['surfaces']} if multiplayer else set()
 for source_walk in layers if multiplayer else model_sources():
     for model_asset in source_walk.by_type("xmodel"):
         if model_asset.name in requested_models and model_asset.name not in data["modelGeometry"]:
@@ -365,6 +366,11 @@ for source_walk in layers if multiplayer else model_sources():
             continue
         draw_surfaces[source_material.name] = source_material.record["info.drawSurf.packed"]
         source_materials[source_material.name] = material.material_json(source_material, material_names)
+        if source_material.name in mp_surfaces:
+            definition = source_materials[source_material.name]
+            mp_maps.forward_water(definition)
+            if definition["techniqueSet"] == "wpc_cod7water_we876z2f":
+                data["waterTechniques"] = mp_maps.water_techniques(source_material)
     for attachment in source_walk.by_type("attachment"):
         if attachment.name.startswith(","):
             continue
