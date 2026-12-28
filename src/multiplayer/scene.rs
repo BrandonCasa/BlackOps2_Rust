@@ -151,7 +151,11 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
     )?;
     app.add_plugins((
         bevy_light::LightPlugin,
-        bevy_pbr::PbrPlugin::default(),
+        bevy_pbr::PbrPlugin {
+            use_gpu_instance_buffer_builder: false,
+            prepass_enabled: false,
+            ..default()
+        },
         MaterialPlugin::<Gear>::default(),
     ))
     .add_systems(Last, bind_equipment)
@@ -199,7 +203,22 @@ fn reveal(
     worlds: Query<(Entity, &NativeWorldRoot)>,
     models: Query<(Entity, &NativeModelsRoot)>,
     props: Query<&AnimatedModelInstance, With<NativePlacement>>,
+    mut playback: ResMut<crate::cinematics::LoadingPlayback>,
+    mut warming_since: Local<Option<std::time::Instant>>,
+    multiplayer: Option<Res<super::Level>>,
 ) {
+    if let Some(start) = *warming_since {
+        if playback
+            .first_frame
+            .as_ref()
+            .is_some_and(|ready| ready.load(std::sync::atomic::Ordering::Acquire))
+            || start.elapsed().as_secs() >= 15
+        {
+            playback.first_frame = None;
+            commands.insert_resource(LevelReady);
+        }
+        return;
+    }
     if worlds.is_empty()
         || models.is_empty()
         || worlds.iter().any(|(_, root)| !root.images_ready(&server))
@@ -216,7 +235,13 @@ fn reveal(
     for (entity, _) in &models {
         commands.entity(entity).insert(Visibility::Inherited);
     }
-    commands.insert_resource(LevelReady);
+    if multiplayer.is_some() {
+        // The native display pass signals after the map's opaque pipelines are ready.
+        playback.first_frame = Some(default());
+        *warming_since = Some(std::time::Instant::now());
+    } else {
+        commands.insert_resource(LevelReady);
+    }
 }
 
 #[derive(Component)]

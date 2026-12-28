@@ -141,6 +141,29 @@ fn snapshot(world: &mut World) -> Value {
     } else if config.is_some() {
         value["players"] = combat::inspect_players(world);
         value["arsenal"] = super::arsenal::inspect(world);
+        if world.contains_resource::<Assets<super::scene::Gear>>() {
+            use bevy_pbr::{MeshMaterial3d, StandardMaterial};
+            let mut meshes = world.query::<(
+                &Mesh3d,
+                Has<MeshMaterial3d<super::scene::Gear>>,
+                Has<MeshMaterial3d<StandardMaterial>>,
+                Has<super::scene::BaseGear>,
+                Option<&ViewVisibility>,
+            )>();
+            let mut counts = [0_u32; 5];
+            for (_, gear, standard, source, visible) in meshes.iter(world) {
+                counts[0] += 1;
+                counts[1] += u32::from(gear);
+                counts[2] += u32::from(standard);
+                counts[3] += u32::from(source);
+                counts[4] += u32::from(gear && visible.is_some_and(|flag| flag.get()));
+            }
+            let [total, gear, standard, sources, visible] = counts;
+            value["meshes"] = json!({
+                "total": total, "gear": gear, "standard": standard, "sources": sources,
+                "visible": visible
+            });
+        }
     }
     value
 }
