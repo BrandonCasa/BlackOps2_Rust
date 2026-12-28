@@ -8,8 +8,32 @@ import unittest
 from pathlib import Path
 
 from export_fx import dependencies
+from zombie_maps import zones_for
 
 TOOLS = Path(__file__).resolve().parent
+
+
+class ZoneOrder(unittest.TestCase):
+    def test_dlc_images_include_only_their_own_load_zone(self):
+        for zone, dlc in (("zm_tomb", 4), ("zm_highrise", 1), ("zm_buried", 3)):
+            with self.subTest(zone=zone):
+                ordered = ["code_post_gfx_zm", "common_zm", "patch_zm", zone]
+                if zone == "zm_buried":
+                    ordered.append("so_zclassic_zm_buried")
+                ordered.append(zone + "_patch")
+                self.assertEqual(list(zones_for(zone + ".ff")), ordered)
+                ordered.insert(1, f"dlc{dlc}_load_zm")
+                self.assertEqual(list(zones_for(zone + ".ff", images=True)), ordered)
+
+    def test_transit_layers_all_districts_before_the_scenario_and_patch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for part in ("town", "prealloc_diner", "diner"):
+                (Path(tmp) / f"zm_transit_gump_{part}.ff").touch()
+            self.assertEqual(list(zones_for(Path(tmp) / "zm_transit.ff", images=True)), [
+                "code_post_gfx_zm", "common_zm", "patch_zm", "zm_transit",
+                "zm_transit_gump_diner", "zm_transit_gump_town",
+                "so_zclassic_zm_transit", "zm_transit_patch",
+            ])
 
 
 class Effects(unittest.TestCase):
@@ -75,6 +99,23 @@ class EntryPoint(unittest.TestCase):
         result = self.invoke()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("zm_tomb.ff", result.stderr)
+        self.assertFalse((self.root / "target").exists())
+
+    def test_all_remains_the_four_zombie_maps(self):
+        result = self.invoke("-Map", "all")
+        self.assertNotEqual(result.returncode, 0)
+        for zone in ("zm_tomb", "zm_highrise", "zm_buried", "zm_transit"):
+            self.assertIn(zone + ".ff", result.stderr)
+        self.assertNotIn("common_mp.ff", result.stderr)
+        self.assertFalse((self.root / "target").exists())
+
+    def test_mixed_case_alias_and_comma_selection(self):
+        result = self.invoke("-Map", "Transit,Die Rise")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("zm_transit.ff", result.stderr)
+        self.assertIn("zm_highrise.ff", result.stderr)
+        self.assertNotIn("zm_tomb.ff", result.stderr)
+        self.assertNotIn("zm_buried.ff", result.stderr)
         self.assertFalse((self.root / "target").exists())
 
     def test_gameplay_only_stages_all_authored_files_offline(self):
