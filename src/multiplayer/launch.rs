@@ -456,7 +456,9 @@ fn prepare(
             MinimalPlugins.set(ScheduleRunnerPlugin::run_loop(STEP)),
             TransformPlugin,
             bevy::state::app::StatesPlugin,
-        ));
+            AssetPlugin::default(),
+        ))
+        .init_asset::<Mesh>();
         app
     } else {
         window(

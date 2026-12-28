@@ -62,6 +62,7 @@ fn load(
         environment,
         props,
     })
+    .init_resource::<crate::input::ControlSettings>()
     .init_resource::<SessionClock>()
     .init_resource::<SessionId>()
     .init_resource::<PackMaterials>()
