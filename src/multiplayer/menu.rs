@@ -640,6 +640,18 @@ impl Plugin for MatchUiPlugin {
     fn build(&self, app: &mut App) {
         install(app);
         hud::install(app);
+        app.add_systems(Update, disconnect);
+    }
+}
+
+fn disconnect(
+    client: Option<Res<network::Client>>,
+    mut notified: Local<bool>,
+    mut launch: MessageWriter<Launch>,
+) {
+    if !*notified && let Some(reason) = client.as_deref().and_then(network::Client::error) {
+        *notified = true;
+        launch.write(Launch::Disconnected(format!("Disconnected. {reason}")));
     }
 }
 

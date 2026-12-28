@@ -341,6 +341,7 @@ fn prepare(
 ) -> Result<App, String> {
     let mut config = match launch {
         Launch::Menu => return Ok(menu_app(root, None)),
+        Launch::Disconnected(reason) => return Ok(menu_app(root, Some(reason))),
         Launch::Zombies(map) => {
             let id = MapId::parse(&map).ok_or("Unknown Zombies map")?;
             if !id.root(root).join("world.json").is_file() {
