@@ -112,6 +112,18 @@ mod tests {
     use super::*;
     use std::{collections::BTreeSet, fs, path::Path};
 
+    #[cfg(not(feature = "renzora"))]
+    #[test]
+    fn standalone_hud_registers_svg_as_an_image_loader() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>();
+        crate::hud::native::install(&mut app);
+        let server = app.world().resource::<AssetServer>();
+        let loader = bevy::tasks::block_on(server.get_asset_loader_with_extension("svg")).unwrap();
+        assert_eq!(loader.asset_type_id(), std::any::TypeId::of::<Image>());
+    }
+
     #[cfg(feature = "renzora")]
     fn render(bytes: &[u8]) -> Result<Image, String> {
         use renzora_svg::{SvgRasterSettings, fonts::base_database, raster};
