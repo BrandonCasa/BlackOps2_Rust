@@ -11,6 +11,8 @@ struct Finish {
     response: vec4<f32>,
 }
 
+const FINISH_PEAK: f32 = 3.0;
+
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> finish: Finish;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var pattern: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var pattern_sampler: sampler;
@@ -22,7 +24,7 @@ struct Finish {
 fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOutput {
     var surface = pbr_input_from_standard_material(in, front);
     let tile = in.uv * finish.scale_offset.xy + finish.scale_offset.zw;
-    // Derive before wrapping. Across a tile seam fract() would force the coarsest mip.
+    // Keep the pattern and scrolling layers on the same mip across UV seams.
     let dx = dpdx(tile);
     let dy = dpdy(tile);
     let uv = fract(tile);
@@ -33,14 +35,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     var color = sample_color.rgb;
     var radiance = vec3<f32>(0.);
     if finish_type == 2u {
-        let facets = textureSampleGrad(secondary, pattern_sampler, uv, dx, dy).rg;
+        // Match the original WarpMap sampling and keep the full angular peak.
+        // Averaging phase across pixels turns isolated flashes into a steady glow.
+        let facets = textureSample(secondary, pattern_sampler, uv).rg;
         let alignment = dot(surface.N, surface.V);
         let phase = 38.0 * alignment + 17.0 * facets.x + 9.0 * sample_color.b;
-        // The weapon normal map also drives the sparkle. Filter the texture
-        // footprint, but keep the sharp, view-dependent flashes at full strength.
         let shine = pow(max(0.0, cos(phase)), 36.0);
         color = mix(vec3<f32>(0.14, 0.2, 0.25), vec3<f32>(0.91, 0.98, 1.), facets.y);
-        radiance = color * shine * 3.;
+        radiance = color * shine * FINISH_PEAK;
     } else if finish_type == 3u {
         radiance = textureSampleGrad(secondary, pattern_sampler, uv, dx, dy).rgb * 1.7;
     } else if finish_type == 4u {
@@ -58,9 +60,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         radiance = bright * (1.2 + 0.4 * sin(globals.time * 1.9));
     }
     surface.material.base_color = vec4<f32>(color * detail, 1.);
-    surface.material.emissive = vec4<f32>(radiance, 1.);
-    // A wider specular lobe can wash out Diamond's individual flashes.
-    if finish_type != 2u {
+    // These maps specify relative brightness. A full flash reaches white
+    // after native film restores 4x radiance. Zero weight skips Bevy's
+    // physical camera exposure for emission only.
+    surface.material.emissive = vec4<f32>(radiance * (0.25 / FINISH_PEAK), 0.);
+    // Metal includes Gold and the trim on Diamond. Both need the authored
+    // highlight width to keep bright edges distinct from the darker setting.
+    if finish_type != 1u && finish_type != 2u {
         surface.material.perceptual_roughness = material_roughness(
             surface.material.perceptual_roughness, surface.N);
     }

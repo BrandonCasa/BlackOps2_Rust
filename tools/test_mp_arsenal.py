@@ -9,6 +9,7 @@ import unittest
 from PIL import Image
 from mp_arsenal import current, publish, write
 from mp_arsenal_catalog import CATALOG, option_id
+from mp_arsenal_images import Images
 from mp_arsenal_models import piece, weapon
 
 
@@ -17,6 +18,38 @@ ART = ROOT / "target/assets/multiplayer/arsenal"
 
 
 class ArsenalTests(unittest.TestCase):
+    def test_diamond_uses_both_maps_and_keeps_gold_trim_separate(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for folder in ("mp", "materials", "images", "camo"):
+                (root / folder).mkdir()
+            (root / "mp/weaponoptions.csv").write_text("1,camo,,1,1\n", encoding="utf-8")
+            # The shader expects SparkleMap first regardless of the source texture order.
+            write(root / "materials/diamond.json", dict(textures=[
+                dict(name="WarpMap", image="facets"), dict(name="SparkleMap", image="spark"),
+            ]))
+            write(root / "materials/gold.json", dict(textures=[dict(name="colorMap", image="gold")]))
+            for name, color in (("spark", "blue"), ("facets", "green"), ("gold", "gold")):
+                Image.new("RGB", (4, 4), color).save(root / f"images/{name}.dds")
+            uv = [2.5, 1.5, -.25, .125]
+            overrides = [
+                dict(baseMaterial="body", camoMaterial="diamond"),
+                dict(baseMaterial="trim", camoMaterial="gold"),
+            ]
+            write(root / "camo/test.json", dict(camoSets=[], camoMaterials=[
+                dict(materials=[dict(shaderConsts=uv, materialOverrides=overrides)])
+            ]))
+            items = {"camos": [{"id": "none"}, {"id": "diamond"}]}
+            palette = Images([root], root / "out").camos([root], items)
+            for part, effect, files in (("body", "diamond", ["spark", "facets"]),
+                                        ("trim", "metal", ["gold"])):
+                binding = palette["bindings"][part]["diamond"]
+                self.assertEqual(binding["uv"], uv)
+                textures = [f"images/{name}.dds" for name in files]
+                self.assertEqual(palette["finishes"][binding["finish"]], dict(effect=effect, textures=textures))
+                for path in textures:
+                    self.assertEqual((root / "out" / path).read_bytes(), (root / path).read_bytes())
+
     def test_cache_tracks_new_and_changed_outputs_without_replacing_reused_files(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
