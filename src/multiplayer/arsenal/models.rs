@@ -180,7 +180,18 @@ impl Weapon {
             }
             optic &= !variant.replace_optic;
             mag &= !variant.replace_mag;
-            assembly.hidden.extend_from_slice(&variant.hide);
+            // A single attachment supplies its own complete hide list. A second
+            // attachment must not hide a base mesh that the first one exposed.
+            if variant.requires.len() == 1 {
+                assembly
+                    .hidden
+                    .retain(|tag| !self.hide.contains(tag) || variant.hide.contains(tag));
+                for tag in &variant.hide {
+                    if !self.hide.contains(tag) && !assembly.hidden.contains(tag) {
+                        assembly.hidden.push(tag.clone());
+                    }
+                }
+            }
             assembly.actions.extend(variant.actions.clone());
             let piece = if local { &variant.view } else { &variant.world };
             assembly.parts.extend(piece.iter().cloned());
@@ -229,6 +240,41 @@ pub(super) fn load(mut commands: Commands, root: Res<AssetRoot>) {
                 "Failed to load the multiplayer arsenal at {}: {error}",
                 path.display()
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optic_and_grip_switch_their_own_meshes_without_hiding_both_versions() {
+        let variant = |requires: &[&str], hide: &[&str]| Variant {
+            requires: requires.iter().map(|s| s.to_string()).collect(),
+            hide: hide.iter().map(|s| s.to_string()).collect(),
+            replace_optic: false,
+            replace_mag: false,
+            view: None,
+            world: None,
+            actions: BTreeMap::new(),
+        };
+        let gun = Weapon {
+            view: "view".into(),
+            world: "world".into(),
+            slots: vec![],
+            hide: vec!["tag_grip_on".into(), "tag_sights_off".into()],
+            variants: vec![
+                variant(&["grip"], &["tag_grip_off", "tag_sights_off"]),
+                variant(&["reflex"], &["tag_grip_on", "tag_sights_on"]),
+                variant(&["grip", "reflex"], &[]),
+            ],
+            actions: BTreeMap::new(),
+        };
+        assert_eq!(gun.assemble(true, &[]).hidden, gun.hide);
+        for local in [true, false] {
+            let mounted = gun.assemble(local, &["grip".into(), "reflex".into()]);
+            assert_eq!(mounted.hidden, ["tag_grip_off", "tag_sights_on"]);
         }
     }
 }
