@@ -127,6 +127,9 @@ class ExportedArsenalTests(unittest.TestCase):
         for row in self.items["lethal"] + self.items["tactical"]:
             with Image.open(ART / "icons" / (row["id"] + ".png")) as icon:
                 self.assertGreaterEqual(min(icon.size), 128, row["id"])
+        for row in self.items["scorestreaks"]:
+            with Image.open(ART / "icons" / (row["id"] + ".png")) as icon:
+                self.assertEqual(icon.size, (256, 256), row["id"])
 
     def test_sustained_player_fire_has_a_loop_and_release(self):
         for weapon in ("minigun_mp", "minigun_wager_mp"):

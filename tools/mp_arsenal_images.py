@@ -56,6 +56,8 @@ class Images:
             name = self.textures(material).get("colorMap", material) if material in self.materials else material
             if name.endswith("_32") and name[:-3] in self.files:
                 name = name[:-3]
+            if name.startswith("ks_menu_") and name.endswith("_64") and name[:-3] + "_256" in self.files:
+                name = name[:-3] + "_256"
             icons[key] = name + "_big" if name + "_big" in self.files else name
         return icons
 
