@@ -287,7 +287,11 @@ def direct_connect(menu, zombies):
     join = menu.launch("Join Server", "zombies_join" if zombies else "multiplayer")
     if not zombies:
         assert join["join"] and join["host"] is None
+    menu.edit("Server Address", "[::1]:18412")
+    assert menu.value("Password") == "None"
+    menu.edit("Password", SECRET)
     menu.back("Server Browser")
+    assert menu.value("Password") == "None"
     menu.back(parent)
 
 

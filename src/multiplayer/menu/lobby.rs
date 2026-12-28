@@ -238,7 +238,13 @@ impl Menu {
                         self.draft_name = name.into();
                     }
                     Field::Password => self.lobby.password = text.clone(),
-                    Field::Address => self.lobby.address = text.trim().to_owned(),
+                    Field::Address => {
+                        let address = text.trim();
+                        if self.lobby.address != address {
+                            self.lobby.password.clear();
+                            self.lobby.address = address.to_owned();
+                        }
+                    }
                 }
                 self.edit = None;
             }

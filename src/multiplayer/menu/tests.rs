@@ -214,9 +214,34 @@ fn private_credentials_survive_join_but_never_enter_menu_state_or_save() {
             _ => panic!(),
         }
         press(&mut menu, MenuCommand::Back);
+        assert!(menu.lobby.password.is_empty());
         press(&mut menu, MenuCommand::Back);
         assert!(menu.lobby.password.is_empty());
     }
+}
+
+#[test]
+fn changing_the_direct_address_discards_private_credentials() {
+    let mut menu = menu();
+    for choice in [
+        "Multiplayer",
+        "Server Browser",
+        "Direct Connect",
+        "Password",
+    ] {
+        choose(&mut menu, choice);
+    }
+    press(&mut menu, MenuCommand::Text("test-secret".into()));
+    press(&mut menu, MenuCommand::Select);
+    choose(&mut menu, "Server Address");
+    press(&mut menu, MenuCommand::Clear);
+    press(&mut menu, MenuCommand::Text("[::1]:18412".into()));
+    press(&mut menu, MenuCommand::Select);
+    let Some(Launch::Multiplayer(config)) = choose(&mut menu, "Join Server") else {
+        panic!()
+    };
+    assert!(config.password.is_empty());
+    assert_eq!(config.connect.unwrap().port(), 18412);
 }
 
 #[test]

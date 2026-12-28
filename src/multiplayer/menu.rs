@@ -411,6 +411,9 @@ impl Menu {
         if matches!(page, Page::Browser | Page::Search) {
             self.lobby.search();
         }
+        if page == Page::Connect {
+            self.lobby.password.clear();
+        }
         if matches!(page, Page::Multiplayer | Page::Zombies) {
             self.lobby.zombies = page == Page::Zombies;
         }
@@ -423,7 +426,10 @@ impl Menu {
         if matches!(self.page, Page::Search | Page::Browser) {
             self.lobby.stop_search();
         }
-        if matches!(self.page, Page::Private | Page::ZombieHost | Page::Browser) {
+        if matches!(
+            self.page,
+            Page::Private | Page::ZombieHost | Page::Browser | Page::Connect
+        ) {
             self.lobby.password.clear();
         }
         match self.page {
