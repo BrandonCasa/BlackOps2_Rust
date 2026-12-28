@@ -113,3 +113,20 @@ fn main() {
         );
     }
 }
+
+#[test]
+fn staging_replaces_only_the_export_entry() {
+    let dir = std::env::temp_dir().join(format!("origins-stage-{}", std::process::id()));
+    let source = dir.join("menu.svg");
+    let destination = dir.join("ui/menu.svg");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&source, "frame").unwrap();
+    stage(&source, &destination).unwrap();
+    let linked = dir.join("other-export.svg");
+    std::fs::hard_link(&destination, &linked).unwrap();
+    std::fs::write(&source, "panel").unwrap();
+    stage(&source, &destination).unwrap();
+    assert_eq!(std::fs::read_to_string(destination).unwrap(), "panel");
+    assert_eq!(std::fs::read_to_string(linked).unwrap(), "frame");
+    std::fs::remove_dir_all(dir).unwrap();
+}

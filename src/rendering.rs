@@ -649,3 +649,15 @@ mod camera_tests {
         assert_eq!(world.run_system_once(runtime_camera).unwrap(), game);
     }
 }
+
+#[test]
+fn fog_bank_preserves_the_last_power_or_override_transition() {
+    let mut bank = FogBank::default();
+    assert_eq!(bank.update(false, false, 8, 5), 1);
+    assert_eq!(bank.update(true, false, 8, 5), 8);
+    assert_eq!(bank.update(true, true, 8, 5), 5);
+    assert_eq!(bank.update(true, false, 8, 5), 1);
+    assert_eq!(bank.update(true, false, 8, 5), 1);
+    assert_eq!(bank.update(false, false, 8, 5), 1);
+    assert_eq!(bank.update(true, false, 8, 5), 8);
+}

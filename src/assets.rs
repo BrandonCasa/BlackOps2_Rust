@@ -66,28 +66,42 @@ impl LaunchOptions {
         let mut map = None;
         while let Some(arg) = args.next() {
             if arg == "--asset-root" {
-                root = Some(PathBuf::from(args.next().expect("--asset-root requires a directory")));
+                root = Some(PathBuf::from(
+                    args.next().expect("--asset-root requires a directory"),
+                ));
             } else if arg == "--map" {
                 let name = args.next().expect("--map requires a map name");
-                map = Some(MapId::parse(&name.to_string_lossy())
-                    .expect("--map must be origins, tranzit, dierise or buried"));
+                map = Some(
+                    MapId::parse(&name.to_string_lossy())
+                        .expect("--map must be origins, tranzit, dierise or buried"),
+                );
             }
         }
         let mut asset_root = root.unwrap_or_else(|| {
-            std::env::current_exe().expect("Game executable path")
+            std::env::current_exe()
+                .expect("Game executable path")
                 .ancestors()
                 .skip(1)
                 .map(|parent| parent.join("assets"))
-                .find(|path| map.unwrap_or_default().root(path).join("game.json").is_file())
+                .find(|path| {
+                    map.unwrap_or_default()
+                        .root(path)
+                        .join("game.json")
+                        .is_file()
+                })
                 .expect("Place the assets directory beside the executable or its profile directory")
         });
         if let Some(id) = map {
             if MapId::at(&asset_root) != id {
                 asset_root = id.root(&asset_root);
             }
-            assert!(asset_root.join("world.json").is_file() && MapId::at(&asset_root) == id,
+            assert!(
+                asset_root.join("world.json").is_file() && MapId::at(&asset_root) == id,
                 "Missing {} export at {}. Run pwsh -File tools/export_assets.ps1 -Map {}",
-                id.title(), asset_root.display(), id.key());
+                id.title(),
+                asset_root.display(),
+                id.key()
+            );
         }
         Self { asset_root }
     }
@@ -382,7 +396,12 @@ pub(crate) fn begin_load(
         info!("Zombies asset root: {}", root.display());
         let definition = GameDefinition::load_from_root(&root);
         let metadata: WorldMetadata = crate::origins::read(&root.join(&definition.world_metadata));
-        assert_eq!(metadata.zone, definition.map.zone(), "World and gameplay exports disagree at {}", root.display());
+        assert_eq!(
+            metadata.zone,
+            definition.map.zone(),
+            "World and gameplay exports disagree at {}",
+            root.display()
+        );
         metadata.fog.validate();
         let coefficient_path = root.join(&metadata.light_grid.coefficients_file);
         let coefficient_bytes = std::fs::read(&coefficient_path).unwrap_or_else(|error| {
@@ -653,4 +672,60 @@ fn finish_load(
         commands.entity(entity).insert(Visibility::Inherited);
     }
     next.set(GameState::StartingSession);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zombie_launch_accepts_the_library_or_an_individual_export() {
+        let library = std::env::temp_dir().join(format!("origins-launch-{}", std::process::id()));
+        for id in MapId::ALL {
+            let root = id.root(&library);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("world.json"), "{}").unwrap();
+            if id != MapId::Origins {
+                std::fs::write(root.join("map.json"), serde_json::to_vec(&id).unwrap()).unwrap();
+            }
+            for input in [&library, &root] {
+                for name in [id.key(), id.zone(), id.title()] {
+                    let args = [
+                        "--asset-root".into(),
+                        input.as_os_str().to_owned(),
+                        "--map".into(),
+                        name.into(),
+                    ];
+                    assert_eq!(LaunchOptions::parse(args.into_iter()).asset_root, root);
+                }
+            }
+        }
+        std::fs::remove_dir_all(library).unwrap();
+    }
+
+    #[test]
+    fn world_collision_keeps_player_and_monster_clips_separate() {
+        let solid = world_collision_layers(1);
+        let player = world_collision_layers(0x10000);
+        let monster = world_collision_layers(0x20000);
+        for (layers, expected) in [(solid, 1), (player, 4), (monster, 64)] {
+            assert_eq!(layers.memberships.0 & (1 | 4 | 64), expected);
+        }
+    }
+
+    #[test]
+    fn source_axes_and_units_match_physics() {
+        let frame = crate::rendering::world::source_frame();
+        for (source, axis) in [
+            (Vec3::X, Vec3::X),
+            (Vec3::Y, Vec3::NEG_Z),
+            (Vec3::Z, Vec3::Y),
+        ] {
+            assert!(
+                frame
+                    .transform_vector3(source * 100.)
+                    .abs_diff_eq(axis * 2.54, 1e-5)
+            );
+        }
+    }
 }
