@@ -7,10 +7,21 @@ from unittest.mock import patch
 
 import track_map_shaders as tracking
 import dxbc_to_wesl as dxbc
-from map_shaders import MapPort, materials
+from map_shaders import MapPort, materials, vertex_fields
 
 
 class ShaderInputs(unittest.TestCase):
+    def test_source_vertex_inputs_preserve_zombie_layer_layouts(self):
+        vs = self.inputs()
+        vs.inputs = {0: ("TEXCOORD", 3), 1: ("TEXCOORD", 5)}
+        _, layout = vertex_fields(vs, "lit_sm_r0c0n0s0_b1c1n1v1")
+        self.assertEqual(layout, dict(uv=1, transforms=1, vertex_lit=False))
+        self.assertEqual(vs.fields["TEXCOORD", 5], "input.basis0")
+        vs.inputs = {}
+        _, layout = vertex_fields(vs, "lit_r0c0n0s0")
+        self.assertEqual(layout, dict(uv=0, transforms=0, vertex_lit=False))
+        self.assertNotIn(("TEXCOORD", 3), vs.fields)
+
     @staticmethod
     def inputs(stage="vs", model=False, code=""):
         def init(port, record, shader_stage):
