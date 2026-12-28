@@ -104,6 +104,9 @@ class MapPort(dxbc.Port):
         bindings = dict(re.findall(r"\b(\w+)\s*=\s*material\.(\w+);", technique))
         self.occlusion_amount = None
         for name, buffer, component, width in registers(self.text):
+            if buffer == 0 and name == "materialColor":
+                # No material debug tint. Alpha zero keeps the authored color.
+                self.code_constants[component // 4] = "vec4<f32>(0.0)"
             if buffer == 0 and name == "cloudLayerControl0":
                 # Plaza's bar lights interpolate between two authored emission
                 # levels. With no cloud-layer script override, keep the base.
@@ -417,7 +420,9 @@ def module(family, records, technique, model, header):
     primary = "unlit" not in family and (vs.primary_visibility is not None or "lightmapSamplerSecondary" in textures)
     # Pools and canals read the first two baked rows and compute fog per pixel.
     # They never sample the third (directional visibility) row for a primary pass.
-    water = family.startswith(("wpc_cod7water_", "wpc_cod7debrisflow_"))
+    water = family.startswith((
+        "wpc_cod7water_", "wpc_cod7debrisflow_", "wpc_cod7watershore_", "wpc_cod7waterflowreflect_",
+    ))
     if water and ps.directional_uv is None and vs.primary_fog is None:
         primary = False
     if ps.specular_textures and "reflectance" not in ps.captured:
@@ -515,6 +520,11 @@ def materials(assets):
 
 
 def technique_name(family, techset, slot):
+    # Encore's pond lit pass requires a second projected view and a float-Z
+    # input that the world pipeline cannot bind. The same techset supplies
+    # a standalone control-map pass using the shallow and deep water colors.
+    if family.startswith("wpc_cod7waterflowreflect_") and slot == "lit":
+        slot = "unlit"
     match = re.search(r'"' + slot + r'":\s*(?:"[^"\n]+":\s*)*(\w+);', techset)
     if not match:
         raise ValueError(f"Missing {slot} technique for {family}")

@@ -89,14 +89,22 @@ class ShaderInputs(unittest.TestCase):
                 with self.assertRaises(KeyError):
                     self.inputs("ps", model=model).operand(f"cb0[{index}]")
 
+    def test_material_tint_is_disabled_only_for_the_declared_scene_override(self):
+        with patch("map_shaders.registers", return_value=[("materialColor", 0, 400, 4)]):
+            self.assertEqual(self.inputs("ps").operand("cb0[100]"), "vec4<f32>(0.0)")
+        with self.assertRaises(KeyError):
+            self.inputs("ps").operand("cb0[100]")
+
     def test_two_row_pool_lightmap_preserves_its_own_fragment_fog(self):
-        for family in ("wpc_cod7water_pool", "wpc_cod7debrisflow_canal"):
+        for family in ("wpc_cod7water_pool", "wpc_cod7debrisflow_canal", "wpc_cod7watershore_river"):
             source, _ = self.translate_without_vertex_fog(family)
             self.assertIn("return native_output(o0);", source)
             self.assertNotIn("primary_vertex", source)
 
     def test_water_technique_selection_keeps_distinct_authored_passes(self):
         techset = '"unlit": pool;\n"lit":\n"lit dlight glight": pool_refract;'
+        self.assertEqual(technique_name("wpc_cod7waterflowreflect_pond", techset, "lit"), "pool")
+        self.assertEqual(technique_name("wpc_cod7watershore_river", techset, "lit"), "pool_refract")
         self.assertEqual(technique_name("water", techset, "unlit"), "pool")
         self.assertEqual(technique_name("water", techset, "lit"), "pool_refract")
         with self.assertRaisesRegex(ValueError, "Missing emissive technique"):
