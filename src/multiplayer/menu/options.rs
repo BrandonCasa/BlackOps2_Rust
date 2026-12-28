@@ -1,0 +1,129 @@
+use super::{Action, Choice, ControlSettings, Field, Menu, Page, Row};
+use crate::input::PressMode;
+
+#[derive(Clone, Copy)]
+pub(super) enum Setting {
+    Fov,
+    Sensitivity,
+    AimSensitivity,
+    Invert,
+    Aim,
+    Sprint,
+    Crouch,
+    Master,
+    Effects,
+    Music,
+    Dialogue,
+    Subtitles,
+}
+
+impl Menu {
+    pub fn options_rows(&self, controls: &ControlSettings) -> Vec<Row> {
+        use Setting::*;
+        let option = |name: &str, setting| Row::new(name, Choice::Setting(setting));
+        let volume = |name, setting, amount: f32| {
+            option(name, setting).value(format!("{:.0}%", amount * 100.))
+        };
+        let yes = |enabled| if enabled { "On" } else { "Off" };
+        let mode = |mode: PressMode| match mode {
+            PressMode::Hold => "Hold",
+            PressMode::Toggle => "Toggle",
+        };
+        match self.page {
+            Page::Options => {
+                let mut rows = vec![
+                    Row::open(Page::Controls, "Mouse sensitivity and control preferences."),
+                    Row::open(
+                        Page::Bindings,
+                        "Choose an action and press a key or mouse button.",
+                    ),
+                    Row::open(Page::Audio, "Adjust volume and subtitle preferences."),
+                    option("Multiplayer field of view", Fov)
+                        .value(format!("{:.0}°", self.player.fov))
+                        .hint("Horizontal viewing angle. Applies to your next match."),
+                ];
+                if !self.in_match {
+                    rows.push(
+                        Row::new("Player name", Choice::Edit(Field::Name)).value(&self.player.name),
+                    );
+                }
+                rows
+            }
+            Page::Controls => vec![
+                option("Mouse sensitivity", Sensitivity)
+                    .value(format!("{:.2}", controls.sensitivity)),
+                option("Aim sensitivity", AimSensitivity)
+                    .value(format!("{:.2}", controls.ads_sensitivity)),
+                option("Invert mouse Y", Invert).value(yes(controls.invert_mouse_y)),
+                option("Aim down sights", Aim).value(mode(controls.aim_mode)),
+                option("Sprint", Sprint).value(mode(controls.sprint_mode)),
+                option("Crouch", Crouch).value(mode(controls.crouch_mode)),
+            ],
+            Page::Bindings => Action::ALL
+                .into_iter()
+                .filter(|action| {
+                    !matches!(
+                        action,
+                        Action::Mine
+                            | Action::Drone
+                            | Action::Buildable
+                            | Action::StaffSecondary
+                            | Action::WeaponThree
+                            | Action::Restart
+                    )
+                })
+                .map(|action| {
+                    Row::new(action.label(), Choice::Rebind(action))
+                        .value(controls.label(action))
+                        .hint("Select to rebind. Delete clears a binding. Escape cancels.")
+                })
+                .collect(),
+            Page::Audio => vec![
+                volume("Master volume", Master, controls.audio.master),
+                volume("Sound effects", Effects, controls.audio.effects),
+                volume("Music", Music, controls.audio.music),
+                volume("Dialogue", Dialogue, controls.audio.dialogue),
+                option("Subtitles", Subtitles).value(yes(controls.audio.subtitles)),
+            ],
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn change_setting(
+        &mut self,
+        setting: Setting,
+        step: i32,
+        controls: &mut ControlSettings,
+    ) -> Result<(), String> {
+        use Setting::*;
+        let direction = if step < 0 { -1. } else { 1. };
+        let amount = |value: f32, min: f32, max: f32| {
+            (((value * 20.).round() + direction) / 20.).clamp(min, max)
+        };
+        let volume = |value: f32| amount(value, 0., 1.);
+        let next = |value| match value {
+            PressMode::Toggle => PressMode::Hold,
+            PressMode::Hold => PressMode::Toggle,
+        };
+        match setting {
+            Fov => {
+                self.player.fov = (self.player.fov + 5. * direction).clamp(65., 120.);
+                self.save_player();
+            }
+            Sensitivity => controls.sensitivity = amount(controls.sensitivity, 0.05, 10.),
+            AimSensitivity => {
+                controls.ads_sensitivity = amount(controls.ads_sensitivity, 0.05, 10.)
+            }
+            Invert => controls.invert_mouse_y = !controls.invert_mouse_y,
+            Aim => controls.aim_mode = next(controls.aim_mode),
+            Sprint => controls.sprint_mode = next(controls.sprint_mode),
+            Crouch => controls.crouch_mode = next(controls.crouch_mode),
+            Master => controls.audio.master = volume(controls.audio.master),
+            Effects => controls.audio.effects = volume(controls.audio.effects),
+            Music => controls.audio.music = volume(controls.audio.music),
+            Dialogue => controls.audio.dialogue = volume(controls.audio.dialogue),
+            Subtitles => controls.audio.subtitles = !controls.audio.subtitles,
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,324 @@
+use super::{
+    Choice, Menu, Page, Row,
+    arsenal::{Gun, Loadout, catalog},
+    rules::valid_streaks,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Slot {
+    Weapon(bool),
+    Attachments(bool),
+    Camo(bool),
+    Perk(usize),
+    Lethal,
+    Tactical,
+    Wildcards,
+}
+
+impl Slot {
+    const ALL: [Self; 12] = [
+        Self::Weapon(true),
+        Self::Attachments(true),
+        Self::Camo(true),
+        Self::Weapon(false),
+        Self::Attachments(false),
+        Self::Camo(false),
+        Self::Perk(0),
+        Self::Perk(1),
+        Self::Perk(2),
+        Self::Lethal,
+        Self::Tactical,
+        Self::Wildcards,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Weapon(true) => "Primary",
+            Self::Weapon(false) => "Secondary",
+            Self::Attachments(true) => "Primary attachments",
+            Self::Attachments(false) => "Secondary attachments",
+            Self::Camo(true) => "Primary camo",
+            Self::Camo(false) => "Secondary camo",
+            Self::Perk(0) => "Perk 1",
+            Self::Perk(1) => "Perk 2",
+            Self::Perk(_) => "Perk 3",
+            Self::Lethal => "Lethal",
+            Self::Tactical => "Tactical",
+            Self::Wildcards => "Wildcards",
+        }
+    }
+
+    pub fn value(self, class: &Loadout) -> String {
+        let labels = |items: &[String]| {
+            items
+                .iter()
+                .map(|id| catalog().label(id))
+                .collect::<Vec<_>>()
+                .join(" + ")
+        };
+        match self {
+            Self::Weapon(primary) => gun(class, primary)
+                .map_or_else(String::new, |g| catalog().label(&g.weapon).to_owned()),
+            Self::Camo(primary) => gun(class, primary)
+                .map_or_else(String::new, |g| catalog().label(&g.camo).to_owned()),
+            Self::Attachments(primary) => {
+                gun(class, primary).map_or_else(String::new, |g| labels(&g.attachments))
+            }
+            Self::Perk(index) => labels(&class.perks[index]),
+            Self::Lethal => labels(&class.lethal),
+            Self::Tactical => labels(&class.tactical),
+            Self::Wildcards => labels(&class.wildcards),
+        }
+    }
+
+    fn options(self, class: &Loadout) -> Vec<Row> {
+        let entries = catalog();
+        let mut rows = vec![Row::new("Remove", Choice::ClearSlot(self))];
+        let mut item =
+            |id: &str, equipped: bool, note: &str| {
+                rows.push(Row::new(entries.label(id), Choice::Item(self, id.to_owned()))
+                .value(if equipped { "EQUIPPED" } else { note })
+                .hint("Select an item to equip it. Select an equipped item again to remove it."));
+            };
+        match self {
+            Self::Weapon(primary) => {
+                for weapon in &entries.weapons {
+                    let allowed = if primary {
+                        class.can_equip_primary(&weapon.id)
+                    } else {
+                        class.can_equip_secondary(&weapon.id)
+                    };
+                    let current = gun(class, primary).is_some_and(|g| g.weapon == weapon.id);
+                    if allowed || current {
+                        item(&weapon.id, current, &weapon.category);
+                    }
+                }
+            }
+            Self::Camo(primary) => {
+                if let Some(g) = gun(class, primary) {
+                    for camo in &entries.camos {
+                        if camo.id != "none" {
+                            item(&camo.id, camo.id == g.camo, "");
+                        }
+                    }
+                }
+            }
+            Self::Attachments(primary) => {
+                if let Some(g) = gun(class, primary)
+                    && let Some(weapon) = entries.weapons.iter().find(|w| w.id == g.weapon)
+                {
+                    for id in &weapon.attachments {
+                        let current = g.attachments.contains(id);
+                        let available = current || class.can_attach(primary, id);
+                        item(id, current, if available { "" } else { "CONFLICT" });
+                    }
+                }
+            }
+            Self::Perk(index) => {
+                for perk in &entries.perks {
+                    if perk.tier == index + 1 {
+                        item(&perk.id, class.perks[index].contains(&perk.id), "");
+                    }
+                }
+            }
+            Self::Lethal => {
+                let tactician = class.wildcards.iter().any(|id| id == "tactician");
+                if tactician {
+                    for gear in &entries.tactical {
+                        item(&gear.id, class.lethal.contains(&gear.id), "");
+                    }
+                } else {
+                    for gear in &entries.lethal {
+                        item(&gear.id, class.lethal.contains(&gear.id), "");
+                    }
+                }
+            }
+            Self::Tactical => {
+                for gear in &entries.tactical {
+                    item(&gear.id, class.tactical.contains(&gear.id), "");
+                }
+            }
+            Self::Wildcards => {
+                for card in &entries.wildcards {
+                    item(&card.id, class.wildcards.contains(&card.id), "");
+                }
+            }
+        }
+        rows
+    }
+
+    pub(super) fn change(self, class: &mut Loadout, id: Option<&str>) -> Result<(), String> {
+        let wildcard = |key: &str| class.wildcards.iter().any(|entry| entry == key);
+        match self {
+            Self::Weapon(primary) => {
+                let slot = if primary {
+                    &mut class.primary
+                } else {
+                    &mut class.secondary
+                };
+                *slot = match id {
+                    Some(id) if slot.as_ref().is_none_or(|g| g.weapon != id) => Some(Gun::new(id)),
+                    _ => None,
+                };
+            }
+            Self::Attachments(primary) | Self::Camo(primary) => {
+                if matches!(self, Self::Attachments(_))
+                    && let Some(id) = id
+                    && !gun(class, primary).is_some_and(|g| g.attachments.iter().any(|a| a == id))
+                    && !class.can_attach(primary, id)
+                {
+                    return Err("Check attachment slots, conflicts and wildcards.".into());
+                }
+                let weapon = if primary {
+                    &mut class.primary
+                } else {
+                    &mut class.secondary
+                };
+                let weapon = weapon.as_mut().ok_or("Select a weapon first.")?;
+                if matches!(self, Self::Camo(_)) {
+                    weapon.camo = id.filter(|id| *id != weapon.camo).unwrap_or("none").into();
+                } else {
+                    toggle(&mut weapon.attachments, id, 3, false)?;
+                }
+            }
+            Self::Perk(tier) => {
+                let greed = wildcard(["perk1_greed", "perk2_greed", "perk3_greed"][tier]);
+                toggle(&mut class.perks[tier], id, if greed { 2 } else { 1 }, false)?;
+            }
+            Self::Lethal => {
+                let count = if wildcard("danger_close") { 2 } else { 1 };
+                toggle(&mut class.lethal, id, count, true)?;
+            }
+            Self::Tactical => toggle(&mut class.tactical, id, 2, true)?,
+            Self::Wildcards => toggle(&mut class.wildcards, id, 3, false)?,
+        }
+        Ok(())
+    }
+}
+
+fn gun(class: &Loadout, primary: bool) -> Option<&Gun> {
+    if primary {
+        class.primary.as_ref()
+    } else {
+        class.secondary.as_ref()
+    }
+}
+
+fn toggle(
+    items: &mut Vec<String>,
+    id: Option<&str>,
+    max: usize,
+    stack: bool,
+) -> Result<(), String> {
+    let Some(id) = id else {
+        items.clear();
+        return Ok(());
+    };
+    if stack && items.first().is_some_and(|key| key != id) {
+        items.clear();
+    }
+    if let Some(index) = items.iter().position(|item| item == id)
+        && (!stack || items.len() >= max)
+    {
+        items.remove(index);
+    } else if max == 1 {
+        *items = vec![id.to_owned()];
+    } else if items.len() < max {
+        items.push(id.to_owned());
+    } else {
+        return Err("Remove an item to make space.".into());
+    }
+    Ok(())
+}
+
+impl Menu {
+    pub(super) fn class_rows(&self) -> Vec<Row> {
+        match self.page {
+            Page::Classes => self
+                .player
+                .classes
+                .iter()
+                .enumerate()
+                .map(|(index, class)| {
+                    let label = format!("Custom {}", index + 1);
+                    let hint = if self.in_match {
+                        "Equip for the next spawn."
+                    } else {
+                        "Customize your weapons, attachments, equipment and perks."
+                    };
+                    Row::new(label, Choice::Class(index))
+                        .value(if self.player.selected == index {
+                            "EQUIPPED".into()
+                        } else {
+                            Slot::Weapon(true).value(class)
+                        })
+                        .hint(hint)
+                })
+                .collect(),
+            Page::Class => {
+                let mut rows = vec![
+                    Row::new("Save and equip", Choice::SaveClass)
+                        .hint("Save this class and take it into your next match."),
+                ];
+                for slot in Slot::ALL {
+                    let value = slot.value(&self.draft);
+                    rows.push(
+                        Row::new(slot.label(), Choice::Open(Page::Items(slot)))
+                            .value(if value.is_empty() {
+                                "—".into()
+                            } else {
+                                value
+                            })
+                            .hint("Choose an item. Delete clears this slot."),
+                    );
+                }
+                rows.push(Row::new("Reset to preset", Choice::ResetClass));
+                rows.push(Row::new("Clear class", Choice::ClearClass));
+                rows
+            }
+            Page::Items(slot) => slot.options(&self.draft),
+            Page::Streaks => self
+                .player
+                .streaks
+                .iter()
+                .enumerate()
+                .map(|(index, id)| {
+                    Row::new(
+                        format!("Scorestreak {}", index + 1),
+                        Choice::Open(Page::Streak(index)),
+                    )
+                    .value(catalog().label(id))
+                    .hint(
+                        "Choose three different rewards. Earn score in one life to activate them.",
+                    )
+                })
+                .collect(),
+            Page::Streak(index) => catalog()
+                .scorestreaks
+                .iter()
+                .map(|reward| {
+                    let note = if self.player.streaks.contains(&reward.id) {
+                        "  •  EQUIPPED"
+                    } else {
+                        ""
+                    };
+                    Row::new(&reward.name, Choice::SetStreak(index, reward.id.clone()))
+                        .value(format!("{}{}", reward.score, note))
+                })
+                .collect(),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn set_streak(&mut self, index: usize, id: String) -> Result<(), String> {
+        let mut slots = self.player.streaks.clone();
+        slots[index] = id;
+        if !valid_streaks(&slots) {
+            return Err("Choose three different scorestreaks.".into());
+        }
+        self.player.streaks = slots;
+        self.save_player();
+        self.back();
+        Ok(())
+    }
+}

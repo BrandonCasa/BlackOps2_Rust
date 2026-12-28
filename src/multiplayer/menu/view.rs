@@ -1,0 +1,805 @@
+use super::{
+    Choice, Field, Loadout, Menu, MenuStatus, Page, Slot, arsenal::catalog, lobby::MatchOption,
+    maps, rules::Mode,
+};
+use crate::{hud::native::rect, input::menu::MenuFont};
+use bevy::{
+    prelude::*,
+    text::{FontSize, LineBreak, LineHeight},
+    window::PrimaryWindow,
+};
+
+pub(super) const PAGE_SIZE: usize = 10;
+pub(super) const ORANGE: Color = Color::srgb(1., 0.54, 0.12);
+pub(super) const PALE: Color = Color::srgb(0.82, 0.87, 0.9);
+pub(super) const MUTED: Color = Color::srgb(0.58, 0.67, 0.73);
+pub(super) const DARK: Color = Color::srgba(0.018, 0.026, 0.034, 0.88);
+const RULE: Color = Color::srgba(0.8, 0.9, 1., 0.28);
+const SIZE: Vec2 = Vec2::new(1280., 720.);
+const LEFT: f32 = 84.;
+const WIDTH: f32 = 486.;
+
+#[derive(Component)]
+struct MenuRoot;
+
+pub(super) fn install(app: &mut App) {
+    let face = app
+        .world_mut()
+        .resource_mut::<Assets<Font>>()
+        .add(Font::from_bytes(
+            include_bytes!("../../input/fonts/Rajdhani-SemiBold.ttf").to_vec(),
+        ));
+    app.insert_resource(MenuFont(face));
+}
+
+fn factor(window: &Window) -> f32 {
+    (window.width() / SIZE.x)
+        .min(window.height() / SIZE.y)
+        .max(0.01)
+}
+
+pub(super) fn scale(windows: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
+    if let Ok(window) = windows.single() {
+        let value = factor(window);
+        if scale.0 != value {
+            scale.0 = value;
+        }
+    }
+}
+
+fn layout(menu: &Menu) -> (f32, f32, usize) {
+    let (top, stride) = match menu.page {
+        Page::Home => (248., 53.),
+        Page::Multiplayer | Page::Zombies | Page::Pause => (195., 48.),
+        Page::Quit | Page::Leave | Page::Campaign | Page::Prestige => (282., 52.),
+        _ => (155., 43.),
+    };
+    let start = menu
+        .selected
+        .saturating_sub(PAGE_SIZE / 2)
+        .min(menu.rows.len().saturating_sub(PAGE_SIZE));
+    (top, stride, start)
+}
+
+pub(super) fn row_at(window: &Window, cursor: Vec2, menu: &Menu) -> Option<usize> {
+    let point =
+        (cursor - Vec2::new(window.width(), window.height()) * 0.5) / factor(window) + SIZE * 0.5;
+    let (top, stride, start) = layout(menu);
+    if point.x < LEFT || point.x > LEFT + WIDTH || point.y < top {
+        return None;
+    }
+    let index = ((point.y - top) / stride) as usize;
+    (index < PAGE_SIZE && start + index < menu.rows.len()).then_some(start + index)
+}
+
+pub(super) fn canvas() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        width: percent(100),
+        height: percent(100),
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        ..default()
+    }
+}
+
+pub(super) fn frame() -> Node {
+    Node {
+        width: px(SIZE.x),
+        height: px(SIZE.y),
+        flex_shrink: 0.,
+        ..default()
+    }
+}
+
+pub(super) fn label(
+    font: &MenuFont,
+    value: impl Into<String>,
+    size: f32,
+    color: Color,
+) -> impl Bundle {
+    (
+        Text::new(value),
+        TextFont::from_font_size(FontSize::Px(size)).with_font(font.0.clone()),
+        LineHeight::RelativeToFont(1.05),
+        TextColor(color),
+        TextLayout::no_wrap(),
+        Pickable::IGNORE,
+    )
+}
+
+pub(super) fn sprite(server: &AssetServer, path: impl Into<String>, color: Color) -> ImageNode {
+    ImageNode {
+        image: server.load(format!("library://{}", path.into())),
+        image_mode: NodeImageMode::Stretch,
+        color,
+        ..default()
+    }
+}
+
+pub(super) fn icon(server: &AssetServer, name: &str, color: Color) -> ImageNode {
+    sprite(server, format!("multiplayer/ui/{name}.svg"), color)
+}
+
+pub(super) fn draw(
+    mut commands: Commands,
+    menu: Res<Menu>,
+    face: Res<MenuFont>,
+    server: Res<AssetServer>,
+    root: Query<Entity, With<MenuRoot>>,
+    mut status: ResMut<MenuStatus>,
+) {
+    if !menu.is_changed() {
+        return;
+    }
+    *status = menu.status();
+    for entity in &root {
+        commands.entity(entity).despawn();
+    }
+    if menu.page == Page::Playing {
+        return;
+    }
+    let background = if menu.in_match {
+        Color::srgba(0., 0., 0., 0.64)
+    } else {
+        Color::BLACK
+    };
+    commands
+        .spawn((
+            MenuRoot,
+            GlobalZIndex(120),
+            canvas(),
+            BackgroundColor(background),
+        ))
+        .with_children(|root| {
+            root.spawn(frame()).with_children(|parent| {
+                let ui = Screen {
+                    menu: &menu,
+                    face: &face,
+                    server: &server,
+                };
+                ui.header(parent);
+                ui.choices(parent);
+                ui.preview(parent);
+                ui.footer(parent);
+                ui.overlay(parent);
+            });
+        });
+}
+
+struct Screen<'a> {
+    menu: &'a Menu,
+    face: &'a MenuFont,
+    server: &'a AssetServer,
+}
+
+impl Screen<'_> {
+    fn text(
+        &self,
+        parent: &mut ChildSpawnerCommands,
+        text: impl Into<String>,
+        size: f32,
+        color: Color,
+        node: Node,
+    ) {
+        parent.spawn((label(self.face, text, size, color), node));
+    }
+
+    fn right(
+        &self,
+        parent: &mut ChildSpawnerCommands,
+        text: impl Into<String>,
+        size: f32,
+        color: Color,
+        node: Node,
+    ) {
+        parent
+            .spawn((label(self.face, text, size, color), node))
+            .insert(TextLayout::no_wrap().with_justify(Justify::Right));
+    }
+
+    fn paragraph(&self, parent: &mut ChildSpawnerCommands, text: &str, color: Color, node: Node) {
+        parent
+            .spawn((label(self.face, text, 20., color), node))
+            .insert(TextLayout::new(Justify::Left, LineBreak::WordOrCharacter));
+    }
+
+    fn image(&self, parent: &mut ChildSpawnerCommands, path: &str, node: Node) -> bool {
+        if !self.menu.lobby.root.join(path).is_file() {
+            return false;
+        }
+        parent.spawn((sprite(self.server, path, Color::WHITE), node));
+        true
+    }
+
+    fn header(&self, parent: &mut ChildSpawnerCommands) {
+        let menu = self.menu;
+        if !menu.in_match {
+            let art = if menu.lobby.zombies && menu.page != Page::Home {
+                "menu_zm_background_main"
+            } else if menu.page == Page::Home {
+                "menu_mp_soldiers"
+            } else {
+                "menu_mp_background_main2"
+            };
+            parent.spawn((
+                rect(0., 0., 1280., 720.),
+                BackgroundColor(Color::srgb(0.07, 0.105, 0.14)),
+            ));
+            self.image(
+                parent,
+                &format!("multiplayer/ui/{art}.png"),
+                rect(0., 0., 1280., 720.),
+            );
+            parent.spawn((
+                rect(0., 0., 1280., 720.),
+                BackgroundGradient::from(LinearGradient::to_right(vec![
+                    ColorStop::new(Color::srgba(0., 0., 0., 0.86), percent(0)),
+                    ColorStop::new(Color::srgba(0., 0., 0., 0.45), percent(37)),
+                    ColorStop::new(Color::srgba(0., 0., 0., 0.04), percent(72)),
+                    ColorStop::new(Color::srgba(0., 0., 0., 0.35), percent(100)),
+                ])),
+            ));
+        }
+        if menu.page == Page::Home {
+            if !self.image(
+                parent,
+                "multiplayer/ui/menu_mp_title_screen.png",
+                rect(81., 98., 497., 62.),
+            ) {
+                self.text(
+                    parent,
+                    "ORIGINS",
+                    62.,
+                    Color::WHITE,
+                    rect(88., 92., 460., 70.),
+                );
+            }
+            self.text(parent, "MAIN MENU", 19., ORANGE, rect(90., 172., 390., 26.));
+        } else {
+            let parent_page = menu
+                .parents
+                .last()
+                .map(|(p, _)| *p)
+                .unwrap_or(Page::Multiplayer);
+            let category = match parent_page {
+                Page::Playing => "MULTIPLAYER".into(),
+                _ => parent_page.title().to_uppercase(),
+            };
+            self.text(parent, category, 17., ORANGE, rect(88., 46., 600., 24.));
+            let title = match menu.page {
+                Page::Class => format!("CUSTOM {}", menu.class + 1),
+                Page::Classes if menu.in_match => "CHOOSE CLASS".into(),
+                page => page.title().to_uppercase(),
+            };
+            self.text(parent, title, 46., Color::WHITE, rect(86., 68., 720., 56.));
+            parent.spawn((rect(86., 129., 1108., 1.), BackgroundColor(RULE)));
+            parent.spawn((rect(86., 128., 72., 3.), BackgroundColor(ORANGE)));
+        }
+        if !menu.in_match {
+            parent.spawn((rect(878., 55., 316., 58.), BackgroundColor(DARK)));
+            parent.spawn((rect(878., 55., 3., 58.), BackgroundColor(ORANGE)));
+            parent.spawn((icon(self.server, "rank", ORANGE), rect(896., 65., 38., 38.)));
+            self.text(
+                parent,
+                short(&menu.player.name, 23),
+                21.,
+                Color::WHITE,
+                rect(950., 62., 236., 25.),
+            );
+            let progress = &menu.player.profile;
+            self.text(
+                parent,
+                format!("LEVEL {}     /     {} XP", progress.level(), progress.xp),
+                15.,
+                MUTED,
+                rect(951., 88., 231., 18.),
+            );
+        }
+    }
+
+    fn choices(&self, parent: &mut ChildSpawnerCommands) {
+        let menu = self.menu;
+        let (top, stride, start) = layout(menu);
+        let size = if stride > 50. {
+            31.
+        } else if stride > 45. {
+            26.
+        } else {
+            22.
+        };
+        let height = stride - 4.;
+        for (index, row) in menu.rows.iter().enumerate().skip(start).take(PAGE_SIZE) {
+            let y = top + (index - start) as f32 * stride;
+            let selected = menu.selected == index;
+            if selected {
+                parent.spawn((
+                    icon(self.server, "selection", ORANGE),
+                    rect(LEFT, y, WIDTH, height),
+                ));
+            } else {
+                parent.spawn((
+                    rect(LEFT, y, WIDTH, height),
+                    BackgroundGradient::from(LinearGradient::to_right(vec![
+                        ColorStop::auto(Color::srgba(0., 0., 0., 0.52)),
+                        ColorStop::auto(Color::srgba(0., 0., 0., 0.26)),
+                    ])),
+                ));
+            }
+            let ink = if selected { Color::BLACK } else { PALE };
+            let width = if row.value.is_empty() {
+                WIDTH - 27.
+            } else {
+                245.
+            };
+            let label_text = short(
+                &row.label.to_uppercase(),
+                if row.value.is_empty() { 34 } else { 24 },
+            );
+            let label_size = if !row.value.is_empty() && label_text.len() > 19 {
+                18.
+            } else {
+                size
+            };
+            self.text(
+                parent,
+                label_text,
+                label_size,
+                ink,
+                rect(LEFT + 16., y + (height - label_size) * 0.5, width, height),
+            );
+            if !row.value.is_empty() {
+                let ink = if selected { Color::BLACK } else { ORANGE };
+                let value = short(&row.value.to_uppercase(), 23);
+                self.right(
+                    parent,
+                    value,
+                    17.,
+                    ink,
+                    rect(LEFT + 244., y + (height - 17.) * 0.5, WIDTH - 260., height),
+                );
+            }
+        }
+        if menu.rows.len() > PAGE_SIZE {
+            let rail = PAGE_SIZE as f32 * stride - 4.;
+            let extent = PAGE_SIZE as f32 / menu.rows.len() as f32 * rail;
+            let offset = start as f32 / menu.rows.len() as f32 * rail;
+            parent.spawn((
+                rect(LEFT + WIDTH + 7., top, 3., rail),
+                BackgroundColor(RULE),
+            ));
+            parent.spawn((
+                rect(LEFT + WIDTH + 7., top + offset, 3., extent),
+                BackgroundColor(ORANGE),
+            ));
+        }
+    }
+
+    fn preview(&self, parent: &mut ChildSpawnerCommands) {
+        let menu = self.menu;
+        let focused = menu.rows.get(menu.selected).map(|row| &row.choice);
+        let map = maps()[menu.lobby.map].name;
+        let mode = menu.lobby.mode;
+        match menu.page {
+            Page::Maps | Page::Private | Page::Rules => {
+                let index = match focused {
+                    Some(Choice::Match(MatchOption::Map(index))) => *index,
+                    _ => menu.lobby.map,
+                };
+                let level = &maps()[index];
+                panel(parent);
+                self.image(
+                    parent,
+                    &format!("levels/{}/preview.png", level.id),
+                    rect(629., 164., 552., 310.5),
+                );
+                self.text(
+                    parent,
+                    level.name.to_uppercase(),
+                    36.,
+                    Color::WHITE,
+                    rect(646., 493., 500., 41.),
+                );
+                self.text(
+                    parent,
+                    format!(
+                        "{}    /    {} BOTS",
+                        mode.title().to_uppercase(),
+                        menu.lobby.bots
+                    ),
+                    20.,
+                    ORANGE,
+                    rect(647., 539., 510., 30.),
+                );
+            }
+            Page::Modes | Page::FindMatch => {
+                let mode = match focused {
+                    Some(Choice::Match(MatchOption::Mode(m))) => *m,
+                    _ => mode,
+                };
+                panel(parent);
+                self.image(
+                    parent,
+                    &format!("multiplayer/ui/playlist_{}.png", playlist(mode)),
+                    rect(770., 162., 270., 270.),
+                );
+                self.text(
+                    parent,
+                    mode.title().to_uppercase(),
+                    33.,
+                    Color::WHITE,
+                    rect(646., 446., 512., 42.),
+                );
+                self.paragraph(
+                    parent,
+                    mode.description(),
+                    PALE,
+                    rect(647., 495., 500., 66.),
+                );
+            }
+            Page::Search | Page::Browser | Page::Connect => {
+                panel(parent);
+                self.image(
+                    parent,
+                    "multiplayer/ui/menu_mp_playlist_map.png",
+                    rect(677., 176., 452., 330.),
+                );
+                self.text(
+                    parent,
+                    if menu.page == Page::Search {
+                        mode.title().to_uppercase()
+                    } else {
+                        "LOCAL NETWORK".into()
+                    },
+                    26.,
+                    ORANGE,
+                    rect(647., 516., 515., 35.),
+                );
+            }
+            Page::Classes | Page::Class | Page::Items(_) => self.class_panel(parent),
+            Page::Streaks | Page::Streak(_) => {
+                let reward = match focused {
+                    Some(Choice::SetStreak(_, id)) => id,
+                    _ => &menu.player.streaks[menu.selected.min(2)],
+                };
+                let score = catalog()
+                    .scorestreaks
+                    .iter()
+                    .find(|s| s.id == *reward)
+                    .map_or(0, |s| s.score);
+                panel(parent);
+                self.gear(parent, reward, rect(790., 202., 230., 230.));
+                self.text(
+                    parent,
+                    catalog().label(reward).to_uppercase(),
+                    33.,
+                    Color::WHITE,
+                    rect(646., 464., 500., 42.),
+                );
+                self.text(
+                    parent,
+                    format!("{} SCORE", score),
+                    22.,
+                    ORANGE,
+                    rect(647., 518., 500., 30.),
+                );
+            }
+            Page::Record | Page::Prestige => {
+                let profile = &menu.player.profile;
+                panel(parent);
+                self.text(
+                    parent,
+                    format!(
+                        "LEVEL {}     /     PRESTIGE {}",
+                        profile.level(),
+                        profile.prestige
+                    ),
+                    30.,
+                    ORANGE,
+                    rect(646., 185., 500., 36.),
+                );
+                let stats = [
+                    ("Career XP", profile.xp),
+                    (
+                        "XP to next level",
+                        profile.next_level_xp().saturating_sub(profile.xp),
+                    ),
+                    ("Matches", profile.matches),
+                    ("Wins", profile.wins),
+                    ("Kills", profile.kills),
+                    ("Deaths", profile.deaths),
+                ];
+                for (i, (name, value)) in stats.into_iter().enumerate() {
+                    let y = 243. + i as f32 * 50.;
+                    parent.spawn((rect(646., y - 8., 514., 1.), BackgroundColor(RULE)));
+                    self.text(
+                        parent,
+                        name.to_uppercase(),
+                        21.,
+                        PALE,
+                        rect(646., y, 390., 32.),
+                    );
+                    self.right(
+                        parent,
+                        value.to_string(),
+                        24.,
+                        Color::WHITE,
+                        rect(956., y, 196., 32.),
+                    );
+                }
+            }
+            Page::ZombieMaps | Page::Zombies | Page::ZombieHost => {
+                let zombie = match focused {
+                    Some(Choice::Match(MatchOption::ZombieMap(zombie))) => *zombie,
+                    _ => menu.lobby.zombie,
+                };
+                parent.spawn((rect(649., 481., 535., 70.), BackgroundColor(DARK)));
+                self.text(
+                    parent,
+                    zombie.full_title().to_uppercase(),
+                    25.,
+                    Color::WHITE,
+                    rect(672., 501., 499., 39.),
+                );
+            }
+            Page::Pause => {
+                self.text(
+                    parent,
+                    map.to_uppercase(),
+                    32.,
+                    PALE,
+                    rect(642., 188., 500., 38.),
+                );
+                self.text(
+                    parent,
+                    mode.title().to_uppercase(),
+                    23.,
+                    ORANGE,
+                    rect(642., 234., 500., 30.),
+                );
+            }
+            _ => (),
+        }
+    }
+
+    fn gear(&self, parent: &mut ChildSpawnerCommands, id: &str, node: Node) {
+        self.image(parent, &format!("multiplayer/arsenal/icons/{id}.png"), node);
+    }
+
+    fn class_panel(&self, parent: &mut ChildSpawnerCommands) {
+        let menu = self.menu;
+        let class = if menu.page == Page::Classes {
+            &menu.player.classes[menu.selected]
+        } else {
+            &menu.draft
+        };
+        panel(parent);
+        let points = class.points();
+        let ink = if points <= Loadout::LIMIT {
+            ORANGE
+        } else {
+            Color::srgb(1., 0.25, 0.18)
+        };
+        self.text(
+            parent,
+            "PICK 10",
+            24.,
+            Color::WHITE,
+            rect(645., 174., 160., 31.),
+        );
+        for i in 0..Loadout::LIMIT {
+            let path = if i < points { "point" } else { "point_empty" };
+            parent.spawn((
+                icon(self.server, path, if i < points { ink } else { MUTED }),
+                rect(813. + 25. * i as f32, 179., 19., 19.),
+            ));
+        }
+        self.right(
+            parent,
+            format!("{points} / {}", Loadout::LIMIT),
+            24.,
+            ink,
+            rect(1063., 174., 96., 29.),
+        );
+        parent.spawn((rect(645., 218., 514., 1.), BackgroundColor(RULE)));
+        if let Some(Choice::Item(_, id)) = menu.rows.get(menu.selected).map(|row| &row.choice) {
+            let (x, w) = if catalog().weapon(id).is_some() {
+                (674., 462.)
+            } else {
+                (790., 231.)
+            };
+            self.gear(parent, id, rect(x, 236., w, 231.));
+            self.text(
+                parent,
+                catalog().label(id).to_uppercase(),
+                30.,
+                Color::WHITE,
+                rect(645., 484., 510., 45.),
+            );
+            if let Some(error) = class.validate().err() {
+                self.paragraph(parent, &error, ORANGE, rect(645., 529., 510., 44.));
+            }
+            return;
+        }
+        for (i, gun) in [&class.primary, &class.secondary].into_iter().enumerate() {
+            let x = 645. + 262. * i as f32;
+            let title = if i == 0 { "PRIMARY" } else { "SECONDARY" };
+            self.text(parent, title, 16., MUTED, rect(x, 234., 230., 20.));
+            if let Some(gun) = gun {
+                self.gear(parent, &gun.weapon, rect(x, 258., 238., 119.));
+                self.text(
+                    parent,
+                    catalog().label(&gun.weapon).to_uppercase(),
+                    23.,
+                    Color::WHITE,
+                    rect(x, 381., 243., 27.),
+                );
+                self.text(
+                    parent,
+                    short(&Slot::Attachments(i == 0).value(class), 31),
+                    15.,
+                    PALE,
+                    rect(x, 410., 240., 21.),
+                );
+            } else {
+                self.text(parent, "EMPTY", 18., MUTED, rect(x, 316., 230., 22.));
+            }
+        }
+        let gear = class
+            .perks
+            .iter()
+            .flatten()
+            .chain(&class.lethal)
+            .chain(&class.tactical)
+            .chain(&class.wildcards);
+        parent.spawn((rect(645., 444., 514., 1.), BackgroundColor(RULE)));
+        for (i, item) in gear.take(10).enumerate() {
+            self.gear(parent, item, rect(644. + i as f32 * 52., 462., 46., 46.));
+        }
+        let status = class.validate().err().unwrap_or_else(|| {
+            format!(
+                "{} PERKS     /     {} EQUIPMENT     /     {} WILDCARDS",
+                class.perks.iter().map(Vec::len).sum::<usize>(),
+                class.lethal.len() + class.tactical.len(),
+                class.wildcards.len()
+            )
+        });
+        self.text(
+            parent,
+            short(&status, 54),
+            17.,
+            ORANGE,
+            rect(645., 532., 514., 25.),
+        );
+    }
+
+    fn footer(&self, parent: &mut ChildSpawnerCommands) {
+        let menu = self.menu;
+        let hint = menu
+            .rows
+            .get(menu.selected)
+            .map_or("", |row| row.hint.as_str());
+        parent.spawn((
+            rect(0., 575., 1280., 145.),
+            BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                ColorStop::auto(Color::srgba(0., 0., 0., 0.)),
+                ColorStop::auto(Color::srgba(0., 0., 0., 0.95)),
+            ])),
+        ));
+        let detail = menu.error.as_deref().unwrap_or(hint);
+        self.paragraph(
+            parent,
+            detail,
+            if menu.error.is_some() { ORANGE } else { PALE },
+            rect(87., 594., 1080., 46.),
+        );
+        parent.spawn((rect(86., 646., 1108., 1.), BackgroundColor(RULE)));
+        for (x, key, value) in [
+            (87., "ENTER", "SELECT"),
+            (261., "ESC", "BACK"),
+            (410., "ARROWS", "NAVIGATE / ADJUST"),
+        ] {
+            self.text(parent, key, 17., ORANGE, rect(x, 662., 76., 23.));
+            self.text(parent, value, 17., PALE, rect(x + 70., 662., 230., 23.));
+        }
+        if menu.rows.len() > PAGE_SIZE {
+            self.right(
+                parent,
+                format!("{}   /   {}", menu.selected + 1, menu.rows.len()),
+                18.,
+                PALE,
+                rect(956., 660., 235., 24.),
+            );
+        }
+    }
+
+    fn overlay(&self, parent: &mut ChildSpawnerCommands) {
+        let (field, value, hint) = if let Some((field, value)) = &self.menu.edit {
+            let input = if *field == Field::Password {
+                "*".repeat(value.chars().count().min(36))
+            } else {
+                value
+                    .chars()
+                    .skip(value.chars().count().saturating_sub(36))
+                    .collect()
+            };
+            (
+                field.label(),
+                format!("{input}_"),
+                "Enter to save    /    Delete to clear    /    Esc to cancel",
+            )
+        } else if let Some(action) = self.menu.capture {
+            (
+                action.label(),
+                "PRESS A KEY OR MOUSE BUTTON".into(),
+                "Delete to unbind    /    Esc to cancel",
+            )
+        } else {
+            return;
+        };
+        parent.spawn((
+            rect(0., 0., 1280., 720.),
+            BackgroundColor(Color::srgba(0., 0., 0., 0.76)),
+        ));
+        parent.spawn((rect(320., 242., 640., 236.), BackgroundColor(DARK)));
+        parent.spawn((rect(320., 242., 640., 3.), BackgroundColor(ORANGE)));
+        self.text(
+            parent,
+            field.to_uppercase(),
+            28.,
+            PALE,
+            rect(350., 270., 580., 38.),
+        );
+        self.text(
+            parent,
+            value,
+            27.,
+            Color::WHITE,
+            rect(350., 326., 578., 42.),
+        );
+        self.paragraph(
+            parent,
+            self.menu.error.as_deref().unwrap_or(hint),
+            ORANGE,
+            rect(350., 402., 580., 62.),
+        );
+    }
+}
+
+fn panel(parent: &mut ChildSpawnerCommands) {
+    parent.spawn((rect(617., 152., 576., 428.), BackgroundColor(DARK)));
+    parent.spawn((rect(617., 151., 576., 1.), BackgroundColor(RULE)));
+    parent.spawn((rect(617., 579., 576., 1.), BackgroundColor(RULE)));
+}
+
+pub(super) fn short(text: &str, length: usize) -> String {
+    if text.chars().count() <= length {
+        text.to_owned()
+    } else {
+        format!(
+            "{}...",
+            text.chars()
+                .take(length.saturating_sub(3))
+                .collect::<String>()
+        )
+    }
+}
+
+fn playlist(mode: Mode) -> &'static str {
+    match mode {
+        Mode::TeamDeathmatch => "tdm",
+        Mode::FreeForAll => "ffa",
+        Mode::Domination => "domination",
+        Mode::Demolition => "demolition",
+        Mode::KillConfirmed => "kill_confirm",
+        Mode::Hardpoint => "koth",
+        Mode::Headquarters => "headquarters",
+        Mode::CaptureTheFlag => "ctf",
+        Mode::SearchAndDestroy => "search_destroy",
+        Mode::GunGame => "gungame",
+        Mode::OneInTheChamber => "oic",
+        Mode::Sharpshooter => "sharpshooter",
+        Mode::SticksAndStones => "sticksnstones",
+        Mode::OneFlag => "single_ctf",
+    }
+}

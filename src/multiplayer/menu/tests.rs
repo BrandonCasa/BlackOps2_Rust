@@ -1,0 +1,189 @@
+use super::*;
+use std::fs;
+
+fn menu() -> Menu {
+    let mut menu = Menu::new(PathBuf::new(), false, false, None);
+    menu.refresh(&ControlSettings::default());
+    menu
+}
+
+fn press(menu: &mut Menu, command: MenuCommand) -> Option<Launch> {
+    let mut controls = ControlSettings::default();
+    let launch = menu.run_command(command, &mut controls).unwrap();
+    menu.refresh(&controls);
+    launch
+}
+
+fn choose(menu: &mut Menu, label: &str) -> Option<Launch> {
+    let index = menu
+        .rows
+        .iter()
+        .position(|r| r.label == label)
+        .unwrap_or_else(|| panic!("{} missing {label}", menu.page.title()));
+    press(menu, MenuCommand::Focus(index));
+    press(menu, MenuCommand::Select)
+}
+
+#[test]
+fn private_match_uses_the_selected_map_rules_and_bots() {
+    let mut menu = menu();
+    let root = std::env::temp_dir().join(format!("mp-menu-{}", std::process::id()));
+    let level = root.join("levels/mp_raid");
+    fs::create_dir_all(&level).unwrap();
+    for file in ["match.json", "world.json", "collision.bin"] {
+        fs::write(level.join(file), []).unwrap();
+    }
+    menu.lobby.root = root.clone();
+    for choice in [
+        "Multiplayer",
+        "Private Match",
+        "Map",
+        "Raid",
+        "Game Mode",
+        "Hardpoint",
+        "Bots",
+        "Edit Game Rules",
+        "Teams",
+    ] {
+        choose(&mut menu, choice);
+    }
+    press(&mut menu, MenuCommand::Back);
+    let Some(Launch::Multiplayer(config)) = choose(&mut menu, "Start Match") else {
+        panic!()
+    };
+    assert_eq!(config.map, "mp_raid");
+    assert_eq!(config.mode, rules::Mode::Hardpoint);
+    assert_eq!(config.settings.team_count, 3);
+    assert_eq!(config.bots, 6);
+    assert!(config.host.is_none());
+    choose(&mut menu, "Lobby");
+    let Some(Launch::Multiplayer(config)) = choose(&mut menu, "Start Match") else {
+        panic!()
+    };
+    assert!(!config.host.unwrap().public);
+    choose(&mut menu, "Lobby");
+    let Some(Launch::Multiplayer(config)) = choose(&mut menu, "Start Match") else {
+        panic!()
+    };
+    assert!(config.host.unwrap().public);
+    for file in ["match.json", "world.json", "collision.bin"] {
+        fs::remove_file(level.join(file)).unwrap();
+    }
+    fs::remove_dir(level).unwrap();
+    fs::remove_dir(root.join("levels")).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
+#[test]
+fn every_map_and_mode_can_be_selected_and_settings_follow_the_mode() {
+    let mut menu = menu();
+    choose(&mut menu, "Multiplayer");
+    choose(&mut menu, "Private Match");
+    for entry in maps() {
+        choose(&mut menu, "Map");
+        choose(&mut menu, entry.name);
+        assert_eq!(menu.status().map, entry.id);
+    }
+    for mode in rules::Mode::ALL {
+        choose(&mut menu, "Game Mode");
+        choose(&mut menu, mode.title());
+        assert_eq!(menu.status().mode, mode.id());
+        assert_eq!(menu.lobby.settings, mode.defaults());
+    }
+}
+
+#[test]
+fn private_credentials_survive_join_but_never_enter_menu_state_or_save() {
+    for family in ["Multiplayer", "Zombies"] {
+        let mut menu = menu();
+        for choice in [family, "Server Browser", "Direct Connect", "Password"] {
+            choose(&mut menu, choice);
+        }
+        press(&mut menu, MenuCommand::Text("test-secret".into()));
+        press(&mut menu, MenuCommand::Select);
+        assert!(
+            !serde_json::to_string(&menu.status())
+                .unwrap()
+                .contains("test-secret")
+        );
+        assert!(
+            !serde_json::to_string(&menu.player)
+                .unwrap()
+                .contains("test-secret")
+        );
+        match choose(&mut menu, "Join Server").unwrap() {
+            Launch::Multiplayer(config) => {
+                assert_eq!(family, "Multiplayer");
+                assert_eq!(config.connect.unwrap().port(), network::DEFAULT_PORT);
+                assert_eq!(config.password, "test-secret");
+            }
+            Launch::ZombiesJoin {
+                address, password, ..
+            } => {
+                assert_eq!(family, "Zombies");
+                assert_eq!(address.port(), network::DEFAULT_PORT);
+                assert_eq!(password, "test-secret");
+            }
+            _ => panic!(),
+        }
+        press(&mut menu, MenuCommand::Back);
+        press(&mut menu, MenuCommand::Back);
+        assert!(menu.lobby.password.is_empty());
+    }
+}
+
+#[test]
+fn class_changes_only_apply_after_validation() {
+    let mut menu = menu();
+    let original = menu.player.current().clone();
+    for choice in [
+        "Multiplayer",
+        "Create a Class",
+        "Custom 1",
+        "Clear class",
+        "Primary",
+    ] {
+        choose(&mut menu, choice);
+    }
+    let name = arsenal::catalog().label("mp7_mp");
+    choose(&mut menu, name);
+    assert_eq!(menu.status().points, 1);
+    assert_eq!(menu.player.current(), &original);
+    menu.draft.wildcards.push("invalid".to_string());
+    press(&mut menu, MenuCommand::Focus(0));
+    assert!(
+        menu.run_command(MenuCommand::Select, &mut ControlSettings::default())
+            .is_err()
+    );
+    assert_eq!(menu.player.current(), &original);
+    press(&mut menu, MenuCommand::Back);
+    assert_eq!(menu.player.current(), &original);
+}
+
+#[test]
+fn pause_returns_to_play_without_changing_live_inventory() {
+    let mut menu = Menu::new(PathBuf::new(), true, false, None);
+    press(&mut menu, MenuCommand::Back);
+    assert_eq!(menu.page, Page::Pause);
+    choose(&mut menu, "Choose Class");
+    choose(&mut menu, "Custom 2");
+    assert_eq!(menu.page, Page::Playing);
+    assert!(menu.apply_class);
+    assert_eq!(menu.player.selected, 1);
+}
+
+#[test]
+fn navigation_wraps_and_escape_cancels_captured_text() {
+    let mut menu = menu();
+    press(&mut menu, MenuCommand::Up);
+    assert_eq!(menu.selected, 4);
+    press(&mut menu, MenuCommand::Down);
+    assert_eq!(menu.selected, 0);
+    choose(&mut menu, "Options");
+    choose(&mut menu, "Player name");
+    press(&mut menu, MenuCommand::Clear);
+    press(&mut menu, MenuCommand::Text("Not saved".into()));
+    press(&mut menu, MenuCommand::Back);
+    assert_eq!(menu.player.name, "Player");
+    assert_eq!(menu.page, Page::Options);
+}
