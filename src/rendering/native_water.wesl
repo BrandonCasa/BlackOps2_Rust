@@ -192,10 +192,10 @@ fn native_water_compose(
     diffuse_light: vec3<f32>, reflected: vec3<f32>,
 ) -> vec3<f32> {
     let opacity = saturate(surface.water_color.a * input.color.a) * surface.depth_amount;
-    let transmitted = mix(surface.refracted, surface.water_color.rgb * diffuse_light, opacity);
-    // Both the clear and tinted fractions give up energy to the reflection.
-    let transmission = 1.0 - surface.fresnel * surface.depth_amount;
-    return transmitted * transmission + reflected * surface.depth_amount;
+    // Vertex alpha paints clear shallows. Fresnel attenuates the added
+    // water tint, while the underlying scene keeps its authored visibility.
+    let tint = surface.water_color.rgb * diffuse_light * (1.0 - surface.fresnel);
+    return mix(surface.refracted, tint, opacity) + reflected * surface.depth_amount;
 }
 
 fn native_water_finish(
@@ -243,9 +243,10 @@ fn native_water_direct_specular(
     let n_dot_h = clamp(dot(surface.normal, half_direction), 0.0, 1.0);
     if n_dot_h <= 0.0 { return vec3<f32>(0.0); }
     // Broaden the two authored highlights when waves become subpixel.
-    // The (power + 2) ratio preserves the integrated cosine-lobe energy.
+    // Keep at least half the peak so narrow sun glints survive. The
+    // (power + 2) ratio preserves the integrated cosine-lobe energy.
     let power = material.control0.xy;
-    let broadened = power / (1.0 + power * surface.variance);
+    let broadened = power / (1.0 + min(power * surface.variance, vec2<f32>(1.0)));
     let energy = (broadened + 2.0) / (power + 2.0);
     let lobe = dot(pow(vec2<f32>(n_dot_h), broadened) * energy, material.control1.xy);
     let h_dot_l = clamp(dot(half_direction, direction), 0.0, 1.0);
