@@ -63,18 +63,23 @@ class MultiplayerMap(unittest.TestCase):
         self.assertEqual(part["visual_meshes"], 1)
 
     def test_headless_mesh_welds_positions_preserving_contents_and_mode(self):
-        primitive = {"attributes": {"POSITION": 0}, "indices": 1}
+        primitive = {"attributes": {"POSITION": 0, "_SURFACE": 2}, "indices": 1}
         doc = {"nodes": [
             {"mesh": 0, "extras": {"group": "soup"}},
             {"mesh": 0, "extras": {"group": "clip", "contents": "0x10000", "entity": 0}},
         ], "meshes": [{"primitives": [primitive]}]}
-        values = [[(1., 0., 0.), (0., 1., 0.), (0., 0., 1.)], [0, 1, 2, 2, 1, 0]]
+        values = [[(1., 0., 0.), (0., 1., 0.), (0., 0., 1.)], [0, 1, 2, 2, 1, 0], [2, 2, 2]]
         reader = SimpleNamespace(read_glb=lambda path: (doc, b""),
                                  read_accessor=lambda doc, binary, index: values[index])
-        with tempfile.TemporaryDirectory() as tmp, patch.dict("sys.modules", {"scripts.cod.gltf": reader}):
+        collision = SimpleNamespace(ENGINE_SURFACES=["default", "unused", "brick"],
+                                    SURFACE_TYPES_BY_GAME={"t6": ["default", "brick"]},
+                                    SURFACE_TYPE_SHIFT=20)
+        sdk = {"scripts.cod.gltf": reader, "scripts.cod.collision": collision}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("sys.modules", sdk):
             path = Path(tmp) / "collision.bin"
-            modes = write_collision(None, path, [row(script_gameobjectname="bombzone_dem")])
+            modes, flags = write_collision(None, path, [row(script_gameobjectname="bombzone_dem")])
             self.assertEqual(modes, {1: ("dem",)})
+            self.assertEqual(flags, {0: 1 << 20, 1: 1 << 20})
             binary = path.read_bytes()
             self.assertEqual(struct.unpack_from("<4sI", binary), (b"MPC1", 2))
             self.assertEqual(struct.unpack_from("<III", binary, 8), (1, 3, 2))

@@ -120,38 +120,49 @@ def environment(rows, placements, models, meshes):
 
 
 def write_collision(glb, destination, rows):
-    """Compact and group the SDK mesh by source contents and mode restriction."""
+    """Keep the native surface type for footsteps, movement and bullet response."""
+    from scripts.cod.collision import ENGINE_SURFACES, SURFACE_TYPES_BY_GAME, SURFACE_TYPE_SHIFT
     from scripts.cod.gltf import read_accessor, read_glb
 
     doc, binary = read_glb(str(glb))
     groups = collections.defaultdict(list)
-    positions = {}
+    positions, surfaces = {}, {}
+    native = {ENGINE_SURFACES.index(name): i << SURFACE_TYPE_SHIFT
+              for i, name in enumerate(SURFACE_TYPES_BY_GAME["t6"])}
     for node in doc["nodes"]:
         extras = node["extras"]
         contents = 1 if extras["group"] == "soup" else int(extras["contents"], 16)
-        modes = play_modes(rows[extras["entity"]]) if "entity" in extras else []
+        modes = tuple(play_modes(rows[extras["entity"]])) if "entity" in extras else ()
         for primitive in doc["meshes"][node["mesh"]]["primitives"]:
             accessor = primitive["attributes"]["POSITION"]
+            ids = primitive["attributes"]["_SURFACE"]
             if accessor not in positions:
                 positions[accessor] = read_accessor(doc, binary, accessor)
+            if ids not in surfaces:
+                surfaces[ids] = read_accessor(doc, binary, ids)
+            values = surfaces[ids]
             indices = read_accessor(doc, binary, primitive["indices"])
             if not indices or len(indices) % 3:
                 raise ValueError("Collision mesh contains an incomplete triangle")
-            groups[contents, tuple(modes), accessor].extend(indices)
+            for a, b, c in zip(*[iter(indices)] * 3):
+                if values[a] != values[b] or values[a] != values[c]:
+                    raise ValueError("Mixed surface IDs on a single collision triangle")
+                groups[contents, modes, accessor, native[values[a]]].extend((a, b, c))
     if not groups:
         raise ValueError("No collision groups exported")
-    restrictions = {}
+    restrictions, flags = {}, {}
     with destination.open("wb") as output:
         output.write(struct.pack("<4sI", b"MPC1", len(groups)))
-        for i, ((contents, modes, accessor), indices) in enumerate(groups.items()):
+        for i, ((contents, modes, accessor, surface), indices) in enumerate(groups.items()):
             if modes:
                 restrictions[i] = modes
+            flags[i] = surface
             remap = {}
             compact = [remap.setdefault(index, len(remap)) for index in indices]
             output.write(struct.pack("<III", contents, len(remap), len(compact) // 3))
             output.write(b"".join(struct.pack("<3f", *positions[accessor][j]) for j in remap))
             output.write(struct.pack(f"<{len(compact)}I", *compact))
-    return restrictions
+    return restrictions, flags
 
 
 def preview(zone, output, work):
@@ -189,7 +200,8 @@ def gameplay(zone, assets, backend):
     rows = parse_ents(ents)
     models = clip["cmodels"]
     game = match_data(zone.stem, rows, models)
-    game["collision_modes"] = write_collision(assets / "collision.glb", assets / "collision.bin", rows)
+    game["collision_modes"], game["collision_surface_flags"] = write_collision(
+        assets / "collision.glb", assets / "collision.bin", rows)
     save(assets / "environment.json", environment(rows, placements, models, manifest["models"]))
     backend.dump(str(zone), str(work / "path"), "pathdata")
     pathdata, = (work / "path").rglob("*.pathdata.json")
