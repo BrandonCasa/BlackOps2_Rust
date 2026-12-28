@@ -37,7 +37,7 @@ pub(super) fn rounds(
 ) {
     let dt = time.delta_secs();
     if players.is_empty() || survival.over {
-        survival.intermission -= dt;
+        survival.intermission = (survival.intermission - dt).max(0.);
         if !players.is_empty() && survival.intermission > 0. {
             return;
         }
@@ -268,7 +268,7 @@ pub(super) fn chase(
             walker.vertical = 0.;
         }
         pose.translation = motion.position - CENTER;
-        if !close && pose.translation.distance_squared(feet) < (speed * dt * 0.2).powi(2) {
+        if speed > 0. && pose.translation.distance_squared(feet) < (speed * dt * 0.2).powi(2) {
             walker.stuck += dt;
         } else {
             walker.stuck = 0.;

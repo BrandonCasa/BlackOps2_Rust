@@ -15,7 +15,7 @@ use bevy::{
 };
 use std::{fs, path::Path};
 
-// Dedicated servers have no render device, asset server or scene spawner.
+// Dedicated servers have no render device or scene spawner.
 // Read the same triangle groups directly and share the gameplay collider builder.
 pub(super) fn install(app: &mut App, root: &Path, game: &GameDefinition) -> Result<(), String> {
     let file = game.collision_scene.split('#').next().unwrap();

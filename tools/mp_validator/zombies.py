@@ -87,14 +87,21 @@ def _engage(server, client, first, second, start):
         if state["walkers"]:
             break
     assert state["walkers"], state["survival"]
-    x, y, z = state["walkers"][0]["position"]
-    server.place(first, [x, y + 0.91, z + 0.7])
     server.control(first)
-    for _ in range(20):
-        state = server.step(12)
-        if _survivor(state, first)["state"] == "Downed":
+    # A spawn may face a railing or a solid brush. Approach from a clear side.
+    for dx, dz in [(0, 0.7), (-0.7, 0), (0, -0.7), (0.7, 0)]:
+        target = min(state["walkers"], key=lambda w: math.dist(w["position"], start))
+        x, y, z = target["position"]
+        server.place(first, [x + dx, y + 0.91, z + dz])
+        previous = _survivor(state, first)["health"]
+        for step in range(20):
+            state = server.step(12)
+            actor = _survivor(state, first)
+            if actor["state"] != "Standing" or (step == 4 and actor["health"] >= previous):
+                break
+        if actor["state"] != "Standing":
             break
-    assert _survivor(state, first)["state"] == "Downed" and not state["survival"]["over"]
+    assert actor["state"] == "Downed" and not state["survival"]["over"], (actor, state["walkers"])
     server.save("downed", state)
     client.wait(lambda s: _survivor(s, first)["state"] == "Downed")
     server.place(first, start)
