@@ -44,6 +44,24 @@ struct Scene {
     props: Vec<Placement>,
 }
 
+#[test]
+fn graphical_defaults_preserve_the_saved_mouse_controls() {
+    use crate::input::{ControlSettings, settings};
+
+    let path = std::env::temp_dir().join(format!("origins-match-{}.json", std::process::id()));
+    let mut saved = ControlSettings::default();
+    saved.sensitivity = 1.37;
+    saved.invert_mouse_y = true;
+    settings::write(&path, &saved).unwrap();
+    let mut app = App::new();
+    let (controls, store) = settings::SettingsStore::load(Some(path.clone()));
+    app.insert_resource(controls).insert_resource(store);
+    std::fs::remove_file(path).unwrap();
+    app.init_resource::<ControlSettings>();
+    assert!(app.world().resource::<settings::SettingsStore>().loaded);
+    assert_eq!(app.world().resource::<ControlSettings>(), &saved);
+}
+
 fn load(
     app: &mut App,
     root: &Path,
