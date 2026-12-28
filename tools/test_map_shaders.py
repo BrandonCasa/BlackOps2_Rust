@@ -155,6 +155,22 @@ class ShaderInputs(unittest.TestCase):
         source, textures = texture_bindings(ps, "Diffuse = material.colorMap; " + assignment, layout)
         return ps, source, textures
 
+    def test_material_cube_uses_the_last_image_slot_without_a_scene_probe(self):
+        ps = self.inputs("ps")
+        ps.resources = {"t0": ("Environment", "cube"), "t1": ("colorMap", "2d")}
+        layout = dict(lighting=False, depth=False, probe=False)
+        source, textures = texture_bindings(ps, "Environment = material.envMap;", layout)
+        self.assertEqual(textures, ["colorMap", "envMap"])
+        self.assertTrue(layout["material_cube"])
+        self.assertFalse(layout["probe"])
+        self.assertIn("@group(2) @binding(2) var image_1: texture_cube<f32>", source)
+
+    def test_a_second_cube_cannot_alias_the_probe_binding(self):
+        ps = self.inputs("ps")
+        ps.resources = {"t0": ("reflectionProbeSampler", "cube"), "t1": ("envMap", "cube")}
+        with self.assertRaisesRegex(ValueError, "one final cube"):
+            texture_bindings(ps, "", dict(lighting=False, depth=False, probe=False))
+
     def test_lightmaps_use_code_samplers_without_a_material_texture(self):
         ps, source, textures = self.texture_inputs("lightmapSamplerSecondary", "")
         self.assertEqual(textures, ["colorMap", "lightmapSamplerSecondary"])
@@ -253,13 +269,30 @@ class ShaderCatalog(unittest.TestCase):
         assets, report = self.library / level, self.reports / level
         tracking.write(assets / "shaders" / f"{family}.wesl", tracking.common_source() + body)
         tracking.write(assets / "materials/example.json", json.dumps({
-            "techniqueSet": family, "sourceProgram": {"textures": [], "constants": []},
+            "techniqueSet": family, "sourceProgram": {"textures": [], "constants": [], "layout": {"probe": False}},
         }))
         tracking.write(report / "map-shaders.json", json.dumps({
             family: {"materials": ["materials/example.json"]},
         }))
         tracking.write(assets / "fx_shaders.json", "{}")
         tracking.write(assets / "native_fx_source.wesl", f"// {level}")
+
+    def test_stale_material_metadata_cannot_bind_a_cube_as_a_planar_texture(self):
+        level = "mp_test"
+        self.stage(level, "reflection", "@group(2) @binding(0) var image_0: texture_cube<f32>;\n")
+        assets = self.library / level
+        path = assets / "materials/example.json"
+        material = json.loads(path.read_text())
+        program = material["sourceProgram"]
+        program["textures"] = ["envMap"]
+        material["textures"] = [{"name": "envMap"}]
+        tracking.write(path, json.dumps(material))
+        tracking.refresh_multiplayer(self.library, self.reports, [level])
+        with self.assertRaisesRegex(ValueError, "texture dimensions"):
+            tracking.check(level, assets, self.reports / level)
+        program["layout"]["material_cube"] = True
+        tracking.write(path, json.dumps(material))
+        self.assertEqual(tracking.check(level, assets, self.reports / level), 1)
 
     def test_three_zombie_maps_share_identical_programs_and_detect_drift(self):
         self.assertEqual(set(tracking.LEVELS), {"tranzit", "buried", "dierise"})

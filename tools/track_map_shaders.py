@@ -4,6 +4,7 @@ import argparse
 import collections
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from map_shaders import RENDERING, common_source, materials, validate
@@ -53,7 +54,17 @@ def check(level, assets, report):
             program = material["sourceProgram"]
             validate(material, program)
         translated = assets / "shaders" / (family + ".wesl")
-        if text(translated) != header + text(SOURCES / source):
+        body = text(SOURCES / source)
+        layout = program["layout"]
+        dimensions = ["2d"] * len(program["textures"])
+        if layout.get("material_cube"):
+            dimensions[-1:] = ["cube"]
+        if layout["probe"]:
+            dimensions.append("cube")
+        declared = re.findall(r"@group\(2\) @binding\(\d+\) var \w+: texture_(\w+)<", body)
+        if declared != dimensions:
+            raise ValueError(f"{family} texture dimensions differ from {source}. Re-export {level}.")
+        if text(translated) != header + body:
             raise ValueError(f"{translated} differs from the checked-in program {source}")
     return len(modules)
 

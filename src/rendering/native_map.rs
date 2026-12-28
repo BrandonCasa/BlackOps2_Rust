@@ -36,6 +36,8 @@ pub(super) struct Layout {
     pub matrices: bool,
     pub animated: bool,
     pub probe: bool,
+    #[serde(default)]
+    pub material_cube: bool,
     #[serde(skip)]
     pub textures: u8,
     #[serde(skip)]
@@ -107,12 +109,15 @@ impl Layout {
     pub fn descriptor(self) -> &'static BindGroupLayoutDescriptor {
         // Only the image count and optional final cube change group 2.
         static LAYOUTS: [OnceLock<BindGroupLayoutDescriptor>; 22] = [const { OnceLock::new() }; 22];
-        let index = usize::from(self.textures) * 2 + usize::from(self.probe);
+        // A material cube already occupies the final texture slot. A probe is appended.
+        let planar = self.textures - u8::from(self.material_cube);
+        let cube = self.probe || self.material_cube;
+        let index = usize::from(planar) * 2 + usize::from(cube);
         LAYOUTS[index].get_or_init(|| {
             let mut entries = Vec::new();
             let filterable = TextureSampleType::Float { filterable: true };
-            let textures = u32::from(self.textures);
-            for i in 0..textures + u32::from(self.probe) {
+            let textures = u32::from(planar);
+            for i in 0..textures + u32::from(cube) {
                 let image = if i == textures {
                     texture_cube(filterable)
                 } else {
@@ -160,6 +165,42 @@ impl MapMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_material_cube_uses_the_probe_layout_without_an_extra_image() {
+        let material = Layout {
+            textures: 4,
+            material_cube: true,
+            ..default()
+        };
+        let probe = Layout {
+            textures: 3,
+            probe: true,
+            ..default()
+        };
+        let planar = Layout {
+            textures: 4,
+            ..default()
+        };
+        let entries = &material.descriptor().entries;
+        assert_eq!(entries, &probe.descriptor().entries);
+        assert_eq!(entries.len(), 9);
+        assert_eq!(entries[6].binding, 6);
+        assert!(matches!(
+            entries[6].ty,
+            BindingType::Texture {
+                view_dimension: TextureViewDimension::Cube,
+                ..
+            }
+        ));
+        assert!(matches!(
+            planar.descriptor().entries[6].ty,
+            BindingType::Texture {
+                view_dimension: TextureViewDimension::D2,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn map_sampler_slots_remain_aligned_with_their_image() {

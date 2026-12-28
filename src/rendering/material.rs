@@ -227,6 +227,7 @@ impl MaterialDefinition {
         let mut layout = program.layout;
         let family = self.technique_set();
         if program.textures.len() > if model { 8 } else { 10 }
+            || layout.material_cube && (layout.probe || program.textures.is_empty())
             || program.constants.len() > 32
             || layout.uv > 3
             || layout.transforms > layout.uv.min(2)

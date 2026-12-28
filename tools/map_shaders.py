@@ -374,8 +374,10 @@ def texture_bindings(ps, technique, layout):
         slots.append((slot, register, name, dimension))
     # Binding zero also supplies the albedo for ray hits in the hybrid renderer.
     priority = ["colorMap", "Diffuse_Map", "ColorMap", "diffuse_map", "Diffuse", "Emissive_Map", "Layer1Map"]
-    slots.sort(key=lambda row: (priority.index(row[0]) if row[0] in priority else len(priority),
-                                row[3] == "cube"))
+    # Group 2 has planar images followed by at most one cube, supplied by
+    # either the material or the scene's reflection probe.
+    slots.sort(key=lambda row: (row[3] == "cube",
+                                priority.index(row[0]) if row[0] in priority else len(priority)))
     for slot, register, name, dimension in slots:
         if slot == "modelLightingSampler":
             layout["lighting"] = True
@@ -386,10 +388,18 @@ def texture_bindings(ps, technique, layout):
             header += "@group(3) @binding(0) var<uniform> frame: NativeFxFrame;\n"
         else:
             group, binding = 2, len(textures) * 2
+            if layout["probe"] or layout.get("material_cube"):
+                raise ValueError("Only one final cube is supported in a map material")
+            if dimension == "3d":
+                raise ValueError(f"Unsupported volume texture in map material: {slot}")
             if slot == "reflectionProbeSampler":
+                if dimension != "cube":
+                    raise ValueError("Reflection probes require a cube texture")
                 layout["probe"] = True
                 variable = "reflection_probe"
             else:
+                if dimension == "cube":
+                    layout["material_cube"] = True
                 variable = f"image_{len(textures)}"
                 textures.append(slot)
                 if slot not in CODE_IMAGES:
