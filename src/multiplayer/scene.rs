@@ -13,7 +13,18 @@ use crate::{
     },
     session::{SessionClock, SessionId},
 };
-use bevy::prelude::*;
+use bevy::{
+    mesh::MeshVertexBufferLayoutRef,
+    prelude::*,
+    render::render_resource::{
+        AsBindGroup, ColorTargetState, ColorWrites, RenderPipelineDescriptor,
+        SpecializedMeshPipelineError, TextureFormat,
+    },
+};
+use bevy_pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    MaterialPlugin, MeshMaterial3d, StandardMaterial,
+};
 use serde::Deserialize;
 use std::{fs, path::Path};
 
@@ -110,8 +121,14 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
         &source,
         format!("images/{zone}_lut_win.ktx2"),
     )?;
-    app.add_plugins((bevy_light::LightPlugin, bevy_pbr::PbrPlugin::default()))
-        .insert_resource(vision).insert_state(GameState::Playing);
+    app.add_plugins((
+        bevy_light::LightPlugin,
+        bevy_pbr::PbrPlugin::default(),
+        MaterialPlugin::<Gear>::default(),
+    ))
+    .add_systems(Last, bind_equipment)
+    .insert_resource(vision)
+    .insert_state(GameState::Playing);
     load(app, &root, "world.json", zone, environment, props);
     app.add_plugins(AnimatedModelPlugin);
     Ok(())
@@ -165,4 +182,85 @@ fn reveal(
         commands.entity(entity).insert(Visibility::Inherited);
     }
     commands.insert_resource(LevelReady);
+}
+
+#[derive(Component)]
+pub(crate) struct BaseGear(pub Handle<StandardMaterial>);
+
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub(crate) struct NativePass {}
+
+pub(crate) type Gear = ExtendedMaterial<StandardMaterial, NativePass>;
+
+impl MaterialExtension for NativePass {
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        specialize_equipment(descriptor);
+        Ok(())
+    }
+}
+
+// Player meshes share the native UNORM and stencil attachments before upscaling.
+pub(crate) fn specialize_equipment(descriptor: &mut RenderPipelineDescriptor) {
+    let Some(fragment) = &mut descriptor.fragment else {
+        return;
+    };
+    let Some(Some(color)) = fragment.targets.first_mut() else {
+        return;
+    };
+    color.format = crate::rendering::frame::NATIVE_COLOR_FORMAT;
+    if let Some(depth) = &mut descriptor.depth_stencil {
+        depth.format = crate::rendering::frame::NATIVE_DEPTH_FORMAT;
+    }
+    if color.blend.is_none() && crate::rendering::hybrid::enabled() {
+        fragment
+            .targets
+            .extend(
+                [TextureFormat::Rgba16Float, TextureFormat::Rgba8Unorm].map(|format| {
+                    Some(ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: ColorWrites::empty(),
+                    })
+                }),
+            );
+    }
+}
+
+fn bind_equipment(
+    mut commands: Commands,
+    base: Res<Assets<StandardMaterial>>,
+    mut gear: ResMut<Assets<Gear>>,
+    mut cache: Local<std::collections::HashMap<AssetId<StandardMaterial>, Handle<Gear>>>,
+    incoming: Query<(Entity, &MeshMaterial3d<StandardMaterial>)>,
+    pending: Query<(Entity, &BaseGear), Without<MeshMaterial3d<Gear>>>,
+) {
+    for (entity, source) in &incoming {
+        commands
+            .entity(entity)
+            .remove::<MeshMaterial3d<StandardMaterial>>()
+            .insert(BaseGear(source.0.clone()));
+    }
+    for (entity, source) in incoming
+        .iter()
+        .map(|(e, m)| (e, &m.0))
+        .chain(pending.iter().map(|(e, m)| (e, &m.0)))
+    {
+        let Some(material) = base.get(source) else {
+            continue;
+        };
+        let handle = cache.entry(source.id()).or_insert_with(|| {
+            gear.add(ExtendedMaterial {
+                base: material.clone(),
+                extension: NativePass {},
+            })
+        });
+        commands
+            .entity(entity)
+            .insert(MeshMaterial3d(handle.clone()));
+    }
 }
