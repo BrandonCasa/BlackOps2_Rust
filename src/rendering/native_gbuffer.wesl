@@ -48,6 +48,13 @@ fn filtered_roughness(roughness: f32, variance: f32) -> f32 {
     return sqrt(sqrt(min(1.0, alpha * alpha + variance)));
 }
 
+// Bound highlight loss on the Bevy material path as well. The input is
+// perceptual roughness, so the distribution's squared width is r^4.
+fn material_roughness(roughness: f32, normal: vec3<f32>) -> f32 {
+    let alpha = roughness * roughness;
+    return filtered_roughness(roughness, min(pixel_variance(normal), alpha * alpha));
+}
+
 // T6 specifies the probe mip separately from the direct highlight. Its
 // cosine power is 2^(13 * gloss). Match the peak of the normalized lobe
 // (power + 2) / 8 to GGX's 1 / (4 * alpha^2) at normal incidence.

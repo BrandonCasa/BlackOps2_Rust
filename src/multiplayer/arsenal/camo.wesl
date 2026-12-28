@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{filtered_roughness, pixel_variance};
+import package::rendering::native_gbuffer::material_roughness;
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::globals,
@@ -59,8 +59,11 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     }
     surface.material.base_color = vec4<f32>(color * detail, 1.);
     surface.material.emissive = vec4<f32>(radiance, 1.);
-    surface.material.perceptual_roughness = filtered_roughness(
-        surface.material.perceptual_roughness, pixel_variance(surface.N));
+    // A wider specular lobe can wash out Diamond's individual flashes.
+    if finish_type != 2u {
+        surface.material.perceptual_roughness = material_roughness(
+            surface.material.perceptual_roughness, surface.N);
+    }
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(surface);
     out.color = main_pass_post_lighting_processing(surface, out.color);
