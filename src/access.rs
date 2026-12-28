@@ -717,7 +717,10 @@ fn unlocked_door_releases_collision_then_completes_one_animation() {
     assert!(world.get::<DoorBlocker>(blocker).is_some());
     assert_eq!(world.get::<Transform>(leaf), Some(&start));
 
-    world.resource_mut::<ZoneAccess>().open.insert(door.connection);
+    world
+        .resource_mut::<ZoneAccess>()
+        .open
+        .insert(door.connection);
     world.run_system_once(opening).unwrap();
     assert!(world.get::<DoorBlocker>(blocker).is_none());
     assert!((world.get::<Transform>(leaf).unwrap().translation.x - 2.).abs() < 0.0001);

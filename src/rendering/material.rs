@@ -287,7 +287,8 @@ impl MaterialDefinition {
         let mut resolved_slot = None;
         for name in &program.textures {
             if name == "resolvedPostSun" {
-                if model || self.world_pass() != super::native::NativeWorldPass::Translucent
+                if model
+                    || self.world_pass() != super::native::NativeWorldPass::Translucent
                     || resolved_slot.replace(textures.len()).is_some()
                 {
                     return Err(format!("Invalid resolved scene binding for {family}"));
@@ -4409,7 +4410,8 @@ mod shadow_tests {
                 "colorWriteRgb": false, "colorWriteAlpha": false, "polymodeLine": false,
                 "depthWrite": true, "depthTest": "less_equal", "polygonOffset": "offsetShadowmap"
             }]
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(material.world_shadow_only());
         material.state_bits[0].alpha_test = "ge128".into();
         assert!(!material.world_shadow_only());
