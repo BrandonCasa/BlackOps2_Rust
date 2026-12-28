@@ -109,8 +109,9 @@ pub(super) fn install(app: &mut App, headless: bool) {
             .init_resource::<GameInput>()
             .add_systems(
                 PreUpdate,
-                (input::collect, look)
+                (mirror_pause, input::collect, look)
                     .chain()
+                    .in_set(CombatSet::Input)
                     .after(bevy::input::InputSystems),
             )
             .add_systems(FixedUpdate, sample_local.in_set(CombatSet::Input))
@@ -129,6 +130,19 @@ pub(super) fn install(app: &mut App, headless: bool) {
             .before(CombatSet::Simulation),
     );
     app.add_systems(FixedUpdate, remember.after(CombatSet::Replication));
+}
+
+// Keep simulating the match when a controller opens the menu. The shared
+// input collector suppresses held buttons until release in the paused state.
+fn mirror_pause(blocked: Option<Res<InputBlocked>>, mut state: ResMut<State<GameState>>) {
+    let next = if blocked.is_some_and(|menu| menu.0) {
+        GameState::Paused
+    } else {
+        GameState::Playing
+    };
+    if **state != next {
+        *state = State::new(next);
+    }
 }
 
 fn look(
@@ -177,6 +191,7 @@ fn sample_local(
     };
     if blocked.is_some_and(|menu| menu.0) {
         commands.current = Control::looking(player.yaw, player.pitch);
+        input.clear();
         return;
     }
     if input.prone || input.jump || actions.state(Action::Sprint).pressed {
