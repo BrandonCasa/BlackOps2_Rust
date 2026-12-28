@@ -168,6 +168,7 @@ struct Actor<'a> {
 pub(super) fn send_frame(
     mut server: ResMut<Server>,
     battle: Res<Battle>,
+    peers: Res<Peers>,
     rules: Res<MatchRules>,
     feed: Res<KillFeed>,
     mut events: MessageReader<Effect>,
@@ -184,6 +185,14 @@ pub(super) fn send_frame(
     devices: Query<(Entity, &Device)>,
     shots: Query<(Entity, &Projectile)>,
 ) {
+    if rules.phase == crate::multiplayer::rules::Phase::Finished {
+        server.close_admission();
+        for (slot, peer) in peers.slots.iter().enumerate() {
+            if peer.as_ref().is_some_and(|peer| peer.entity.is_none()) {
+                server.reject_unspawned(slot as u8);
+            }
+        }
+    }
     if !server.has_remote_players() {
         pending.clear();
         events.clear();
