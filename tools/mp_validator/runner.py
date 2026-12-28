@@ -247,8 +247,11 @@ def main():
                 check(mode, lambda: local(mode, dedicated(DEFAULT_MAP, mode) + mode_args(mode),
                                           lambda game: test_mode(game, mode)))
         elif suite == "combat":
-            from combat import test_bot_sightlines, test_bots, test_combat, test_equipment, test_streaks
+            from combat import (test_bot_sightlines, test_bots, test_combat, test_equipment,
+                                test_scope_reload, test_streaks)
             check(suite, lambda: local(suite, dedicated(DEFAULT_MAP, "tdm"), test_combat))
+            check("scope_reload", lambda: local("scope_reload", dedicated(DEFAULT_MAP, "tdm", bots=2),
+                                                test_scope_reload))
             check("equipment", lambda: local("equipment", dedicated(DEFAULT_MAP, "tdm"), test_equipment))
             check("bot_sightlines", lambda: local("bot_sightlines", dedicated(DEFAULT_MAP, "tdm", bots=4),
                                                  test_bot_sightlines))

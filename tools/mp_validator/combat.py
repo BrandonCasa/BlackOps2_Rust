@@ -171,6 +171,53 @@ def test_combat(game):
             "picked_up": picked["weapon"]}
 
 
+def test_scope_reload(game):
+    """Hold aim through a miss and magazine reload on a variable-zoom DSR."""
+    shooter, opponent = [p["id"] for p in game.state()["players"]]
+    stages = {}
+
+    def step(name, ticks, **controls):
+        game.control(shooter, **controls)
+        state = game.step(ticks)
+        stages[name] = next(p for p in state["players"] if p["id"] == shooter)
+        return stages[name]
+
+    game.control(shooter)
+    game.control(opponent)
+    game.place(shooter, [8., -.60, 3.])
+    game.place(opponent, [8., -.60, 4.])
+    game.step(90)
+    game.select_class(shooter, kit(primary="dsr50_mp", attachments=("vzoom", "silencer")))
+    game.control(opponent, melee=True, pitch=-.18)
+    assert step("dead", 45)["health"] == 0
+    game.control(opponent)
+    game.place(opponent, [-34., -.60, 9.5])
+    fresh = step("fresh", 180)
+    assert fresh["weapon"] == "dsr50_mp", fresh
+    game.place(shooter, [8., -.60, 4.])
+    aim = step("aim", 55, ads=True, pitch=.8)
+    assert aim["ads"] > .99
+    zoom = step("zoom", 2, ads=True, pitch=.8, alternate=True)
+    assert zoom["ads"] > .99 and zoom["weapon"] == fresh["weapon"], zoom
+    miss = step("miss", 2, ads=True, pitch=.8, fire=True)
+    assert miss["magazine"] == fresh["magazine"] - 1 and miss["hit_marker"] == 0, miss
+    other = next(p for p in game.state()["players"] if p["id"] == opponent)
+    assert other["health"] == 100 and miss["status"]["spotted"] == 0, miss
+    step("rechamber", 105, ads=True, pitch=.8)
+    during = step("reload", 45, ads=True, pitch=.8, reload=True)
+    assert "Reloading" in during["action"] and during["ads"] < .05, during
+    assert during["magazine"] == miss["magazine"]
+    back = step("back", 240, ads=True, pitch=.8)
+    assert back["ads"] > .99 and back["magazine"] == fresh["magazine"], back
+    assert back["reserve"] == fresh["reserve"] - 1
+    step("swap", 2, cycle=True)
+    side = step("sidearm", 120)
+    assert side["weapon"] == "fiveseven_mp" and side["ads"] < .01, side
+    game.save("stages", stages)
+    return {"weapon": fresh["weapon"], "miss_ammo": miss["magazine"], "ads_during": during["ads"],
+            "ads_restored": back["ads"], "reserve": back["reserve"], "swap": side["weapon"]}
+
+
 def devices(m, owner, kind):
     return [item for item in m.player(owner)["devices"] if item["kind"] == kind]
 
