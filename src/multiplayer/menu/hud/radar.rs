@@ -39,7 +39,12 @@ pub(super) fn setup(
         && config.level_root().join("minimap.png").is_file();
     let maximum = marker_count(config.mode);
     commands
-        .spawn((canvas(), GlobalZIndex(26), Pickable::IGNORE))
+        .spawn((
+            super::HudLayer,
+            canvas(),
+            GlobalZIndex(26),
+            Pickable::IGNORE,
+        ))
         .with_children(|root| {
             root.spawn(frame()).with_children(|p| {
                 if map_visible {

@@ -27,6 +27,24 @@ const ENEMY: Color = Color::srgb(1., 0.32, 0.15);
 const MUTED: Color = Color::srgb(0.87, 0.93, 0.98);
 
 #[derive(Component)]
+struct HudLayer;
+
+fn overlay_visibility(
+    blocked: Res<super::InputBlocked>,
+    mut layers: Query<&mut Visibility, With<HudLayer>>,
+) {
+    if blocked.is_changed() {
+        for mut layer in &mut layers {
+            *layer = if blocked.0 {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+        }
+    }
+}
+
+#[derive(Component)]
 enum Readout {
     Clock,
     Score,
@@ -40,6 +58,25 @@ enum Readout {
     RewardKey(usize),
     Reward(usize),
     Feed(usize),
+}
+
+#[test]
+fn opening_the_match_menu_hides_both_hud_layers_until_resume() {
+    let mut app = App::new();
+    app.init_resource::<super::InputBlocked>()
+        .add_systems(Update, overlay_visibility);
+    let layers = [0, 1].map(|_| {
+        app.world_mut()
+            .spawn((HudLayer, Visibility::Inherited))
+            .id()
+    });
+    for (blocked, expected) in [(true, Visibility::Hidden), (false, Visibility::Inherited)] {
+        app.world_mut().resource_mut::<super::InputBlocked>().0 = blocked;
+        app.update();
+        for entity in layers {
+            assert_eq!(app.world().get::<Visibility>(entity), Some(&expected));
+        }
+    }
 }
 
 #[derive(Component)]
@@ -91,7 +128,7 @@ enum Feedback {
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Startup, (setup, radar::setup, loading::setup))
-        .add_systems(Update, loading::update)
+        .add_systems(Update, (loading::update, overlay_visibility))
         .add_systems(
             Update,
             (
@@ -118,7 +155,7 @@ fn setup(
     face: Res<MenuFont>,
 ) {
     commands
-        .spawn((canvas(), GlobalZIndex(25), Pickable::IGNORE))
+        .spawn((HudLayer, canvas(), GlobalZIndex(25), Pickable::IGNORE))
         .with_children(|root| {
             root.spawn((
                 Feedback::Damage,
