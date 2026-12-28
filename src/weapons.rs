@@ -224,7 +224,7 @@ fn shell_close_keeps_only_the_latest_switch_or_melee() {
     assert_eq!(melee.signal, WeaponSignal::Melee);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum WeaponAction {
     Ready,
     Equipping {
@@ -251,7 +251,7 @@ pub enum WeaponAction {
         hit: bool,
     },
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ShellPhase {
     Start,
     Loop,
@@ -500,7 +500,7 @@ impl Default for WeaponInventory {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WeaponSignal {
     Prime,
     #[default]
@@ -519,6 +519,40 @@ pub enum WeaponSignal {
     ReloadEnd,
     Melee,
 }
+
+#[test]
+fn network_weapon_actions_preserve_partial_reloads_and_swaps() {
+    for (action, signal) in [
+        (
+            WeaponAction::ShellReload {
+                remaining: 0.125,
+                phase: ShellPhase::Loop,
+                inserted: true,
+            },
+            WeaponSignal::ShellInsert,
+        ),
+        (
+            WeaponAction::Unequipping {
+                remaining: 0.25,
+                duration: 0.75,
+                target: Some(1),
+            },
+            WeaponSignal::Unequip,
+        ),
+        (
+            WeaponAction::Melee {
+                remaining: 0.5,
+                hit: false,
+            },
+            WeaponSignal::Melee,
+        ),
+    ] {
+        let frame = serde_json::to_vec(&(action, signal)).unwrap();
+        let decoded: (WeaponAction, WeaponSignal) = serde_json::from_slice(&frame).unwrap();
+        assert_eq!(decoded, (action, signal));
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WeaponIntent {
     pub suspended: bool,
