@@ -207,8 +207,26 @@ fn alternate_modes_preserve_rifle_ammo_and_track_grenades_separately() {
         assert!(inventory.toggle_staff_mode(&weapons));
         assert_eq!(inventory.active().unwrap().magazine, expected);
         inventory.tick(1., WeaponIntent::default(), &weapons);
+
+        // Dropping the gun in the alternate mode must preserve the rifle,
+        // including a shared select-fire clip but excluding launcher rounds.
+        let reserve = inventory.reserve(&weapons[0]);
+        inventory
+            .set_ammo(&weapons[1], expected - 1, None, 0)
+            .unwrap();
+        let dropped = inventory.ammo_snapshot(&weapons[0]).unwrap();
+        assert_eq!(dropped.weapon.definition, weapons[0].id);
+        assert_eq!(
+            dropped.weapon.magazine,
+            if device == "sf" { 28 } else { 29 }
+        );
+        assert_eq!(dropped.reserve, if device == "sf" { 0 } else { reserve });
+
         assert!(inventory.toggle_staff_mode(&weapons));
-        assert_eq!(inventory.active().unwrap().magazine, 29);
+        assert_eq!(
+            inventory.active().unwrap().magazine,
+            dropped.weapon.magazine
+        );
     }
 }
 

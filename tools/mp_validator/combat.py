@@ -152,23 +152,38 @@ def test_combat(game):
     quiet = command(m, b, .15, fire=True)
     assert quiet["magazine"] < quiet["capacity"] and quiet["status"]["spotted"] == 0., quiet
     m.park()
+    game.select_class(b, kit(primary=initial["weapon"]))
     m.duel(a, b)
     assert m.stats(a)["kills"] == 2
     # Exchange weapons without refilling the dropped magazine or changing the next class.
     dropped, = [d for d in devices(m, b, "Kit") if abs(d["position"][2] - 3.) < .25]
     m.move_to(a, dropped["position"])
     m.step(.5)
+    original = m.player(a)
+    rounds = original["magazine"] + original["reserve"]
     picked = command(m, a, 1.9, interact=True)
     assert picked["weapon"] == "an94_mp" and picked["magazine"] == quiet["magazine"], picked
     assert picked["loadout"]["primary"] == new_class["primary"] and devices(m, a, "Kit")
     suppressed = command(m, a, .1, fire=True)
     assert suppressed["magazine"] < picked["magazine"] and suppressed["status"]["spotted"] == 0.
+
+    # The next spawn owns the discarded MP7. Its partly spent ammunition
+    # should go to reserve without replacing the magazine or filling the pool.
+    m.respawn(b)
+    m.park()
+    discarded, = devices(m, a, "Kit")
+    m.move_to(b, discarded["position"])
+    before = command(m, b, .5)
+    assert before["weapon"] == original["weapon"]
+    after = command(m, b, .2, interact=True)
+    assert after["reserve"] == before["reserve"] + rounds, (rounds, before, after)
+    assert after["magazine"] == before["magazine"] and not devices(m, a, "Kit")
     m.duel(b, a)
     m.respawn(a)
     assert m.player(a)["weapon"] == "mp7_mp"
     return {"ticks": m.ticks, "damage": 100 - wounded["health"], "headshots": m.stats(a)["headshots"],
             "assists": m.stats(ally)["assists"], "respawn_class": fresh["weapon"],
-            "picked_up": picked["weapon"]}
+            "picked_up": picked["weapon"], "recovered_rounds": rounds}
 
 
 def test_scope_reload(game):

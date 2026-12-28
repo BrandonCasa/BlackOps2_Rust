@@ -288,8 +288,8 @@ pub(super) fn drop_supplies(commands: &mut Commands, victim: u32, position: Vec3
 }
 
 fn weapon_drop(soldier: &Soldier, held: &WeaponInventory, position: Vec3) -> Option<Device> {
-    let weapon = held.definition(&soldier.weapons)?;
-    let ammo = held.ammo_snapshot(weapon)?;
+    // The slot holds the physical gun, even while its alternate mode is active.
+    let ammo = held.ammo_snapshot(soldier.weapons.get(held.active_slot())?)?;
     let gun = soldier
         .loadout
         .primary
@@ -342,11 +342,8 @@ fn collect(
             let Some(definition) = gun.definition() else {
                 return false;
             };
-            if inventory
-                .owned()
-                .any(|(_, owned)| owned.definition == definition.id)
-            {
-                return inventory.refill_weapon(&definition);
+            if inventory.owned_ids().any(|id| *id == definition.id) {
+                return inventory.add_reserve(&definition, ammo.rounds()) > 0;
             }
             if inventory.active_slot() >= 2 {
                 return false;
@@ -637,5 +634,56 @@ pub(super) fn deployables(
             }
             commands.entity(entity).despawn();
         }
+    }
+}
+
+#[test]
+fn same_gun_pickup_only_transfers_available_rounds_to_missing_reserve() {
+    use super::{Battle, players::Pawn};
+    use crate::multiplayer::arsenal::Loadout;
+
+    let mut gun = Gun::new("fiveseven_mp");
+    gun.attachments.push("dw".into());
+    let weapon = gun.definition().unwrap();
+    let mut loadout = Loadout::empty();
+    loadout.secondary = Some(gun);
+    let battle = Battle {
+        tuning: default(),
+        headless: true,
+        tick: 0,
+    };
+    let mut pawn = Pawn::new(
+        &battle,
+        0,
+        "Player".into(),
+        0,
+        Vec3::ZERO,
+        0.,
+        loadout,
+        false,
+    );
+    let mut world = World::new();
+    for ((right, left, reserve), space, transferred) in [
+        ((0, 0, 0), 12, 0),
+        ((1, 2, 3), 12, 6),
+        ((0, 2, 0), 1, 1),
+        ((1, 2, 3), 0, 0),
+    ] {
+        let held = &mut pawn.inventory;
+        held.set_ammo(&weapon, right, Some(left), reserve).unwrap();
+        let mut drop = weapon_drop(&pawn.soldier, held, Vec3::ZERO).unwrap();
+        held.set_ammo(&weapon, 4, Some(5), weapon.reserve - space)
+            .unwrap();
+        let taken = collect(
+            &mut world.commands(),
+            &mut drop,
+            &mut pawn.soldier,
+            held,
+            true,
+        );
+        assert_eq!(taken, transferred > 0);
+        assert_eq!(held.reserve(&weapon), weapon.reserve - space + transferred);
+        let active = held.active().unwrap();
+        assert_eq!((active.magazine, active.left_magazine), (4, Some(5)));
     }
 }

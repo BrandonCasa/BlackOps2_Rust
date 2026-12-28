@@ -9,6 +9,12 @@ pub struct AmmoSnapshot {
     pub reserve_capacity: u32,
     pub magazine_capacity: u32,
 }
+impl AmmoSnapshot {
+    pub(crate) fn rounds(&self) -> u32 {
+        self.reserve.saturating_add(self.weapon.loaded_rounds())
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct OwnedWeapon {
     pub definition: WeaponId,
@@ -30,6 +36,10 @@ impl OwnedWeapon {
             shots_since_cycle: 0,
             rechamber_elapsed: None,
         }
+    }
+    fn loaded_rounds(&self) -> u32 {
+        self.magazine
+            .saturating_add(self.left_magazine.unwrap_or(0))
     }
     pub(crate) fn fires_left(&self, id: &WeaponId) -> bool {
         self.left_magazine.is_some() && self.definition != *id
@@ -1170,6 +1180,17 @@ impl WeaponInventory {
         let melee = format!("weapon.staff_{family}_melee_zm");
         definitions.iter().find(|w| w.id.0 == melee)
     }
+    // Select fire shares the parent's magazine. An underbarrel launcher has its own.
+    fn sync_magazine(&self, parent: &mut OwnedWeapon, alternate: &OwnedWeapon) {
+        if self
+            .weapon_ammo
+            .get(&parent.definition)
+            .zip(self.weapon_ammo.get(&alternate.definition))
+            .is_some_and(|(a, b)| a.0 == b.0)
+        {
+            parent.magazine = alternate.magazine;
+        }
+    }
     fn restore_staff_mode(&mut self) {
         if let Some(original) = self.staff_backup.take() {
             let magazine = self.active().expect("equipped revive staff").magazine;
@@ -1183,14 +1204,7 @@ impl WeaponInventory {
         }
         if let Some(mut original) = self.alternate_backup.take() {
             if let Some(alternate) = self.slots[self.active].take() {
-                if self
-                    .weapon_ammo
-                    .get(&original.definition)
-                    .zip(self.weapon_ammo.get(&alternate.definition))
-                    .is_some_and(|(a, b)| a.0 == b.0)
-                {
-                    original.magazine = alternate.magazine;
-                }
+                self.sync_magazine(&mut original, &alternate);
                 self.alternate_ammo
                     .insert(alternate.definition.clone(), alternate);
             }
@@ -1536,7 +1550,16 @@ impl WeaponInventory {
         Ok(weapon)
     }
     pub fn ammo_snapshot(&self, definition: &WeaponDefinition) -> Option<AmmoSnapshot> {
-        let weapon = self.active()?.clone();
+        let active = self.active()?;
+        let weapon = if let Some(parent) = &self.alternate_backup
+            && parent.definition == definition.id
+        {
+            let mut original = parent.clone();
+            self.sync_magazine(&mut original, active);
+            original
+        } else {
+            active.clone()
+        };
         Some(AmmoSnapshot {
             weapon,
             reserve: self.reserve(definition),
@@ -1660,11 +1683,7 @@ impl WeaponInventory {
     pub fn total_ammunition(&self, definition: &WeaponDefinition) -> u32 {
         self.owned()
             .find(|(_, weapon)| weapon.definition == definition.id)
-            .map_or(0, |(_, weapon)| {
-                weapon
-                    .magazine
-                    .saturating_add(weapon.left_magazine.unwrap_or(0))
-            })
+            .map_or(0, |(_, weapon)| weapon.loaded_rounds())
             .saturating_add(self.reserve(definition))
     }
     pub fn last_stand(
