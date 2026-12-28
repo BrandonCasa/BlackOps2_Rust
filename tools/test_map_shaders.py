@@ -100,6 +100,15 @@ class ShaderInputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Expected one colorMap binding"):
             validate({"textures": []}, {"textures": textures, "constants": []})
 
+    def test_resolved_scene_aliases_retain_sampler_and_exclude_mip_override(self):
+        for alias in ("refractMap", "ResolvedPostSun_Sampler_C0_P0"):
+            ps, source, textures = self.texture_inputs(alias, f"{alias} = sampler.resolvedPostSun;")
+            self.assertEqual(textures, ["colorMap", "resolvedPostSun"])
+            self.assertEqual(ps.material_images, {"image_0"})
+            self.assertEqual(ps.sampler_vars["s1"], "image_1_sampler")
+            self.assertIn("@group(2) @binding(2) var image_1: texture_2d<f32>", source)
+            validate({"textures": [{"name": "colorMap"}]}, {"textures": textures, "constants": []})
+
     @staticmethod
     def reflection(dest, source, scale, camera):
         pixel = object.__new__(MapPort)

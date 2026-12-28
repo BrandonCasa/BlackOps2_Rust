@@ -9,6 +9,7 @@ from export_fx_shaders import disassemble
 
 
 RENDERING = Path(__file__).resolve().parents[1] / "src/rendering"
+CODE_IMAGES = {"lightmapSamplerSecondary", "resolvedPostSun"}
 
 
 def source(module, symbol):
@@ -329,7 +330,8 @@ def texture_bindings(ps, technique, layout):
     for register, (name, dimension) in ps.resources.items():
         if not register.startswith("t"):
             continue
-        assignment = re.search(r"\b" + re.escape(name) + r"\s*=\s*material\.(\w+);", technique)
+        assignment = re.search(r"\b" + re.escape(name) + r"\s*=\s*(?:material\.|sampler\.(?=resolvedPostSun;))(\w+);",
+                               technique)
         slot = assignment[1] if assignment else name
         slots.append((slot, register, name, dimension))
     # Binding zero also supplies the albedo for ray hits in the hybrid renderer.
@@ -352,7 +354,7 @@ def texture_bindings(ps, technique, layout):
             else:
                 variable = f"image_{len(textures)}"
                 textures.append(slot)
-                if slot != "lightmapSamplerSecondary":
+                if slot not in CODE_IMAGES:
                     ps.material_images.add(variable)
                     if "specular" in slot.lower():
                         ps.specular_textures.add(variable)
@@ -466,7 +468,7 @@ def module(family, records, technique, model, header):
 
 def validate(material, program):
     for slot in program["textures"]:
-        if slot != "lightmapSamplerSecondary":
+        if slot not in CODE_IMAGES:
             named(material["textures"], slot)
     for group in program["constants"]:
         for constant in group:
@@ -538,11 +540,6 @@ def export(assets, oat, reports, zones):
             slot = "emissive" if material["cameraRegion"].startswith("emissive") else "lit"
             selected = technique_name(family, techset, slot)
             technique = find("techniques", selected + ".tech").read_text()
-            # The ordinary world pass cannot sample its own color target. Use
-            # this family's authored non-refracting pass for those pools.
-            if family.startswith("wpc_cod7water_") and "sampler.resolvedPostSun" in technique:
-                selected = technique_name(family, techset, "unlit")
-                technique = find("techniques", selected + ".tech").read_text()
             records = {}
             for stage, shader in re.findall(r'(vertex|pixel)Shader\s+4.0\s+"([^"]+)"', technique):
                 prefix = "vs" if stage == "vertex" else "ps"
