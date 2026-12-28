@@ -130,6 +130,20 @@ class EntryPoint(unittest.TestCase):
         self.assertNotIn("common_zm.ff", result.stderr)
         self.assertFalse((self.root / "target").exists())
 
+    def test_full_multiplayer_requires_shared_ui_and_streaming_data(self):
+        result = self.invoke("-Map", "mp")
+        self.assertNotEqual(result.returncode, 0)
+        for item in ("mp.ipak", "patch_mp.ipak", "ui_mp.ff", "mp_raid.ff", "mp_takeoff.ff",
+                     "dlc0_load_mp.ff", "dlc4_load_mp.ff", "mp_nuketown_2020.ff"):
+            self.assertIn(item, result.stderr)
+        self.assertFalse((self.root / "target").exists())
+
+    def test_zombies_refresh_still_requires_previously_staged_endpoints(self):
+        result = self.invoke("-Map", "Transit", "-GameplayOnly")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Export tranzit once", result.stderr)
+        self.assertFalse((self.root / "target").exists())
+
     def test_rejects_unrecognized_mp_zone_before_any_export(self):
         result = self.invoke("-Map", "mp_raid,mp_no_such_map")
         self.assertNotEqual(result.returncode, 0)
