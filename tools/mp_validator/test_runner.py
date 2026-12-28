@@ -38,6 +38,17 @@ class GameStopTests(unittest.TestCase):
         self.game.stop()
         self.game.process.terminate.assert_not_called()
 
+    def test_graphical_app_has_time_to_release_device_after_brp_disconnects(self):
+        self.game.call.side_effect = ConnectionResetError()
+        self.game.stop()
+        self.assertGreaterEqual(self.game.process.wait.call_args.kwargs["timeout"], 30)
+        self.game.process.terminate.assert_not_called()
+
+    def test_dedicated_server_keeps_short_shutdown_timeout(self):
+        self.game.args = ["--dedicated", "mp"]
+        self.game.stop()
+        self.game.process.wait.assert_called_once_with(timeout=6)
+
 
 if __name__ == "__main__":
     unittest.main()

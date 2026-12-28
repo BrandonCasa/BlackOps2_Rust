@@ -67,13 +67,19 @@ class Game:
     def stop(self):
         if self.process.poll() is not None:
             return
+        # The renderer may still be releasing GPU resources after BRP has stopped.
+        headless = "--headless" in self.args or "--dedicated" in self.args
         try:
             self.call("quit")
-            self.process.wait(timeout=6)
-        except (OSError, RuntimeError, http.client.HTTPException, subprocess.TimeoutExpired):
+        except (OSError, RuntimeError, http.client.HTTPException):
+            if self.process.poll() is not None:
+                return
+        try:
+            self.process.wait(timeout=6 if headless else 30)
+        except subprocess.TimeoutExpired:
             if self.process.poll() is None:
                 self.process.terminate()
-                self.process.wait(timeout=10)
+                self.process.wait(timeout=30)
 
     def rpc(self, method, params=None):
         code = self.process.poll()
