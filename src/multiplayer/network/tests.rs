@@ -1,0 +1,250 @@
+use super::*;
+use std::{
+    io::Write,
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    thread,
+    time::Instant,
+};
+
+pub(super) fn loopback() -> SocketAddr {
+    (Ipv4Addr::LOCALHOST, 0).into()
+}
+
+pub(super) fn lobby() -> Lobby {
+    Lobby {
+        name: "After work".into(),
+        map: "mp_raid".into(),
+        mode: "tdm".into(),
+        public: false,
+        zombies: false,
+        capacity: 4,
+        bots: 2,
+    }
+}
+
+pub(super) fn wait_until(mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !ready() {
+        assert!(Instant::now() < deadline, "loopback connection timed out");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn connect(server: &mut Server, name: &str, password: &str) -> Client {
+    let mut client =
+        Client::connect(server.local_addr().unwrap(), name.into(), password.into()).unwrap();
+    wait_until(|| {
+        server.poll();
+        client.poll();
+        client.slot().is_some() || client.error().is_some()
+    });
+    client
+}
+
+#[test]
+fn dedicated_authority_routes_each_input_and_replicates_one_snapshot_to_all_peers() {
+    let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
+    let mut a = connect(&mut server, "Alpha", "");
+    let mut b = connect(&mut server, "Beta", "");
+    assert_eq!((a.slot(), b.slot()), (Some(0), Some(1)));
+    assert_eq!(a.lobby(), Some(server.lobby()));
+    assert_eq!(b.lobby(), Some(server.lobby()));
+    assert_eq!(server.players(), 2);
+    assert_eq!(
+        server.drain::<u32>().collect::<Vec<_>>(),
+        [
+            Event::Joined {
+                slot: 0,
+                name: "Alpha".into()
+            },
+            Event::Joined {
+                slot: 1,
+                name: "Beta".into()
+            },
+        ]
+    );
+    assert!(a.send(&3));
+    assert!(b.send(&9));
+    let mut inputs = [0u32; 2];
+    wait_until(|| {
+        server.poll();
+        for event in server.drain::<u32>() {
+            let Event::Input { slot, value } = event else {
+                panic!("unexpected event");
+            };
+            inputs[slot as usize] = value;
+        }
+        inputs == [3, 9]
+    });
+    assert!(server.broadcast(&inputs));
+    for client in [&mut a, &mut b] {
+        wait_until(|| {
+            client.poll();
+            client.snapshot::<[u32; 2]>() == Some(inputs)
+        });
+        assert_eq!(client.snapshot::<[u32; 2]>(), None);
+    }
+}
+
+#[test]
+fn listen_server_reserves_local_slot_and_excludes_wrong_password_and_overflow() {
+    let mut game = lobby();
+    game.capacity = 2;
+    let mut server = Server::bind(loopback(), game, "lan-only".into()).unwrap();
+    server.reserve_host();
+    server.reserve_host();
+    let rejected = connect(&mut server, "Visitor", "wrong");
+    assert_eq!(rejected.error(), Some(Rejection::Password.message()));
+    assert_eq!(rejected.slot(), None);
+    assert_eq!(server.players(), 1);
+    assert!(server.drain::<()>().next().is_none());
+    let guest = connect(&mut server, "Friend", "lan-only");
+    assert_eq!(guest.slot(), Some(1));
+    let full = connect(&mut server, "Late", "lan-only");
+    assert_eq!(full.error(), Some(Rejection::Full.message()));
+    assert_eq!(server.players(), 2);
+    assert_eq!(server.drain::<()>().count(), 1);
+}
+
+#[test]
+fn four_player_zombies_lobby_uses_same_transport_and_capacity_limit() {
+    let mut game = lobby();
+    game.zombies = true;
+    game.mode = "survival".into();
+    game.map = "origins".into();
+    game.bots = 0;
+    let mut server = Server::bind(loopback(), game, String::new()).unwrap();
+    let clients: Vec<_> = (0..4)
+        .map(|id| connect(&mut server, &format!("Guest {id}"), ""))
+        .collect();
+    for (id, client) in clients.iter().enumerate() {
+        assert_eq!(client.slot(), Some(id as u8));
+        assert!(client.lobby().unwrap().zombies);
+    }
+    assert_eq!(server.players(), 4);
+    assert_eq!(
+        connect(&mut server, "Extra", "").error(),
+        Some(Rejection::Full.message())
+    );
+}
+
+#[test]
+fn leaving_frees_slot_and_discards_old_inputs_before_reuse() {
+    let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
+    let mut old = connect(&mut server, "Old", "");
+    assert_eq!(server.drain::<()>().count(), 1);
+    assert!(old.send(&42));
+    drop(old);
+    wait_until(|| {
+        server.poll();
+        server.players() == 0
+    });
+    let new = connect(&mut server, "New", "");
+    assert_eq!(new.slot(), Some(0));
+    assert_eq!(
+        server.drain::<u32>().collect::<Vec<_>>(),
+        [
+            Event::Left { slot: 0 },
+            Event::Joined {
+                slot: 0,
+                name: "New".into()
+            }
+        ]
+    );
+}
+
+#[test]
+fn server_shutdown_clears_session_and_prevents_stale_sends() {
+    let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
+    let mut client = connect(&mut server, "Player", "");
+    assert!(server.broadcast(&1234));
+    drop(server);
+    wait_until(|| {
+        client.poll();
+        client.error().is_some()
+    });
+    assert!(client.lobby().is_none());
+    assert!(client.slot().is_none());
+    assert!(!client.send(&1));
+    assert!(client.snapshot::<u32>().is_none());
+}
+
+#[test]
+fn rejects_invalid_settings_names_and_remote_addresses_before_connecting() {
+    let mut game = lobby();
+    game.map = "../other".into();
+    assert!(Server::bind(loopback(), game, String::new()).is_err());
+    let mut game = lobby();
+    game.capacity = 5;
+    game.zombies = true;
+    assert!(Server::bind(loopback(), game, String::new()).is_err());
+    let mut game = lobby();
+    game.capacity = 1;
+    assert!(Server::bind(loopback(), game, String::new()).is_err());
+    assert!(Server::bind(loopback(), lobby(), "x".repeat(129)).is_err());
+    let addr = (Ipv4Addr::LOCALHOST, DEFAULT_PORT).into();
+    for name in [" ", "bad\nname", &"x".repeat(MAX_NAME + 1)] {
+        assert!(Client::connect(addr, name.into(), String::new()).is_err());
+    }
+    assert!(Client::connect(loopback(), "A".into(), String::new()).is_err());
+}
+
+#[test]
+fn oversized_and_wrong_shape_messages_do_not_disrupt_next_input() {
+    let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
+    let mut client = connect(&mut server, "Player", "");
+    assert_eq!(server.drain::<u32>().count(), 1);
+    assert!(!client.send(&"x".repeat(channel::MAX_INPUT)));
+    assert!(!server.broadcast(&"x".repeat(channel::MAX_SNAPSHOT)));
+    assert!(client.send(&"unexpected"));
+    assert!(client.send(&7u32));
+    wait_until(|| {
+        server.poll();
+        server.drain::<u32>().next() == Some(Event::Input { slot: 0, value: 7 })
+    });
+    assert_eq!(server.players(), 1);
+}
+
+#[test]
+fn a_partial_or_oversized_handshake_does_not_block_another_client() {
+    let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
+    let mut pending = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+    pending.write_all(&[channel::JOIN, 0]).unwrap();
+    server.poll();
+    let guest = connect(&mut server, "Guest", "");
+    assert_eq!(guest.slot(), Some(0));
+    pending.write_all(&[0xff, 0xff, 0xff]).unwrap();
+    server.poll();
+    assert_eq!(server.players(), 1);
+    assert_eq!(server.drain::<()>().count(), 1);
+}
+
+#[test]
+fn bevy_plugin_pumps_connections_in_preupdate() {
+    let server = Server::bind(loopback(), lobby(), String::new()).unwrap();
+    let client =
+        Client::connect(server.local_addr().unwrap(), "Local".into(), String::new()).unwrap();
+    let mut app = App::new();
+    app.insert_resource(server)
+        .insert_resource(client)
+        .add_plugins(NetworkPlugin);
+    wait_until(|| {
+        app.update();
+        app.world().resource::<Client>().slot().is_some()
+    });
+    assert_eq!(app.world().resource::<Server>().players(), 1);
+    assert!(app.world_mut().resource_mut::<Client>().send(&true));
+    wait_until(|| {
+        app.update();
+        app.world_mut()
+            .resource_mut::<Server>()
+            .drain::<bool>()
+            .any(|event| {
+                event
+                    == Event::Input {
+                        slot: 0,
+                        value: true,
+                    }
+            })
+    });
+}
