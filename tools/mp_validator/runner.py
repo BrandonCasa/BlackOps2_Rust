@@ -204,7 +204,7 @@ def main(argv=None):
               "render", "coop_render", "coop_doors"]
     parser.add_argument("--suite", nargs="+", choices=suites)
     parser.add_argument("--arena", action="store_true",
-                        help="Use a generated test floor for combat, arsenal, modes and network")
+                        help="Use a generated test floor for headless multiplayer and survival checks")
     parser.add_argument("--mode", nargs="+")
     parser.add_argument("--map", nargs="+")
     parser.add_argument("--stop-on-failure", action="store_true")
@@ -213,15 +213,16 @@ def main(argv=None):
         parser.error("The gameplay checks require Python assertions. Disable -O and PYTHONOPTIMIZE.")
     if not options.exe.is_file():
         parser.error(f"{options.exe} is missing. Build with cargo build --locked --features dev-tools.")
-    arena_suites = ["combat", "arsenal", "modes", "network"]
+    survival_suites = ("zombies", "coop_doors")
+    arena_suites = ["combat", "arsenal", "modes", "network", *survival_suites]
     selected = options.suite or (arena_suites if options.arena else suites)
     if options.arena and (options.map or not set(selected).issubset(arena_suites)):
-        parser.error("--arena only supports combat, arsenal, modes and network without --map")
+        parser.error(f"--arena supports {', '.join(arena_suites)} without --map")
     options.log_dir.mkdir(parents=True, exist_ok=True)
     arena = None
     if options.arena:
         from arena import build_arena
-        arena = build_arena(options.log_dir, DEFAULT_MAP)
+        arena = build_arena(options.log_dir, DEFAULT_MAP, survival=any(s in selected for s in survival_suites))
         print(f"Using synthetic test arena in {arena}", flush=True)
     start_game = partial(Game, options.exe, asset_root=arena)
     results = {}
@@ -290,8 +291,10 @@ def main(argv=None):
             check(suite, lambda: test_network(start_game, options.log_dir))
         elif suite == "zombies":
             from zombies import test_survival
-            for zone in options.map or ["origins", "tranzit", "dierise", "buried"]:
-                check(f"survival-{zone}", lambda: test_survival(start_game, options.log_dir, zone))
+            zones = ["origins"] if arena else options.map or ["origins", "tranzit", "dierise", "buried"]
+            for zone in zones:
+                label = "survival-arena" if arena else f"survival-{zone}"
+                check(label, lambda: test_survival(start_game, options.log_dir, zone))
         elif suite == "coop_render":
             from network import test_coop_render
             for zone in options.map or ["origins"]:

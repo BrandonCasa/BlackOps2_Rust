@@ -32,11 +32,44 @@ class ArenaTests(unittest.TestCase):
                     self.assertNotIn("arena", result)
                     self.assertNotIn("--asset-root", result["evidence"])
 
+    def test_survival_arena_does_not_report_four_exported_maps(self):
+        args = ["--exe", __file__, "--suite", "zombies"]
+        with TemporaryDirectory() as tmp, patch("zombies.test_survival", return_value={}) as play, redirect_stdout(StringIO()):
+            root = Path(tmp)
+            self.assertEqual(main([*args, "--log-dir", tmp, "--arena"]), 0)
+            results = json.loads((root / "results.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(results), ["survival-arena"])
+            self.assertEqual(play.call_count, 1)
+            self.assertEqual(play.call_args.args[-1], "origins")
+            assets = root / results["survival-arena"]["arena"]
+            self.assertEqual((assets / "collision-bevy.glb").read_bytes()[:4], b"glTF")
+            play.reset_mock()
+            self.assertEqual(main([*args, "--log-dir", tmp]), 0)
+            self.assertEqual([call.args[-1] for call in play.call_args_list],
+                             ["origins", "tranzit", "dierise", "buried"])
+
     def test_arena_cannot_stand_in_for_real_map_coverage(self):
         for args in (["--suite", "maps"], ["--suite", "render"], ["--map", DEFAULT_MAP]):
             with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
                 main(["--exe", __file__, "--arena", *args])
             self.assertEqual(error.exception.code, 2)
+
+
+class SurvivalJoinTests(unittest.TestCase):
+    def test_paused_host_advances_until_a_loaded_survivor_appears(self):
+        from zombies import _join
+
+        server, client, stack = Mock(), Mock(), Mock()
+        stack.enter_context.return_value = client
+        server.state.return_value = {"server": {"addr": "127.0.0.1:1"}}
+        client.state.return_value = {"client": {"slot": 1, "error": None,
+                                                "lobby": {"zombies": True, "capacity": 4}}}
+        loaded = {"players": [{"id": 1, "name": "Alice", "local": True}]}
+        server.step.side_effect = [{"players": []}, loaded]
+        client.wait.return_value = loaded
+        with patch("zombies.time.sleep"):
+            self.assertEqual(_join(server, stack, Mock(), Path("."), "Alice", {}), (client, 1))
+        self.assertEqual(server.step.call_count, 2)
 
 
 class GameStopTests(unittest.TestCase):

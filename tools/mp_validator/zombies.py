@@ -18,7 +18,15 @@ def _join(server, stack, start_game, directory, name, password):
     assert identity["lobby"]["zombies"] and identity["lobby"]["capacity"] == 4
     assert identity["error"] is None
     slot = identity["slot"]
-    server.step(6)
+    # Loading and TCP admission finish separately. A paused host can only
+    # consume the ready message and publish the survivor on a fixed tick.
+    for _ in range(30):
+        roster = server.step(3)["players"]
+        if any(p["id"] == slot and p["name"] == name for p in roster):
+            break
+        time.sleep(.04)
+    else:
+        raise AssertionError(f"Host never spawned {name} in slot {slot}: {roster}")
     roster = client.wait(lambda s: any(p["local"] and p["name"] == name for p in s["players"]), timeout=30)
     assert _survivor(roster, slot)["local"]
     return client, slot

@@ -59,8 +59,9 @@ The [BRP network checks](../tools/mp_validator/README.md) start a dedicated host
 ```powershell
 cargo build --locked --features dev-tools --bin origins
 python tools/mp_validator/runner.py --arena --suite network
+python tools/mp_validator/runner.py --arena --suite zombies coop_doors
 ```
 
-To exercise the same scenarios on Nuketown, export `mp_nuketown_2020` with at least the gameplay-only option and omit `--arena`.
+The multiplayer checks cover discovery, admission, reconnects and replacing bots. To run them on Nuketown, export `mp_nuketown_2020` with at least the gameplay-only option and omit `--arena`.
 
-With Origins exported, use `python tools/mp_validator/runner.py --suite zombies coop_doors --map origins` to exercise co-op controls, revives, shared door purchases, late joins and fresh sessions. On a machine with graphics support, `python tools/mp_validator/runner.py --suite coop_render --map origins` captures the joining player's view of a teammate and a live walker.
+The co-op checks cover controls, revives, shared door purchases, late joins and fresh sessions. To use an exported Origins map, replace `--arena` with `--map origins`. On a machine with graphics support, `python tools/mp_validator/runner.py --suite coop_render --map origins` captures the joining player's view of a teammate and a live walker.
