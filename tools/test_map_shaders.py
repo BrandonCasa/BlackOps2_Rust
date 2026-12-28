@@ -32,6 +32,11 @@ class TextureInstructions(unittest.TestCase):
         self.assertIn("textureSampleGrad(probe, probe_sampler", grad)
         self.assertIn("((r2).xyzw).xy, ((r3).xyzw).xy", grad)
 
+    def test_reflection_probe_bias_remains_relative_to_implicit_lod(self):
+        bias = self.translate("sample_b", ", l(-3)")
+        self.assertIn("textureSampleBias(probe, probe_sampler, ((r1).xyzx).xyz", bias)
+        self.assertIn("-3", bias)
+
 
 class ShaderInputs(unittest.TestCase):
     def test_source_vertex_inputs_preserve_zombie_layer_layouts(self):
@@ -159,6 +164,13 @@ class ShaderInputs(unittest.TestCase):
             self.assertEqual(ps.sampler_vars["s1"], "image_1_sampler")
             self.assertIn("@group(2) @binding(2) var image_1: texture_2d<f32>", source)
             validate({"textures": [{"name": "colorMap"}]}, {"textures": textures, "constants": []})
+
+    def test_soft_depth_reads_use_the_separate_effect_group(self):
+        ps, source, textures = self.texture_inputs("floatZSampler", "")
+        self.assertEqual(textures, ["colorMap"])
+        self.assertEqual(ps.texture_vars["t1"], "float_z")
+        self.assertIn("@group(3) @binding(0) var<uniform> frame: NativeFxFrame", source)
+        self.assertIn("@group(3) @binding(1) var float_z: texture_2d<f32>", source)
 
     @staticmethod
     def reflection(dest, source, scale, camera):
