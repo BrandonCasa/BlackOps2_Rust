@@ -18,7 +18,7 @@ const START: Vec2 = Vec2::new(55., 46.);
 const EDGE: f32 = 160.;
 
 #[derive(Component)]
-enum Marker {
+pub(super) enum Marker {
     Player(usize),
     Objective(usize),
     Waypoint(usize),

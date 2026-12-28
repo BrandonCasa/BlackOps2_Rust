@@ -148,7 +148,12 @@ fn private_match_uses_the_selected_map_rules_and_bots() {
         panic!()
     };
     assert!(config.host.unwrap().public);
-    for file in ["match.json", "world.json", "collision.bin"] {
+    fs::remove_file(level.join("collision.bin")).unwrap();
+    assert!(
+        menu.run_command(MenuCommand::Select, &mut ControlSettings::default())
+            .is_err()
+    );
+    for file in ["match.json", "world.json"] {
         fs::remove_file(level.join(file)).unwrap();
     }
     fs::remove_dir(level).unwrap();

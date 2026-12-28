@@ -20,7 +20,7 @@ const LEFT: f32 = 84.;
 const WIDTH: f32 = 486.;
 
 #[derive(Component)]
-struct MenuRoot;
+pub(super) struct MenuRoot;
 
 pub(super) fn install(app: &mut App) {
     let face = app
@@ -474,6 +474,12 @@ impl Screen<'_> {
             Color::WHITE,
             rect(646., 493., 500., 41.),
         );
+        let installed = super::lobby::exported(&self.menu.lobby.root.join("levels").join(level.id));
+        let subtitle = if installed {
+            &subtitle[..]
+        } else {
+            "EXPORT REQUIRED"
+        };
         self.text(
             parent,
             format!("{}    /    {subtitle}", mode.title().to_uppercase()),

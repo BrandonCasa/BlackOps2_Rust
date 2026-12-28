@@ -9,7 +9,7 @@ use crate::{
 use bevy::prelude::*;
 
 #[derive(Component)]
-struct Scoreboard;
+pub(super) struct Scoreboard;
 
 #[derive(PartialEq)]
 struct Line {

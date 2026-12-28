@@ -6,7 +6,7 @@ use super::{
 use bevy::prelude::*;
 use std::{
     net::{IpAddr, SocketAddr},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,11 +88,17 @@ pub(super) struct LobbyState {
     listings: Vec<Listing>,
 }
 
+pub(super) fn exported(level: &Path) -> bool {
+    ["match.json", "world.json", "collision.bin"]
+        .iter()
+        .all(|file| level.join(file).is_file())
+}
+
 impl LobbyState {
     pub fn new(root: PathBuf) -> Self {
         let map = maps()
             .iter()
-            .position(|m| root.join("levels").join(m.id).join("match.json").is_file())
+            .position(|m| exported(&root.join("levels").join(m.id)))
             .unwrap_or(0);
         let zombie = MapId::ALL
             .into_iter()
@@ -567,9 +573,7 @@ impl Menu {
             Start => {
                 let mut config = self.config();
                 config.validate()?;
-                if !config.level_root().join("match.json").is_file()
-                    || !config.level_root().join("world.json").is_file()
-                {
+                if !exported(&config.level_root()) {
                     return Err(format!(
                         "Export {} with tools/export_assets.ps1 before playing.",
                         config.map
