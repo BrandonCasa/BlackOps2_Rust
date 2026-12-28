@@ -238,6 +238,10 @@ impl AnimatedModel {
     }
 }
 
+/// A placed model can use its own transform without an intermediate GLTF rig.
+#[derive(Component)]
+pub(crate) struct NativePlacement;
+
 #[derive(Component)]
 pub(crate) struct AnimatedModelInstance {
     pub model: Handle<AnimatedModel>,
@@ -351,7 +355,10 @@ fn select_lods(
 
 fn bind_native_bones<F: QueryFilter>(
     mut commands: Commands,
-    instances: Query<(Entity, &AnimatedModelInstance), (Without<NativeBoneBinding>, F)>,
+    instances: Query<
+        (Entity, &AnimatedModelInstance, Has<NativePlacement>),
+        (Without<NativeBoneBinding>, F),
+    >,
     models: Res<Assets<AnimatedModel>>,
     inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
     children: Query<&Children>,
@@ -359,7 +366,7 @@ fn bind_native_bones<F: QueryFilter>(
     meshes: Query<(), With<Mesh3d>>,
     names: Query<&Name>,
 ) {
-    for (entity, instance) in &instances {
+    for (entity, instance, placed) in &instances {
         let Some(model) = models.get(&instance.model) else {
             continue;
         };
@@ -373,16 +380,21 @@ fn bind_native_bones<F: QueryFilter>(
             .find_map(|e| skins.get(e).ok().map(|skin| (e, skin)));
         let Some((mesh, skin)) = skinned else {
             assert!(
-                model.definition.lods[lod]
-                    .surfaces
-                    .iter()
-                    .all(|surface| surface.blend_vertex_counts == [0; 4]),
+                placed
+                    || model.definition.lods[lod]
+                        .surfaces
+                        .iter()
+                        .all(|surface| surface.blend_vertex_counts == [0; 4]),
                 "blended native model must retain its Bevy skin"
             );
-            let mesh = children
-                .iter_descendants(entity)
-                .find(|&e| meshes.contains(e))
-                .expect("native model instance must retain its Bevy mesh");
+            let mesh = if placed {
+                entity
+            } else {
+                children
+                    .iter_descendants(entity)
+                    .find(|&e| meshes.contains(e))
+                    .expect("native model instance must retain its Bevy mesh")
+            };
             commands.entity(entity).insert((
                 NativeBoneBinding {
                     mesh,
@@ -622,9 +634,12 @@ fn load_native_instance(
     children: Query<&Children>,
     meshes: Query<(), With<Mesh3d>>,
     server: Res<AssetServer>,
-    definition: Res<crate::assets::GameDefinition>,
+    definition: Option<Res<crate::assets::GameDefinition>>,
     mut commands: Commands,
 ) {
+    let Some(definition) = definition else {
+        return;
+    };
     let Ok(root) = roots.get(event.entity) else {
         return;
     };
@@ -959,7 +974,10 @@ fn rigid_scene_models_retain_their_authored_mesh_and_identity_palette() {
             bone_names: vec!["root".into()],
             root_bone_count: 1,
             lod_ramp_type: 0,
-            lods: vec![ModelLod { dist: 250., surfaces: Vec::new() }],
+            lods: vec![ModelLod {
+                dist: 250.,
+                surfaces: Vec::new(),
+            }],
             vertices_file: String::new(),
             indices_file: String::new(),
             blends_file: String::new(),
@@ -972,9 +990,17 @@ fn rigid_scene_models_retain_their_authored_mesh_and_identity_palette() {
         materials: default(),
     });
     world.insert_resource(assets);
-    let root = world.spawn(AnimatedModelInstance { model, lod: Some(0) }).id();
+    let root = world
+        .spawn(AnimatedModelInstance {
+            model,
+            lod: Some(0),
+        })
+        .id();
     let mesh = world.spawn((ChildOf(root), Mesh3d::default())).id();
     world.run_system_once(bind_native_bones::<()>).unwrap();
     assert_eq!(world.get::<NativeBoneBinding>(root).unwrap().mesh, mesh);
-    assert_eq!(world.get::<NativeSkinPalette>(root).unwrap().0, [Mat4::IDENTITY]);
+    assert_eq!(
+        world.get::<NativeSkinPalette>(root).unwrap().0,
+        [Mat4::IDENTITY]
+    );
 }

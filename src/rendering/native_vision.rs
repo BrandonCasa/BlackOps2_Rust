@@ -194,10 +194,34 @@ impl Plugin for NativeVisionPlugin {
                 PostUpdate,
                 update_vision
                     .after(super::source_camera_constants)
-                    .run_if(resource_exists::<NativeVision>),
+                    .run_if(resource_exists::<NativeVision>)
+                    .run_if(resource_exists::<MapId>),
             );
     }
 }
+#[cfg(not(feature = "renzora"))]
+pub(crate) fn multiplayer(
+    server: &AssetServer,
+    source: &str,
+    lut: String,
+) -> Result<NativeVision, String> {
+    let controls = NativeFilmControls::parse_source(source).map_err(|err| err.to_string())?;
+    let image = server
+        .load_builder()
+        .with_settings(|settings: &mut ImageLoaderSettings| {
+            settings.is_srgb = false;
+        })
+        .load(lut);
+    Ok(NativeVision::new(
+        VisionSources(vec![controls]),
+        0,
+        SessionId::default(),
+        image,
+        None,
+        None,
+    ))
+}
+
 fn load_vision(
     mut commands: Commands,
     options: Res<LaunchOptions>,
@@ -377,13 +401,18 @@ fn zombie_vision_keeps_district_and_power_selection() {
     let mut power = Power::default();
     for (on, off) in [(false, 0), (true, 1)] {
         power.on = on;
-        for (id, district, duration) in [(0, 0, 2000), (12, 12, 2000), (501, 1, 5000), (508, 8, 8000)] {
+        for (id, district, duration) in
+            [(0, 0, 2000), (12, 12, 2000), (501, 1, 5000), (508, 8, 8000)]
+        {
             assert_eq!(
                 selection(MapId::TranZit, None, Some(&power), id),
                 (district * 2 + off, duration),
             );
         }
-        assert_eq!(selection(MapId::DieRise, None, Some(&power), 0), (off, 2000));
+        assert_eq!(
+            selection(MapId::DieRise, None, Some(&power), 0),
+            (off, 2000)
+        );
         assert_eq!(selection(MapId::Buried, None, Some(&power), 0), (0, 2000));
     }
 }

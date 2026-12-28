@@ -16,7 +16,7 @@ struct Binding {
     specular: bool,
 }
 
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub(crate) struct PackMaterials {
     materials: std::collections::HashMap<String, Material>,
     overrides: std::collections::HashMap<String, Binding>,

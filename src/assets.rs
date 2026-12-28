@@ -143,7 +143,7 @@ pub(crate) fn world_collision_layers(contents: u32) -> CollisionLayers {
     CollisionLayers::new(membership, LayerMask::ALL)
 }
 // The exporter's riotshield and slush entries shift the T6 player and tallgrass IDs.
-fn native_surface_type(surface: usize) -> Result<u32, String> {
+pub(crate) fn native_surface_type(surface: usize) -> Result<u32, String> {
     match surface {
         0..=28 => Ok(surface as u32),
         29 => Ok(31),
@@ -154,7 +154,24 @@ fn native_surface_type(surface: usize) -> Result<u32, String> {
     }
 }
 
-fn world_surface_colliders(
+fn collision_bits(value: &serde_json::Value) -> Option<u32> {
+    value
+        .as_u64()
+        .and_then(|bits| u32::try_from(bits).ok())
+        .or_else(|| u32::from_str_radix(value.as_str()?.trim_start_matches("0x"), 16).ok())
+}
+
+pub(crate) fn collision_contents(metadata: &serde_json::Value) -> Option<u32> {
+    collision_bits(&metadata["contents"]).or_else(|| (metadata["group"] == "soup").then_some(1))
+}
+
+pub(crate) fn collision_flags(metadata: &serde_json::Value) -> Option<u32> {
+    metadata
+        .get("surface_flags")
+        .map_or(Some(0), collision_bits)
+}
+
+pub(crate) fn world_surface_colliders(
     mesh: &Mesh,
     game: &GameDefinition,
     contents: u32,
@@ -349,15 +366,93 @@ pub(crate) fn install_preview(app: &mut App) {
 }
 
 #[derive(Resource)]
-struct DefinitionTask(
-    bevy::tasks::Task<(
-        GameDefinition,
-        crate::rendering::models::LoadedModels,
-        crate::rendering::fog::WorldFogDefinition,
-        crate::rendering::world::LoadedWorld,
-        crate::rendering::model_lighting::ModelLightingSource,
-    )>,
-);
+struct DefinitionTask(bevy::tasks::Task<(GameDefinition, WorldGraphics)>);
+
+pub(crate) struct WorldGraphics {
+    models: crate::rendering::models::LoadedModels,
+    fog: crate::rendering::fog::WorldFogDefinition,
+    draws: crate::rendering::world::LoadedWorld,
+    lighting: crate::rendering::model_lighting::ModelLightingSource,
+}
+
+impl WorldGraphics {
+    pub(crate) fn load(root: &std::path::Path, file: &str, zone: &str) -> Self {
+        let metadata: WorldMetadata = crate::origins::read(&root.join(file));
+        assert_eq!(
+            metadata.zone,
+            zone,
+            "World and gameplay exports disagree at {}",
+            root.display()
+        );
+        metadata.fog.validate();
+        let coefficient_path = root.join(&metadata.light_grid.coefficients_file);
+        let coefficient_bytes = std::fs::read(&coefficient_path).unwrap_or_else(|error| {
+            panic!(
+                "Read original model lighting {}: {error}",
+                coefficient_path.display()
+            )
+        });
+        assert_eq!(
+            coefficient_bytes.len(),
+            metadata.light_grid.coeff_count * 54,
+            "Original model-lighting coefficient count"
+        );
+        let lighting = crate::rendering::model_lighting::ModelLightingSource {
+            coefficients: std::sync::Arc::new(
+                crate::rendering::lighting::LightingCoefficients::from_bytes(&coefficient_bytes),
+            ),
+            grid: std::sync::Arc::new(metadata.light_grid.load(root)),
+        };
+        let models = metadata
+            .models
+            .load(root, metadata.draws.reflection_probes());
+        Self {
+            models,
+            fog: metadata.fog,
+            draws: metadata.draws.load(root),
+            lighting,
+        }
+    }
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct WorldAssets<'w> {
+    pub(crate) server: Res<'w, AssetServer>,
+    geometries: ResMut<'w, Assets<crate::rendering::native::NativeWorldGeometry>>,
+    materials: ResMut<'w, Assets<crate::rendering::native::NativeWorldMaterial>>,
+    model_materials: ResMut<'w, Assets<crate::rendering::native_model::NativeModelMaterial>>,
+    model_vertex_lighting: ResMut<'w, Assets<crate::rendering::native_model::ModelVertexLighting>>,
+    water_materials: ResMut<'w, Assets<crate::rendering::native_water::NativeWaterMaterial>>,
+}
+
+impl WorldAssets<'_> {
+    pub(crate) fn spawn(
+        &mut self,
+        commands: &mut Commands,
+        graphics: WorldGraphics,
+        environment: &crate::environment::EnvironmentDefinition,
+    ) {
+        let sun = graphics.fog.initial_sun_light();
+        commands.insert_resource(graphics.fog);
+        commands.insert_resource(graphics.lighting);
+        graphics.draws.spawn(
+            commands,
+            &self.server,
+            &mut self.geometries,
+            &mut self.materials,
+            &mut self.water_materials,
+            &sun,
+            environment,
+        );
+        graphics.models.spawn(
+            commands,
+            &self.server,
+            &mut self.geometries,
+            &mut self.model_materials,
+            &mut self.model_vertex_lighting,
+        );
+    }
+}
 
 /// Drop map-owned buffers and in-flight work even when the next tab is empty.
 pub(crate) fn release_world(commands: &mut Commands) {
@@ -395,42 +490,9 @@ pub(crate) fn begin_load(
     let task = bevy::tasks::IoTaskPool::get().spawn(async move {
         info!("Zombies asset root: {}", root.display());
         let definition = GameDefinition::load_from_root(&root);
-        let metadata: WorldMetadata = crate::origins::read(&root.join(&definition.world_metadata));
-        assert_eq!(
-            metadata.zone,
-            definition.map.zone(),
-            "World and gameplay exports disagree at {}",
-            root.display()
-        );
-        metadata.fog.validate();
-        let coefficient_path = root.join(&metadata.light_grid.coefficients_file);
-        let coefficient_bytes = std::fs::read(&coefficient_path).unwrap_or_else(|error| {
-            panic!(
-                "Read original model lighting {}: {error}",
-                coefficient_path.display()
-            )
-        });
-        assert_eq!(
-            coefficient_bytes.len(),
-            metadata.light_grid.coeff_count * 54,
-            "Original model-lighting coefficient count"
-        );
-        let lighting = crate::rendering::model_lighting::ModelLightingSource {
-            coefficients: std::sync::Arc::new(
-                crate::rendering::lighting::LightingCoefficients::from_bytes(&coefficient_bytes),
-            ),
-            grid: std::sync::Arc::new(metadata.light_grid.load(&root)),
-        };
-        let models = metadata
-            .models
-            .load(&root, metadata.draws.reflection_probes());
-        (
-            definition,
-            models,
-            metadata.fog,
-            metadata.draws.load(&root),
-            lighting,
-        )
+        let graphics =
+            WorldGraphics::load(&root, &definition.world_metadata, definition.map.zone());
+        (definition, graphics)
     });
     commands.insert_resource(DefinitionTask(task));
 }
@@ -438,12 +500,7 @@ pub(crate) fn begin_load(
 fn poll_definition(
     mut commands: Commands,
     pending: Option<ResMut<DefinitionTask>>,
-    server: Res<AssetServer>,
-    mut geometries: ResMut<Assets<crate::rendering::native::NativeWorldGeometry>>,
-    mut materials: ResMut<Assets<crate::rendering::native::NativeWorldMaterial>>,
-    mut model_materials: ResMut<Assets<crate::rendering::native_model::NativeModelMaterial>>,
-    mut model_vertex_lighting: ResMut<Assets<crate::rendering::native_model::ModelVertexLighting>>,
-    mut water_materials: ResMut<Assets<crate::rendering::native_water::NativeWaterMaterial>>,
+    mut assets: WorldAssets,
 ) {
     let Some(mut pending) = pending else {
         return;
@@ -452,27 +509,9 @@ fn poll_definition(
         return;
     };
     commands.remove_resource::<DefinitionTask>();
-    let (definition, models, fog, draws, lighting) = definition;
-    let sun = fog.initial_sun_light();
-    commands.insert_resource(fog);
-    commands.insert_resource(lighting);
-    draws.spawn(
-        &mut commands,
-        &server,
-        &mut geometries,
-        &mut materials,
-        &mut water_materials,
-        &sun,
-        &definition,
-    );
-    spawn_collision(&mut commands, &server, &definition);
-    models.spawn(
-        &mut commands,
-        &server,
-        &mut geometries,
-        &mut model_materials,
-        &mut model_vertex_lighting,
-    );
+    let (definition, graphics) = definition;
+    assets.spawn(&mut commands, graphics, &definition.environment);
+    spawn_collision(&mut commands, &assets.server, &definition);
     commands.insert_resource(definition);
 }
 
@@ -546,15 +585,7 @@ fn scene_ready(
         if metadata.get("part").is_some() {
             continue;
         }
-        let contents = metadata["contents"]
-            .as_str()
-            .and_then(|bits| u32::from_str_radix(bits.trim_start_matches("0x"), 16).ok())
-            .or_else(|| {
-                metadata["contents"]
-                    .as_u64()
-                    .and_then(|bits| u32::try_from(bits).ok())
-            })
-            .or_else(|| (metadata["group"] == "soup").then_some(1));
+        let contents = collision_contents(&metadata);
         let Some(contents) = contents else {
             panic!(
                 "Collision group {:?} has no source contents",
@@ -571,25 +602,12 @@ fn scene_ready(
                 panic!("Collision mesh {:?}: {error}", mesh.0.path());
             }
         };
-        let source_flags = match metadata.get("surface_flags") {
-            None => 0,
-            Some(value) => match value
-                .as_u64()
-                .and_then(|bits| u32::try_from(bits).ok())
-                .or_else(|| {
-                    value.as_str().and_then(|bits| {
-                        u32::from_str_radix(bits.trim_start_matches("0x"), 16).ok()
-                    })
-                }) {
-                Some(bits) => bits,
-                None => {
-                    panic!(
-                        "Collision mesh {:?} has invalid exported surface_flags",
-                        mesh.0.path()
-                    );
-                }
-            },
-        };
+        let source_flags = collision_flags(&metadata).unwrap_or_else(|| {
+            panic!(
+                "Collision mesh {:?} has invalid exported surface_flags",
+                mesh.0.path()
+            );
+        });
         if let Some(error) = groups
             .iter()
             .find_map(|((surface, _), _)| native_surface_type(*surface).err())
@@ -714,6 +732,21 @@ mod tests {
     }
 
     #[test]
+    fn collision_metadata_accepts_numeric_hex_and_terrain_groups() {
+        for contents in [serde_json::json!("0x00000001"), serde_json::json!(1)] {
+            let value = serde_json::json!({"contents": contents, "surface_flags": "0x100404"});
+            assert_eq!(collision_contents(&value), Some(1));
+            assert_eq!(collision_flags(&value), Some(0x100404));
+        }
+        let soup = serde_json::json!({"group":"soup"});
+        assert_eq!(collision_contents(&soup), Some(1));
+        assert_eq!(collision_flags(&soup), Some(0));
+        let bad = serde_json::json!({"contents": -1, "surface_flags": "bad value"});
+        assert_eq!(collision_contents(&bad), None);
+        assert_eq!(collision_flags(&bad), None);
+    }
+
+    #[test]
     fn source_axes_and_units_match_physics() {
         let frame = crate::rendering::world::source_frame();
         for (source, axis) in [
@@ -739,12 +772,14 @@ fn load_each_zombie_world_with_its_own_lighting_and_brushes() {
     app.add_plugins(MinimalPlugins);
     for map in MapId::ALL {
         let world = app.world_mut();
-        world.insert_resource(LaunchOptions { asset_root: map.root(&library) });
+        world.insert_resource(LaunchOptions {
+            asset_root: map.root(&library),
+        });
         world.run_system_once(begin_load).unwrap();
         let task = world.remove_resource::<DefinitionTask>().unwrap();
-        let (definition, _, fog, _, _) = bevy::tasks::block_on(task.0);
+        let (definition, graphics) = bevy::tasks::block_on(task.0);
         assert_eq!(definition.map, map);
         assert!(!definition.environment.brush_entities.is_empty());
-        fog.validate();
+        graphics.fog.validate();
     }
 }

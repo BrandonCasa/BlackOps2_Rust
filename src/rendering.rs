@@ -25,7 +25,7 @@ pub(crate) mod native_model;
 pub(crate) mod native_rangefinder_ui;
 pub(crate) mod native_sky;
 pub(crate) mod native_sonar;
-mod native_vision;
+pub(crate) mod native_vision;
 pub(crate) mod native_water;
 pub(crate) mod native_weapon_view;
 #[cfg(feature = "renzora")]
@@ -361,7 +361,7 @@ fn source_camera_constants(
         With<GameCamera>,
     >,
 ) {
-    let (Some(world), Some(clock), Some(map)) = (world, clock, map) else {
+    let (Some(world), Some(clock)) = (world, clock) else {
         return;
     };
     // Native eye-relative inches to Bevy Y-up metres.
@@ -371,8 +371,8 @@ fn source_camera_constants(
     if world.is_added() {
         *triggered_bank = FogBank::default();
     }
-    let bank = match *map {
-        crate::maps::MapId::Origins => {
+    let bank = match map.as_deref() {
+        Some(crate::maps::MapId::Origins) => {
             let weather = weather.expect("Origins weather");
             sun.diffuse_color = weather.sun_diffuse();
             match weather.vision {
@@ -381,10 +381,10 @@ fn source_camera_constants(
                 crate::environment::weather::WeatherKind::Snow => 4,
             }
         }
-        crate::maps::MapId::TranZit => {
+        Some(crate::maps::MapId::TranZit) => {
             triggered_bank.update(powered, on_bus.is_some_and(|bus| bus.0), 8, 5)
         }
-        crate::maps::MapId::Buried => {
+        Some(crate::maps::MapId::Buried) => {
             let stink = buried.is_some_and(|vision| vision.stink > 0.);
             triggered_bank.update(powered, stink, 2, 2)
         }

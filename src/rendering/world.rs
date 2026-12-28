@@ -369,7 +369,7 @@ impl LoadedWorld {
         materials: &mut Assets<NativeWorldMaterial>,
         water_materials: &mut Assets<NativeWaterMaterial>,
         sun: &SunLightDefinition,
-        game: &crate::assets::GameDefinition,
+        environment: &crate::environment::EnvironmentDefinition,
     ) {
         let world = self.definition;
         let lightmaps: Vec<_> = world
@@ -526,7 +526,7 @@ impl LoadedWorld {
         let geometry = geometries.add(self.geometry);
         let frame = Transform::from_matrix(source_frame());
         let mut brush_owners = BTreeMap::new();
-        for source in &game.environment.brush_entities {
+        for source in &environment.brush_entities {
             if source
                 .initial_state
                 .as_ref()
@@ -551,7 +551,7 @@ impl LoadedWorld {
                 owner,
                 source,
                 source.visual_meshes,
-                game.environment
+                environment
                     .ownership
                     .iter()
                     .find(|item| item.id == source.id),
@@ -571,8 +571,7 @@ impl LoadedWorld {
                 root
             } else {
                 let part = format!("*{index}");
-                if game
-                    .environment
+                if environment
                     .brush_entities
                     .iter()
                     .find(|source| source.source.get("model") == Some(&part))

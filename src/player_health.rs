@@ -125,7 +125,7 @@ impl Plugin for PlayerHealthPlugin {
             .init_resource::<HealthEvidence>()
             .add_systems(
                 FixedUpdate,
-                (feedback, regenerate, terminal)
+                (feedback, regenerate::<Player>, terminal)
                     .chain()
                     .in_set(GameStep::PlayerLife)
                     .in_set(HealthUpdate)
@@ -152,10 +152,10 @@ fn feedback(
         }
     }
 }
-fn regenerate(
+pub(crate) fn regenerate<P: Component>(
     time: Res<Time<Fixed>>,
     definition: Res<GameDefinition>,
-    mut players: Query<(Entity, &mut Vitality, &mut Recovery), With<Player>>,
+    mut players: Query<(Entity, &mut Vitality, &mut Recovery), With<P>>,
     mut evidence: ResMut<HealthEvidence>,
 ) {
     let profile = &definition.player_health;
@@ -239,7 +239,7 @@ fn regeneration_respects_regular_and_critical_delay_boundaries_at_60_hz() {
     app.insert_resource(time)
         .insert_resource(game)
         .init_resource::<HealthEvidence>()
-        .add_systems(Update, regenerate);
+        .add_systems(Update, regenerate::<Player>);
     for (current, first_tick, healed) in [(50, 144, 100), (20, 303, 30)] {
         let mut recovery = Recovery::default();
         recovery.hit(
@@ -306,7 +306,7 @@ fn regeneration_leaves_downed_players_in_last_stand() {
     app.insert_resource(time)
         .insert_resource(game)
         .init_resource::<HealthEvidence>()
-        .add_systems(Update, regenerate);
+        .add_systems(Update, regenerate::<Player>);
     let mut health =
         Vitality::human(100, 100, 1, PlayerLethalPolicy::DownWithEligibleTeammate).unwrap();
     health.apply(ResolvedDamage::new(100).unwrap()).unwrap();
