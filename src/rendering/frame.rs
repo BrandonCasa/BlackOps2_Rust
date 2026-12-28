@@ -78,7 +78,7 @@ pub struct NativeDepthImage {
 }
 
 #[derive(Component)]
-pub(super) struct RefractiveCamera;
+pub(crate) struct RefractiveCamera;
 
 #[derive(Component)]
 pub struct NativeSceneImage(pub(crate) Handle<Image>);
