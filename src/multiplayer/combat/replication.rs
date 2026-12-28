@@ -71,11 +71,9 @@ pub(super) fn send_commands(
 }
 
 pub(super) fn receive_commands(
-    mut commands: Commands,
     time: Res<Time<Fixed>>,
     server: Option<ResMut<Server>>,
     mut peers: ResMut<Peers>,
-    mut rules: ResMut<MatchRules>,
     mut actors: Query<(&mut CommandsForTick, &mut Selection)>,
 ) {
     let Some(mut server) = server else { return };
@@ -85,13 +83,12 @@ pub(super) fn receive_commands(
                 peers.slots[slot as usize] = Some(Peer { name, ..default() });
             }
             Event::Left { slot } => {
-                if let Some(peer) = peers.slots[slot as usize].take()
-                    && let Some(entity) = peer.entity
+                if peers.slots[slot as usize]
+                    .take()
+                    .is_some_and(|p| p.entity.is_some())
                 {
-                    commands.entity(entity).despawn();
-                    rules.remove_player(slot as u32);
+                    peers.changed = true;
                 }
-                peers.changed = true;
             }
             Event::Input { slot, value } => {
                 let Some(peer) = peers.slots[slot as usize].as_mut() else {
@@ -485,7 +482,7 @@ pub(super) fn receive_frame(
                 if local {
                     entity.insert(LocalPlayer);
                 }
-                if actor.id >= 128 {
+                if actor.id >= players::FIRST_BOT {
                     entity.insert(Bot::default());
                 }
             }

@@ -26,7 +26,7 @@ pub struct KillFeed(pub Vec<Elimination>);
 pub(super) struct Wounds {
     alive_seconds: f32,
     healing: f32,
-    attackers: Vec<(u32, u32)>,
+    pub attackers: Vec<(u32, u32)>,
 }
 
 #[derive(Clone, Copy)]

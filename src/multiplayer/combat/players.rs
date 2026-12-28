@@ -1,8 +1,8 @@
 use super::{
-    Battle, CommandsForTick, Control, LocalPlayer, Soldier,
+    Battle, CommandsForTick, Control, KillFeed, LocalPlayer, Soldier,
     bots::Bot,
     damage::Wounds,
-    equipment::{Device, Item, Throw},
+    equipment::{Device, Item, Projectile, Throw},
     health,
     replication::Peers,
 };
@@ -25,7 +25,7 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-const FIRST_BOT: u32 = 128;
+pub(super) const FIRST_BOT: u32 = 128;
 
 #[derive(Component, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -469,6 +469,10 @@ pub(super) fn roster(
     mut peers: ResMut<Peers>,
     mut rules: ResMut<MatchRules>,
     players: Query<(Entity, &Soldier, &Player, &Transform, &Vitality)>,
+    devices: Query<(Entity, &Device)>,
+    shots: Query<(Entity, &Projectile)>,
+    mut wounds: Query<&mut Wounds>,
+    mut feed: ResMut<KillFeed>,
 ) {
     if (battle.tick != 1 && !peers.changed) || rules.phase == Phase::Finished {
         return;
@@ -490,14 +494,23 @@ pub(super) fn roster(
     let mut occupied = Occupants::default();
     let mut existing_bots = 0;
     for (entity, soldier, player, transform, life) in &players {
-        if soldier.id >= FIRST_BOT {
-            if soldier.id >= FIRST_BOT + bot_count as u32 {
-                rules.remove_player(soldier.id);
-                commands.entity(entity).despawn();
-                continue;
-            }
-            existing_bots += 1;
+        let bot = soldier.id >= FIRST_BOT;
+        let departing = if bot {
+            soldier.id >= FIRST_BOT + u32::from(bot_count)
+        } else {
+            config.host.is_some()
+                && (battle.headless || soldier.id != 0)
+                && peers.slots[soldier.id as usize]
+                    .as_ref()
+                    .and_then(|p| p.entity)
+                    != Some(entity)
+        };
+        if departing {
+            rules.remove_player(soldier.id);
+            commands.entity(entity).despawn();
+            continue;
         }
+        existing_bots += u8::from(bot);
         occupied.teams[soldier.team as usize] += 1;
         if health(life) > 0 {
             occupied
@@ -505,6 +518,24 @@ pub(super) fn roster(
                 .push((soldier.team, feet(player, transform)));
         }
     }
+    // Slots can be reassigned in this tick. Retire the old owner's state
+    // after departures, while the slot is still absent from the standings.
+    let present = |id| rules.players.contains_key(&id);
+    for (entity, owner) in devices
+        .iter()
+        .map(|(e, d)| (e, d.owner))
+        .chain(shots.iter().map(|(e, s)| (e, s.owner)))
+    {
+        if !present(owner) {
+            commands.entity(entity).despawn();
+        }
+    }
+    for mut wound in &mut wounds {
+        wound.attackers.retain(|&(id, _)| present(id));
+    }
+    feed.0
+        .retain(|event| present(event.victim) && event.killer.is_none_or(present));
+
     let mut join = |id, name: String, choice: Selection| {
         let team = occupied.team(rules.settings.team_count);
         if !rules.join(id, team) {
@@ -536,7 +567,7 @@ pub(super) fn roster(
             && peer.entity.is_none()
             && let Some(choice) = peer.initial.take()
         {
-            peer.entity = join(id as u32, peer.name.clone(), choice);
+            peer.entity = join(id as u32, std::mem::take(&mut peer.name), choice);
         }
     }
     for index in existing_bots..bot_count {

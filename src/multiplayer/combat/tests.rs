@@ -80,6 +80,8 @@ fn fixture() -> (App, [Entity; 2]) {
 #[test]
 fn a_loading_client_replaces_the_last_bot_only_when_ready() {
     use super::{
+        damage::Wounds,
+        equipment::{Device, Item},
         players::roster,
         replication::{Peer, Peers},
     };
@@ -105,6 +107,7 @@ fn a_loading_client_replaces_the_last_bot_only_when_ready() {
     let choice = Selection::from(&config);
     let mut world = World::new();
     world.insert_resource(level());
+    world.init_resource::<super::KillFeed>();
     world.insert_resource(config);
     world.insert_resource(MatchRules::new(mode, &[]));
     world.insert_resource(Battle {
@@ -113,14 +116,16 @@ fn a_loading_client_replaces_the_last_bot_only_when_ready() {
         tick: 1,
     });
     let mut peers = Peers::default();
-    peers.slots[1] = Some(Peer::default());
+    let mut peer = Peer::default();
+    peer.name = "Guest".into();
+    peers.slots[1] = Some(peer);
     world.insert_resource(peers);
     world.run_system_once(roster).unwrap();
     assert_eq!(world.query::<&super::bots::Bot>().iter(&world).count(), 1);
 
     world.resource_mut::<Battle>().tick += 1;
     let mut peers = world.resource_mut::<Peers>();
-    peers.slots[1].as_mut().unwrap().initial = Some(choice);
+    peers.slots[1].as_mut().unwrap().initial = Some(choice.clone());
     peers.changed = true;
     world.run_system_once(roster).unwrap();
     assert_eq!(world.query::<&super::bots::Bot>().iter(&world).count(), 0);
@@ -128,6 +133,35 @@ fn a_loading_client_replaces_the_last_bot_only_when_ready() {
     assert_eq!(rules.phase, Phase::Playing);
     assert_eq!(rules.players.len(), 2);
     assert!(rules.alive(0) && rules.alive(1));
+
+    let host = world
+        .query_filtered::<Entity, With<super::LocalPlayer>>()
+        .single(&world)
+        .unwrap();
+    world
+        .get_mut::<Wounds>(host)
+        .unwrap()
+        .attackers
+        .push((1, 40));
+    let [own, old] = [0, 1].map(|owner| {
+        world
+            .spawn(Device::new(Item::C4, owner, Vec3::ZERO, Vec3::Z, 60.))
+            .id()
+    });
+    let mut peers = world.resource_mut::<Peers>();
+    let previous = peers.slots[1].as_ref().unwrap().entity.unwrap();
+    let mut replacement = Peer::default();
+    replacement.name = "Replacement".into();
+    replacement.initial = Some(choice);
+    peers.slots[1] = Some(replacement);
+    peers.changed = true;
+    world.run_system_once(roster).unwrap();
+
+    assert!(world.resource::<MatchRules>().alive(1));
+    assert!(world.get::<Soldier>(previous).is_none());
+    assert!(world.get::<Device>(own).is_some());
+    assert!(world.get::<Device>(old).is_none());
+    assert!(world.get::<Wounds>(host).unwrap().attackers.is_empty());
 }
 
 #[test]

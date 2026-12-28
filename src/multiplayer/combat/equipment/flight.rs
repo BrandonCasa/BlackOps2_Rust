@@ -56,7 +56,7 @@ impl Blast {
 #[derive(Component)]
 pub(in crate::multiplayer::combat) struct Projectile {
     kind: Item,
-    owner: u32,
+    pub owner: u32,
     position: Vec3,
     velocity: Vec3,
     forward: Vec3,
@@ -238,10 +238,7 @@ pub(in crate::multiplayer::combat) fn projectiles(
         let shot = &mut *projectile;
         shot.age += dt;
         shot.fuse -= dt;
-        if rules.phase != Phase::Playing
-            || shot.age > shot.lifetime
-            || rules.player(shot.owner).is_none()
-        {
+        if rules.phase != Phase::Playing || shot.age > shot.lifetime {
             commands.entity(entity).despawn();
             continue;
         }

@@ -565,10 +565,7 @@ pub(super) fn deployables(
         device.age += dt;
         device.pulse -= dt;
         let kind = device.kind;
-        if device.age >= device.lifetime
-            || rules.phase != Phase::Playing
-            || rules.player(device.owner).is_none()
-        {
+        if device.age >= device.lifetime || rules.phase != Phase::Playing {
             commands.entity(entity).despawn();
             continue;
         }
