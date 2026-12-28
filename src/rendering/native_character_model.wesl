@@ -84,8 +84,8 @@ fn native_character_highlight(normal: vec3<f32>, eye_vector: vec3<f32>, fill_vec
     let h = -eye - fill;
     let half_vector = h * inverseSqrt(max(dot(h, h), 1e-12));
     let power = pow(saturate(dot(normal, half_vector)), 1.0 / max(size, 1e-5));
-    // A sharp corneal glint can cross a whole pixel between frames.
-    let width = max(0.18 * (1.0 - sharpness), max(0.5 * fwidth(power), 1e-4));
+    // Keep the filter within the softest authored falloff so small glints stay bright.
+    let width = max(0.18 * (1.0 - sharpness), clamp(0.5 * fwidth(power), 1e-4, 0.18));
     let spot = smoothstep(0.72 - width, 0.72 + width, power);
     return smoothstep(-0.2, 0.0, dot(normal, -fill)) * spot;
 }

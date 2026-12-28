@@ -249,20 +249,19 @@ fn native_world_vertex(
         native_world_unpack_direction(input.packed_tangent), scene, object);
 }
 
-// Split-sum environment BRDF, using the same prefiltered probe as the
-// translated materials. The two fitted terms multiply and bias linear F0.
 fn surface_probe(eye: vec3<f32>, normal: vec3<f32>, gloss: f32, f0: vec3<f32>,
     probe: texture_cube<f32>, probe_sampler: sampler) -> vec3<f32> {
     capture_reflectance(f0);
     let mip = probe_mip(normal, 4.0 * (1.0 - gloss));
     let incident = unit_direction(eye);
     let sample = textureSampleLevel(probe, probe_sampler, reflect(incident, normal), mip);
-    let roughness = mip * 0.25;
+    // Apply T6's fitted response at the authored gloss. Only the probe
+    // lookup uses the wider footprint. This matches the translated maps.
     let nv = saturate(dot(normal, -incident));
-    let fit = vec4<f32>(1.0, 0.0425, 1.04, -0.04) - roughness * vec4<f32>(1.0, 0.0275, 0.572, -0.022);
-    let grazing = min(fit.x * fit.x, exp2(-9.28 * nv)) * fit.x + fit.y;
-    let brdf = fit.zw + vec2<f32>(-1.04, 1.04) * grazing;
-    return (sample.rgb / max(sample.a, 1e-6)) * saturate(f0 * brdf.x + brdf.y);
+    let edge = min(exp2(-9.28 * nv), 0.475 * gloss);
+    let bias = gloss * (edge / 0.96 + 0.0182292) - 0.015625;
+    let scale = 0.75 + 0.25 * gloss - bias;
+    return (sample.rgb / (sample.a + 1e-6)) * saturate(fma(f0, vec3<f32>(scale), vec3<f32>(bias)));
 }
 
 fn gloss_probe(eye: vec3<f32>, normal: vec3<f32>, gloss: f32,

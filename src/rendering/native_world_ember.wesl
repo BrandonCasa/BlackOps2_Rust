@@ -1,5 +1,5 @@
 import package::rendering::native_gbuffer::{
-    capture_emission, capture_specular_occlusion, direct_color, primary_visibility,
+    capture_emission, capture_specular_occlusion, direct_color, guide_emission, primary_visibility,
 };
 import package::rendering::native_world::{
     NativeWorldScene, NativeWorldObject, NativeWorldVertexInput, native_world_vertex,
@@ -47,7 +47,7 @@ fn native_ember_fragment(input: NativeEmberVaryings, scene: NativeWorldScene,
     let slopes = 4.015748 * normal_sample.rg - 2.015748;
     let normal = normalize(n + slopes.x * input.tangent_sign.xyz + slopes.y * b);
 
-    // Super-map channels control the glow mask, blend and gloss respectively.
+    // Super-map channels control the glow mask, blend and reflectance respectively.
     let control = sample_material(scene.texture_mip_scale, super_map, super_sampler, uv);
     let base = sample_material(scene.texture_mip_scale, diffuse_map, diffuse_sampler, uv);
     let scale = material.scale_direction_max.x;
@@ -55,12 +55,20 @@ fn native_ember_fragment(input: NativeEmberVaryings, scene: NativeWorldScene,
     let ember = sample_material(scene.texture_mip_scale, ember_map, ember_sampler, uv * scale + offset);
     let fire = ember * (input.fog_flicker.w * control.r) * vec4<f32>(6.0, 6.0, 6.0, 1.0);
     let color = mix(base, fire, control.g) * input.color;
-    let gloss = control.b;
-    let probe_light = surface_probe(input.eye_fog.xyz, normal, gloss,
-        vec3<f32>(gloss * gloss), probe, probe_sampler);
-    let lit = world_lighting(input.uv_lightmap.zw, n, input.reflection_correction, normal,
-        color.rgb * color.rgb, probe_light * 0.2, lightmap, lightmap_sampler);
+    // Charred surfaces use the broadest probe even where the blue channel
+    // is bright. That channel controls reflection strength.
+    let probe_light = surface_probe(input.eye_fog.xyz, normal, 0.0,
+        vec3<f32>(control.b * control.b), probe, probe_sampler);
+    let diffuse = color.rgb * color.rgb;
+    var lit = world_lighting(input.uv_lightmap.zw, n, input.reflection_correction, normal,
+        diffuse, probe_light * 0.2, lightmap, lightmap_sampler);
     capture_emission(fire.rgb * control.g);
+    @if(HYBRID) {
+        // The ray resolve adds direct light only to the non-emissive
+        // fraction. Keep the source's sun response in the hot filaments.
+        let sun = primary_visibility * saturate(dot(normal, scene.sun_position.xyz));
+        lit += diffuse * scene.sun_diffuse.rgb * (sun * guide_emission);
+    }
     let fogged = mix(input.fog_flicker.rgb, color.a * lit, input.eye_fog.w);
     let encoded = sqrt(max(vec4<f32>(fogged * scene.hdr_control0.x, saturate(color.a)), vec4<f32>(0.0)));
     @if(!HYBRID && !TRACED_MATERIAL) {

@@ -25,7 +25,7 @@ fn capture_specular_occlusion(value: f32) {
 }
 
 fn capture_primary_visibility(value: f32) {
-    @if(!HYBRID) { primary_visibility = value; }
+    primary_visibility = value;
 }
 
 fn capture_diffuse(normal: vec3<f32>, linear_albedo: vec3<f32>) {
@@ -48,12 +48,19 @@ fn filtered_roughness(roughness: f32, variance: f32) -> f32 {
     return sqrt(sqrt(min(1.0, alpha * alpha + variance)));
 }
 
-// The translated T6 programs encode gloss as a probe mip in [0, 4].
-// Reuse the same normal footprint for raster reflections and traced guides.
+// T6 specifies the probe mip separately from the direct highlight. Its
+// cosine power is 2^(13 * gloss). Match the peak of the normalized lobe
+// (power + 2) / 8 to GGX's 1 / (4 * alpha^2) at normal incidence.
 fn probe_mip(normal: vec3<f32>, level: f32) -> f32 {
-    let width = filtered_roughness(saturate(level * 0.25), pixel_variance(normal));
-    // Reserve sub-0.0625 roughness for water, without blurring mirror probes.
-    guide_roughness = max(width, 0.08);
+    let roughness = saturate(level * 0.25);
+    let variance = pixel_variance(normal);
+    let power = exp2(13.0 * (1.0 - roughness));
+    let alpha2 = 2.0 / (power + 2.0);
+    // Limit broadening to one stop of peak loss. Keep mirror finishes
+    // sharp in ray queries and reserve roughness below 0.0625 for water.
+    let width = filtered_roughness(roughness, variance);
+    let highlight = sqrt(sqrt(alpha2 + min(variance, alpha2)));
+    guide_roughness = max(0.08, min(width, highlight));
     has_gloss = true;
     return 4.0 * width;
 }
