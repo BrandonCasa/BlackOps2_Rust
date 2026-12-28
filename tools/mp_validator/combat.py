@@ -253,18 +253,29 @@ def countermeasures(m):
     return ["fast_hands", "engineer", "hard_wired", "tactical_mask", "cold_blooded", "scavenger"]
 
 
-def test_equipment(game):
-    m = Match(game, "tdm")
-    a, b = m.a, m.b
-    checked = []
-    def checked_item(item):
-        checked.append(item)
-        game.save("used", {"ticks": m.ticks, "equipment": checked})
+def cooked_frag(m):
+    a = m.a
     pose(m, a)
     cooking = command(m, a, 2., lethal=True)
     assert cooking["throwing"] and cooking["grenades"] == 1
     cooked = command(m, a, 2.3, lethal=True)
     assert cooked["health"] == 0 and cooked["killer"] is None, cooked
+    m.respawn(a)
+    held = command(m, a, .3, lethal=True)
+    assert not held["throwing"] and held["grenades"] == 1, held
+    command(m, a, .1)
+
+
+def test_equipment(game):
+    m = Match(game, "tdm")
+    a, b = m.a, m.b
+    checked = []
+
+    def checked_item(item):
+        checked.append(item)
+        game.save("used", {"ticks": m.ticks, "equipment": checked})
+
+    cooked_frag(m)
     checked_item("frag_grenade_mp")
 
     equip(m, kit(lethal="sticky_grenade_mp", perks=("flak_jacket", None, None)))
@@ -427,7 +438,7 @@ def test_bots(game):
     positions = {p["id"]: p["position"] for p in start["players"]}
     moved, shot, deaths = set(), set(), Counter()
     revived = set()
-    for _ in range(120):
+    for epoch in range(120):
         state = game.step(2 * game.hz)
         rules = state["rules"]
         for player in state["players"]:
@@ -440,6 +451,12 @@ def test_bots(game):
             deaths[key] = rules["players"][str(key)]["deaths"]
             if deaths[key] and player["health"] > 0:
                 revived.add(key)
+        if epoch % 10 == 0 or rules["phase"] == "Finished":
+            game.save("bot_progress", {
+                "ticks": state["tick"], "scores": rules["scores"], "phase": rules["phase"],
+                "moved": sorted(moved), "fired": sorted(shot), "respawned": sorted(revived),
+                "deaths": dict(deaths),
+            })
         if rules["phase"] == "Finished":
             break
     assert len(moved) >= 6 and len(shot) >= 3 and revived, (moved, shot, revived)
