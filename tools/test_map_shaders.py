@@ -29,6 +29,10 @@ class ShaderInputs(unittest.TestCase):
                          ["    surface_normal = (r4.xyzx).xyz;"])
         self.assertEqual(self.reflection("r4.xyz", "r4.xyzx", "r1.wwww", "r2.xyzx"), [])
 
+    def test_tiled_ambient_occlusion_uses_the_packed_yzw_reflection(self):
+        self.assertEqual(self.reflection("r5.yzw", "r4.xxyz", "-r3.wwww", "r1.xxyz"),
+                         ["    surface_normal = (r4.xxyz).yzw;"])
+
 
 class ShaderCatalog(unittest.TestCase):
     def setUp(self):

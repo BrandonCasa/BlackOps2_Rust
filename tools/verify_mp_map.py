@@ -43,7 +43,7 @@ def verify(name, assets, reports):
         raise ValueError("Incomplete static prop geometry")
     files = {world[key] for key in ("vertexFile", "indexFile", "vertexDataFile0", "vertexDataFile1",
                                     "modelVertexLightingFile", "lightGridCoefficientsFile")}
-    files.update(("preview.png", "minimap.png", f"vision/{name}.vision", "world_visibility.json",
+    files.update(("preview.png", "minimap.png", f"vision/{name}.vision", f"images/{name}_lut_win.ktx2", "world_visibility.json",
                   "model_export/" + world["sky"]["model"] + ".native_model"))
     files.update(s["materialFile"] for s in world["surfaces"])
     for model in world["modelGeometry"].values():

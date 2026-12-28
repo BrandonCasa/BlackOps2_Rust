@@ -221,7 +221,13 @@ def textures(zone, assets, reports, walks, world, materials, required):
 
     compass = materials["compass_map_" + zone.stem]
     compass_name = next(t["image"] for t in compass["textures"] if t.get("name") == "colorMap")
-    wanted = {world["outdoorImage"], compass_name}
+    # The map's grading material, rather than its zone name, identifies the
+    # source LUT. For example, mp_nuketown_2020 binds mp_nuketown2020_win.
+    grading, = [materials[m.name] for m in walks[-1].by_type("material")
+                if not m.name.startswith(",") and m.name.endswith("_lut")
+                and materials[m.name]["techniqueSet"].startswith("hdr_create_lut2dv_")]
+    lut, = [t["image"] for t in grading["textures"] if t["name"] == "colorMap2D"]
+    wanted = {world["outdoorImage"], compass_name, lut}
     wanted.update(p["reflectionImage"] for p in world["reflectionProbes"])
     wanted.update(p["secondary"] for p in world["lightmaps"])
     wanted.update(p["attenuationImage"] for p in world["lightDefinitions"].values())
@@ -241,11 +247,12 @@ def textures(zone, assets, reports, walks, world, materials, required):
             game = json.loads((assets / "match.json").read_bytes())
             game["minimap"] = minimap(rows, io.BytesIO(image["dds"]), assets)
             save(assets / "match.json", game)
-        path = out / (image["name"].replace("*", "_") + ".ktx2")
+        stem = zone.stem + "_lut_win" if image["name"] == lut else image["name"].replace("*", "_")
+        path = out / (stem + ".ktx2")
         info, mips = dds(image["dds"])
         library.write(info, mips, path)
         verify(path.read_bytes(), info, mips)
         total += len(image["pixels"])
-    save(reports / "native-images.json", dict(source_zones=sources, textures=len(images),
+    save(reports / "native-images.json", dict(source_zones=sources, textures=len(images), lut=lut,
                                                verified_payload_bytes=total))
     print(f"{zone.stem}: verified {len(images)} textures, {total} payload bytes", flush=True)
