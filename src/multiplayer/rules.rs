@@ -8,7 +8,7 @@ mod tests;
 
 pub use mode::{MatchSettings, Mode};
 pub use objectives::{Objective, ObjectiveState, Site};
-pub use scoring::{Profile, Standing, default_streaks, valid_streaks};
+pub use scoring::{Profile, Record, Standing, default_streaks, valid_streaks};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -236,8 +236,10 @@ impl MatchRules {
                 }
             } else {
                 attacker.kills += 1;
+                attacker.headshots += u32::from(cause == KillCause::Headshot);
                 if attacker.alive {
                     attacker.kills_in_row += 1;
+                    attacker.best_streak = attacker.best_streak.max(attacker.kills_in_row);
                 }
                 if !self.mode.party() {
                     let points = match (self.mode, cause) {

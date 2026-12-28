@@ -1,6 +1,7 @@
 use super::{MatchRules, Mode, Phase, Winner};
 use crate::multiplayer::arsenal::catalog;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub fn default_streaks() -> [String; 3] {
     ["spyplane", "missile_drone", "supply_drop"].map(String::from)
@@ -41,6 +42,8 @@ pub struct Standing {
     pub lives: u8,
     pub bullets: u8,
     pub kills_in_row: u32,
+    pub best_streak: u32,
+    pub headshots: u32,
     pub respawn_delay: f32,
     pub streak: u32,
     pub ready: [bool; 3],
@@ -184,15 +187,42 @@ const LEVELS: [u32; 56] = [
     1002100, 1049100, 1097300, 1146700, 1197300, 1249100,
 ];
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Record {
+    pub matches: u32,
+    pub wins: u32,
+    pub kills: u32,
+    pub deaths: u32,
+    pub assists: u32,
+    pub captures: u32,
+    pub defends: u32,
+    pub score: u32,
+    pub headshots: u32,
+    pub best_streak: u32,
+}
+
+impl Record {
+    fn include(&mut self, other: Self) {
+        self.matches = self.matches.saturating_add(other.matches);
+        self.wins = self.wins.saturating_add(other.wins);
+        self.kills = self.kills.saturating_add(other.kills);
+        self.deaths = self.deaths.saturating_add(other.deaths);
+        self.assists = self.assists.saturating_add(other.assists);
+        self.captures = self.captures.saturating_add(other.captures);
+        self.defends = self.defends.saturating_add(other.defends);
+        self.score = self.score.saturating_add(other.score);
+        self.headshots = self.headshots.saturating_add(other.headshots);
+        self.best_streak = self.best_streak.max(other.best_streak);
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
     pub xp: u32,
     pub prestige: u8,
-    pub matches: u32,
-    pub wins: u32,
-    pub kills: u32,
-    pub deaths: u32,
+    records: BTreeMap<Mode, Record>,
     last_match: Option<u64>,
 }
 
@@ -203,6 +233,47 @@ impl Profile {
 
     pub fn next_level_xp(&self) -> u32 {
         LEVELS[self.level() as usize]
+    }
+
+    pub fn rank(&self) -> &'static str {
+        const RANKS: [&str; 19] = [
+            "Private First Class",
+            "Lance Corporal",
+            "Corporal",
+            "Sergeant",
+            "Staff Sergeant",
+            "Gunnery Sergeant",
+            "Master Sergeant",
+            "Master Gunnery Sergeant",
+            "Second Lieutenant",
+            "First Lieutenant",
+            "Captain",
+            "Major",
+            "Lieutenant Colonel",
+            "Colonel",
+            "Brigadier General",
+            "Major General",
+            "Lieutenant General",
+            "General",
+            "Commander",
+        ];
+        if self.prestige == 10 && self.xp >= LEVELS[55] {
+            "Prestige Master"
+        } else {
+            RANKS[(self.level() as usize - 1) / 3]
+        }
+    }
+
+    pub fn record(&self, mode: Mode) -> Record {
+        self.records.get(&mode).copied().unwrap_or_default()
+    }
+
+    pub fn career(&self) -> Record {
+        let mut career = Record::default();
+        for &record in self.records.values() {
+            career.include(record);
+        }
+        career
     }
 
     pub fn enter_prestige(&mut self) -> bool {
@@ -222,15 +293,21 @@ impl Profile {
             return false;
         };
         self.last_match = Some(rules.match_id);
-        self.matches = self.matches.saturating_add(1);
-        self.kills = self.kills.saturating_add(player.kills);
-        self.deaths = self.deaths.saturating_add(player.deaths);
         self.xp = self.xp.saturating_add(player.xp).min(LEVELS[55]);
-        if rules.winner == Some(Winner::Player(id))
-            || rules.winner == Some(Winner::Team(player.team))
-        {
-            self.wins = self.wins.saturating_add(1);
-        }
+        let won = rules.winner == Some(Winner::Player(id))
+            || rules.winner == Some(Winner::Team(player.team));
+        self.records.entry(rules.mode).or_default().include(Record {
+            matches: 1,
+            wins: u32::from(won),
+            kills: player.kills,
+            deaths: player.deaths,
+            assists: player.assists,
+            captures: player.captures,
+            defends: player.defends,
+            score: player.score,
+            headshots: player.headshots,
+            best_streak: player.best_streak,
+        });
         true
     }
 }

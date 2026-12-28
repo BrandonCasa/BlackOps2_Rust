@@ -395,7 +395,8 @@ fn profile_rewards_each_finished_match_once_and_prestige_preserves_combat_stats(
     let mut saved: Profile =
         serde_json::from_slice(&serde_json::to_vec(&profile).unwrap()).unwrap();
     assert!(!saved.apply(&game, 0));
-    assert_eq!((saved.wins, saved.matches, saved.kills), (1, 1, 1));
+    let career = saved.career();
+    assert_eq!((career.wins, career.matches, career.kills), (1, 1, 1));
     assert_eq!(saved.next_level_xp(), 800);
     saved.xp = 800;
     assert_eq!(saved.level(), 2);
@@ -403,5 +404,41 @@ fn profile_rewards_each_finished_match_once_and_prestige_preserves_combat_stats(
     saved.xp = 1_249_100;
     assert_eq!(saved.level(), 55);
     assert!(saved.enter_prestige());
-    assert_eq!((saved.level(), saved.prestige, saved.kills), (1, 1, 1));
+    assert_eq!(
+        (saved.level(), saved.prestige, saved.career().kills),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn combat_records_keep_modes_separate_and_the_longest_streak() {
+    let mut profile = Profile::default();
+    assert_eq!(profile.rank(), "Private First Class");
+    let mut game = arena(Mode::TeamDeathmatch);
+    game.settings.score_limit = 2;
+    game.kill(Some(0), 1, Vec3::ZERO, KillCause::Headshot);
+    game.respawn(1);
+    frag(&mut game, 0, 1);
+    assert!(profile.apply(&game, 0));
+    let mut game = arena(Mode::KillConfirmed);
+    game.settings.score_limit = 1;
+    frag(&mut game, 0, 1);
+    game.tick(0.05, &[here(0, 0.)]);
+    assert!(profile.apply(&game, 0));
+    let saved: Profile = serde_json::from_slice(&serde_json::to_vec(&profile).unwrap()).unwrap();
+    let overall = saved.career();
+    assert_eq!(
+        (
+            overall.matches,
+            overall.kills,
+            overall.headshots,
+            overall.best_streak
+        ),
+        (2, 3, 1, 2)
+    );
+    assert_eq!(saved.record(Mode::KillConfirmed).captures, 1);
+    assert_eq!(saved.record(Mode::TeamDeathmatch).captures, 0);
+    assert_eq!(saved.record(Mode::FreeForAll), Record::default());
+    profile.xp = 1_197_300;
+    assert_eq!(profile.rank(), "Commander");
 }
