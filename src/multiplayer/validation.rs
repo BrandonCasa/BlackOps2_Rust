@@ -115,7 +115,7 @@ fn snapshot(world: &mut World) -> Value {
     let menu = world.get_resource::<MenuStatus>();
     let config = world.get_resource::<MatchConfig>();
     let mut value = json!({
-        "ready": menu.is_some() || world.contains_resource::<LevelReady>() && driver.tick > 0 && !driver.pause_after_start,
+        "ready": (config.is_none() && menu.is_some()) || world.contains_resource::<LevelReady>() && driver.tick > 0 && !driver.pause_after_start,
         "tick": driver.tick, "frame": driver.frames, "launch": driver.launch,
         "paused": world.resource::<Time<Virtual>>().is_paused(),
         "map": config.map(|cfg| &cfg.map),
