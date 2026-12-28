@@ -2,7 +2,7 @@ mod bombs;
 mod flags;
 mod zones;
 
-use super::{HZ, MatchRules, Mode, Phase, Presence, Standing};
+use super::{HZ, MatchRules, Mode, Phase, Presence, Standing, Winner};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

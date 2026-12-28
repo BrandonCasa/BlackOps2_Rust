@@ -3,6 +3,8 @@ mod objectives;
 mod party;
 mod rounds;
 mod scoring;
+#[cfg(test)]
+mod tests;
 
 pub use mode::{MatchSettings, Mode};
 pub use objectives::{Objective, ObjectiveState, Site};
@@ -35,6 +37,19 @@ pub enum KillCause {
     Axe,
     Explosive,
     Streak,
+}
+
+impl KillCause {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Gun => "Gun",
+            Self::Headshot => "Headshot",
+            Self::Melee => "Melee",
+            Self::Axe => "Combat Axe",
+            Self::Explosive => "Explosive",
+            Self::Streak => "Scorestreak",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

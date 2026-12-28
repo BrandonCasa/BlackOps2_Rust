@@ -1,0 +1,372 @@
+"""Headless multiplayer scenarios on Nuketown using only BRP placement, input and fixed ticks."""
+
+import math
+
+
+def mode_args(mode):
+    """Short public match settings for the regression run. Leave weapon rotations intact."""
+    limits = {
+        "tdm": (6, 120),
+        "dm": (2, 60),
+        "conf": (1, 60),
+        "dom": (6, 90),
+        "koth": (65, 150),
+        "hq": (30, 120),
+        "ctf": (1, 60),
+        "oneflag": (1, 60),
+        "sd": (2, 20),
+        "dem": (2, 75),
+        "sas": (0, 40),
+    }
+    if mode not in limits:
+        return []
+    score, seconds = limits[mode]
+    return ["--score-limit", str(score), "--time-limit", str(seconds)]
+
+
+class Match:
+    def __init__(self, game, mode):
+        self.game = game
+        game.pause(True)
+        self.state = game.state()
+        self.hz = game.hz
+        self.ticks = 0
+        assert self.rules["mode"] == mode
+        assert self.rules["phase"] == "Playing"
+        self.ids = [p["id"] for p in self.state["players"]]
+        assert len(self.ids) >= 4, "The mode scenarios need at least four server bots"
+        self.a = self.ids[0]
+        self.team = self.player(self.a)["team"]
+        self.enemies = [i for i in self.ids if i != self.a and
+                        (self.rules["settings"]["team_count"] == 1 or self.player(i)["team"] != self.team)]
+        self.b = self.enemies[0]
+        self.park()
+
+    @property
+    def rules(self):
+        return self.state["rules"]
+
+    @property
+    def objectives(self):
+        return self.rules["objectives"]
+
+    @property
+    def finished(self):
+        return self.rules["phase"] == "Finished"
+
+    def player(self, slot):
+        return next(p for p in self.state["players"] if p["id"] == slot)
+
+    def stats(self, slot):
+        return self.rules["players"][str(slot)]
+
+    def step(self, seconds):
+        ticks = max(1, round(seconds * self.hz))
+        while ticks and not self.finished:
+            count = min(ticks, 300)
+            self.state = self.game.step(count)
+            self.ticks += count
+            ticks -= count
+
+    def park(self):
+        for index, slot in enumerate(self.ids):
+            self.game.control(slot)
+            if self.player(slot)["health"]:
+                self.game.place(slot, [-36 + 2 * index, -0.60, 9.5])
+        self.step(0.35)
+
+    def place(self, slot, point, **controls):
+        self.game.control(slot, **controls)
+        self.game.place(slot, point)
+
+    def move_to(self, slot, ground, **controls):
+        x, y, z = ground
+        self.place(slot, [x, y + self.player(slot)["height"] / 2 + 0.15, z], **controls)
+
+    def respawn(self, slot):
+        for _ in range(48):
+            if self.player(slot)["health"] > 0:
+                return
+            assert self.stats(slot)["lives"], f"Player {slot} eliminated"
+            assert not self.finished
+            self.step(0.25)
+        raise AssertionError(f"Failed to respawn slot {slot} in {self.rules['mode']}")
+
+    def next_round(self):
+        assert self.rules["phase"] == "Intermission", self.rules["phase"]
+        old = self.rules["round"]
+        self.step(self.rules["remaining"] + 0.25)
+        assert self.rules["round"] == old + 1
+        assert self.rules["phase"] == "Playing"
+        for slot in self.ids:
+            self.respawn(slot)
+        self.park()
+
+    def duel(self, attacker, victim, action="melee"):
+        self.respawn(attacker)
+        self.respawn(victim)
+        before = self.stats(attacker)["kills"]
+        deaths = self.stats(victim)["deaths"]
+        weapon = self.player(attacker)["weapon"]
+        rocket = action == "fire" and weapon in ("smaw_mp", "usrpg_mp", "crossbow_mp")
+        distance = {"melee": 1.0, "fire": 15.0 if rocket else 2.5, "lethal": 2.5}[action]
+        # Clear, level lane in the exported map. World yaw zero faces -Z.
+        self.place(victim, [8., -0.60, 4. - distance])
+        self.place(attacker, [8., -0.60, 4.])
+        pitch = -math.atan2(0.38, distance)
+        aiming = action == "fire"
+        self.game.control(attacker, pitch=pitch, ads=aiming)
+        self.step(0.7)
+        for _ in range(10 if aiming else 2):
+            if self.stats(victim)["deaths"] > deaths:
+                break
+            assert self.player(attacker)["health"], f"Self damage from {weapon}"
+            if aiming and not self.player(attacker)["magazine"]:
+                self.game.control(attacker, reload=True)
+                self.step(0.1)
+                self.game.control(attacker, pitch=pitch, ads=True)
+                self.step(3.)
+            self.game.control(attacker, pitch=pitch, ads=aiming, **{action: True})
+            self.step(0.2)
+            self.game.control(attacker, pitch=pitch, ads=aiming)
+            self.step(1.5 if rocket or action == "lethal" else 0.55 if not aiming else 0.12)
+        self.game.control(attacker)
+        assert self.stats(victim)["deaths"] == deaths + 1, (
+            action, weapon, self.player(attacker), self.player(victim))
+        assert self.stats(attacker)["kills"] == before + 1, (action, weapon)
+
+    def win(self, slot):
+        assert self.finished, (self.rules["mode"], self.rules["phase"], self.rules["scores"])
+        team = self.player(slot)["team"]
+        winner = {"Player": slot} if self.rules["settings"]["team_count"] == 1 else {"Team": team}
+        assert self.rules["winner"] == winner, (self.rules["winner"], winner)
+
+
+def deathmatch(m):
+    team = m.rules["mode"] == "tdm"
+    target = m.rules["settings"]["score_limit"]
+    for index in range(target):
+        m.duel(m.a, m.b, "fire" if index == 0 else "melee")
+        if team:
+            assert m.rules["scores"][m.team] == index + 1
+        if index == 4 and team and not m.finished:
+            assert m.stats(m.a)["ready"][0]
+            m.game.control(m.a, streak=0)
+            m.step(0.2)
+            m.game.control(m.a)
+            assert not m.stats(m.a)["ready"][0], "UAV was not spent"
+    m.win(m.a)
+
+
+def confirmed(m):
+    ally = m.enemies[1]
+    m.duel(m.a, m.b, "fire")
+    assert m.rules["scores"][m.team] == 0 and len(m.objectives) == 1
+    m.move_to(ally, m.objectives[0]["position"])
+    m.step(0.2)
+    assert not m.objectives and m.stats(ally)["defends"] == 1
+    m.park()
+    for _ in range(m.rules["settings"]["score_limit"]):
+        m.duel(m.a, m.b, "fire")
+        assert len(m.objectives) == 1
+        m.move_to(m.a, m.objectives[0]["position"])
+        m.step(0.2)
+    m.win(m.a)
+
+
+def domination(m):
+    a = m.objectives[0]["position"]
+    m.move_to(m.a, a)
+    m.step(2.)
+    assert 0 < m.objectives[0]["progress"] < 1
+    m.move_to(m.b, [a[0], a[1], a[2] + 1.5])
+    m.step(0.5)
+    assert m.objectives[0]["contested"]
+    m.place(m.b, [-34., -0.60, 9.5])
+    m.step(9.)
+    assert m.objectives[0]["owner"] == m.team
+    assert m.stats(m.a)["captures"] == 1
+    for _ in range(m.rules["settings"]["round_limit"]):
+        m.step(m.rules["remaining"] + 0.1)
+        if m.finished:
+            break
+        m.next_round()
+        m.move_to(m.a, a)
+    m.win(m.a)
+
+
+def hardpoint(m):
+    start = m.objectives[0]["position"]
+    m.place(m.a, [0.5, -0.7, 9.5])
+    m.step(2.)
+    assert m.rules["scores"][m.team] > 0
+    m.place(m.b, [2., -0.7, 9.5])
+    m.step(0.2)
+    assert m.objectives[0]["contested"]
+    points = m.rules["scores"][m.team]
+    m.step(2.)
+    assert m.rules["scores"][m.team] == points
+    m.place(m.b, [-34., -0.60, 9.5])
+    m.step(56.)
+    assert m.objectives[0]["position"] != start
+    m.place(m.a, [-19., -0.5, -12.])
+    m.step(m.rules["remaining"] + 0.1)
+    m.win(m.a)
+
+
+def headquarters(m):
+    zone = m.objectives[0]
+    assert zone["state"] == "Locked"
+    m.place(m.a, [-1., -0.7, -3.])
+    m.step(30.)
+    assert m.objectives[0]["state"] == "Active"
+    m.step(20.)
+    assert m.objectives[0]["owner"] == m.team
+    m.duel(m.b, m.a)
+    m.step(3.)
+    assert m.player(m.a)["health"] == 0, "HQ defenders cannot respawn"
+    m.place(m.b, [-1., -0.7, -3.])
+    m.step(20.5)
+    assert m.objectives[0]["position"] != zone["position"]
+    m.respawn(m.a)
+    m.step(m.rules["remaining"] + 0.1)
+    m.win(m.a)
+
+
+def flags(m):
+    neutral = m.rules["mode"] == "oneflag"
+    settings = m.rules["settings"]
+    for _ in range(settings["score_limit"] * settings["round_limit"]):
+        if m.finished:
+            break
+        base = m.rules["bases"][1 - m.team if neutral else m.team]
+        flag = m.objectives[0 if neutral else 1 - m.team]
+        if flag["state"] == "Locked":
+            m.step(10.)
+        m.move_to(m.a, flag["position"])
+        m.step(0.2)
+        assert any(o["carrier"] == m.a for o in m.objectives)
+        captures = m.stats(m.a)["captures"]
+        m.move_to(m.a, base)
+        m.step(0.2)
+        assert m.stats(m.a)["captures"] == captures + 1
+        if m.rules["phase"] == "Intermission":
+            m.next_round()
+    m.win(m.a)
+
+
+def search(m):
+    for attempt in range(2):
+        bomb = m.objectives[2]
+        carrier = bomb["carrier"]
+        if carrier is None:
+            carrier = m.a
+            m.move_to(carrier, bomb["position"])
+            m.step(0.2)
+        assert m.objectives[2]["carrier"] == carrier
+        m.place(carrier, [22.5, -0.5, -14.5], interact=True)
+        m.step(5.2)
+        assert m.objectives[0]["state"] == "Planted"
+        m.park()
+        if attempt == 0:
+            m.place(m.b, [22.5, -0.5, -14.5], interact=True)
+            m.step(5.2)
+            assert m.stats(m.b)["defends"] == 1
+        else:
+            m.step(45.)
+        assert m.rules["scores"][1 - attempt] == 1
+        m.next_round()
+    for _ in range(m.rules["settings"]["score_limit"] - 1):
+        for enemy in m.enemies:
+            m.duel(m.a, enemy)
+            assert m.stats(enemy)["lives"] == 0
+        if not m.finished:
+            m.next_round()
+    m.win(m.a)
+
+
+def demolition(m):
+    m.place(m.a, [0., -0.7, 1.], interact=True)
+    m.step(5.2)
+    assert m.objectives[0]["state"] == "Planted"
+    m.park()
+    before = m.rules["remaining"]
+    m.step(45.)
+    assert m.objectives[0]["state"] == "Destroyed"
+    assert m.rules["remaining"] > before
+    m.place(m.a, [22.5, -0.5, -14.5], interact=True)
+    m.step(5.2)
+    assert m.objectives[1]["state"] == "Planted"
+    m.park()
+    m.step(45.)
+    assert m.rules["scores"][m.team] == 1
+    m.next_round()
+    m.step(m.rules["remaining"] + 0.1)
+    m.win(m.a)
+
+
+def gun_game(m):
+    seen = set()
+    for tier in range(20):
+        weapon = m.player(m.a)["weapon"]
+        assert weapon not in seen, (tier, weapon)
+        seen.add(weapon)
+        m.duel(m.a, m.b, "fire")
+        assert m.stats(m.a)["score"] == 10 * (tier + 1)
+    m.win(m.a)
+
+
+def chamber(m):
+    m.step(1.)
+    assert m.player(m.a)["magazine"] == 1
+    m.game.control(m.a, fire=True, pitch=1.)
+    m.step(0.5)
+    m.game.control(m.a)
+    assert m.stats(m.a)["bullets"] == m.player(m.a)["magazine"] == 0
+    for enemy in m.enemies:
+        for lives in (2, 1, 0):
+            m.duel(m.a, enemy, "melee" if not m.stats(m.a)["bullets"] else "fire")
+            assert m.stats(enemy)["lives"] == lives
+            assert m.stats(m.a)["bullets"] == 1
+    m.win(m.a)
+
+
+def sticks(m):
+    m.duel(m.b, m.a)
+    assert m.stats(m.b)["score"] > 0
+    m.duel(m.a, m.b, "lethal")
+    assert m.stats(m.b)["score"] == 0 and m.stats(m.a)["score"] == 5
+    m.step(m.rules["remaining"] + 0.1)
+    m.win(m.a)
+
+
+def sharpshooter(m):
+    seen = set()
+    for index in range(7):
+        weapon = m.player(m.a)["weapon"]
+        assert all(m.player(slot)["weapon"] == weapon for slot in m.ids)
+        assert weapon not in seen
+        seen.add(weapon)
+        if index < 6:
+            m.step(45.)
+    m.duel(m.a, m.b)
+    assert m.stats(m.a)["score"] == 10, "Final weapon doubles melee points"
+    m.step(m.rules["remaining"] + 0.1)
+    m.win(m.a)
+
+
+SCENARIOS = {
+    "tdm": deathmatch, "dm": deathmatch, "conf": confirmed, "dom": domination,
+    "koth": hardpoint, "hq": headquarters, "ctf": flags, "oneflag": flags,
+    "sd": search, "dem": demolition, "gun": gun_game, "oic": chamber,
+    "shrp": sharpshooter, "sas": sticks,
+}
+
+
+def test_mode(game, mode):
+    match = Match(game, mode)
+    SCENARIOS[mode](match)
+    return {
+        "mode": mode, "winner": match.rules["winner"], "rounds": match.rules["round"],
+        "ticks": match.ticks, "kills": sum(p["kills"] for p in match.rules["players"].values()),
+    }
