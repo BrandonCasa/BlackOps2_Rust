@@ -26,7 +26,7 @@ pub struct KillFeed(pub Vec<Elimination>);
 pub(super) struct Wounds {
     alive_seconds: f32,
     healing: f32,
-    attackers: Vec<u32>,
+    attackers: Vec<(u32, u32)>,
 }
 
 #[derive(Clone, Copy)]
@@ -220,6 +220,7 @@ pub(super) fn resolve(
         let Ok(damage) = ResolvedDamage::new(amount) else {
             continue;
         };
+        let before = health(&life);
         if life.apply(damage).is_err() {
             continue;
         }
@@ -238,19 +239,29 @@ pub(super) fn resolve(
             direction: -incoming.normalize_or_zero(),
         });
         let attacker = impact.attacker.filter(|source| *source != id);
-        if let Some(source) = attacker
-            && !wounds.attackers.contains(&source)
-        {
-            wounds.attackers.push(source);
+        if let Some(source) = attacker {
+            let dealt = before.saturating_sub(health(&life));
+            if let Some((_, total)) = wounds
+                .attackers
+                .iter_mut()
+                .find(|(helper, _)| *helper == source)
+            {
+                *total += dealt;
+            } else {
+                wounds.attackers.push((source, dealt));
+            }
         }
+        let mut supplies = None;
         if health(&life) == 0 {
             let position = feet(player, pose);
             if rules.kill(impact.attacker, id, position, impact.cause) {
-                for helper in wounds.attackers.drain(..) {
+                for (helper, damage) in wounds.attackers.drain(..) {
                     if Some(helper) != attacker
-                        && rules.player(helper).is_some_and(|p| p.team != soldier.team)
+                        && rules
+                            .player(helper)
+                            .is_some_and(|p| !rules.mode.team_based() || p.team != soldier.team)
                     {
-                        rules.assist(helper, 50);
+                        rules.damage_assist(helper, 100 * damage / life.maximum());
                     }
                 }
                 soldier.killer = attacker;
@@ -270,6 +281,7 @@ pub(super) fn resolve(
                 });
                 if !rules.mode.party() {
                     super::equipment::drop_kit(&mut commands, &soldier, held, position);
+                    supplies = Some(position);
                 }
             }
         }
@@ -278,6 +290,11 @@ pub(super) fn resolve(
                 players.iter_mut().find(|(_, s, ..)| s.id == source)
         {
             attacker.hit_marker = 1.;
+            if let Some(position) = supplies
+                && attacker.loadout.has_perk("scavenger")
+            {
+                super::equipment::drop_supplies(&mut commands, id, position);
+            }
         }
     }
 }

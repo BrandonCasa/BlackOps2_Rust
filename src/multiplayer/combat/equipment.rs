@@ -243,6 +243,16 @@ pub(super) fn drop_kit(
     }
 }
 
+pub(super) fn drop_supplies(commands: &mut Commands, victim: u32, position: Vec3) {
+    commands.spawn(Device::new(
+        Item::Kit,
+        victim,
+        position + Vec3::new(0.15, 0.12, 0.),
+        Vec3::X,
+        25.,
+    ));
+}
+
 fn weapon_drop(soldier: &Soldier, held: &WeaponInventory, position: Vec3) -> Option<Device> {
     let weapon = held.definition(&soldier.weapons)?;
     let ammo = held.ammo_snapshot(weapon)?;
@@ -291,7 +301,7 @@ fn collect(
             .iter()
             .find(|w| w.id.0 == "weapon.knife_ballistic_mp")
             .is_some_and(|weapon| inventory.recover_blade(weapon)),
-        Item::Kit if interact => {
+        Item::Kit if interact && device.loot.is_some() => {
             let Some(Pickup { gun, ammo, .. }) = &device.loot else {
                 return false;
             };
@@ -320,16 +330,40 @@ fn collect(
             }
             true
         }
-        Item::Kit if player.loadout.has_perk("scavenger") && device.owner != player.id => {
+        Item::Kit
+            if device.loot.is_none()
+                && player.loadout.has_perk("scavenger")
+                && device.owner != player.id =>
+        {
             let mut collected = false;
             for weapon in &player.weapons {
-                collected |= inventory.refill_weapon(weapon);
+                let reserve = inventory.reserve(weapon);
+                if reserve >= weapon.reserve || weapon.magazine == 0 {
+                    continue;
+                }
+                let Some(owned) = inventory
+                    .owned()
+                    .find(|(_, held)| held.definition == weapon.id)
+                    .map(|(_, held)| held.clone())
+                else {
+                    continue;
+                };
+                inventory.restore_received(
+                    weapon,
+                    &AmmoSnapshot {
+                        weapon: owned,
+                        reserve: reserve.saturating_add(weapon.magazine),
+                        reserve_capacity: weapon.reserve,
+                        magazine_capacity: weapon.magazine,
+                    },
+                );
+                collected = true;
             }
             let lethal = player.loadout.lethal.len() as u8;
             let tactical = player.loadout.tactical.len() as u8;
             collected |= player.grenades < lethal || player.tactical < tactical;
-            player.grenades = lethal;
-            player.tactical = tactical;
+            player.grenades = (player.grenades + 1).min(lethal);
+            player.tactical = (player.tactical + 1).min(tactical);
             collected
         }
         _ => false,

@@ -74,6 +74,7 @@ pub struct Soldier {
     pub respawn: f32,
     pub killer: Option<u32>,
     status: Status,
+    ghost: motion::Ghost,
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]

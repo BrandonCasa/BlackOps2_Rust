@@ -13,6 +13,41 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::time::Duration;
 
+#[derive(Default)]
+pub(super) struct Ghost {
+    elapsed: f32,
+    missed: u8,
+    samples: u8,
+    origin: Option<Vec3>,
+    stationary: bool,
+}
+
+impl Ghost {
+    fn active(&mut self, dt: f32, position: Vec3, velocity: Vec3, using_device: bool) -> bool {
+        const UNIT: f32 = crate::assets::SOURCE_UNIT_METERS;
+        self.elapsed += dt;
+        self.origin.get_or_insert(position);
+        if self.elapsed >= 0.2 {
+            self.elapsed -= 0.2;
+            self.samples += 1;
+            if self.samples >= 6 {
+                self.stationary = self
+                    .origin
+                    .replace(position)
+                    .is_some_and(|last| last.distance_squared(position) < (10. * UNIT).powi(2));
+                self.samples = 0;
+            }
+            if using_device || !self.stationary && velocity.length_squared() > (100. * UNIT).powi(2)
+            {
+                self.missed = 0;
+            } else {
+                self.missed = self.missed.saturating_add(1);
+            }
+        }
+        self.missed < 4
+    }
+}
+
 pub struct MovementModifiers {
     pub owner: Entity,
     pub lightweight: bool,
@@ -406,9 +441,32 @@ pub(super) fn move_players(
         if pose.translation.y < -100. {
             impacts.write(Impact::world(entity, life.maximum()));
         }
-        soldier.status.ghosted =
-            player.velocity.xz().length_squared() > 1. && soldier.loadout.has_perk("ghost");
+        let using_device = soldier.remote_camera() || rules.planting_or_defusing(soldier.id);
+        soldier.status.ghosted = soldier.loadout.has_perk("ghost")
+            && soldier.ghost.active(
+                time.delta_secs(),
+                pose.translation,
+                player.velocity,
+                using_device,
+            );
     }
+}
+
+#[test]
+fn ghost_requires_speed_and_displacement_with_four_samples_of_grace() {
+    let mut state = Ghost::default();
+    for i in 1..=8 {
+        assert!(state.active(0.2, Vec3::X * i as f32, Vec3::X * 4., false));
+    }
+    for _ in 0..3 {
+        assert!(state.active(0.2, Vec3::X * 8., Vec3::ZERO, false));
+    }
+    assert!(!state.active(0.2, Vec3::X * 8., Vec3::ZERO, false));
+    assert!(state.active(0.2, Vec3::X * 8., Vec3::ZERO, true));
+    for _ in 0..9 {
+        state.active(0.2, Vec3::X * 8., Vec3::X * 4., false);
+    }
+    assert!(!state.active(0.2, Vec3::X * 8., Vec3::X * 4., false));
 }
 
 pub(super) fn feedback(

@@ -49,13 +49,12 @@ pub(super) struct Prop {
 }
 
 impl Prop {
-    fn model(self, models: &Models, scavenger: bool) -> Option<&str> {
+    fn model(self, models: &Models) -> Option<&str> {
         if let Some(streak) = self.streak {
             return models.streak(streak.id());
         }
         if self.kind == Item::Kit {
-            if !scavenger
-                && let Some(index) = self.loot
+            if let Some(index) = self.loot
                 && let Some(gun) = crate::multiplayer::arsenal::catalog().weapons.get(index)
                 && let Some(path) = models.world(&gun.id)
             {
@@ -296,9 +295,6 @@ fn display_props(
         .ok()
         .and_then(|actor| actor.status.remote)
         .map(|camera| camera.prop);
-    let scavenger = local
-        .single()
-        .is_ok_and(|s| s.loadout.has_perk("scavenger"));
     visible.clear();
     visible.extend(
         props
@@ -315,10 +311,7 @@ fn display_props(
         }
     }
     for &item in visible.values() {
-        if let Some(path) = models
-            .as_deref()
-            .and_then(|models| item.model(models, scavenger))
-        {
+        if let Some(path) = models.as_deref().and_then(|models| item.model(models)) {
             let handle = if let Some(handle) = cache.get(path) {
                 handle.clone()
             } else {

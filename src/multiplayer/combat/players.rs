@@ -210,6 +210,7 @@ impl Pawn {
             respawn: 0.,
             killer: None,
             status: default(),
+            ghost: default(),
         };
         let inventory = soldier.equip();
         let health = if hardcore { 30 } else { 100 };

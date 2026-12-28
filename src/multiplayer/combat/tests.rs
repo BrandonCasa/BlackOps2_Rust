@@ -23,24 +23,25 @@ fn fixture() -> (App, [Entity; 2]) {
     }))
     .unwrap();
     let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        bevy::state::app::StatesPlugin,
-        PhysicsPlugins::new(FixedPostUpdate),
-        CombatPlugin { headless: true },
-    ))
-    .insert_resource(Time::<Fixed>::from_hz(60.))
-    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-        Duration::from_secs_f64(1. / 60.),
-    ))
-    .insert_resource(MatchConfig {
-        bots: 0,
-        ..default()
-    })
-    .insert_resource(MatchRules::new(Mode::TeamDeathmatch, &[]))
-    .insert_resource(level)
-    .insert_resource(LevelReady);
+    app.add_message::<AssetEvent<Mesh>>()
+        .add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            bevy::state::app::StatesPlugin,
+            PhysicsPlugins::new(FixedPostUpdate),
+            CombatPlugin { headless: true },
+        ))
+        .insert_resource(Time::<Fixed>::from_hz(60.))
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            Duration::from_secs_f64(1. / 60.),
+        ))
+        .insert_resource(MatchConfig {
+            bots: 0,
+            ..default()
+        })
+        .insert_resource(MatchRules::new(Mode::TeamDeathmatch, &[]))
+        .insert_resource(level)
+        .insert_resource(LevelReady);
     app.finish();
     let world = app.world_mut();
     world.spawn((
