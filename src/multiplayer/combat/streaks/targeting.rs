@@ -291,11 +291,12 @@ pub(in crate::multiplayer::combat) fn advance(
     mut blasts: MessageWriter<Blast>,
 ) {
     contacts.clear();
+    let active = rules.phase == Phase::Playing && !devices.is_empty();
     for (entity, mut soldier, _, pose, life, _) in &mut players {
         if soldier.remote_camera() {
             soldier.status.remote = None;
         }
-        if health(life) > 0 {
+        if active && health(life) > 0 {
             contacts.push(Contact {
                 entity,
                 id: soldier.id,
@@ -304,7 +305,7 @@ pub(in crate::multiplayer::combat) fn advance(
             });
         }
     }
-    if rules.phase != Phase::Playing {
+    if !active {
         return;
     }
     let dt = time.delta_secs();
@@ -476,6 +477,7 @@ pub(in crate::multiplayer::combat) fn advance(
             }
             Streak::Car | Streak::Dogs | Streak::Tank => {
                 if streak == Streak::Tank
+                    && device.age > 0.2
                     && let Some((_, _, _, _, _, command)) =
                         players.iter().find(|(_, s, ..)| s.id == owner)
                     && command.current.streak.is_some()

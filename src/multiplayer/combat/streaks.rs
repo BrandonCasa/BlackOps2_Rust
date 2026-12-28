@@ -239,12 +239,18 @@ fn deploy(
     }
 }
 
+#[cfg(feature = "dev-tools")]
+type Autopilot = (With<Bot>, Without<super::ScriptedControl>);
+#[cfg(not(feature = "dev-tools"))]
+type Autopilot = With<Bot>;
+
 pub(super) fn activate(
     mut commands: Commands,
     battle: Res<Battle>,
     mut rules: ResMut<MatchRules>,
     query: SpatialQuery,
     mut devices: Query<&mut Device>,
+    automated: Query<(), Autopilot>,
     mut players: Query<(
         &mut Soldier,
         &Vitality,
@@ -253,7 +259,7 @@ pub(super) fn activate(
         &CommandsForTick,
         &mut WeaponInventory,
         &Throw,
-        Has<Bot>,
+        Entity,
     )>,
     mut pulses: Local<Vec<u32>>,
 ) {
@@ -261,7 +267,7 @@ pub(super) fn activate(
         return;
     }
     pulses.clear();
-    for (mut soldier, life, player, pose, input, mut inventory, hand, bot) in &mut players {
+    for (mut soldier, life, player, pose, input, mut inventory, hand, entity) in &mut players {
         if health(life) == 0 || soldier.remote_camera() || soldier.jammed() || hand.busy() {
             continue;
         }
@@ -302,7 +308,15 @@ pub(super) fn activate(
         } else if streak == Streak::Emp {
             pulses.push(id);
         } else {
-            deploy(&mut commands, &query, streak, id, player, pose, bot);
+            deploy(
+                &mut commands,
+                &query,
+                streak,
+                id,
+                player,
+                pose,
+                automated.contains(entity),
+            );
         }
     }
     for &owner in pulses.iter() {

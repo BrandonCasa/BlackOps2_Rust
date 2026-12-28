@@ -35,10 +35,10 @@ def equip(m, loadout, player=None):
     m.step(1.1)
 
 
-def command(m, slot, seconds, **control):
-    m.game.control(slot, **control)
+def command(m, player, seconds, **control):
+    m.game.control(player, **control)
     m.step(seconds)
-    return m.player(slot)
+    return m.player(player)
 
 
 def pose(m, slot, position=LANE):
