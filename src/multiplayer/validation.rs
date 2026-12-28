@@ -140,6 +140,7 @@ fn snapshot(world: &mut World) -> Value {
         value["walkers"] = actors["walkers"].take();
     } else if config.is_some() {
         value["players"] = combat::inspect_players(world);
+        value["arsenal"] = super::arsenal::inspect(world);
     }
     value
 }

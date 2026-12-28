@@ -64,6 +64,15 @@ class Images:
             with Image.open(self.files[texture]) as image:
                 image.convert("RGBA").save(output / (key + ".png"))
 
+    def write_scopes(self, guns, variants):
+        output = self.output / "scopes"
+        output.mkdir(exist_ok=True)
+        shaders = {record["adsOverlayShader"] for source in (guns, variants)
+                   for record in source.values() if record.get("adsOverlayShader")}
+        for name in sorted(shaders):
+            image = self.textures(name)["colorMap"]
+            shutil.copyfile(self.files[image], output / (name + ".dds"))
+
     def finish(self, material):
         maps = self.textures(material)
         if "Layer1Map" in maps:

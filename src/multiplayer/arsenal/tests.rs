@@ -115,6 +115,32 @@ fn attachments_and_damage_steps_use_the_patched_weapon_values() {
 }
 
 #[test]
+fn scopes_follow_the_fitted_optic_and_zoom_controls() {
+    for (base, addon, shader) in [
+        ("ballista_mp", "is", None),
+        ("dsr50_mp", "acog", None),
+        ("dsr50_mp", "ir", Some("ui.scope_overlay_envg_ir")),
+        ("as50_mp", "vzoom", Some("ui.scope_overlay_vzoom")),
+        ("mk48_mp", "vzoom", Some("ui.scope_overlay_specter")),
+    ] {
+        let mut gun = Gun::new(base);
+        gun.attachments.push(addon.to_owned());
+        let weapon = gun.definition().unwrap();
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(&weapon).unwrap();
+        assert_eq!(
+            inventory.ads_overlay(&weapon).map(|id| id.0.as_str()),
+            shader
+        );
+        if addon == "vzoom" {
+            let first = inventory.effective_ads_fov(&weapon);
+            inventory.toggle_zoom(&weapon);
+            assert_ne!(inventory.effective_ads_fov(&weapon), first);
+        }
+    }
+}
+
+#[test]
 fn fmj_extends_authored_surface_depths_without_turning_solid_materials_soft() {
     let mut gun = Gun::new("an94_mp");
     let base = gun.definition().unwrap().mechanics.penetration.unwrap();

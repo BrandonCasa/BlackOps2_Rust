@@ -8,9 +8,12 @@ mod camo;
 mod models;
 mod playback;
 mod rigs;
+mod scope;
 mod sound;
 pub use ballistics::damage_at;
 pub use models::Models;
+#[cfg(feature = "dev-tools")]
+pub(super) use rigs::inspect;
 #[cfg(test)]
 mod tests;
 
@@ -20,7 +23,7 @@ impl Plugin for ArsenalPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(crate::animation::GameAnimationPlugin)
             .add_message::<sound::Cue>()
-            .add_systems(Startup, models::load);
+            .add_systems(Startup, (models::load, scope::spawn));
         camo::install(app);
         rigs::install(app);
     }
@@ -174,7 +177,10 @@ impl Gun {
                 })
     }
 
-    fn validate(&self, capacity: usize) -> Result<(), String> {
+    pub(super) fn validate(&self, capacity: usize) -> Result<(), String> {
+        if !catalog().specs.contains_key(&self.weapon) {
+            return Err("Unknown weapon".into());
+        }
         if self.attachments.len() > capacity {
             return Err(format!(
                 "{} allows {capacity} attachments",

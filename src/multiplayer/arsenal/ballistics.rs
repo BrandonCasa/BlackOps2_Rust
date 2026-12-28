@@ -139,6 +139,22 @@ impl Gun {
                         attachment.ads_overlay = None;
                     }
                 }
+                "vzoom" | "ir" => {
+                    let name = if self.has("vzoom") {
+                        if spec.variants.get("vzoom").is_some_and(|v| v == "vzoom_lmg") {
+                            "scope_overlay_specter"
+                        } else {
+                            "scope_overlay_vzoom"
+                        }
+                    } else {
+                        "scope_overlay_envg_ir"
+                    };
+                    weapon
+                        .attachments
+                        .entry("defaultattachment".into())
+                        .or_default()
+                        .ads_overlay = Some(ContentId(format!("ui.{name}")));
+                }
                 "stackfire" => {
                     weapon.mechanics.pellets = 3;
                     weapon.mechanics.spread.fill(1.5);

@@ -31,6 +31,7 @@ pub(super) fn install(app: &mut App) {
                 synchronize,
                 split_hands,
                 position,
+                super::scope::update,
                 super::playback::sample,
                 super::sound::play,
             )
@@ -474,18 +475,38 @@ fn split_hands(
 fn position(
     mut commands: Commands,
     camera: Query<&Transform, (With<CombatCamera>, Without<Avatar>)>,
-    actors: Query<(&Player, &MotionFeedback)>,
-    mut views: Query<(Entity, &Avatar, &mut Transform)>,
+    actors: Query<(
+        &Player,
+        &MotionFeedback,
+        &Soldier,
+        &WeaponInventory,
+        Option<&Throw>,
+    )>,
+    mut views: Query<(Entity, &Avatar, &mut Transform, &mut Visibility)>,
     fixed: Res<Time<Fixed>>,
 ) {
-    for (entity, avatar, mut transform) in &mut views {
-        let Ok((player, motion)) = actors.get(avatar.owner) else {
+    for (entity, avatar, mut transform, mut visible) in &mut views {
+        let Ok((player, motion, soldier, inventory, throwing)) = actors.get(avatar.owner) else {
             commands.entity(entity).try_despawn();
             continue;
         };
         let mut pose = if avatar.local {
             let Ok(view) = camera.single() else { continue };
-            motion.weapon_pose(fixed.overstep_fraction(), view.rotation)
+            let using_scope =
+                !throwing.is_some_and(Throw::busy) && super::scope::scoped(inventory, soldier);
+            visible.set_if_neq(if using_scope {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            });
+            let mut pose = motion.weapon_pose(fixed.overstep_fraction(), view.rotation);
+            if let Some(pitch) = inventory
+                .definition(&soldier.weapons)
+                .and_then(|weapon| weapon.mechanics.native_ads_pitch)
+            {
+                pose.rotation *= Quat::from_rotation_x(-pitch.to_radians() * inventory.ads);
+            }
+            pose
         } else {
             Transform::from_translation(Vec3::NEG_Y * (player.height * 0.5))
                 .with_rotation(Quat::from_rotation_y(player.yaw))
@@ -500,4 +521,63 @@ fn hide_tags(mut tags: Query<&mut Transform, With<HiddenTag>>) {
     for mut pose in &mut tags {
         pose.scale = Vec3::ZERO;
     }
+}
+
+#[cfg(feature = "dev-tools")]
+pub(in crate::multiplayer) fn inspect(world: &mut World) -> serde_json::Value {
+    use serde_json::{Value, json};
+    if !world.contains_resource::<Library>() {
+        return Value::Null;
+    }
+    let scoped = world
+        .query_filtered::<&Visibility, With<super::scope::Scope>>()
+        .iter(world)
+        .any(|v| *v != Visibility::Hidden);
+    let mut actors = vec![];
+    let mut stack = vec![];
+    for (soldier, worn) in world.query::<(&Soldier, &Worn)>().iter(world) {
+        let mut models = vec![];
+        let mut visible = 0;
+        let mut meshes = 0;
+        let mut coated = 0;
+        let mut ready = 0;
+        let mut players = 0;
+        let mut sockets = serde_json::Map::new();
+        stack.push(worn.root);
+        while let Some(child) = stack.pop() {
+            if let Some(children) = world.get::<Children>(child) {
+                stack.extend(children.iter());
+            }
+            if let Some(clips) = world.get::<SceneClips>(child) {
+                players += 1;
+                ready += usize::from(clips.ready);
+            }
+            if world.get::<Mesh3d>(child).is_some() {
+                meshes += 1;
+                visible += usize::from(
+                    world
+                        .get::<InheritedVisibility>(child)
+                        .is_some_and(|v| v.get()),
+                );
+                coated += usize::from(super::camo::applied(world, child));
+            }
+            if let Some(name) = world.get::<Name>(child) {
+                if world.get::<Model>(child).is_some() {
+                    models.push(name.as_str());
+                } else if matches!(
+                    name.as_str(),
+                    "tag_weapon" | "tag_weapon_right" | "tag_flash"
+                ) && let Some(pose) = world.get::<GlobalTransform>(child)
+                {
+                    sockets.insert(name.to_string(), json!(pose.translation().to_array()));
+                }
+            }
+        }
+        actors.push(json!({
+            "id": soldier.id, "local": worn.local, "weapon": worn.id, "gun": worn.selection,
+            "models": models, "meshes": meshes, "visible": visible, "coated": coated,
+            "players": players, "ready": ready, "sockets": sockets,
+        }));
+    }
+    json!({"scope": scoped, "actors": actors})
 }

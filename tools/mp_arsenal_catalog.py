@@ -125,6 +125,8 @@ def weapon_spec(key, name, info, depths):
                      quick_equip_seconds=num("quickRaiseTime"),
                      empty_equip_seconds=num("emptyRaiseTime"),
                      empty_unequip_seconds=num("emptyDropTime"))
+    if info["adsUpAnim"] and info["adsDownAnim"]:
+        mechanics["native_ads_pitch"] = num("adsAimPitch")
     definition = dict(id="weapon." + key, name=name, magazine=magazine, reserve=reserve,
                       damage=damage, fire_interval=num("fireTime"), reload_seconds=num("reloadTime"),
                       category="melee" if melee else "explosive" if num("explosionRadius") else "bullet",

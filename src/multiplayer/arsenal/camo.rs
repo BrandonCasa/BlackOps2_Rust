@@ -90,6 +90,11 @@ impl MaterialExtension for Camouflage {
 }
 
 type Coating = ExtendedMaterial<StandardMaterial, Camouflage>;
+
+#[cfg(feature = "dev-tools")]
+pub(super) fn applied(world: &World, mesh: Entity) -> bool {
+    world.get::<MeshMaterial3d<Coating>>(mesh).is_some()
+}
 type MaterialCache = HashMap<(AssetId<StandardMaterial>, String), Handle<Coating>>;
 
 pub(super) fn install(app: &mut App) {
