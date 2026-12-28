@@ -683,9 +683,10 @@ struct Lobe {
     brightest: vec4f,
     second: f32,
     count: u32,
+    glossy_hit: bool,
 }
 
-fn include_sample(lobe: Lobe, rgb: vec3f, w: f32) -> Lobe {
+fn include_sample(lobe: Lobe, rgb: vec3f, w: f32, glossy_hit: bool) -> Lobe {
     if w <= 0.0 { return lobe; }
     var result = lobe;
     let intensity = max(luminance(rgb), 0.25 * max(rgb.r, max(rgb.g, rgb.b)));
@@ -694,6 +695,7 @@ fn include_sample(lobe: Lobe, rgb: vec3f, w: f32) -> Lobe {
         result.sum += lobe.brightest.rgb;
         result.brightest = vec4f(weighted, intensity);
         result.second = lobe.brightest.a;
+        result.glossy_hit = glossy_hit;
     } else {
         result.sum += weighted;
         result.second = max(lobe.second, intensity);
@@ -703,12 +705,17 @@ fn include_sample(lobe: Lobe, rgb: vec3f, w: f32) -> Lobe {
     return result;
 }
 
-fn resolve_lobe(lobe: Lobe, contrast: f32) -> vec3f {
+fn resolve_lobe(lobe: Lobe, contrast: f32, preserve: f32) -> vec3f {
     // Limit only unsupported peaks. Scale all channels together so a saturated
     // emitter keeps its hue. Thin geometry may have no agreeing neighbors.
     var scale = 1.0;
-    if lobe.count >= 4u && lobe.brightest.a > lobe.second * contrast {
-        scale = lobe.second * contrast / lobe.brightest.a;
+    let limit = lobe.second * contrast;
+    if lobe.count >= 4u && lobe.brightest.a > limit {
+        // A narrow reflection can be a single hit surrounded by black.
+        // Keep it on smooth surfaces, bounded to one stop over film white.
+        let peak = min(lobe.brightest.a, 0.5 / max(view.sun_direction.w, 1e-6));
+        let amount = select(0.0, preserve, lobe.glossy_hit);
+        scale = mix(limit, max(limit, peak), amount) / lobe.brightest.a;
     }
     return (lobe.sum + lobe.brightest.rgb * scale) / lobe.weight;
 }
@@ -750,12 +757,13 @@ fn denoise(@builtin(global_invocation_id) gid: vec3u) {
                 spec_w *= saturate(1.0 - gap * (1.0 - rough));
             }
             let br = unpack2x16float(tap.diffuse_b_spec_r);
-            illumination = include_sample(illumination, vec3f(unpack2x16float(tap.diffuse_rg), br.x), diffuse_w);
-            reflection = include_sample(reflection, vec3f(br.y, unpack2x16float(tap.spec_gb)), spec_w);
+            illumination = include_sample(illumination, vec3f(unpack2x16float(tap.diffuse_rg), br.x), diffuse_w, false);
+            reflection = include_sample(reflection, vec3f(br.y, unpack2x16float(tap.spec_gb)), spec_w, tap.distance > 0.0);
         }
     }
-    let gi = resolve_lobe(illumination, 2.0);
-    let spec = resolve_lobe(reflection, mix(6.0, 2.0, rough));
+    let gi = resolve_lobe(illumination, 2.0, 0.0);
+    let preserve = 1.0 - smoothstep(0.08, 0.24, rough);
+    let spec = resolve_lobe(reflection, mix(6.0, 2.0, rough), preserve);
     samples[index] = Incident(center.depth, center.normal, pack2x16float(gi.rg),
         pack2x16float(vec2f(gi.b, spec.r)), pack2x16float(spec.gb), center.distance);
 }
