@@ -79,6 +79,7 @@ pub struct Soldier {
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Status {
     remote: Option<streaks::Remote>,
+    locked: Option<u64>,
     sprint_out: f32,
     flash: f32,
     concussion: f32,

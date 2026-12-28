@@ -243,7 +243,7 @@ pub(super) fn send_frame(
 }
 
 #[derive(Component)]
-struct RemotePose {
+pub(super) struct RemotePose {
     goal: Vec3,
     remaining: u8,
 }

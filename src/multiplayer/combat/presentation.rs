@@ -1,3 +1,4 @@
+mod markers;
 mod particles;
 
 use super::{
@@ -41,6 +42,7 @@ pub(super) struct Prop {
     pub streak: Option<Streak>,
     pub in_flight: bool,
     pub age: f32,
+    pub loot: Option<usize>,
     pub owner: u32,
     pub position: Vec3,
     pub direction: Vec3,
@@ -112,6 +114,7 @@ pub(super) fn install(app: &mut App) {
                 .run_if(resource_exists::<LevelReady>),
         );
     particles::install(app);
+    markers::install(app);
 }
 
 fn setup(

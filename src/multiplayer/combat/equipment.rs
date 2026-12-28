@@ -147,6 +147,7 @@ pub(in crate::multiplayer::combat) struct Device {
     pub lifetime: f32,
     pub pulse: f32,
     pub charges: u8,
+    triggered: Option<f32>,
     blast: Option<Blast>,
     loot: Option<(Gun, AmmoSnapshot)>,
 }
@@ -164,6 +165,7 @@ impl Device {
             age: 0.,
             pulse: 0.,
             charges: 2,
+            triggered: None,
             blast: None,
             loot: None,
         }
@@ -176,6 +178,12 @@ impl Device {
             streak: self.streak,
             in_flight: false,
             age: self.age,
+            loot: self.loot.as_ref().and_then(|(gun, _)| {
+                crate::multiplayer::arsenal::catalog()
+                    .weapons
+                    .iter()
+                    .position(|entry| gun.weapon == entry.id)
+            }),
             owner: self.owner,
             position: self.position,
             direction: self.forward,
@@ -355,6 +363,7 @@ pub(super) fn use_equipment(
         &mut WeaponInventory,
     )>,
     mut devices: Query<&mut Device>,
+    mut shots: Query<&mut Projectile>,
     query: SpatialQuery,
 ) {
     if rules.phase != Phase::Playing {
@@ -372,6 +381,14 @@ pub(super) fn use_equipment(
         let rotation = Quat::from_euler(EulerRot::YXZ, player.yaw, player.pitch, 0.);
         let forward = rotation * Vec3::NEG_Z;
         if !hand.busy() && !mobility.busy() {
+            if now.interact
+                && !prev.interact
+                && shots
+                    .iter_mut()
+                    .any(|mut shot| shot.return_frag(&soldier, player, pose, rotation, &query))
+            {
+                continue;
+            }
             for mut device in &mut devices {
                 if device.health != 0
                     && device.position.distance_squared(here) < 1.35 * 1.35
@@ -511,6 +528,7 @@ pub(super) fn deployables(
             }
         }
         if device.age > 0.6 && matches!(kind, Item::Betty | Item::Claymore | Item::Shock) {
+            let mut delay = false;
             for (soldier, player, pose, life) in &players {
                 if health(life) == 0 || !hostile(&rules, device.owner, soldier.id) {
                     continue;
@@ -535,8 +553,21 @@ pub(super) fn deployables(
                 {
                     continue;
                 }
+                if soldier.loadout.has_perk("engineer") {
+                    delay = true;
+                    continue;
+                }
                 device.health = 0;
                 break;
+            }
+            if delay {
+                let activated = device.age;
+                let trigger = device.triggered.get_or_insert(activated + 1.6);
+                if activated >= *trigger {
+                    device.health = 0;
+                }
+            } else {
+                device.triggered = None;
             }
         }
         if device.health == 0 {

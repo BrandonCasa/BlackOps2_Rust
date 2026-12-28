@@ -71,6 +71,43 @@ pub(in crate::multiplayer::combat) struct Projectile {
 }
 
 impl Projectile {
+    pub(super) fn return_frag(
+        &mut self,
+        defender: &Soldier,
+        player: &Player,
+        pose: &Transform,
+        rotation: Quat,
+        query: &SpatialQuery,
+    ) -> bool {
+        if self.kind != Item::Frag
+            || self.age < 0.15
+            || self.fuse <= 0.
+            || pose.translation.distance_squared(self.position) > 1.8 * 1.8
+        {
+            return false;
+        }
+        let eye = player.eye(pose);
+        let offset = self.position - eye;
+        if let Ok(direction) = Dir3::new(offset)
+            && query
+                .cast_ray(eye, direction, offset.length(), true, &solids([]))
+                .is_some()
+        {
+            return false;
+        }
+        let tuning = self.tuning.as_ref().expect("hand grenade timing");
+        if defender.loadout.has_perk("fast_hands") && self.owner != defender.id {
+            self.fuse = tuning.fuse_seconds;
+        }
+        self.owner = defender.id;
+        self.blast.owner = Some(defender.id);
+        self.velocity = crate::equipment::native_launch_velocity(tuning, rotation, player.velocity);
+        self.position = eye;
+        self.forward = rotation * Vec3::NEG_Z;
+        self.age = 0.;
+        true
+    }
+
     pub fn prop(&self, entity: Entity) -> Prop {
         Prop {
             id: entity.to_bits(),
@@ -78,6 +115,7 @@ impl Projectile {
             streak: None,
             in_flight: true,
             age: self.age,
+            loot: None,
             owner: self.owner,
             position: self.position,
             direction: self.forward,
@@ -254,6 +292,7 @@ pub(in crate::multiplayer::combat) fn projectiles(
             }
             if device.kind == Item::Trophy
                 && device.age > 0.5
+                && !matches!(shot.kind, Item::Blade | Item::Axe)
                 && hostile(&rules, device.owner, shot.owner)
                 && shot.position.distance_squared(device.position) < 6. * 6.
             {

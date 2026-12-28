@@ -131,6 +131,7 @@ pub(super) fn fire(
         } else {
             None
         };
+        soldier.status.locked = locked.map(Entity::to_bits);
         let ready =
             !hand_weapon && soldier.status.sprint_out == 0. && (!requires_lock || locked.is_some());
         let intent = WeaponIntent {
