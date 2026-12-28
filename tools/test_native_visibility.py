@@ -33,6 +33,16 @@ class VisibilityExport(unittest.TestCase):
     def test_valid_cell_bounds_do_not_shrink_to_root_extent(self):
         self.assertEqual(self.export_cell([1] * 3, [2] * 3)["bounds"], [[-5] * 3, [7] * 3])
 
+    def test_portalless_cell_uses_finite_root_bounds(self):
+        cell = self.export_cell([1] * 3, [2] * 3, 131072, -131072)
+        self.assertEqual(cell["bounds"], [[1] * 3, [2] * 3])
+
+    def test_overflow_empty_cell_and_empty_root_keep_finite_bounds(self):
+        for limit in (131072, 3.4028234663852886e38):
+            cell = self.export_cell([limit] * 3, [-limit] * 3, 131072, -131072)
+            self.assertEqual(cell["bounds"], [[0] * 3, [0] * 3])
+            self.assertEqual(cell["trees"][0]["bounds"], cell["bounds"])
+
     def test_raid_unused_leaf_extremes_inherit_only_the_owning_cell(self):
         limit = 3.4028234663852886e38
         leaf = self.export_leaf([limit] * 3, [-limit] * 3)
