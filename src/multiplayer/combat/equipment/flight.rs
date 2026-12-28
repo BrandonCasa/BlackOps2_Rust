@@ -76,6 +76,7 @@ impl Projectile {
             id: entity.to_bits(),
             kind: self.kind,
             streak: None,
+            in_flight: true,
             age: self.age,
             owner: self.owner,
             position: self.position,

@@ -51,25 +51,42 @@ pub(in crate::multiplayer::combat) enum Item {
 }
 
 impl Item {
+    const CLASS_ITEMS: [(Self, &'static str); 15] = [
+        (Self::Frag, "frag_grenade_mp"),
+        (Self::Semtex, "sticky_grenade_mp"),
+        (Self::Axe, "hatchet_mp"),
+        (Self::Betty, "bouncingbetty_mp"),
+        (Self::C4, "satchel_charge_mp"),
+        (Self::Claymore, "claymore_mp"),
+        (Self::Stun, "concussion_grenade_mp"),
+        (Self::Smoke, "willy_pete_mp"),
+        (Self::Sensor, "sensor_grenade_mp"),
+        (Self::Emp, "emp_grenade_mp"),
+        (Self::Shock, "proximity_grenade_mp"),
+        (Self::BlackHat, "pda_hack_mp"),
+        (Self::Flash, "flash_grenade_mp"),
+        (Self::Trophy, "trophy_system_mp"),
+        (Self::Insertion, "tactical_insertion_mp"),
+    ];
+
     fn equipment(id: &str) -> Option<Self> {
-        Some(match id {
-            "frag_grenade_mp" => Self::Frag,
-            "sticky_grenade_mp" => Self::Semtex,
-            "hatchet_mp" => Self::Axe,
-            "bouncingbetty_mp" => Self::Betty,
-            "satchel_charge_mp" => Self::C4,
-            "claymore_mp" => Self::Claymore,
-            "concussion_grenade_mp" => Self::Stun,
-            "willy_pete_mp" => Self::Smoke,
-            "sensor_grenade_mp" => Self::Sensor,
-            "emp_grenade_mp" => Self::Emp,
-            "proximity_grenade_mp" => Self::Shock,
-            "pda_hack_mp" => Self::BlackHat,
-            "flash_grenade_mp" => Self::Flash,
-            "trophy_system_mp" => Self::Trophy,
-            "tactical_insertion_mp" => Self::Insertion,
-            _ => return None,
-        })
+        Self::CLASS_ITEMS
+            .into_iter()
+            .find(|(_, name)| *name == id)
+            .map(|(item, _)| item)
+    }
+
+    pub fn model_id(self) -> Option<&'static str> {
+        match self {
+            Self::Blade => Some("knife_ballistic_mp"),
+            Self::Rocket => Some("usrpg_mp"),
+            Self::Bolt => Some("crossbow_mp"),
+            Self::Shell => Some("m32_mp"),
+            _ => Self::CLASS_ITEMS
+                .into_iter()
+                .find(|(item, _)| *item == self)
+                .map(|(_, name)| name),
+        }
     }
 
     pub fn airborne(self) -> bool {
@@ -136,6 +153,7 @@ impl Device {
             id: entity.to_bits(),
             kind: self.kind,
             streak: self.streak,
+            in_flight: false,
             age: self.age,
             owner: self.owner,
             position: self.position,
