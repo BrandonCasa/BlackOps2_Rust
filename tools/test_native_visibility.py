@@ -1,4 +1,4 @@
-"""Characterize the DPVS tree layout before adapting empty MP leaves."""
+"""Check exported DPVS leaf indexes and extents."""
 import json
 import tempfile
 import unittest
@@ -25,7 +25,15 @@ class VisibilityExport(unittest.TestCase):
                  "dpvs.smodelInsts": [], "occluders": [], "dpvsPlanes.cellCount": 1, "numOccluders": 0}
         with tempfile.TemporaryDirectory() as assets:
             export_visibility(world, assets)
-            return json.loads((Path(assets)/"world_visibility.json").read_bytes())["cells"][0]["trees"][0]
+            return json.loads((Path(assets) / "world_visibility.json").read_bytes())["cells"][0]["trees"][0]
+
+    def test_raid_unused_leaf_extremes_inherit_only_the_owning_cell(self):
+        limit = 3.4028234663852886e38
+        leaf = self.export_leaf([limit] * 3, [-limit] * 3)
+        self.assertEqual(leaf["bounds"], [[-5] * 3, [7] * 3])
+        self.assertEqual(leaf["children"], [0, 0])
+        self.assertEqual(leaf["surfaces"], [0, 0])
+        self.assertEqual(leaf["models"], [])
 
     def test_empty_leaf_with_authored_bounds_keeps_its_extent_and_indexes(self):
         self.assertEqual(self.export_leaf([1]*3, [2]*3), {

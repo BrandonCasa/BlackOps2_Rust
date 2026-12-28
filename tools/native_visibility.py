@@ -5,6 +5,9 @@ import sys
 from pathlib import Path
 
 
+FLOAT_MAX = float.fromhex("0x1.fffffep+127")
+
+
 def export_visibility(world, assets):
     cells = world["cells"]
     cell_indices = {cell.address: index for index, cell in enumerate(cells)}
@@ -37,7 +40,12 @@ def export_visibility(world, assets):
             assert all(i < model_count for i in models)
             start, count = tree["startSurfIndex"], tree["surfaceCount"]
             assert start + count <= static_count
-            trees.append({"bounds": bounds(tree), "children": [first, child_count],
+            extent = bounds(tree)
+            # Raid and other maps retain empty leaves with uninitialized
+            # min/max accumulators. Keep the slot for relative child offsets.
+            if not (child_count or count or models) and extent == [[FLOAT_MAX] * 3, [-FLOAT_MAX] * 3]:
+                extent = bounds(cell)
+            trees.append({"bounds": extent, "children": [first, child_count],
                           "surfaces": [start, count], "models": models})
         assert len(trees) == cell["aabbTreeCount"]
         portals = []
