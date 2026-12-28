@@ -97,16 +97,15 @@ pub(super) fn rounds(
     if alive >= survival.remaining.min(game.rounds.ordinary_cap) {
         return;
     }
-    let mut standing = players
+    let standing = players
         .iter()
-        .filter(|(_, _, _, life)| life.state() == LifeState::Standing);
-    let Some((_, _, pose, _)) = standing.next() else {
+        .filter(|(_, _, _, life)| life.state() == LifeState::Standing)
+        .map(|(_, _, pose, _)| pose.translation - CENTER);
+    let count = standing.clone().count();
+    if count == 0 {
         return;
-    };
-    let target = pose.translation - CENTER;
+    }
     let filter = actor_solids([]);
-    let mut best = None;
-    let mut rating = f32::INFINITY;
     let desired = 7. + 7. * (session.random() as f32 / u32::MAX as f32);
     let candidates = game
         .content
@@ -115,38 +114,49 @@ pub(super) fn rounds(
         .filter(|node| access.reachable.contains(&node.zone) || node.zone.0 == "zone.unassigned")
         .map(|node| Vec3::from_array(node.position))
         .chain(game.spawn_points.iter().copied().map(Vec3::from_array));
-    for point in candidates {
-        let distance = point.distance(target);
-        let score = (desired - distance).abs() + (target.y - point.y).abs() * 3.;
-        if score >= rating || distance < 3. || distance > 42. {
-            continue;
-        }
-        if players
-            .iter()
-            .any(|(_, _, pose, _)| point.distance_squared(pose.translation) < 9.)
-            || walkers
+    // Rotate the first choice on each spawn. If a survivor has no usable
+    // ground nearby, try the others before delaying the whole wave.
+    let mut targets = standing
+        .cycle()
+        .skip(survival.serial as usize % count)
+        .take(count);
+    let best = targets.find_map(|target| {
+        let mut best = None;
+        let mut rating = f32::INFINITY;
+        for point in candidates.clone() {
+            let distance = point.distance(target);
+            let score = (desired - distance).abs() + (target.y - point.y).abs() * 3.;
+            if score >= rating || distance < 3. || distance > 42. {
+                continue;
+            }
+            if players
                 .iter()
-                .any(|(_, pose)| point.distance_squared(pose.translation) < 1.)
-        {
-            continue;
+                .any(|(_, _, pose, _)| point.distance_squared(pose.translation) < 9.)
+                || walkers
+                    .iter()
+                    .any(|(_, pose)| point.distance_squared(pose.translation) < 1.)
+            {
+                continue;
+            }
+            let start = point + Vec3::Y;
+            let Some(hit) = spatial.cast_ray(start, Dir3::NEG_Y, 3., false, &filter) else {
+                continue;
+            };
+            if hit.normal.y < 0.55 {
+                continue;
+            }
+            let feet = start - Vec3::Y * (hit.distance - 0.02);
+            if spatial
+                .cast_ray(feet, Dir3::Y, HEIGHT, true, &filter)
+                .is_some()
+            {
+                continue;
+            }
+            rating = score;
+            best = Some(feet);
         }
-        let start = point + Vec3::Y;
-        let Some(hit) = spatial.cast_ray(start, Dir3::NEG_Y, 3., false, &filter) else {
-            continue;
-        };
-        if hit.normal.y < 0.55 {
-            continue;
-        }
-        let feet = start - Vec3::Y * (hit.distance - 0.02);
-        if spatial
-            .cast_ray(feet, Dir3::Y, HEIGHT, true, &filter)
-            .is_some()
-        {
-            continue;
-        }
-        rating = score;
-        best = Some(feet);
-    }
+        best
+    });
     let Some(feet) = best else {
         survival.next_spawn = 0.25;
         return;

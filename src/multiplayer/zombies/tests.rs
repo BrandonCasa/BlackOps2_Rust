@@ -89,6 +89,53 @@ fn admission_waits_for_a_loaded_client_before_starting_survival() {
 }
 
 #[test]
+fn a_survivor_out_of_spawn_range_does_not_stall_the_wave() {
+    let mut game = game();
+    game.content.navigation_nodes.clear();
+    game.spawn_points = vec![[0., 0., 10.]];
+    let mut app = App::new();
+    app.add_message::<AssetEvent<Mesh>>()
+        .init_resource::<Assets<Mesh>>()
+        .add_plugins((
+            MinimalPlugins,
+            TransformPlugin,
+            PhysicsPlugins::new(FixedPostUpdate),
+        ))
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_secs_f64(1. / 60.),
+        ))
+        .init_resource::<Session>()
+        .init_resource::<crate::access::ZoneAccess>()
+        .insert_resource(Survival {
+            round: 1,
+            remaining: 2,
+            ..default()
+        });
+    app.finish();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(40., 1., 40.),
+        Transform::from_xyz(0., -0.5, 0.),
+    ));
+    for (id, x) in [(0, -64.), (1, 0.)] {
+        game.spawn = [x, 0., 0.];
+        app.world_mut()
+            .spawn(Survivor::spawn(id, id.to_string(), &game));
+    }
+    app.insert_resource(game);
+    for _ in 0..3 {
+        app.update();
+    }
+    let world = app.world_mut();
+    world.run_system_once(encounters::rounds).unwrap();
+    let spawn = world
+        .query_filtered::<&Transform, With<Walker>>()
+        .single(world)
+        .unwrap();
+    assert!(spawn.translation.distance(Vec3::new(0., 0., 10.)) < 0.1);
+}
+
+#[test]
 fn two_survivors_at_the_same_exit_pay_once_and_lose_the_door_prompt() {
     use crate::access::{DoorBlocker, ZoneAccess};
     use crate::origins::InteractionAction;
