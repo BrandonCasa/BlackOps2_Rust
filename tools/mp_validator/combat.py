@@ -29,6 +29,7 @@ def equip(m, loadout, player=None):
     m.game.select_class(player, loadout)
     if m.player(player)["health"]:
         m.duel(enemy, player)
+    m.game.control(player)
     m.respawn(player)
     assert m.player(player)["loadout"] == loadout, m.player(player)
     m.park()

@@ -155,3 +155,23 @@ fn headless_hitscan_is_occluded_by_world_collision() {
     assert_eq!(health(world.get::<Vitality>(victim).unwrap()), 100);
     assert_eq!(world.resource::<MatchRules>().scores, [0; 6]);
 }
+
+#[cfg(feature = "dev-tools")]
+#[test]
+fn grenade_button_held_through_death_needs_a_fresh_press_on_respawn() {
+    let (mut app, [owner, _]) = fixture();
+    app.world_mut()
+        .entity_mut(owner)
+        .insert(super::ScriptedControl(super::Control {
+            lethal: true,
+            ..default()
+        }));
+    for _ in 0..400 {
+        app.update();
+    }
+    let world = app.world();
+    assert_eq!(world.resource::<MatchRules>().player(0).unwrap().deaths, 1);
+    assert_eq!(health(world.get::<Vitality>(owner).unwrap()), 100);
+    assert_eq!(world.get::<Soldier>(owner).unwrap().grenades, 1);
+    assert!(!world.get::<super::Throw>(owner).unwrap().busy());
+}

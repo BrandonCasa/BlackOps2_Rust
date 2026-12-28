@@ -556,10 +556,11 @@ pub(super) fn respawn(
         &Vitality,
         &mut Selection,
         Has<LocalPlayer>,
+        &CommandsForTick,
     )>,
 ) {
     let mut pending = false;
-    for (_, mut soldier, _, _, life, mut choice, local) in &mut players {
+    for (_, mut soldier, _, _, life, mut choice, local, _) in &mut players {
         if local && config.is_changed() {
             choice.set_if_neq(Selection::from(&*config));
         }
@@ -572,12 +573,12 @@ pub(super) fn respawn(
         return;
     }
     let mut occupied = Occupants::default();
-    for (_, soldier, player, pose, life, _, _) in &players {
+    for (_, soldier, player, pose, life, ..) in &players {
         if health(life) != 0 {
             occupied.reserve(soldier.team, feet(player, pose));
         }
     }
-    for (entity, soldier, _, _, life, choice, _) in &players {
+    for (entity, soldier, _, _, life, choice, _, input) in &players {
         if health(life) != 0 || soldier.respawn > 0. || !rules.respawn(soldier.id) {
             continue;
         }
@@ -591,6 +592,8 @@ pub(super) fn respawn(
             choice,
             soldier.killer.is_none(),
         );
+        // Holding a button through death is not a second grenade, melee or streak press.
+        pawn.input.previous = input.previous;
         if let Some(mut insertion) = devices.iter_mut().find(|device| {
             device.kind == Item::Insertion && device.owner == soldier.id && device.health > 0
         }) {
