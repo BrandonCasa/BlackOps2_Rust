@@ -35,6 +35,7 @@ class Game:
                     if not k.startswith(("ORIGINS_MP_", "ORIGINS_VALIDATOR_", "ORIGINS_MATCH_"))}
         self.env.update(LOCALAPPDATA=str(self.profile), ORIGINS_MP_BRP_PORT=str(self.port),
                         ORIGINS_MP_BACKGROUND="1", ORIGINS_MP_BRP_INTERCEPT="1",
+                        DISABLE_VK_LAYER_reshade_1="1", DISABLE_VULKAN_OW_OBS_CAPTURE="1",
                         ORIGINS_MP_CAPTURE=str(self.capture))
         if paused:
             self.env["ORIGINS_MP_PAUSE"] = "1"
@@ -49,7 +50,7 @@ class Game:
                 [str(self.exe), *self.args], env=self.env, cwd=ROOT, stdout=output,
                 stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
-            self.wait(lambda s: s["ready"], timeout=180)
+            self.wait(lambda s: s["ready"], timeout=180 if "--headless" in self.args else 360)
         except BaseException:
             self.stop()
             raise
@@ -191,7 +192,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=ROOT / "target/debug/origins.exe")
     parser.add_argument("--log-dir", type=Path, default=ROOT / "target/reports/mp" / time.strftime("%Y%m%d-%H%M%S"))
-    suites = ["menu", "maps", "combat", "arsenal", "modes", "network", "zombies", "render"]
+    suites = ["menu", "maps", "combat", "arsenal", "modes", "network", "zombies",
+              "render", "coop_render", "coop_doors"]
     parser.add_argument("--suite", nargs="+", choices=suites, default=suites)
     parser.add_argument("--mode", nargs="+")
     parser.add_argument("--map", nargs="+")
@@ -260,17 +262,35 @@ def main():
             from zombies import test_survival
             for zone in options.map or ["origins", "tranzit", "dierise", "buried"]:
                 check(f"survival-{zone}", lambda: test_survival(options.exe, options.log_dir, zone))
+        elif suite == "coop_render":
+            from network import test_coop_render
+            for zone in options.map or ["origins"]:
+                check(f"coop-render-{zone}", lambda: test_coop_render(options.exe, options.log_dir, zone))
+        elif suite == "coop_doors":
+            from network import test_coop_doors
+            check(suite, lambda: test_coop_doors(options.exe, options.log_dir))
         elif suite == "render":
             from menu import test_match_menu
+            from modes import test_objective_render
 
             def capture(game):
-                game.wait(lambda s: s["tick"] > 120, timeout=120)
+                def armed(state):
+                    return state["tick"] > 120 and any(
+                        actor["local"] and actor["visible"] and actor["ready"] == actor["players"]
+                        for actor in state["arsenal"]["actors"])
+
+                state = game.wait(armed, timeout=120)
+                game.save("armed", state)
                 image = game.screenshot("gameplay")
                 test_match_menu(game)
                 return str(image)
 
-            for zone in options.map or [DEFAULT_MAP, "mp_raid"]:
+            zones = options.map or [DEFAULT_MAP, "mp_raid"]
+            for zone in zones:
                 check(f"render-{zone}", lambda: local(f"render-{zone}", ["--mp", "--map", zone], capture, False))
+            if DEFAULT_MAP in zones:
+                check("render-ctf", lambda: local("render-ctf", ["--mp", "--mode", "ctf", "--map",
+                                                       DEFAULT_MAP, "--bots", "5"], test_objective_render))
     print(f"{sum(row['passed'] for row in results.values())}/{len(results)} passed in {options.log_dir}")
     return 0 if results and all(row["passed"] for row in results.values()) else 1
 

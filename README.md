@@ -56,6 +56,28 @@ It verifies the export before copying it into `target/assets`. See
 `target/reports/asset-coverage.json` for counts and `target/reports` for stage logs.
 Run the same command again after cleaning `target`. Game files stay local.
 
+### Standalone menu and multiplayer
+
+Use your local English multiplayer installation with the same exporter.
+Choose an installed zone such as `mp_nuketown_2020` or select `mp` for the full set, including DLC.
+A dedicated server can use `-GameplayOnly` to prepare collision and match data.
+
+```powershell
+./tools/export_assets.ps1 -Map mp_nuketown_2020
+cargo run --locked --features dev-tools -- --menu
+cargo run --locked --features dev-tools -- --mp --map mp_nuketown_2020 --mode tdm --bots 7
+```
+
+Running the standalone game without arguments opens the main menu.
+Use `--map origins` for direct solo Zombies. A private Zombies host runs
+networked survival. The existing solo route retains quest and cinematic systems.
+
+See [menu controls and profiles](docs/multiplayer-menu.md),
+[dedicated hosts and LAN matchmaking](docs/network.md) and
+[BRP gameplay checks](tools/mp_validator/README.md).
+The multiplayer shader catalog lives in `gameplay/multiplayer/<zone>/shader_modules.json`
+and its WESL sources live in `src/rendering/maps/multiplayer`.
+
 ### TranZit, Die Rise and Buried
 
 Export one or more installed maps with PowerShell 7. Origins stays the default.

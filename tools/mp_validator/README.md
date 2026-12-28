@@ -1,0 +1,37 @@
+# Multiplayer BRP gameplay checks
+
+Build the standalone executable with dev tools, then run the checks from the checkout root.
+Use game data exported locally for the map under test. The menu and render checks use Vulkan.
+The dedicated and headless-client checks run without a window.
+
+```powershell
+cargo build --locked --features dev-tools --bin origins
+python tools/mp_validator/runner.py --suite menu
+python tools/mp_validator/runner.py --suite maps render --map mp_nuketown_2020 mp_raid
+python tools/mp_validator/runner.py --suite combat arsenal modes network
+python tools/mp_validator/runner.py --suite zombies coop_doors coop_render --map origins
+```
+
+The default run selects all suites. Use `--exe` to select a different dev-tools build,
+`--log-dir` for a separate result folder or `--stop-on-failure` for a quick diagnosis.
+Map filters use multiplayer zone IDs for multiplayer checks and Zombies names for survival.
+The modes suite uses Nuketown and accepts `--mode tdm dom` to select scenarios.
+
+| Suite | What the check exercises |
+| --- | --- |
+| `menu` | Menu navigation, loadout validation, settings, profile and intercepted launch requests |
+| `maps` | Dedicated map loading, live players, collision, grounding and world bounds |
+| `combat` | Player inputs, weapons, equipment, streaks and autonomous bot play |
+| `arsenal` | Loadout and camo selection, firing, reloading and weapon changes |
+| `modes` | Scoring, objectives, wins and match modifiers |
+| `network` | Separate host and client processes, admission, discovery, controls and snapshots |
+| `render` | First-person weapon visibility, match overlays and rendered capture-the-flag objectives |
+| `zombies` | A private survival server and two clients, including movement, combat and revives |
+| `coop_doors` | Door purchases, late joins and a fresh session on Origins |
+| `coop_render` | A graphical survival client connected to a dedicated server |
+
+Each process uses a separate local profile and loopback BRP port. Test commands can pause the simulation,
+submit inputs and advance fixed ticks. Use `ORIGINS_MP_MENU_IMAGES=1` to include menu captures.
+The runner writes `results.json`, per-process logs, state snapshots and requested PNGs under
+`target/reports/mp` by default. A failed check exits nonzero. A menu launch receipt verifies the
+selected settings only. Use the appropriate match or network suite to exercise the game itself.
