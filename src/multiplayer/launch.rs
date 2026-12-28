@@ -1,8 +1,8 @@
 use super::{
-    AssetRoot, CampaignInstalled, Launch, LaunchError, MatchConfig, arsenal,
+    AssetRoot, CampaignInstalled, Connection, Launch, LaunchError, MatchConfig, arsenal,
     level::Level,
     menu,
-    network::{self, Client, Lobby, Server},
+    network::{self, Client, Server},
     rules::Mode,
     zombies,
 };
@@ -15,7 +15,7 @@ use std::{
     env,
     ffi::OsString,
     io::Read,
-    net::{Ipv4Addr, SocketAddr},
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -148,7 +148,8 @@ impl Options {
         let mut root = None;
         let mut config = MatchConfig::default();
         let mut host = false;
-        let mut dedicated = false;
+        let mut bind = None;
+        let mut connect = None;
         let mut headless = false;
         let mut public = false;
         let mut zombies = false;
@@ -170,7 +171,6 @@ impl Options {
                 continue;
             }
             if flag == "--dedicated" {
-                dedicated = true;
                 headless = true;
                 host = true;
                 match args.peek().and_then(|arg| arg.to_str()) {
@@ -207,15 +207,13 @@ impl Options {
                     capacity = Some(value()?.parse::<u8>().map_err(|_| "Invalid lobby size")?)
                 }
                 "--bind" => {
-                    config.bind = Some(
+                    bind = Some(
                         value()?
                             .parse::<SocketAddr>()
                             .map_err(|_| "Invalid server address")?,
                     )
                 }
-                "--join" => {
-                    config.connect = Some(value()?.parse().map_err(|_| "Invalid lobby address")?)
-                }
+                "--join" => connect = Some(value()?.parse().map_err(|_| "Invalid lobby address")?),
                 "--score-limit" => {
                     score_limit = Some(value()?.parse().map_err(|_| "Invalid score limit")?)
                 }
@@ -227,10 +225,10 @@ impl Options {
                 _ => return Err(format!("Unknown game option {flag}")),
             }
         }
-        if host && config.connect.is_some() {
+        if host && connect.is_some() {
             return Err("Cannot join a game while hosting".into());
         }
-        if !host && (config.bind.is_some() || public || capacity.is_some()) {
+        if !host && (bind.is_some() || public || capacity.is_some()) {
             return Err("Use --host or --dedicated to configure a server".into());
         }
         let root = match root {
@@ -240,7 +238,7 @@ impl Options {
         let is_match = match_selected
             || host
             || headless
-            || config.connect.is_some()
+            || connect.is_some()
             || map.is_some()
             || bots.is_some();
         if !is_match {
@@ -251,7 +249,9 @@ impl Options {
             });
         }
         config.asset_root = root.clone();
-        config.password = env::var("ORIGINS_MATCH_PASSWORD").unwrap_or_default();
+        if host || connect.is_some() {
+            config.password = env::var("ORIGINS_MATCH_PASSWORD").unwrap_or_default();
+        }
         if let Some(name) = map {
             if let Some(id) = MapId::parse(&name) {
                 zombies = true;
@@ -276,7 +276,7 @@ impl Options {
             config.settings.team_count = teams;
         }
         config.settings.hardcore = hardcore;
-        config.bots = bots.unwrap_or(if host || config.connect.is_some() {
+        config.bots = bots.unwrap_or(if host || connect.is_some() {
             0
         } else {
             config.bots
@@ -290,27 +290,16 @@ impl Options {
             } else {
                 network::MAX_PLAYERS
             });
-            if !dedicated && config.bots >= capacity {
+            if !headless && config.bots >= capacity {
                 return Err("A hosted match needs one slot for the host".into());
             }
-            config.host = Some(Lobby {
-                name: if dedicated {
-                    "Dedicated server".into()
-                } else {
-                    format!("{}'s game", config.name)
-                },
-                map: config.map.clone(),
-                mode: if zombies {
-                    "survival"
-                } else {
-                    config.mode.id()
-                }
-                .into(),
-                zombies,
+            config.connection = Connection::Host {
+                bind,
                 capacity,
                 public,
-                bots: config.bots,
-            });
+            };
+        } else if let Some(address) = connect {
+            config.connection = Connection::Join(address);
         }
         Ok(Self {
             root,
@@ -353,10 +342,7 @@ fn prepare(root: &Path, launch: Launch, headless: bool) -> Result<App, String> {
     let mut connection = None;
     let mut server = None;
     let mut survival = false;
-    if let Some(address) = config.connect {
-        if config.host.is_some() {
-            return Err("Choose host or join".into());
-        }
+    if let Connection::Join(address) = config.connection {
         let mut client = Client::connect(
             address,
             config.name.clone(),
@@ -384,19 +370,13 @@ fn prepare(root: &Path, launch: Launch, headless: bool) -> Result<App, String> {
         config.map.clone_from(&lobby.map);
         config.bots = 0;
         connection = Some(client);
-    } else if let Some(lobby) = &config.host {
+    } else if let Some((address, lobby)) = config.host_lobby(headless) {
         survival = lobby.zombies;
-        if lobby.map != config.map || (!survival && lobby.mode != config.mode.id()) {
-            return Err("Lobby and match settings must agree".into());
-        }
-        let address = config
-            .bind
-            .unwrap_or_else(|| SocketAddr::from((Ipv4Addr::UNSPECIFIED, network::DEFAULT_PORT)));
-        let listener = Server::bind(address, lobby.clone(), std::mem::take(&mut config.password))
+        let listener = Server::bind(address, lobby, std::mem::take(&mut config.password))
             .map_err(|err| format!("Host on {address}: {err}"))?;
         println!(
             "Hosting {} on {}",
-            lobby.map,
+            config.map,
             listener.local_addr().map_err(|err| err.to_string())?
         );
         server = Some(listener);
@@ -552,8 +532,10 @@ mod tests {
         };
         assert_eq!(config.mode, Mode::Domination);
         assert_eq!(config.settings, Mode::Domination.defaults());
-        assert_eq!(config.bind.unwrap().port(), 0);
-        let lobby = config.host.unwrap();
+        let (address, lobby) = config.host_lobby(options.headless).unwrap();
+        assert_eq!(address.port(), 0);
+        assert_eq!(lobby.name, "Dedicated server");
+        assert_eq!(lobby.mode, config.mode.id());
         assert_eq!(lobby.bots, 7);
         assert_eq!(lobby.map, "mp_raid");
         assert!(!lobby.public);
@@ -568,8 +550,11 @@ mod tests {
         };
         assert!(!options.headless);
         assert_eq!(config.name, "Sam");
-        assert_eq!(config.bind, Some("127.0.0.1:49761".parse().unwrap()));
-        assert!(config.host.unwrap().zombies);
+        let (address, lobby) = config.host_lobby(options.headless).unwrap();
+        assert_eq!(address, "127.0.0.1:49761".parse().unwrap());
+        assert_eq!(lobby.name, "Sam's game");
+        assert_eq!(lobby.mode, "survival");
+        assert!(lobby.zombies);
     }
 
     #[test]
@@ -579,7 +564,7 @@ mod tests {
             let Launch::Multiplayer(config) = options.selection else {
                 panic!()
             };
-            let lobby = config.host.unwrap();
+            let (_, lobby) = config.host_lobby(options.headless).unwrap();
             assert!(options.headless);
             assert!(lobby.zombies);
             assert_eq!(lobby.map, map.key());

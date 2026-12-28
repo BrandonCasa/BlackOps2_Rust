@@ -1,6 +1,7 @@
+use super::super::Connection;
 use super::{
     Choice, ControlSettings, Launch, MapId, MatchConfig, Menu, MenuCommand, Page, Row, maps,
-    network::{self, Browser, Listing, Lobby},
+    network::{self, Browser, Listing},
     rules::{MatchSettings, Mode},
 };
 use bevy::prelude::*;
@@ -498,29 +499,16 @@ impl Menu {
         }
     }
 
-    fn host(&self) -> Lobby {
-        let state = &self.lobby;
-        Lobby {
-            name: format!("{}'s game", self.player.name),
-            map: state.map_id().into(),
-            mode: if state.zombies {
-                "survival"
-            } else {
-                state.mode.id()
-            }
-            .into(),
-            zombies: state.zombies,
-            capacity: if state.zombies {
-                network::MAX_ZOMBIES_PLAYERS
-            } else {
-                state.capacity
-            },
-            bots: if state.zombies { 0 } else { state.bots },
-            public: if state.zombies {
-                state.advertise_zombies
-            } else {
-                state.hosting == Hosting::Public
-            },
+    fn host(&self) -> Connection {
+        let (capacity, public) = if self.lobby.zombies {
+            (network::MAX_ZOMBIES_PLAYERS, self.lobby.advertise_zombies)
+        } else {
+            (self.lobby.capacity, self.lobby.hosting == Hosting::Public)
+        };
+        Connection::Host {
+            bind: None,
+            capacity,
+            public,
         }
     }
 
@@ -541,7 +529,7 @@ impl Menu {
         let mut config = self.config();
         config.bots = 0;
         config.password = password;
-        config.connect = Some(address);
+        config.connection = Connection::Join(address);
         if self.lobby.zombies {
             if let Some(entry) = listing {
                 config.map = MapId::parse(&entry.lobby.map)
@@ -631,7 +619,7 @@ impl Menu {
                     ));
                 }
                 if self.lobby.hosting != self::Hosting::Offline {
-                    config.host = Some(self.host());
+                    config.connection = self.host();
                     config.password = self.lobby.password.clone();
                 }
                 return Ok(Some(Launch::Multiplayer(config)));
@@ -646,7 +634,7 @@ impl Menu {
                 }
                 return Ok(Some(if matches!(action, HostZombies) {
                     Launch::Multiplayer(MatchConfig {
-                        host: Some(self.host()),
+                        connection: self.host(),
                         password: self.lobby.password.clone(),
                         ..self.config()
                     })

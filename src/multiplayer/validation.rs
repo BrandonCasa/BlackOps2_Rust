@@ -1,6 +1,6 @@
 //! Local-only BRP controls for exercising real match systems in dev builds.
 use super::{
-    Launch, LevelReady, MatchConfig,
+    Connection, Launch, LevelReady, MatchConfig,
     combat::{self, Control, ScriptedControl, Soldier},
     menu::{MenuCommand, MenuStatus},
     network::{Client, Server},
@@ -83,7 +83,7 @@ fn frame(mut driver: ResMut<Driver>, mut launches: MessageReader<Launch>) {
             Launch::Campaign => json!({"type": "campaign"}),
             Launch::Zombies(map) => json!({"type": "zombies", "map": map}),
             Launch::Multiplayer(config) if crate::maps::MapId::parse(&config.map).is_some() => {
-                let kind = if config.host.is_some() {
+                let kind = if matches!(config.connection, Connection::Host { .. }) {
                     "zombies_host"
                 } else {
                     "zombies_join"
@@ -92,7 +92,8 @@ fn frame(mut driver: ResMut<Driver>, mut launches: MessageReader<Launch>) {
             }
             Launch::Multiplayer(config) => json!({
                 "type": "multiplayer", "map": config.map, "mode": config.mode, "bots": config.bots,
-                "host": config.host, "join": config.connect.is_some(), "loadout": config.loadout,
+                "host": config.host_lobby(false).map(|(_, lobby)| lobby),
+                "join": matches!(config.connection, Connection::Join(_)), "loadout": config.loadout,
             }),
             Launch::Quit => json!({"type": "quit"}),
         });

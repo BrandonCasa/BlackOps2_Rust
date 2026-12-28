@@ -85,7 +85,7 @@ fn a_loading_client_replaces_the_last_bot_only_when_ready() {
         players::roster,
         replication::{Peer, Peers},
     };
-    use crate::multiplayer::{network::Lobby, rules::Phase};
+    use crate::multiplayer::{Connection, rules::Phase};
     use bevy::ecs::system::RunSystemOnce;
 
     let mode = Mode::OneInTheChamber;
@@ -93,15 +93,11 @@ fn a_loading_client_replaces_the_last_bot_only_when_ready() {
         mode,
         settings: mode.defaults(),
         bots: 1,
-        host: Some(Lobby {
-            name: "Host".into(),
-            map: "test".into(),
-            mode: mode.id().into(),
-            zombies: false,
+        connection: Connection::Host {
+            bind: None,
             capacity: 2,
-            bots: 1,
             public: false,
-        }),
+        },
         ..default()
     };
     let choice = Selection::from(&config);

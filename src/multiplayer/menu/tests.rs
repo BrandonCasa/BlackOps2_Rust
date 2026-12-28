@@ -1,3 +1,4 @@
+use super::super::Connection;
 use super::*;
 use std::fs;
 
@@ -146,17 +147,17 @@ fn private_match_uses_the_selected_map_rules_and_bots() {
     assert_eq!(config.mode, rules::Mode::Hardpoint);
     assert_eq!(config.settings.team_count, 3);
     assert_eq!(config.bots, 6);
-    assert!(config.host.is_none());
+    assert!(matches!(config.connection, Connection::Offline));
     choose(&mut menu, "Lobby");
     let Some(Launch::Multiplayer(config)) = choose(&mut menu, "Start Match") else {
         panic!()
     };
-    assert!(!config.host.unwrap().public);
+    assert!(!config.host_lobby(false).unwrap().1.public);
     choose(&mut menu, "Lobby");
     let Some(Launch::Multiplayer(config)) = choose(&mut menu, "Start Match") else {
         panic!()
     };
-    assert!(config.host.unwrap().public);
+    assert!(config.host_lobby(false).unwrap().1.public);
     fs::remove_file(level.join("collision.bin")).unwrap();
     assert!(
         menu.run_command(MenuCommand::Select, &mut ControlSettings::default())
@@ -201,7 +202,9 @@ fn direct_join_ignores_invalid_rules_from_an_unstarted_private_match() {
         panic!()
     };
     assert_eq!(config.settings, config.mode.defaults());
-    assert_eq!(config.connect.unwrap().port(), network::DEFAULT_PORT);
+    assert!(
+        matches!(config.connection, Connection::Join(address) if address.port() == network::DEFAULT_PORT)
+    );
     assert_eq!(menu.lobby.settings.score_limit, 0);
 }
 
@@ -227,7 +230,9 @@ fn private_credentials_survive_join_but_never_enter_menu_state_or_save() {
         let Some(Launch::Multiplayer(config)) = choose(&mut menu, "Join Server") else {
             panic!()
         };
-        assert_eq!(config.connect.unwrap().port(), network::DEFAULT_PORT);
+        assert!(
+            matches!(config.connection, Connection::Join(address) if address.port() == network::DEFAULT_PORT)
+        );
         assert_eq!(config.password, "test-secret");
         assert_eq!(config.map, menu.lobby.map_id());
         assert_eq!(config.bots, 0);
@@ -259,7 +264,7 @@ fn changing_the_direct_address_discards_private_credentials() {
         panic!()
     };
     assert!(config.password.is_empty());
-    assert_eq!(config.connect.unwrap().port(), 18412);
+    assert!(matches!(config.connection, Connection::Join(address) if address.port() == 18412));
 }
 
 #[test]

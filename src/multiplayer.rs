@@ -16,7 +16,11 @@ pub use level::{Level, LevelReady, Spawn};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, path::PathBuf, sync::OnceLock};
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::OnceLock,
+};
 
 #[derive(Resource, Clone)]
 pub struct AssetRoot(pub PathBuf);
@@ -42,6 +46,18 @@ pub fn maps() -> &'static [MapInfo] {
     })
 }
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub enum Connection {
+    #[default]
+    Offline,
+    Host {
+        bind: Option<SocketAddr>,
+        capacity: u8,
+        public: bool,
+    },
+    Join(SocketAddr),
+}
+
 #[derive(Resource, Clone, Serialize, Deserialize)]
 pub struct MatchConfig {
     pub asset_root: PathBuf,
@@ -53,9 +69,7 @@ pub struct MatchConfig {
     pub loadout: arsenal::Loadout,
     pub streaks: [String; 3],
     pub fov: f32,
-    pub host: Option<network::Lobby>,
-    pub bind: Option<SocketAddr>,
-    pub connect: Option<SocketAddr>,
+    pub connection: Connection,
     pub password: String,
 }
 
@@ -72,9 +86,7 @@ impl Default for MatchConfig {
             loadout: default(),
             streaks: rules::default_streaks(),
             fov: 90.,
-            host: None,
-            bind: None,
-            connect: None,
+            connection: Connection::Offline,
             password: String::new(),
         }
     }
@@ -85,12 +97,39 @@ impl MatchConfig {
         self.asset_root.join("levels").join(&self.map)
     }
 
+    // Advertise the match we're about to start. The menu and CLI only choose
+    // how to connect, so they cannot publish a different map or player count.
+    fn host_lobby(&self, dedicated: bool) -> Option<(SocketAddr, network::Lobby)> {
+        let Connection::Host {
+            bind,
+            capacity,
+            public,
+        } = self.connection
+        else {
+            return None;
+        };
+        let zombies = crate::maps::MapId::parse(&self.map).is_some();
+        let address = bind
+            .unwrap_or_else(|| SocketAddr::from((Ipv4Addr::UNSPECIFIED, network::DEFAULT_PORT)));
+        let lobby = network::Lobby {
+            name: if dedicated {
+                "Dedicated server".into()
+            } else {
+                format!("{}'s game", self.name)
+            },
+            map: self.map.clone(),
+            mode: if zombies { "survival" } else { self.mode.id() }.into(),
+            zombies,
+            capacity,
+            bots: self.bots,
+            public,
+        };
+        Some((address, lobby))
+    }
+
     fn validate(&self) -> Result<(), String> {
         if !maps().iter().any(|entry| entry.id == self.map) {
             return Err(format!("Unknown multiplayer map {}", self.map));
-        }
-        if self.connect.is_some() && self.host.is_some() {
-            return Err("Choose either host or join".into());
         }
         if !network::valid_name(&self.name, network::MAX_NAME) {
             return Err("Invalid player name".into());

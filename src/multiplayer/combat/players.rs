@@ -12,7 +12,7 @@ use crate::{
     life::{PlayerLethalPolicy, Vitality},
     movement::{Mobility, MotionFeedback, SprintState},
     multiplayer::{
-        Level, MatchConfig, Spawn,
+        Connection, Level, MatchConfig, Spawn,
         arsenal::{Gun, Loadout},
         network::MAX_PLAYERS,
         rules::{MatchRules, Mode, Phase, Presence},
@@ -478,10 +478,10 @@ pub(super) fn roster(
         return;
     }
     peers.changed = false;
-    let capacity = config
-        .host
-        .as_ref()
-        .map_or(MAX_PLAYERS, |lobby| lobby.capacity);
+    let capacity = match config.connection {
+        Connection::Host { capacity, .. } => capacity,
+        _ => MAX_PLAYERS,
+    };
     // A client loading its map has a network slot but cannot replace a bot yet.
     let ready = peers
         .slots
@@ -498,7 +498,7 @@ pub(super) fn roster(
         let departing = if bot {
             soldier.id >= FIRST_BOT + u32::from(bot_count)
         } else {
-            config.host.is_some()
+            matches!(config.connection, Connection::Host { .. })
                 && (battle.headless || soldier.id != 0)
                 && peers.slots[soldier.id as usize]
                     .as_ref()
