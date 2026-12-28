@@ -83,7 +83,7 @@ pub(super) struct LobbyState {
     address: String,
     hosting: Hosting,
     advertise_zombies: bool,
-    searching: bool,
+    pub(super) searching: bool,
     restart: bool,
     listings: Vec<Listing>,
 }

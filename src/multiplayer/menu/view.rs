@@ -22,6 +22,9 @@ const WIDTH: f32 = 486.;
 #[derive(Component)]
 pub(super) struct MenuRoot;
 
+#[derive(Component)]
+struct SearchDot(u8);
+
 pub(super) fn install(app: &mut App) {
     let face = app
         .world_mut()
@@ -29,7 +32,15 @@ pub(super) fn install(app: &mut App) {
         .add(Font::from_bytes(
             include_bytes!("../../input/fonts/Rajdhani-SemiBold.ttf").to_vec(),
         ));
-    app.insert_resource(MenuFont(face));
+    app.insert_resource(MenuFont(face))
+        .add_systems(Update, search_indicator);
+}
+
+fn search_indicator(time: Res<Time<Real>>, mut dots: Query<(&SearchDot, &mut BackgroundColor)>) {
+    for (dot, mut color) in &mut dots {
+        let phase = time.elapsed_secs() * 5. - f32::from(dot.0);
+        color.0 = ORANGE.with_alpha(0.6 + phase.sin() * 0.4);
+    }
 }
 
 fn factor(window: &Window) -> f32 {
@@ -542,10 +553,28 @@ impl Screen<'_> {
                     return;
                 }
                 panel(parent);
+                let title = match menu.page {
+                    Page::Search if menu.lobby.searching => "SEARCHING",
+                    Page::Search => "SEARCH STOPPED",
+                    Page::Connect => "DIRECT CONNECTION",
+                    _ if menu.lobby.zombies => "ZOMBIES SERVERS",
+                    _ => "MULTIPLAYER SERVERS",
+                };
+                self.text(parent, title, 22., PALE, rect(647., 178., 460., 28.));
+                parent.spawn((rect(647., 217., 512., 1.), BackgroundColor(RULE)));
+                if menu.page == Page::Search && menu.lobby.searching {
+                    for index in 0..3 {
+                        parent.spawn((
+                            SearchDot(index),
+                            rect(1105. + f32::from(index) * 22., 184., 10., 10.),
+                            BackgroundColor(ORANGE),
+                        ));
+                    }
+                }
                 self.image(
                     parent,
                     "multiplayer/ui/menu_mp_playlist_map.png",
-                    rect(677., 176., 452., 330.),
+                    rect(647., 240., 512., 265.),
                 );
                 self.text(
                     parent,
