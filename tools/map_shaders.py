@@ -479,7 +479,8 @@ def materials(assets):
     world = json.loads((assets / "world.json").read_bytes())
     names = {surface["materialFile"] for surface in world["surfaces"]}
     models = set()
-    if world.get("baseName", "").startswith("mp_"):
+    multiplayer = world.get("baseName", "").startswith("mp_")
+    if multiplayer:
         models.update(surface["materialFile"] for entry in world["modelGeometry"].values()
                       for lod in entry["lods"] for surface in lod["surfaces"])
     else:
@@ -498,9 +499,18 @@ def materials(assets):
         for name in sorted(files):
             material = json.loads((assets / name).read_bytes())
             family = material["techniqueSet"]
+            if multiplayer and material.get("cameraRegion") == "none":
+                continue
             if family == "mc_skycubemaphdr_1f117w7u" or f'"{family}"' in binder:
                 continue
             yield family, name, model, material
+
+
+def technique_name(family, techset, slot):
+    match = re.search(r'"' + slot + r'":\s*(?:"[^"\n]+":\s*)*(\w+);', techset)
+    if not match:
+        raise ValueError(f"Missing {slot} technique for {family}")
+    return match[1]
 
 
 def export(assets, oat, reports, zones):
@@ -526,10 +536,13 @@ def export(assets, oat, reports, zones):
                 raise ValueError(f"Invalid shader family {family}")
             techset = find("techsets", family + ".techset").read_text()
             slot = "emissive" if material["cameraRegion"].startswith("emissive") else "lit"
-            match = re.search(r'"' + slot + r'":\s*(?:"[^"\n]+":\s*)*(\w+);', techset)
-            if not match:
-                raise ValueError(f"Missing {slot} technique for {family}")
-            technique = find("techniques", match[1] + ".tech").read_text()
+            selected = technique_name(family, techset, slot)
+            technique = find("techniques", selected + ".tech").read_text()
+            # The ordinary world pass cannot sample its own color target. Use
+            # this family's authored non-refracting pass for those pools.
+            if family.startswith("wpc_cod7water_") and "sampler.resolvedPostSun" in technique:
+                selected = technique_name(family, techset, "unlit")
+                technique = find("techniques", selected + ".tech").read_text()
             records = {}
             for stage, shader in re.findall(r'(vertex|pixel)Shader\s+4.0\s+"([^"]+)"', technique):
                 prefix = "vs" if stage == "vertex" else "ps"
@@ -549,7 +562,7 @@ def export(assets, oat, reports, zones):
                 temporary.write_text(wesl, encoding="utf-8")
                 temporary.replace(module_path)
             programs[family] = program
-            coverage[family] = dict(model=model, technique=match[1], materials=[])
+            coverage[family] = dict(model=model, technique=selected, materials=[])
         try:
             validate(material, programs[family])
         except ValueError as error:

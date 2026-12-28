@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import track_map_shaders as tracking
 import dxbc_to_wesl as dxbc
-from map_shaders import MapPort, materials, module, vertex_fields
+from map_shaders import MapPort, materials, module, technique_name, vertex_fields
 
 
 class ShaderInputs(unittest.TestCase):
@@ -74,6 +74,13 @@ class ShaderInputs(unittest.TestCase):
         source, _ = self.translate_without_vertex_fog("wpc_cod7water_pool")
         self.assertIn("return native_output(o0);", source)
         self.assertNotIn("primary_vertex", source)
+
+    def test_water_technique_selection_keeps_distinct_authored_passes(self):
+        techset = '"unlit": pool;\n"lit":\n"lit dlight glight": pool_refract;'
+        self.assertEqual(technique_name("water", techset, "unlit"), "pool")
+        self.assertEqual(technique_name("water", techset, "lit"), "pool_refract")
+        with self.assertRaisesRegex(ValueError, "Missing emissive technique"):
+            technique_name("water", techset, "emissive")
 
     @staticmethod
     def reflection(dest, source, scale, camera):
@@ -166,8 +173,10 @@ class ShaderCatalog(unittest.TestCase):
         assets = self.library / "mp_raid"
         tracking.write(assets / "materials/cart.json", '{"techniqueSet":"cart_shader"}')
         model = {"lods": [{"surfaces": [{"materialFile": "materials/cart.json"}]}]}
+        tracking.write(assets / "materials/gobo.json", '{"techniqueSet":"gobo","cameraRegion":"none"}')
         tracking.write(assets / "world.json", json.dumps({
-            "baseName": "mp_raid", "surfaces": [], "modelGeometry": {"cart": model},
+            "baseName": "mp_raid", "surfaces": [{"materialFile": "materials/gobo.json"}],
+            "modelGeometry": {"cart": model},
         }))
         self.assertEqual([(name, model) for name, _, model, _ in materials(assets)], [
             ("cart_shader", True),
