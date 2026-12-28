@@ -10,6 +10,29 @@ import dxbc_to_wesl as dxbc
 from map_shaders import MapPort, materials, module, technique_name, texture_bindings, validate, vertex_fields
 
 
+class TextureInstructions(unittest.TestCase):
+    @staticmethod
+    def translate(opcode, extra="", dimension="cube"):
+        port = object.__new__(dxbc.Port)
+        port.stage = "ps"
+        port.body = f"{opcode} r0.xyzw, r1.xyzx, t15.xyzw, s15{extra}"
+        port.lines, port.temp = [], 0
+        port.immediates = iter([(0xc0400000,)] if "l(" in extra else [])
+        port.resources = {"t15": ("probe", dimension)}
+        port.texture_vars = {"t15": "probe"}
+        port.sampler_vars = {"s15": "probe_sampler"}
+        return port.translate()
+
+    def test_native_sample_lod_and_grad_keep_dimensions_and_operands(self):
+        self.assertIn("textureSample(probe, probe_sampler, ((r1).xyzx).xyz)", self.translate("sample"))
+        lod = self.translate("sample_l", ", l(-3)")
+        self.assertIn("textureSampleLevel(probe, probe_sampler", lod)
+        self.assertIn("-3", lod)
+        grad = self.translate("sample_d", ", r2.xyzw, r3.xyzw", "2d")
+        self.assertIn("textureSampleGrad(probe, probe_sampler", grad)
+        self.assertIn("((r2).xyzw).xy, ((r3).xyzw).xy", grad)
+
+
 class ShaderInputs(unittest.TestCase):
     def test_source_vertex_inputs_preserve_zombie_layer_layouts(self):
         vs = self.inputs()
