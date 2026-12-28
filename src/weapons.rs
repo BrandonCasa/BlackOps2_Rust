@@ -52,16 +52,29 @@ impl OwnedWeapon {
 // Account for accumulated subtraction error at fixed-step boundaries.
 const SWITCH_EPSILON: f32 = 0.00001;
 
-#[test]
-fn menu_equips_an_owned_weapon_without_replacing_it() {
+#[cfg(test)]
+fn test_weapons() -> &'static [WeaponDefinition] {
     #[derive(serde::Deserialize)]
     struct Catalog {
         weapons: Vec<WeaponDefinition>,
     }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let sniper = weapons.iter().find(|w| w.id.0 == "weapon.dsr50_zm").unwrap();
-    let ray = weapons.iter().find(|w| w.id.0 == "weapon.ray_gun_zm").unwrap();
+    static CATALOG: std::sync::LazyLock<Catalog> = std::sync::LazyLock::new(|| {
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"))
+    });
+    &CATALOG.weapons
+}
+
+#[test]
+fn menu_equips_an_owned_weapon_without_replacing_it() {
+    let weapons = test_weapons();
+    let sniper = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.dsr50_zm")
+        .unwrap();
+    let ray = weapons
+        .iter()
+        .find(|w| w.id.0 == "weapon.ray_gun_zm")
+        .unwrap();
     let mut inventory = WeaponInventory::default();
     inventory.equip_from_menu(sniper);
     let slot = inventory.active_slot();
@@ -78,12 +91,7 @@ fn menu_equips_an_owned_weapon_without_replacing_it() {
 
 #[test]
 fn weapon_swap_completes_each_raise_and_drop_on_its_authored_tick() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     let mut inventory = WeaponInventory::default();
     for name in ["weapon.dsr50_zm", "weapon.ray_gun_zm"] {
         let weapon = weapons.iter().find(|w| w.id.0 == name).unwrap();
@@ -91,14 +99,14 @@ fn weapon_swap_completes_each_raise_and_drop_on_its_authored_tick() {
         inventory.slots[slot].as_mut().unwrap().raised = true;
     }
     for (target, drop_ticks, raise_ticks) in [(1, 45, 48), (0, 48, 45)] {
-        inventory.select(target, &weapons).unwrap();
+        inventory.select(target, weapons).unwrap();
         for tick in 1..=drop_ticks {
-            inventory.tick(1. / 60., WeaponIntent::default(), &weapons);
+            inventory.tick(1. / 60., WeaponIntent::default(), weapons);
             assert_eq!(inventory.active_slot() == target, tick == drop_ticks);
         }
         for tick in 1..=raise_ticks {
             assert!(matches!(inventory.action, WeaponAction::Equipping { .. }));
-            inventory.tick(1. / 60., WeaponIntent::default(), &weapons);
+            inventory.tick(1. / 60., WeaponIntent::default(), weapons);
             assert_eq!(inventory.action == WeaponAction::Ready, tick == raise_ticks);
         }
     }
@@ -124,12 +132,7 @@ impl WeaponDefinition {
 }
 #[test]
 fn empty_charged_staff_observes_dry_fire_cooldown_and_returns_to_idle() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     let staff = weapons
         .iter()
         .find(|w| w.id.0 == "weapon.staff_air_upgraded_zm")
@@ -142,23 +145,18 @@ fn empty_charged_staff_observes_dry_fire_cooldown_and_returns_to_idle() {
         ..default()
     };
     assert!(matches!(
-        inventory.tick(0., press, &weapons).as_slice(),
+        inventory.tick(0., press, weapons).as_slice(),
         [WeaponEmission::DryFire(_)]
     ));
-    assert!(inventory.tick(0.1, press, &weapons).is_empty());
+    assert!(inventory.tick(0.1, press, weapons).is_empty());
     assert_eq!(inventory.signal, WeaponSignal::DryFire);
-    inventory.tick(0.08, default(), &weapons);
+    inventory.tick(0.08, default(), weapons);
     assert_eq!(inventory.signal, WeaponSignal::Idle);
 }
 
 #[test]
 fn shell_close_keeps_only_the_latest_switch_or_melee() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     let gun = weapons
         .iter()
         .find(|w| w.id.0 == "weapon.870mcs_zm")
@@ -175,7 +173,7 @@ fn shell_close_keeps_only_the_latest_switch_or_melee() {
             reload: true,
             ..default()
         },
-        &weapons,
+        weapons,
     );
     inventory.tick(
         0.,
@@ -183,7 +181,7 @@ fn shell_close_keeps_only_the_latest_switch_or_melee() {
             pressed: true,
             ..default()
         },
-        &weapons,
+        weapons,
     );
     assert_eq!(inventory.signal, WeaponSignal::ReloadEnd);
     let sequence = inventory.sequence;
@@ -193,7 +191,7 @@ fn shell_close_keeps_only_the_latest_switch_or_melee() {
             slot: Some(1),
             ..default()
         },
-        &weapons,
+        weapons,
     );
     assert_eq!(inventory.sequence, sequence);
     let mut back = inventory.clone();
@@ -204,7 +202,7 @@ fn shell_close_keeps_only_the_latest_switch_or_melee() {
             cycle: true,
             ..default()
         },
-        &weapons,
+        weapons,
     );
     melee.tick(
         0.1,
@@ -212,11 +210,11 @@ fn shell_close_keeps_only_the_latest_switch_or_melee() {
             melee: true,
             ..default()
         },
-        &weapons,
+        weapons,
     );
     for state in [&mut inventory, &mut back, &mut melee] {
-        state.tick(gun.mechanics.reload_end_seconds, default(), &weapons);
-        state.tick(0., default(), &weapons);
+        state.tick(gun.mechanics.reload_end_seconds, default(), weapons);
+        state.tick(0., default(), weapons);
         assert_eq!(state.active().unwrap().magazine, gun.magazine - 1);
     }
     assert_eq!(inventory.signal, WeaponSignal::Unequip);
@@ -260,12 +258,7 @@ pub enum ShellPhase {
 
 #[test]
 fn empty_shotgun_starts_the_authored_reload_without_transferring_rounds() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     let gun = weapons
         .iter()
         .find(|weapon| weapon.id.0 == "weapon.870mcs_zm")
@@ -276,7 +269,7 @@ fn empty_shotgun_starts_the_authored_reload_without_transferring_rounds() {
     let slot = inventory.grant(gun).unwrap();
     inventory.slots[slot].as_mut().unwrap().magazine = 0;
     let reserve = inventory.reserve(gun);
-    inventory.tick(0., WeaponIntent::default(), &weapons);
+    inventory.tick(0., WeaponIntent::default(), weapons);
     assert_eq!(inventory.signal, WeaponSignal::ReloadStart);
     let duration = gun.mechanics.reload_start_seconds;
     assert_eq!(
@@ -293,30 +286,25 @@ fn empty_shotgun_starts_the_authored_reload_without_transferring_rounds() {
 
 #[test]
 fn holding_fire_through_the_first_shell_does_not_reopen_the_reload() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     for id in ["weapon.870mcs_zm", "weapon.ksg_zm"] {
         let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
         let mut inventory = WeaponInventory::default();
         inventory.grant(gun).unwrap();
         inventory.slots[0].as_mut().unwrap().magazine = 0;
         let reserve = inventory.reserve(gun);
-        inventory.tick(0., default(), &weapons);
+        inventory.tick(0., default(), weapons);
         assert_eq!(inventory.signal, WeaponSignal::ReloadStart);
 
         let trigger = WeaponIntent {
             held: true,
             ..default()
         };
-        inventory.tick(gun.mechanics.reload_start_insert, trigger, &weapons);
+        inventory.tick(gun.mechanics.reload_start_insert, trigger, weapons);
         assert_eq!(inventory.active().unwrap().magazine, 1);
         assert_eq!(inventory.signal, WeaponSignal::ReloadEnd);
-        inventory.tick(gun.mechanics.reload_end_seconds, trigger, &weapons);
-        let fired = inventory.tick(0.001, trigger, &weapons);
+        inventory.tick(gun.mechanics.reload_end_seconds, trigger, weapons);
+        let fired = inventory.tick(0.001, trigger, weapons);
         assert!(matches!(fired.as_slice(), [WeaponEmission::Shot(weapon)] if weapon == &gun.id));
         assert_eq!(inventory.active().unwrap().magazine, 0);
         assert_eq!(inventory.reserve(gun), reserve - 1);
@@ -413,12 +401,7 @@ impl WeaponInventory {
 #[cfg(not(feature = "renzora"))]
 #[test]
 fn weapon_playback_roundtrip_preserves_shots_without_transferring_ammo() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     for id in ["weapon.c96_zm", "weapon.fivesevendw_zm"] {
         let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
         let mut authority = WeaponInventory::default();
@@ -438,7 +421,7 @@ fn weapon_playback_roundtrip_preserves_shots_without_transferring_ammo() {
                 ..default()
             },
         ] {
-            authority.tick(gun.fire_interval, intent, &weapons);
+            authority.tick(gun.fire_interval, intent, weapons);
             let bytes = serde_json::to_vec(&authority.playback()).unwrap();
             view.apply_playback(serde_json::from_slice(&bytes).unwrap());
             assert_eq!(view.playback(), authority.playback());
@@ -459,12 +442,7 @@ fn weapon_playback_roundtrip_preserves_shots_without_transferring_ammo() {
 
 #[test]
 fn shot_playback_tracks_each_hand_without_restarting_on_following_ticks() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     for id in ["weapon.c96_zm", "weapon.fivesevendw_zm"] {
         let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
         let mut inventory = WeaponInventory::default();
@@ -476,13 +454,13 @@ fn shot_playback_tracks_each_hand_without_restarting_on_following_ticks() {
                 pressed: true,
                 ..default()
             },
-            &weapons,
+            weapons,
         );
         assert_eq!(inventory.hand_signal(false), WeaponSignal::Fire);
         assert_eq!(inventory.hand_shot_elapsed(false), Some(0.));
         assert!(!inventory.hand_last_shot(false));
         let sequence = inventory.hand_sequence(false);
-        inventory.tick(0.01, default(), &weapons);
+        inventory.tick(0.01, default(), weapons);
         assert_eq!(inventory.hand_shot_elapsed(false), Some(0.01));
         assert_eq!(inventory.hand_sequence(false), sequence);
         if gun.dual_weapon.is_some() {
@@ -494,12 +472,7 @@ fn shot_playback_tracks_each_hand_without_restarting_on_following_ticks() {
 
 #[test]
 fn dual_reload_waits_only_for_the_hand_still_firing() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     let right = weapons
         .iter()
         .find(|w| w.id.0 == "weapon.fivesevendw_zm")
@@ -513,7 +486,7 @@ fn dual_reload_waits_only_for_the_hand_still_firing() {
             pressed: true,
             ..default()
         },
-        &weapons,
+        weapons,
     );
     inventory.tick(
         right.fire_interval,
@@ -521,7 +494,7 @@ fn dual_reload_waits_only_for_the_hand_still_firing() {
             secondary_pressed: true,
             ..default()
         },
-        &weapons,
+        weapons,
     );
     let sequence = inventory.hand_sequence(true);
     let first = inventory.tick(
@@ -530,7 +503,7 @@ fn dual_reload_waits_only_for_the_hand_still_firing() {
             reload: true,
             ..default()
         },
-        &weapons,
+        weapons,
     );
     assert!(
         matches!(first.as_slice(), [WeaponEmission::ReloadStarted { weapon, .. }] if weapon == &right.id)
@@ -539,23 +512,23 @@ fn dual_reload_waits_only_for_the_hand_still_firing() {
     assert_eq!(inventory.hand_signal(true), WeaponSignal::Fire);
     assert_eq!(inventory.hand_sequence(true), sequence);
     let mut interrupted = inventory.clone();
-    let next = inventory.tick(right.fire_interval, default(), &weapons);
+    let next = inventory.tick(right.fire_interval, default(), weapons);
     assert!(
         matches!(next.as_slice(), [WeaponEmission::ReloadStarted { weapon, .. }] if weapon == left)
     );
     assert_eq!(inventory.hand_signal(true), WeaponSignal::Reload);
-    assert!(inventory.tick(0.01, default(), &weapons).is_empty());
+    assert!(inventory.tick(0.01, default(), weapons).is_empty());
     interrupted.tick(
         0.01,
         WeaponIntent {
             sprint: true,
             ..default()
         },
-        &weapons,
+        weapons,
     );
     assert!(
         interrupted
-            .tick(right.fire_interval, default(), &weapons)
+            .tick(right.fire_interval, default(), weapons)
             .is_empty()
     );
     for hand in [false, true] {
@@ -725,12 +698,7 @@ fn stowing_a_weapon_releases_aim_and_attack_inputs_but_keeps_the_cooldown() {
 
 #[test]
 fn ads_reaches_aimed_spread_and_returns_to_hip_on_the_authored_ticks() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     let dt = 1. / 60.;
     for (name, enter, leave) in [
         ("weapon.ak74u_zm", 12, 12),
@@ -747,7 +715,7 @@ fn ads_reaches_aimed_spread_and_returns_to_hip_on_the_authored_ticks() {
             ..default()
         };
         for tick in 1..=enter {
-            inventory.tick(dt, aim, &weapons);
+            inventory.tick(dt, aim, weapons);
             assert_eq!(inventory.ads == 1., tick == enter, "{name} aim tick {tick}");
         }
         assert_eq!(
@@ -755,16 +723,16 @@ fn ads_reaches_aimed_spread_and_returns_to_hip_on_the_authored_ticks() {
             weapon.mechanics.spread[3]
         );
         for tick in 1..=leave {
-            inventory.tick(dt, default(), &weapons);
+            inventory.tick(dt, default(), weapons);
             assert_eq!(inventory.ads == 0., tick == leave, "{name} hip tick {tick}");
         }
         if enter == leave {
             for _ in 0..enter / 2 {
-                inventory.tick(dt, aim, &weapons);
+                inventory.tick(dt, aim, weapons);
             }
             assert!(inventory.ads > 0. && inventory.ads < 1.);
             for _ in 0..enter / 2 {
-                inventory.tick(dt, default(), &weapons);
+                inventory.tick(dt, default(), weapons);
             }
             assert_eq!(inventory.ads, 0., "{name} interrupted aim");
         }
@@ -773,12 +741,7 @@ fn ads_reaches_aimed_spread_and_returns_to_hip_on_the_authored_ticks() {
 
 #[test]
 fn switches_follow_the_selected_slot_even_before_the_previous_swap_finishes() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     let find = |id: &str| weapons.iter().find(|weapon| weapon.id.0 == id).unwrap();
     let dual = find("weapon.fivesevendw_zm");
     let rifle = find("weapon.ak74u_zm");
@@ -794,30 +757,30 @@ fn switches_follow_the_selected_slot_even_before_the_previous_swap_finishes() {
         ..default()
     };
 
-    inventory.tick(0., cycle, &weapons);
+    inventory.tick(0., cycle, weapons);
     let mut three = inventory.clone();
-    three.set_third_slot(true, &weapons);
+    three.set_third_slot(true, weapons);
     three.grant(find("weapon.mp40_zm")).unwrap();
-    three.tick(dual.mechanics.unequip_seconds, cycle, &weapons);
+    three.tick(dual.mechanics.unequip_seconds, cycle, weapons);
     assert_eq!(three.active_slot(), 2);
 
     let sequence = inventory.sequence;
-    inventory.tick(0.01, cycle, &weapons);
+    inventory.tick(0.01, cycle, weapons);
     assert_eq!(inventory.sequence, sequence);
-    inventory.tick(dual.mechanics.unequip_seconds, default(), &weapons);
+    inventory.tick(dual.mechanics.unequip_seconds, default(), weapons);
     assert_eq!(inventory.active_slot(), 0);
     assert_eq!(inventory.signal, WeaponSignal::Equip);
 
-    inventory.tick(0.01, select(1), &weapons);
+    inventory.tick(0.01, select(1), weapons);
     let mut cancelled = inventory.clone();
-    cancelled.tick(0.01, select(0), &weapons);
-    cancelled.tick(dual.mechanics.equip_seconds, default(), &weapons);
+    cancelled.tick(0.01, select(0), weapons);
+    cancelled.tick(dual.mechanics.equip_seconds, default(), weapons);
     assert_eq!(cancelled.action, WeaponAction::Ready);
-    inventory.tick(dual.mechanics.equip_seconds, default(), &weapons);
+    inventory.tick(dual.mechanics.equip_seconds, default(), weapons);
     assert_eq!(inventory.signal, WeaponSignal::Unequip);
-    inventory.tick(dual.mechanics.unequip_seconds, default(), &weapons);
+    inventory.tick(dual.mechanics.unequip_seconds, default(), weapons);
     assert_eq!(inventory.active_slot(), 1);
-    inventory.tick(rifle.mechanics.equip_seconds, default(), &weapons);
+    inventory.tick(rifle.mechanics.equip_seconds, default(), weapons);
     assert_eq!(inventory.action, WeaponAction::Ready);
 }
 
@@ -973,26 +936,24 @@ pub fn spread_direction(rotation: Quat, degrees: f32, seed: u64) -> Dir3 {
         .unwrap_or(Dir3::NEG_Z)
 }
 
-pub(crate) fn pellet_directions(
-    aim: Quat,
-    spread: f32,
-    seed: u64,
-    pellets: u32,
-) -> impl Iterator<Item = Dir3> {
-    (0..pellets.max(1))
-        .map(move |pellet| spread_direction(aim, spread, seed.wrapping_add(u64::from(pellet) * 19)))
-}
-
 #[test]
 fn pellets_share_the_shot_spread_but_sample_separate_directions() {
+    let gun = test_weapons()
+        .iter()
+        .find(|w| w.id.0 == "weapon.870mcs_zm")
+        .unwrap();
+    let mut inventory = WeaponInventory::default();
     let aim = Quat::from_rotation_y(0.6);
-    let rays: Vec<_> = pellet_directions(aim, 4., u64::MAX, 4).collect();
+    let spread = inventory.spread_angle(gun, 1.6);
+    let rays: Vec<_> = inventory
+        .attack_directions(aim, 1.6, Some(gun), u64::MAX)
+        .collect();
     assert_eq!(rays.len(), 4);
-    assert_eq!(rays[0], spread_direction(aim, 4., u64::MAX));
+    assert_eq!(rays[0], spread_direction(aim, spread, u64::MAX));
     for (i, ray) in rays.iter().enumerate() {
         assert!(!rays[..i].contains(ray));
     }
-    assert_eq!(pellet_directions(aim, 0., 0, 1).count(), 1);
+    assert_eq!(inventory.attack_directions(aim, 1.6, None, 0).count(), 1);
 }
 
 // Reload markers are authored in milliseconds. Repeated 60 Hz subtraction
@@ -1009,12 +970,7 @@ fn reload_remaining(remaining: f32, dt: f32) -> f32 {
 
 #[test]
 fn reload_clocks_transfer_and_finish_on_authored_fixed_ticks() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     let dt = 1. / 60.;
     // Standard and empty reloads, with and without Speed Cola.
     for (name, empty, scale, transfer, finish) in [
@@ -1042,10 +998,10 @@ fn reload_clocks_transfer_and_finish_on_authored_fixed_ticks() {
                 reload: true,
                 ..default()
             },
-            &weapons,
+            weapons,
         );
         for tick in 1..=finish {
-            let events = inventory.tick(dt, default(), &weapons);
+            let events = inventory.tick(dt, default(), weapons);
             let gun = inventory.active().unwrap();
             let rounds = if tick < transfer {
                 initial
@@ -2024,6 +1980,27 @@ impl WeaponInventory {
         };
         self.emit(WeaponSignal::QuickEquip);
     }
+    // Sample the spread before applying the shot's increase, once for the entire volley.
+    #[cfg(any(test, not(feature = "renzora")))]
+    pub(crate) fn attack_directions(
+        &mut self,
+        aim: Quat,
+        eye_height: f32,
+        weapon: Option<&WeaponDefinition>,
+        seed: u64,
+    ) -> impl Iterator<Item = Dir3> + use<> {
+        let (spread, pellets) = if let Some(gun) = weapon {
+            let spread = self.spread_angle(gun, eye_height);
+            self.shot_spread(gun);
+            (spread, gun.mechanics.pellets.max(1))
+        } else {
+            (0., 1)
+        };
+        (0..pellets).map(move |pellet| {
+            spread_direction(aim, spread, seed.wrapping_add(u64::from(pellet) * 19))
+        })
+    }
+
     pub(crate) fn shot_spread(&mut self, definition: &WeaponDefinition) {
         if self.ads != 1.
             && let Some(profile) = definition.mechanics.hip_spread
@@ -2892,26 +2869,21 @@ impl WeaponInventory {
 
 #[test]
 fn max_ammo_refills_both_modes_only_while_the_attachment_is_owned() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let weapons = test_weapons();
     let lookup = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
     let rifle = lookup("weapon.type95_upgraded_zm");
     let launcher = lookup("weapon.gl_type95_zm");
     let mut inventory = WeaponInventory::default();
     inventory.grant(rifle).unwrap();
-    inventory.refill(&weapons);
+    inventory.refill(weapons);
     assert_eq!(inventory.reserve(launcher), 0);
     inventory.set_attachment(&rifle.id, Some("gl".into()));
-    assert!(inventory.equip_alternate(&weapons));
+    assert!(inventory.equip_alternate(weapons));
     for launcher_selected in [true, false] {
         inventory.debit_ammunition(rifle, 3);
         inventory.debit_ammunition(launcher, 1);
         let before = inventory.active().unwrap().magazine;
-        inventory.refill(&weapons);
+        inventory.refill(weapons);
         assert_eq!(inventory.reserve(rifle), 270);
         assert_eq!(inventory.reserve(launcher), 8);
         assert_eq!(inventory.active().unwrap().magazine, before);
@@ -2921,7 +2893,7 @@ fn max_ammo_refills_both_modes_only_while_the_attachment_is_owned() {
     }
     inventory.debit_ammunition(launcher, 2);
     inventory.set_attachment(&rifle.id, None);
-    inventory.refill(&weapons);
+    inventory.refill(weapons);
     assert_eq!(inventory.reserve(launcher), 6);
 
     let smg = lookup("weapon.qcw05_upgraded_zm");
@@ -2929,9 +2901,9 @@ fn max_ammo_refills_both_modes_only_while_the_attachment_is_owned() {
     let mut inventory = WeaponInventory::default();
     inventory.grant(smg).unwrap();
     inventory.set_attachment(&smg.id, Some("sf".into()));
-    assert!(inventory.equip_alternate(&weapons));
+    assert!(inventory.equip_alternate(weapons));
     inventory.debit_ammunition(fire_mode, 5);
-    inventory.refill(&weapons);
+    inventory.refill(weapons);
     assert_eq!(inventory.reserve(smg), 200);
     assert_eq!(inventory.reserve(fire_mode), 200);
 }

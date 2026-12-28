@@ -283,15 +283,11 @@ pub(super) fn shoot(
             };
             let origin = player.eye(pose);
             let aim = Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch);
-            let (spread, range, pellets) = if let Some(gun) = weapon {
-                let spread = inventory.spread_angle(gun, player.eye_height);
-                inventory.shot_spread(gun);
-                (spread, gun.mechanics.range, gun.mechanics.pellets)
-            } else {
-                (0., 1.8, 1)
-            };
+            let range = weapon.map_or(1.8, |gun| gun.mechanics.range);
             let filter = solids([]);
-            for direction in weapons::pellet_directions(aim, spread, inventory.sequence, pellets) {
+            for direction in
+                inventory.attack_directions(aim, player.eye_height, weapon, inventory.sequence)
+            {
                 let limit = spatial
                     .cast_ray(origin, direction, range, true, &filter)
                     .map_or(range, |hit| hit.distance);

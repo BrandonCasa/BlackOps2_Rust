@@ -203,15 +203,13 @@ pub(super) fn fire(
                 continue;
             };
             let mechanics = &weapon.mechanics;
-            let spread = inventory.spread_angle(weapon, player.eye_height);
             let seed = (id as u64) << 48 ^ battle.tick.wrapping_mul(137) ^ inventory.sequence;
-            inventory.shot_spread(weapon);
+            let rays = inventory.attack_directions(aim, player.eye_height, Some(weapon), seed);
             feedback.fire(
                 weapon,
                 &inventory,
                 (weapons::sample(seed) * u32::MAX as f32) as u32,
             );
-            let rays = weapons::pellet_directions(aim, spread, seed, mechanics.pellets);
             for (pellet, direction) in rays.enumerate() {
                 if mechanics.delivery == WeaponDelivery::Projectile {
                     equipment::launch(&mut commands, id, weapon, eye, direction, locked);
