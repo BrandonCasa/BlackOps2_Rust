@@ -313,4 +313,7 @@ def test_coop_render(exe: Path, log_dir: Path, zone="origins"):
                            for w in s["walkers"])
 
             encounter = _capture(viewer, "walker", horde)
-            return {"teammate": teammate, "walker": encounter, "map": zone}
+            server.stop()
+            lost = viewer.wait(lambda s: s["launch"] == {"type": "disconnected"})
+            assert lost["client"]["error"] and lost["client"]["slot"] is None
+            return {"teammate": teammate, "walker": encounter, "map": zone, "disconnected": True}
