@@ -182,7 +182,8 @@ fn deathmatch_filters_friendly_fire_duplicate_deaths_and_postgame_events() {
 #[test]
 fn a_round_waiting_for_a_replacement_does_not_charge_the_next_players_clock() {
     let mut game = arena(Mode::SearchAndDestroy);
-    game.leave(1);
+    game.remove_player(1);
+    game.check_elimination();
     assert_eq!(game.phase, Phase::Intermission);
     game.tick(25.0, &[]);
     assert_eq!(game.phase, Phase::Playing);
@@ -574,7 +575,7 @@ fn private_gun_game_sets_keep_their_order_and_serialize_the_selection() {
 fn reusing_a_slot_does_not_transfer_armed_bombs_or_tag_credit() {
     let mut game = arena(Mode::Demolition);
     game.tick(5., &[here(0, 0.)]);
-    game.leave(0);
+    game.remove_player(0);
     game.join(0, 0);
     game.tick(45., &[]);
     assert_eq!(game.players[&0].score, 0);
@@ -586,7 +587,7 @@ fn reusing_a_slot_does_not_transfer_armed_bombs_or_tag_credit() {
     let mut game = arena(Mode::KillConfirmed);
     game.join(2, 0);
     frag(&mut game, 0, 1);
-    game.leave(0);
+    game.remove_player(0);
     game.join(0, 0);
     game.tick(0.05, &[here(2, 0.)]);
     assert_eq!(game.players[&0].score, 0);

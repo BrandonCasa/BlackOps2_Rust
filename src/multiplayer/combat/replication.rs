@@ -89,7 +89,7 @@ pub(super) fn receive_commands(
                     && let Some(entity) = peer.entity
                 {
                     commands.entity(entity).despawn();
-                    rules.leave(slot as u32);
+                    rules.remove_player(slot as u32);
                 }
                 peers.changed = true;
             }

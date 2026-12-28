@@ -115,7 +115,7 @@ impl MatchRules {
         }
     }
 
-    pub(super) fn check_elimination(&mut self) {
+    pub(in crate::multiplayer) fn check_elimination(&mut self) {
         if self.phase != Phase::Playing || !self.clock.started {
             return;
         }

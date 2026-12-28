@@ -149,7 +149,8 @@ impl MatchRules {
         true
     }
 
-    pub fn leave(&mut self, id: u32) {
+    /// Call check_elimination once after all departures and replacements for this tick.
+    pub(super) fn remove_player(&mut self, id: u32) {
         self.drop_carried(id, None);
         if self.mode == Mode::KillConfirmed {
             self.objectives.retain(|tag| tag.actor != Some(id));
@@ -160,7 +161,6 @@ impl MatchRules {
             }
         }
         self.players.remove(&id);
-        self.check_elimination();
     }
 
     pub fn player(&self, id: u32) -> Option<&Standing> {

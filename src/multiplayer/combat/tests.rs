@@ -16,12 +16,15 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::time::Duration;
 
-fn fixture() -> (App, [Entity; 2]) {
-    let level: Level = serde_json::from_value(serde_json::json!({
+fn level() -> Level {
+    serde_json::from_value(serde_json::json!({
         "map":"test", "objectives":[],
         "spawns":[{"kind":"mp_tdm_spawn","position":[5.,0.05,0.],"yaw":0.}]
     }))
-    .unwrap();
+    .unwrap()
+}
+
+fn fixture() -> (App, [Entity; 2]) {
     let mut app = App::new();
     app.add_message::<AssetEvent<Mesh>>()
         .init_resource::<Assets<Mesh>>()
@@ -41,7 +44,7 @@ fn fixture() -> (App, [Entity; 2]) {
             ..default()
         })
         .insert_resource(MatchRules::new(Mode::TeamDeathmatch, &[]))
-        .insert_resource(level)
+        .insert_resource(level())
         .insert_resource(LevelReady);
     app.finish();
     let world = app.world_mut();
@@ -72,6 +75,59 @@ fn fixture() -> (App, [Entity; 2]) {
         app.update();
     }
     (app, ids)
+}
+
+#[test]
+fn a_loading_client_replaces_the_last_bot_only_when_ready() {
+    use super::{
+        players::roster,
+        replication::{Peer, Peers},
+    };
+    use crate::multiplayer::{network::Lobby, rules::Phase};
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mode = Mode::OneInTheChamber;
+    let config = MatchConfig {
+        mode,
+        settings: mode.defaults(),
+        bots: 1,
+        host: Some(Lobby {
+            name: "Host".into(),
+            map: "test".into(),
+            mode: mode.id().into(),
+            zombies: false,
+            capacity: 2,
+            bots: 1,
+            public: false,
+        }),
+        ..default()
+    };
+    let choice = Selection::from(&config);
+    let mut world = World::new();
+    world.insert_resource(level());
+    world.insert_resource(config);
+    world.insert_resource(MatchRules::new(mode, &[]));
+    world.insert_resource(Battle {
+        tuning: default(),
+        headless: false,
+        tick: 1,
+    });
+    let mut peers = Peers::default();
+    peers.slots[1] = Some(Peer::default());
+    world.insert_resource(peers);
+    world.run_system_once(roster).unwrap();
+    assert_eq!(world.query::<&super::bots::Bot>().iter(&world).count(), 1);
+
+    world.resource_mut::<Battle>().tick += 1;
+    let mut peers = world.resource_mut::<Peers>();
+    peers.slots[1].as_mut().unwrap().initial = Some(choice);
+    peers.changed = true;
+    world.run_system_once(roster).unwrap();
+    assert_eq!(world.query::<&super::bots::Bot>().iter(&world).count(), 0);
+    let rules = world.resource::<MatchRules>();
+    assert_eq!(rules.phase, Phase::Playing);
+    assert_eq!(rules.players.len(), 2);
+    assert!(rules.alive(0) && rules.alive(1));
 }
 
 #[test]

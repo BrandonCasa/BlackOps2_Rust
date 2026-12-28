@@ -14,7 +14,7 @@ use crate::{
     multiplayer::{
         Level, MatchConfig, Spawn,
         arsenal::{Gun, Loadout},
-        network::{MAX_PLAYERS, Server},
+        network::MAX_PLAYERS,
         rules::{MatchRules, Mode, Phase, Presence},
     },
     player::{Player, PreviousEye, player_bounds},
@@ -466,7 +466,6 @@ pub(super) fn roster(
     battle: Res<Battle>,
     level: Res<Level>,
     config: Res<MatchConfig>,
-    server: Option<Res<Server>>,
     mut peers: ResMut<Peers>,
     mut rules: ResMut<MatchRules>,
     players: Query<(Entity, &Soldier, &Player, &Transform, &Vitality)>,
@@ -475,17 +474,25 @@ pub(super) fn roster(
         return;
     }
     peers.changed = false;
-    let capacity = server.as_ref().map_or(MAX_PLAYERS, |s| s.lobby().capacity);
-    let human_count = server
+    let capacity = config
+        .host
         .as_ref()
-        .map_or(u8::from(!battle.headless), |s| s.players());
+        .map_or(MAX_PLAYERS, |lobby| lobby.capacity);
+    // A client loading its map has a network slot but cannot replace a bot yet.
+    let ready = peers
+        .slots
+        .iter()
+        .flatten()
+        .filter(|peer| peer.entity.is_some() || peer.initial.is_some())
+        .count();
+    let human_count = u8::from(!battle.headless) + ready as u8;
     let bot_count = config.bots.min(capacity.saturating_sub(human_count));
     let mut occupied = Occupants::default();
     let mut existing_bots = 0;
     for (entity, soldier, player, transform, life) in &players {
         if soldier.id >= FIRST_BOT {
             if soldier.id >= FIRST_BOT + bot_count as u32 {
-                rules.leave(soldier.id);
+                rules.remove_player(soldier.id);
                 commands.entity(entity).despawn();
                 continue;
             }
@@ -500,7 +507,9 @@ pub(super) fn roster(
     }
     let mut join = |id, name: String, choice: Selection| {
         let team = occupied.team(rules.settings.team_count);
-        rules.join(id, team);
+        if !rules.join(id, team) {
+            return None;
+        }
         let pawn = spawn(
             &battle,
             &level,
@@ -517,7 +526,7 @@ pub(super) fn roster(
         } else if id == 0 && !battle.headless {
             entity.insert(LocalPlayer);
         }
-        entity.id()
+        Some(entity.id())
     };
     if battle.tick == 1 && !battle.headless {
         join(0, config.name.clone(), Selection::from(&*config));
@@ -527,13 +536,14 @@ pub(super) fn roster(
             && peer.entity.is_none()
             && let Some(choice) = peer.initial.take()
         {
-            peer.entity = Some(join(id as u32, peer.name.clone(), choice));
+            peer.entity = join(id as u32, peer.name.clone(), choice);
         }
     }
     for index in existing_bots..bot_count {
         let id = FIRST_BOT + index as u32;
         join(id, format!("Bot {}", index + 1), Bot::selection(index));
     }
+    rules.check_elimination();
 }
 
 pub(super) fn feet(player: &Player, transform: &Transform) -> Vec3 {
