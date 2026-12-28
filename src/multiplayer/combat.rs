@@ -29,7 +29,7 @@ pub use controls::ScriptedControl;
 pub use damage::{Elimination, KillFeed};
 pub use motion::{MovementModifiers, step_player};
 #[cfg(feature = "dev-tools")]
-pub use players::{choose_class, inspect_players};
+pub use players::{choose_class, choose_streaks, inspect_players};
 
 pub struct CombatPlugin {
     pub headless: bool,

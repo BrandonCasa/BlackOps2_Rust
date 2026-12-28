@@ -143,6 +143,9 @@ class Game:
     def select_class(self, player, loadout):
         self.call("select_class", id=player, loadout=loadout)
 
+    def select_streaks(self, player, streaks):
+        self.call("select_streaks", id=player, streaks=streaks)
+
     def menu(self, command):
         receipt = self.call("menu", command=command)
         return self.wait(lambda s: s["frame"] >= receipt["frame"] + 2)
@@ -188,8 +191,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=ROOT / "target/debug/origins.exe")
     parser.add_argument("--log-dir", type=Path, default=ROOT / "target/reports/mp" / time.strftime("%Y%m%d-%H%M%S"))
-    parser.add_argument("--suite", nargs="+", choices=("menu", "maps", "combat", "modes", "network", "zombies", "render"),
-                        default=["menu", "maps", "combat", "modes", "network", "zombies", "render"])
+    suites = ["menu", "maps", "combat", "arsenal", "modes", "network", "zombies", "render"]
+    parser.add_argument("--suite", nargs="+", choices=suites, default=suites)
     parser.add_argument("--mode", nargs="+")
     parser.add_argument("--map", nargs="+")
     parser.add_argument("--stop-on-failure", action="store_true")
@@ -226,13 +229,27 @@ def main():
             for zone in options.map or [entry["id"] for entry in catalog]:
                 check(zone, lambda: local(zone, dedicated(zone, "tdm"), lambda game: test_level(game, zone)))
         elif suite == "modes":
-            from modes import SCENARIOS, mode_args, test_mode
+            from modes import SCENARIOS, mode_args, test_mode, test_modifiers
+            if not options.mode or "modifiers" in options.mode:
+                check("modifiers", lambda: local("modifiers", dedicated(DEFAULT_MAP, "tdm", bots=6)
+                                                 + mode_args("modifiers"), test_modifiers))
             for mode in options.mode or SCENARIOS:
+                if mode == "modifiers":
+                    continue
                 check(mode, lambda: local(mode, dedicated(DEFAULT_MAP, mode) + mode_args(mode),
                                           lambda game: test_mode(game, mode)))
         elif suite == "combat":
-            from combat import test_combat
+            from combat import test_bots, test_combat, test_equipment, test_streaks
             check(suite, lambda: local(suite, dedicated(DEFAULT_MAP, "tdm"), test_combat))
+            check("equipment", lambda: local("equipment", dedicated(DEFAULT_MAP, "tdm"), test_equipment))
+            check("streaks", lambda: local("streaks", dedicated(DEFAULT_MAP, "tdm")
+                                          + ["--time-limit", "1800", "--score-limit", "500"], test_streaks))
+            check("bots", lambda: local("bots", dedicated(DEFAULT_MAP, "tdm", bots=8)
+                                       + ["--time-limit", "240", "--score-limit", "8"], test_bots))
+        elif suite == "arsenal":
+            from arsenal import validate
+            check(suite, lambda: local(suite, dedicated(DEFAULT_MAP, "tdm")
+                                       + ["--time-limit", "3600", "--score-limit", "1000"], validate))
         elif suite == "menu":
             from menu import test_menu
             check(suite, lambda: local(suite, ["--menu"], test_menu, False))

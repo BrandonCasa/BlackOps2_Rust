@@ -367,6 +367,7 @@ pub(super) fn move_players(
         };
         if let Some(weapon) = inventory.definition(&soldier.weapons) {
             modifiers.weapon_speed = weapon.mechanics.movement;
+            modifiers.weapon_speed[1] *= 0.4;
             modifiers.sprint_duration = weapon.mechanics.sprint_duration_scale;
         }
         let current = if soldier.remote_camera() {

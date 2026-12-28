@@ -173,6 +173,10 @@ enum Action {
         id: u32,
         loadout: super::arsenal::Loadout,
     },
+    SelectStreaks {
+        id: u32,
+        streaks: [String; 3],
+    },
     Screenshot,
     Quit,
 }
@@ -297,6 +301,12 @@ fn command(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
                 return Err(error("Only the server can change spawn classes"));
             }
             combat::choose_class(world, id, loadout).map_err(error)?;
+        }
+        Action::SelectStreaks { id, streaks } => {
+            if world.contains_resource::<Client>() {
+                return Err(error("Only the server can change spawn streaks"));
+            }
+            combat::choose_streaks(world, id, streaks).map_err(error)?;
         }
         Action::Screenshot => {
             use bevy::render::view::screenshot::{Screenshot, save_to_disk};

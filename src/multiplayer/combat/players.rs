@@ -45,6 +45,16 @@ impl From<&MatchConfig> for Selection {
 
 #[cfg(feature = "dev-tools")]
 pub fn inspect_players(world: &mut World) -> serde_json::Value {
+    let props: Vec<_> = world
+        .query::<(Entity, &Device)>()
+        .iter(world)
+        .map(|(id, device)| device.prop(id))
+        .collect();
+    let shots: Vec<_> = world
+        .query::<(Entity, &super::equipment::Projectile)>()
+        .iter(world)
+        .map(|(id, projectile)| projectile.prop(id))
+        .collect();
     let mut query = world.query::<(
         &Soldier,
         &Vitality,
@@ -52,15 +62,21 @@ pub fn inspect_players(world: &mut World) -> serde_json::Value {
         &Player,
         &SprintState,
         &WeaponInventory,
+        &Throw,
         Has<LocalPlayer>,
         Has<Bot>,
     )>();
     let mut players = query
         .iter(world)
         .map(
-            |(soldier, life, pose, player, sprint, inventory, local, bot)| {
+            |(soldier, life, pose, player, sprint, inventory, hand, local, bot)| {
                 let weapon = inventory.definition(&soldier.weapons);
-                serde_json::json!({
+                let devices = props
+                    .iter()
+                    .chain(&shots)
+                    .filter(|prop| prop.owner == soldier.id)
+                    .collect::<Vec<_>>();
+                let mut value = serde_json::json!({
                     "id": soldier.id,
                     "name": soldier.name,
                     "team": soldier.team,
@@ -77,23 +93,30 @@ pub fn inspect_players(world: &mut World) -> serde_json::Value {
                     "crouched": player.crouched,
                     "prone": player.prone,
                     "sprinting": sprint.sprinting,
+                    "sprint_remaining": sprint.remaining,
                     "ads": inventory.ads,
                     "slot": inventory.active_slot(),
                     "weapon": weapon.map(|w| w.id.0.trim_start_matches("weapon.")),
                     "magazine": inventory.active().map_or(0, |w| w.magazine),
+                    "left_magazine": inventory.active().and_then(|w| w.left_magazine),
                     "capacity": weapon.map_or(0, |w| w.magazine),
                     "reserve": weapon.map_or(0, |w| inventory.reserve(w)),
                     "sequence": inventory.sequence,
-                    "signal": format!("{:?}", inventory.signal),
+                    "signal": inventory.signal,
+                    "action": inventory.action,
                     "grenades": soldier.grenades,
                     "tactical": soldier.tactical,
+                    "throwing": hand.busy(),
                     "hit_marker": soldier.hit_marker,
                     "damage_flash": soldier.damage_flash,
                     "respawn": soldier.respawn,
                     "killer": soldier.killer,
                     "jammed": soldier.jammed(),
-                    "loadout": soldier.loadout,
-                })
+                });
+                value["status"] = serde_json::json!(soldier.status);
+                value["loadout"] = serde_json::json!(soldier.loadout);
+                value["devices"] = serde_json::json!(devices);
+                value
             },
         )
         .collect::<Vec<_>>();
@@ -104,13 +127,26 @@ pub fn inspect_players(world: &mut World) -> serde_json::Value {
 #[cfg(feature = "dev-tools")]
 pub fn choose_class(world: &mut World, id: u32, loadout: Loadout) -> Result<(), String> {
     loadout.validate()?;
+    choice(world, id)?.loadout = loadout;
+    Ok(())
+}
+
+#[cfg(feature = "dev-tools")]
+pub fn choose_streaks(world: &mut World, id: u32, streaks: [String; 3]) -> Result<(), String> {
+    if !crate::multiplayer::rules::valid_streaks(&streaks) {
+        return Err("Choose three different scorestreaks".into());
+    }
+    choice(world, id)?.streaks = streaks;
+    Ok(())
+}
+
+#[cfg(feature = "dev-tools")]
+fn choice(world: &mut World, id: u32) -> Result<Mut<'_, Selection>, String> {
     let mut query = world.query::<(&Soldier, &mut Selection)>();
-    let Some((_, mut selection)) = query.iter_mut(world).find(|(soldier, _)| soldier.id == id)
-    else {
+    let Some((_, selection)) = query.iter_mut(world).find(|(soldier, _)| soldier.id == id) else {
         return Err(format!("Player {id} is not in the match"));
     };
-    selection.loadout = loadout;
-    Ok(())
+    Ok(selection)
 }
 
 #[derive(Bundle)]
