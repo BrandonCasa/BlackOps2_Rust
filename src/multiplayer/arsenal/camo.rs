@@ -110,8 +110,8 @@ pub(super) fn install(app: &mut App) {
 
 fn kit_light(mut commands: Commands) {
     for (direction, lux) in [
-        (Vec3::new(0.55, -0.85, 0.36), 10_000.),
-        (Vec3::new(-0.65, -0.2, -0.8), 3_200.),
+        (Vec3::new(0.55, -0.85, 0.36), 3_400.),
+        (Vec3::new(-0.65, -0.2, -0.8), 1_100.),
     ] {
         commands.spawn((
             DirectionalLight {
