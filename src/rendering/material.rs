@@ -171,10 +171,7 @@ impl MaterialDefinition {
     }
 
     pub(crate) fn world_shadow_only(&self) -> bool {
-        if self.technique_set != "wpc_shadowcaster_wj6w5j60"
-            || self.camera_region != "none"
-            || !self.casts_shadow()
-        {
+        if self.camera_region != "none" || !self.casts_shadow() {
             return false;
         }
         let Some(state) = self
@@ -185,8 +182,10 @@ impl MaterialDefinition {
         else {
             return false;
         };
-        state.alpha_test == "disabled"
-            && state.cull_face == "back"
+        matches!(
+            (self.technique_set.as_str(), state.alpha_test.as_str()),
+            ("wpc_shadowcaster_wj6w5j60", "disabled") | ("wpc_unlit_alphatest_77419488", "ge128")
+        ) && state.cull_face == "back"
             && !state.color_write_rgb
             && !state.color_write_alpha
             && !state.polymode_line
@@ -4402,7 +4401,11 @@ mod shadow_tests {
         assert!(material.world_shadow_only());
         material.state_bits[0].alpha_test = "ge128".into();
         assert!(!material.world_shadow_only());
+        material.technique_set = "wpc_unlit_alphatest_77419488".into();
+        assert!(material.world_shadow_only());
         material.state_bits[0].alpha_test = "disabled".into();
+        assert!(!material.world_shadow_only());
+        material.state_bits[0].alpha_test = "ge128".into();
         material.camera_region = "opaque".into();
         assert!(!material.world_shadow_only());
         material.camera_region = "none".into();
