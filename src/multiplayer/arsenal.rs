@@ -204,12 +204,20 @@ impl Gun {
 
 impl Default for Loadout {
     fn default() -> Self {
-        Self::starter("mp7_mp", "fiveseven_mp")
+        Self::preset(0)
     }
 }
 
 impl Loadout {
     pub const LIMIT: usize = 10;
+    const PRESETS: [(&str, &str); 5] = [
+        ("mp7_mp", "fiveseven_mp"),
+        ("tar21_mp", "smaw_mp"),
+        ("mk48_mp", "smaw_mp"),
+        ("870mcs_mp", "smaw_mp"),
+        ("svu_mp", "fiveseven_mp"),
+    ];
+    pub(super) const CLASS_COUNT: usize = Self::PRESETS.len();
 
     pub fn empty() -> Self {
         Self {
@@ -222,7 +230,8 @@ impl Loadout {
         }
     }
 
-    fn starter(primary: &str, secondary: &str) -> Self {
+    pub(super) fn preset(index: usize) -> Self {
+        let (primary, secondary) = Self::PRESETS[index];
         Self {
             primary: Some(Gun::new(primary)),
             secondary: Some(Gun::new(secondary)),
@@ -233,14 +242,8 @@ impl Loadout {
         }
     }
 
-    pub fn presets() -> Vec<Self> {
-        vec![
-            Self::default(),
-            Self::starter("tar21_mp", "smaw_mp"),
-            Self::starter("mk48_mp", "smaw_mp"),
-            Self::starter("870mcs_mp", "smaw_mp"),
-            Self::starter("svu_mp", "fiveseven_mp"),
-        ]
+    pub fn presets() -> [Self; Self::CLASS_COUNT] {
+        std::array::from_fn(Self::preset)
     }
 
     pub fn points(&self) -> usize {

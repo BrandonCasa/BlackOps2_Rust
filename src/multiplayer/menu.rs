@@ -594,7 +594,7 @@ impl Menu {
                         self.save_player();
                         self.back();
                     }
-                    Choice::ResetClass => self.draft = Loadout::presets().remove(self.class),
+                    Choice::ResetClass => self.draft = Loadout::preset(self.class),
                     Choice::ClearClass => self.draft = Loadout::empty(),
                     Choice::Item(slot, id) => {
                         slot.change(&mut self.draft, Some(&id))?;

@@ -4,7 +4,7 @@ use super::{
     rules::{Profile, default_streaks, valid_streaks},
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::Path};
+use std::{fs, path::Path};
 
 pub(super) const MAX_CLASS_NAME: usize = 18;
 
@@ -13,8 +13,8 @@ pub(super) const MAX_CLASS_NAME: usize = 18;
 pub(super) struct PlayerFile {
     pub name: String,
     pub profile: Profile,
-    pub classes: Vec<Loadout>,
-    pub class_names: Vec<String>,
+    pub classes: [Loadout; Loadout::CLASS_COUNT],
+    pub class_names: [String; Loadout::CLASS_COUNT],
     pub selected: usize,
     pub streaks: [String; 3],
     pub fov: f32,
@@ -22,12 +22,11 @@ pub(super) struct PlayerFile {
 
 impl Default for PlayerFile {
     fn default() -> Self {
-        let classes = Loadout::presets();
         Self {
             name: "Player".into(),
             profile: Profile::default(),
-            class_names: (1..=classes.len()).map(|i| format!("Custom {i}")).collect(),
-            classes,
+            class_names: std::array::from_fn(|i| format!("Custom {}", i + 1)),
+            classes: Loadout::presets(),
             selected: 0,
             streaks: default_streaks(),
             fov: 90.,
@@ -49,8 +48,6 @@ impl PlayerFile {
         let file: Self = serde_json::from_slice(&bytes)
             .map_err(|e| format!("Invalid multiplayer profile: {e}"))?;
         if file.selected >= file.classes.len()
-            || file.classes.len() != Loadout::presets().len()
-            || file.class_names.len() != file.classes.len()
             || file
                 .class_names
                 .iter()
@@ -68,21 +65,8 @@ impl PlayerFile {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let parent = path.parent().ok_or("Missing multiplayer save directory")?;
-        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-        let result = (|| -> std::io::Result<()> {
-            fs::create_dir_all(parent)?;
-            let mut file = fs::File::create(&temporary)?;
-            serde_json::to_writer_pretty(&mut file, self)?;
-            file.write_all(b"\n")?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temporary, path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(temporary);
-        }
-        result.map_err(|e| format!("Cannot save multiplayer profile: {e}"))
+        crate::input::settings::write_json(path, self)
+            .map_err(|e| format!("Cannot save multiplayer profile: {e}"))
     }
 }
 
@@ -110,6 +94,9 @@ mod tests {
         let upgraded = PlayerFile::read(&path).unwrap();
         assert_eq!(upgraded.class_names[2], "Custom 3");
         assert_eq!(upgraded.current(), saved.current());
+        previous["classes"].as_array_mut().unwrap().pop();
+        fs::write(&path, serde_json::to_vec(&previous).unwrap()).unwrap();
+        assert!(PlayerFile::read(&path).is_err());
         file.selected = file.classes.len();
         file.save(&path).unwrap();
         assert!(PlayerFile::read(&path).is_err());

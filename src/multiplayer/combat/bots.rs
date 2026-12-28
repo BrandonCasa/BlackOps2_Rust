@@ -21,10 +21,7 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use std::{
-    f32::consts::{PI, TAU},
-    sync::OnceLock,
-};
+use std::f32::consts::{PI, TAU};
 
 #[derive(Component, Default)]
 pub(super) struct Bot {
@@ -45,14 +42,10 @@ impl Bot {
         self.waypoint
             .filter(|point| point.xz().distance_squared(here.xz()) > ARRIVAL * ARRIVAL)
     }
-}
 
-impl Bot {
     pub(super) fn selection(index: u8) -> Selection {
-        static PRESETS: OnceLock<Vec<Loadout>> = OnceLock::new();
-        let classes = PRESETS.get_or_init(Loadout::presets);
         Selection {
-            loadout: classes[index as usize % classes.len()].clone(),
+            loadout: Loadout::preset(index as usize % Loadout::CLASS_COUNT),
             streaks: default_streaks(),
         }
     }

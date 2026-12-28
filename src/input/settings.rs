@@ -101,22 +101,28 @@ pub fn read(path: &Path) -> Result<ControlSettings, String> {
     Ok(settings)
 }
 pub fn write(path: &Path, settings: &ControlSettings) -> Result<(), String> {
-    let parent = path.parent().ok_or("Settings path has no parent.")?;
-    std::fs::create_dir_all(parent)
-        .map_err(|e| format!("Cannot create settings directory: {e}"))?;
+    write_json(path, settings).map_err(|e| format!("Cannot save settings: {e}"))
+}
+
+pub(crate) fn write_json(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Missing save directory"))?;
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    std::fs::create_dir_all(parent)?;
     let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
-    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+    let result = (|| {
         let mut file = std::fs::File::create(&temporary)?;
-        file.write_all(&serde_json::to_vec_pretty(settings)?)?;
-        file.write_all(b"\n")?;
+        file.write_all(&bytes)?;
         file.sync_all()?;
-        std::fs::rename(&temporary, path)?;
-        Ok(())
+        drop(file);
+        std::fs::rename(&temporary, path)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
-    result.map_err(|e| format!("Cannot save settings: {e}"))
+    result
 }
 pub(super) fn save(settings: Res<ControlSettings>, mut store: ResMut<SettingsStore>) {
     if !store.force_save && (!settings.is_changed() || *settings == store.saved) {
