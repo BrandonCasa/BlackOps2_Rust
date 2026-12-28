@@ -973,6 +973,28 @@ pub fn spread_direction(rotation: Quat, degrees: f32, seed: u64) -> Dir3 {
         .unwrap_or(Dir3::NEG_Z)
 }
 
+pub(crate) fn pellet_directions(
+    aim: Quat,
+    spread: f32,
+    seed: u64,
+    pellets: u32,
+) -> impl Iterator<Item = Dir3> {
+    (0..pellets.max(1))
+        .map(move |pellet| spread_direction(aim, spread, seed.wrapping_add(u64::from(pellet) * 19)))
+}
+
+#[test]
+fn pellets_share_the_shot_spread_but_sample_separate_directions() {
+    let aim = Quat::from_rotation_y(0.6);
+    let rays: Vec<_> = pellet_directions(aim, 4., u64::MAX, 4).collect();
+    assert_eq!(rays.len(), 4);
+    assert_eq!(rays[0], spread_direction(aim, 4., u64::MAX));
+    for (i, ray) in rays.iter().enumerate() {
+        assert!(!rays[..i].contains(ray));
+    }
+    assert_eq!(pellet_directions(aim, 0., 0, 1).count(), 1);
+}
+
 // Reload markers are authored in milliseconds. Repeated 60 Hz subtraction
 // can leave a few microseconds at a marker and slip a whole simulation tick.
 const RELOAD_EPSILON: f32 = 0.00001;

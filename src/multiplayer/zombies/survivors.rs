@@ -283,58 +283,57 @@ pub(super) fn shoot(
             };
             let origin = player.eye(pose);
             let aim = Quat::from_rotation_y(player.yaw) * Quat::from_rotation_x(player.pitch);
-            let (direction, range) = if let Some(gun) = weapon {
-                let direction = weapons::spread_direction(
-                    aim,
-                    inventory.spread_angle(gun, player.eye_height),
-                    inventory.sequence,
-                );
+            let (spread, range, pellets) = if let Some(gun) = weapon {
+                let spread = inventory.spread_angle(gun, player.eye_height);
                 inventory.shot_spread(gun);
-                (direction, gun.mechanics.range)
+                (spread, gun.mechanics.range, gun.mechanics.pellets)
             } else {
-                (aim * Dir3::NEG_Z, 1.8)
+                (0., 1.8, 1)
             };
-            let limit = spatial
-                .cast_ray(origin, direction, range, true, &solids([]))
-                .map_or(range, |hit| hit.distance);
-            let target = enemies
-                .iter()
-                .filter_map(|(entity, pose, hitboxes, life)| {
-                    life.current()?;
-                    let center = pose.with_translation(pose.translation + Vec3::Y * 0.9);
-                    let hit = hitboxes.cast(&center, origin, direction, limit)?;
-                    Some((entity, hit))
-                })
-                .min_by(|a, b| a.1.distance.total_cmp(&b.1.distance));
-            let Some((entity, hit)) = target else {
-                continue;
-            };
-            let amount = weapon.map_or(game.tuning.melee_damage, |gun| {
-                weapons::damage_at(gun, hit.distance, hit.region)
-            });
-            let Ok(damage) = ResolvedDamage::new(amount) else {
-                continue;
-            };
-            let Ok((_, _, _, mut life)) = enemies.get_mut(entity) else {
-                continue;
-            };
-            let points = match life.apply(damage) {
-                Ok(DamageOutcome::ActorDied { .. }) => {
-                    commands.entity(entity).despawn();
-                    survival.remaining = survival.remaining.saturating_sub(1);
-                    survivor.kills += 1;
-                    if weapon.is_none() {
-                        130
-                    } else if hit.region.head() {
-                        100
-                    } else {
-                        60
+            let filter = solids([]);
+            for direction in weapons::pellet_directions(aim, spread, inventory.sequence, pellets) {
+                let limit = spatial
+                    .cast_ray(origin, direction, range, true, &filter)
+                    .map_or(range, |hit| hit.distance);
+                let target = enemies
+                    .iter()
+                    .filter_map(|(entity, pose, hitboxes, life)| {
+                        life.current()?;
+                        let center = pose.with_translation(pose.translation + Vec3::Y * 0.9);
+                        let hit = hitboxes.cast(&center, origin, direction, limit)?;
+                        Some((entity, hit))
+                    })
+                    .min_by(|a, b| a.1.distance.total_cmp(&b.1.distance));
+                let Some((entity, hit)) = target else {
+                    continue;
+                };
+                let amount = weapon.map_or(game.tuning.melee_damage, |gun| {
+                    weapons::damage_at(gun, hit.distance, hit.region)
+                });
+                let Ok(damage) = ResolvedDamage::new(amount) else {
+                    continue;
+                };
+                let Ok((_, _, _, mut life)) = enemies.get_mut(entity) else {
+                    continue;
+                };
+                let points = match life.apply(damage) {
+                    Ok(DamageOutcome::ActorDied { .. }) => {
+                        commands.entity(entity).despawn();
+                        survival.remaining = survival.remaining.saturating_sub(1);
+                        survivor.kills += 1;
+                        if weapon.is_none() {
+                            130
+                        } else if hit.region.head() {
+                            100
+                        } else {
+                            60
+                        }
                     }
-                }
-                Ok(DamageOutcome::Hurt { .. }) => game.tuning.combat_points[0],
-                _ => 0,
-            };
-            survivor.points = survivor.points.saturating_add(points);
+                    Ok(DamageOutcome::Hurt { .. }) => game.tuning.combat_points[0],
+                    _ => 0,
+                };
+                survivor.points = survivor.points.saturating_add(points);
+            }
         }
     }
 }

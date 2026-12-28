@@ -211,9 +211,8 @@ pub(super) fn fire(
                 &inventory,
                 (weapons::sample(seed) * u32::MAX as f32) as u32,
             );
-            for pellet in 0..mechanics.pellets.max(1) {
-                let direction =
-                    weapons::spread_direction(aim, spread, seed.wrapping_add(pellet as u64 * 19));
+            let rays = weapons::pellet_directions(aim, spread, seed, mechanics.pellets);
+            for (pellet, direction) in rays.enumerate() {
                 if mechanics.delivery == WeaponDelivery::Projectile {
                     equipment::launch(&mut commands, id, weapon, eye, direction, locked);
                     continue;
