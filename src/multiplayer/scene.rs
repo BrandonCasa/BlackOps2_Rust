@@ -149,6 +149,7 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
         format!("images/{zone}_lut_win.ktx2"),
     )?;
     bevy::asset::embedded_asset!(app, "gear.wesl");
+    bevy::asset::embedded_asset!(app, "effect.wesl");
     app.add_plugins((
         bevy_light::LightPlugin,
         bevy_pbr::PbrPlugin {
@@ -284,6 +285,15 @@ pub(crate) struct EffectPass {}
 pub(crate) type Effect = ExtendedMaterial<StandardMaterial, EffectPass>;
 
 impl MaterialExtension for EffectPass {
+    fn fragment_shader() -> bevy::shader::ShaderRef {
+        concat!(
+            "embedded://",
+            env!("CARGO_PKG_NAME"),
+            "/multiplayer/effect.wesl"
+        )
+        .into()
+    }
+
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
@@ -349,5 +359,44 @@ fn bind_equipment(
         commands
             .entity(entity)
             .insert(MeshMaterial3d(handle.clone()));
+    }
+}
+
+#[test]
+fn forward_equipment_writes_native_depth_and_particles_keep_their_blend() {
+    use bevy::render::render_resource::{
+        BlendState, ColorTargetState, ColorWrites, CompareFunction, DepthStencilState,
+        FragmentState, TextureFormat,
+    };
+
+    for solid in [true, false] {
+        let blend = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+        let mut pipeline = RenderPipelineDescriptor {
+            fragment: Some(FragmentState {
+                targets: vec![Some(ColorTargetState {
+                    format: TextureFormat::Rgba16Float,
+                    blend: Some(blend),
+                    write_mask: ColorWrites::ALL,
+                })],
+                ..default()
+            }),
+            depth_stencil: Some(DepthStencilState {
+                format: TextureFormat::Depth32Float,
+                depth_write_enabled: Some(!solid),
+                depth_compare: Some(CompareFunction::GreaterEqual),
+                stencil: default(),
+                bias: default(),
+            }),
+            ..default()
+        };
+        native_targets(&mut pipeline, solid);
+        let fragment = pipeline.fragment.unwrap();
+        let color = fragment.targets[0].as_ref().unwrap();
+        let depth = pipeline.depth_stencil.unwrap();
+        assert_eq!(color.format, crate::rendering::frame::NATIVE_COLOR_FORMAT);
+        assert_eq!(color.blend, (!solid).then_some(blend));
+        assert_eq!(depth.format, crate::rendering::frame::NATIVE_DEPTH_FORMAT);
+        assert_eq!(depth.depth_write_enabled, Some(solid));
+        assert_eq!(depth.depth_compare, Some(CompareFunction::GreaterEqual));
     }
 }
