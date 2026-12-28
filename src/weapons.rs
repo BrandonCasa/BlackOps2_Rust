@@ -259,6 +259,39 @@ pub enum ShellPhase {
 }
 
 #[test]
+fn empty_shotgun_starts_the_authored_reload_without_transferring_rounds() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    let gun = weapons
+        .iter()
+        .find(|weapon| weapon.id.0 == "weapon.870mcs_zm")
+        .unwrap();
+    let mut inventory = WeaponInventory::default();
+    assert_eq!(inventory.action, WeaponAction::Ready);
+    assert_eq!(inventory.signal, WeaponSignal::Idle);
+    let slot = inventory.grant(gun).unwrap();
+    inventory.slots[slot].as_mut().unwrap().magazine = 0;
+    let reserve = inventory.reserve(gun);
+    inventory.tick(0., WeaponIntent::default(), &weapons);
+    assert_eq!(inventory.signal, WeaponSignal::ReloadStart);
+    let duration = gun.mechanics.reload_start_seconds;
+    assert_eq!(
+        inventory.action,
+        WeaponAction::ShellReload {
+            remaining: duration,
+            phase: ShellPhase::Start,
+            inserted: gun.mechanics.reload_start_insert > duration,
+        }
+    );
+    assert_eq!(inventory.active().unwrap().magazine, 0);
+    assert_eq!(inventory.reserve(gun), reserve);
+}
+
+#[test]
 fn holding_fire_through_the_first_shell_does_not_reopen_the_reload() {
     #[derive(serde::Deserialize)]
     struct Catalog {
