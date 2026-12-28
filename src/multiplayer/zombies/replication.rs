@@ -1,16 +1,18 @@
 use super::{Input, Survival, Survivor, Walker};
 use crate::{
+    access::ZoneAccess,
     assets::GameDefinition,
     life::{LifeState, PlayerLethalPolicy, ResolvedDamage, Vitality},
     multiplayer::{
         combat::Control,
         network::{Client, MAX_ZOMBIES_PLAYERS, Server},
     },
+    origins::content::ContentId,
     weapons::{AmmoSnapshot, WeaponPlayback},
 };
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Default, Resource, Serialize, Deserialize)]
 pub(super) struct Frame {
@@ -18,6 +20,7 @@ pub(super) struct Frame {
     remaining: u32,
     intermission: f32,
     over: bool,
+    open: BTreeSet<ContentId>,
     survivors: [Option<SurvivorFrame>; MAX_ZOMBIES_PLAYERS as usize],
     walkers: HashMap<u32, WalkerFrame>,
 }
@@ -151,6 +154,7 @@ impl SurvivorFrame {
 }
 
 pub(super) fn install(app: &mut App) {
+    app.init_resource::<ZoneAccess>();
     if app.world().contains_resource::<Server>() {
         app.init_resource::<Frame>();
     }
@@ -170,6 +174,7 @@ pub(super) fn broadcast(
     mut skip: Local<u8>,
     game: Res<GameDefinition>,
     survival: Res<Survival>,
+    access: Res<ZoneAccess>,
     players: Query<(&Survivor, &Transform, &Vitality)>,
     enemies: Query<(&Walker, &Transform, &Vitality)>,
 ) {
@@ -187,6 +192,9 @@ pub(super) fn broadcast(
     frame.remaining = survival.remaining;
     frame.intermission = survival.intermission;
     frame.over = survival.over;
+    if frame.open != access.open {
+        frame.open.clone_from(&access.open);
+    }
     frame.survivors.fill_with(|| None);
     for (s, pose, life) in &players {
         frame.survivors[s.id as usize] = Some(SurvivorFrame::capture(s, pose, *life, &game));
@@ -214,6 +222,7 @@ pub(super) fn receive_frame(
     mut client: ResMut<Client>,
     game: Res<GameDefinition>,
     mut survival: ResMut<Survival>,
+    mut access: ResMut<ZoneAccess>,
     mut players: Query<(Entity, &mut Survivor, &mut Transform, &mut Vitality), Without<Walker>>,
     mut enemies: Query<(Entity, &mut Walker, &mut Transform, &mut Vitality), Without<Survivor>>,
 ) {
@@ -224,6 +233,10 @@ pub(super) fn receive_frame(
     survival.remaining = frame.remaining;
     survival.intermission = frame.intermission;
     survival.over = frame.over;
+    if access.open != frame.open {
+        access.open = frame.open;
+        access.refresh(&game.content);
+    }
     // Consume entries as we update persistent entities. Leftovers are new arrivals.
     for (entity, mut s, mut pose, mut life) in &mut players {
         let Some(state) = frame.survivors[s.id as usize].take() else {
@@ -280,6 +293,7 @@ pub(super) fn inspect(world: &mut World) -> serde_json::Value {
     let mut players = world.query::<(Entity, &Survivor, &Transform, &Vitality)>();
     let mut walkers = world.query::<(Entity, &Walker, &Transform, &Vitality)>();
     let game = world.resource::<GameDefinition>();
+    let doors = &world.resource::<ZoneAccess>().open;
     let local = match world.get_resource::<Client>() {
         Some(client) => client.slot(),
         None => world
@@ -292,6 +306,7 @@ pub(super) fn inspect(world: &mut World) -> serde_json::Value {
             "id": s.id, "name": s.name, "local": local == Some(s.id),
             "rig_ready": if local == Some(s.id) { view_ready } else { rigs.contains(&entity) },
             "prompt": s.prompt,
+            "open_doors": doors,
             "position": pose.translation.to_array(), "velocity": s.player.velocity.to_array(),
             "yaw": s.player.yaw, "pitch": s.player.pitch, "grounded": s.player.grounded,
             "health": HumanLife::capture(*life).health, "maximum": life.maximum(),
@@ -321,6 +336,16 @@ pub(super) fn inspect(world: &mut World) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_join_receives_all_open_connections_before_the_next_purchase() {
+        let mut frame = Frame::default();
+        frame.open.insert(ContentId("door.a".into()));
+        frame.open.insert(ContentId("door.b".into()));
+        let bytes = serde_json::to_vec(&frame).unwrap();
+        let received: Frame = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(received.open, frame.open);
+    }
 
     #[test]
     fn replicated_humans_distinguish_downs_from_terminal_damage() {

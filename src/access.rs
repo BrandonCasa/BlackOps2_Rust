@@ -635,7 +635,7 @@ fn assemble(
         }
     }
 }
-fn opening(
+pub(crate) fn opening(
     mut commands: Commands,
     time: Res<Time<Fixed>>,
     access: Res<ZoneAccess>,

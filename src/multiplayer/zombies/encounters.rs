@@ -1,6 +1,6 @@
-use super::{Survival, Survivor, Walker, survivors};
+use super::{Survival, Survivor, Walker, collision, survivors};
 use crate::{
-    access::ZoneAccess,
+    access::{DoorBlocker, ZoneAccess},
     assets::GameDefinition,
     environment::actor_solids,
     gameplay::Session,
@@ -31,7 +31,8 @@ pub(super) fn rounds(
     mut session: ResMut<Session>,
     players: Query<(Entity, &Survivor, &Transform, &Vitality)>,
     walkers: Query<(Entity, &Transform), With<Walker>>,
-    access: Res<ZoneAccess>,
+    mut access: ResMut<ZoneAccess>,
+    blockers: Query<Entity, With<DoorBlocker>>,
     spatial: SpatialQuery,
 ) {
     let dt = time.delta_secs();
@@ -50,6 +51,14 @@ pub(super) fn rounds(
             commands
                 .entity(entity)
                 .insert(Survivor::spawn(player.id, player.name.clone(), &game));
+        }
+        if access.purchases > 0 {
+            for entity in &blockers {
+                commands.entity(entity).try_despawn();
+            }
+            *access = collision::initial_access(&game);
+            commands.spawn_batch(collision::door_bodies(&game, &access));
+            commands.run_system_cached(crate::navigation::reset);
         }
         *survival = default();
         *session = default();

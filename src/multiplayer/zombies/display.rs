@@ -12,6 +12,7 @@ use bevy::{
 };
 
 mod actors;
+mod doors;
 mod first_person;
 mod hud;
 mod sounds;
@@ -43,6 +44,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(Update, leave_match);
     first_person::install(app);
     actors::install(app);
+    doors::install(app);
     hud::install(app);
     sounds::install(app);
 }

@@ -12,7 +12,6 @@ use super::{
 };
 use crate::{
     GameState,
-    access::ZoneAccess,
     assets::{GameDefinition, LaunchOptions},
     gameplay::Session,
     life::{PlayerLethalPolicy, ReviveToken, Vitality},
@@ -170,18 +169,7 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
             app.world_mut()
                 .spawn(Survivor::spawn(0, config.name.clone(), &game));
         }
-        let mut access = ZoneAccess::default();
-        access.open.extend(
-            game.content
-                .zone_connections
-                .iter()
-                .filter(|c| c.initially_open)
-                .map(|c| c.id.clone()),
-        );
-        access.refresh(&game.content);
-        access.active.clone_from(&access.reachable);
-        app.insert_resource(access)
-            .init_resource::<Session>()
+        app.init_resource::<Session>()
             .init_resource::<Navigation>()
             .init_resource::<HealthEvidence>()
             .add_systems(Startup, crate::navigation::reset);

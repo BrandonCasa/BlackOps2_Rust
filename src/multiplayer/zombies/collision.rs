@@ -1,5 +1,5 @@
 use crate::{
-    access::DoorBlocker,
+    access::{DoorBlocker, ZoneAccess},
     assets::{
         self, ATTRIBUTE_SURFACE, GameDefinition, WorldCollider, WorldContents, WorldTerrain,
         world_collision_layers,
@@ -85,7 +85,35 @@ pub(super) fn install(app: &mut App, root: &Path, game: &GameDefinition) -> Resu
     if count == 0 {
         return Err("Empty collision world".into());
     }
+    let access = initial_access(game);
+    app.world_mut().spawn_batch(door_bodies(game, &access));
+    app.insert_resource(access);
+    Ok(())
+}
+
+pub(super) fn initial_access(game: &GameDefinition) -> ZoneAccess {
+    let mut access = ZoneAccess::default();
+    access.open.extend(
+        game.content
+            .zone_connections
+            .iter()
+            .filter(|c| c.initially_open)
+            .map(|c| c.id.clone()),
+    );
+    access.refresh(&game.content);
+    access.active.clone_from(&access.reachable);
+    access
+}
+
+pub(super) fn door_bodies(
+    game: &GameDefinition,
+    access: &ZoneAccess,
+) -> Vec<(DoorBlocker, RigidBody, Collider, Transform)> {
+    let mut bodies = Vec::new();
     for door in &game.access.doors {
+        if access.opened(&door.connection) {
+            continue;
+        }
         for volume in &door.blocks {
             let points: Vec<_> = volume
                 .vertices
@@ -94,7 +122,7 @@ pub(super) fn install(app: &mut App, root: &Path, game: &GameDefinition) -> Resu
                 .map(Vec3::from_array)
                 .collect();
             if let Some(shape) = Collider::convex_hull(&points) {
-                app.world_mut().spawn((
+                bodies.push((
                     DoorBlocker(door.connection.clone()),
                     RigidBody::Static,
                     shape,
@@ -103,5 +131,5 @@ pub(super) fn install(app: &mut App, root: &Path, game: &GameDefinition) -> Resu
             }
         }
     }
-    Ok(())
+    bodies
 }
