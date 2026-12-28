@@ -241,7 +241,7 @@ pub(in crate::multiplayer::combat) fn projectiles(
     rules: Res<MatchRules>,
     query: SpatialQuery,
     targets: RayTargets<With<Player>>,
-    players: Query<(Entity, &Soldier, &Transform)>,
+    players: Query<(Entity, &Soldier)>,
     surfaces: Query<&SurfaceFlags>,
     mut devices: Query<(Entity, &mut Device)>,
     mut impacts: MessageWriter<Impact>,
@@ -257,10 +257,14 @@ pub(in crate::multiplayer::combat) fn projectiles(
             commands.entity(entity).despawn();
             continue;
         }
-        if let Some((target, offset)) = shot.attached
-            && let Ok((_, _, pose)) = players.get(target)
-        {
-            shot.position = pose.translation + offset;
+        if let Some((target, offset)) = shot.attached {
+            // Respawning replaces the pawn on the same entity.
+            match targets.get(target) {
+                Ok((_, life, pose, _)) if health(life) > 0 => {
+                    shot.position = pose.translation + offset;
+                }
+                _ => shot.attached = None,
+            }
         }
         if shot.fuse <= 0. {
             blasts.write(shot.payload.at(shot.owner, shot.position));
@@ -289,7 +293,7 @@ pub(in crate::multiplayer::combat) fn projectiles(
         let distance = delta.length();
         let owner = players
             .iter()
-            .find(|(_, soldier, _)| soldier.id == shot.owner)
+            .find(|(_, soldier)| soldier.id == shot.owner)
             .map_or(Entity::PLACEHOLDER, |(entity, ..)| entity);
         let actor = hit_regions::cast(&targets, &query, owner, shot.position, direction, distance);
         let wall = query.cast_ray(shot.position, direction, distance, true, &solids([]));
@@ -364,7 +368,7 @@ pub(in crate::multiplayer::combat) fn projectiles(
                     shot.fuse = 1.;
                 }
                 if let Some(hit) = actor
-                    && let Ok((_, _, pose)) = players.get(hit.target)
+                    && let Ok((_, _, pose, _)) = targets.get(hit.target)
                 {
                     shot.attached = Some((hit.target, shot.position - pose.translation));
                 }

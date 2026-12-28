@@ -346,6 +346,32 @@ def cooked_frag(m):
     command(m, a, .1)
 
 
+def stuck_semtex(m):
+    a, b = m.a, m.b
+    ally = next(i for i in m.ids if i != a and m.player(i)["team"] == m.team)
+    equip(m, kit(lethal="sticky_grenade_mp"))
+    pose(m, a)
+    pose(m, b, [8., -.60, 1.5])
+    throw(m, a, pitch=-.22, seconds=.8)
+    stuck, = devices(m, a, "Semtex")
+    assert math.dist(stuck["position"], m.player(b)["position"]) < 1., stuck
+
+    # Follow the living target, then stay at the death site through respawn.
+    m.place(b, [8., -.60, 2.])
+    m.place(ally, [8., -.60, 3.])
+    command(m, ally, .18, melee=True, pitch=-.18)
+    assert m.player(b)["health"] == 0 and m.player(b)["killer"] == ally
+    dropped, = devices(m, a, "Semtex")
+    assert abs(dropped["position"][2] - stuck["position"][2] - .5) < .05
+    m.park()
+    m.step(m.player(b)["respawn"] + .06)
+    assert m.player(b)["health"] == 100
+    after, = devices(m, a, "Semtex")
+    assert math.dist(dropped["position"], after["position"]) < .05, (dropped, after)
+    m.step(.4)
+    assert not devices(m, a, "Semtex") and m.player(b)["health"] == 100
+
+
 def test_equipment(game):
     m = Match(game, "tdm")
     a, b = m.a, m.b
@@ -364,6 +390,7 @@ def test_equipment(game):
     assert devices(m, a, "Semtex") and sticky["health"] == 100
     m.step(2.)
     assert 0 < m.player(a)["health"] < 100 and not devices(m, a, "Semtex"), m.player(a)
+    stuck_semtex(m)
     checked_item("sticky_grenade_mp")
 
     equip(m, kit(lethal="hatchet_mp"))
