@@ -46,6 +46,40 @@ fn a_search_can_become_an_advertised_lobby_with_the_same_mode() {
 }
 
 #[test]
+fn browser_keeps_the_selected_host_in_view_as_pings_and_listings_change() {
+    let mut menu = menu();
+    choose(&mut menu, "Multiplayer");
+    choose(&mut menu, "Server Browser");
+    assert!(menu.lobby.searching());
+    let hosts = |menu: &Menu| {
+        let mut rows = menu.lobby_rows();
+        for port in 4000..4020 {
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            rows.push(Row::new(
+                addr.to_string(),
+                Choice::Match(MatchOption::Join(addr)),
+            ));
+        }
+        rows
+    };
+    let first_host = menu.rows.len();
+    menu.set_rows(hosts(&menu));
+    menu.selected = first_host;
+    let last = menu.rows.len() - 1;
+    let mut rows = hosts(&menu);
+    rows.swap(first_host, last);
+    menu.set_rows(rows);
+    assert_eq!(menu.selected, last);
+    assert_eq!(menu.first_row + view::PAGE_SIZE, last + 1);
+
+    menu.refresh(&ControlSettings::default());
+    assert_eq!(menu.rows[menu.selected].label, "Refresh");
+    assert_eq!(menu.first_row, 0);
+    press(&mut menu, MenuCommand::Back);
+    assert!(!menu.lobby.searching());
+}
+
+#[test]
 fn multiplayer_exposes_the_shared_alternate_weapon_binding() {
     let mut menu = menu();
     choose(&mut menu, "Options");

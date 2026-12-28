@@ -9,8 +9,7 @@ fn probe(browser: &mut Browser, server: &mut Server) {
     browser.socket.send_to(&browser.request, addr).unwrap();
     wait_until(|| {
         server.poll();
-        browser.poll();
-        !browser.listings().is_empty()
+        browser.poll() && !browser.listings().is_empty()
     });
 }
 
@@ -79,15 +78,21 @@ fn duplicate_interfaces_collapse_and_full_games_are_excluded() {
         locked: false,
     };
     let addr = (Ipv4Addr::LOCALHOST, 49760).into();
-    browser.record(addr, advert(4), browser.sent);
-    browser.record(
+    assert!(browser.record(addr, advert(4), browser.sent));
+    assert!(!browser.record(addr, advert(4), browser.sent));
+    assert!(!browser.record(
         (Ipv4Addr::new(192, 168, 1, 2), 49760).into(),
         advert(4),
         browser.sent,
-    );
+    ));
     assert_eq!(browser.listings().len(), 1);
     assert_eq!(browser.listings()[0].addr, addr);
     assert!(browser.find(false, None).is_none());
-    browser.record(addr, advert(1), browser.sent);
+    assert!(browser.record(addr, advert(1), browser.sent));
     assert_eq!(browser.find(false, None).unwrap().players, 1);
+
+    browser.sent -= REFRESH;
+    browser.listings[0].seen -= EXPIRY;
+    assert!(browser.poll());
+    assert!(browser.listings().is_empty());
 }

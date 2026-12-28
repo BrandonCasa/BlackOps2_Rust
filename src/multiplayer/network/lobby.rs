@@ -132,7 +132,7 @@ impl Discovery {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Listing {
     pub addr: SocketAddr,
     pub lobby: Lobby,
@@ -187,7 +187,8 @@ impl Browser {
         }
     }
 
-    pub fn poll(&mut self) {
+    /// Returns whether the server list changed, including expired entries.
+    pub fn poll(&mut self) -> bool {
         let now = Instant::now();
         let mut response = [0; 1024];
         let mut updated = false;
@@ -204,8 +205,7 @@ impl Browser {
                 && advert.players <= advert.lobby.capacity
                 && advert.lobby.validate().is_ok()
             {
-                self.record(addr, advert, now);
-                updated = true;
+                updated |= self.record(addr, advert, now);
             }
         }
         if updated {
@@ -213,13 +213,16 @@ impl Browser {
                 .sort_unstable_by_key(|item| (item.ping_ms, Reverse(item.players), item.addr));
         }
         if now.duration_since(self.sent) >= REFRESH {
+            let count = self.listings.len();
             self.listings
                 .retain(|item| now.duration_since(item.seen) < EXPIRY);
+            updated |= count != self.listings.len();
             self.probe(now);
         }
+        updated
     }
 
-    fn record(&mut self, addr: SocketAddr, advert: Advert, now: Instant) {
+    fn record(&mut self, addr: SocketAddr, advert: Advert, now: Instant) -> bool {
         let listing = Listing {
             addr,
             lobby: advert.lobby,
@@ -236,12 +239,19 @@ impl Browser {
         {
             // A local host can reply both to the broadcast and to the loopback probe.
             if old.seen >= self.sent && old.addr.ip().is_loopback() && !addr.ip().is_loopback() {
-                return;
+                return false;
+            }
+            old.seen = now;
+            if *old == listing {
+                return false;
             }
             *old = listing;
         } else if self.listings.len() < MAX_LISTINGS {
             self.listings.push(listing);
+        } else {
+            return false;
         }
+        true
     }
 
     pub fn listings(&self) -> &[Listing] {

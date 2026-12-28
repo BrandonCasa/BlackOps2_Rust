@@ -298,7 +298,7 @@ impl Menu {
 
     fn refresh(&mut self, controls: &ControlSettings) {
         let cancel = || Row::new("Cancel", Choice::Back);
-        self.rows = match self.page {
+        let rows = match self.page {
             Page::Home => vec![
                 Row::open(
                     Page::Multiplayer,
@@ -388,6 +388,30 @@ impl Menu {
             ],
             _ => self.lobby_rows(),
         };
+        self.set_rows(rows);
+    }
+
+    fn set_rows(&mut self, rows: Vec<Row>) {
+        // LAN results are sorted by ping. Follow the same host before scrolling
+        // the selection into view, or focus Refresh if it has disappeared.
+        if self.page == Page::Browser
+            && let Some(Row {
+                choice: Choice::Match(MatchOption::Join(addr)),
+                ..
+            }) = self.rows.get(self.selected)
+        {
+            self.selected = rows
+                .iter()
+                .position(
+                    |row| matches!(row.choice, Choice::Match(MatchOption::Join(a)) if a == *addr),
+                )
+                .or_else(|| {
+                    rows.iter()
+                        .position(|row| matches!(row.choice, Choice::Match(MatchOption::Refresh)))
+                })
+                .unwrap_or_default();
+        }
+        self.rows = rows;
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
         self.first_row = self
             .first_row

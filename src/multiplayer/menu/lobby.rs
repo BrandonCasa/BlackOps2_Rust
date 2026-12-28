@@ -1,6 +1,6 @@
 use super::super::Connection;
 use super::{
-    Choice, ControlSettings, Launch, MapId, MatchConfig, Menu, MenuCommand, Page, Row, maps,
+    Choice, Launch, MapId, MatchConfig, Menu, MenuCommand, Page, Row, maps,
     network::{self, Browser, Listing},
     rules::{MatchSettings, Mode},
 };
@@ -71,6 +71,12 @@ impl Hosting {
     }
 }
 
+enum Search {
+    Idle,
+    Requested,
+    Active(Browser),
+}
+
 pub(super) struct LobbyState {
     pub root: PathBuf,
     pub map: usize,
@@ -84,9 +90,7 @@ pub(super) struct LobbyState {
     address: String,
     hosting: Hosting,
     advertise_zombies: bool,
-    pub(super) searching: bool,
-    restart: bool,
-    listings: Vec<Listing>,
+    search: Search,
 }
 
 pub(super) fn exported(level: &Path) -> bool {
@@ -118,9 +122,7 @@ impl LobbyState {
             capacity: 12,
             address: format!("127.0.0.1:{}", network::DEFAULT_PORT),
             password: String::new(),
-            searching: false,
-            restart: false,
-            listings: Vec::new(),
+            search: Search::Idle,
         }
     }
 
@@ -133,18 +135,29 @@ impl LobbyState {
     }
 
     pub fn search(&mut self) {
-        self.restart = true;
-        self.searching = true;
-        self.listings.clear();
+        self.search = Search::Requested;
     }
 
     pub fn stop_search(&mut self) {
-        self.searching = false;
-        self.listings.clear();
+        self.search = Search::Idle;
+    }
+
+    pub fn searching(&self) -> bool {
+        !matches!(self.search, Search::Idle)
+    }
+
+    fn listings(&self) -> impl Iterator<Item = &Listing> {
+        let entries = match &self.search {
+            Search::Active(browser) => browser.listings(),
+            _ => &[],
+        };
+        entries
+            .iter()
+            .filter(|entry| entry.lobby.zombies == self.zombies)
     }
 
     pub fn listing(&self, address: SocketAddr) -> Option<&Listing> {
-        self.listings.iter().find(|entry| entry.addr == address)
+        self.listings().find(|entry| entry.addr == address)
     }
 
     fn address(&self) -> Result<SocketAddr, String> {
@@ -444,10 +457,10 @@ impl Menu {
                     ),
                     password(),
                     row("Refresh", Refresh)
-                        .value(format!("{} servers", lobby.listings.len()))
+                        .value(format!("{} servers", lobby.listings().count()))
                         .hint("Available games refresh every two seconds."),
                 ];
-                for entry in &lobby.listings {
+                for entry in lobby.listings() {
                     let mut server = row(&entry.lobby.name, Join(entry.addr));
                     if entry.locked {
                         server = server.icon("locked");
@@ -667,22 +680,10 @@ fn cycle(value: u8, step: i32, first: u8, last: u8) -> u8 {
     (n + (i32::from(value) - n + step).rem_euclid(i32::from(last) - n + 1)) as u8
 }
 
-pub(super) fn refresh_browser(
-    mut menu: ResMut<Menu>,
-    controls: Res<ControlSettings>,
-    mut browser: Local<Option<Browser>>,
-    mut launch: MessageWriter<Launch>,
-) {
-    if !menu.lobby.searching {
-        if browser.is_some() {
-            *browser = None;
-        }
-        return;
-    }
-    if menu.lobby.restart {
-        menu.lobby.restart = false;
+pub(super) fn refresh_browser(mut menu: ResMut<Menu>, mut launch: MessageWriter<Launch>) {
+    if matches!(menu.lobby.search, Search::Requested) {
         match Browser::search(network::DEFAULT_PORT) {
-            Ok(search) => *browser = Some(search),
+            Ok(browser) => menu.lobby.search = Search::Active(browser),
             Err(error) => {
                 menu.error = Some(format!("Cannot search LAN: {error}"));
                 menu.lobby.stop_search();
@@ -690,56 +691,26 @@ pub(super) fn refresh_browser(
             }
         }
     }
-    let Some(browser) = browser.as_mut() else {
+    // Socket bookkeeping alone should not rebuild the entire menu.
+    let Search::Active(browser) = &mut menu.bypass_change_detection().lobby.search else {
         return;
     };
-    browser.poll();
-    if menu.page == Page::Search {
-        if let Some(game) = browser.find(false, Some(menu.lobby.mode.id())) {
-            match menu.join(game.addr, Some(game)) {
-                Ok(action) => {
-                    launch.write(action);
-                }
-                Err(e) => menu.error = Some(e),
+    if !browser.poll() {
+        return;
+    }
+    if menu.page == Page::Browser {
+        let rows = menu.lobby_rows();
+        menu.set_rows(rows);
+    } else if menu.page == Page::Search
+        && let Search::Active(browser) = &menu.lobby.search
+        && let Some(game) = browser.find(false, Some(menu.lobby.mode.id()))
+    {
+        match menu.join(game.addr, Some(game)) {
+            Ok(action) => {
+                launch.write(action);
             }
-            menu.lobby.stop_search();
+            Err(e) => menu.error = Some(e),
         }
-        return;
-    }
-    if menu.page != Page::Browser {
-        return;
-    }
-    let entries = browser
-        .listings()
-        .iter()
-        .filter(|row| row.lobby.zombies == menu.lobby.zombies);
-    let same = entries
-        .clone()
-        .map(|e| (e.addr, &e.lobby, e.players, e.ping_ms, e.locked))
-        .eq(menu
-            .lobby
-            .listings
-            .iter()
-            .map(|e| (e.addr, &e.lobby, e.players, e.ping_ms, e.locked)));
-    if !same {
-        let focused = menu
-            .rows
-            .get(menu.selected)
-            .and_then(|row| match row.choice {
-                Choice::Match(MatchOption::Join(addr)) => Some(addr),
-                _ => None,
-            });
-        let updated = entries.cloned().collect();
-        menu.lobby.listings = updated;
-        menu.refresh(&controls);
-        if let Some(addr) = focused {
-            menu.selected = menu
-                .rows
-                .iter()
-                .position(
-                    |row| matches!(row.choice, Choice::Match(MatchOption::Join(a)) if a == addr),
-                )
-                .unwrap_or(2);
-        }
+        menu.lobby.stop_search();
     }
 }

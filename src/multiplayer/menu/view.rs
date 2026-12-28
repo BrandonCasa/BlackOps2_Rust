@@ -583,7 +583,7 @@ impl Screen<'_> {
                 }
                 panel(parent);
                 let title = match menu.page {
-                    Page::Search if menu.lobby.searching => "SEARCHING",
+                    Page::Search if menu.lobby.searching() => "SEARCHING",
                     Page::Search => "SEARCH STOPPED",
                     Page::Connect => "DIRECT CONNECTION",
                     _ if menu.lobby.zombies => "ZOMBIES SERVERS",
@@ -591,7 +591,7 @@ impl Screen<'_> {
                 };
                 self.text(parent, title, 22., PALE, rect(647., 178., 460., 28.));
                 parent.spawn((rect(647., 217., 512., 1.), BackgroundColor(RULE)));
-                if menu.page == Page::Search && menu.lobby.searching {
+                if menu.page == Page::Search && menu.lobby.searching() {
                     for index in 0..3 {
                         parent.spawn((
                             SearchDot(index),
