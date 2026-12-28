@@ -15,17 +15,23 @@ class Record(dict):
 
 
 class VisibilityExport(unittest.TestCase):
-    def export_leaf(self, low, high):
+    def export_cell(self, low, high, cell_low=-5, cell_high=7):
         leaf = Record(mins=low, maxs=high, childrenOffset=0, childCount=0,
                       smodelIndexes=None, smodelIndexCount=0, startSurfIndex=0, surfaceCount=0)
-        cell = Record(mins=[-5]*3, maxs=[7]*3, aabbTree=[leaf], aabbTreeCount=1,
+        cell = Record(mins=[cell_low] * 3, maxs=[cell_high] * 3, aabbTree=[leaf], aabbTreeCount=1,
                       portals=[], portalCount=0)
         world = {"cells": [cell], "surfaceCount": 0, "dpvs.staticSurfaceCount": 0,
                  "dpvs.smodelCount": 0, "dpvs.sortedSurfIndex": Record(), "dpvs.surfaces": [],
                  "dpvs.smodelInsts": [], "occluders": [], "dpvsPlanes.cellCount": 1, "numOccluders": 0}
         with tempfile.TemporaryDirectory() as assets:
             export_visibility(world, assets)
-            return json.loads((Path(assets) / "world_visibility.json").read_bytes())["cells"][0]["trees"][0]
+            return json.loads((Path(assets) / "world_visibility.json").read_bytes())["cells"][0]
+
+    def export_leaf(self, low, high):
+        return self.export_cell(low, high)["trees"][0]
+
+    def test_valid_cell_bounds_do_not_shrink_to_root_extent(self):
+        self.assertEqual(self.export_cell([1] * 3, [2] * 3)["bounds"], [[-5] * 3, [7] * 3])
 
     def test_raid_unused_leaf_extremes_inherit_only_the_owning_cell(self):
         limit = 3.4028234663852886e38
