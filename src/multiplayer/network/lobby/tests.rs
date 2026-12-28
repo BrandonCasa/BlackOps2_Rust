@@ -45,12 +45,18 @@ fn password_protected_matches_are_visible_but_require_explicit_join() {
 
 #[test]
 fn private_servers_do_not_open_a_discovery_socket() {
-    let server = Server::bind(loopback(), lobby(), String::new()).unwrap();
-    let discovery = UdpSocket::bind(server.local_addr().unwrap()).unwrap();
-    assert_eq!(
-        discovery.local_addr().unwrap(),
-        server.local_addr().unwrap()
-    );
+    let mut public = lobby();
+    public.public = true;
+    let server = Server::bind(loopback(), public.clone(), String::new()).unwrap();
+    let addr = server.local_addr().unwrap();
+    drop(server);
+
+    // Occupy the UDP endpoint. A private host still has the TCP port to itself.
+    let _occupied = UdpSocket::bind(addr).unwrap();
+    let private = Server::bind(addr, lobby(), String::new()).unwrap();
+    assert_eq!(private.local_addr().unwrap(), addr);
+    drop(private);
+    assert!(Server::bind(addr, public, String::new()).is_err());
 }
 
 #[test]
