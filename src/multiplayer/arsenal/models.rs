@@ -81,11 +81,135 @@ impl Models {
 struct Manifest {
     objects: Models,
     actors: Actors,
+    #[serde(flatten)]
+    library: Library,
 }
 
 #[derive(Resource, Deserialize)]
 pub(super) struct Actors {
     pub teams: BTreeMap<String, [String; 2]>,
+    groups: BTreeMap<String, BTreeMap<String, Uniform>>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Uniform {
+    pub hands: String,
+    pub body: String,
+}
+
+impl Actors {
+    pub fn uniform(&self, map: &str, side: u8, weapon: &str) -> &Uniform {
+        let team = &self.teams.get(map).unwrap_or(&self.teams["default"])[side as usize % 2];
+        let role = match super::catalog().weapon(weapon).map(|w| w.category.as_str()) {
+            Some("Submachine Guns") => "smg",
+            Some("Light Machine Guns") => "lmg",
+            Some("Sniper Rifles") => "sniper",
+            Some("Shotguns") => "shotgun",
+            _ => "assault",
+        };
+        &self.groups[team][role]
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Root {
+    pub name: String,
+    pub rotation: [f32; 4],
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct Piece {
+    pub model: String,
+    pub tag: String,
+    pub offset: [f32; 3],
+    pub angles: [f32; 3],
+}
+
+#[derive(Deserialize)]
+struct Slot {
+    index: u8,
+    view: Option<Piece>,
+    world: Option<Piece>,
+}
+
+#[derive(Deserialize)]
+struct Variant {
+    requires: Vec<String>,
+    hide: Vec<String>,
+    replace_optic: bool,
+    replace_mag: bool,
+    view: Option<Piece>,
+    world: Option<Piece>,
+    actions: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Weapon {
+    view: String,
+    world: String,
+    slots: Vec<Slot>,
+    hide: Vec<String>,
+    variants: Vec<Variant>,
+    actions: BTreeMap<String, String>,
+}
+
+pub(super) struct Assembly {
+    pub body: String,
+    pub parts: Vec<Piece>,
+    pub hidden: Vec<String>,
+    pub actions: BTreeMap<String, String>,
+}
+
+impl Weapon {
+    pub fn assemble(&self, local: bool, attachments: &[String]) -> Assembly {
+        let mut assembly = Assembly {
+            body: if local {
+                self.view.clone()
+            } else {
+                self.world.clone()
+            },
+            parts: Vec::new(),
+            hidden: self.hide.clone(),
+            actions: self.actions.clone(),
+        };
+        let mut optic = true;
+        let mut mag = true;
+        for variant in &self.variants {
+            if !variant.requires.iter().all(|key| attachments.contains(key)) {
+                continue;
+            }
+            optic &= !variant.replace_optic;
+            mag &= !variant.replace_mag;
+            assembly.hidden.extend_from_slice(&variant.hide);
+            assembly.actions.extend(variant.actions.clone());
+            let piece = if local { &variant.view } else { &variant.world };
+            assembly.parts.extend(piece.iter().cloned());
+        }
+        for slot in &self.slots {
+            if slot.index == 1 && !optic || slot.index == 7 && !mag {
+                continue;
+            }
+            let piece = if local { &slot.view } else { &slot.world };
+            assembly.parts.extend(piece.iter().cloned());
+        }
+        assembly
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct Clip {
+    pub path: String,
+    pub seconds: f32,
+    pub notes: Vec<(f32, String)>,
+}
+
+#[derive(Resource, Deserialize)]
+pub(super) struct Library {
+    pub camos: super::camo::Palette,
+    pub roots: BTreeMap<String, Root>,
+    pub weapons: BTreeMap<String, Weapon>,
+    pub clips: BTreeMap<String, Clip>,
+    pub sounds: BTreeMap<String, Vec<super::sound::Variation>>,
 }
 
 pub(super) fn load(mut commands: Commands, root: Res<AssetRoot>) {
@@ -98,6 +222,7 @@ pub(super) fn load(mut commands: Commands, root: Res<AssetRoot>) {
             manifest.objects.resolve(&manifest.actors.teams);
             commands.insert_resource(manifest.objects);
             commands.insert_resource(manifest.actors);
+            commands.insert_resource(manifest.library);
         }
         Err(error) => {
             error!(

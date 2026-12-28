@@ -4,7 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 mod ballistics;
+mod camo;
 mod models;
+mod playback;
+mod rigs;
+mod sound;
 pub use ballistics::damage_at;
 pub use models::Models;
 #[cfg(test)]
@@ -15,7 +19,10 @@ pub struct ArsenalPlugin;
 impl Plugin for ArsenalPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(crate::animation::GameAnimationPlugin)
+            .add_message::<sound::Cue>()
             .add_systems(Startup, models::load);
+        camo::install(app);
+        rigs::install(app);
     }
 }
 

@@ -1,0 +1,151 @@
+use super::models::Library;
+use crate::{input::ControlSettings, multiplayer::combat::CombatCamera};
+use bevy::{audio::Volume, prelude::*};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+pub(super) struct Variation {
+    file: Option<String>,
+    secondary: Option<String>,
+    weight: u32,
+    gain: f32,
+    rate: f32,
+    distance: [f32; 2],
+    delay: f32,
+}
+
+#[derive(Message)]
+pub(super) struct Cue {
+    owner: Entity,
+    alias: String,
+    local: bool,
+}
+
+impl Cue {
+    pub fn new(owner: Entity, alias: &str, local: bool) -> Self {
+        Self {
+            owner,
+            alias: alias.into(),
+            local,
+        }
+    }
+}
+
+struct Pending {
+    delay: f32,
+    source: Handle<AudioSource>,
+    gain: f32,
+    rate: f32,
+}
+
+#[derive(Default)]
+pub(super) struct Mixer {
+    files: BTreeMap<String, Handle<AudioSource>>,
+    pending: Vec<Pending>,
+    count: u32,
+}
+
+fn choose(rows: &[Variation], random: u32) -> &Variation {
+    let sum = rows.iter().map(|v| v.weight).sum::<u32>();
+    let mut offset = random % sum.max(1);
+    for entry in rows {
+        if offset < entry.weight {
+            return entry;
+        }
+        offset -= entry.weight;
+    }
+    &rows[0]
+}
+
+fn attenuation(distance: f32, [near, far]: [f32; 2]) -> f32 {
+    if distance <= near || far <= near {
+        return 1.;
+    }
+    (1. - (distance - near) / (far - near)).max(0.) / (1. + (distance - near) * 0.07)
+}
+
+pub(super) fn play(
+    mut commands: Commands,
+    mut mixer: Local<Mixer>,
+    mut events: MessageReader<Cue>,
+    library: Res<Library>,
+    server: Res<AssetServer>,
+    time: Res<Time>,
+    camera: Query<&Transform, With<CombatCamera>>,
+    transforms: Query<&Transform>,
+    controls: Option<Res<ControlSettings>>,
+) {
+    let effects = controls.as_ref().map_or(1., |c| c.audio.effects);
+    for cue in events.read() {
+        let distance = if cue.local {
+            0.
+        } else {
+            let (Ok(camera), Ok(actor)) = (camera.single(), transforms.get(cue.owner)) else {
+                continue;
+            };
+            camera.translation.distance(actor.translation)
+        };
+        let mut alias = Some(cue.alias.as_str());
+        let mut delay = 0.;
+        // A single trigger can layer the report, low frequencies and tail.
+        for _ in 0..8 {
+            let Some(entries) = alias.and_then(|a| library.sounds.get(a)) else {
+                break;
+            };
+            if entries.is_empty() {
+                break;
+            }
+            mixer.count = mixer.count.wrapping_mul(1664525).wrapping_add(1013904223);
+            let voice = choose(entries, mixer.count);
+            delay += voice.delay;
+            alias = voice.secondary.as_deref();
+            let Some(file) = &voice.file else { continue };
+            let gain = effects * voice.gain * attenuation(distance, voice.distance);
+            if gain <= 0.001 {
+                continue;
+            }
+            let source = mixer
+                .files
+                .entry(file.clone())
+                .or_insert_with(|| {
+                    server.load(format!("library://multiplayer/arsenal/audio/{file}"))
+                })
+                .clone();
+            mixer.pending.push(Pending {
+                delay,
+                source,
+                gain,
+                rate: voice.rate,
+            });
+        }
+    }
+    mixer.pending.retain_mut(|voice| {
+        voice.delay -= time.delta_secs();
+        if voice.delay > 0. {
+            return true;
+        }
+        commands.spawn((
+            AudioPlayer::new(voice.source.clone()),
+            PlaybackSettings {
+                volume: Volume::Linear(voice.gain),
+                speed: voice.rate.max(0.01),
+                ..PlaybackSettings::DESPAWN
+            },
+        ));
+        false
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distance_gain_respects_the_source_range() {
+        assert_eq!(attenuation(5., [5., 15.]), 1.);
+        assert_eq!(attenuation(15., [5., 15.]), 0.);
+        assert_eq!(attenuation(30., [5., 15.]), 0.);
+        assert!(attenuation(6., [5., 15.]) > attenuation(12., [5., 15.]));
+    }
+}
