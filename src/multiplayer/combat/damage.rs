@@ -1,0 +1,282 @@
+use super::{Soldier, health, players::feet, presentation::Effect};
+use crate::{
+    life::{ResolvedDamage, Vitality},
+    movement::MotionFeedback,
+    multiplayer::rules::{KillCause, MatchRules, Phase},
+    player::Player,
+    player_health::Recovery,
+    weapons::WeaponInventory,
+};
+use avian3d::prelude::ColliderDisabled;
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Elimination {
+    pub killer: Option<u32>,
+    pub victim: u32,
+    pub cause: KillCause,
+    pub remaining: f32,
+}
+
+#[derive(Resource, Default, Clone, Serialize, Deserialize)]
+pub struct KillFeed(pub Vec<Elimination>);
+
+#[derive(Component, Default)]
+pub(super) struct Wounds {
+    alive_seconds: f32,
+    healing: f32,
+    attackers: Vec<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Affliction {
+    Flash(f32),
+    Concussion(f32),
+    Emp(f32),
+    Reveal(f32),
+}
+
+#[derive(Message)]
+pub(super) struct Impact {
+    pub target: Entity,
+    pub attacker: Option<u32>,
+    pub origin: Vec3,
+    pub amount: u32,
+    pub cause: KillCause,
+    pub status: Option<Affliction>,
+}
+
+impl Impact {
+    pub fn hit(target: Entity, attacker: u32, origin: Vec3, amount: u32, cause: KillCause) -> Self {
+        Self {
+            target,
+            attacker: Some(attacker),
+            origin,
+            amount,
+            cause,
+            status: None,
+        }
+    }
+
+    pub fn world(target: Entity, amount: u32) -> Self {
+        Self {
+            target,
+            attacker: None,
+            origin: Vec3::ZERO,
+            amount,
+            cause: KillCause::Explosive,
+            status: None,
+        }
+    }
+}
+
+fn shielded(soldier: &Soldier, held: &WeaponInventory, player: &Player, incoming: Vec3) -> bool {
+    let guarding = held
+        .active()
+        .is_some_and(|w| w.definition.0 == "weapon.riotshield_mp");
+    let carried = soldier
+        .loadout
+        .primary
+        .as_ref()
+        .is_some_and(|g| g.weapon == "riotshield_mp");
+    if !guarding && !carried {
+        return false;
+    }
+    let front = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
+    let dot = front.dot(incoming.normalize_or_zero());
+    if guarding { dot > 0.52 } else { dot < -0.62 }
+}
+
+fn apply_affliction(soldier: &mut Soldier, status: Affliction) {
+    let duration = if soldier.loadout.has_perk("tactical_mask") {
+        0.12
+    } else {
+        1.
+    };
+    let state = &mut soldier.status;
+    match status {
+        Affliction::Flash(seconds) => state.flash = state.flash.max(seconds * duration),
+        Affliction::Concussion(seconds) => {
+            state.concussion = state.concussion.max(seconds * duration)
+        }
+        Affliction::Emp(seconds) => state.emp = state.emp.max(seconds),
+        Affliction::Reveal(seconds) => {
+            if !soldier.loadout.has_perk("cold_blooded") {
+                state.spotted = state.spotted.max(seconds);
+            }
+        }
+    }
+}
+
+pub(super) fn resolve(
+    mut commands: Commands,
+    time: Res<Time<Fixed>>,
+    mut rules: ResMut<MatchRules>,
+    mut impacts: MessageReader<Impact>,
+    mut effects: MessageWriter<Effect>,
+    mut feed: ResMut<KillFeed>,
+    mut players: Query<(
+        Entity,
+        &mut Soldier,
+        &Player,
+        &Transform,
+        &mut Vitality,
+        &mut Wounds,
+        &mut Recovery,
+        &mut MotionFeedback,
+        &WeaponInventory,
+    )>,
+) {
+    let dt = time.delta_secs();
+    feed.0.retain_mut(|line| {
+        line.remaining -= dt;
+        line.remaining > 0.
+    });
+    if rules.phase != Phase::Playing {
+        impacts.clear();
+        return;
+    }
+    for (_, mut soldier, _, _, mut life, mut wounds, mut recovery, _, _) in &mut players {
+        soldier.hit_marker = (soldier.hit_marker - 5. * dt).max(0.);
+        soldier.damage_flash = (soldier.damage_flash - 1.8 * dt).max(0.);
+        let state = &mut soldier.status;
+        for timer in [
+            &mut state.flash,
+            &mut state.concussion,
+            &mut state.emp,
+            &mut state.spotted,
+            &mut state.radar,
+            &mut state.counter_radar,
+            &mut state.satellite,
+        ] {
+            *timer = (*timer - dt).max(0.);
+        }
+        if health(&life) == 0 {
+            continue;
+        }
+        wounds.alive_seconds += dt;
+        recovery.age += dt;
+        if !rules.settings.hardcore && recovery.age >= 5. && health(&life) < life.maximum() {
+            wounds.healing += dt * life.maximum() as f32;
+            let whole = wounds.healing.trunc() as u32;
+            wounds.healing -= whole as f32;
+            let _ = life.regenerate(whole);
+            if health(&life) == life.maximum() {
+                wounds.attackers.clear();
+            }
+        }
+    }
+    for impact in impacts.read() {
+        if rules.phase != Phase::Playing {
+            continue;
+        }
+        let Ok((
+            entity,
+            mut soldier,
+            player,
+            pose,
+            mut life,
+            mut wounds,
+            mut recovery,
+            mut feedback,
+            held,
+        )) = players.get_mut(impact.target)
+        else {
+            continue;
+        };
+        let id = soldier.id;
+        if health(&life) == 0
+            || !rules.alive(id)
+            || impact
+                .attacker
+                .is_some_and(|source| !rules.can_damage(source, id))
+        {
+            continue;
+        }
+        let incoming = impact.origin - pose.translation;
+        if (impact.cause == KillCause::Streak && wounds.alive_seconds < 3.)
+            || matches!(
+                impact.cause,
+                KillCause::Gun | KillCause::Headshot | KillCause::Axe | KillCause::Melee
+            ) && shielded(&soldier, held, player, incoming)
+        {
+            continue;
+        }
+        if let Some(status) = impact.status {
+            apply_affliction(&mut soldier, status);
+        }
+        if impact.amount == 0 {
+            continue;
+        }
+        let amount = if impact.attacker.is_some()
+            && impact.cause == KillCause::Explosive
+            && soldier.loadout.has_perk("flak_jacket")
+        {
+            (impact.amount as f32 * 0.35).ceil() as u32
+        } else {
+            impact.amount
+        };
+        let Ok(damage) = ResolvedDamage::new(amount) else {
+            continue;
+        };
+        if life.apply(damage).is_err() {
+            continue;
+        }
+        recovery.age = 0.;
+        wounds.healing = 0.;
+        let flinch = if soldier.perk(&rules, "toughness") {
+            0.25
+        } else {
+            1.
+        };
+        let direction = (Quat::from_rotation_y(-player.yaw) * incoming).normalize_or_zero();
+        feedback.damage(Vec2::new(-2.5, 4. * direction.x) * flinch);
+        soldier.damage_flash = 1.;
+        effects.write(Effect::Blood {
+            position: pose.translation,
+            direction: -incoming.normalize_or_zero(),
+        });
+        let attacker = impact.attacker.filter(|source| *source != id);
+        if let Some(source) = attacker
+            && !wounds.attackers.contains(&source)
+        {
+            wounds.attackers.push(source);
+        }
+        if health(&life) == 0 {
+            let position = feet(player, pose);
+            if rules.kill(impact.attacker, id, position, impact.cause) {
+                for helper in wounds.attackers.drain(..) {
+                    if Some(helper) != attacker
+                        && rules.player(helper).is_some_and(|p| p.team != soldier.team)
+                    {
+                        rules.assist(helper, 50);
+                    }
+                }
+                soldier.killer = attacker;
+                soldier.respawn = 1.5;
+                commands
+                    .entity(entity)
+                    .insert((Visibility::Hidden, ColliderDisabled));
+                if feed.0.len() == 5 {
+                    feed.0.remove(0);
+                }
+                feed.0.push(Elimination {
+                    killer: attacker,
+                    victim: id,
+                    cause: impact.cause,
+                    remaining: 5.,
+                });
+                if !rules.mode.party() {
+                    super::equipment::drop_kit(&mut commands, &soldier, held, position);
+                }
+            }
+        }
+        if let Some(source) = attacker
+            && let Some((_, mut attacker, ..)) =
+                players.iter_mut().find(|(_, s, ..)| s.id == source)
+        {
+            attacker.hit_marker = 1.;
+        }
+    }
+}

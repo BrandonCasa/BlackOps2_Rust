@@ -24,6 +24,7 @@ pub struct Control {
     pub fire: bool,
     pub ads: bool,
     pub cycle: bool,
+    pub alternate: bool,
     pub slot: Option<usize>,
     pub melee: bool,
     pub reload: bool,
@@ -34,6 +35,30 @@ pub struct Control {
 }
 
 impl Control {
+    pub fn from_input(input: &mut GameInput, yaw: f32, pitch: f32) -> Self {
+        let (jump, fire, melee, reload) = input.take_edges();
+        Self {
+            movement: input.movement.to_array(),
+            yaw,
+            pitch,
+            sprint: input.sprint,
+            crouch: input.crouch,
+            prone: std::mem::take(&mut input.prone),
+            jump,
+            fire: fire || input.fire_held,
+            ads: input.ads,
+            cycle: std::mem::take(&mut input.cycle_weapon),
+            alternate: std::mem::take(&mut input.staff_secondary),
+            slot: input.weapon_slot.take(),
+            melee,
+            reload,
+            interact: input.use_held,
+            lethal: input.grenade_held,
+            tactical: input.tactical_held,
+            streak: None,
+        }
+    }
+
     pub(super) fn looking(yaw: f32, pitch: f32) -> Self {
         Self {
             yaw,
@@ -42,7 +67,7 @@ impl Control {
         }
     }
 
-    pub(super) fn normalized(mut self) -> Option<Self> {
+    pub(crate) fn normalized(mut self) -> Option<Self> {
         if !self.yaw.is_finite()
             || !self.pitch.is_finite()
             || !self.movement.into_iter().all(f32::is_finite)
@@ -146,18 +171,15 @@ fn sample_local(
         With<LocalPlayer>,
     >,
 ) {
-    let (jump, fire, melee, reload) = input.take_edges();
-    let prone = std::mem::take(&mut input.prone);
-    let cycle = std::mem::take(&mut input.cycle_weapon);
-    let slot = input.weapon_slot.take().filter(|&slot| slot < 2);
     let Ok((player, sprint, inventory, mut commands)) = pawn.single_mut() else {
+        input.clear();
         return;
     };
     if blocked.is_some_and(|menu| menu.0) {
         commands.current = Control::looking(player.yaw, player.pitch);
         return;
     }
-    if prone || jump || actions.state(Action::Sprint).pressed {
+    if input.prone || input.jump || actions.state(Action::Sprint).pressed {
         actions.clear_toggle(Action::Crouch);
         input.crouch = false;
     }
@@ -173,31 +195,14 @@ fn sample_local(
     let dual = inventory
         .active()
         .is_some_and(|gun| gun.left_magazine.is_some());
-    commands.current = Control {
-        movement: input.movement.to_array(),
-        yaw: player.yaw,
-        pitch: player.pitch,
-        sprint: input.sprint,
-        crouch: input.crouch,
-        prone,
-        jump,
-        fire: fire || input.fire_held,
-        ads: if dual {
-            aim.held || aim.pressed
-        } else {
-            input.ads
-        },
-        cycle,
-        slot,
-        melee,
-        reload,
-        interact: input.use_held,
-        lethal: input.grenade_held,
-        tactical: input.tactical_held,
-        streak: [Action::Mine, Action::Buildable, Action::Drone]
-            .into_iter()
-            .position(|action| actions.state(action).pressed),
-    };
+    commands.current = Control::from_input(&mut input, player.yaw, player.pitch);
+    commands.current.slot = commands.current.slot.filter(|&slot| slot < 2);
+    if dual {
+        commands.current.ads = aim.held || aim.pressed;
+    }
+    commands.current.streak = [Action::Mine, Action::Buildable, Action::Drone]
+        .into_iter()
+        .position(|action| actions.state(action).pressed);
 }
 
 #[cfg(feature = "dev-tools")]
@@ -209,9 +214,12 @@ fn apply_script(mut players: Query<(&ScriptedControl, &mut CommandsForTick)>) {
     }
 }
 
-fn remember(mut players: Query<&mut CommandsForTick>) {
-    for mut commands in &mut players {
+fn remember(battle: Res<Battle>, mut players: Query<(&mut CommandsForTick, Has<LocalPlayer>)>) {
+    for (mut commands, local) in &mut players {
         commands.previous = commands.current;
+        if battle.headless && local {
+            commands.current = Control::looking(commands.previous.yaw, commands.previous.pitch);
+        }
     }
 }
 

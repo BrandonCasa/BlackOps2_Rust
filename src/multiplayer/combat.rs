@@ -26,6 +26,8 @@ use controls::CommandsForTick;
 pub use controls::Control;
 #[cfg(feature = "dev-tools")]
 pub use controls::ScriptedControl;
+pub use damage::{Elimination, KillFeed};
+pub use motion::{MovementModifiers, step_player};
 #[cfg(feature = "dev-tools")]
 pub use players::{choose_class, inspect_players};
 
@@ -73,6 +75,7 @@ pub struct Soldier {
 
 #[derive(Default)]
 struct Status {
+    sprint_out: f32,
     flash: f32,
     concussion: f32,
     emp: f32,
@@ -114,6 +117,7 @@ impl Plugin for CombatPlugin {
         })
         .add_message::<damage::Impact>()
         .add_message::<presentation::Effect>()
+        .init_resource::<KillFeed>()
         .init_resource::<replication::Peers>()
         .configure_sets(
             FixedUpdate,
