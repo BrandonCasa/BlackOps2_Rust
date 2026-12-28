@@ -106,6 +106,16 @@ After changing the translator, regenerate all three sets with `tools/map_shaders
 and refresh the tracked programs with `python tools/track_map_shaders.py --write`.
 Run it without `--write` to check the three staged sets.
 
+After changing shared shader declarations or tracked programs, run a full export
+for any maps already staged. `-GameplayOnly` leaves the graphics files unchanged.
+To check the native shaders and all tracked map programs without a game install,
+put Python on your PATH and run the following from the repository root.
+
+```powershell
+cargo test --locked --no-default-features --test shaders -- --include-ignored
+python -m unittest discover -s tools
+```
+
 To run one complete assisted route, use a standalone dev-tools build.
 
 ```powershell

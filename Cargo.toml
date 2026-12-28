@@ -105,6 +105,9 @@ tracing = { version = "=0.1.45", default-features = false, features = ["std", "r
 tracy-client = { version = "=0.19.1", default-features = false, features = ["only-localhost"], optional = true }
 resvg = { version = "0.51.0", default-features = false, optional = true }
 
+[dev-dependencies]
+naga = { version = "=30.0.1", features = ["wgsl-in"] }
+wesl = { version = "=0.6.0", features = ["naga-ext"] }
 
 [target.'cfg(windows)'.dependencies]
 interprocess = { version = "=2.4.11", default-features = false, optional = true }

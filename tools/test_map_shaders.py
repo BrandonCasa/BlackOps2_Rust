@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import track_map_shaders as tracking
 import dxbc_to_wesl as dxbc
+import export_fx_shaders
 from map_shaders import MapPort, materials, module, technique_name, texture_bindings, validate, vertex_fields
 
 
@@ -39,6 +40,19 @@ class TextureInstructions(unittest.TestCase):
 
 
 class ShaderInputs(unittest.TestCase):
+    def test_tracked_programs_match_map_catalogs(self):
+        programs = {
+            path.relative_to(tracking.SOURCES).as_posix()
+            for path in tracking.SOURCES.glob("*/*.wesl")
+        }
+        references = {
+            program
+            for catalog in tracking.CATALOGS.rglob("shader_modules.json")
+            for program in json.loads(catalog.read_text(encoding="utf-8")).values()
+        }
+        self.assertTrue(programs)
+        self.assertEqual(references, programs)
+
     def test_source_vertex_inputs_preserve_zombie_layer_layouts(self):
         vs = self.inputs()
         vs.inputs = {0: ("TEXCOORD", 3), 1: ("TEXCOORD", 5)}
@@ -104,17 +118,38 @@ class ShaderInputs(unittest.TestCase):
         with self.assertRaises(KeyError):
             vertex.operand("cb0[127]")
 
-    def translate_without_vertex_fog(self, family):
+    def translate_without_vertex_fog(self, family, *, mapped=False):
         vs = self.inputs()
         vs.inputs, vs.outputs, vs.output_builtin = {}, {}, 0
         vs.captured.add("position")
         vs.translate = lambda: "    var o0: vec4<f32>;"
         ps = self.inputs("ps")
-        ps.translate = lambda: "    var o0: vec4<f32>;"
+        body = "    var o0: vec4<f32>;"
+        if mapped:
+            ps.captured.add("normal")
+            body += "\n    surface_normal = vec3<f32>(0.0, 0.0, 1.0);"
+        ps.translate = lambda: body
         with patch("map_shaders.MapPort", side_effect=[vs, ps]), patch(
             "map_shaders.texture_bindings", return_value=("", ["lightmapSamplerSecondary"])
         ):
             return module(family, {"vs": {}, "ps": {}}, "", False, "")
+
+    def test_geometric_normal_only_interpolated_for_fallback(self):
+        mapped, layout = self.translate_without_vertex_fog("wpc_cod7water_pool", mapped=True)
+        plain, fallback = self.translate_without_vertex_fog("wpc_cod7water_pool")
+        self.assertEqual(layout, fallback)
+        self.assertNotIn("geometric_normal", mapped)
+        self.assertIn("surface_normal = input.geometric_normal", plain)
+        self.assertIn("result.geometric_normal =", plain)
+
+    def test_particle_exports_match_common_inputs_and_share_flare_visibility(self):
+        shaders = [tracking.RENDERING / "native_fx_source.wesl", *tracking.SOURCES.glob("*_fx.wesl")]
+        for path in shaders:
+            with self.subTest(shader=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertTrue(text.startswith(export_fx_shaders.HEADER))
+                self.assertEqual(text.count("let visible = native_flare_alpha("), text.count("result.flare_uv ="))
+                self.assertEqual(text.count("soft_flare_sprite("), text.count("result.flare_uv ="))
 
     def test_regular_lightmap_requires_primary_fog_and_directional_coverage(self):
         with self.assertRaisesRegex(ValueError, "Missing primary light vertex or fog"):
@@ -242,6 +277,17 @@ class ShaderInputs(unittest.TestCase):
         pixel.operand = lambda value: value
         pixel.trace_inputs(dest)
         return pixel.lines
+
+    def test_probe_uses_filtered_mip_without_changing_material_cube_lod(self):
+        pixel = self.inputs("ps")
+        pixel.temp = 0
+        pixel.texture_vars = {"t15": "reflection_probe", "t1": "image_1"}
+        for slot, name in pixel.texture_vars.items():
+            pixel.instruction = "sample_l", ["r1.xyzx", slot + ".xyzw", "s15", "r2.wwww"]
+            pixel.write("r3.xyzw", f"textureSampleLevel({name}, cube_sampler, r1.xyz, r2.w)")
+        self.assertIn("reflection_probe, cube_sampler, r1.xyz, probe_mip(surface_normal, r2.w)", pixel.lines[0])
+        self.assertIn("image_1, cube_sampler, r1.xyz, r2.w", pixel.lines[2])
+        self.assertNotIn("import ", tracking.common_source())
 
     def test_probe_normal_requires_an_actual_signed_reflection(self):
         self.assertEqual(self.reflection("r1.xyz", "r2.xyzx", "r1.xxxx", "r3.xyzx"), [])

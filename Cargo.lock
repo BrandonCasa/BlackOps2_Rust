@@ -4538,6 +4538,7 @@ dependencies = [
  "getrandom",
  "interprocess",
  "log",
+ "naga",
  "raw-window-handle",
  "resvg",
  "rodio",
@@ -4545,6 +4546,7 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracy-client",
+ "wesl",
  "wgpu",
 ]
 
