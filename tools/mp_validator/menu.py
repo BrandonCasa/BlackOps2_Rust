@@ -418,6 +418,18 @@ def test_menu(game):
     assert menu.value("Password") == "None"
     menu.back("Public Match")
     menu.back("Multiplayer")
+    # A rejected private setup must not prevent a subsequent direct join.
+    menu.choose("Private Match")
+    menu.choose("Game Mode")
+    menu.choose("One in the Chamber")
+    menu.choose("Edit Game Rules")
+    menu.focus("Round limit")
+    menu.send("left")
+    assert menu.value("Round limit") == menu.value("Score limit") == "Unlimited"
+    menu.back("Private Match")
+    menu.choose("Start Match", error=True)
+    assert menu.state["launch"] is None
+    menu.back("Multiplayer")
     direct_connect(menu, False)
     menu.back("Main Menu")
     zombies(menu)
