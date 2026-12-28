@@ -138,12 +138,19 @@ class EntryPoint(unittest.TestCase):
             self.assertIn(item, result.stderr)
         self.assertFalse((self.root / "target").exists())
 
+    def test_client_preflight_reports_selected_carrier_once(self):
+        result = self.invoke("-Map", "mp_carrier")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stderr.count("mp_carrier.ff"), 1, result.stderr)
+        self.assertFalse((self.root / "target").exists())
+
     def test_dedicated_selection_needs_only_server_zones(self):
         result = self.invoke("-Map", "mp_raid,mp_takeoff", "-GameplayOnly")
         self.assertNotEqual(result.returncode, 0)
         for item in ("common_mp.ff", "mp_raid.ff", "mp_takeoff.ff"):
             self.assertIn(item, result.stderr)
-        for item in ("ui_mp.ff", ".ipak", "dlc4_load_mp", "zm_tomb", "mp_nuketown_2020"):
+        for item in ("ui_mp.ff", ".ipak", "dlc4_load_mp", "zm_tomb", "mp_nuketown_2020",
+                     "mp_carrier.ff", "zone/english/"):
             self.assertNotIn(item, result.stderr)
         self.assertFalse((self.root / "target").exists())
 
