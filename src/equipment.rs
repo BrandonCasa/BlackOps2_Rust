@@ -262,6 +262,35 @@ fn test_weapons() -> Vec<crate::origins::WeaponDefinition> {
 }
 
 #[test]
+fn releasing_a_cooked_frag_keeps_elapsed_fuse_and_throw_velocity() {
+    let frag = test_weapons()
+        .into_iter()
+        .find(|w| w.id.0 == "weapon.frag_grenade_zm")
+        .unwrap();
+    let tuning = frag.throwable.as_ref().unwrap();
+    let mut slot = GrenadeInventory::new(frag.id.clone(), tuning);
+    slot.state = ThrowState::Cooking {
+        remaining: tuning.fuse_seconds,
+    };
+    let dt = 1. / 60.;
+    for _ in 0..60 {
+        assert_eq!(slot.advance(true, tuning, dt), None);
+    }
+    let release_ticks = (tuning.release_delay / dt).ceil() as usize;
+    for _ in 0..release_ticks {
+        assert_eq!(slot.advance(false, tuning, dt), None);
+    }
+    let (fuse, in_hand) = slot.advance(false, tuning, dt).unwrap();
+    assert!(!in_hand);
+    let elapsed = 1. + (release_ticks + 1) as f32 * dt;
+    assert!((fuse - (tuning.fuse_seconds - elapsed)).abs() < 1e-5);
+    let still = native_launch_velocity(tuning, Quat::IDENTITY, Vec3::ZERO);
+    let direction = still.normalize();
+    let reverse = native_launch_velocity(tuning, Quat::IDENTITY, -direction * 2.);
+    assert!(reverse.abs_diff_eq(still - direction * 2., 1e-5));
+}
+
+#[test]
 fn frag_inherits_only_motion_along_the_throw_and_keeps_rolling_between_ticks() {
     let mut frag = test_weapons()
         .into_iter()
