@@ -24,7 +24,7 @@ MOVERS = {
 }
 
 
-def collision_triangles(surface):
+def collision_triangles(surface, *, bounds_tolerance=.01):
     """Recover model-space collision triangles from plane and barycentric coordinates."""
     def cross(a, b):
         return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]
@@ -40,7 +40,8 @@ def collision_triangles(surface):
         assert abs(determinant) > 1e-12, "Degenerate native mover collision triangle"
         points = [[sum(axis[i]*value for axis, value in zip(axes, (plane[3], s[3]+u, t[3]+v)))/determinant
                    for i in range(3)] for u, v in ((0, 0), (1, 0), (0, 1))]
-        assert all(low[i]-.01 <= p[i] <= high[i]+.01 for p in points for i in range(3)), "Mover collision plane coordinates exceed their native bounds"
+        assert all(low[i] - bounds_tolerance <= p[i] <= high[i] + bounds_tolerance
+                   for p in points for i in range(3)), "Mover collision plane coordinates exceed their native bounds"
         normal = cross([b-a for a,b in zip(points[0], points[1])], [b-a for a,b in zip(points[0], points[2])])
         if dot(normal, plane[:3]) < 0:
             points[1], points[2] = points[2], points[1]

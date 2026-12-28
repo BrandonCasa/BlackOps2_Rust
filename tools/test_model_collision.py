@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from native_model_inputs import collision_triangles, export_collision
-from mp_props import export, placements, visible_surfaces
+from mp_props import export, placements, surfaces, visible_surfaces
 from verify_mp_map import check_collision, check_owners
 
 
@@ -60,6 +60,16 @@ class MoverCollision(unittest.TestCase):
 
 
 class MultiplayerProps(unittest.TestCase):
+    def test_long_cables_can_round_less_than_a_millimetre_outside_the_surface(self):
+        cable = surface()
+        cable["mins"][1] = -4000.
+        cable["maxs"][0] = 6.964
+        model = dict(collSurfs=[cable])
+        self.assertEqual(len(list(surfaces(model))), 1)
+        cable["maxs"][0] = 6.959
+        with self.assertRaisesRegex(AssertionError, "exceed their native bounds"):
+            list(surfaces(model))
+
     def test_static_and_scripted_instances_match_at_scaled_rotated_axes(self):
         placement = dict(model="panel", origin=dict(x=10, y=20, z=30),
                          invScaledAxis=[[0., -.5, 0.], [.5, 0., 0.], [0., 0., .5]])
