@@ -283,7 +283,17 @@ impl MaterialDefinition {
             }
         }
         let mut textures = Vec::with_capacity(program.textures.len() + usize::from(layout.probe));
+        let mut resolved_slot = None;
         for name in &program.textures {
+            if name == "resolvedPostSun" {
+                if model || self.world_pass() != super::native::NativeWorldPass::Translucent
+                    || resolved_slot.replace(textures.len()).is_some()
+                {
+                    return Err(format!("Invalid resolved scene binding for {family}"));
+                }
+                textures.push((Handle::default(), code_sampler(MipmapFilterMode::Nearest)));
+                continue;
+            }
             if name == "lightmapSamplerSecondary" {
                 let image = lightmap
                     .clone()
@@ -318,6 +328,7 @@ impl MaterialDefinition {
                 shader,
                 textures,
                 constants,
+                resolved_slot,
             }),
             state,
         ))

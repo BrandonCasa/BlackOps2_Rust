@@ -220,6 +220,39 @@ impl WorldDrawDefinition {
 }
 
 #[derive(Component)]
+pub(crate) struct RefractiveSurfaces(Vec<(AssetId<NativeWorldMaterial>, usize)>);
+
+pub(crate) fn bind_resolved_scene(
+    mut commands: Commands,
+    surfaces: Query<(Entity, &RefractiveSurfaces)>,
+    cameras: Query<(Entity, &super::frame::NativeSceneImage)>,
+    images: Res<Assets<Image>>,
+    mut materials: ResMut<Assets<NativeWorldMaterial>>,
+    mut bound: Local<Option<(Entity, Entity, AssetId<Image>, UVec2)>>,
+) {
+    let (Ok((root, surfaces)), Ok((camera, scene))) = (surfaces.single(), cameras.single()) else {
+        return;
+    };
+    let Some(image) = images.get(&scene.0) else {
+        return;
+    };
+    let key = (root, camera, scene.0.id(), image.size());
+    if *bound == Some(key) {
+        return;
+    }
+    // Resize replaces the GPU view even though the image handle is stable.
+    for &(id, slot) in &surfaces.0 {
+        if let Some(NativeWorldMaterial::Map(material)) = materials.get_mut(id).as_deref_mut() {
+            material.textures[slot].0 = scene.0.clone();
+        }
+    }
+    commands
+        .entity(camera)
+        .insert(super::frame::RefractiveCamera);
+    *bound = Some(key);
+}
+
+#[derive(Component)]
 pub(crate) struct NativeWorldRoot {
     images: Vec<Handle<Image>>,
 }
@@ -385,6 +418,7 @@ impl LoadedWorld {
             .collect();
         let mut bound = BTreeMap::new();
         let mut bound_water = BTreeMap::new();
+        let mut refraction = Vec::new();
         let mut missing = BTreeMap::<String, String>::new();
         let mut images = HashMap::new();
         let sky_image = self.sky.install(commands, server, geometries);
@@ -439,10 +473,20 @@ impl LoadedWorld {
                 probes[surface.reflection_probe_index].clone(),
             ) {
                 Ok((material, state)) => {
-                    for image in material.images() {
-                        images.entry(image.id()).or_insert_with(|| image.clone());
+                    let resolved = match &material {
+                        NativeWorldMaterial::Map(map) => map.resolved_slot,
+                        _ => None,
+                    };
+                    for (index, image) in material.images().enumerate() {
+                        if Some(index) != resolved {
+                            images.entry(image.id()).or_insert_with(|| image.clone());
+                        }
                     }
-                    bound.insert(key, (materials.add(material), state));
+                    let handle = materials.add(material);
+                    if let Some(slot) = resolved {
+                        refraction.push((handle.id(), slot));
+                    }
+                    bound.insert(key, (handle, state));
                 }
                 Err(error) => {
                     missing.insert(surface.material_file.clone(), error);
@@ -506,6 +550,9 @@ impl LoadedWorld {
                 Name::new("Origins original world"),
             ))
             .id();
+        if !refraction.is_empty() {
+            commands.entity(root).insert(RefractiveSurfaces(refraction));
+        }
         // A moving brush dirties its entire transform root. Keep fixed BSP
         // draws out of both that traversal and Avian's collider hierarchy.
         // The loader reveals all world roots together once all images are ready.
@@ -867,8 +914,12 @@ fn model_draws_keep_camera_inputs_without_a_world_uniform() {
 #[test]
 fn world_readiness_tracks_only_loaded_image_dependencies() {
     let mut app = App::new();
-    app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<Image>();
-    let handle = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Image>();
+    let handle = app
+        .world_mut()
+        .resource_mut::<Assets<Image>>()
+        .add(Image::default());
     let server = app.world().resource::<AssetServer>();
     let mut world = NativeWorldRoot { images: Vec::new() };
     assert!(world.images_ready(server));

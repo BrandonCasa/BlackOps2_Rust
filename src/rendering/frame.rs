@@ -74,7 +74,11 @@ pub(crate) struct NativeRenderView;
 pub struct NativeDepthImage {
     float_z: AssetId<Image>,
     pub(super) resolved_scene: AssetId<Image>,
+    refractive: bool,
 }
+
+#[derive(Component)]
+pub(super) struct RefractiveCamera;
 
 #[derive(Component)]
 pub struct NativeSceneImage(pub(crate) Handle<Image>);
@@ -99,16 +103,20 @@ impl ExtractComponent<RenderApp> for NativeRenderView {
     type QueryData = (
         Option<&'static NativeEffectView>,
         Option<&'static NativeSceneImage>,
+        Has<RefractiveCamera>,
     );
     type QueryFilter = With<NativeRenderView>;
     type Out = (Self, NativeDepthImage);
 
-    fn extract_component((depth, scene): QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
+    fn extract_component(
+        (depth, scene, refractive): QueryItem<'_, '_, Self::QueryData>,
+    ) -> Option<Self::Out> {
         Some((
             Self,
             NativeDepthImage {
                 float_z: depth?.float_z.id(),
                 resolved_scene: scene?.0.id(),
+                refractive,
             },
         ))
     }
@@ -929,6 +937,7 @@ fn snapshot_scene(
     let (view, target, frame, water, (sr, rr), camera, resolution) = view.into_inner();
     if !sr
         && !rr
+        && !frame.refractive
         && !water.is_some_and(PreparedWaterView::has_draws)
         && distortion
             .0
@@ -1089,9 +1098,14 @@ fn render_view_requires_both_depth_and_resolved_color() {
         render_target_size: Vec4::ONE,
     };
     let color = NativeSceneImage(images.add(Image::default()));
-    assert!(NativeRenderView::extract_component((Some(&depth), None)).is_none());
-    assert!(NativeRenderView::extract_component((None, Some(&color))).is_none());
-    let (_, frame) = NativeRenderView::extract_component((Some(&depth), Some(&color))).unwrap();
+    assert!(NativeRenderView::extract_component((Some(&depth), None, false)).is_none());
+    assert!(NativeRenderView::extract_component((None, Some(&color), false)).is_none());
+    let (_, frame) =
+        NativeRenderView::extract_component((Some(&depth), Some(&color), false)).unwrap();
     assert_eq!(frame.float_z, depth.float_z.id());
     assert_eq!(frame.resolved_scene, color.0.id());
+    assert!(!frame.refractive);
+    let (_, refractive) =
+        NativeRenderView::extract_component((Some(&depth), Some(&color), true)).unwrap();
+    assert!(refractive.refractive);
 }

@@ -63,6 +63,7 @@ fn load(
         props,
     })
     .init_resource::<crate::input::ControlSettings>()
+    .init_resource::<crate::cinematics::LoadingPlayback>()
     .init_resource::<SessionClock>()
     .init_resource::<SessionId>()
     .init_resource::<PackMaterials>()
@@ -128,8 +129,15 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
         MaterialPlugin::<Gear>::default(),
     ))
     .add_systems(Last, bind_equipment)
+    .add_systems(
+        PostUpdate,
+        crate::rendering::world::bind_resolved_scene
+            .after(crate::rendering::frame::maintain_float_z),
+    )
     .insert_resource(vision)
     .insert_state(GameState::Playing);
+    app.sub_app_mut(bevy::render::RenderApp)
+        .init_resource::<crate::rendering::native_weapon_view::NativeWeaponOwners>();
     load(app, &root, "world.json", zone, environment, props);
     app.add_plugins(AnimatedModelPlugin);
     Ok(())

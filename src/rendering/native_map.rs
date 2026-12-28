@@ -142,6 +142,7 @@ pub struct MapMaterial {
     pub(super) shader: Handle<Shader>,
     pub(super) textures: Vec<(Handle<Image>, SamplerDescriptor<'static>)>,
     pub(super) constants: Constants,
+    pub(super) resolved_slot: Option<usize>,
 }
 
 impl MapMaterial {
@@ -169,6 +170,7 @@ mod tests {
             shader: default(),
             textures: handles.iter().map(|h| (h.clone(), default())).collect(),
             constants: default(),
+            resolved_slot: None,
         };
         let slots = map.bindings::<3>();
         for (i, expected) in handles.iter().enumerate() {
