@@ -361,6 +361,41 @@ struct HandReload {
 }
 
 #[test]
+fn shot_playback_tracks_each_hand_without_restarting_on_following_ticks() {
+    #[derive(serde::Deserialize)]
+    struct Catalog {
+        weapons: Vec<WeaponDefinition>,
+    }
+    let Catalog { weapons } =
+        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
+    for id in ["weapon.c96_zm", "weapon.fivesevendw_zm"] {
+        let gun = weapons.iter().find(|w| w.id.0 == id).unwrap();
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(gun).unwrap();
+        assert_eq!(inventory.hand_shot_elapsed(false), None);
+        inventory.tick(
+            0.,
+            WeaponIntent {
+                pressed: true,
+                ..default()
+            },
+            &weapons,
+        );
+        assert_eq!(inventory.hand_signal(false), WeaponSignal::Fire);
+        assert_eq!(inventory.hand_shot_elapsed(false), Some(0.));
+        assert!(!inventory.hand_last_shot(false));
+        let sequence = inventory.hand_sequence(false);
+        inventory.tick(0.01, default(), &weapons);
+        assert_eq!(inventory.hand_shot_elapsed(false), Some(0.01));
+        assert_eq!(inventory.hand_sequence(false), sequence);
+        if gun.dual_weapon.is_some() {
+            assert_eq!(inventory.hand_shot_elapsed(true), None);
+            assert_eq!(inventory.hand_signal(true), WeaponSignal::Idle);
+        }
+    }
+}
+
+#[test]
 fn dual_reload_waits_only_for_the_hand_still_firing() {
     #[derive(serde::Deserialize)]
     struct Catalog {
