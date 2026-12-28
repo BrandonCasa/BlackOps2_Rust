@@ -75,6 +75,30 @@ fn fixture() -> (App, [Entity; 2]) {
 }
 
 #[test]
+fn world_damage_waits_for_opponents_before_affecting_health_or_lives() {
+    use super::damage::Impact;
+
+    let (mut app, [player, other]) = fixture();
+    let world = app.world_mut();
+    world.despawn(other);
+    let mut rules = MatchRules::new(Mode::OneInTheChamber, &[]);
+    assert!(rules.join(0, 0));
+    world.insert_resource(rules);
+    world.write_message(Impact::world(player, 100));
+    app.update();
+    let world = app.world_mut();
+    assert_eq!(health(world.get::<Vitality>(player).unwrap()), 100);
+    assert!(world.resource::<MatchRules>().alive(0));
+
+    assert!(world.resource_mut::<MatchRules>().join(1, 0));
+    world.write_message(Impact::world(player, 100));
+    app.update();
+    let world = app.world();
+    assert_eq!(health(world.get::<Vitality>(player).unwrap()), 0);
+    assert_eq!(world.resource::<MatchRules>().players[&0].deaths, 1);
+}
+
+#[test]
 fn headless_match_applies_hits_then_respawns_selected_class() {
     let (mut app, [attacker, victim]) = fixture();
     let prior = app

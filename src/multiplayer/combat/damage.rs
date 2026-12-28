@@ -168,9 +168,6 @@ pub(super) fn resolve(
         }
     }
     for impact in impacts.read() {
-        if rules.phase != Phase::Playing {
-            continue;
-        }
         let Ok((
             entity,
             mut soldier,
@@ -186,12 +183,8 @@ pub(super) fn resolve(
             continue;
         };
         let id = soldier.id;
-        if health(&life) == 0
-            || !rules.alive(id)
-            || impact
-                .attacker
-                .is_some_and(|source| !rules.can_damage(source, id))
-        {
+        let before = health(&life);
+        if before == 0 || !rules.can_damage(impact.attacker, id) {
             continue;
         }
         let incoming = impact.origin - pose.translation;
@@ -220,7 +213,6 @@ pub(super) fn resolve(
         let Ok(damage) = ResolvedDamage::new(amount) else {
             continue;
         };
-        let before = health(&life);
         if life.apply(damage).is_err() {
             continue;
         }

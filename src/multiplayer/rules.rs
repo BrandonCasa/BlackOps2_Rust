@@ -200,18 +200,23 @@ impl MatchRules {
         true
     }
 
-    pub fn can_damage(&self, attacker: u32, victim: u32) -> bool {
-        let (Some(source), Some(target)) = (self.player(attacker), self.player(victim)) else {
+    pub fn can_damage(&self, attacker: Option<u32>, victim: u32) -> bool {
+        let Some(target) = self.player(victim) else {
             return false;
         };
-        self.phase == Phase::Playing
-            && self.clock.started
-            && target.alive
-            && (attacker == victim
+        if self.phase != Phase::Playing || !self.clock.started || !target.alive {
+            return false;
+        }
+        let Some(attacker) = attacker else {
+            return true;
+        };
+        self.player(attacker).is_some_and(|source| {
+            attacker == victim
                 || !self.mode.team_based()
                 || source.team != target.team
                 || self.settings.friendly_fire
-                || self.settings.hardcore)
+                || self.settings.hardcore
+        })
     }
 
     pub fn kill(
@@ -221,11 +226,7 @@ impl MatchRules {
         position: Vec3,
         cause: KillCause,
     ) -> bool {
-        if self.phase != Phase::Playing
-            || !self.clock.started
-            || !self.alive(victim)
-            || killer.is_some_and(|attacker| !self.can_damage(attacker, victim))
-        {
+        if !self.can_damage(killer, victim) {
             return false;
         }
         let killer = killer.filter(|&id| id != victim);

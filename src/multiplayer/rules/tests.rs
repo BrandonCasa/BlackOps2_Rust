@@ -162,7 +162,7 @@ fn deathmatch_filters_friendly_fire_duplicate_deaths_and_postgame_events() {
     let mut game = arena(Mode::TeamDeathmatch);
     game.settings.score_limit = 2;
     game.join(2, 0);
-    assert!(!game.can_damage(0, 2));
+    assert!(!game.can_damage(Some(0), 2));
     assert!(!game.kill(Some(0), 2, Vec3::ZERO, KillCause::Gun));
     game.assist(2, 25);
     frag(&mut game, 0, 1);
@@ -295,7 +295,7 @@ fn free_for_all_counts_kills_and_hardcore_delays_respawns() {
     let mut game = arena(Mode::FreeForAll);
     game.settings.score_limit = 2;
     game.settings.hardcore = true;
-    assert!(game.can_damage(0, 1));
+    assert!(game.can_damage(Some(0), 1));
     frag(&mut game, 0, 1);
     assert_eq!(game.points(0), 1);
     assert_eq!(game.phase, Phase::Playing);
