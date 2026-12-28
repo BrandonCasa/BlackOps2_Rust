@@ -1,11 +1,20 @@
 use super::models::Library;
+use crate::multiplayer::scene::{BaseGear, Gear, specialize_equipment};
 use bevy::{
-    asset::embedded_asset, camera::visibility::RenderLayers, gltf::GltfMaterialName, prelude::*,
-    render::render_resource::AsBindGroup, shader::ShaderRef,
+    asset::embedded_asset,
+    camera::visibility::RenderLayers,
+    gltf::GltfMaterialName,
+    mesh::MeshVertexBufferLayoutRef,
+    prelude::*,
+    render::render_resource::{
+        AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+    },
+    shader::ShaderRef,
 };
 use bevy_light::DirectionalLight;
 use bevy_pbr::{
-    ExtendedMaterial, MaterialExtension, MaterialPlugin, MeshMaterial3d, StandardMaterial,
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    MaterialPlugin, MeshMaterial3d, StandardMaterial,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -60,6 +69,16 @@ struct Camouflage {
 }
 
 impl MaterialExtension for Camouflage {
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        specialize_equipment(descriptor);
+        Ok(())
+    }
+
     fn fragment_shader() -> ShaderRef {
         concat!(
             "embedded://",
@@ -103,6 +122,7 @@ fn customize(
         &Apply,
         Option<&GltfMaterialName>,
         Option<&MeshMaterial3d<StandardMaterial>>,
+        Option<&BaseGear>,
     )>,
     library: Res<Library>,
     server: Res<AssetServer>,
@@ -110,7 +130,7 @@ fn customize(
     mut materials: ResMut<Assets<Coating>>,
     mut cache: Local<MaterialCache>,
 ) {
-    for (child, camo, name, source) in &pending {
+    for (child, camo, name, standard, gear) in &pending {
         let Some(binding) = name
             .and_then(|name| library.camos.bindings.get(&name.0))
             .and_then(|bindings| bindings.get(&camo.0))
@@ -118,12 +138,14 @@ fn customize(
             commands.entity(child).remove::<Apply>();
             continue;
         };
-        let Some(source) = source else { continue };
-        let Some(material) = base.get(&source.0) else {
+        let Some(source) = standard.map(|s| &s.0).or_else(|| gear.map(|g| &g.0)) else {
+            continue;
+        };
+        let Some(material) = base.get(source) else {
             continue;
         };
         let coated = cache
-            .entry((source.0.id(), camo.0.clone()))
+            .entry((source.id(), camo.0.clone()))
             .or_insert_with(|| {
                 let finish = &library.camos.finishes[binding.finish];
                 let texture =
@@ -149,7 +171,12 @@ fn customize(
             });
         commands
             .entity(child)
-            .remove::<(Apply, MeshMaterial3d<StandardMaterial>)>()
+            .remove::<(
+                Apply,
+                BaseGear,
+                MeshMaterial3d<StandardMaterial>,
+                MeshMaterial3d<Gear>,
+            )>()
             .insert(MeshMaterial3d(coated.clone()));
     }
 }
