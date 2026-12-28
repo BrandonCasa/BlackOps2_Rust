@@ -71,21 +71,41 @@ impl Impact {
     }
 }
 
-fn shielded(soldier: &Soldier, held: &WeaponInventory, player: &Player, incoming: Vec3) -> bool {
-    let guarding = held
-        .active()
-        .is_some_and(|w| w.definition.0 == "weapon.riotshield_mp");
-    let carried = soldier
-        .loadout
-        .primary
-        .as_ref()
-        .is_some_and(|g| g.weapon == "riotshield_mp");
-    if !guarding && !carried {
+fn shielded(held: &WeaponInventory, yaw: f32, incoming: Vec3) -> bool {
+    let Some((slot, _)) = held
+        .owned()
+        .find(|(_, weapon)| weapon.definition.0 == "weapon.riotshield_mp")
+    else {
         return false;
-    }
-    let front = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
+    };
+    let front = Quat::from_rotation_y(yaw) * Vec3::NEG_Z;
     let dot = front.dot(incoming.normalize_or_zero());
-    if guarding { dot > 0.52 } else { dot < -0.62 }
+    if slot == held.active_slot() {
+        dot > 0.52
+    } else {
+        dot < -0.62
+    }
+}
+
+#[test]
+fn either_slot_protects_the_back_when_stowed_and_the_front_when_raised() {
+    use crate::multiplayer::arsenal::Gun;
+
+    let rifle = Gun::new("an94_mp").definition().unwrap();
+    let shield = Gun::new("riotshield_mp").definition().unwrap();
+    for order in [[&rifle, &shield], [&shield, &rifle]] {
+        let mut held = WeaponInventory::default();
+        for weapon in order {
+            held.grant(weapon).unwrap();
+        }
+        held.equip_from_menu(&rifle);
+        assert!(shielded(&held, 0., Vec3::Z));
+        assert!(!shielded(&held, 0., Vec3::NEG_Z));
+        held.equip_from_menu(&shield);
+        assert!(!shielded(&held, 0., Vec3::Z));
+        assert!(shielded(&held, 0., Vec3::NEG_Z));
+        assert!(!shielded(&held, 0., Vec3::X));
+    }
 }
 
 fn apply_affliction(soldier: &mut Soldier, status: Affliction) {
@@ -194,7 +214,7 @@ pub(super) fn resolve(
             || matches!(
                 impact.cause,
                 KillCause::Gun | KillCause::Headshot | KillCause::Axe | KillCause::Melee
-            ) && shielded(&soldier, held, player, incoming)
+            ) && shielded(held, player.yaw, incoming)
         {
             continue;
         }
