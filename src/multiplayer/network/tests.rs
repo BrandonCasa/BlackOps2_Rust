@@ -295,6 +295,54 @@ fn full_lobby_assigns_distinct_slots_and_flushes_a_large_world_frame() {
 }
 
 #[test]
+fn a_loading_client_catches_up_without_delaying_active_players() {
+    let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
+    let mut loading = connect(&mut server, "Loading", "");
+    let mut playing = connect(&mut server, "Playing", "");
+    assert_eq!(server.drain::<()>().count(), 2);
+    let payload = "world ".repeat(8192);
+    // The loading client has finished admission but is not pumping the socket.
+    // Keep sending more than a typical kernel buffer while its teammate plays.
+    for frame in 0..64u32 {
+        assert!(server.broadcast(&(frame, &payload)));
+        wait_until(|| {
+            server.poll();
+            playing.poll();
+            playing
+                .snapshot::<(u32, String)>()
+                .is_some_and(|(id, body)| {
+                    assert_eq!(body, payload);
+                    id == frame
+                })
+        });
+        assert_eq!(server.players(), 2);
+    }
+    wait_until(|| {
+        server.poll();
+        loading.poll();
+        loading
+            .snapshot::<(u32, String)>()
+            .is_some_and(|(id, body)| {
+                assert_eq!(body, payload);
+                id == 63
+            })
+    });
+    assert!(loading.send(&true));
+    wait_until(|| {
+        server.poll();
+        server.drain::<bool>().any(|event| {
+            matches!(
+                event,
+                Event::Input {
+                    slot: 0,
+                    value: true
+                }
+            )
+        })
+    });
+}
+
+#[test]
 fn press_and_release_arriving_together_remain_in_wire_order() {
     let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
     let mut client = connect(&mut server, "Guest", "");
