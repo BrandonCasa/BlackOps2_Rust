@@ -3,6 +3,7 @@ use crate::{
     GameState,
     assets::{GameDefinition, SOURCE_UNIT_METERS, WorldAssets, WorldGraphics},
     environment::{EnvironmentDefinition, brushes::InitialBrushState, weather::Weather},
+    input::settings,
     presentation::camo::PackMaterials,
     rendering::{
         WorldRenderingPlugin,
@@ -44,9 +45,17 @@ struct Scene {
     props: Vec<Placement>,
 }
 
+fn install_controls(app: &mut App, path: Option<std::path::PathBuf>) {
+    let (controls, store) = settings::SettingsStore::load(path);
+    if let Some(error) = &store.error {
+        warn!("{error}");
+    }
+    app.insert_resource(controls).insert_resource(store);
+}
+
 #[test]
 fn graphical_defaults_preserve_the_saved_mouse_controls() {
-    use crate::input::{ControlSettings, settings};
+    use crate::input::ControlSettings;
 
     let path = std::env::temp_dir().join(format!("origins-match-{}.json", std::process::id()));
     let mut saved = ControlSettings::default();
@@ -54,8 +63,7 @@ fn graphical_defaults_preserve_the_saved_mouse_controls() {
     saved.invert_mouse_y = true;
     settings::write(&path, &saved).unwrap();
     let mut app = App::new();
-    let (controls, store) = settings::SettingsStore::load(Some(path.clone()));
-    app.insert_resource(controls).insert_resource(store);
+    install_controls(&mut app, Some(path.clone()));
     std::fs::remove_file(path).unwrap();
     app.init_resource::<ControlSettings>();
     assert!(app.world().resource::<settings::SettingsStore>().loaded);
@@ -75,12 +83,12 @@ fn load(
     let zone = zone.to_owned();
     let task = bevy::tasks::IoTaskPool::get()
         .spawn(async move { WorldGraphics::load(&root, &file, &zone) });
+    install_controls(app, settings::local_path());
     app.insert_resource(Scene {
         task,
         environment,
         props,
     })
-    .init_resource::<crate::input::ControlSettings>()
     .init_resource::<crate::cinematics::LoadingPlayback>()
     .init_resource::<SessionClock>()
     .init_resource::<SessionId>()

@@ -1,7 +1,7 @@
 use super::{Input, Survival, Survivor, Walker};
 use crate::{
     assets::GameDefinition,
-    input::{self, Action, Actions, ControlSettings, GameInput, settings},
+    input::{self, Action, Actions, ControlSettings, GameInput},
     life::{LifeState, Vitality},
     multiplayer::{Launch, combat::Control, network::Client},
     rendering::{self, GameCamera},
@@ -21,15 +21,7 @@ mod sounds;
 pub(super) struct LocalInput;
 
 pub(super) fn install(app: &mut App) {
-    let (controls, store) = settings::SettingsStore::load(settings::local_path());
-    if let Some(error) = &store.error {
-        warn!("{error}");
-    }
-    if !app.world().contains_resource::<ControlSettings>() {
-        app.insert_resource(controls);
-    }
-    app.insert_resource(store)
-        .init_resource::<Actions>()
+    app.init_resource::<Actions>()
         .init_resource::<GameInput>()
         .add_systems(
             PreUpdate,
