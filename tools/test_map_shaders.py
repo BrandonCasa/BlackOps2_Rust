@@ -6,10 +6,25 @@ from pathlib import Path
 from unittest.mock import patch
 
 import track_map_shaders as tracking
+import dxbc_to_wesl as dxbc
 from map_shaders import MapPort, materials
 
 
 class ShaderInputs(unittest.TestCase):
+    @staticmethod
+    def inputs(stage="vs", model=False, code=""):
+        def init(port, record, shader_stage):
+            port.text, port.stage = code, shader_stage
+        with patch.object(dxbc.Port, "__init__", init):
+            return MapPort(stage, {}, "", model, {})
+
+    def test_scene_matrix_bindings_and_undeclared_code_constants(self):
+        vertex = self.inputs()
+        self.assertEqual(vertex.operand("cb0[38].xyzw"), "(scene.view_projection_rows[2]).xyzw")
+        self.assertEqual(self.inputs(model=True).operand("cb0[20]"), "scene.world.hdr_control0")
+        with self.assertRaises(KeyError):
+            vertex.operand("cb0[120]")
+
     @staticmethod
     def reflection(dest, source, scale, camera):
         pixel = object.__new__(MapPort)
