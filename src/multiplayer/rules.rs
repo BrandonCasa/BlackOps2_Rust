@@ -68,7 +68,7 @@ struct Round {
     beat: Option<(u8, u32)>,
     sites: Vec<Site>,
     rotation: usize,
-    blasts: Vec<(Vec3, u32)>,
+    blasts: Vec<(Vec3, Option<u32>)>,
 }
 
 #[derive(Resource, Clone, Debug, Serialize, Deserialize)]
@@ -148,6 +148,14 @@ impl MatchRules {
 
     pub fn leave(&mut self, id: u32) {
         self.drop_carried(id, None);
+        if self.mode == Mode::KillConfirmed {
+            self.objectives.retain(|tag| tag.actor != Some(id));
+        }
+        for objective in &mut self.objectives {
+            if objective.source == Some(id) {
+                objective.source = None;
+            }
+        }
         self.players.remove(&id);
         self.check_elimination();
     }
@@ -156,7 +164,7 @@ impl MatchRules {
         self.players.get(&id)
     }
 
-    pub fn drain_blasts(&mut self) -> impl Iterator<Item = (Vec3, u32)> + '_ {
+    pub fn drain_blasts(&mut self) -> impl Iterator<Item = (Vec3, Option<u32>)> + '_ {
         self.clock.blasts.drain(..)
     }
 

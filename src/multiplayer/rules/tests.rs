@@ -284,7 +284,7 @@ fn demolition_adds_time_after_one_blast_and_plays_a_neutral_tiebreaker() {
     assert_eq!(game.remaining, 220.);
     assert_eq!(
         game.drain_blasts().collect::<Vec<_>>(),
-        vec![(Vec3::ZERO, 0)]
+        vec![(Vec3::ZERO, Some(0))]
     );
     game.tick(5., &[here(0, 10.)]);
     game.tick(45., &[]);
@@ -350,6 +350,29 @@ fn private_gun_game_sets_keep_their_order_and_serialize_the_selection() {
             selection
         );
     }
+}
+
+#[test]
+fn reusing_a_slot_does_not_transfer_armed_bombs_or_tag_credit() {
+    let mut game = arena(Mode::Demolition);
+    game.tick(5., &[here(0, 0.)]);
+    game.leave(0);
+    game.join(0, 0);
+    game.tick(45., &[]);
+    assert_eq!(game.players[&0].score, 0);
+    assert_eq!(
+        game.drain_blasts().collect::<Vec<_>>(),
+        vec![(Vec3::ZERO, None)]
+    );
+
+    let mut game = arena(Mode::KillConfirmed);
+    game.join(2, 0);
+    frag(&mut game, 0, 1);
+    game.leave(0);
+    game.join(0, 0);
+    game.tick(0.05, &[here(2, 0.)]);
+    assert_eq!(game.players[&0].score, 0);
+    assert_eq!(game.players[&2].score, 100);
 }
 
 #[test]

@@ -43,9 +43,9 @@ pub struct Objective {
     #[serde(skip)]
     extent: Option<Vec3>,
     #[serde(skip)]
-    actor: Option<u32>,
+    pub(super) actor: Option<u32>,
     #[serde(skip)]
-    source: Option<u32>,
+    pub(super) source: Option<u32>,
     #[serde(skip)]
     held: u32,
 }

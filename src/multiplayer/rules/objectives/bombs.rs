@@ -43,11 +43,9 @@ impl MatchRules {
                 site.ticks -= 1;
                 if site.ticks == 0 {
                     let team = site.owner.unwrap();
-                    if let Some(planter) = site.source {
-                        self.clock.blasts.push((site.position, planter));
-                        if let Some(player) = self.players.get_mut(&planter) {
-                            player.award(300, 500);
-                        }
+                    self.clock.blasts.push((site.position, site.source));
+                    if let Some(player) = site.source.and_then(|id| self.players.get_mut(&id)) {
+                        player.award(300, 500);
                     }
                     site.state = ObjectiveState::Destroyed;
                     site.reset_progress();
