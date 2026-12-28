@@ -371,3 +371,19 @@ fn update_vision(
         vision.advance(selected, duration, *session, now);
     }
 }
+
+#[test]
+fn zombie_vision_keeps_district_and_power_selection() {
+    let mut power = Power::default();
+    for (on, off) in [(false, 0), (true, 1)] {
+        power.on = on;
+        for (id, district, duration) in [(0, 0, 2000), (12, 12, 2000), (501, 1, 5000), (508, 8, 8000)] {
+            assert_eq!(
+                selection(MapId::TranZit, None, Some(&power), id),
+                (district * 2 + off, duration),
+            );
+        }
+        assert_eq!(selection(MapId::DieRise, None, Some(&power), 0), (off, 2000));
+        assert_eq!(selection(MapId::Buried, None, Some(&power), 0), (0, 2000));
+    }
+}

@@ -729,3 +729,22 @@ mod tests {
         }
     }
 }
+
+#[test]
+#[ignore = "needs the four local Zombies exports"]
+fn load_each_zombie_world_with_its_own_lighting_and_brushes() {
+    use bevy::ecs::system::RunSystemOnce;
+    let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    for map in MapId::ALL {
+        let world = app.world_mut();
+        world.insert_resource(LaunchOptions { asset_root: map.root(&library) });
+        world.run_system_once(begin_load).unwrap();
+        let task = world.remove_resource::<DefinitionTask>().unwrap();
+        let (definition, _, fog, _, _) = bevy::tasks::block_on(task.0);
+        assert_eq!(definition.map, map);
+        assert!(!definition.environment.brush_entities.is_empty());
+        fog.validate();
+    }
+}
