@@ -367,6 +367,67 @@ pub fn cast(
 }
 
 #[test]
+fn zombie_traces_skip_players_and_terminal_actors() {
+    use crate::life::ResolvedDamage;
+    use bevy::ecs::system::RunSystemOnce;
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        AssetPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        PhysicsPlugins::new(PostUpdate),
+    ));
+    app.finish();
+    let [player, dead, live] = [1., 2., 3.].map(|distance| {
+        app.world_mut()
+            .spawn((
+                Vitality::ordinary_actor(100, 100).unwrap(),
+                Hitboxes::humanoid(1.8, 0.35),
+                Transform::from_translation(Vec3::NEG_Z * distance),
+            ))
+            .id()
+    });
+    app.world_mut().entity_mut(player).insert(Player {
+        yaw: 0.,
+        pitch: 0.,
+        velocity: Vec3::ZERO,
+        height: 1.8,
+        grounded: true,
+        crouched: false,
+        prone: false,
+        eye_height: 1.62,
+    });
+    app.world_mut()
+        .get_mut::<Vitality>(dead)
+        .unwrap()
+        .apply(ResolvedDamage::new(100).unwrap())
+        .unwrap();
+    app.update();
+    app.world_mut()
+        .run_system_once(
+            move |targets: RayTargets, surfaces: PenetrationSurfaces, query: SpatialQuery| {
+                assert!(!targets.contains(player));
+                assert!(targets.contains(dead));
+                let shooter = Entity::PLACEHOLDER;
+                let origin = Vec3::ZERO;
+                let hit = cast(&targets, &query, shooter, origin, Dir3::NEG_Z, 5.).unwrap();
+                assert_eq!(hit.target, live);
+                let trace = penetrating(
+                    &targets, &surfaces, &query, shooter, origin, Dir3::NEG_Z, 5., None,
+                );
+                assert_eq!(trace.hits.len(), 1);
+                assert_eq!(trace.hits[0].0.target, live);
+                let hit = melee(&targets, &query, shooter, origin, Quat::IDENTITY, 5., [0.2; 2])
+                    .unwrap();
+                assert_eq!(hit.target, live);
+            },
+        )
+        .unwrap();
+}
+
+#[test]
 fn drone_shots_can_leave_the_shooters_own_hitboxes() {
     use bevy::ecs::system::RunSystemOnce;
 
