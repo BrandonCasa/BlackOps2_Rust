@@ -1,0 +1,344 @@
+"""Combat BRP scenarios. Damage, deaths, rewards and respawns come from fixed ticks."""
+
+from collections import Counter
+import json
+import math
+from pathlib import Path
+
+from modes import Match
+
+
+LANE = [8., -.60, 4.]
+CATALOG = Path(__file__).resolve().parents[2] / "gameplay/multiplayer/arsenal.json"
+
+
+def kit(*, primary="mp7_mp", attachments=(), perks=(), lethal=None, tactical=None):
+    return {
+        "primary": {"weapon": primary, "attachments": list(attachments), "camo": "none"},
+        "secondary": {"weapon": "fiveseven_mp", "attachments": [], "camo": "none"},
+        "perks": [[perk] if perk else [] for perk in perks] if perks else [[], [], []],
+        "lethal": [lethal] if lethal else [],
+        "tactical": [tactical] if tactical else [],
+        "wildcards": [],
+    }
+
+
+def equip(m, loadout, player=None):
+    player = m.a if player is None else player
+    enemy = m.b if player == m.a else m.a
+    m.game.select_class(player, loadout)
+    if m.player(player)["health"]:
+        m.duel(enemy, player)
+    m.respawn(player)
+    assert m.player(player)["loadout"] == loadout, m.player(player)
+    m.park()
+    m.step(1.1)
+
+
+def command(m, slot, seconds, **control):
+    m.game.control(slot, **control)
+    m.step(seconds)
+    return m.player(slot)
+
+
+def pose(m, slot, position=LANE):
+    m.respawn(slot)
+    m.place(slot, position)
+    m.step(.35)
+    assert m.player(slot)["grounded"], m.player(slot)
+
+
+def aim(actor, target):
+    x, y, z = actor["position"]
+    dx = target[0] - x
+    dy = target[1] - (y - actor["height"] * .5 + actor["eye_height"])
+    dz = target[2] - z
+    return {"yaw": math.atan2(-dx, -dz), "pitch": math.atan2(dy, math.hypot(dx, dz))}
+
+
+def single_shot(m, attacker, victim, *, head=False):
+    goal = list(m.player(victim)["position"])
+    if head:
+        goal[1] += m.player(victim)["height"] * .4
+    angles = aim(m.player(attacker), goal)
+    before = command(m, attacker, .6, ads=True, **angles)
+    assert before["ads"] >= .99 and before["magazine"] > 0, before
+    shot = command(m, attacker, 1 / m.hz, ads=True, fire=True, **angles)
+    assert shot["sequence"] > before["sequence"] and shot["magazine"] == before["magazine"] - 1, shot
+    return shot
+
+
+def test_combat(game):
+    m = Match(game, "tdm")
+    a, b = m.a, m.b
+    ally = next(i for i in m.ids if i != a and m.player(i)["team"] == m.team)
+    pose(m, a)
+    initial = command(m, a, 1.)
+    assert initial["weapon"] == "mp7_mp" and initial["action"] == "Ready"
+    walk = command(m, a, .3, movement=[0., 1.])
+    assert initial["position"][2] - walk["position"][2] > .65, walk
+    run = command(m, a, .3, movement=[0., 1.], sprint=True)
+    assert run["sprinting"] and -run["velocity"][2] > -walk["velocity"][2], run
+    assert run["sprint_remaining"] < walk["sprint_remaining"]
+    jumping = command(m, a, .15, jump=True)
+    assert not jumping["grounded"] and jumping["velocity"][1] > 0., jumping
+    standing = command(m, a, 1.1)
+    assert standing["grounded"] and standing["health"] == initial["health"]
+    crouched = command(m, a, .5, crouch=True)
+    prone = command(m, a, .8, prone=True)
+    assert crouched["crouched"] and not crouched["prone"]
+    assert prone["prone"] and prone["height"] < crouched["height"] < standing["height"], prone
+    raised = command(m, a, .8, jump=True)
+    assert not raised["crouched"] and not raised["prone"] and raised["grounded"], raised
+
+    # Team protection and a single partially damaging body shot.
+    pose(m, a)
+    pose(m, ally, [8., -.60, 1.5])
+    immune = single_shot(m, a, ally)
+    assert immune["hit_marker"] == 0 and m.player(ally)["health"] == 100
+    command(m, a, .35)
+    pose(m, ally, [-30., -.60, 9.5])
+    pose(m, b, [8., -.60, 1.5])
+    hit = single_shot(m, a, b)
+    wounded = m.player(b)
+    assert 0 < wounded["health"] < 100 and wounded["damage_flash"] > 0., wounded
+    assert hit["hit_marker"] > 0. and hit["status"]["spotted"] > 0.
+    command(m, a, .25)
+    reload_start = command(m, a, .1, reload=True)
+    assert "Reloading" in reload_start["action"] and reload_start["magazine"] == hit["magazine"]
+    reloaded = command(m, a, 3.)
+    assert reloaded["magazine"] == initial["capacity"], reloaded
+    assert reloaded["reserve"] + reloaded["magazine"] == hit["reserve"] + hit["magazine"]
+    assert m.player(b)["health"] == wounded["health"]
+    m.step(3.)
+    assert m.player(b)["health"] == 100 and m.player(b)["damage_flash"] == 0.
+    pistol = command(m, a, 2., slot=1)
+    assert pistol["slot"] == 1 and pistol["weapon"] == "fiveseven_mp", pistol
+    primary = command(m, a, 1.5, cycle=True)
+    assert primary["slot"] == 0 and primary["weapon"] == initial["weapon"]
+
+    # One player damages the target and their teammate finishes with a headshot.
+    pose(m, a, [8., -.60, 7.])
+    pose(m, ally)
+    single_shot(m, ally, b)
+    command(m, ally, .25)
+    pose(m, ally, [-30., -.60, 9.5])
+    pose(m, a)
+    new_class = kit(primary="an94_mp", attachments=("silencer",), perks=("ghost", "fast_hands", "extreme_conditioning"))
+    old = m.player(b)["weapon"]
+    game.select_class(b, new_class)
+    assert m.player(b)["weapon"] == old
+    for _ in range(5):
+        single_shot(m, a, b, head=True)
+        if m.player(b)["health"] == 0:
+            break
+        command(m, a, .08)
+    assert m.player(b)["killer"] == a and m.player(b)["respawn"] > 0., m.player(b)
+    assert m.stats(a)["kills"] == 1 and m.stats(a)["headshots"] == 1, m.stats(a)
+    assert m.stats(ally)["assists"] == 1 and m.stats(b)["deaths"] == 1
+    assert m.rules["scores"][m.team] == 1
+    command(m, a, .45)
+    assert m.player(b)["health"] == 0
+    m.respawn(b)
+    fresh = m.player(b)
+    assert fresh["health"] == 100 and fresh["weapon"] == "an94_mp" and fresh["loadout"] == new_class
+    assert fresh["sprint_remaining"] > 7.
+    pose(m, b)
+    ghost = command(m, b, 1.2, movement=[0., 1.])
+    assert ghost["status"]["ghosted"], ghost
+    quiet = command(m, b, .15, fire=True)
+    assert quiet["magazine"] < quiet["capacity"] and quiet["status"]["spotted"] == 0., quiet
+    m.park()
+    m.duel(a, b)
+    assert m.stats(a)["kills"] == 2
+    return {"ticks": m.ticks, "damage": 100 - wounded["health"], "headshots": m.stats(a)["headshots"],
+            "assists": m.stats(ally)["assists"], "respawn_class": fresh["weapon"]}
+
+
+def devices(m, owner, kind):
+    return [item for item in m.player(owner)["devices"] if item["kind"] == kind]
+
+
+def throw(m, owner, tactical=False, *, pitch=-1.36, seconds=1.2, yaw=0.):
+    button = "tactical" if tactical else "lethal"
+    key = "tactical" if tactical else "grenades"
+    before = m.player(owner)[key]
+    assert before > 0
+    priming = command(m, owner, .08, pitch=pitch, yaw=yaw, **{button: True})
+    assert priming["throwing"], priming
+    after = command(m, owner, seconds, pitch=pitch, yaw=yaw)
+    assert after[key] == before - 1, after
+    return after
+
+
+def test_equipment(game):
+    m = Match(game, "tdm")
+    a, b = m.a, m.b
+    checked = []
+    pose(m, a)
+    cooking = command(m, a, 2., lethal=True)
+    assert cooking["throwing"] and cooking["grenades"] == 1
+    cooked = command(m, a, 2.3, lethal=True)
+    assert cooked["health"] == 0 and cooked["killer"] is None, cooked
+    checked.append("frag_grenade_mp")
+
+    equip(m, kit(lethal="sticky_grenade_mp", perks=("flak_jacket", None, None)))
+    pose(m, a)
+    sticky = throw(m, a, seconds=.9)
+    assert devices(m, a, "Semtex") and sticky["health"] == 100
+    m.step(2.)
+    assert 0 < m.player(a)["health"] < 100 and not devices(m, a, "Semtex"), m.player(a)
+    checked.append("sticky_grenade_mp")
+
+    equip(m, kit(lethal="hatchet_mp"))
+    m.duel(a, b, "lethal")
+    assert m.player(a)["grenades"] == 0
+    checked.append("hatchet_mp")
+
+    for item, kind in (("bouncingbetty_mp", "Betty"), ("satchel_charge_mp", "C4"), ("claymore_mp", "Claymore")):
+        equip(m, kit(lethal=item))
+        pose(m, a)
+        throw(m, a, pitch=0. if kind == "Claymore" else -1.28)
+        charge, = devices(m, a, kind)
+        x, y, z = charge["position"]
+        m.place(a, [-28., -.60, 9.5])
+        m.place(b, [x, y + .98, z - 1.])
+        if kind == "C4":
+            command(m, a, .35, lethal=True)
+        else:
+            m.step(.4)
+        assert m.player(b)["health"] == 0 and m.player(b)["killer"] == a, (item, m.player(b))
+        checked.append(item)
+        m.respawn(b)
+
+    for item, status in (("concussion_grenade_mp", "concussion"), ("flash_grenade_mp", "flash"),
+                         ("emp_grenade_mp", "emp"), ("sensor_grenade_mp", "spotted"),
+                         ("proximity_grenade_mp", "concussion")):
+        equip(m, kit(tactical=item))
+        pose(m, a)
+        pose(m, b, [8., -.60, 2.35])
+        throw(m, a, True, seconds=2.2)
+        victim = m.player(b)
+        assert victim["status"][status] > 0., (item, victim)
+        if status == "emp":
+            assert victim["jammed"]
+        checked.append(item)
+        m.step(6.)
+
+    equip(m, kit(tactical="willy_pete_mp"))
+    pose(m, a)
+    throw(m, a, True)
+    assert devices(m, a, "Smoke")
+    m.step(12.5)
+    assert not devices(m, a, "Smoke")
+    checked.append("willy_pete_mp")
+
+    equip(m, kit(tactical="tactical_insertion_mp"))
+    pose(m, a, [8., -.60, 8.])
+    insertion = m.player(a)["position"]
+    throw(m, a, True, seconds=2.4)
+    assert devices(m, a, "Insertion")
+    m.duel(b, a)
+    m.respawn(a)
+    assert math.dist(m.player(a)["position"], insertion) < .2, m.player(a)
+    assert not devices(m, a, "Insertion")
+    checked.append("tactical_insertion_mp")
+
+    # Steal an enemy trophy, then make it intercept its previous owner's grenade.
+    equip(m, kit(tactical="pda_hack_mp"))
+    equip(m, kit(tactical="trophy_system_mp", lethal="frag_grenade_mp"), b)
+    pose(m, b)
+    throw(m, b, True)
+    sentry, = devices(m, b, "Trophy")
+    m.place(b, [8., -.60, 7.])
+    pose(m, a, [8., -.60, 1.5])
+    throw(m, a, True, **aim(m.player(a), sentry["position"]))
+    assert not devices(m, b, "Trophy") and devices(m, a, "Trophy")
+    throw(m, b, pitch=-.45)
+    assert not devices(m, b, "Frag") and m.player(b)["health"] == 100
+    checked.extend(["trophy_system_mp", "pda_hack_mp"])
+
+    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+    assert set(checked) == {item["id"] for item in catalog["lethal"] + catalog["tactical"]}
+    return {"ticks": m.ticks, "equipment": checked}
+
+
+def test_streaks(game):
+    m = Match(game, "tdm")
+    a, b = m.a, m.b
+    catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
+    rewards = [item["id"] for item in catalog["scorestreaks"]]
+    triggered = []
+    for start in range(0, len(rewards), 3):
+        group = rewards[start:start + 3]
+        selection = group + rewards[:3 - len(group)]
+        game.select_streaks(a, selection)
+        equip(m, kit(perks=("hardline", None, None)))
+        assert m.stats(a)["streaks"] == selection
+        for _ in range(20):
+            if all(m.stats(a)["ready"][:len(group)]):
+                break
+            m.duel(a, b)
+        assert all(m.stats(a)["ready"][:len(group)]), (group, m.stats(a))
+        m.respawn(b)
+        m.park()
+        pose(m, a)
+        for index, name in enumerate(group):
+            command(m, a, .08)
+            player = command(m, a, .05, streak=index)
+            assert not m.stats(a)["ready"][index], (name, m.stats(a))
+            if name == "spyplane":
+                assert player["status"]["radar"] > 0.
+            elif name == "counteruav":
+                assert m.player(b)["jammed"]
+            elif name == "spyplane_direction":
+                assert player["status"]["satellite"] > 0.
+            elif name == "emp":
+                assert m.player(b)["status"]["emp"] > 0.
+            elif name in ("minigun", "m32"):
+                assert player["weapon"] == name + "_mp", player
+            elif name in ("rcbomb", "remote_missile", "qrdrone", "remote_mortar", "helicopter_player_gunner"):
+                assert player["status"]["remote"], (name, player)
+                command(m, a, .36, movement=[0., 1.])
+                exited = command(m, a, .15, interact=True)
+                assert exited["status"]["remote"] is None, (name, exited)
+            else:
+                assert any(d["streak"] for d in player["devices"]), (name, player)
+            triggered.append(name)
+        command(m, a, .1)
+        m.step(91.)
+        for slot in m.ids:
+            m.respawn(slot)
+        m.park()
+    assert triggered == rewards
+    return {"ticks": m.ticks, "scorestreaks": triggered, "earned_score": m.stats(a)["score"]}
+
+
+def test_bots(game):
+    """No placement or scripted inputs. Finish by score with autonomous opponents."""
+    start = game.state()
+    assert start["rules"]["phase"] == "Playing" and len(start["players"]) == 8
+    assert all(player["bot"] for player in start["players"])
+    positions = {p["id"]: p["position"] for p in start["players"]}
+    moved, shot, deaths = set(), set(), Counter()
+    revived = set()
+    for _ in range(120):
+        state = game.step(2 * game.hz)
+        rules = state["rules"]
+        for player in state["players"]:
+            key = player["id"]
+            assert all(math.isfinite(x) for x in player["position"])
+            if math.dist(player["position"], positions[key]) > 2.:
+                moved.add(key)
+            if player["magazine"] < player["capacity"]:
+                shot.add(key)
+            deaths[key] = rules["players"][str(key)]["deaths"]
+            if deaths[key] and player["health"] > 0:
+                revived.add(key)
+        if rules["phase"] == "Finished":
+            break
+    assert len(moved) >= 6 and len(shot) >= 3 and revived, (moved, shot, revived)
+    assert rules["phase"] == "Finished" and max(rules["scores"]) >= 8, rules["scores"]
+    assert sum(deaths.values()) >= 8 and rules["winner"] is not None
+    return {"ticks": state["tick"], "shooters": len(shot), "movers": len(moved),
+            "respawned": len(revived), "deaths": sum(deaths.values()), "scores": rules["scores"]}
