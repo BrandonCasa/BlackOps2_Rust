@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from native_model_inputs import export_collision
+from native_model_inputs import collision_triangles, export_collision
 from mp_props import export, placements, visible_surfaces
 from verify_mp_map import check_collision, check_owners
 
@@ -49,6 +49,14 @@ class MoverCollision(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(AssertionError, "exceed their native bounds"):
                 export_collision({"collSurfs": [part]}, Path(tmp), "door", ["base", "door"])
+
+    def test_mover_plane_reconstruction_preserves_hundredth_inch_tolerance(self):
+        part = surface()
+        part["maxs"][0] = 6.991
+        self.assertEqual(len(list(collision_triangles(part))), 1)
+        part["maxs"][0] = 6.989
+        with self.assertRaisesRegex(AssertionError, "exceed their native bounds"):
+            list(collision_triangles(part))
 
 
 class MultiplayerProps(unittest.TestCase):
