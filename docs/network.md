@@ -2,6 +2,37 @@
 
 Use the same game build and exported map on every machine. The host runs the simulation and assigns player slots. Joining clients send controls and receive game state. No client downloads a map, executable or shader from the host.
 
+## Prepare the game
+
+Run PowerShell 7 in the checkout root after [setup](../README.md#setup). Build the standalone executable with `cargo build --locked --release --bin origins`. Use your installed game files for the export. Add `-GameDir` to the export command for a custom Steam library.
+
+| Machine | Export command |
+| --- | --- |
+| Multiplayer client or graphical host | `./tools/export_assets.ps1 -Map mp` |
+| Dedicated multiplayer server | `./tools/export_assets.ps1 -Map mp -GameplayOnly` |
+| Zombies host or client | `./tools/export_assets.ps1 -Map origins` |
+
+`mp` requests every multiplayer zone, including DLC. Replace it with an installed zone such as `mp_raid` to limit the export. The gameplay-only MP path prepares match data and collision without client graphics. Zombies needs a full level export first. For other Zombies levels, select `tranzit`, `dierise` or `buried`.
+
+## Host and join
+
+Run one host command per port. These examples start unlisted servers, accessible by direct address.
+
+```powershell
+.\target\release\origins.exe --dedicated mp --map mp_raid --mode tdm --bots 4 --capacity 12 --bind 0.0.0.0:49760
+.\target\release\origins.exe --dedicated zombies --map origins --capacity 4 --bind 0.0.0.0:49761
+```
+
+Use `--host` in place of `--dedicated mp` or `--dedicated zombies` to play on the host machine. To advertise in the LAN browser, add `--public` and use the default port 49760. A second server on a different port requires a direct address.
+
+Join from the game menu or use the command below with the host's LAN IP and chosen port. The client selects the host's game and map automatically.
+
+```powershell
+.\target\release\origins.exe --join 192.168.1.10:49761 --name Sam
+```
+
+To lock a match, run `$env:ORIGINS_MATCH_PASSWORD = Read-Host 'Match password' -MaskInput` before launching the host and each command-line client. Clear the temporary value afterwards with `Remove-Item Env:\ORIGINS_MATCH_PASSWORD`. Menu clients can enter the password when joining.
+
 ## Host visibility
 
 - For local testing, bind to `127.0.0.1`. Other computers cannot join a loopback listener.
@@ -18,3 +49,10 @@ Keep the game on trusted networks. The password check uses a per-connection rand
 ## Verification
 
 Run `cargo test --locked --lib multiplayer::network` to test discovery, joining, slot ownership, password and capacity checks, client input, state replication and disconnect handling over loopback. These tests exercise the transport independently of game rendering and map exports.
+
+For the BRP network scenarios, export `mp_nuketown_2020` with at least the gameplay-only option, then run the following commands. The runner launches independent server and client processes on loopback.
+
+```powershell
+cargo build --locked --features dev-tools --bin origins
+python tools/mp_validator/runner.py --suite network
+```
