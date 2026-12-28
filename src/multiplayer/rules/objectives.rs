@@ -53,6 +53,8 @@ pub struct Objective {
     pub(super) source: Option<u32>,
     #[serde(skip)]
     held: u32,
+    #[serde(skip)]
+    stops_clock: bool,
 }
 
 impl Objective {
@@ -73,6 +75,7 @@ impl Objective {
         self.actor = None;
         self.capturing = None;
         self.held = 0;
+        self.stops_clock = false;
         self.progress = 0.0;
     }
 

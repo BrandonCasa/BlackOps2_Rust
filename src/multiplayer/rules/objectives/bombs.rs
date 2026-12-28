@@ -25,6 +25,7 @@ impl MatchRules {
     }
 
     pub(super) fn bombs(&mut self, present: &[Presence]) {
+        const USE_TICKS: u32 = 5 * HZ;
         let search = self.mode == Mode::SearchAndDestroy;
         let attacking = self.attacking_team();
         let carrier = if search {
@@ -32,7 +33,8 @@ impl MatchRules {
         } else {
             None
         };
-        let planted = search && self.planted();
+        let planted = self.planted();
+        let mut pause_clock = !search && planted;
         for index in 0..self.bomb_count().min(self.objectives.len()) {
             let site = &mut self.objectives[index];
             if site.state == ObjectiveState::Destroyed {
@@ -64,7 +66,7 @@ impl MatchRules {
                     }
                     continue;
                 }
-            } else if planted {
+            } else if search && planted {
                 continue;
             }
             let user = occupant(site, &self.players, present, |p, player| {
@@ -85,8 +87,12 @@ impl MatchRules {
             if site.actor != Some(p.id) {
                 site.reset_progress();
                 site.actor = Some(p.id);
+                site.stops_clock = !search
+                    && !armed
+                    && self.clock.limit.saturating_sub(self.round_ticks) < USE_TICKS;
             }
-            if !site.advance(player.team, 1, 5 * HZ) {
+            pause_clock |= site.stops_clock;
+            if !site.advance(player.team, 1, USE_TICKS) {
                 continue;
             }
             site.reset_progress();
@@ -108,12 +114,17 @@ impl MatchRules {
                 site.state = ObjectiveState::Planted;
                 site.ticks = 45 * HZ;
                 if search {
+                    self.clock.limit = self.round_ticks + site.ticks;
                     let bomb = &mut self.objectives[2];
                     bomb.carrier = None;
                     bomb.state = ObjectiveState::Locked;
                     return;
                 }
             }
+        }
+        // Demolition suspends regulation time once, even with two active fuses.
+        if pause_clock && self.clock.limit != 0 {
+            self.clock.limit += 1;
         }
     }
 

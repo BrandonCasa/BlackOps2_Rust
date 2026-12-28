@@ -166,7 +166,7 @@ impl MatchRules {
     }
 
     pub fn fire(&mut self, id: u32) -> bool {
-        if self.phase != Phase::Playing {
+        if self.phase != Phase::Playing || !self.clock.started {
             return false;
         }
         let Some(player) = self.players.get_mut(&id).filter(|player| player.alive) else {

@@ -204,6 +204,47 @@ fn flags_without_a_round_cap_end_on_the_configured_score() {
 }
 
 #[test]
+fn search_replaces_the_round_clock_with_the_live_fuse() {
+    let mut game = arena(Mode::SearchAndDestroy);
+    game.tick(110., &[here(0, -10.)]);
+    game.tick(5., &[here(0, 0.)]);
+    assert_eq!(game.remaining, 45.);
+    game.tick(44., &[]);
+    assert_eq!(game.remaining, 1.);
+    assert_eq!(game.phase, Phase::Playing);
+    game.tick(1., &[]);
+    assert_eq!(game.scores[0], 1);
+}
+
+#[test]
+fn demolition_pauses_the_clock_for_a_last_second_plant_and_through_defusal() {
+    let mut game = arena(Mode::Demolition);
+    game.tick(149., &[]);
+    game.tick(2., &[here(0, 0.)]);
+    assert_eq!(game.remaining, 1.);
+    game.tick(0.5, &[]);
+    assert_eq!(game.remaining, 0.5);
+    game.tick(5., &[here(0, 0.)]);
+    assert!(game.planted());
+    game.tick(5., &[here(1, 0.)]);
+    assert!(!game.planted());
+    assert_eq!(game.remaining, 0.5);
+    game.tick(0.5, &[]);
+    assert_eq!(game.scores[1], 1);
+}
+
+#[test]
+fn chamber_preserves_the_starting_bullet_until_a_second_player_joins() {
+    let mut game = MatchRules::new(Mode::OneInTheChamber, &[]);
+    assert!(game.join(0, 0));
+    assert!(!game.fire(0));
+    assert_eq!(game.player(0).unwrap().bullets, 1);
+    assert!(game.join(1, 0));
+    assert!(game.fire(0));
+    assert_eq!(game.player(0).unwrap().bullets, 0);
+}
+
+#[test]
 fn free_for_all_counts_kills_and_hardcore_delays_respawns() {
     let mut game = arena(Mode::FreeForAll);
     game.settings.score_limit = 2;
@@ -389,7 +430,7 @@ fn demolition_adds_time_after_one_blast_and_plays_a_neutral_tiebreaker() {
     let mut game = arena(Mode::Demolition);
     game.tick(5., &[here(0, 0.)]);
     game.tick(45., &[]);
-    assert_eq!(game.remaining, 220.);
+    assert_eq!(game.remaining, 265.);
     assert_eq!(
         game.drain_blasts().collect::<Vec<_>>(),
         vec![(Vec3::ZERO, Some(0))]

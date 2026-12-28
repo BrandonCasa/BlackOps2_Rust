@@ -116,22 +116,24 @@ class Match:
         self.place(victim, [8., -0.60, 4. - distance])
         self.place(attacker, [8., -0.60, 4.])
         pitch = -math.atan2(0.38, distance)
-        aiming = action == "fire"
-        self.game.control(attacker, pitch=pitch, ads=aiming)
+        firing = action == "fire"
+        # ADS is the left trigger on dual weapons. Keep both hands idle while aligning.
+        ads = firing and self.player(attacker)["left_magazine"] is None
+        self.game.control(attacker, pitch=pitch, ads=ads)
         self.step(0.7)
-        for _ in range(10 if aiming else 2):
+        for _ in range(10 if firing else 2):
             if self.stats(victim)["deaths"] > deaths:
                 break
             assert self.player(attacker)["health"], f"Self damage from {weapon}"
-            if aiming and not self.player(attacker)["magazine"]:
+            if firing and not self.player(attacker)["magazine"]:
                 self.game.control(attacker, reload=True)
                 self.step(0.1)
-                self.game.control(attacker, pitch=pitch, ads=True)
+                self.game.control(attacker, pitch=pitch, ads=ads)
                 self.step(3.)
-            self.game.control(attacker, pitch=pitch, ads=aiming, **{action: True})
+            self.game.control(attacker, pitch=pitch, ads=ads, **{action: True})
             self.step(0.2)
-            self.game.control(attacker, pitch=pitch, ads=aiming)
-            self.step(1.5 if rocket or action == "lethal" else 0.55 if not aiming else 0.12)
+            self.game.control(attacker, pitch=pitch, ads=ads and self.player(attacker)["weapon"] == weapon)
+            self.step(1.5 if rocket or action == "lethal" else 0.12 if firing else 0.55)
         self.game.control(attacker)
         assert self.stats(victim)["deaths"] == deaths + 1, (
             action, weapon, self.player(attacker), self.player(victim))
@@ -313,6 +315,7 @@ def search(m):
             m.game.control(carrier, interact=True)
         m.step(5.2)
         assert m.objectives[0]["state"] == "Planted"
+        assert 44. < m.rules["remaining"] <= 45., "Clock must show the bomb fuse"
         m.park()
         if attempt == 0:
             m.place(m.b, [22.5, -0.5, -14.5], interact=True)
@@ -323,7 +326,7 @@ def search(m):
                 if m.player(attacker)["team"] == m.team:
                     m.duel(m.b, attacker)
             assert m.rules["phase"] == "Playing", "The planted bomb is still live"
-            m.step(m.objectives[0]["ticks"] / 20 + 0.1)
+            m.step(m.rules["remaining"] + 0.1)
         assert m.rules["scores"][1 - attempt] == 1
         m.next_round()
     for _ in range(m.rules["settings"]["score_limit"] - 1):
@@ -341,7 +344,9 @@ def demolition(m):
     assert m.objectives[0]["state"] == "Planted"
     m.park()
     before = m.rules["remaining"]
-    m.step(45.)
+    m.step(10.)
+    assert m.rules["remaining"] == before, "The planted bomb pauses the round clock"
+    m.step(35.)
     assert m.objectives[0]["state"] == "Destroyed"
     assert m.rules["remaining"] > before
     m.place(m.a, [22.5, -0.5, -14.5], interact=True)
