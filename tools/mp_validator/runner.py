@@ -254,8 +254,9 @@ def main():
                                                  test_bot_sightlines))
             check("streaks", lambda: local("streaks", dedicated(DEFAULT_MAP, "tdm")
                                           + ["--time-limit", "1800", "--score-limit", "500"], test_streaks))
-            check("bots", lambda: local("bots", dedicated(DEFAULT_MAP, "tdm", bots=8)
-                                       + ["--time-limit", "240", "--score-limit", "8"], test_bots))
+            for name, mode in (("bots", "tdm"), ("bot_tags", "conf")):
+                check(name, lambda: local(name, dedicated(DEFAULT_MAP, mode, bots=8)
+                                          + ["--time-limit", "240", "--score-limit", "8"], test_bots))
         elif suite == "arsenal":
             from arsenal import validate
             check(suite, lambda: local(suite, dedicated(DEFAULT_MAP, "tdm")

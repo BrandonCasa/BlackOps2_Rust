@@ -490,5 +490,13 @@ def test_bots(game):
     assert len(moved) >= 6 and len(shot) >= 3 and revived, (moved, shot, revived)
     assert rules["phase"] == "Finished" and max(rules["scores"]) >= 8, rules["scores"]
     assert sum(deaths.values()) >= 8 and rules["winner"] is not None
-    return {"ticks": state["tick"], "shooters": len(shot), "movers": len(moved),
-            "respawned": len(revived), "deaths": sum(deaths.values()), "scores": rules["scores"]}
+    result = {"ticks": state["tick"], "shooters": len(shot), "movers": len(moved),
+              "respawned": len(revived), "deaths": sum(deaths.values()), "scores": rules["scores"]}
+    if rules["mode"] == "conf":
+        stats = rules["players"].values()
+        confirmed = sum(player["captures"] for player in stats)
+        denied = sum(player["defends"] for player in stats)
+        assert confirmed == sum(rules["scores"])
+        assert confirmed + denied <= sum(deaths.values())
+        result.update(confirmed=confirmed, denied=denied)
+    return result
