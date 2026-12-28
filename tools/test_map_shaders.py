@@ -25,6 +25,17 @@ class ShaderInputs(unittest.TestCase):
         with self.assertRaises(KeyError):
             vertex.operand("cb0[120]")
 
+    def test_ocean_uses_separate_wave_controls_and_scene_time(self):
+        vertex = self.inputs()
+        vertex.water_controls()
+        for i in range(120, 124):
+            self.assertIn("6.28318531", vertex.operand(f"cb0[{i}]"))
+        self.assertIn("scene.game_time.w", vertex.operand("cb0[124].w"))
+        self.assertEqual(vertex.operand("cb0[125]"), "vec4<f32>(0.0)")
+        self.assertEqual(vertex.operand("cb0[126]"), "vec4<f32>(0.0)")
+        with self.assertRaises(KeyError):
+            vertex.operand("cb0[127]")
+
     @staticmethod
     def reflection(dest, source, scale, camera):
         pixel = object.__new__(MapPort)

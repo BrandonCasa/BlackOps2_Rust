@@ -125,6 +125,18 @@ class MapPort(dxbc.Port):
         self.primary_visibility = None
         self.directional_uv = None
 
+    def water_controls(self):
+        # Ocean vertex programs reuse postFxControl0..6 for four Gerstner
+        # components. MP r_waterWave defaults use unit wavelengths/speeds,
+        # zero angles, phases, amplitudes and steepness. The authored normal
+        # and foam layers continue to scroll independently via gameTime.
+        self.code_constants.update({
+            **{i: "vec4<f32>(6.28318531, 0.0, 1.0, 0.0)" for i in range(120, 124)},
+            124: f"vec4<f32>({self.scene}.game_time.w * 6.28318531)",
+            125: "vec4<f32>(0.0)",
+            126: "vec4<f32>(0.0)",
+        })
+
     def trace_inputs(self, dest):
         """Track the source pixel shader's linear diffuse, mapped normal and emitted light."""
         opcode, args = self.instruction
@@ -361,6 +373,8 @@ def texture_bindings(ps, technique, layout):
 def module(family, records, technique, model, header):
     constants = {}
     vs, ps = (MapPort(stage, records[stage], technique, model, constants) for stage in ("vs", "ps"))
+    if "_cod7water" in family:
+        vs.water_controls()
     fields, layout = vertex_fields(vs, family)
     layout.update(probe=False, lighting=False, depth=False)
     textures_header, textures = texture_bindings(ps, technique, layout)
