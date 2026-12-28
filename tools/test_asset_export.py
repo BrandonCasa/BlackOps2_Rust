@@ -144,6 +144,14 @@ class EntryPoint(unittest.TestCase):
         self.assertEqual(result.stderr.count("mp_carrier.ff"), 1, result.stderr)
         self.assertFalse((self.root / "target").exists())
 
+    def test_single_client_map_requires_carrier_and_english_arsenal_inputs(self):
+        result = self.invoke("-Map", "mp_nuketown_2020")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("zone/all/mp_carrier.ff", result.stderr)
+        for zone in ("code_post_gfx_mp", "common_mp", "patch_mp", "ui_mp", "patch_ui_mp"):
+            self.assertIn(f"zone/english/en_{zone}.ff", result.stderr)
+        self.assertFalse((self.root / "target").exists())
+
     def test_dedicated_selection_needs_only_server_zones(self):
         result = self.invoke("-Map", "mp_raid,mp_takeoff", "-GameplayOnly")
         self.assertNotEqual(result.returncode, 0)

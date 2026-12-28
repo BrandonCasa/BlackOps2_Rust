@@ -69,6 +69,9 @@ if ($multiplayer) {
     $required += @($mpShared | ForEach-Object { "zone/all/$_.ff" })
     if (!$GameplayOnly) {
         $required += 'zone/all/ui_mp.ff', 'zone/all/patch_ui_mp.ff', 'zone/all/mp.ipak', 'zone/all/patch_mp.ipak'
+        if ('mp_carrier' -notin $multiplayer.id) { $required += 'zone/all/mp_carrier.ff' }
+        $required += 'zone/english/en_code_post_gfx_mp.ff', 'zone/english/en_common_mp.ff',
+            'zone/english/en_patch_mp.ff', 'zone/english/en_ui_mp.ff', 'zone/english/en_patch_ui_mp.ff'
     }
     foreach ($entry in $multiplayer) {
         $required += "zone/all/$($entry.id).ff"

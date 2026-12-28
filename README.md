@@ -60,6 +60,8 @@ Run the same command again after cleaning `target`. Game files stay local.
 
 Use your local English multiplayer installation with the same exporter.
 Choose an installed zone such as `mp_nuketown_2020` or select `mp` for the full set, including DLC.
+Even a single client map uses Carrier (`zone/all/mp_carrier.ff`) for shared objective models
+and the English multiplayer localization files in `zone/english` for the arsenal.
 A dedicated server can use `-GameplayOnly` to prepare collision and match data.
 
 ```powershell
