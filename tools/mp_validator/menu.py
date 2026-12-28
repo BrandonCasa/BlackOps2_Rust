@@ -20,9 +20,9 @@ SECRET = "validator-private"
 
 
 class Menu:
-    def __init__(self, game):
+    def __init__(self, game, page="Main Menu"):
         self.game = game
-        self.state = game.wait(lambda s: (s.get("menu") or {}).get("page") == "Main Menu")
+        self.state = game.wait(lambda s: (s.get("menu") or {}).get("page") == page)
         self.images = os.getenv("ORIGINS_MP_MENU_IMAGES") == "1"
 
     @property
@@ -361,3 +361,31 @@ def test_menu(game):
     profile = json.loads(saves[0].read_text(encoding="utf-8"))
     assert profile["selected"] == 1 and profile["name"] == "BRP Test"
     assert SECRET not in json.dumps(profile)
+
+
+def test_match_menu(game):
+    """Inspect the live match overlay and resume without terminating the match."""
+    menu = Menu(game, "Playing")
+    menu.send("back")
+    assert menu.ui["page"] == "Match Menu"
+    menu.capture("match-menu")
+    menu.choose("Choose Class")
+    assert menu.ui["page"] == "Create a Class"
+    menu.capture("match-choose-class")
+    previous = menu.ui["class"]
+    selected = (previous + 1) % len(menu.ui["rows"])
+    menu.choose(f"Custom {selected + 1}")
+    assert menu.ui["page"] == "Playing" and menu.ui["class"] == selected
+    menu.send("back")
+    menu.choose("Options")
+    menu.capture("match-options")
+    menu.choose("Controls")
+    menu.back("Options")
+    menu.back("Match Menu")
+    menu.choose("Leave Match")
+    menu.capture("match-leave")
+    menu.choose("Cancel")
+    assert menu.ui["page"] == "Match Menu" and menu.state["launch"] is None
+    menu.choose("Resume")
+    assert menu.ui["page"] == "Playing" and menu.state["launch"] is None
+    game.wait(lambda s: s["tick"] > menu.state["tick"] + 3)

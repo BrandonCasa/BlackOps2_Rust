@@ -261,9 +261,14 @@ def main():
             for zone in options.map or ["origins", "tranzit", "dierise", "buried"]:
                 check(f"survival-{zone}", lambda: test_survival(options.exe, options.log_dir, zone))
         elif suite == "render":
+            from menu import test_match_menu
+
             def capture(game):
                 game.wait(lambda s: s["tick"] > 120, timeout=120)
-                return str(game.screenshot("gameplay"))
+                image = game.screenshot("gameplay")
+                test_match_menu(game)
+                return str(image)
+
             for zone in options.map or [DEFAULT_MAP, "mp_raid"]:
                 check(f"render-{zone}", lambda: local(f"render-{zone}", ["--mp", "--map", zone], capture, False))
     print(f"{sum(row['passed'] for row in results.values())}/{len(results)} passed in {options.log_dir}")
