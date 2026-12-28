@@ -408,6 +408,10 @@ def module(family, records, technique, model, header):
         raise ValueError("Material exceeds native binding capacity")
     varyings = [i for i in vs.outputs if i != vs.output_builtin and f"input.v{i}" in pixel]
     primary = "unlit" not in family and (vs.primary_visibility is not None or "lightmapSamplerSecondary" in textures)
+    # Pool water reads the first two baked rows and computes fog per pixel.
+    # It never samples the third (directional visibility) row for a primary pass.
+    if "_cod7water" in family and ps.directional_uv is None and vs.primary_fog is None:
+        primary = False
     if ps.specular_textures and "reflectance" not in ps.captured:
         raise ValueError(f"Missing linear specular color in {family}")
     if primary and not (vs.primary_fog and "position" in vs.captured):

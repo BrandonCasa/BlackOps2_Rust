@@ -70,6 +70,11 @@ class ShaderInputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing primary light vertex or fog"):
             self.translate_without_vertex_fog("lit_sm_r0c0")
 
+    def test_two_row_pool_lightmap_preserves_its_own_fragment_fog(self):
+        source, _ = self.translate_without_vertex_fog("wpc_cod7water_pool")
+        self.assertIn("return native_output(o0);", source)
+        self.assertNotIn("primary_vertex", source)
+
     @staticmethod
     def reflection(dest, source, scale, camera):
         pixel = object.__new__(MapPort)
