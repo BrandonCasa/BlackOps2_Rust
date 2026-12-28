@@ -199,7 +199,10 @@ impl Options {
                 "--host" => host = true,
                 "--public" => public = true,
                 "--map" => map = Some(value()?),
-                "--mode" => config.mode = Mode::parse(&value()?).ok_or("Unknown match mode")?,
+                "--mode" => {
+                    match_selected = true;
+                    config.mode = Mode::parse(&value()?).ok_or("Unknown match mode")?;
+                }
                 "--bots" => bots = Some(value()?.parse::<u8>().map_err(|_| "Invalid bot count")?),
                 "--name" => config.name = value()?,
                 "--capacity" => {
@@ -241,8 +244,7 @@ impl Options {
             || headless
             || config.connect.is_some()
             || map.is_some()
-            || bots.is_some()
-            || config.mode != Mode::default();
+            || bots.is_some();
         if !is_match {
             return Ok(Self {
                 root,
@@ -610,5 +612,9 @@ mod tests {
         assert!(parse("--host --join 127.0.0.1:49760").is_err());
         assert!(parse("--host --capacity 6 --bots 6").is_err());
         assert!(parse("--public --mp").is_err());
+        assert!(matches!(
+            parse("--mode tdm").unwrap().selection,
+            Launch::Multiplayer(_)
+        ));
     }
 }

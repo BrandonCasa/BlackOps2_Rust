@@ -48,6 +48,8 @@ pub mod main_quest;
 pub mod maps;
 pub mod mines;
 pub mod movement;
+#[cfg(not(feature = "renzora"))]
+pub mod multiplayer;
 mod native_fx;
 pub mod navigation;
 pub mod origins;
