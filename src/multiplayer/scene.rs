@@ -4,7 +4,6 @@ use crate::{
     assets::{GameDefinition, SOURCE_UNIT_METERS, WorldAssets, WorldGraphics},
     environment::{EnvironmentDefinition, brushes::InitialBrushState, weather::Weather},
     input::settings,
-    presentation::camo::PackMaterials,
     rendering::{
         WorldRenderingPlugin,
         animated_models::{AnimatedModelInstance, AnimatedModelPlugin, NativePlacement},
@@ -93,7 +92,6 @@ fn load(
     .init_resource::<crate::cinematics::LoadingPlayback>()
     .init_resource::<SessionClock>()
     .init_resource::<SessionId>()
-    .init_resource::<PackMaterials>()
     .add_plugins(WorldRenderingPlugin)
     .add_systems(
         Update,

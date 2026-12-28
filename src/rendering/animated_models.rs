@@ -752,8 +752,7 @@ impl ViewmodelReadiness<'_, '_> {
 
 fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
     mut commands: Commands,
-    packed: Query<(), With<crate::presentation::camo::PackCamo>>,
-    camo: Res<crate::presentation::camo::PackMaterials>,
+    camo: Option<Res<crate::presentation::camo::PackMaterials>>,
     models: Res<Assets<AnimatedModel>>,
     changed_models: Query<(), AssetChanged<AnimatedModelInstance>>,
     probes: Option<Res<super::reflection::ReflectionWorld>>,
@@ -768,6 +767,7 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
             Ref<InheritedVisibility>,
             Option<&mut AnimatedDraws>,
             Option<&mut DynamicLightingOrigin>,
+            Has<crate::presentation::camo::PackCamo>,
         ),
         F,
     >,
@@ -785,8 +785,16 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
     };
     let source_frame = super::world::source_frame().inverse();
     let axes = Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
-    for (entity, instance, binding, root_transform, visibility, mut draws, lighting_origin) in
-        &mut instances
+    for (
+        entity,
+        instance,
+        binding,
+        root_transform,
+        visibility,
+        mut draws,
+        lighting_origin,
+        packed,
+    ) in &mut instances
     {
         if !EARLY && !visibility.get() {
             continue;
@@ -851,6 +859,10 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
                 previous = std::mem::take(&mut current.materials);
             }
         }
+        let pack = packed.then(|| {
+            camo.as_deref()
+                .expect("Pack-a-Punch materials for upgraded weapons")
+        });
         let source_probe = &probes.probes[probe];
         let probe_image = super::material::image(&server, &source_probe.reflection_image);
         let sh =
@@ -864,8 +876,8 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
             let (material, state) = draw_materials
                 .entry(surface.material_file.clone())
                 .or_insert_with(|| {
-                    let (material, state) = if packed.contains(entity) {
-                        camo.bind(&surface.material, source, &server, probe_image.clone())
+                    let (material, state) = if let Some(pack) = pack {
+                        pack.bind(&surface.material, source, &server, probe_image.clone())
                     } else {
                         source.model(&server, probe_image.clone())
                     }

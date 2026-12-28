@@ -2,24 +2,28 @@ use crate::rendering::{
     material::MaterialDefinition, native::NativeWorldState, native_model::NativeModelMaterial,
 };
 use bevy::prelude::*;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Component)]
 pub(crate) struct PackCamo;
 
 type Material = (NativeModelMaterial, NativeWorldState);
 
+const ORIGINS_BASE: &str = "mc/mtl_weapon_camo_3layer";
+const ORIGINS_ALT: &str = "mc/mtl_weapon_camo_zmb_dlc4_alt";
+
 #[derive(serde::Deserialize)]
 struct Binding {
     material: String,
-    constants: [f32;4],
+    constants: [f32; 4],
     normal: bool,
     specular: bool,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub(crate) struct PackMaterials {
-    materials: std::collections::HashMap<String, Material>,
-    overrides: std::collections::HashMap<String, Binding>,
+    materials: HashMap<String, Material>,
+    overrides: Option<HashMap<String, Binding>>,
 }
 
 pub(super) fn install(app: &mut App) {
@@ -32,24 +36,33 @@ fn load(
     map: Res<crate::maps::MapId>,
     server: Res<AssetServer>,
 ) {
-    let mut pack = PackMaterials { materials: default(), overrides: default() };
-    let names: std::collections::BTreeSet<_> = if *map == crate::maps::MapId::Origins {
-        ["mc/mtl_weapon_camo_3layer","mc/mtl_weapon_camo_zmb_dlc4_alt"].into_iter().map(str::to_owned).collect()
-    } else {
-        pack.overrides = crate::origins::read(&options.asset_root.join("pack_camos.json"));
-        pack.overrides.values().map(|binding|binding.material.clone()).collect()
+    let overrides: Option<HashMap<String, Binding>> = (*map != crate::maps::MapId::Origins)
+        .then(|| crate::origins::read(&options.asset_root.join("pack_camos.json")));
+    let names: BTreeSet<_> = match &overrides {
+        None => BTreeSet::from([ORIGINS_BASE, ORIGINS_ALT]),
+        Some(bindings) => bindings.values().map(|b| b.material.as_str()).collect(),
     };
+    let directory = options.asset_root.join("materials");
+    let mut materials = HashMap::with_capacity(names.len());
     for name in names {
-        let material = MaterialDefinition::read(&options.asset_root.join("materials").join(format!("{name}.json")))
+        let material = MaterialDefinition::read(&directory.join(format!("{name}.json")))
             .and_then(|definition| definition.model(&server, Handle::default()))
-            .unwrap_or_else(|error| panic!("{} Pack-a-Punch material {name}: {error}", map.title()));
-        pack.materials.insert(name, material);
+            .unwrap_or_else(|error| {
+                panic!("{} Pack-a-Punch material {name}: {error}", map.title())
+            });
+        materials.insert(name.to_owned(), material);
     }
-    commands.insert_resource(pack);
+    commands.insert_resource(PackMaterials {
+        materials,
+        overrides,
+    });
 }
 
 pub(crate) fn assets_ready(server: &AssetServer, materials: &PackMaterials) -> bool {
-    materials.materials.values().flat_map(|m|m.0.images())
+    materials
+        .materials
+        .values()
+        .flat_map(|m| m.0.images())
         .all(|image| image == &Handle::default() || server.is_loaded_with_dependencies(image.id()))
 }
 
@@ -61,16 +74,24 @@ impl PackMaterials {
         server: &AssetServer,
         probe: Handle<Image>,
     ) -> Result<(NativeModelMaterial, NativeWorldState), String> {
-        let (key,mut params,normal,specular) = if self.overrides.is_empty() {
-            let Some((alternate, params)) = parameters(name) else {return original.model(server, probe);};
-            let key = if alternate {"mc/mtl_weapon_camo_zmb_dlc4_alt"} else {"mc/mtl_weapon_camo_3layer"};
-            (key,params,true,alternate)
-        } else if let Some(binding)=self.overrides.get(name) {
-            (binding.material.as_str(),Vec4::from_array(binding.constants),binding.normal,binding.specular)
+        let (key, mut params, normal, specular) = if let Some(bindings) = &self.overrides {
+            let Some(binding) = bindings.get(name) else {
+                return original.model(server, probe);
+            };
+            (
+                binding.material.as_str(),
+                Vec4::from_array(binding.constants),
+                binding.normal,
+                binding.specular,
+            )
         } else {
-            return original.model(server, probe);
+            let Some((alternate, params)) = parameters(name) else {
+                return original.model(server, probe);
+            };
+            let key = if alternate { ORIGINS_ALT } else { ORIGINS_BASE };
+            (key, params, true, alternate)
         };
-        let (mut material, state)=self.materials[key].clone();
+        let (mut material, state) = self.materials[key].clone();
         let NativeModelMaterial::Camo3Layer {
             textures,
             weapon_normal_map,
