@@ -6,7 +6,28 @@ from pathlib import Path
 from unittest.mock import patch
 
 import track_map_shaders as tracking
-from map_shaders import materials
+from map_shaders import MapPort, materials
+
+
+class ShaderInputs(unittest.TestCase):
+    @staticmethod
+    def reflection(dest, source, scale, camera):
+        pixel = object.__new__(MapPort)
+        pixel.instruction = "mad", [source, scale, camera]
+        pixel.previous_rsq = None
+        pixel.has_probe = True
+        pixel.has_heat = False
+        pixel.color_channels = {}
+        pixel.lines = []
+        pixel.captured = set()
+        pixel.operand = lambda value: value
+        pixel.trace_inputs(dest)
+        return pixel.lines
+
+    def test_capture_normal_before_reflection_overwrites_register(self):
+        self.assertEqual(self.reflection("r4.xyz", "r4.xyzx", "-r1.wwww", "r2.xyzx"),
+                         ["    surface_normal = (r4.xyzx).xyz;"])
+        self.assertEqual(self.reflection("r4.xyz", "r4.xyzx", "r1.wwww", "r2.xyzx"), [])
 
 
 class ShaderCatalog(unittest.TestCase):
