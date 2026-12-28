@@ -1,17 +1,18 @@
+mod loading;
 mod radar;
 mod scoreboard;
 
 use super::{
     Menu, Page,
     lobby::clock,
-    view::{DARK, ORANGE, PALE, canvas, frame, icon, label, short},
+    view::{DARK, ORANGE, PALE, canvas, frame, icon, label, short, sprite},
 };
 use crate::{
     hud::native::rect,
     input::{Action, ControlSettings, menu::MenuFont},
     life::Vitality,
     multiplayer::{
-        LevelReady,
+        LevelReady, MatchConfig,
         arsenal::catalog,
         combat::{KillFeed, LocalPlayer, Soldier, health},
         rules::{MatchRules, Phase},
@@ -36,8 +37,49 @@ enum Readout {
     Reserve,
     Gear,
     Health,
+    RewardKey(usize),
     Reward(usize),
     Feed(usize),
+}
+
+#[derive(Component)]
+struct RewardIcon {
+    index: usize,
+    id: String,
+}
+
+#[derive(Component)]
+struct ChargeMeter(usize);
+
+fn reward_icon(server: &AssetServer, id: &str) -> ImageNode {
+    sprite(
+        server,
+        format!("multiplayer/arsenal/icons/{id}.png"),
+        Color::WHITE,
+    )
+}
+
+fn charge(score: u32, cost: u32, cycle: u32, ready: bool) -> (f32, u32) {
+    if ready {
+        (1., 0)
+    } else if cost == 0 {
+        (0., 0)
+    } else if score >= cost {
+        let cycle = cycle.max(cost);
+        let progress = (score - cost).min(cycle);
+        (progress as f32 / cycle as f32, cycle - progress)
+    } else {
+        (score as f32 / cost as f32, cost - score)
+    }
+}
+
+#[test]
+fn scorestreak_charge_stays_full_for_an_unspent_reward_after_death() {
+    assert_eq!(charge(100, 400, 800, false), (0.25, 300));
+    assert_eq!(charge(0, 400, 800, true), (1., 0));
+    assert_eq!(charge(0, 400, 800, false), (0., 400));
+    assert_eq!(charge(600, 400, 800, false), (0.25, 600));
+    assert_eq!(charge(0, 0, 0, false), (0., 0));
 }
 
 #[derive(Component)]
@@ -48,7 +90,8 @@ enum Feedback {
 }
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(Startup, (setup, radar::setup))
+    app.add_systems(Startup, (setup, radar::setup, loading::setup))
+        .add_systems(Update, loading::update)
         .add_systems(
             Update,
             (
@@ -70,6 +113,7 @@ pub(super) fn install(app: &mut App) {
 fn setup(
     mut commands: Commands,
     rules: Res<MatchRules>,
+    config: Res<MatchConfig>,
     server: Res<AssetServer>,
     face: Res<MenuFont>,
 ) {
@@ -125,9 +169,14 @@ fn setup(
                             Readout::Magazine,
                             42.,
                             Color::WHITE,
-                            rect(1009., 606., 105., 51.),
+                            rect(1040., 606., 82., 51.),
                         ),
-                        (Readout::Reserve, 24., MUTED, rect(1120., 621., 95., 33.)),
+                        (
+                            Readout::Reserve,
+                            25.,
+                            Color::WHITE,
+                            rect(1124., 620., 95., 33.),
+                        ),
                         (
                             Readout::Gear,
                             16.,
@@ -144,17 +193,38 @@ fn setup(
                         }
                     }
                     if !rules.mode.party() {
-                        for index in 0..3 {
-                            let y = 450. + index as f32 * 35.;
+                        for (index, id) in config.streaks.iter().enumerate() {
+                            let y = 385. + index as f32 * 59.;
                             p.spawn((
-                                rect(1006., y, 228., 30.),
+                                rect(1128., y, 106., 54.),
                                 BackgroundColor(Color::srgba(0.025, 0.055, 0.076, 0.73)),
                             ));
-                            p.spawn((rect(1231., y, 3., 30.), BackgroundColor(FRIEND)));
+                            p.spawn((
+                                RewardIcon {
+                                    index,
+                                    id: id.clone(),
+                                },
+                                reward_icon(&server, id),
+                                rect(1182., y + 2., 48., 48.),
+                            ));
+                            p.spawn((
+                                Readout::RewardKey(index),
+                                label(&face, "", 16., Color::WHITE),
+                                rect(1135., y + 6., 48., 20.),
+                            ));
                             p.spawn((
                                 Readout::Reward(index),
-                                label(&face, "", 16., Color::WHITE),
-                                rect(1018., y + 6., 215., 22.),
+                                label(&face, "", 15., MUTED),
+                                rect(1135., y + 28., 48., 20.),
+                            ));
+                            p.spawn((
+                                rect(1128., y + 51., 106., 3.),
+                                BackgroundColor(Color::srgba(0.65, 0.82, 0.91, 0.36)),
+                            ));
+                            p.spawn((
+                                ChargeMeter(index),
+                                rect(1128., y + 51., 0., 3.),
+                                BackgroundColor(FRIEND),
                             ));
                         }
                     }
@@ -210,6 +280,9 @@ fn readouts(
     feed: Res<KillFeed>,
     rules: Res<MatchRules>,
     menu: Res<Menu>,
+    server: Res<AssetServer>,
+    mut icons: Query<(&mut RewardIcon, &mut ImageNode)>,
+    mut meters: Query<(&ChargeMeter, &mut Node, &mut BackgroundColor)>,
     mut text: Query<(&Readout, &mut Text, &mut TextColor)>,
 ) {
     if menu.page != Page::Playing || rules.phase == Phase::Finished {
@@ -223,6 +296,34 @@ fn readouts(
     };
     let current = inventory.active();
     let definition = inventory.definition(&soldier.weapons);
+    let costs = standing.streaks.each_ref().map(|id| {
+        catalog()
+            .scorestreaks
+            .iter()
+            .find(|r| r.id == *id)
+            .map_or(0, |r| r.score)
+    });
+    let cycle = costs.into_iter().max().unwrap_or_default();
+    let charges =
+        [0usize, 1, 2].map(|i| charge(standing.streak, costs[i], cycle, standing.ready[i]));
+    for (mut icon, mut image) in &mut icons {
+        let id = &standing.streaks[icon.index];
+        if icon.id != *id && costs[icon.index] != 0 {
+            *image = reward_icon(&server, id);
+            icon.id.clone_from(id);
+        }
+    }
+    for (meter, mut node, mut background) in &mut meters {
+        let ready = standing.ready[meter.0];
+        let width = px(106. * charges[meter.0].0);
+        let color = if ready { ORANGE } else { FRIEND };
+        if node.width != width {
+            node.width = width;
+        }
+        if background.0 != color {
+            background.0 = color;
+        }
+    }
     let name = |id| {
         soldiers
             .iter()
@@ -266,7 +367,7 @@ fn readouts(
                     color = ORANGE;
                     "RELOADING".into()
                 } else {
-                    color = PALE;
+                    color = Color::WHITE;
                     definition
                         .map(|w| short(&w.name.to_uppercase(), 22))
                         .unwrap_or_default()
@@ -291,26 +392,18 @@ fn readouts(
                 color = if hp <= 25 { ENEMY } else { FRIEND };
                 format!("{hp} HP")
             }
-            Readout::Reward(index) => {
-                color = if standing.ready[index] { ORANGE } else { MUTED };
-                let reward = &standing.streaks[index];
-                let cost = catalog()
-                    .scorestreaks
-                    .iter()
-                    .find(|r| r.id == *reward)
-                    .map_or(0, |r| r.score);
-                let state = if standing.ready[index] {
-                    "READY".into()
-                } else {
-                    cost.saturating_sub(standing.streak).to_string()
-                };
+            Readout::RewardKey(index) => {
                 let button =
                     controls.label([Action::Mine, Action::Buildable, Action::Drone][index]);
-                format!(
-                    "[{}]  {}    {state}",
-                    short(&button, 4),
-                    short(&catalog().label(reward).to_uppercase(), 16)
-                )
+                format!("[{}]", short(&button, 4))
+            }
+            Readout::Reward(index) => {
+                color = if standing.ready[index] { ORANGE } else { MUTED };
+                if standing.ready[index] {
+                    "READY".into()
+                } else {
+                    charges[index].1.to_string()
+                }
             }
             Readout::Feed(index) => feed
                 .0

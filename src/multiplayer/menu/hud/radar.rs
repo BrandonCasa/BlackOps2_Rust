@@ -15,7 +15,7 @@ use crate::{
 use bevy::prelude::*;
 
 const START: Vec2 = Vec2::new(55., 46.);
-const EDGE: f32 = 160.;
+const EDGE: f32 = 148.;
 
 #[derive(Component)]
 pub(super) enum Marker {
