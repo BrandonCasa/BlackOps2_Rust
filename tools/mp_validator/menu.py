@@ -318,6 +318,7 @@ def private_matches(menu):
     menu.capture("private-host")
     private = menu.launch("Start Match", "multiplayer")["host"]
     assert private["capacity"] == capacity and not private["public"]
+    assert (private["map"], private["mode"], private["bots"]) == ("mp_nuketown_2020", "tdm", 6)
     menu.choose("Lobby")
     assert menu.value("Lobby") == "LAN"
     assert menu.launch("Start Match", "multiplayer")["host"]["public"]
@@ -339,7 +340,8 @@ def direct_connect(menu, zombies):
     menu.capture(f"{parent.lower()}-direct")
     join = menu.launch("Join Server", "zombies_join" if zombies else "multiplayer")
     if not zombies:
-        assert join["join"] and join["host"] is None
+        assert join["join"] and join["host"] is None and join["bots"] == 0
+        assert join["loadout"]["primary"]["weapon"] == "an94_mp"
     menu.edit("Server Address", "[::1]:18412")
     assert menu.value("Password") == "None"
     menu.edit("Password", SECRET)
