@@ -164,6 +164,7 @@ pub struct NativeWorldScene {
     pub sun_position: Vec4,
     pub sun_diffuse: Vec4,
     pub omni_lights: NativeOmniLights,
+    pub camera_origin: Vec3,
     pub texture_mip_scale: f32,
 }
 

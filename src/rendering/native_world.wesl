@@ -26,6 +26,7 @@ struct NativeWorldScene {
     sun_position: vec4<f32>,
     sun_diffuse: vec4<f32>,
     omni_lights: NativeOmniLights,
+    camera_origin: vec3<f32>,
     texture_mip_scale: f32,
 }
 

@@ -43,6 +43,19 @@ class ShaderInputs(unittest.TestCase):
         with self.assertRaises(KeyError):
             vertex.operand("cb0[120]")
 
+    def test_bar_lights_use_base_emission_without_cloud_override(self):
+        with patch("map_shaders.registers", return_value=[("cloudLayerControl0", 0, 544, 4)]):
+            self.assertEqual(self.inputs("ps").operand("cb0[136]"), "vec4<f32>(0.0)")
+        with self.assertRaises(KeyError):
+            self.inputs("ps").operand("cb0[136]")
+
+    def test_caustics_recover_world_space_from_camera_relative_positions(self):
+        for model, scene in ((False, "scene"), (True, "scene.world")):
+            self.assertEqual(
+                self.inputs(model=model).operand("cb0[117].xyzx"),
+                f"(vec4<f32>({scene}.camera_origin, 0.0)).xyzx",
+            )
+
     def test_ocean_uses_separate_wave_controls_and_scene_time(self):
         vertex = self.inputs()
         vertex.water_controls()
@@ -71,9 +84,10 @@ class ShaderInputs(unittest.TestCase):
             self.translate_without_vertex_fog("lit_sm_r0c0")
 
     def test_two_row_pool_lightmap_preserves_its_own_fragment_fog(self):
-        source, _ = self.translate_without_vertex_fog("wpc_cod7water_pool")
-        self.assertIn("return native_output(o0);", source)
-        self.assertNotIn("primary_vertex", source)
+        for family in ("wpc_cod7water_pool", "wpc_cod7debrisflow_canal"):
+            source, _ = self.translate_without_vertex_fog(family)
+            self.assertIn("return native_output(o0);", source)
+            self.assertNotIn("primary_vertex", source)
 
     def test_water_technique_selection_keeps_distinct_authored_passes(self):
         techset = '"unlit": pool;\n"lit":\n"lit dlight glight": pool_refract;'

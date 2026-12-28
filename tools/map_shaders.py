@@ -80,6 +80,7 @@ class MapPort(dxbc.Port):
             29: scene + ".sun_fog_dir", 30: scene + ".sun_fog_color",
             31: scene + ".sun_fog", 56: "scene.lighting_lookup_scale",
             58: "frame.z_near", 95: "scene.target_size",
+            117: f"vec4<f32>({scene}.camera_origin, 0.0)",
             **{i: f"{scene}.view_projection_rows[{i-36}]" for i in range(36, 40)},
             **{i: f"vec4<f32>({', '.join('1.0' if j == i - 144 else '0.0' for j in range(4))})"
                for i in range(144, 147)},
@@ -103,6 +104,10 @@ class MapPort(dxbc.Port):
         bindings = dict(re.findall(r"\b(\w+)\s*=\s*material\.(\w+);", technique))
         self.occlusion_amount = None
         for name, buffer, component, width in registers(self.text):
+            if buffer == 0 and name == "cloudLayerControl0":
+                # Plaza's bar lights interpolate between two authored emission
+                # levels. With no cloud-layer script override, keep the base.
+                self.code_constants[component // 4] = "vec4<f32>(0.0)"
             if buffer not in (1, 2):
                 continue
             key = buffer, component // 4
@@ -410,9 +415,10 @@ def module(family, records, technique, model, header):
         raise ValueError("Material exceeds native binding capacity")
     varyings = [i for i in vs.outputs if i != vs.output_builtin and f"input.v{i}" in pixel]
     primary = "unlit" not in family and (vs.primary_visibility is not None or "lightmapSamplerSecondary" in textures)
-    # Pool water reads the first two baked rows and computes fog per pixel.
-    # It never samples the third (directional visibility) row for a primary pass.
-    if "_cod7water" in family and ps.directional_uv is None and vs.primary_fog is None:
+    # Pools and canals read the first two baked rows and compute fog per pixel.
+    # They never sample the third (directional visibility) row for a primary pass.
+    water = family.startswith(("wpc_cod7water_", "wpc_cod7debrisflow_"))
+    if water and ps.directional_uv is None and vs.primary_fog is None:
         primary = False
     if ps.specular_textures and "reflectance" not in ps.captured:
         raise ValueError(f"Missing linear specular color in {family}")
