@@ -13,7 +13,7 @@ use crate::{
     movement::{MotionFeedback, SprintState},
     multiplayer::{
         MatchConfig,
-        arsenal::{Gun, Loadout},
+        arsenal::Loadout,
         network::{Client, Event, InputBuffer, MAX_NAME, MAX_PLAYERS, Server, valid_name},
         rules::{MatchRules, valid_streaks},
     },
@@ -332,19 +332,9 @@ impl Actor<'_> {
         soldier.status = self.status.clone();
         soldier.killer = self.killer;
         soldier.respawn = self.respawn;
-        if !soldier.weapons.iter().any(|w| w.id.0 == self.gun)
-            && let Some(def) = Gun::new(self.gun.trim_start_matches("weapon.")).definition()
-        {
-            soldier.weapons.push(def);
-        }
-        let Some(weapon) = soldier
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id.0 == self.gun)
-        else {
+        let Some(weapon) = soldier.replica_weapon(inventory, &self.gun) else {
             return;
         };
-        inventory.equip_from_menu(weapon);
         inventory.set_ammo(weapon, self.clip, self.other, self.reserve);
         let fired = inventory.sequence != self.playback.sequence
             && self.playback.signal == WeaponSignal::Fire;

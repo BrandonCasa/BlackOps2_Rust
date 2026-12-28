@@ -299,12 +299,7 @@ pub(super) fn activate(
             .bonus_weapon()
             .and_then(|name| Gun::new(name).definition())
         {
-            inventory.set_third_slot(true, &soldier.weapons);
-            inventory.equip_from_menu(&weapon);
-            inventory.fill_received(&weapon);
-            if !soldier.weapons.iter().any(|def| def.id == weapon.id) {
-                soldier.weapons.push(weapon);
-            }
+            soldier.equip_reward(&mut inventory, weapon);
         } else if streak == Streak::Emp {
             pulses.push(id);
         } else {

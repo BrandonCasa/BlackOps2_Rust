@@ -362,3 +362,58 @@ fn grenade_button_held_through_death_needs_a_fresh_press_on_respawn() {
     assert_eq!(world.get::<Soldier>(owner).unwrap().grenades, 1);
     assert!(!world.get::<super::Throw>(owner).unwrap().busy());
 }
+
+#[test]
+fn alternate_fire_and_scorestreak_snapshots_preserve_both_class_slots() {
+    let battle = Battle {
+        tuning: default(),
+        headless: true,
+        tick: 0,
+    };
+    for secondary in [None, Some(Gun::new("fiveseven_mp"))] {
+        let mut rifle = Gun::new("an94_mp");
+        rifle.attachments.push("gl".into());
+        let class = Loadout {
+            primary: Some(rifle),
+            secondary,
+            ..Loadout::empty()
+        };
+        let mut pawn = Pawn::new(
+            &battle,
+            0,
+            "Player".into(),
+            0,
+            Vec3::ZERO,
+            0.,
+            class.clone(),
+            false,
+        );
+        let soldier = &mut pawn.soldier;
+        let held = &mut pawn.inventory;
+        for (weapon, slot) in [
+            ("weapon.gl_an94_mp", 0),
+            ("weapon.minigun_mp", 2),
+            ("weapon.an94_mp", 0),
+            ("weapon.m32_mp", 2),
+            ("weapon.gl_an94_mp", 0),
+            ("weapon.an94_mp", 0),
+        ] {
+            soldier.replica_weapon(held, weapon).unwrap();
+            assert_eq!(held.active().unwrap().definition.0, weapon);
+            assert_eq!(held.active_slot(), slot);
+            assert_eq!(soldier.loadout, class);
+        }
+        let owned = |slot| {
+            held.owned()
+                .find(|(s, _)| *s == slot)
+                .map(|(_, w)| w.definition.0.as_str())
+        };
+        assert_eq!(owned(0), Some("weapon.an94_mp"));
+        assert_eq!(
+            owned(1),
+            class.secondary.as_ref().map(|_| "weapon.fiveseven_mp")
+        );
+        assert_eq!(owned(2), Some("weapon.m32_mp"));
+        assert!(soldier.replica_weapon(held, "weapon.missing").is_none());
+    }
+}

@@ -468,7 +468,10 @@ def test_streaks(game):
         group = rewards[start:start + 3]
         selection = group + rewards[:3 - len(group)]
         game.select_streaks(a, selection)
-        equip(m, kit(perks=("hardline", None, None)))
+        loadout = kit(perks=("hardline", None, None))
+        if "minigun" in group:
+            loadout["secondary"] = None
+        equip(m, loadout)
         assert m.stats(a)["streaks"] == selection
         for _ in range(20):
             if all(m.stats(a)["ready"][:len(group)]):
@@ -491,7 +494,7 @@ def test_streaks(game):
             elif name == "emp":
                 assert m.player(b)["status"]["emp"] > 0.
             elif name in ("minigun", "m32"):
-                assert player["weapon"] == name + "_mp", player
+                assert player["weapon"] == name + "_mp" and player["slot"] == 2, player
             elif name in ("rcbomb", "remote_missile", "qrdrone", "remote_mortar", "helicopter_player_gunner"):
                 assert player["status"]["remote"], (name, player)
                 command(m, a, .36, movement=[0., 1.])

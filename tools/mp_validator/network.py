@@ -64,6 +64,8 @@ def _walk(server, client, slot):
 
 
 def _combat(server, attacker, victim, a, b):
+    from arsenal import gun, loadout
+
     roster = server.wait(lambda s: s["server"]["players"] == 2
                          and all(_player(s, i) and _player(s, i)["health"] > 0 for i in (a, b)))
     team = _player(roster, a)["team"]
@@ -71,6 +73,9 @@ def _combat(server, attacker, victim, a, b):
     for peer in (attacker, victim):
         peer.wait(lambda s: s["rules"]["match_id"] == roster["rules"]["match_id"]
                   and all(_player(s, i) for i in (a, b)))
+    # An empty secondary slot exposes clients that put the launcher
+    # in its own slot while still displaying the right model.
+    server.select_class(b, loadout(gun("an94_mp", "gl")))
     origin, target, yaw = _walk(server, attacker, a)
     attacker.control(a, yaw=yaw)
     try:
@@ -92,8 +97,27 @@ def _combat(server, attacker, victim, a, b):
         victim.wait(scored)
     finally:
         attacker.release(a)
-    server.wait(lambda s: _player(s, b)["health"] > 0)
-    victim.wait(lambda s: _player(s, b)["health"] > 0)
+
+    def ready(state, weapon):
+        player = _player(state, b)
+        return player["health"] > 0 and player["weapon"] == weapon and player["action"] == "Ready"
+
+    server.wait(lambda s: ready(s, "an94_mp"))
+    try:
+        for weapon in ("gl_an94_mp", "an94_mp"):
+            victim.control(b, alternate=True)
+            host = server.wait(lambda s: _player(s, b)["weapon"] == weapon)
+            victim.control(b)
+            current = _player(host, b)
+            assert current["slot"] == 0
+            for peer in (victim, attacker):
+                snapshot = peer.wait(lambda s: _player(s, b)["weapon"] == weapon)
+                seen = _player(snapshot, b)
+                assert (seen["slot"], seen["magazine"], seen["reserve"]) == (
+                    0, current["magazine"], current["reserve"]), (current, seen)
+            server.wait(lambda s: ready(s, weapon))
+    finally:
+        victim.release(b)
 
 
 def _join(address, name):
@@ -179,7 +203,7 @@ def test_network(start_game, log_dir: Path):
     finished = test_finished_admission(start_game, log_dir)
     return {"clients": 2, "melee_kills": 1, "slot_reused": b, "private_join": True,
             "full_rejected": True, "password_rejected": True, "server_stop_detected": True,
-            "bot_replaced": True, "finished_match": finished}
+            "bot_replaced": True, "alternate_replicated": True, "finished_match": finished}
 
 
 def test_bot_replacement(start_game, log_dir: Path):

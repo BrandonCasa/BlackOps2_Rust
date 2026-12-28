@@ -1,5 +1,5 @@
 use super::{
-    Battle, CommandsForTick, Control, KillFeed, LocalPlayer, Soldier,
+    Battle, CommandsForTick, Control, KillFeed, LocalPlayer, Soldier, WeaponDefinition,
     bots::Bot,
     damage::Wounds,
     equipment::{Device, Item, Projectile, Throw},
@@ -248,8 +248,43 @@ impl Pawn {
     }
 }
 
+fn is_reward(id: &str) -> bool {
+    matches!(id, "weapon.m32_mp" | "weapon.minigun_mp")
+}
+
 impl Soldier {
-    fn class_weapons(&self) -> Vec<crate::origins::WeaponDefinition> {
+    pub(super) fn equip_reward(
+        &mut self,
+        inventory: &mut WeaponInventory,
+        weapon: WeaponDefinition,
+    ) {
+        inventory.equip_reward(&weapon);
+        self.weapons.retain(|w| !is_reward(&w.id.0));
+        self.weapons.push(weapon);
+    }
+
+    pub(super) fn replica_weapon(
+        &mut self,
+        inventory: &mut WeaponInventory,
+        id: &str,
+    ) -> Option<&WeaponDefinition> {
+        if let Some(index) = self.weapons.iter().position(|w| w.id.0 == id) {
+            let weapon = &self.weapons[index];
+            inventory.equip_replica(weapon, &self.weapons);
+            return Some(weapon);
+        }
+        // Only handheld scorestreaks can appear outside the replicated class.
+        if !is_reward(id) {
+            return None;
+        }
+        self.equip_reward(
+            inventory,
+            Gun::new(id.strip_prefix("weapon.")?).definition()?,
+        );
+        self.weapons.last()
+    }
+
+    fn class_weapons(&self) -> Vec<WeaponDefinition> {
         let mut weapons = self.loadout.definitions();
         if self.loadout.has_perk("fast_hands") {
             for weapon in &mut weapons {
@@ -281,10 +316,8 @@ impl Soldier {
         }
         let mut weapons = self.class_weapons();
         for weapon in self.weapons.drain(..) {
-            if matches!(
-                weapon.id.0.as_str(),
-                "weapon.knife_held_mp" | "weapon.m32_mp" | "weapon.minigun_mp"
-            ) && !weapons.iter().any(|other| other.id == weapon.id)
+            if (weapon.id.0 == "weapon.knife_held_mp" || is_reward(&weapon.id.0))
+                && !weapons.iter().any(|other| other.id == weapon.id)
             {
                 weapons.push(weapon);
             }

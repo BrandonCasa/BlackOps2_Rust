@@ -1923,6 +1923,41 @@ impl WeaponInventory {
         self.equip_new(definition);
         Ok(slot)
     }
+    // Rewards never occupy a free class slot or displace a class weapon.
+    pub(crate) fn equip_reward(&mut self, weapon: &WeaponDefinition) {
+        self.restore_staff_mode();
+        self.capacity = self.capacity.max(3);
+        self.grant_ammo(weapon);
+        self.slots[2] = Some(OwnedWeapon::new(weapon));
+        self.active = 2;
+        self.equip_new(weapon);
+        self.fill_received(weapon);
+    }
+
+    pub(crate) fn equip_replica(
+        &mut self,
+        weapon: &WeaponDefinition,
+        definitions: &[WeaponDefinition],
+    ) {
+        if self
+            .active()
+            .is_some_and(|active| active.definition == weapon.id)
+        {
+            return;
+        }
+        // Keep the parent's slot and ammunition even if the first snapshot
+        // for this player arrives while an underbarrel weapon is selected.
+        if let Some(parent) = definitions
+            .iter()
+            .find(|def| def.mechanics.alternate.as_ref() == Some(&weapon.id))
+        {
+            self.equip_from_menu(parent);
+            self.equip_alternate(definitions);
+        } else {
+            self.equip_from_menu(weapon);
+        }
+    }
+
     pub(crate) fn equip_from_menu(&mut self, weapon: &WeaponDefinition) {
         if self
             .active()
