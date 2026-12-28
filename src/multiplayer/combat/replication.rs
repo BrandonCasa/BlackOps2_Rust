@@ -14,16 +14,16 @@ use crate::{
     multiplayer::{
         MatchConfig,
         arsenal::{Gun, Loadout},
-        network::{Client, Event, MAX_NAME, MAX_PLAYERS, Server},
+        network::{Client, Event, InputBuffer, MAX_NAME, MAX_PLAYERS, Server},
         rules::{MatchRules, valid_streaks},
     },
     player::{Player, PreviousEye},
-    weapons::{WeaponAction, WeaponInventory, WeaponSignal},
+    weapons::{WeaponInventory, WeaponPlayback, WeaponSignal},
 };
 use avian3d::prelude::ColliderDisabled;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::borrow::Cow;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,8 +38,7 @@ pub(super) struct Peer {
     pub name: String,
     pub initial: Option<Selection>,
     pub entity: Option<Entity>,
-    queue: VecDeque<Control>,
-    silent: f32,
+    queue: InputBuffer<Control>,
 }
 
 #[derive(Resource, Default)]
@@ -99,12 +98,7 @@ pub(super) fn receive_commands(
                     continue;
                 };
                 if let Some(control) = value.control.and_then(Control::normalized) {
-                    // TCP preserves tap/release order. Bound queued work if a
-                    // stalled connection delivers several simulation ticks at once.
-                    if peer.queue.len() == 4 {
-                        peer.queue.pop_front();
-                    }
-                    peer.queue.push_back(control);
+                    peer.queue.push(control);
                 }
                 if let Some(choice) = value.selection
                     && choice.loadout.validate().is_ok()
@@ -127,31 +121,29 @@ pub(super) fn receive_commands(
         let Ok((mut input, _)) = actors.get_mut(entity) else {
             continue;
         };
-        peer.silent += time.delta_secs();
-        if let Some(control) = peer.queue.pop_front() {
+        if let Some(control) = peer.queue.sample(time.delta_secs()) {
             input.current = control;
-            peer.silent = 0.;
-        } else if peer.silent > 0.25 {
+        } else if peer.queue.stale() {
             input.current = Control::looking(input.current.yaw, input.current.pitch);
         }
     }
 }
 
 #[derive(Serialize, Deserialize)]
-struct Frame {
+struct Frame<'a> {
     tick: u64,
-    rules: MatchRules,
-    feed: KillFeed,
-    players: Vec<Actor>,
+    rules: Cow<'a, MatchRules>,
+    feed: Cow<'a, KillFeed>,
+    players: Vec<Actor<'a>>,
     effects: Vec<Effect>,
     props: Vec<Prop>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Actor {
+struct Actor<'a> {
     id: u32,
-    name: String,
-    class: Loadout,
+    name: Cow<'a, str>,
+    class: Cow<'a, Loadout>,
     position: Vec3,
     velocity: Vec3,
     angles: [f32; 2],
@@ -166,14 +158,11 @@ struct Actor {
     status: Status,
     respawn: f32,
     killer: Option<u32>,
-    gun: String,
+    gun: Cow<'a, str>,
     clip: u32,
     other: Option<u32>,
     reserve: u32,
-    action: WeaponAction,
-    signal: WeaponSignal,
-    sequence: u64,
-    ads: f32,
+    playback: WeaponPlayback,
 }
 
 pub(super) fn send_frame(
@@ -206,8 +195,8 @@ pub(super) fn send_frame(
     }
     let mut frame = Frame {
         tick: battle.tick,
-        rules: rules.clone(),
-        feed: feed.clone(),
+        rules: Cow::Borrowed(&rules),
+        feed: Cow::Borrowed(&feed),
         players: Vec::with_capacity(players.iter().len()),
         effects: std::mem::take(&mut *pending),
         props: devices
@@ -225,8 +214,8 @@ pub(super) fn send_frame(
         };
         frame.players.push(Actor {
             id: soldier.id,
-            name: soldier.name.clone(),
-            class: soldier.loadout.clone(),
+            name: Cow::Borrowed(&soldier.name),
+            class: Cow::Borrowed(&soldier.loadout),
             position: pose.translation,
             velocity: player.velocity,
             angles: [player.yaw, player.pitch],
@@ -241,14 +230,11 @@ pub(super) fn send_frame(
             status: soldier.status.clone(),
             respawn: soldier.respawn,
             killer: soldier.killer,
-            gun: active.definition.0.clone(),
+            gun: Cow::Borrowed(&active.definition.0),
             clip: active.magazine,
             other: active.left_magazine,
             reserve: inventory.reserve(weapon),
-            action: inventory.action,
-            signal: inventory.signal,
-            sequence: inventory.sequence,
-            ads: inventory.ads,
+            playback: inventory.playback(),
         });
     }
     server.broadcast(&frame);
@@ -262,7 +248,7 @@ struct RemotePose {
     remaining: u8,
 }
 
-impl Actor {
+impl Actor<'_> {
     fn valid(&self, rules: &MatchRules) -> bool {
         self.name.chars().count() <= MAX_NAME
             && self.position.is_finite()
@@ -270,7 +256,7 @@ impl Actor {
             && self.height.iter().all(|&h| (0.1..=2.5).contains(&h))
             && self.angles.iter().all(|v| v.is_finite())
             && self.hp <= 100
-            && (0. ..=1.).contains(&self.ads)
+            && (0. ..=1.).contains(&self.playback.ads)
             && rules
                 .player(self.id)
                 .is_some_and(|player| player.team < rules.settings.team_count)
@@ -290,7 +276,11 @@ impl Actor {
         feedback: &mut MotionFeedback,
     ) {
         let respawning = health(life) == 0 && self.hp > 0;
-        if self.class != soldier.loadout || respawning {
+        if soldier.name != self.name {
+            soldier.name = self.name.to_string();
+        }
+        soldier.team = rules.player(self.id).unwrap().team;
+        if *self.class != soldier.loadout || respawning {
             soldier.loadout = players::mode_class(rules, self.id, &self.class);
             *inventory = soldier.equip();
             *feedback = default();
@@ -330,13 +320,12 @@ impl Actor {
             ammo.reserve = self.reserve;
             inventory.restore_received(weapon, &ammo);
         }
-        if inventory.sequence != self.sequence && self.signal == WeaponSignal::Fire {
-            feedback.fire(weapon, inventory, self.sequence as u32);
+        let fired = inventory.sequence != self.playback.sequence
+            && self.playback.signal == WeaponSignal::Fire;
+        inventory.apply_playback(self.playback);
+        if fired {
+            feedback.fire(weapon, inventory, self.playback.sequence as u32);
         }
-        inventory.signal = self.signal;
-        inventory.sequence = self.sequence;
-        inventory.action = self.action;
-        inventory.ads = self.ads;
     }
 }
 
@@ -375,8 +364,8 @@ pub(super) fn receive_frame(
     });
     if let Some(frame) = incoming {
         *last_tick = frame.tick;
-        *rules = frame.rules;
-        *feed = frame.feed;
+        *rules = frame.rules.into_owned();
+        *feed = frame.feed.into_owned();
         props.0 = frame.props;
         effects.write_batch(frame.effects);
         for (entity, _, _, soldier, ..) in &actors {
@@ -434,7 +423,7 @@ pub(super) fn receive_frame(
                 let mut pawn = Pawn::new(
                     &battle,
                     actor.id,
-                    actor.name.clone(),
+                    actor.name.to_string(),
                     rules.player(actor.id).unwrap().team,
                     actor.position - Vec3::Y * actor.height[0] * 0.5,
                     actor.angles[0],
@@ -459,7 +448,7 @@ pub(super) fn receive_frame(
                     pawn.visibility = Visibility::Hidden;
                 }
                 let mut entity = commands.spawn((
-                    Name::new(actor.name),
+                    Name::new(actor.name.into_owned()),
                     pawn,
                     ColliderDisabled,
                     RemotePose {
