@@ -10,6 +10,8 @@ mod players;
 mod presentation;
 mod replication;
 mod streaks;
+#[cfg(test)]
+mod tests;
 
 use super::{
     LevelReady,

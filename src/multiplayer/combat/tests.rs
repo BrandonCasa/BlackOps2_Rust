@@ -1,0 +1,156 @@
+use super::{
+    Battle, CombatPlugin, CommandsForTick, Soldier, health,
+    players::{Pawn, Selection},
+};
+use crate::{
+    life::Vitality,
+    multiplayer::{
+        Level, LevelReady, MatchConfig,
+        arsenal::{Gun, Loadout},
+        rules::{MatchRules, Mode, default_streaks},
+    },
+    player::Player,
+    weapons::WeaponInventory,
+};
+use avian3d::prelude::*;
+use bevy::prelude::*;
+use std::time::Duration;
+
+fn fixture() -> (App, [Entity; 2]) {
+    let level: Level = serde_json::from_value(serde_json::json!({
+        "map":"test", "objectives":[],
+        "spawns":[{"kind":"mp_tdm_spawn","position":[5.,0.05,0.],"yaw":0.}]
+    }))
+    .unwrap();
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        TransformPlugin,
+        bevy::state::app::StatesPlugin,
+        PhysicsPlugins::new(FixedPostUpdate),
+        CombatPlugin { headless: true },
+    ))
+    .insert_resource(Time::<Fixed>::from_hz(60.))
+    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_secs_f64(1. / 60.),
+    ))
+    .insert_resource(MatchConfig {
+        bots: 0,
+        ..default()
+    })
+    .insert_resource(MatchRules::new(Mode::TeamDeathmatch, &[]))
+    .insert_resource(level)
+    .insert_resource(LevelReady);
+    app.finish();
+    let world = app.world_mut();
+    world.spawn((
+        RigidBody::Static,
+        Collider::cuboid(40., 1., 40.),
+        Transform::from_xyz(0., -0.5, 0.),
+    ));
+    let ids = [0, 1].map(|id| {
+        world.resource_mut::<MatchRules>().join(id, id as u8);
+        let pawn = Pawn::new(
+            world.resource::<Battle>(),
+            id,
+            format!("P{id}"),
+            id as u8,
+            Vec3::new(0., 0.05, -3. * id as f32),
+            0.,
+            Loadout::default(),
+            false,
+        );
+        let selection = Selection {
+            loadout: Loadout::default(),
+            streaks: default_streaks(),
+        };
+        world.spawn((pawn, selection)).id()
+    });
+    for _ in 0..90 {
+        app.update();
+    }
+    (app, ids)
+}
+
+#[test]
+fn headless_match_applies_hits_then_respawns_selected_class() {
+    let (mut app, [attacker, victim]) = fixture();
+    let prior = app
+        .world()
+        .get::<WeaponInventory>(attacker)
+        .unwrap()
+        .active()
+        .unwrap()
+        .magazine;
+    {
+        let world = app.world_mut();
+        assert!(world.get::<Player>(attacker).unwrap().grounded);
+        world.get_mut::<Selection>(victim).unwrap().loadout.primary = Some(Gun::new("an94_mp"));
+        let mut control = world.get_mut::<CommandsForTick>(attacker).unwrap();
+        control.current.pitch = -0.19;
+        control.current.ads = true;
+    }
+    for _ in 0..30 {
+        app.update();
+    }
+    app.world_mut()
+        .get_mut::<CommandsForTick>(attacker)
+        .unwrap()
+        .current
+        .fire = true;
+    app.update();
+    let world = app.world();
+    let inventory = world.get::<WeaponInventory>(attacker).unwrap();
+    assert_eq!(inventory.active().unwrap().magazine, prior - 1);
+    assert!((1..100).contains(&health(world.get::<Vitality>(victim).unwrap())));
+    assert_eq!(world.get::<Soldier>(attacker).unwrap().hit_marker, 1.);
+    for _ in 0..28 {
+        app.update();
+    }
+    let world = app.world();
+    assert_eq!(health(world.get::<Vitality>(victim).unwrap()), 0);
+    assert_eq!(world.resource::<MatchRules>().scores[0], 1);
+    assert_eq!(world.get::<Soldier>(victim).unwrap().killer, Some(0));
+    assert!(world.get::<ColliderDisabled>(victim).is_some());
+    app.world_mut()
+        .get_mut::<CommandsForTick>(attacker)
+        .unwrap()
+        .current
+        .fire = false;
+    for _ in 0..100 {
+        app.update();
+    }
+    let world = app.world();
+    assert_eq!(health(world.get::<Vitality>(victim).unwrap()), 100);
+    assert_eq!(world.resource::<MatchRules>().player(1).unwrap().deaths, 1);
+    assert!(world.get::<ColliderDisabled>(victim).is_none());
+    let weapon = world
+        .get::<WeaponInventory>(victim)
+        .unwrap()
+        .active()
+        .unwrap();
+    assert_eq!(weapon.definition.0, "weapon.an94_mp");
+    assert_eq!(world.get::<Transform>(victim).unwrap().translation.x, 5.);
+}
+
+#[test]
+fn headless_hitscan_is_occluded_by_world_collision() {
+    let (mut app, [attacker, victim]) = fixture();
+    app.world_mut().spawn((
+        RigidBody::Static,
+        Collider::cuboid(20., 4., 0.75),
+        Transform::from_xyz(0., 2., -1.5),
+    ));
+    app.update();
+    app.world_mut()
+        .get_mut::<CommandsForTick>(attacker)
+        .unwrap()
+        .current
+        .fire = true;
+    for _ in 0..40 {
+        app.update();
+    }
+    let world = app.world();
+    assert_eq!(health(world.get::<Vitality>(victim).unwrap()), 100);
+    assert_eq!(world.resource::<MatchRules>().scores, [0; 6]);
+}
