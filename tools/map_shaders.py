@@ -281,6 +281,9 @@ class MapPort(dxbc.Port):
 def vertex_fields(vs, family):
     model = vs.model
     layers = family.split("_")[2:] if family.startswith("lit_sm_") else []
+    # Some lightmapped MP families omit "sm" but still consume blended UVs.
+    if not layers and family.startswith("lit_") and any(x[:2] == ("TEXCOORD", 3) for x in vs.inputs.values()):
+        layers = family.split("_")[1:]
     extra = layers[1:]
     # The first normal uses the primary tangent frame, regardless of layer order.
     transforms = max(0, sum("n" in layer for layer in layers) - 1)

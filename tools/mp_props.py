@@ -81,10 +81,10 @@ def surfaces(model):
 
 
 def visible_surfaces(assets, world, native, materials):
-    # A clip surface can share an XModel with the visible mesh. It has no
-    # camera region or lit pass. Keep its collision, never draw editor art.
+    # Clip and shadow volumes can share an XModel with the visible mesh.
+    # They have no camera region. Preserve collision and packed vertex offsets.
     hidden = {name for name, m in materials.items()
-              if m["cameraRegion"] == "none" and m["techniqueSet"].startswith("mc_tools_")}
+              if m["cameraRegion"] == "none" and m["techniqueSet"].startswith(("mc_tools_", "mc_shadowcaster_"))}
     if not hidden:
         return
     for models in (world["modelGeometry"], native):

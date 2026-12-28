@@ -88,9 +88,11 @@ class MultiplayerProps(unittest.TestCase):
 
     def test_clip_weapon_stays_out_of_render_lods_without_reindexing(self):
         materials = {"clip": dict(cameraRegion="none", techniqueSet="mc_tools_example"),
+                     "shadow": dict(cameraRegion="none", techniqueSet="mc_shadowcaster_example"),
                      "plastic": dict(cameraRegion="lit", techniqueSet="mc_lit")}
         def model():
-            return dict(lods=[dict(surfaces=[dict(material="clip"), dict(material="plastic", firstIndex=6)])])
+            return dict(lods=[dict(surfaces=[dict(material="clip"), dict(material="shadow"),
+                                              dict(material="plastic", firstIndex=6)])])
         world = dict(modelGeometry=dict(stool=model()))
         native = dict(chair=model())
         with tempfile.TemporaryDirectory() as tmp:

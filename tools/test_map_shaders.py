@@ -22,6 +22,13 @@ class ShaderInputs(unittest.TestCase):
         self.assertEqual(layout, dict(uv=0, transforms=0, vertex_lit=False))
         self.assertNotIn(("TEXCOORD", 3), vs.fields)
 
+    def test_lightmapped_blend_without_sm_still_addresses_the_auxiliary_uv(self):
+        vs = self.inputs()
+        vs.inputs = {0: ("TEXCOORD", 3)}
+        _, layout = vertex_fields(vs, "lit_r0c0_t1c1n1")
+        self.assertEqual(layout, dict(uv=1, transforms=0, vertex_lit=False))
+        self.assertEqual(vs.fields["TEXCOORD", 3], "vec4<f32>(input.layer_uv, 0.0, 1.0)")
+
     @staticmethod
     def inputs(stage="vs", model=False, code=""):
         def init(port, record, shader_stage):
