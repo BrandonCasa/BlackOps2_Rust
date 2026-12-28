@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from map_shaders import RENDERING, common_source, validate
+from map_shaders import RENDERING, common_source, materials, validate
 from zombie_maps import MAPS
 
 SOURCES = RENDERING / "maps"
@@ -59,15 +59,38 @@ def check(level, assets, report):
 
 
 def refresh_multiplayer(library, reports, levels):
+    _track_multiplayer((level, library / level, reports / level) for level in levels)
+
+
+def verify_multiplayer(level, assets, report):
+    """Bootstrap a newly imported map once, then enforce its checked-in catalog."""
+    if not level.startswith("mp_"):
+        raise ValueError(f"Expected a multiplayer zone, got {level}")
+    if not (catalog(level) / "shader_modules.json").exists():
+        coverage = json.loads(text(report / "map-shaders.json"))
+        expected = collections.defaultdict(list)
+        for family, name, _, material in materials(assets):
+            if not material.get("sourceProgram"):
+                raise ValueError(f"Missing {family} shader binding in {name}")
+            validate(material, material["sourceProgram"])
+            expected[family].append(name)
+        if not expected or dict(expected) != {f: row["materials"] for f, row in coverage.items()}:
+            raise ValueError(f"{level} shader coverage does not match visible material references")
+        print(f"Tracking {len(expected)} material families for first import of {level}")
+        _track_multiplayer([(level, assets, report)])
+    return check(level, assets, report)
+
+
+def _track_multiplayer(staged):
     """Reuse existing Zombie programs without moving them or changing their catalogs."""
     header = common_source()
     programs = {}
     for path in sorted(SOURCES.glob("*/*.wesl")):
         programs.setdefault(text(path), path.relative_to(SOURCES).as_posix())
-    for level in levels:
+    for level, assets, report in staged:
         modules = {}
-        for family in sorted(json.loads(text(reports / level / "map-shaders.json"))):
-            path = library / level / "shaders" / (family + ".wesl")
+        for family in sorted(json.loads(text(report / "map-shaders.json"))):
+            path = assets / "shaders" / (family + ".wesl")
             module = text(path)
             if not module.startswith(header):
                 raise ValueError(f"Re-export {path} after changing the renderer declarations")

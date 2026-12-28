@@ -251,6 +251,24 @@ class ShaderCatalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "families differ"):
             tracking.check(level, assets, reports)
 
+    def test_first_multiplayer_export_requires_full_coverage_and_never_replaces_a_catalog(self):
+        level = "mp_raid"
+        assets, reports = self.library / level, self.reports / level
+        self.stage(level, "example_lit", "fn lit() {}\n")
+        tracking.write(assets / "world.json", json.dumps({
+            "baseName": level, "surfaces": [{"materialFile": "materials/example.json"}],
+            "modelGeometry": {},
+        }))
+        tracking.write(reports / "map-shaders.json", "{}")
+        with self.assertRaisesRegex(ValueError, "shader coverage"):
+            tracking.verify_multiplayer(level, assets, reports)
+        self.assertFalse(tracking.catalog(level).exists())
+        self.stage(level, "example_lit", "fn lit() {}\n")
+        self.assertEqual(tracking.verify_multiplayer(level, assets, reports), 1)
+        self.stage(level, "example_lit", "fn changed() {}\n")
+        with self.assertRaisesRegex(ValueError, "differs from the checked-in program"):
+            tracking.verify_multiplayer(level, assets, reports)
+
 
 if __name__ == "__main__":
     unittest.main()

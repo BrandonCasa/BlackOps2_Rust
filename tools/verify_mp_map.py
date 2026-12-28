@@ -6,7 +6,7 @@ import struct
 from pathlib import Path
 
 from mp_maps import MAPS
-from track_map_shaders import check as check_shaders
+from track_map_shaders import verify_multiplayer as check_shaders
 
 
 def check_collision(data, restrictions):
