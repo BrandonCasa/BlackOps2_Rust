@@ -692,7 +692,7 @@ fn apply(
     mut menu: ResMut<Menu>,
     mut controls: ResMut<ControlSettings>,
     store: Option<Res<settings::SettingsStore>>,
-    mut config: Option<ResMut<MatchConfig>>,
+    config: Option<ResMut<MatchConfig>>,
     mut blocked: ResMut<InputBlocked>,
     mut launch: MessageWriter<Launch>,
 ) {
@@ -700,6 +700,7 @@ fn apply(
         return;
     }
     let saved = controls.clone();
+    let previous_fov = menu.player.fov;
     for command in commands.read() {
         match menu.run_command(command.clone(), &mut controls) {
             Ok(Some(action)) => {
@@ -712,11 +713,14 @@ fn apply(
         menu.refresh(&controls);
     }
     blocked.0 = menu.in_match && menu.page != Page::Playing;
-    if menu.apply_class
-        && let Some(config) = config.as_deref_mut()
-    {
-        config.loadout = menu.player.current().clone();
-        menu.apply_class = false;
+    if let Some(mut config) = config {
+        if menu.apply_class {
+            config.loadout = menu.player.current().clone();
+            menu.apply_class = false;
+        }
+        if previous_fov != menu.player.fov {
+            config.fov = menu.player.fov;
+        }
     }
     if *controls != saved {
         let result = store

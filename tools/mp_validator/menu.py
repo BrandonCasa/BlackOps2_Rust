@@ -387,6 +387,13 @@ def test_match_menu(game):
     menu.send("back")
     menu.choose("Options")
     menu.capture("match-options")
+    label = "Multiplayer field of view"
+    menu.focus(label)
+    before = menu.value(label)
+    menu.send("right")
+    assert menu.value(label) != before
+    menu.send("left")
+    assert menu.value(label) == before
     menu.choose("Controls")
     menu.back("Options")
     menu.back("Match Menu")
