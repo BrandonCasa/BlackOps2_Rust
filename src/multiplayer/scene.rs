@@ -18,8 +18,7 @@ use bevy::{
     mesh::MeshVertexBufferLayoutRef,
     prelude::*,
     render::render_resource::{
-        AsBindGroup, ColorTargetState, ColorWrites, RenderPipelineDescriptor,
-        SpecializedMeshPipelineError, TextureFormat,
+        AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
     },
 };
 use bevy_pbr::{
@@ -149,6 +148,7 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
         &source,
         format!("images/{zone}_lut_win.ktx2"),
     )?;
+    bevy::asset::embedded_asset!(app, "gear.wesl");
     app.add_plugins((
         bevy_light::LightPlugin,
         bevy_pbr::PbrPlugin {
@@ -157,8 +157,9 @@ pub(super) fn install(app: &mut App, config: &MatchConfig) -> Result<(), String>
             ..default()
         },
         MaterialPlugin::<Gear>::default(),
+        MaterialPlugin::<Effect>::default(),
     ))
-    .add_systems(Last, bind_equipment)
+    .add_systems(PostUpdate, bind_equipment)
     .add_systems(
         PostUpdate,
         crate::rendering::world::bind_resolved_scene
@@ -253,6 +254,19 @@ pub(crate) struct NativePass {}
 pub(crate) type Gear = ExtendedMaterial<StandardMaterial, NativePass>;
 
 impl MaterialExtension for NativePass {
+    fn alpha_mode() -> Option<AlphaMode> {
+        Some(AlphaMode::Blend)
+    }
+
+    fn fragment_shader() -> bevy::shader::ShaderRef {
+        concat!(
+            "embedded://",
+            env!("CARGO_PKG_NAME"),
+            "/multiplayer/gear.wesl"
+        )
+        .into()
+    }
+
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
@@ -264,8 +278,30 @@ impl MaterialExtension for NativePass {
     }
 }
 
-// Player meshes share the native UNORM and stencil attachments before upscaling.
+#[derive(Asset, TypePath, AsBindGroup, Clone)]
+pub(crate) struct EffectPass {}
+
+pub(crate) type Effect = ExtendedMaterial<StandardMaterial, EffectPass>;
+
+impl MaterialExtension for EffectPass {
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        native_targets(descriptor, false);
+        Ok(())
+    }
+}
+
+// Queue equipment in the forward pass after native world shading. The meshes
+// still write depth and occlude one another, unlike smoke and tracers.
 pub(crate) fn specialize_equipment(descriptor: &mut RenderPipelineDescriptor) {
+    native_targets(descriptor, true);
+}
+
+fn native_targets(descriptor: &mut RenderPipelineDescriptor, solid: bool) {
     let Some(fragment) = &mut descriptor.fragment else {
         return;
     };
@@ -273,21 +309,12 @@ pub(crate) fn specialize_equipment(descriptor: &mut RenderPipelineDescriptor) {
         return;
     };
     color.format = crate::rendering::frame::NATIVE_COLOR_FORMAT;
+    if solid {
+        color.blend = None;
+    }
     if let Some(depth) = &mut descriptor.depth_stencil {
         depth.format = crate::rendering::frame::NATIVE_DEPTH_FORMAT;
-    }
-    if color.blend.is_none() && crate::rendering::hybrid::enabled() {
-        fragment
-            .targets
-            .extend(
-                [TextureFormat::Rgba16Float, TextureFormat::Rgba8Unorm].map(|format| {
-                    Some(ColorTargetState {
-                        format,
-                        blend: None,
-                        write_mask: ColorWrites::empty(),
-                    })
-                }),
-            );
+        depth.depth_write_enabled = Some(solid);
     }
 }
 
