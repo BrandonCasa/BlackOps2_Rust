@@ -444,6 +444,8 @@ def test_mode(game, mode):
 
 def test_objective_render(game):
     """Follow a CTF flag from home to a teammate's back and through a capture."""
+    # A graphical app can expose its menu before the map has started ticking.
+    game.wait(lambda s: s["tick"] >= 3 and len(s["players"]) >= 4, timeout=120.)
     m = Match(game, "ctf")
     assert m.state["map"] == "mp_nuketown_2020"
     assert m.team == 0 and m.player(m.a)["local"]
@@ -454,7 +456,13 @@ def test_objective_render(game):
 
     def photograph(name):
         frame = game.state()["frame"]
-        state = game.wait(lambda s: s["frame"] >= frame + 40, timeout=120.)
+
+        def visible(state):
+            return state["frame"] >= frame + 30 and any(
+                actor["local"] and actor["visible"] and actor["ready"] == actor["players"]
+                for actor in state["arsenal"]["actors"])
+
+        state = game.wait(visible, timeout=120.)
         game.save(name, state)
         images[name] = str(game.screenshot(name))
 
