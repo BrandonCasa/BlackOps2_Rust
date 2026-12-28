@@ -299,33 +299,59 @@ fn canonical_clip(id: &mut ContentId) {
         id.0 = format!("{prefix}.{}", name.to_ascii_lowercase());
     }
 }
-pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
+
+type Sources = BTreeMap<String, SourceWeapon>;
+
+fn source_for<'a>(
+    weapon: &WeaponDefinition,
+    sources: &'a Sources,
+) -> Result<Option<(&'a str, &'a SourceWeapon)>, String> {
+    let id = weapon
+        .id
+        .0
+        .strip_prefix("weapon.")
+        .ok_or_else(|| format!("Invalid source weapon ID {}", weapon.id.0))?;
+    Ok(sources
+        .get_key_value(id)
+        .map(|(name, data)| (name.as_str(), data)))
+}
+
+impl SourceWeapon {
+    fn text(&self, key: &str) -> Option<&str> {
+        self.info
+            .get(key)
+            .filter(|v| !v.is_empty())
+            .map(String::as_str)
+    }
+
+    fn number(&self, name: &str, key: &str) -> Result<f32, String> {
+        self.text(key)
+            .unwrap_or("0")
+            .parse::<f32>()
+            .map_err(|_| format!("Weapon {name} has invalid {key}"))
+    }
+}
+
+pub(super) fn survival(
+    game: &GameDefinition,
+    root: &Path,
+) -> Result<Vec<WeaponDefinition>, String> {
+    let (catalog, _) = load(game, root)?;
+    Ok(catalog.weapons)
+}
+
+// Both simulations need the action names. They determine when a first or
+// empty raise takes precedence over a weapon's standard draw time.
+fn load(game: &GameDefinition, root: &Path) -> Result<(Catalog, Sources), String> {
     let mut catalog: Catalog = super::read(&root.join("weapons.json"));
     let file = root.join("source-weapons.json");
-    let facts: BTreeMap<String, SourceWeapon> =
-        serde_json::from_slice(&std::fs::read(&file).map_err(|error| {
-            format!(
-                "Required weapon source bindings {}: {error}",
-                file.display()
-            )
-        })?)
-        .map_err(|error| format!("Invalid weapon source bindings: {error}"))?;
-    let file = root.join("source-hands.json");
-    let hands: BTreeMap<String, BTreeMap<String, String>> =
-        serde_json::from_slice(&std::fs::read(&file).map_err(|error| {
-            format!("Required hands source bindings {}: {error}", file.display())
-        })?)
-        .map_err(|error| format!("Invalid hands source bindings: {error}"))?;
-    let hands = hands
-        .get(game.map.characters()[0])
-        .ok_or_else(|| format!("{} hand clip bindings missing", game.map.title()))?;
-    let tracks: BTreeMap<String, SourceClip> =
-        super::read(&root.join("source-viewmodel-clips.json"));
-    for weapon in &mut catalog.weapons {
-        for clip in weapon.animation_actions.values_mut() {
-            canonical_clip(clip);
-        }
-    }
+    let facts: Sources = serde_json::from_slice(&std::fs::read(&file).map_err(|error| {
+        format!(
+            "Required weapon source bindings {}: {error}",
+            file.display()
+        )
+    })?)
+    .map_err(|error| format!("Invalid weapon source bindings: {error}"))?;
     for presentation in &mut catalog.presentations {
         for clip in &mut presentation.animations {
             canonical_clip(clip);
@@ -333,12 +359,11 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
     }
     for animation in &mut catalog.animations {
         canonical_clip(&mut animation.id);
-        let name = animation.id.0.rsplit('.').next().unwrap();
-        if let Some(track) = tracks.get(name) {
-            track.apply(animation, &mut game.audio, &BTreeMap::new())?;
-        }
     }
     for weapon in &mut catalog.weapons {
+        for clip in weapon.animation_actions.values_mut() {
+            canonical_clip(clip);
+        }
         if (weapon.throwable.is_some() || weapon.mine.is_some())
             && weapon.mechanics.projectile_clipmask == 0
         {
@@ -347,75 +372,11 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
                 weapon.id.0
             ));
         }
-        let name = weapon
-            .id
-            .0
-            .strip_prefix("weapon.")
-            .ok_or_else(|| format!("Invalid source weapon ID {}", weapon.id.0))?;
-        let Some((name, source)) = facts.get_key_value(name) else {
+        let Some((name, source)) = source_for(weapon, &facts)? else {
             continue;
         };
-        let name = name.as_str();
-        weapon.model_parts = source.parts.clone();
-        let required_parts = (1..=8)
-            .filter(|index| {
-                source
-                    .info
-                    .get(&format!("attachViewModel{index}"))
-                    .is_some_and(|model| !model.is_empty())
-            })
-            .count();
-        if weapon.model_parts.len() != required_parts {
-            return Err(format!(
-                "Weapon {name} requires {required_parts} source model pieces; refresh the weapon piece export"
-            ));
-        }
-        let text = |key: &str| {
-            source
-                .info
-                .get(key)
-                .filter(|v| !v.is_empty())
-                .map(String::as_str)
-        };
-        if name.starts_with("staff_") {
-            for slot in 1..=8 {
-                if let Some(model) = text(&format!("attachWorldModel{slot}"))
-                    && let Some(tag) = text(&format!("attachWorldModelTag{slot}"))
-                {
-                    weapon.world_parts.push((tag.into(), model.into()));
-                }
-            }
-        } else if let Some(pickup) = &weapon.pickup
-            && let Some(body) = catalog
-                .presentations
-                .iter()
-                .find(|p| p.id == *pickup)
-                .and_then(|p| p.scene.as_deref())
-        {
-            weapon.pickup_parts = pickup_parts(&source.info, body, |model| {
-                crate::assets::native_scene(game, model).map(String::as_str)
-            });
-        }
-        if let Some(shader) = text("adsOverlayShader") {
-            weapon
-                .attachments
-                .entry("defaultattachment".into())
-                .or_default()
-                .ads_overlay = Some(ContentId(format!("ui.{shader}")));
-        }
-        if let Some(tags) = text("hideTags") {
-            weapon
-                .attachments
-                .entry("defaultattachment".into())
-                .or_default()
-                .hide_tags = tags.split_whitespace().map(str::to_owned).collect();
-        }
-        let number = |key: &str| -> Result<f32, String> {
-            text(key)
-                .unwrap_or("0")
-                .parse::<f32>()
-                .map_err(|_| format!("Weapon {name} has invalid {key}"))
-        };
+        let text = |key: &str| source.text(key);
+        let number = |key: &str| source.number(name, key);
         weapon.bind_motion(&source.info)?;
         // The War Machine and its upgrade share a three-second fuse, but only
         // the unupgraded round ricochets instead of exploding on impact.
@@ -486,47 +447,6 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
             Some("bolt") => weapon.mechanics.impact_type = 14,
             _ => {}
         }
-        // Ray and staff bolts use single-triangle tag models to carry their trail FX.
-        let projectile_scene = if weapon.mechanics.delivery
-            == super::content::WeaponDelivery::Projectile
-            && let Some(model) = text("projectileModel")
-            && !matches!(model, "tag_flash" | "tag_flash_none")
-        {
-            Some(
-                crate::assets::native_scene(game, model)
-                    .ok_or_else(|| format!("Missing projectile model {model} for {name}"))?
-                    .clone(),
-            )
-        } else {
-            None
-        };
-        weapon.effects = super::content::WeaponEffects {
-            flash: text("viewFlashEffect").map(str::to_owned),
-            shell: text("viewShellEjectEffect").map(str::to_owned),
-            last_shell: text("viewLastShotEjectEffect").map(str::to_owned),
-            flash_offset: [
-                number("viewFlashOffsetF")?,
-                number("viewFlashOffsetR")?,
-                number("viewFlashOffsetU")?,
-            ],
-            shell_offset: [
-                number("viewShellEjectOffsetF")?,
-                number("viewShellEjectOffsetR")?,
-                number("viewShellEjectOffsetU")?,
-            ],
-            shell_rotation: [
-                number("viewShellEjectRotationP")?,
-                number("viewShellEjectRotationY")?,
-                number("viewShellEjectRotationR")?,
-            ],
-            alternate_flash: text("useAltTagFlash") == Some("1"),
-            tracer: text("tracerType").map(str::to_owned),
-            projectile_scene,
-            projectile_flesh: text("projExplosionEffect2").map(str::to_owned),
-            melee_swipe: text("meleeSwipeEffect").map(str::to_owned),
-            melee: text("meleeImpactEffect").map(str::to_owned),
-            melee_no_blood: text("meleeImpactNoBloodEffect").map(str::to_owned),
-        };
         let Some(id) = &weapon.presentation else {
             continue;
         };
@@ -589,6 +509,126 @@ pub(crate) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String>
         weapon.mechanics.quick_equip_seconds = number("quickRaiseTime")?;
         weapon.mechanics.empty_equip_seconds = number("emptyRaiseTime")?;
         weapon.mechanics.empty_unequip_seconds = number("emptyDropTime")?;
+    }
+    Ok((catalog, facts))
+}
+
+pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
+    let (mut catalog, facts) = load(game, root)?;
+    let file = root.join("source-hands.json");
+    let hands: BTreeMap<String, BTreeMap<String, String>> =
+        serde_json::from_slice(&std::fs::read(&file).map_err(|error| {
+            format!("Required hands source bindings {}: {error}", file.display())
+        })?)
+        .map_err(|error| format!("Invalid hands source bindings: {error}"))?;
+    let hands = hands
+        .get(game.map.characters()[0])
+        .ok_or_else(|| format!("{} hand clip bindings missing", game.map.title()))?;
+    let tracks: BTreeMap<String, SourceClip> =
+        super::read(&root.join("source-viewmodel-clips.json"));
+    for animation in &mut catalog.animations {
+        let name = animation.id.0.rsplit('.').next().unwrap();
+        if let Some(track) = tracks.get(name) {
+            track.apply(animation, &mut game.audio, &BTreeMap::new())?;
+        }
+    }
+    for weapon in &mut catalog.weapons {
+        let Some((name, source)) = source_for(weapon, &facts)? else {
+            continue;
+        };
+        weapon.model_parts = source.parts.clone();
+        let required_parts = (1..=8)
+            .filter(|index| {
+                source
+                    .info
+                    .get(&format!("attachViewModel{index}"))
+                    .is_some_and(|model| !model.is_empty())
+            })
+            .count();
+        if weapon.model_parts.len() != required_parts {
+            return Err(format!(
+                "Weapon {name} requires {required_parts} source model pieces; refresh the weapon piece export"
+            ));
+        }
+        let text = |key: &str| source.text(key);
+        let number = |key: &str| source.number(name, key);
+        if name.starts_with("staff_") {
+            for slot in 1..=8 {
+                if let Some(model) = text(&format!("attachWorldModel{slot}"))
+                    && let Some(tag) = text(&format!("attachWorldModelTag{slot}"))
+                {
+                    weapon.world_parts.push((tag.into(), model.into()));
+                }
+            }
+        } else if let Some(pickup) = &weapon.pickup
+            && let Some(body) = catalog
+                .presentations
+                .iter()
+                .find(|p| p.id == *pickup)
+                .and_then(|p| p.scene.as_deref())
+        {
+            weapon.pickup_parts = pickup_parts(&source.info, body, |model| {
+                crate::assets::native_scene(game, model).map(String::as_str)
+            });
+        }
+        if let Some(shader) = text("adsOverlayShader") {
+            weapon
+                .attachments
+                .entry("defaultattachment".into())
+                .or_default()
+                .ads_overlay = Some(ContentId(format!("ui.{shader}")));
+        }
+        if let Some(tags) = text("hideTags") {
+            weapon
+                .attachments
+                .entry("defaultattachment".into())
+                .or_default()
+                .hide_tags = tags.split_whitespace().map(str::to_owned).collect();
+        }
+        // Ray and staff bolts use single-triangle tag models to carry their trail FX.
+        let projectile_scene = if weapon.mechanics.delivery
+            == super::content::WeaponDelivery::Projectile
+            && let Some(model) = text("projectileModel")
+            && !matches!(model, "tag_flash" | "tag_flash_none")
+        {
+            Some(
+                crate::assets::native_scene(game, model)
+                    .ok_or_else(|| format!("Missing projectile model {model} for {name}"))?
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        weapon.effects = super::content::WeaponEffects {
+            flash: text("viewFlashEffect").map(str::to_owned),
+            shell: text("viewShellEjectEffect").map(str::to_owned),
+            last_shell: text("viewLastShotEjectEffect").map(str::to_owned),
+            flash_offset: [
+                number("viewFlashOffsetF")?,
+                number("viewFlashOffsetR")?,
+                number("viewFlashOffsetU")?,
+            ],
+            shell_offset: [
+                number("viewShellEjectOffsetF")?,
+                number("viewShellEjectOffsetR")?,
+                number("viewShellEjectOffsetU")?,
+            ],
+            shell_rotation: [
+                number("viewShellEjectRotationP")?,
+                number("viewShellEjectRotationY")?,
+                number("viewShellEjectRotationR")?,
+            ],
+            alternate_flash: text("useAltTagFlash") == Some("1"),
+            tracer: text("tracerType").map(str::to_owned),
+            projectile_scene,
+            projectile_flesh: text("projExplosionEffect2").map(str::to_owned),
+            melee_swipe: text("meleeSwipeEffect").map(str::to_owned),
+            melee: text("meleeImpactEffect").map(str::to_owned),
+            melee_no_blood: text("meleeImpactNoBloodEffect").map(str::to_owned),
+        };
+        let Some(id) = &weapon.presentation else {
+            continue;
+        };
         let melee = match name {
             "tomb_shield_zm" => Some("fly_riotshield_zm_swing"),
             "one_inch_punch_fire_zm" => Some("wpn_one_inch_punch_fire_plr"),
@@ -744,13 +784,12 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
         json!({
             "weapons": [{"id": "weapon.dsr50_zm", "name": "DSR 50", "category": "bullet",
                          "damage": 100, "magazine": 4, "reserve": 48, "fire_interval": 1.0,
-                         "reload_seconds": 3.0}],
-            "presentations": [], "animations": [], "ui_assets": [], "definitions": [],
+                         "reload_seconds": 3.0, "presentation": "actor.dsr50"}],
+            "presentations": [{"id": "actor.dsr50", "animations": [], "sounds": []}],
+            "animations": [], "ui_assets": [], "definitions": [],
             "localized_strings": []
         }),
     );
-    write("source-hands.json", json!({(game.map.characters()[0]): {}}));
-    write("source-viewmodel-clips.json", json!({}));
     let mut info = BTreeMap::new();
     let mut keys = |prefix: &str, names: &str| {
         for name in names.split_whitespace() {
@@ -788,6 +827,8 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
     }
     for (key, value) in [
         ("fireTime", "0.4"),
+        ("firstRaiseAnim", "DSR_RAISE"),
+        ("firstRaiseTime", "0.75"),
         ("boltAction", "1"),
         ("rechamberTime", "1.1"),
         ("rechamberBoltTime", "0.7"),
@@ -806,8 +847,34 @@ fn zombies_source_timing_and_motion_survive_weapon_binding() {
         )
     };
     source(&info);
+    // The headless host needs draw times without hands, tracks or sound assets.
+    let server = survival(&game, &root).unwrap();
+    assert_eq!(server[0].mechanics.first_equip_seconds, 0.75);
+    assert!(
+        server[0]
+            .animation_actions
+            .contains_key(&WeaponAnimation::FirstEquip)
+    );
+    write(
+        "source-hands.json",
+        json!({(game.map.characters()[0]): {"dsr_raise": "raise.clip"}}),
+    );
+    write("source-viewmodel-clips.json", json!({}));
     bind(&mut game, &root).unwrap();
     let gun = &game.content.weapons[0];
+    assert_eq!(gun.animation_actions, server[0].animation_actions);
+    assert_eq!(
+        gun.mechanics.first_equip_seconds,
+        server[0].mechanics.first_equip_seconds
+    );
+    assert_eq!(gun.fire_interval, server[0].fire_interval);
+    let raise = &gun.animation_actions[&WeaponAnimation::FirstEquip];
+    assert!(
+        game.content
+            .animations
+            .iter()
+            .any(|a| a.id == *raise && a.path == "raise.clip")
+    );
     assert_eq!(gun.fire_interval, 0.4);
     let cycle = gun.mechanics.rechamber.unwrap();
     assert_eq!(

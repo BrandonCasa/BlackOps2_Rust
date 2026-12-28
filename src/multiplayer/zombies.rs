@@ -156,11 +156,15 @@ pub(super) fn install(app: &mut App, config: &MatchConfig, headless: bool) -> Re
             ));
         }
     }
-    let game = GameDefinition::load_from_root(&root);
+    let client = app.world().contains_resource::<Client>();
+    let game = if headless {
+        GameDefinition::load_headless_survival(&root, !client)
+    } else {
+        GameDefinition::load_from_root(&root)
+    };
     if game.map != map {
         return Err("Zombies export and map do not agree".into());
     }
-    let client = app.world().contains_resource::<Client>();
     if !client {
         collision::install(app, &root, &game)?;
         if !headless {
