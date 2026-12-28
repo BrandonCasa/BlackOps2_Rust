@@ -455,12 +455,25 @@ def test_objective_render(game):
     images = {}
 
     def photograph(name):
-        frame = game.state()["frame"]
+        # HUD timers run in Update, outside the fixed ticks advanced by BRP.
+        start = game.pause(False)
+        game.wait(lambda state: state["tick"] >= start["tick"] + 6)
+        m.state = game.pause(True)
+        # On first load the renderer can report visible geometry before the
+        # skinned meshes and textures have finished uploading to the GPU.
+        earliest = m.state["frame"] + (180 if not images else 30)
+        subjects = {m.a, m.objectives[1]["carrier"]} - {None}
 
         def visible(state):
-            return state["frame"] >= frame + 30 and any(
-                actor["local"] and actor["visible"] and actor["ready"] == actor["players"]
-                for actor in state["arsenal"]["actors"])
+            if state["frame"] < earliest or not state["arsenal"]:
+                return False
+            actors = [a for a in state["arsenal"]["actors"] if a["id"] in subjects]
+            if len(actors) != len(subjects) or not all(
+                    a["visible"] and a["ready"] == a["players"] > 0 for a in actors):
+                return False
+            # No other soldier is in view. The flag must contribute visible geometry
+            # beyond the weapon, hands and (during pickup) the carrier's model.
+            return state["meshes"]["visible"] > sum(a["meshes"] for a in actors)
 
         state = game.wait(visible, timeout=120.)
         game.save(name, state)
@@ -479,6 +492,7 @@ def test_objective_render(game):
     m.step(0.4)
     assert m.stats(carrier)["captures"] == 1 and m.rules["scores"][:2] == [1, 0]
     assert m.objectives[1]["carrier"] is None and m.objectives[1]["position"] == flag
+    photograph("flag-returned")
     return {"images": images, "carrier": carrier, "score": m.rules["scores"][:2]}
 
 
