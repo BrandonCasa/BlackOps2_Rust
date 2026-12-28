@@ -27,7 +27,8 @@ def _join(server, stack, exe, directory, name, password):
 
 
 def _controls(server, client, slot):
-    state = server.step(15)
+    # Finish the initial weapon draw before pressing the semi-automatic trigger.
+    state = server.step(120)
     player = _survivor(state, slot)
     start = player["position"]
     assert player["health"] == player["maximum"] and player["grounded"], player
