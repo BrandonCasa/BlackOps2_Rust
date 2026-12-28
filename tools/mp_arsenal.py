@@ -1,6 +1,7 @@
 """Export the shared multiplayer loadout, character, weapon and effect library."""
 
 import argparse
+import filecmp
 import hashlib
 import json
 from pathlib import Path
@@ -78,7 +79,8 @@ def export(game, sources, output, stage, update=False):
     mods = catalog.records(sources, "attachmentunique")
     paths = models.model_names(sources)
     images = Images(sources, output)
-    paths.update(native.objective_models(game, stage / "objectives", images))
+    extras, map_effects = native.objective_models(game, stage / "objectives", images)
+    paths.update(extras)
     weapons = {key: models.weapon(guns[key], mods) for key in items["specs"]}
     soldiers = models.actors(sources, paths)
     objects = models.object_models(paths, guns, items)
@@ -86,13 +88,14 @@ def export(game, sources, output, stage, update=False):
     icons = images.menu_textures(sources, items)
     images.recover(sources, zone, recovery, set(icons.values()))
     images.write_icons(icons)
+    images.write_scopes(guns, mods)
     camos = images.camos(sources, items)
     roots = models.export_models(sources, paths, used, images, output, zone, recovery)
     zones = [s.name for s in sources if s.name in COMMON or s.name.startswith("faction_")]
     records = native.read(game, zones, used)
     print("Converting multiplayer weapon and character clips", flush=True)
     clips, effects = animation.export_clips(sources, output, paths, records["frames"], soldiers, weapons)
-    sounds = native.recordings(game, output, records["aliases"], effects)
+    sounds = native.recordings(game, output, map_effects | records["aliases"], effects)
     manifest = dict(objects=objects, actors=soldiers, weapons=weapons, roots=roots,
                     camos=camos, clips=clips, sounds=sounds)
     write(output / "manifest.json", manifest)
@@ -123,6 +126,22 @@ def current(output, cache, digest):
                for name, size in entries["files"].items())
 
 
+def publish(stage, output):
+    # Keep the previous library usable until the complete new manifest is ready.
+    files = {}
+    manifest = stage / "manifest.json"
+    paths = [p for p in stage.rglob("*") if p.is_file() and p != manifest]
+    for src in [*paths, manifest]:
+        relative = src.relative_to(stage)
+        target = output / relative
+        files[relative.as_posix()] = src.stat().st_size
+        if target.is_file() and filecmp.cmp(src, target, shallow=False):
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        src.replace(target)
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("game", "tools", "target"):
@@ -148,8 +167,8 @@ def main():
     with TemporaryDirectory(prefix="mp-arsenal-", dir=temporary) as folder:
         stage = Path(folder)
         sources = unpack(unlinker, game, batches, stage, reports / "arsenal-oat.log")
-        export(game, sources, output, stage, args.write_catalog)
-    files = {p.relative_to(output).as_posix(): p.stat().st_size for p in output.rglob("*") if p.is_file()}
+        export(game, sources, stage / "library", stage, args.write_catalog)
+        files = publish(stage / "library", output)
     write(cache, dict(source=fingerprint(game, batches, unlinker), files=files))
 
 

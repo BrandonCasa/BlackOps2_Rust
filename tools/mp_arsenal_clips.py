@@ -38,27 +38,29 @@ def grouping(soldiers, weapons, available):
     return clips, models, sfx
 
 
-def skeleton(names, paths, source):
+def skeleton(names, paths, source, cache):
     from cod.characters import skeleton_spec
     from cod.gltf import read_glb
 
     specs, offsets = [], {}
     for name in sorted(names):
-        scene, _ = read_glb(str(paths[name]))
-        if not scene.get("skins"):
+        if name not in cache:
+            scene, _ = read_glb(str(paths[name]))
+            cache[name] = skeleton_spec(scene) if scene.get("skins") else None
+        if not cache[name]:
             continue
-        specs.append(skeleton_spec(scene))
+        specs.append(cache[name])
         data = source[name]
         for bone, xyz in zip(data["boneNames"], data["localTranslations"], strict=True):
             offsets.setdefault(bone, xyz)
     return specs, dict(boneNames=list(offsets), localTranslations=list(offsets.values()))
 
 
-def write_group(destination, raw, models, paths, source):
+def write_group(destination, raw, models, paths, source, cache):
     from cod.actors import write_clip_glb
     from cod.gltf import read_glb, write_glb
 
-    specs, defaults = skeleton(models, paths, source)
+    specs, defaults = skeleton(models, paths, source, cache)
     write_clip_glb(str(destination), specs, raw)
     scene, data = read_glb(str(destination))
     exported = scene.get("animations", [])
@@ -80,7 +82,7 @@ def export_clips(sources, output, paths, frames, actors, weapons):
     folder.mkdir(exist_ok=True)
     available = {p.name.lower(): p for src in sources for p in (src / "xanim").glob("*") if p.is_file()}
     clips, models, sfx = grouping(actors, weapons, available)
-    result = {}
+    result, cache = {}, {}
     for group in sorted(clips):
         # Load one small pack when the player equips a weapon. Variants share the same skin.
         names = sorted(clips[group] - result.keys())
@@ -88,7 +90,7 @@ def export_clips(sources, output, paths, frames, actors, weapons):
             continue
         raw = {n: decode(available[n].read_bytes(), n) for n in names}
         target = folder / (group + ".glb")
-        ordered = write_group(target, raw, models[group], paths, frames)
+        ordered = write_group(target, raw, models[group], paths, frames, cache)
         for index, name in enumerate(ordered):
             clip = raw[name]
             notes = []

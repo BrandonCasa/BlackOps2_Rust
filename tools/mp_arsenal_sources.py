@@ -1,17 +1,33 @@
 """Read bind frames and sound-bank references from the player's multiplayer installation."""
 
 from collections import Counter
+from pathlib import Path
 from native_model_inputs import local_translations
+
+
+def effects(walk, banks):
+    from scripts.cod.t6.dumpers.sound import alias_list
+    checks, aliases = Counter(), {}
+    for asset in walk.by_type("soundbank"):
+        if asset.name.startswith(","):
+            continue
+        for row in asset.record["alias"] or ():
+            name = (row["name"] or "").lower()
+            if name.startswith(("wpn_", "fly_", "weap_", "knife_", "grenade_", "prj_")):
+                entries = alias_list(asset.name, row, banks, checks)["entries"]
+                aliases[name] = [{key: entry[key] for key in (
+                    "assetId", "volMin", "volMax", "pitchMin", "pitchMax", "secondaryName",
+                    "distMin", "distMax", "startDelay", "probability")}
+                    for entry in entries]
+    return aliases
 
 
 def read(game, zones, names):
     from scripts.cod import backends
     from scripts.cod.iw5.dumpers import xmodel
-    from scripts.cod.t6.dumpers.sound import alias_list
     from scripts.cod.t6.sab import Banks
 
     frames, aliases = {}, {}
-    checks = Counter()
     banks = Banks(game / "sound")
     for zone in zones:
         print(f"Reading multiplayer character and weapon data from {zone}", flush=True)
@@ -22,17 +38,7 @@ def read(game, zones, names):
             if asset.name in names:
                 frames[asset.name] = dict(boneNames=xmodel.bone_names(walk, asset.record),
                                           localTranslations=local_translations(asset.record))
-        for asset in walk.by_type("soundbank"):
-            if asset.name.startswith(","):
-                continue
-            for row in asset.record["alias"] or ():
-                name = (row["name"] or "").lower()
-                if name.startswith(("wpn_", "fly_", "weap_", "knife_", "grenade_")):
-                    entries = alias_list(asset.name, row, banks, checks)["entries"]
-                    aliases[name] = [{key: entry[key] for key in (
-                        "assetId", "volMin", "volMax", "pitchMin", "pitchMax", "secondaryName",
-                        "distMin", "distMax", "startDelay", "probability")}
-                        for entry in entries]
+        aliases.update(effects(walk, banks))
         del walk
     return dict(frames=frames, aliases=aliases)
 
@@ -43,7 +49,7 @@ def objective_models(game, folder, images):
     from scripts.cod.iw5.dumpers import xmodel
     from cod.gltf import read_glb
     from native_images import _sources
-    from pathlib import Path
+    from scripts.cod.t6.sab import Banks
 
     folder.mkdir(exist_ok=True)
     path = str(game / "zone/all/mp_carrier.ff")
@@ -67,7 +73,7 @@ def objective_models(game, folder, images):
             target = folder / (row["name"] + ".dds")
             target.write_bytes(row["dds"])
             images.files[row["name"]] = target
-    return models
+    return models, effects(walk, Banks(game / "sound"))
 
 
 def recordings(game, output, aliases, requested):
@@ -94,13 +100,14 @@ def recordings(game, output, aliases, requested):
                     suffix, data = bank.clip(row)
                     dest = folder / f"{asset:08x}{suffix}"
                     dest.write_bytes(data)
-                    staged[asset] = dest.name
+                    staged[asset] = (dest.name, bool(row.looping))
             if asset not in staged and secondary not in sounds:
                 continue
             gain = (entry["volMin"] + entry["volMax"]) / (2 * 65535)
             rate = (entry["pitchMin"] + entry["pitchMax"]) / (2 * 32767)
             distance = [round(entry[k] * .0508, 3) for k in ("distMin", "distMax")]
-            rows.append(dict(file=staged.get(asset), gain=round(gain, 4), rate=round(rate, 4),
+            file, looping = staged.get(asset, (None, False))
+            rows.append(dict(file=file, looping=looping, gain=round(gain, 4), rate=round(rate, 4),
                              weight=entry["probability"], delay=entry["startDelay"] * .001,
                              distance=distance, secondary=secondary or None))
 

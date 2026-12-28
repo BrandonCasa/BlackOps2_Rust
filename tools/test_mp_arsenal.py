@@ -3,8 +3,11 @@
 import json
 from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
 import unittest
 
+from PIL import Image
+from mp_arsenal import current, publish, write
 from mp_arsenal_catalog import CATALOG, option_id
 from mp_arsenal_models import piece, weapon
 
@@ -14,6 +17,26 @@ ART = ROOT / "target/assets/multiplayer/arsenal"
 
 
 class ArsenalTests(unittest.TestCase):
+    def test_cache_tracks_new_and_changed_outputs_without_replacing_reused_files(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache, stage, output = root / "state.json", root / "stage", root / "output"
+            for base in (stage, output):
+                (base / "models").mkdir(parents=True)
+                (base / "models" / "reused").write_bytes(b"same")
+            (output / "models" / "changed").write_bytes(b"old")
+            (stage / "models" / "changed").write_bytes(b"new")
+            write(stage / "manifest.json", {"version": 2})
+            sizes = publish(stage, output)
+            self.assertTrue((stage / "models" / "reused").is_file())
+            self.assertEqual((output / "models" / "changed").read_bytes(), b"new")
+            self.assertEqual(json.loads((output / "manifest.json").read_bytes()), {"version": 2})
+            write(cache, {"source": "revision", "files": sizes})
+            self.assertTrue(current(output, cache, "revision"))
+            self.assertFalse(current(output, cache, "different"))
+            (output / "models" / "changed").write_bytes(b"")
+            self.assertFalse(current(output, cache, "revision"))
+
     def test_class_ids_are_unambiguous(self):
         items = json.loads(CATALOG.read_bytes())
         slots = ("weapons", "attachments", "camos", "perks", "wildcards", "lethal", "tactical", "scorestreaks")
@@ -87,6 +110,32 @@ class ExportedArsenalTests(unittest.TestCase):
             for voice in sound:
                 if voice["file"]:
                     self.assertTrue((ART / "audio" / voice["file"]).is_file())
+
+    def test_scope_overlays_are_valid_dds_textures(self):
+        for name in ("ballista", "dsr50", "envg_ir", "specter", "svu", "vzoom", "xpr50"):
+            path = ART / "scopes" / f"scope_overlay_{name}.dds"
+            with path.open("rb") as data:
+                magic, size, _, height, width = struct.unpack("<4sIIII", data.read(20))
+            self.assertEqual((magic, size), (b"DDS ", 124))
+            self.assertEqual(width, height)
+            self.assertGreaterEqual(width, 512)
+
+    def test_weapon_previews_have_alpha_and_equipment_uses_the_large_icons(self):
+        for row in self.items["weapons"]:
+            with Image.open(ART / "icons" / (row["id"] + ".png")) as icon:
+                self.assertEqual(icon.getextrema()[3], (0, 255), row["id"])
+        for row in self.items["lethal"] + self.items["tactical"]:
+            with Image.open(ART / "icons" / (row["id"] + ".png")) as icon:
+                self.assertGreaterEqual(min(icon.size), 128, row["id"])
+
+    def test_sustained_player_fire_has_a_loop_and_release(self):
+        for weapon in ("minigun_mp", "minigun_wager_mp"):
+            actions = self.data["weapons"][weapon]["actions"]
+            for key in ("startFireSoundPlayer", "loopFireSoundPlayer", "loopFireEndSoundPlayer"):
+                voices = self.data["sounds"][actions[key]]
+                self.assertTrue(voices)
+                if key == "loopFireSoundPlayer":
+                    self.assertTrue(any(v["looping"] for v in voices))
 
     def test_each_clip_label_targets_its_own_animation(self):
         groups = {}

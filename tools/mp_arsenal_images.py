@@ -3,7 +3,7 @@
 import json
 import shutil
 
-from PIL import Image
+from PIL import Image, ImageFilter
 import mp_arsenal_catalog as catalog
 
 
@@ -54,6 +54,8 @@ class Images:
             raise ValueError(f"Missing menu bindings: {sorted(missing)}")
         for key, material in icons.items():
             name = self.textures(material).get("colorMap", material) if material in self.materials else material
+            if name.endswith("_32") and name[:-3] in self.files:
+                name = name[:-3]
             icons[key] = name + "_big" if name + "_big" in self.files else name
         return icons
 
@@ -62,7 +64,14 @@ class Images:
         output.mkdir(exist_ok=True)
         for key, texture in icons.items():
             with Image.open(self.files[texture]) as image:
-                image.convert("RGBA").save(output / (key + ".png"))
+                icon = image.convert("RGBA")
+                # The large BC1 previews use a black matte. The small alpha sprites
+                # use different poses, so derive coverage from the full-size image.
+                if texture.startswith("menu_mp_weapons_") and texture.endswith("_big") and icon.getextrema()[3][0] == 255:
+                    mask = icon.convert("L").point(lambda x: min(255, max(0, (x - 2) * 32)))
+                    mask = mask.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.MinFilter(3))
+                    icon.putalpha(mask)
+                icon.save(output / (key + ".png"))
 
     def write_scopes(self, guns, variants):
         output = self.output / "scopes"

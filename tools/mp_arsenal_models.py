@@ -91,7 +91,9 @@ def piece(record, view, slot=""):
 def actions(info):
     return {key: value.lower() for key, value in info.items()
             if value and (key.endswith(("Anim", "AnimLeft", "AnimRight")) or key.startswith("dtp_")
-                          or key in ("fireSoundPlayer", "fireSound", "emptyFireSound", "emptyFireSoundPlayer"))}
+                          or key in ("fireSoundPlayer", "fireSound", "emptyFireSound", "emptyFireSoundPlayer",
+                                     "loopFireSoundPlayer", "loopFireSound", "loopFireEndSoundPlayer",
+                                     "loopFireEndSound", "startFireSoundPlayer", "startFireSound"))}
 
 
 def weapon(info, mods):
