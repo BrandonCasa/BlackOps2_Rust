@@ -21,7 +21,8 @@ walk.check()
 multiplayer = zone.stem.startswith("mp_")
 if multiplayer:
     import mp_maps
-    mp_maps.gameplay(zone, assets, backend)
+    import mp_props
+    props, static_collision = mp_maps.gameplay(zone, assets, backend)
 elif zone.stem != "zm_tomb":
     from map_navigation import write_endpoints
     write_endpoints(walk, assets)
@@ -53,6 +54,7 @@ def stage_ordinary_visions(walks):
 
 if multiplayer:
     layers = list(stage_ordinary_visions(mp_maps.layers(zone, walk)))
+    mp_props.export(assets, layers, props, static_collision)
 else:
     image_report = stage_source_images(stage_ordinary_visions(source_walks(zone, walk)), assets)
     image_report_path = reports / "native-images.json"
@@ -327,6 +329,10 @@ if zone.stem == "zm_tomb":
     bindings = Path(__file__).with_name("origins_model_animation_bindings.json")
     dynamic_names.update(json.loads(bindings.read_bytes()))
 dynamic_names.add(sky_model)
+if multiplayer:
+    dynamic_names.update(prop["model"] for prop in props)
+
+
 def model_sources():
     for source_zone in zones_for(zone):
         source_path = zone.with_name(source_zone + ".ff")

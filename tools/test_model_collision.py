@@ -1,10 +1,14 @@
 """Source plane coordinates, brush ownership and mover collision contracts."""
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from native_model_inputs import export_collision
+from mp_props import export, placements
+from verify_mp_map import check_collision
 
 
 class Record(dict):
@@ -45,3 +49,41 @@ class MoverCollision(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(AssertionError, "exceed their native bounds"):
                 export_collision({"collSurfs": [part]}, Path(tmp), "door", ["base", "door"])
+
+
+class MultiplayerProps(unittest.TestCase):
+    def test_static_and_scripted_instances_match_at_scaled_rotated_axes(self):
+        placement = dict(model="panel", origin=dict(x=10, y=20, z=30),
+                         invScaledAxis=[[0., -.5, 0.], [.5, 0., 0.], [0., 0., .5]])
+        row = dict(classname="script_model", model="panel", origin="10 20 30", angles="0 90 0",
+                   modelscale="2", script_gameobjectname="bombzone_dem", destructibledef="break_panel")
+        model = SimpleNamespace(name="panel", record=dict(collSurfs=[surface()], contents=1))
+        obj = SimpleNamespace(name="break_panel", record=dict(pieces=[dict(health=45)]))
+        walk = SimpleNamespace(by_type=lambda key: {"xmodel": [model], "destructibledef": [obj]}[key])
+        props = list(placements([row], dict(dynEnts=[])))
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp)
+            (assets / "collision.bin").write_bytes(struct.pack("<4sI", b"MPC1", 0))
+            (assets / "match.json").write_text('{"collision_modes":{},"collision_surface_flags":{}}')
+            export(assets, [walk], props, [placement])
+            data = (assets / "collision.bin").read_bytes()
+            game = json.loads((assets / "match.json").read_bytes())
+            self.assertEqual(check_collision(data, game["collision_modes"]), 2)
+            self.assertEqual(game["collision_modes"], {"1": ["dem"]})
+            self.assertEqual(game["collision_props"], {"1": 0})
+            self.assertEqual(game["collision_surface_flags"], {"0": 5 << 20, "1": 5 << 20})
+            self.assertEqual(data[8:68], data[68:128])
+            for value, want in zip(struct.unpack_from("<3f", data, 20), [-4., 52., -30.]):
+                self.assertAlmostEqual(value, want * .0254, places=6)
+            prop, = json.loads((assets / "props.json").read_bytes())
+            self.assertEqual((prop["health"], prop["contents"]), (45, 1))
+
+    def test_dynamic_quaternion_conversion_and_mode_model_exclusions(self):
+        dynamic = dict(model=",panel", origin=dict(x=1, y=2, z=3), health=20, contents=-1,
+                       quat=dict(x=.5, y=.5, z=.5, w=.5))
+        rows = [dict(classname="script_model", model=name)
+                for name in ["tag_origin", "mp_flag_neutral", "prop_suitcase_bomb", "*1"]]
+        prop, = placements(rows, dict(dynEnts=[[dynamic], [dict(model=None)]]))
+        self.assertEqual(prop["model"], "panel")
+        self.assertEqual(prop["rotation"], [.5, .5, -.5, .5])
+        self.assertEqual(prop["contents"], 0xffffffff)

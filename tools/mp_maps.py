@@ -8,6 +8,7 @@ import struct
 from pathlib import Path
 
 from map_gameplay import INCH, at, rotation, save, xyz, yaw
+from mp_props import placements as prop_placements, play_modes
 
 CATALOG = Path(__file__).resolve().parents[1] / "gameplay/multiplayer/maps.json"
 MAPS = {entry["id"]: entry["dlc"] for entry in json.loads(CATALOG.read_bytes())}
@@ -26,19 +27,6 @@ def layers(zone, current):
         source = str(zone.with_name(name + ".ff"))
         yield backends.for_fastfile(source).walk(source)
     yield current
-
-
-def play_modes(row):
-    """Group native game-object labels under their owning mode."""
-    names = []
-    for token in row.get("script_gameobjectname", "").lower().split():
-        names.extend({
-            "ctf": ("ctf", "oneflag"),
-            "bombzone": ("sd",),
-            "bombzone_dem": ("dem",),
-            "blocker": ("sd", "dem"),
-        }.get(token, (token,)))
-    return sorted(set(names))
 
 
 def objective(row):
@@ -144,7 +132,8 @@ def write_collision(glb, destination, rows):
             indices = read_accessor(doc, binary, primitive["indices"])
             if not indices or len(indices) % 3:
                 raise ValueError("Collision mesh contains an incomplete triangle")
-            for a, b, c in zip(*[iter(indices)] * 3):
+            for i in range(0, len(indices), 3):
+                a, b, c = indices[i:i+3]
                 if values[a] != values[b] or values[a] != values[c]:
                     raise ValueError("Mixed surface IDs on a single collision triangle")
                 groups[contents, modes, accessor, native[values[a]]].extend((a, b, c))
@@ -212,6 +201,7 @@ def gameplay(zone, assets, backend):
     (assets / "collision.glb").unlink()
     (assets / "clipmap.json").unlink()
     print(f"{zone.stem}: {len(game['spawns'])} spawns, {len(game['objectives'])} objectives", flush=True)
+    return list(prop_placements(rows, clip)), clip["staticModels"]
 
 
 def textures(zone, assets, reports, walks, world, materials, required):
