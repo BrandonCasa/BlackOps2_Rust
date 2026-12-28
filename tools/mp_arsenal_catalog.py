@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 import re
 
-from map_loadouts import weapon_mechanics
+from map_loadouts import ORIGINS, emp_grenade, weapon_mechanics
 
 CATALOG = Path(__file__).resolve().parents[1] / "gameplay/multiplayer/arsenal.json"
 INCH = .0254
@@ -79,7 +79,19 @@ def motion_keys():
     return fields
 
 
-def weapon_spec(key, name, info):
+def penetration_depths(raw):
+    from cod.equiv import parse_infostring
+    values = parse_infostring(raw.rstrip(b"\x00"))
+    if values["_type"] != "BULLET_PEN_TABLE":
+        raise ValueError("Expected the multiplayer bullet penetration table")
+    surfaces = ("bark brick carpet cloth concrete dirt flesh foliage glass grass gravel ice "
+                "metal mud paper plaster rock sand snow water wood asphalt ceramic plastic rubber "
+                "cushion fruit paintedmetal").split()
+    return {size: [0., *(values[f"{size}_{surface}"] * INCH for surface in surfaces), 0., 0., 0.]
+            for size in ("small", "medium", "large")}
+
+
+def weapon_spec(key, name, info, depths):
     def num(field):
         return float(info[field] or 0)
 
@@ -105,9 +117,9 @@ def weapon_spec(key, name, info):
     if not hit["helmet"]:
         hit["helmet"] = hit["head"]
     mechanics = {}
-    weapon_mechanics(info, spec, mechanics, starting, {}, {})
-    for unused in ("projectile_trail", "projectile_loop", "projectile_effect", "penetration",
-                   "impact_type", "alternate"):
+    weapon_mechanics(info, spec, mechanics, starting, depths, {})
+    for unused in ("projectile_trail", "projectile_loop", "projectile_effect", "impact_type",
+                   "alternate"):
         mechanics.pop(unused, None)
     mechanics.update(first_equip_seconds=num("firstRaiseTime"),
                      quick_equip_seconds=num("quickRaiseTime"),
@@ -154,7 +166,7 @@ def short_id(row, name):
     return row[4] + "_mp"
 
 
-def build(sources, guns, mods):
+def build(sources, guns, mods, depths):
     text = labels(sources)
     stats = table(sources, "statstable.csv")
     options = table(sources, "attachmenttable.csv")
@@ -217,7 +229,7 @@ def build(sources, guns, mods):
     for key in sorted(active):
         gun = guns[key]
         name = names.get(key) or text.get(gun["displayName"]) or key.replace("_mp", "").upper()
-        specs[key] = spec = weapon_spec(key, name, gun)
+        specs[key] = spec = weapon_spec(key, name, gun, depths)
         if key in variants:
             spec["variants"] = {k: v for k, v in variants[key].items() if k != v}
         spec["motion"] = {k: value(gun, k) for k in fields if value(gun, k) != common[k]}
@@ -225,6 +237,18 @@ def build(sources, guns, mods):
     bolt = specs["explosive_bolt_mp"]["base"]["mechanics"]
     for key in ("fuse_seconds", "explosion_damage", "explosion_radius"):
         specs["crossbow_mp"]["base"]["mechanics"][key] = bolt[key]
+    shared = json.loads((ORIGINS / "weapons.json").read_bytes())
+    frag = next(w for w in shared["weapons"] if w["id"] == "weapon.frag_grenade_zm")
+    for slot in ("lethal", "tactical"):
+        for item in result[slot]:
+            key = item["id"]
+            info = guns[key]
+            throwable = emp_grenade(info, frag)
+            throwable.update(slot=slot, initial=int(info["startAmmo"]), capacity=int(info["clipSize"]),
+                             relative_up_speed=float(info["projectileSpeedRelativeUp"]) * INCH,
+                             rotating=info["rotate"] == "1", sticky=info["stickiness"].startswith("Stick to all"),
+                             inner_radius=float(info["explosionRadiusMin"]) * INCH)
+            specs[key]["base"]["throwable"] = throwable
     return result
 
 
