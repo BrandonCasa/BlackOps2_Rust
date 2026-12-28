@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from mp_maps import CATALOG, MAPS, environment, loading_zone, match_data, write_collision
+from verify_mp_map import check_collision
 
 
 def brush(half):
@@ -79,3 +80,10 @@ class MultiplayerMap(unittest.TestCase):
             self.assertEqual(struct.unpack_from("<III", binary, 8), (1, 3, 2))
             self.assertEqual(struct.unpack_from("<III", binary, 80), (65536, 3, 2))
             self.assertEqual(len(binary), 152)
+            self.assertEqual(check_collision(binary, modes), 4)
+            with self.assertRaisesRegex(ValueError, "Invalid collision size"):
+                check_collision(binary[:-1], modes)
+            with self.assertRaisesRegex(ValueError, "Invalid collision index"):
+                check_collision(binary[:-4] + struct.pack("<I", 3), modes)
+            with self.assertRaisesRegex(ValueError, "Wrong collision header"):
+                check_collision(binary, {"2": ["dem"]})

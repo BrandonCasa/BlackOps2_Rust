@@ -29,11 +29,19 @@ $definitions = [ordered]@{
     tranzit = @{ Zone = 'zm_transit'; Bank = 'classic_transit' }
 }
 $requested = @($Map -split ',' | ForEach-Object { $_.ToLowerInvariant().Replace(' ', '') -replace '^transit$', 'tranzit' })
+$multiplayer = @()
+if ($requested -match '^(multiplayer$|mp(?:_|$))') {
+    $catalog = Get-Content -Raw -LiteralPath "$checkout/gameplay/multiplayer/maps.json" | ConvertFrom-Json
+    $multiplayer = @($catalog | Where-Object { $_.id -in $requested -or 'mp' -in $requested -or 'multiplayer' -in $requested })
+}
 foreach ($key in $requested) {
-    if (!$definitions.Contains($key) -and $key -ne 'all') { throw "Unknown map '$key'. Choose origins, tranzit, dierise, buried or all." }
+    if (!$definitions.Contains($key) -and $key -notin 'all', 'mp', 'multiplayer' -and $key -notin $multiplayer.id) {
+        throw "Unknown map '$key'. Choose a Zombies map, all, mp or an installed multiplayer zone such as mp_raid."
+    }
 }
 $selected = @($definitions.Keys | Where-Object { $_ -in $requested -or 'all' -in $requested })
 if ($GameplayOnly) {
+    if ($multiplayer) { throw 'Multiplayer gameplay is read from the installed map zones. Omit -GameplayOnly to refresh it.' }
     if ('origins' -in $selected) { Copy-GameplayAssets $runtime }
     foreach ($key in $selected | Where-Object { $_ -ne 'origins' }) {
         $assets = Join-Path $runtime "levels/$key"
@@ -50,8 +58,22 @@ if (!$GameDir) {
 }
 
 $shared = 'code_post_gfx_zm', 'common_zm', 'patch_zm'
-$required = @($shared | ForEach-Object { "zone/all/$_.ff" })
-$required += 'zone/all/base.ipak', 'zone/all/zm.ipak', 'zone/all/patch_zm.ipak'
+$required = @('zone/all/base.ipak')
+if ($selected) {
+    $required += @($shared | ForEach-Object { "zone/all/$_.ff" })
+    $required += 'zone/all/zm.ipak', 'zone/all/patch_zm.ipak'
+}
+if ($multiplayer) {
+    $mpShared = 'code_post_gfx_mp', 'common_mp', 'common_patch_mp', 'patch_mp'
+    $required += @($mpShared + @('ui_mp', 'patch_ui_mp') | ForEach-Object { "zone/all/$_.ff" })
+    $required += 'zone/all/mp.ipak', 'zone/all/patch_mp.ipak'
+    foreach ($entry in $multiplayer) {
+        $required += "zone/all/$($entry.id).ff"
+        if ($null -ne $entry.dlc) {
+            $required += "zone/all/dlc$($entry.dlc)_load_mp.ff", "zone/all/dlc$($entry.dlc).ipak"
+        }
+    }
+}
 foreach ($key in $selected) {
     $def = $definitions[$key]
     $name = $def.Zone
@@ -70,7 +92,7 @@ foreach ($key in $selected) {
 }
 $missing = $required | Where-Object { !(Test-Path -LiteralPath (Join-Path $GameDir $_) -PathType Leaf) }
 if ($missing) {
-    throw "Point -GameDir at the English BO2 Zombies installation with the selected maps. Missing under ${GameDir}: $($missing -join ', ')"
+    throw "Point -GameDir at the English BO2 installation with the selected maps. Missing under ${GameDir}: $($missing -join ', ')"
 }
 $steam = (Resolve-Path -LiteralPath $GameDir).Path
 $zone = Join-Path $steam 'zone/all'
@@ -245,6 +267,47 @@ foreach ($key in $selected) {
     } finally {
         $env:PATH = $oldPath
         if (Test-Path -LiteralPath $stage) {
+            $resolved = (Resolve-Path -LiteralPath $stage).Path
+            if ((Split-Path $resolved -Parent) -ne $extracted) { throw "Unexpected staging path $resolved" }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
+    }
+}
+
+if ($multiplayer) {
+    $reports = Join-Path $reportRoot 'multiplayer'
+    New-Item -ItemType Directory -Path $reports -Force | Out-Null
+    Invoke-Exporter mp_ui @('--tool', $external, '--game-dir', $steam, '--output', "$library/multiplayer/ui")
+    Invoke-Exporter mp_arsenal @('--game', $steam, '--tools', $tools, '--target', $target)
+    $zones = @($mpShared)
+    foreach ($entry in $multiplayer) {
+        $name = $entry.id
+        $reports = Join-Path $reportRoot $name
+        $runtime = Join-Path $library "levels/$name"
+        $stage = Join-Path $extracted ([IO.Path]::GetRandomFileName())
+        $assets = Join-Path $stage 'assets'
+        New-Item -ItemType Directory -Path $reports,$assets -Force | Out-Null
+        try {
+            Write-Host "Exporting $($entry.name) ($name)"
+            if (!$SkipOat) {
+                $files = @($zones + $name | ForEach-Object { Join-Path $zone "$_.ff" })
+                $log = Join-Path $reports 'oat-techsets.log'
+                & $unlinker --no-color --load "$zone/code_post_gfx_mp.ff" --include-assets techset --output-folder "$oat/?zone?" --search-path $zone @files *> $log
+                if ($LASTEXITCODE -ne 0 -or !(Select-String -LiteralPath $log -Pattern 'Finished with .* 0 errors') -or
+                    (Select-String -LiteralPath $log -Pattern '^ERROR:')) { throw "Multiplayer shader extraction failed. See $log" }
+                $zones = @()
+            }
+            Invoke-Exporter export_world_inputs @($assets, $external, "$zone/$name.ff", $reports)
+            Invoke-Exporter map_shaders @('--assets', $assets, '--oat', $oat, '--reports', $reports, '--multiplayer', $name)
+            Invoke-Exporter verify_mp_map @('--assets', $assets, '--reports', $reports, '--map', $name)
+            if (Test-Path -LiteralPath $runtime) {
+                Get-ChildItem -LiteralPath $assets | Copy-Item -Destination $runtime -Recurse -Force
+            } else {
+                New-Item -ItemType Directory -Path (Split-Path $runtime -Parent) -Force | Out-Null
+                Move-Item -LiteralPath $assets -Destination $runtime
+            }
+            Write-Host "Verified $name in $runtime. See $reports/asset-coverage.json"
+        } finally {
             $resolved = (Resolve-Path -LiteralPath $stage).Path
             if ((Split-Path $resolved -Parent) -ne $extracted) { throw "Unexpected staging path $resolved" }
             Remove-Item -LiteralPath $resolved -Recurse -Force

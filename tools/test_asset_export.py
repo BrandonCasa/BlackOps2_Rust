@@ -75,6 +75,9 @@ class EntryPoint(unittest.TestCase):
         shutil.copyfile(TOOLS / self.script.name, self.script)
         self.authored = self.root / "gameplay/origins"
         (self.authored / "ui").mkdir(parents=True)
+        multiplayer = self.authored.parent / "multiplayer"
+        multiplayer.mkdir()
+        shutil.copyfile(TOOLS.parent / "gameplay/multiplayer/maps.json", multiplayer / "maps.json")
         for name in ("game", "weapons", "enemies", "audio", "cinematics", "fx_catalog"):
             (self.authored / (name + ".json")).write_text("{}")
         (self.authored / "ui/test.svg").write_text("<svg/>")
@@ -116,6 +119,21 @@ class EntryPoint(unittest.TestCase):
         self.assertIn("zm_highrise.ff", result.stderr)
         self.assertNotIn("zm_tomb.ff", result.stderr)
         self.assertNotIn("zm_buried.ff", result.stderr)
+        self.assertFalse((self.root / "target").exists())
+
+    def test_mp_preflight_does_not_require_zombie_zones(self):
+        result = self.invoke("-Map", "mp_nuketown_2020,MP_RAID")
+        self.assertNotEqual(result.returncode, 0)
+        for item in ("common_mp.ff", "mp_nuketown_2020.ff", "dlc0_load_mp.ff", "mp_raid.ff"):
+            self.assertIn(item, result.stderr)
+        self.assertNotIn("mp_pod.ff", result.stderr)
+        self.assertNotIn("common_zm.ff", result.stderr)
+        self.assertFalse((self.root / "target").exists())
+
+    def test_rejects_unrecognized_mp_zone_before_any_export(self):
+        result = self.invoke("-Map", "mp_raid,mp_no_such_map")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unknown map 'mp_no_such_map'", result.stderr)
         self.assertFalse((self.root / "target").exists())
 
     def test_gameplay_only_stages_all_authored_files_offline(self):
