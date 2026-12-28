@@ -115,8 +115,11 @@ impl MatchRules {
     }
 
     fn rotation_index(&self) -> usize {
-        let elapsed = self.settings.time_limit as f32 - self.remaining;
-        (elapsed as usize / 45).min(self.rotation.len() - 1)
+        let period = 45 * super::HZ;
+        let tick = self
+            .round_ticks
+            .saturating_sub(u32::from(self.phase == Phase::Finished));
+        (tick / period) as usize % self.rotation.len()
     }
 
     pub fn weapon(&self, id: u32) -> Option<&'static str> {
@@ -207,7 +210,11 @@ impl MatchRules {
             Mode::Sharpshooter => {
                 let base = if cause == KillCause::Melee { 5 } else { 10 };
                 let streak = if player.kills_in_row >= 5 { 2 } else { 1 };
-                let finale = if self.remaining <= 45.0 { 2 } else { 1 };
+                let finale = if self.settings.time_limit != 0 && self.remaining <= 45.0 {
+                    2
+                } else {
+                    1
+                };
                 base * streak * finale
             }
             _ => 10,

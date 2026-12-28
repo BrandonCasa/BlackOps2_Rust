@@ -21,7 +21,7 @@ impl MatchRules {
         } else {
             1
         };
-        ((self.round - 1) / switch) % 2
+        (((self.round - 1) / switch) % 2) as u8
     }
 
     pub(super) fn has_opponents(&self) -> bool {
@@ -37,14 +37,17 @@ impl MatchRules {
     pub(super) fn next_round(&mut self) {
         self.round += 1;
         self.phase = Phase::Playing;
-        self.clock.frame = 0;
+        self.round_ticks = 0;
         self.clock.started = self.has_opponents();
         self.clock.limit = match (self.overtime, self.clock.beat) {
             (true, Some((_, time))) => time,
             (true, None) => 120 * HZ,
             _ => self.settings.time_limit * HZ,
         };
-        if matches!(self.mode, Mode::CaptureTheFlag | Mode::OneFlag) {
+        self.remaining = self.clock.limit as f32 / HZ as f32;
+        if self.settings.round_limit != 0
+            && matches!(self.mode, Mode::CaptureTheFlag | Mode::OneFlag)
+        {
             self.scores.fill(0);
         }
         for player in self.players.values_mut() {
@@ -55,7 +58,7 @@ impl MatchRules {
 
     fn intermission(&mut self) {
         self.phase = Phase::Intermission;
-        self.clock.frame = 0;
+        self.round_ticks = 0;
         self.clock.limit = 5 * HZ;
         self.remaining = 5.0;
         for player in self.players.values_mut() {
@@ -84,7 +87,7 @@ impl MatchRules {
     }
 
     fn final_round(&self) -> bool {
-        self.settings.round_limit != 0 && self.round >= self.settings.round_limit
+        self.settings.round_limit != 0 && self.round >= u32::from(self.settings.round_limit)
     }
 
     fn score_reached(&self) -> bool {
@@ -104,7 +107,7 @@ impl MatchRules {
         if flags && self.overtime && self.scores[..2].iter().any(|&score| score != 0) {
             self.flag_round();
         } else if self.settings.score_limit > 0 && self.score_reached() {
-            if flags {
+            if flags && self.settings.round_limit != 0 {
                 self.flag_round();
             } else {
                 self.finish(self.result());
@@ -157,7 +160,9 @@ impl MatchRules {
                     self.bomb_round(1 - self.attacking_team());
                 }
             }
-            Mode::CaptureTheFlag | Mode::OneFlag => self.flag_round(),
+            Mode::CaptureTheFlag | Mode::OneFlag if self.settings.round_limit != 0 => {
+                self.flag_round()
+            }
             _ if self.final_round() => self.finish(self.result()),
             _ => self.intermission(),
         }
@@ -192,7 +197,7 @@ impl MatchRules {
         }
         if self.overtime {
             if let Some(Winner::Team(team)) = capture {
-                self.clock.beat = Some((team, self.clock.frame.max(1)));
+                self.clock.beat = Some((team, self.round_ticks.max(1)));
                 self.intermission();
             } else {
                 self.finish(None);

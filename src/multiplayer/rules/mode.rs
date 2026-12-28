@@ -201,6 +201,9 @@ impl MatchSettings {
         if self.gun_selection > 3 {
             return Err("Unknown Gun Game weapon set".to_owned());
         }
+        if mode == Mode::GunGame && self.score_limit > 200 {
+            return Err("Gun Game has 20 weapons and a maximum score limit of 200".to_owned());
+        }
         if self.score_limit > 100_000 || self.time_limit > 86_400 || self.round_limit > 99 {
             return Err("Match limit exceeds the supported range".to_owned());
         }

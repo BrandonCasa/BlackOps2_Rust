@@ -341,8 +341,16 @@ impl MatchRules {
                 }
                 .into();
             }
+            Phase::Intermission
+                if self.mode == Mode::SearchAndDestroy && !self.round.is_multiple_of(3) =>
+            {
+                return "Next round".into();
+            }
             Phase::Intermission => return "Switching sides".into(),
             Phase::Playing => {}
+        }
+        if !self.has_opponents() && !self.planted() {
+            return "Waiting for opponents".into();
         }
         if !player.alive {
             if player.lives == 0 {
@@ -389,15 +397,15 @@ impl MatchRules {
                 return format!("Lives {}   Ammo {}", player.lives, player.bullets);
             }
             Mode::Sharpshooter => {
-                let elapsed = self.settings.time_limit as f32 - self.remaining;
+                let elapsed = self.round_ticks / HZ;
                 return format!(
-                    "{}   {:.0}s",
-                    if self.remaining <= 45.0 {
+                    "{}   {}s",
+                    if self.settings.time_limit != 0 && self.remaining <= 45.0 {
                         "Double score"
                     } else {
                         "Weapon change"
                     },
-                    (45.0 - elapsed % 45.0).ceil()
+                    45 - elapsed % 45
                 );
             }
             Mode::SticksAndStones => "Axe kills bankrupt opponents",

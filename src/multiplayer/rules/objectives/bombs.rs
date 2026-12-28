@@ -60,7 +60,7 @@ impl MatchRules {
                         return;
                     }
                     if self.clock.limit != 0 {
-                        self.clock.limit = self.clock.limit.max(self.clock.frame) + 120 * HZ;
+                        self.clock.limit = self.clock.limit.max(self.round_ticks) + 120 * HZ;
                     }
                     continue;
                 }

@@ -48,7 +48,7 @@ impl Objective {
 impl MatchRules {
     pub(super) fn domination(&mut self, present: &[Presence]) {
         for flag in &mut self.objectives {
-            if self.clock.frame.is_multiple_of(5 * HZ)
+            if self.round_ticks.is_multiple_of(5 * HZ)
                 && let Some(team) = flag.owner
             {
                 self.scores[team as usize] += 1;

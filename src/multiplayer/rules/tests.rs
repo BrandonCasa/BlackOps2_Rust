@@ -158,6 +158,52 @@ fn deathmatch_filters_friendly_fire_duplicate_deaths_and_postgame_events() {
 }
 
 #[test]
+fn a_round_waiting_for_a_replacement_does_not_charge_the_next_players_clock() {
+    let mut game = arena(Mode::SearchAndDestroy);
+    game.leave(1);
+    assert_eq!(game.phase, Phase::Intermission);
+    game.tick(25.0, &[]);
+    assert_eq!(game.phase, Phase::Playing);
+    assert_eq!(game.remaining, 120.0);
+    assert_eq!(game.hint(0), "Waiting for opponents");
+    assert!(game.join(1, 1));
+    game.tick(1.0, &[]);
+    assert_eq!(game.remaining, 119.0);
+}
+
+#[test]
+fn untimed_sharpshooter_keeps_rotating_without_a_finale_bonus() {
+    let mode = Mode::Sharpshooter;
+    let settings = MatchSettings {
+        time_limit: 0,
+        score_limit: 100,
+        ..mode.defaults()
+    };
+    let mut game = MatchRules::with_settings(mode, settings, &[]);
+    game.join(0, 0);
+    game.join(1, 1);
+    let first = game.weapon(0);
+    game.tick(45.0, &[]);
+    assert_ne!(game.weapon(0), first);
+    assert_eq!(game.weapon(0), game.weapon(1));
+    let copy: MatchRules = serde_json::from_slice(&serde_json::to_vec(&game).unwrap()).unwrap();
+    assert_eq!(copy.weapon(0), game.weapon(0));
+    assert_eq!(copy.hint(0), game.hint(0));
+    frag(&mut game, 0, 1);
+    assert_eq!(game.points(0), 10);
+}
+
+#[test]
+fn flags_without_a_round_cap_end_on_the_configured_score() {
+    let mut game = arena(Mode::CaptureTheFlag);
+    game.settings.round_limit = 0;
+    game.settings.score_limit = 1;
+    game.tick(0.1, &[here(0, 10.)]);
+    game.tick(0.1, &[here(0, -10.)]);
+    assert_eq!(game.winner, Some(Winner::Team(0)));
+}
+
+#[test]
 fn free_for_all_counts_kills_and_hardcore_delays_respawns() {
     let mut game = arena(Mode::FreeForAll);
     game.settings.score_limit = 2;

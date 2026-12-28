@@ -64,7 +64,6 @@ pub struct Presence {
 #[derive(Clone, Debug, Default)]
 struct Round {
     started: bool,
-    frame: u32,
     pending: f64,
     limit: u32,
     beat: Option<(u8, u32)>,
@@ -79,7 +78,7 @@ pub struct MatchRules {
     pub mode: Mode,
     pub settings: MatchSettings,
     pub phase: Phase,
-    pub round: u8,
+    pub round: u32,
     pub remaining: f32,
     pub scores: [u32; 6],
     pub round_wins: [u8; 2],
@@ -88,6 +87,7 @@ pub struct MatchRules {
     pub players: BTreeMap<u32, Standing>,
     pub objectives: Vec<Objective>,
     pub bases: [Vec3; 2],
+    round_ticks: u32,
     rotation: [u8; 7],
     // Clients render the authoritative snapshot. Only the server advances the round.
     #[serde(skip)]
@@ -118,6 +118,7 @@ impl MatchRules {
             players: BTreeMap::new(),
             objectives: Vec::new(),
             bases: [Vec3::ZERO; 2],
+            round_ticks: 0,
             rotation: if mode == Mode::Sharpshooter {
                 party::rotation(match_id)
             } else {
@@ -204,6 +205,7 @@ impl MatchRules {
             return false;
         };
         self.phase == Phase::Playing
+            && self.clock.started
             && target.alive
             && (attacker == victim
                 || !self.mode.team_based()
@@ -220,6 +222,7 @@ impl MatchRules {
         cause: KillCause,
     ) -> bool {
         if self.phase != Phase::Playing
+            || !self.clock.started
             || !self.alive(victim)
             || killer.is_some_and(|attacker| !self.can_damage(attacker, victim))
         {
@@ -287,18 +290,19 @@ impl MatchRules {
     }
 
     pub fn tick(&mut self, dt: f32, players: &[Presence]) {
-        if !dt.is_finite() || dt <= 0.0 || !self.clock.started || self.phase == Phase::Finished {
+        if !(0.0 < dt && dt <= 86_400.0) || !self.clock.started || self.phase == Phase::Finished {
             return;
         }
         // Capture, fuse and respawn timers use the same 50 ms steps at any render rate.
         self.clock.pending += f64::from(dt * HZ as f32);
         while self.clock.pending + 1e-6 >= 1.0 {
             self.clock.pending -= 1.0;
-            self.clock.frame += 1;
+            self.round_ticks += 1;
             if self.phase == Phase::Intermission {
-                if self.clock.frame == self.clock.limit {
+                if self.round_ticks == self.clock.limit {
                     self.next_round();
                     if !self.clock.started {
+                        self.clock.pending = 0.0;
                         break;
                     }
                 }
@@ -315,12 +319,12 @@ impl MatchRules {
                 self.check_score();
                 if self.phase == Phase::Playing
                     && self.clock.limit != 0
-                    && self.clock.frame >= self.clock.limit
+                    && self.round_ticks >= self.clock.limit
                 {
                     self.time_expired();
                 }
             }
-            self.remaining = self.clock.limit.saturating_sub(self.clock.frame) as f32 / HZ as f32;
+            self.remaining = self.clock.limit.saturating_sub(self.round_ticks) as f32 / HZ as f32;
             if self.phase == Phase::Finished {
                 break;
             }
