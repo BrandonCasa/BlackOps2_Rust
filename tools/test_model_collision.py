@@ -55,7 +55,7 @@ class MultiplayerProps(unittest.TestCase):
     def test_static_and_scripted_instances_match_at_scaled_rotated_axes(self):
         placement = dict(model="panel", origin=dict(x=10, y=20, z=30),
                          invScaledAxis=[[0., -.5, 0.], [.5, 0., 0.], [0., 0., .5]])
-        row = dict(classname="script_model", model="preview", origin="10 20 30", angles="0 90 0",
+        row = dict(classname="script_model", model="preview", origin="10 20 30", angles="0 90 0", targetname="bombzone_dem",
                    modelscale="2", script_gameobjectname="bombzone_dem", destructibledef="break_panel")
         model = SimpleNamespace(name="panel", record=dict(collSurfs=[surface()], contents=1))
         obj = SimpleNamespace(name="break_panel", record=dict(model=model, pieces=[dict(health=45)]))

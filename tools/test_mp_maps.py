@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from mp_maps import CATALOG, MAPS, environment, loading_zone, match_data, write_collision
+from mp_props import demolition_zone, play_modes
 from verify_mp_map import check_collision
 
 
@@ -51,16 +52,34 @@ class MultiplayerMap(unittest.TestCase):
         self.assertAlmostEqual(hills[1]["position"][0], 498 * .0254)
         with self.assertRaisesRegex(ValueError, "dom_c"):
             match_data("mp_raid", rows[:-1], models)
+        rows[-2]["classname"] = "trigger_radius"
+        rows.append(row("script_struct", "flag_primary", "0 0 50", script_label="_b", script_index="2"))
+        sites = match_data("mp_dockside", rows, models)["objectives"]
+        middle, = [point for point in sites if point["kind"] == "dom_b"]
+        self.assertEqual((middle["index"], middle["position"], middle["radius"]), (2, [0., 0., 0.], 2.54))
 
     def test_render_brush_excludes_world_and_collision_only_submodels(self):
-        rows = [row("script_brushmodel", model="*1")]
+        rows = [row("script_brushmodel", model="*1", script_gameobjectname="dom")]
         data = environment(rows, {1: {"origin": [100, 50, 25], "entity": 0}},
                            [None, brush([100, 100, 100])],
                            [{"surfaceCount": i} for i in (20, 1, 0)])
         part, = data["brush_entities"]
         self.assertEqual(part["position"], [2.54, .635, -1.27])
         self.assertEqual(part["source"]["model"], "*1")
+        self.assertEqual(part["source"]["script_gameobjectname"], "dom oneflag")
+        self.assertEqual(rows[0]["script_gameobjectname"], "dom")
         self.assertEqual(part["visual_meshes"], 1)
+
+    def test_modes_share_their_authored_objects_without_guessing_aliases(self):
+        def modes(labels, targets=()):
+            return play_modes(row(script_gameobjectname=labels), demolition_zone(targets))
+        self.assertEqual(modes("ctf dom"), ["ctf", "dom", "oneflag"])
+        self.assertEqual(modes("sd"), ["dem", "sd"])
+        self.assertEqual(modes("bombzone"), ["dem", "sd"])
+        self.assertEqual(modes("bombzone", [row(name="bombzone_dem")]), ["sd"])
+        self.assertEqual(modes("bombzone_dem", [row(name="bombzone_dem")]), ["dem"])
+        self.assertEqual(modes("hack tag"), ["hack", "tag"])
+        self.assertEqual(modes("dom [all_modes]"), [])
 
     def test_headless_mesh_welds_positions_preserving_contents_and_mode(self):
         primitive = {"attributes": {"POSITION": 0, "_SURFACE": 2}, "indices": 1}
@@ -77,7 +96,7 @@ class MultiplayerMap(unittest.TestCase):
         sdk = {"scripts.cod.gltf": reader, "scripts.cod.collision": collision}
         with tempfile.TemporaryDirectory() as tmp, patch.dict("sys.modules", sdk):
             path = Path(tmp) / "collision.bin"
-            modes, flags = write_collision(None, path, [row(script_gameobjectname="bombzone_dem")])
+            modes, flags = write_collision(None, path, [row(name="bombzone_dem", script_gameobjectname="bombzone_dem")])
             self.assertEqual(modes, {1: ("dem",)})
             self.assertEqual(flags, {0: 1 << 20, 1: 1 << 20})
             binary = path.read_bytes()

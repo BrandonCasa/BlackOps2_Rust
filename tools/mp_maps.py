@@ -8,7 +8,7 @@ import struct
 from pathlib import Path
 
 from map_gameplay import INCH, at, rotation, save, xyz, yaw
-from mp_props import placements as prop_placements, play_modes
+from mp_props import demolition_zone, placements as prop_placements, play_modes
 
 CATALOG = Path(__file__).resolve().parents[1] / "gameplay/multiplayer/maps.json"
 MAPS = {entry["id"]: entry["dlc"] for entry in json.loads(CATALOG.read_bytes())}
@@ -56,6 +56,12 @@ def match_data(name, rows, models):
         return dict(kind=kind, position=at(row), yaw=yaw(row) - math.pi / 2)
 
     spawns, objectives, triggers = [], [], []
+    # Some zones keep the marker's index in a script_struct alongside the
+    # actual capture trigger. They describe a single flag, as in Cargo B.
+    flag_indices = {objective(r): int(r["script_index"]) for r in rows
+                    if r.get("targetname") == "flag_primary" and "script_index" in r}
+    flag_triggers = {objective(r) for r in rows
+                     if r.get("targetname") == "flag_primary" and r["classname"] == "trigger_radius"}
     for row in rows:
         cls = row["classname"]
         if cls.startswith("mp_") and "_spawn" in cls:
@@ -65,8 +71,11 @@ def match_data(name, rows, models):
             center, half = local_bounds(model)
             triggers.append(([p + d for p, d in zip(at(row), center)], half))
         kind = objective(row)
+        if kind in flag_triggers and cls == "script_struct":
+            continue
         if kind:
-            point = dict(pose(row, kind), name=row["targetname"], index=int(row.get("script_index", 0)))
+            index = int(row.get("script_index", flag_indices.get(kind, 0)))
+            point = dict(pose(row, kind), name=row["targetname"], index=index)
             if "radius" in row:
                 point["radius"] = float(row["radius"]) * INCH
             objectives.append(point)
@@ -86,6 +95,7 @@ def match_data(name, rows, models):
 
 def environment(rows, placements, models, meshes):
     brushes = []
+    dem_zone = demolition_zone(rows)
     for n, mesh in enumerate(meshes):
         count = mesh["surfaceCount"]
         if not n or not count:
@@ -101,6 +111,13 @@ def environment(rows, placements, models, meshes):
             orient = [0, 0, 0, 1]
         if row["model"] != f"*{n}":
             raise ValueError(f"Wrong brush owner for *{n}")
+        if "script_gameobjectname" in row:
+            modes = play_modes(row, dem_zone)
+            row = row.copy()
+            if modes:
+                row["script_gameobjectname"] = " ".join(modes)
+            else:
+                del row["script_gameobjectname"]
         # MPC1 owns the collision on both clients and headless servers.
         brushes.append(dict(id=f"brush.{n}", source=row, position=xyz(placement["origin"]),
                             rotation=orient, bounds=bounds, volumes=[], visual_meshes=count))
@@ -113,6 +130,7 @@ def write_collision(glb, destination, rows):
     from scripts.cod.gltf import read_accessor, read_glb
 
     doc, binary = read_glb(str(glb))
+    dem_zone = demolition_zone(rows)
     groups = collections.defaultdict(list)
     positions, surfaces = {}, {}
     native = {ENGINE_SURFACES.index(name): i << SURFACE_TYPE_SHIFT
@@ -120,7 +138,7 @@ def write_collision(glb, destination, rows):
     for node in doc["nodes"]:
         extras = node["extras"]
         contents = 1 if extras["group"] == "soup" else int(extras["contents"], 16)
-        modes = tuple(play_modes(rows[extras["entity"]])) if "entity" in extras else ()
+        modes = tuple(play_modes(rows[extras["entity"]], dem_zone)) if "entity" in extras else ()
         for primitive in doc["meshes"][node["mesh"]]["primitives"]:
             accessor = primitive["attributes"]["POSITION"]
             ids = primitive["attributes"]["_SURFACE"]

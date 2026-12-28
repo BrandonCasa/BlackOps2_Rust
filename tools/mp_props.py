@@ -8,20 +8,31 @@ from map_gameplay import INCH, at, rotation, save, xyz
 from native_model_inputs import collision_triangles
 
 
-def play_modes(row):
+def demolition_zone(rows):
+    return "bombzone_dem" if any(r.get("targetname") == "bombzone_dem" for r in rows) else "bombzone"
+
+
+def play_modes(row, dem_zone="bombzone_dem"):
     """Group native game-object labels under their owning mode."""
     names = []
     for token in row.get("script_gameobjectname", "").lower().split():
+        if token == "[all_modes]":
+            return []
+        if token == dem_zone:
+            names.append("dem")
         names.extend({
             "ctf": ("ctf", "oneflag"),
+            "dom": ("dom", "oneflag"),
+            "sd": ("sd", "dem"),
             "bombzone": ("sd",),
-            "bombzone_dem": ("dem",),
+            "bombzone_dem": () if dem_zone == token else (token,),
             "blocker": ("sd", "dem"),
         }.get(token, (token,)))
     return sorted(set(names))
 
 
 def placements(rows, clip):
+    dem_zone = demolition_zone(rows)
     for group in clip["dynEnts"]:
         for entry in group:
             if not entry.get("model"):
@@ -40,7 +51,7 @@ def placements(rows, clip):
         if row.get("targetname") in ("ending_flag", "exploder") or name.startswith("*"):
             continue
         prop = dict(model=name.lstrip(","), position=at(row), rotation=rotation(row),
-                    scale=float(row.get("modelscale", 1)), modes=play_modes(row),
+                    scale=float(row.get("modelscale", 1)), modes=play_modes(row, dem_zone),
                     health=int(row.get("health", 0)), contents=0)
         if "destructibledef" in row:
             prop["destructible"] = row["destructibledef"]
