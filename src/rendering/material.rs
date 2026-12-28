@@ -4368,3 +4368,45 @@ pub(crate) fn image(server: &AssetServer, name: &str) -> Handle<Image> {
         })
         .load(path)
 }
+
+#[cfg(test)]
+mod shadow_tests {
+    use super::*;
+
+    #[test]
+    fn native_scene_sampler_clamps_in_both_screen_axes() {
+        let sampler = code_sampler(MipmapFilterMode::Nearest);
+        assert_eq!(sampler.address_mode_u, AddressMode::ClampToEdge);
+        assert_eq!(sampler.address_mode_v, AddressMode::ClampToEdge);
+        assert_eq!(sampler.min_filter, FilterMode::Linear);
+        assert_eq!(sampler.mag_filter, FilterMode::Linear);
+        assert_eq!(sampler.mipmap_filter, MipmapFilterMode::Nearest);
+    }
+
+    #[test]
+    fn only_the_shadow_pass_owns_a_camera_invisible_caster() {
+        let mut material: MaterialDefinition = serde_json::from_value(serde_json::json!({
+            "_type": "material", "_game": "t6", "_version": 1,
+            "techniqueSet": "wpc_shadowcaster_wj6w5j60",
+            "cameraRegion": "none", "gameFlags": ["CASTS_SHADOW"],
+            "surfaceTypeBits": 0, "sortKey": 0, "stateBitsEntry": [-1, 0],
+            "textures": [], "constants": [],
+            "stateBits": [{
+                "srcBlendRgb": "one", "dstBlendRgb": "zero", "blendOpRgb": "disabled",
+                "alphaTest": "disabled", "cullFace": "back",
+                "srcBlendAlpha": "one", "dstBlendAlpha": "zero", "blendOpAlpha": "disabled",
+                "colorWriteRgb": false, "colorWriteAlpha": false, "polymodeLine": false,
+                "depthWrite": true, "depthTest": "less_equal", "polygonOffset": "offsetShadowmap"
+            }]
+        })).unwrap();
+        assert!(material.world_shadow_only());
+        material.state_bits[0].alpha_test = "ge128".into();
+        assert!(!material.world_shadow_only());
+        material.state_bits[0].alpha_test = "disabled".into();
+        material.camera_region = "opaque".into();
+        assert!(!material.world_shadow_only());
+        material.camera_region = "none".into();
+        material.state_bits_entry[1] = -1;
+        assert!(!material.world_shadow_only());
+    }
+}
