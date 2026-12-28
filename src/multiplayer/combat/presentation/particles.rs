@@ -1,7 +1,8 @@
 use super::{CombatCamera, CombatSet, Effect, Item, ReplicaProps};
 use crate::{
+    multiplayer::combat::{LocalPlayer, Muzzle, Soldier},
     multiplayer::scene::{Effect as EffectMaterial, EffectPass},
-    weapons::sample,
+    weapons::{WeaponInventory, sample},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -133,14 +134,18 @@ fn tick(
 fn emit(
     mut commands: Commands,
     mut events: MessageReader<Effect>,
-    camera: Query<&Transform, With<CombatCamera>>,
+    camera: Query<(&Transform, &GlobalTransform), With<CombatCamera>>,
+    sockets: Query<(&Muzzle, &GlobalTransform)>,
+    actors: Query<(&Soldier, &WeaponInventory, Has<LocalPlayer>)>,
     palette: Res<Palette>,
     clock: Res<Time>,
     props: Res<ReplicaProps>,
     mut seed: Local<u64>,
     mut smoke_step: Local<f32>,
 ) {
-    let Ok(view) = camera.single() else { return };
+    let Ok((view, previous_view)) = camera.single() else {
+        return;
+    };
     let mut count = 0;
     let mut random = || {
         *seed = seed.wrapping_add(1);
@@ -200,11 +205,71 @@ fn emit(
         }
     }
     let mut trails = Vec::new();
+    let scoped = actors.iter().find_map(|(soldier, inventory, local)| {
+        (local
+            && inventory.ads >= 0.96
+            && inventory
+                .definition(&soldier.weapons)
+                .is_some_and(|weapon| inventory.ads_overlay(weapon).is_some()))
+        .then_some(soldier.id)
+    });
     for event in events.read() {
         if count > 128 {
             continue;
         }
         let (position, normal, pieces) = match *event {
+            Effect::Shot {
+                owner,
+                left,
+                origin,
+                end,
+                flash,
+            } => {
+                // A fixed tick can start and finish a shot between rendered
+                // frames. Consume each emission once, independently of animation.
+                if scoped == Some(owner) {
+                    continue;
+                }
+                let mut start = origin;
+                for (socket, pose) in &sockets {
+                    let Ok((soldier, _, local)) = actors.get(socket.owner) else {
+                        continue;
+                    };
+                    if socket.left != left || soldier.id != owner {
+                        continue;
+                    }
+                    // Socket globals still reflect the previous PostUpdate.
+                    // Keep the viewmodel relative to the current camera.
+                    let point = if local {
+                        view.transform_point(
+                            previous_view
+                                .affine()
+                                .inverse()
+                                .transform_point3(pose.translation()),
+                        )
+                    } else {
+                        pose.translation()
+                    };
+                    if point.distance_squared(origin) < 1.5 * 1.5 {
+                        start = point;
+                    }
+                    break;
+                }
+                if flash {
+                    debris(
+                        start,
+                        Vec3::ZERO,
+                        0.035,
+                        0.19,
+                        0.,
+                        random() * 3.,
+                        &palette.flame,
+                    );
+                }
+                trails.push((start, end));
+                count += 1;
+                continue;
+            }
             Effect::Tracer { origin, end } => {
                 trails.push((origin, end));
                 count += 1;
@@ -270,7 +335,7 @@ fn emit(
                         );
                     }
                 }
-                Effect::Tracer { .. } => unreachable!(),
+                Effect::Shot { .. } | Effect::Tracer { .. } => unreachable!(),
             }
             count += 1;
         }

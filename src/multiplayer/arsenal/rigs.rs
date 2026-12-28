@@ -69,6 +69,7 @@ struct Mount {
 #[derive(Component)]
 struct Model {
     mounts: Vec<Mount>,
+    muzzle: Option<combat::Muzzle>,
     hidden: Vec<String>,
     local: bool,
     camo: String,
@@ -188,6 +189,7 @@ impl Build<'_> {
                 left,
                 Model {
                     mounts: vec![],
+                    muzzle: None,
                     hidden: item.hidden.clone(),
                     local: self.local,
                     camo: camo.into(),
@@ -209,6 +211,10 @@ impl Build<'_> {
             Model {
                 mounts,
                 hidden: item.hidden,
+                muzzle: Some(combat::Muzzle {
+                    owner: self.owner,
+                    left,
+                }),
                 local: self.local,
                 camo: camo.into(),
             },
@@ -269,6 +275,7 @@ impl Build<'_> {
             Model {
                 mounts,
                 hidden: vec![],
+                muzzle: None,
                 local: self.local,
                 camo: "none".into(),
             },
@@ -416,10 +423,15 @@ fn ready(
                     .insert(super::camo::Apply(model.camo.clone()));
             }
         }
-        if let Ok(name) = names.get(child)
-            && model.hidden.iter().any(|tag| tag == name.as_str())
-        {
-            commands.entity(child).insert(HiddenTag);
+        if let Ok(name) = names.get(child) {
+            if name.as_str() == "tag_flash"
+                && let Some(muzzle) = model.muzzle
+            {
+                commands.entity(child).insert(muzzle);
+            }
+            if model.hidden.iter().any(|tag| tag == name.as_str()) {
+                commands.entity(child).insert(HiddenTag);
+            }
         }
     }
     for mount in &model.mounts {

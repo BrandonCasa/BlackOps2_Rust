@@ -242,8 +242,16 @@ pub(super) fn fire(
                     end = distance;
                 }
                 if pellet == 0 {
-                    effects.write(Effect::Tracer {
-                        origin: eye + aim * Vec3::new(0.09, -0.11, -0.35),
+                    let left = dual
+                        && inventory
+                            .active()
+                            .is_some_and(|held| held.definition != shot);
+                    let side = if left { -0.09 } else { 0.09 };
+                    effects.write(Effect::Shot {
+                        owner: id,
+                        left,
+                        flash: !silenced,
+                        origin: eye + aim * Vec3::new(side * (1. - inventory.ads), -0.11, -0.55),
                         end: eye + *direction * end,
                     });
                 }

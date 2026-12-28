@@ -29,10 +29,29 @@ use std::collections::HashMap;
 
 #[derive(Clone, Message, Serialize, Deserialize)]
 pub(super) enum Effect {
-    Tracer { origin: Vec3, end: Vec3 },
-    Spark { position: Vec3, normal: Vec3 },
-    Blood { position: Vec3, direction: Vec3 },
-    Explosion { position: Vec3, radius: f32 },
+    Shot {
+        owner: u32,
+        left: bool,
+        origin: Vec3,
+        end: Vec3,
+        flash: bool,
+    },
+    Tracer {
+        origin: Vec3,
+        end: Vec3,
+    },
+    Spark {
+        position: Vec3,
+        normal: Vec3,
+    },
+    Blood {
+        position: Vec3,
+        direction: Vec3,
+    },
+    Explosion {
+        position: Vec3,
+        radius: f32,
+    },
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]

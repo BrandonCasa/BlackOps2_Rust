@@ -60,6 +60,12 @@ pub struct LocalPlayer;
 #[derive(Component)]
 pub struct CombatCamera;
 
+#[derive(Component, Clone, Copy)]
+pub(super) struct Muzzle {
+    pub owner: Entity,
+    pub left: bool,
+}
+
 #[derive(Component)]
 pub struct Soldier {
     pub id: u32,

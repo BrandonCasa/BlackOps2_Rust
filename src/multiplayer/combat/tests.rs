@@ -136,6 +136,39 @@ fn headless_match_applies_hits_then_respawns_selected_class() {
 }
 
 #[test]
+fn a_miss_emits_one_muzzle_event_even_across_several_fixed_ticks() {
+    use super::presentation::Effect;
+
+    let (mut app, [owner, target]) = fixture();
+    let mut cursor = app
+        .world()
+        .resource::<Messages<Effect>>()
+        .get_cursor_current();
+    let mut input = app.world_mut().get_mut::<CommandsForTick>(owner).unwrap();
+    input.current.pitch = 0.8;
+    input.current.fire = true;
+    app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+        Duration::from_millis(50),
+    ));
+    app.update();
+    let world = app.world();
+    assert_eq!(health(world.get::<Vitality>(target).unwrap()), 100);
+    let shots = cursor
+        .read(world.resource::<Messages<Effect>>())
+        .filter(|event| {
+            matches!(
+                event,
+                Effect::Shot {
+                    owner: 0,
+                    flash: true,
+                    ..
+                }
+            )
+        });
+    assert_eq!(shots.count(), 1);
+}
+
+#[test]
 fn headless_hitscan_is_occluded_by_world_collision() {
     let (mut app, [attacker, victim]) = fixture();
     app.world_mut().spawn((
