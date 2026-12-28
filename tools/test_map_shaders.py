@@ -72,6 +72,30 @@ class ShaderCatalog(unittest.TestCase):
             ("floor_shader", False), ("stain_shader", False), ("cart_shader", True),
         ])
 
+    def test_multiplayer_static_model_families_come_from_world_geometry(self):
+        assets = self.library / "mp_raid"
+        tracking.write(assets / "materials/cart.json", '{"techniqueSet":"cart_shader"}')
+        model = {"lods": [{"surfaces": [{"materialFile": "materials/cart.json"}]}]}
+        tracking.write(assets / "world.json", json.dumps({
+            "baseName": "mp_raid", "surfaces": [], "modelGeometry": {"cart": model},
+        }))
+        self.assertEqual([(name, model) for name, _, model, _ in materials(assets)], [
+            ("cart_shader", True),
+        ])
+
+    def test_multiplayer_reuses_existing_zombie_program_without_rewriting_it(self):
+        body = "fn shared() {}\n"
+        tracking.write(self.sources / "dierise/lit.wesl", body)
+        self.stage("mp_raid", "another_family", body)
+        self.stage("mp_drone", "another_family", "fn different() {}\n")
+        tracking.refresh_multiplayer(self.library, self.reports, ["mp_raid", "mp_drone"])
+        for level in ("mp_raid", "mp_drone"):
+            self.assertEqual(tracking.check(level, self.library / level, self.reports / level), 1)
+        raid = json.loads((tracking.catalog("mp_raid") / "shader_modules.json").read_bytes())
+        self.assertEqual(raid, {"another_family": "dierise/lit.wesl"})
+        self.assertEqual((self.sources / "dierise/lit.wesl").read_text(), body)
+        self.assertEqual(len(list((self.sources / "multiplayer").glob("*.wesl"))), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

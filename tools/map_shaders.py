@@ -457,14 +457,18 @@ def validate(material, program):
 def materials(assets):
     world = json.loads((assets / "world.json").read_bytes())
     names = {surface["materialFile"] for surface in world["surfaces"]}
-    catalog = json.loads((assets / "fx_catalog.json").read_bytes())
-    names.update(
-        "materials/" + visual["decal_materials"][1].lstrip(",") + ".json"
-        for effect in catalog["effects"].values()
-        for element in effect["elements"] if element["type"] == 11
-        for visual in element["visuals"] if visual and visual.get("decal_materials")
-    )
     models = set()
+    if world.get("baseName", "").startswith("mp_"):
+        models.update(surface["materialFile"] for entry in world["modelGeometry"].values()
+                      for lod in entry["lods"] for surface in lod["surfaces"])
+    else:
+        catalog = json.loads((assets / "fx_catalog.json").read_bytes())
+        names.update(
+            "materials/" + visual["decal_materials"][1].lstrip(",") + ".json"
+            for effect in catalog["effects"].values()
+            for element in effect["elements"] if element["type"] == 11
+            for visual in element["visuals"] if visual and visual.get("decal_materials")
+        )
     for path in sorted((assets / "model_export").rglob("*.native_model")):
         model = json.loads(path.read_bytes())
         models.update(surface["materialFile"] for lod in model["lods"] for surface in lod["surfaces"])
@@ -545,6 +549,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("assets", "oat", "reports"):
         parser.add_argument("--" + arg, type=Path, required=True)
+    parser.add_argument("--multiplayer", help="Multiplayer map zone")
     args = parser.parse_args()
-    zones = json.loads((args.assets / "fx_catalog.json").read_bytes())["zones"]
+    if args.multiplayer:
+        from mp_maps import SHARED
+        zones = [*SHARED, args.multiplayer]
+    else:
+        zones = json.loads((args.assets / "fx_catalog.json").read_bytes())["zones"]
     print(export(args.assets, args.oat, args.reports, zones))

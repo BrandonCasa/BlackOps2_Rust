@@ -2,6 +2,7 @@
 
 import argparse
 import collections
+import hashlib
 import json
 from pathlib import Path
 
@@ -22,16 +23,21 @@ def write(path, content):
     path.write_text(content, encoding="utf-8", newline="\n")
 
 
+def catalog(level):
+    return CATALOGS / "multiplayer" / level if level.startswith("mp_") else CATALOGS / level
+
+
 def check(level, assets, report):
-    directory = CATALOGS / level
+    directory = catalog(level)
     modules = json.loads(text(directory / "shader_modules.json"))
     coverage = json.loads(text(report / "map-shaders.json"))
     if modules.keys() != coverage.keys():
         raise ValueError(f"{level} material families differ from the tracked shader catalog")
-    if json.loads(text(assets / "fx_shaders.json")) != json.loads(text(directory / "fx_shaders.json")):
-        raise ValueError(f"{level} effect bindings differ from the tracked contracts")
-    if text(assets / "native_fx_source.wesl") != text(SOURCES / f"{level}_fx.wesl"):
-        raise ValueError(f"{level} effects differ from the tracked WESL")
+    if not level.startswith("mp_"):
+        if json.loads(text(assets / "fx_shaders.json")) != json.loads(text(directory / "fx_shaders.json")):
+            raise ValueError(f"{level} effect bindings differ from the tracked contracts")
+        if text(assets / "native_fx_source.wesl") != text(SOURCES / f"{level}_fx.wesl"):
+            raise ValueError(f"{level} effects differ from the tracked WESL")
     header = common_source()
     for family, source in modules.items():
         records = coverage[family]["materials"]
@@ -50,6 +56,31 @@ def check(level, assets, report):
         if text(translated) != header + text(SOURCES / source):
             raise ValueError(f"{translated} differs from the checked-in program {source}")
     return len(modules)
+
+
+def refresh_multiplayer(library, reports, levels):
+    """Reuse existing Zombie programs without moving them or changing their catalogs."""
+    header = common_source()
+    programs = {}
+    for path in sorted(SOURCES.glob("*/*.wesl")):
+        programs.setdefault(text(path), path.relative_to(SOURCES).as_posix())
+    for level in levels:
+        modules = {}
+        for family in sorted(json.loads(text(reports / level / "map-shaders.json"))):
+            path = library / level / "shaders" / (family + ".wesl")
+            module = text(path)
+            if not module.startswith(header):
+                raise ValueError(f"Re-export {path} after changing the renderer declarations")
+            body = module[len(header):]
+            if body not in programs:
+                relative = f"multiplayer/{family}.wesl"
+                if (SOURCES / relative).exists():
+                    suffix = hashlib.sha256(body.encode()).hexdigest()[:12]
+                    relative = f"multiplayer/{family}_{suffix}.wesl"
+                write(SOURCES / relative, body)
+                programs[body] = relative
+            modules[family] = programs[body]
+        write(catalog(level) / "shader_modules.json", json.dumps(modules, indent=2) + "\n")
 
 
 def refresh(library, reports):
@@ -94,9 +125,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--library", type=Path, default=Path("target/assets/levels"))
     parser.add_argument("--reports", type=Path, default=Path("target/reports"))
-    parser.add_argument("--write", action="store_true", help="Refresh the tracked ports from all three complete exports")
+    parser.add_argument("--multiplayer", nargs="*", metavar="ZONE", help="Select MP zones, defaulting to all 31")
+    parser.add_argument("--write", action="store_true", help="Refresh the tracked ports from complete exports")
     args = parser.parse_args()
-    if args.write:
+    levels = LEVELS
+    if args.multiplayer is not None:
+        from mp_maps import MAPS
+        levels = args.multiplayer or list(MAPS)
+        if unknown := set(levels) - MAPS.keys():
+            parser.error(f"Unknown multiplayer zones {sorted(unknown)}")
+        if args.write:
+            refresh_multiplayer(args.library, args.reports, levels)
+    elif args.write:
         refresh(args.library, args.reports)
-    for key in LEVELS:
+    for key in levels:
         print(f"Verified {key}", check(key, args.library / key, args.reports / key))
