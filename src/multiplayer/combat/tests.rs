@@ -24,6 +24,7 @@ fn fixture() -> (App, [Entity; 2]) {
     .unwrap();
     let mut app = App::new();
     app.add_message::<AssetEvent<Mesh>>()
+        .init_resource::<Assets<Mesh>>()
         .add_plugins((
             MinimalPlugins,
             TransformPlugin,
