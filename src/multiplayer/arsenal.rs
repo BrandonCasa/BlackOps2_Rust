@@ -1,11 +1,23 @@
 use crate::origins::content::WeaponDefinition;
+use bevy::prelude::{App, Plugin, Startup};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 mod ballistics;
+mod models;
 pub use ballistics::damage_at;
+pub use models::Models;
 #[cfg(test)]
 mod tests;
+
+pub struct ArsenalPlugin;
+
+impl Plugin for ArsenalPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(crate::animation::GameAnimationPlugin)
+            .add_systems(Startup, models::load);
+    }
+}
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Gun {
