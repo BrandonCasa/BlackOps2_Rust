@@ -33,7 +33,7 @@ The modes suite uses Nuketown and accepts `--mode tdm dom` to select scenarios.
 | `combat` | Player inputs, weapons, equipment, streaks and autonomous bot play |
 | `arsenal` | Loadout and camo selection, firing, reloading and weapon changes |
 | `modes` | Scoring, objectives, wins and match modifiers |
-| `network` | Separate host and clients, discovery, controls, snapshots, slot reuse, bot replacement and late-join rejection |
+| `network` | Separate host and clients, discovery, controls, replicated weapon slots, slot reuse, bot replacement and late-join rejection |
 | `render` | First-person weapon visibility, match overlays and rendered capture-the-flag objectives |
 | `zombies` | A private survival server and two clients, including movement, combat and revives |
 | `coop_doors` | Door purchases, late joins and a fresh session on Origins |

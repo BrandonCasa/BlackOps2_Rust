@@ -52,11 +52,13 @@ Keep the game on trusted networks. The password check uses a per-connection rand
 
 Run `cargo test --locked --lib multiplayer::network` to test discovery, joining, slot ownership, password and capacity checks, client input, state replication and disconnect handling over loopback. These tests exercise the transport independently of game rendering and map exports.
 
-For the BRP network scenarios, export `mp_nuketown_2020` with at least the gameplay-only option, then run the following commands. The runner launches independent server and client processes on loopback.
+The [BRP network checks](../tools/mp_validator/README.md) start a dedicated host and independent clients on loopback. They exercise the actual game in a generated arena and need no installed maps.
 
 ```powershell
 cargo build --locked --features dev-tools --bin origins
-python tools/mp_validator/runner.py --suite network
+python tools/mp_validator/runner.py --arena --suite network
 ```
+
+To exercise the same scenarios on Nuketown, export `mp_nuketown_2020` with at least the gameplay-only option and omit `--arena`.
 
 With Origins exported, use `python tools/mp_validator/runner.py --suite zombies coop_doors --map origins` to exercise co-op controls, revives, shared door purchases, late joins and fresh sessions. On a machine with graphics support, `python tools/mp_validator/runner.py --suite coop_render --map origins` captures the joining player's view of a teammate and a live walker.

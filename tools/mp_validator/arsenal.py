@@ -155,3 +155,4 @@ def validate(game):
     assert loaded["reserve"] == rifle["reserve"] - rifle["capacity"] + reduced
     game.save("arsenal", dict(weapons=sorted(tested), attachments=sorted(mods), camos=sorted(finishes),
                              final_player=loaded, elapsed_ticks=match.ticks))
+    return {"weapons": len(tested), "attachments": len(mods), "camos": len(finishes), "ticks": match.ticks}
