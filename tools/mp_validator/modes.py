@@ -10,12 +10,12 @@ def mode_args(mode):
     limits = {
         "tdm": (6, 120),
         "dm": (2, 60),
-        "conf": (1, 60),
-        "dom": (6, 90),
+        "conf": (2, 90),
+        "dom": (6, 25),
         "koth": (65, 150),
         "hq": (30, 120),
         "ctf": (1, 60),
-        "oneflag": (1, 60),
+        "oneflag": (2, 60),
         "sd": (2, 20),
         "dem": (2, 75),
         "sas": (0, 40),
@@ -161,18 +161,29 @@ def deathmatch(m):
 
 
 def confirmed(m):
-    ally = m.enemies[1]
+    denier = m.enemies[1]
+    ally = next(i for i in m.ids if i != m.a and m.player(i)["team"] == m.team)
     m.duel(m.a, m.b, "fire")
     assert m.rules["scores"][m.team] == 0 and len(m.objectives) == 1
-    m.move_to(ally, m.objectives[0]["position"])
+    m.move_to(denier, m.objectives[0]["position"])
     m.step(0.2)
-    assert not m.objectives and m.stats(ally)["defends"] == 1
+    assert not m.objectives and m.stats(denier)["defends"] == 1
     m.park()
-    for _ in range(m.rules["settings"]["score_limit"]):
+    m.duel(m.a, m.b, "fire")
+    m.respawn(m.b)
+    m.park()
+    m.step(30.)
+    assert not m.objectives and m.rules["scores"][m.team] == 0
+    for collector in (ally, m.a):
         m.duel(m.a, m.b, "fire")
         assert len(m.objectives) == 1
-        m.move_to(m.a, m.objectives[0]["position"])
+        before = m.stats(m.a)["score"]
+        m.move_to(collector, m.objectives[0]["position"])
         m.step(0.2)
+        assert m.stats(collector)["captures"] == 1
+        if collector == ally:
+            assert m.stats(m.a)["score"] == before + 25
+            m.park()
     m.win(m.a)
 
 
@@ -193,7 +204,9 @@ def domination(m):
         if m.finished:
             break
         m.next_round()
+        assert all(flag["owner"] is None for flag in m.objectives)
         m.move_to(m.a, a)
+    assert m.rules["round"] == 2 and m.stats(m.a)["captures"] == 2
     m.win(m.a)
 
 
@@ -238,6 +251,23 @@ def headquarters(m):
 def flags(m):
     neutral = m.rules["mode"] == "oneflag"
     settings = m.rules["settings"]
+    if not neutral:
+        home, enemy = m.rules["bases"][m.team], m.rules["bases"][1 - m.team]
+        m.move_to(m.b, home)
+        m.move_to(m.a, enemy)
+        m.step(0.2)
+        m.place(m.b, [8., -0.60, 1.5])
+        m.move_to(m.a, home)
+        m.step(0.2)
+        assert all(o["carrier"] is not None for o in m.objectives)
+        assert m.stats(m.a)["captures"] == 0
+        m.duel(m.a, m.b, "fire")
+        dropped = m.objectives[m.team]
+        assert dropped["state"] == "Dropped"
+        m.move_to(m.a, dropped["position"])
+        m.step(0.2)
+        assert m.objectives[m.team]["position"] == home
+        assert m.stats(m.a)["defends"] >= 1
     for _ in range(settings["score_limit"] * settings["round_limit"]):
         if m.finished:
             break
@@ -245,15 +275,22 @@ def flags(m):
         flag = m.objectives[0 if neutral else 1 - m.team]
         if flag["state"] == "Locked":
             m.step(10.)
-        m.move_to(m.a, flag["position"])
-        m.step(0.2)
+        if flag["carrier"] != m.a:
+            m.move_to(m.a, flag["position"])
+            m.step(0.2)
         assert any(o["carrier"] == m.a for o in m.objectives)
         captures = m.stats(m.a)["captures"]
+        if neutral:
+            m.move_to(m.a, m.rules["bases"][m.team])
+            m.step(0.2)
+            assert m.stats(m.a)["captures"] == captures
         m.move_to(m.a, base)
         m.step(0.2)
         assert m.stats(m.a)["captures"] == captures + 1
         if m.rules["phase"] == "Intermission":
             m.next_round()
+        elif neutral and not m.finished:
+            assert m.objectives[0]["state"] == "Locked"
     m.win(m.a)
 
 
@@ -267,6 +304,13 @@ def search(m):
             m.step(0.2)
         assert m.objectives[2]["carrier"] == carrier
         m.place(carrier, [22.5, -0.5, -14.5], interact=True)
+        if attempt == 0:
+            m.step(2.)
+            assert 0 < m.objectives[0]["progress"] < 1
+            m.game.control(carrier)
+            m.step(0.2)
+            assert m.objectives[0]["progress"] == 0
+            m.game.control(carrier, interact=True)
         m.step(5.2)
         assert m.objectives[0]["state"] == "Planted"
         m.park()
@@ -275,7 +319,11 @@ def search(m):
             m.step(5.2)
             assert m.stats(m.b)["defends"] == 1
         else:
-            m.step(45.)
+            for attacker in m.ids:
+                if m.player(attacker)["team"] == m.team:
+                    m.duel(m.b, attacker)
+            assert m.rules["phase"] == "Playing", "The planted bomb is still live"
+            m.step(m.objectives[0]["ticks"] / 20 + 0.1)
         assert m.rules["scores"][1 - attempt] == 1
         m.next_round()
     for _ in range(m.rules["settings"]["score_limit"] - 1):
@@ -308,6 +356,12 @@ def demolition(m):
 
 
 def gun_game(m):
+    first = m.player(m.a)["weapon"]
+    m.duel(m.a, m.b, "fire")
+    assert m.player(m.a)["weapon"] != first
+    m.duel(m.b, m.a)
+    m.respawn(m.a)
+    assert m.stats(m.a)["score"] == 0 and m.player(m.a)["weapon"] == first
     seen = set()
     for tier in range(20):
         weapon = m.player(m.a)["weapon"]
@@ -334,16 +388,25 @@ def chamber(m):
 
 
 def sticks(m):
-    m.duel(m.b, m.a)
-    assert m.stats(m.b)["score"] > 0
+    assert m.player(m.b)["weapon"] == "crossbow_mp"
+    m.duel(m.b, m.a, "fire")
+    assert m.stats(m.b)["score"] == 10
     m.duel(m.a, m.b, "lethal")
     assert m.stats(m.b)["score"] == 0 and m.stats(m.a)["score"] == 5
+    m.game.control(m.a, slot=1)
+    m.step(1.5)
+    m.game.control(m.a)
+    assert m.player(m.a)["weapon"] == "knife_ballistic_mp"
+    m.duel(m.a, m.b, "fire")
+    assert m.stats(m.a)["score"] == 15
     m.step(m.rules["remaining"] + 0.1)
     m.win(m.a)
 
 
 def sharpshooter(m):
     seen = set()
+    m.duel(m.a, m.b)
+    assert m.stats(m.a)["score"] == 5
     for index in range(7):
         weapon = m.player(m.a)["weapon"]
         assert all(m.player(slot)["weapon"] == weapon for slot in m.ids)
@@ -352,7 +415,7 @@ def sharpshooter(m):
         if index < 6:
             m.step(45.)
     m.duel(m.a, m.b)
-    assert m.stats(m.a)["score"] == 10, "Final weapon doubles melee points"
+    assert m.stats(m.a)["score"] == 15, "Final weapon doubles melee points"
     m.step(m.rules["remaining"] + 0.1)
     m.win(m.a)
 
