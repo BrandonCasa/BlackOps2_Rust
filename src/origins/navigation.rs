@@ -5,43 +5,96 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Deserialize)]
-struct PathData {
-    nodes: Vec<PathNode>,
+pub(crate) struct PathData {
+    pub nodes: Vec<PathNode>,
 }
 #[derive(Deserialize)]
-struct PathNode {
-    index: u16,
+pub(crate) struct PathNode {
+    pub index: u16,
     r#type: u8,
     origin: [f32; 3],
     spawnflags: i32,
     animscript: String,
     #[serde(default)]
     script_noteworthy: String,
-    links: Vec<PathLink>,
+    pub links: Vec<PathLink>,
 }
 #[derive(Deserialize)]
-struct PathLink {
-    target: u16,
+pub(crate) struct PathLink {
+    pub target: u16,
     #[serde(rename = "fDist")]
     distance: f32,
     flags: u8,
     #[serde(rename = "negotiationLink")]
     negotiation: u8,
     #[serde(rename = "disconnectCount")]
-    disconnect_count: u8,
+    pub disconnect_count: u8,
+}
+
+impl PathNode {
+    pub fn position(&self) -> [f32; 3] {
+        let [x, y, z] = self.origin;
+        [x, z, -y].map(|value| value * crate::assets::SOURCE_UNIT_METERS)
+    }
+
+    pub fn native(&self) -> NativePathNode {
+        NativePathNode {
+            r#type: self.r#type,
+            spawn_flags: self.spawnflags,
+            on_elevator: self.script_noteworthy.starts_with("elevator_")
+                && self.script_noteworthy.ends_with("_moving"),
+        }
+    }
+}
+
+impl PathLink {
+    pub fn cost(&self) -> f32 {
+        self.distance * crate::assets::SOURCE_UNIT_METERS
+    }
+}
+
+impl PathData {
+    pub fn read(bytes: &[u8]) -> Result<(Self, HashMap<u16, usize>), String> {
+        let data: Self = serde_json::from_slice(bytes)
+            .map_err(|error| format!("Invalid external pathdata: {error}"))?;
+        if data.nodes.is_empty() {
+            return Err("External pathdata has no nodes".into());
+        }
+        let ids: HashMap<_, _> = data
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(slot, node)| (node.index, slot))
+            .collect();
+        if ids.len() != data.nodes.len() {
+            return Err("External pathdata has duplicate native node IDs".into());
+        }
+        for node in &data.nodes {
+            if node.origin.iter().any(|value| !value.is_finite()) {
+                return Err(format!(
+                    "Native node {} has a nonfinite position",
+                    node.index
+                ));
+            }
+            for (ordinal, link) in node.links.iter().enumerate() {
+                if !ids.contains_key(&link.target)
+                    || !link.distance.is_finite()
+                    || link.distance < 0.
+                {
+                    return Err(format!(
+                        "Native node {} link {ordinal} has an invalid target or cost",
+                        node.index
+                    ));
+                }
+            }
+        }
+        Ok((data, ids))
+    }
 }
 
 /// Gameplay zones and streaming zones have independent boundaries.
 pub(crate) fn bind(game: &mut GameDefinition, bytes: &[u8]) -> Result<(), String> {
-    let data: PathData = serde_json::from_slice(bytes)
-        .map_err(|error| format!("Invalid external pathdata: {error}"))?;
-    if data.nodes.is_empty() {
-        return Err("External pathdata has no nodes".into());
-    }
-    let ids: BTreeSet<_> = data.nodes.iter().map(|node| node.index).collect();
-    if ids.len() != data.nodes.len() {
-        return Err("External pathdata has duplicate native node IDs".into());
-    }
+    let (data, _) = PathData::read(bytes)?;
     let zones = derive_zones(game, &data)?;
     let authored: HashMap<_, _> = game
         .content
@@ -64,32 +117,13 @@ pub(crate) fn bind(game: &mut GameDefinition, bytes: &[u8]) -> Result<(), String
                 node.index, zone.0
             ));
         }
-        let [x, y, z] = node.origin;
-        let position = [x * 0.0254, z * 0.0254, -y * 0.0254];
-        if position.iter().any(|value| !value.is_finite()) {
-            return Err(format!(
-                "Native node {} has a nonfinite position",
-                node.index
-            ));
-        }
         nodes.push(NavigationNode {
             id: ContentId(format!("node.native.{}", node.index)),
-            position,
+            position: node.position(),
             zone: zone.clone(),
-            native: Some(NativePathNode {
-                r#type: node.r#type,
-                spawn_flags: node.spawnflags,
-                on_elevator: node.script_noteworthy.starts_with("elevator_")
-                    && node.script_noteworthy.ends_with("_moving"),
-            }),
+            native: Some(node.native()),
         });
         for (ordinal, link) in node.links.iter().enumerate() {
-            if !ids.contains(&link.target) || !link.distance.is_finite() || link.distance < 0. {
-                return Err(format!(
-                    "Native node {} link {ordinal} has an invalid target or cost",
-                    node.index
-                ));
-            }
             let id = format!("link.native.{}.{ordinal}", node.index);
             let previous = authored.get(id.as_str());
             let mut row = NavigationLink {
@@ -97,7 +131,7 @@ pub(crate) fn bind(game: &mut GameDefinition, bytes: &[u8]) -> Result<(), String
                 from: ContentId(format!("node.native.{}", node.index)),
                 to: ContentId(format!("node.native.{}", link.target)),
                 traversal: Traversal::Walk,
-                cost: Some(link.distance * 0.0254),
+                cost: Some(link.cost()),
                 connection: previous.and_then(|value| value.connection.clone()),
                 blockers: previous.map_or_else(Vec::new, |value| value.blockers.clone()),
                 source_animation: None,
@@ -113,7 +147,7 @@ pub(crate) fn bind(game: &mut GameDefinition, bytes: &[u8]) -> Result<(), String
                     || native.end.index != link.target
                     || native.flags != link.flags
                     || native.disconnect_count != link.disconnect_count
-                    || (native.cost - link.distance * 0.0254).abs() > 0.0001
+                    || (native.cost - link.cost()).abs() > 0.0001
                 {
                     return Err(format!(
                         "Authored negotiation {id} disagrees with external native link"
@@ -183,14 +217,7 @@ fn derive_zones(game: &GameDefinition, data: &PathData) -> Result<BTreeMap<u16, 
         if zones.contains_key(&node.index) {
             continue;
         }
-        let [x, y, z] = node.origin;
-        let position = Vec3::new(x, z, -y) * 0.0254;
-        if !position.is_finite() {
-            return Err(format!(
-                "Native node {} has nonfinite source coordinates",
-                node.index
-            ));
-        }
+        let position = Vec3::from_array(node.position());
         let owners: BTreeSet<_> = shapes
             .iter()
             .filter_map(|(zone, origin, bounds, shape)| {

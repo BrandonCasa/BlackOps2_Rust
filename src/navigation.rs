@@ -233,6 +233,44 @@ fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
 }
 
 impl Navigation {
+    /// Multiplayer paths use the same directed graph without gameplay-zone
+    /// locks. Links with a disconnect count are intentionally unavailable.
+    pub(crate) fn from_walkable_paths(bytes: &[u8]) -> Result<Self, String> {
+        let (source, ids) = crate::origins::navigation::PathData::read(bytes)?;
+        let mut nodes = Vec::with_capacity(source.nodes.len());
+        let mut edges = Vec::with_capacity(source.nodes.len());
+        for node in source.nodes {
+            nodes.push(Node {
+                point: Vec3::from_array(node.position()),
+                zone: ZoneId("zone.unassigned".into()),
+                native: Some(node.native()),
+                exterior: false,
+            });
+            edges.push(
+                node.links
+                    .into_iter()
+                    .filter(|link| link.disconnect_count == 0)
+                    .map(|link| Edge {
+                        to: ids[&link.target],
+                        same_zone: true,
+                        chamber_blocked: false,
+                        prop_blocked: false,
+                        traversal: Traversal::Walk,
+                        animation: None,
+                        blockers: Vec::new(),
+                        cost: link.cost(),
+                        native: None,
+                    })
+                    .collect(),
+            );
+        }
+        Ok(Self {
+            nodes,
+            edges,
+            ..default()
+        })
+    }
+
     fn index_approaches(&mut self, filter_spawns: bool) {
         // One-way drops make incoming and outgoing window paths asymmetric.
         let entrances: HashSet<_> = self.entrance_nodes.values().copied().collect();
@@ -972,6 +1010,25 @@ impl Navigation {
         goals
     }
 }
+#[test]
+fn multiplayer_routes_use_sparse_ids_and_skip_disconnected_links() {
+    let path = serde_json::json!({"nodes": [
+        {"index": 87, "type": 1, "origin": [50, -100, 25], "spawnflags": 0,
+         "animscript": "", "links": [{"target": 19, "fDist": 100., "flags": 0,
+         "negotiationLink": 0, "disconnectCount": 0}]},
+        {"index": 19, "type": 1, "origin": [50, 0, 25], "spawnflags": 0,
+         "animscript": "", "links": [{"target": 87, "fDist": 100., "flags": 0,
+         "negotiationLink": 0, "disconnectCount": 1}]}
+    ]});
+    let nav = Navigation::from_walkable_paths(&serde_json::to_vec(&path).unwrap()).unwrap();
+    let access = ZoneAccess::default();
+    let (a, b) = (nav.nodes[0].point, nav.nodes[1].point);
+    assert!(a.distance(Vec3::new(1.27, 0.635, 2.54)) < 1e-5);
+    assert!((nav.edges[0][0].cost - 2.54).abs() < 1e-5);
+    assert!(nav.direct_allowed(a, b, &access));
+    assert!(!nav.direct_allowed(b, a, &access));
+}
+
 #[test]
 fn walking_routes_respect_directed_links_and_authored_costs() {
     let mut nav = Navigation::default();
