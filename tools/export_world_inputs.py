@@ -379,6 +379,8 @@ for source_walk in layers if multiplayer else model_sources():
 assert set(data["modelGeometry"]) == requested_models, (
     f"Missing original static model streams: {sorted(requested_models - data['modelGeometry'].keys())}"
 )
+if multiplayer:
+    mp_props.visible_surfaces(assets, data, dynamic_models, source_materials)
 
 # baseVertIndex addresses LOD colors independently of the PACKED32 byte offset.
 for placement in data["staticModels"]:

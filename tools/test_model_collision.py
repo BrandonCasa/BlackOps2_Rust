@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from native_model_inputs import export_collision
-from mp_props import export, placements
+from mp_props import export, placements, visible_surfaces
 from verify_mp_map import check_collision, check_owners
 
 
@@ -55,10 +55,10 @@ class MultiplayerProps(unittest.TestCase):
     def test_static_and_scripted_instances_match_at_scaled_rotated_axes(self):
         placement = dict(model="panel", origin=dict(x=10, y=20, z=30),
                          invScaledAxis=[[0., -.5, 0.], [.5, 0., 0.], [0., 0., .5]])
-        row = dict(classname="script_model", model="panel", origin="10 20 30", angles="0 90 0",
+        row = dict(classname="script_model", model="preview", origin="10 20 30", angles="0 90 0",
                    modelscale="2", script_gameobjectname="bombzone_dem", destructibledef="break_panel")
         model = SimpleNamespace(name="panel", record=dict(collSurfs=[surface()], contents=1))
-        obj = SimpleNamespace(name="break_panel", record=dict(pieces=[dict(health=45)]))
+        obj = SimpleNamespace(name="break_panel", record=dict(model=model, pieces=[dict(health=45)]))
         walk = SimpleNamespace(by_type=lambda key: {"xmodel": [model], "destructibledef": [obj]}[key])
         props = list(placements([row], dict(dynEnts=[])))
         with tempfile.TemporaryDirectory() as tmp:
@@ -77,6 +77,7 @@ class MultiplayerProps(unittest.TestCase):
                 self.assertAlmostEqual(value, want * .0254, places=6)
             prop, = json.loads((assets / "props.json").read_bytes())
             self.assertEqual((prop["health"], prop["contents"]), (45, 1))
+            self.assertEqual(prop["model"], "panel")
             check_owners(data, game, [prop])
             with self.assertRaisesRegex(ValueError, "Out-of-range"):
                 check_owners(data, game, [])
@@ -84,6 +85,21 @@ class MultiplayerProps(unittest.TestCase):
                 check_owners(data, game, [dict(modes=["sd"])])
             with self.assertRaisesRegex(ValueError, "surface binding"):
                 check_owners(data, dict(game, collision_surface_flags={}), [prop])
+
+    def test_clip_weapon_stays_out_of_render_lods_without_reindexing(self):
+        materials = {"clip": dict(cameraRegion="none", techniqueSet="mc_tools_example"),
+                     "plastic": dict(cameraRegion="lit", techniqueSet="mc_lit")}
+        def model():
+            return dict(lods=[dict(surfaces=[dict(material="clip"), dict(material="plastic", firstIndex=6)])])
+        world = dict(modelGeometry=dict(stool=model()))
+        native = dict(chair=model())
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp)
+            (assets / "model_export").mkdir()
+            visible_surfaces(assets, world, native, materials)
+            sidecar = json.loads((assets / "model_export/chair.native_model").read_bytes())
+            for obj in [world["modelGeometry"]["stool"], native["chair"], sidecar]:
+                self.assertEqual(obj["lods"][0]["surfaces"], [dict(material="plastic", firstIndex=6)])
 
     def test_dynamic_quaternion_conversion_and_mode_model_exclusions(self):
         dynamic = dict(model=",panel", origin=dict(x=1, y=2, z=3), health=20, contents=-1,

@@ -80,19 +80,40 @@ def surfaces(model):
                    list(vertices), indices)
 
 
+def visible_surfaces(assets, world, native, materials):
+    # A clip surface can share an XModel with the visible mesh. It has no
+    # camera region or lit pass. Keep its collision, never draw editor art.
+    hidden = {name for name, m in materials.items()
+              if m["cameraRegion"] == "none" and m["techniqueSet"].startswith("mc_tools_")}
+    if not hidden:
+        return
+    for models in (world["modelGeometry"], native):
+        for name, model in models.items():
+            changed = False
+            for lod in model["lods"]:
+                visible = [s for s in lod["surfaces"] if s["material"] not in hidden]
+                if len(visible) != len(lod["surfaces"]):
+                    lod["surfaces"] = visible
+                    changed = True
+            if changed and models is native:
+                save(assets / "model_export" / f"{name}.native_model", model)
+
+
 def export(assets, walks, props, static):
+    definitions = {d.name: d.record for w in walks for d in w.by_type("destructibledef")
+                   if not d.name.startswith(",")}
+    for prop in props:
+        # The entity may name a Radiant preview. Use the actual intact XModel.
+        if definition := definitions.get(prop.get("destructible")):
+            if definition["model"]:
+                prop["model"] = definition["model"].name.lstrip(",")
+            if definition["pieces"]:
+                prop["health"] = definition["pieces"][0]["health"]
     names = {p["model"].lstrip(",") for p in (*props, *static)}
     models = {m.name: m.record for walk in walks for m in walk.by_type("xmodel") if m.name in names}
     missing = names - models.keys()
     if missing:
         raise ValueError(f"Missing native prop geometry {sorted(missing)}")
-    health = {}
-    for walk in walks:
-        for definition in walk.by_type("destructibledef"):
-            if not definition.name.startswith(","):
-                pieces = definition.record["pieces"]
-                if pieces:
-                    health[definition.name] = pieces[0]["health"]
 
     local = {name: list(surfaces(model)) for name, model in models.items()}
     groups = defaultdict(lambda: (array("f"), array("I")))
@@ -114,7 +135,6 @@ def export(assets, walks, props, static):
         model = models[prop["model"]]
         if not prop["contents"]:
             prop["contents"] = model["contents"] & 0xffffffff
-        prop["health"] = health.get(prop.get("destructible"), prop["health"])
         place(prop["model"], prop_transform(prop), index)
 
     game = json.loads((assets / "match.json").read_bytes())
