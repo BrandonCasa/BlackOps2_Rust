@@ -1,0 +1,257 @@
+use super::{Battle, CombatSet, LocalPlayer};
+use crate::{
+    GameState,
+    input::{self, Action, Actions, ControlSettings, GameInput, PressMode, settings},
+    movement::SprintState,
+    multiplayer::menu::InputBlocked,
+    player::Player,
+    weapons::WeaponInventory,
+};
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::f32::consts::{PI, TAU};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Control {
+    pub movement: [f32; 2],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub sprint: bool,
+    pub crouch: bool,
+    pub prone: bool,
+    pub jump: bool,
+    pub fire: bool,
+    pub ads: bool,
+    pub cycle: bool,
+    pub slot: Option<usize>,
+    pub melee: bool,
+    pub reload: bool,
+    pub interact: bool,
+    pub lethal: bool,
+    pub tactical: bool,
+    pub streak: Option<usize>,
+}
+
+impl Control {
+    pub(super) fn looking(yaw: f32, pitch: f32) -> Self {
+        Self {
+            yaw,
+            pitch,
+            ..default()
+        }
+    }
+
+    pub(super) fn normalized(mut self) -> Option<Self> {
+        if !self.yaw.is_finite()
+            || !self.pitch.is_finite()
+            || !self.movement.into_iter().all(f32::is_finite)
+            || self.slot.is_some_and(|slot| slot > 1)
+            || self.streak.is_some_and(|slot| slot > 2)
+        {
+            return None;
+        }
+        let limit = 85_f32.to_radians();
+        self.pitch = self.pitch.clamp(-limit, limit);
+        self.yaw = (self.yaw + PI).rem_euclid(TAU) - PI;
+        self.movement = self.movement.map(|axis| axis.clamp(-1., 1.));
+        Some(self)
+    }
+}
+
+#[derive(Component, Default)]
+pub(super) struct CommandsForTick {
+    pub current: Control,
+    pub previous: Control,
+}
+
+#[cfg(feature = "dev-tools")]
+#[derive(Component)]
+pub struct ScriptedControl(pub Control);
+
+pub(super) fn install(app: &mut App, headless: bool) {
+    if !headless {
+        let (controls, store) = settings::SettingsStore::load(settings::local_path());
+        if let Some(error) = &store.error {
+            warn!("{error}");
+        }
+        if !app.world().contains_resource::<ControlSettings>() {
+            app.insert_resource(controls);
+        }
+        app.insert_resource(store)
+            .insert_resource(State::new(GameState::Playing))
+            .init_resource::<Actions>()
+            .init_resource::<GameInput>()
+            .add_systems(
+                PreUpdate,
+                (input::collect, look)
+                    .chain()
+                    .after(bevy::input::InputSystems),
+            )
+            .add_systems(FixedUpdate, sample_local.in_set(CombatSet::Input))
+            .add_systems(
+                FixedUpdate,
+                input::finish_tick
+                    .after(CombatSet::Input)
+                    .before(CombatSet::Simulation),
+            );
+    }
+    #[cfg(feature = "dev-tools")]
+    app.add_systems(
+        FixedUpdate,
+        apply_script
+            .after(CombatSet::Input)
+            .before(CombatSet::Simulation),
+    );
+    app.add_systems(FixedUpdate, remember.after(CombatSet::Replication));
+}
+
+fn look(
+    mut input: ResMut<GameInput>,
+    settings: Res<ControlSettings>,
+    battle: Res<Battle>,
+    blocked: Option<Res<InputBlocked>>,
+    mut player: Query<(&mut Player, &WeaponInventory), With<LocalPlayer>>,
+) {
+    let delta = std::mem::take(&mut input.look);
+    if blocked.is_some_and(|menu| menu.0) {
+        input.clear();
+        return;
+    }
+    let Ok((mut player, inventory)) = player.single_mut() else {
+        return;
+    };
+    let tuning = &battle.tuning;
+    let hip = tuning.mouse_sensitivity * settings.sensitivity;
+    let aimed = tuning.ads_mouse_sensitivity * settings.ads_sensitivity;
+    let sensitivity = hip.lerp(aimed, inventory.ads);
+    player.yaw -= delta.x * sensitivity;
+    let sign = if settings.invert_mouse_y { -1. } else { 1. };
+    let limit = 85_f32.to_radians();
+    player.pitch = (player.pitch - delta.y * sign * sensitivity).clamp(-limit, limit);
+}
+
+fn sample_local(
+    mut input: ResMut<GameInput>,
+    mut actions: ResMut<Actions>,
+    settings: Res<ControlSettings>,
+    blocked: Option<Res<InputBlocked>>,
+    mut pawn: Query<
+        (
+            &Player,
+            &SprintState,
+            &WeaponInventory,
+            &mut CommandsForTick,
+        ),
+        With<LocalPlayer>,
+    >,
+) {
+    let (jump, fire, melee, reload) = input.take_edges();
+    let prone = std::mem::take(&mut input.prone);
+    let cycle = std::mem::take(&mut input.cycle_weapon);
+    let slot = input.weapon_slot.take().filter(|&slot| slot < 2);
+    let Ok((player, sprint, inventory, mut commands)) = pawn.single_mut() else {
+        return;
+    };
+    if blocked.is_some_and(|menu| menu.0) {
+        commands.current = Control::looking(player.yaw, player.pitch);
+        return;
+    }
+    if prone || jump || actions.state(Action::Sprint).pressed {
+        actions.clear_toggle(Action::Crouch);
+        input.crouch = false;
+    }
+    if settings.sprint_mode == PressMode::Toggle
+        && !sprint.sprinting
+        && commands.current.sprint
+        && !actions.state(Action::Sprint).held
+    {
+        actions.clear_toggle(Action::Sprint);
+        input.sprint = false;
+    }
+    let aim = actions.state(Action::Aim);
+    let dual = inventory
+        .active()
+        .is_some_and(|gun| gun.left_magazine.is_some());
+    commands.current = Control {
+        movement: input.movement.to_array(),
+        yaw: player.yaw,
+        pitch: player.pitch,
+        sprint: input.sprint,
+        crouch: input.crouch,
+        prone,
+        jump,
+        fire: fire || input.fire_held,
+        ads: if dual {
+            aim.held || aim.pressed
+        } else {
+            input.ads
+        },
+        cycle,
+        slot,
+        melee,
+        reload,
+        interact: input.use_held,
+        lethal: input.grenade_held,
+        tactical: input.tactical_held,
+        streak: [Action::Mine, Action::Buildable, Action::Drone]
+            .into_iter()
+            .position(|action| actions.state(action).pressed),
+    };
+}
+
+#[cfg(feature = "dev-tools")]
+fn apply_script(mut players: Query<(&ScriptedControl, &mut CommandsForTick)>) {
+    for (script, mut input) in &mut players {
+        if let Some(control) = script.0.normalized() {
+            input.current = control;
+        }
+    }
+}
+
+fn remember(mut players: Query<&mut CommandsForTick>) {
+    for mut commands in &mut players {
+        commands.previous = commands.current;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_remote_command_cannot_set_velocity_or_invalid_slots() {
+        assert!(serde_json::from_str::<Control>(r#"{"velocity":[0,9,0]}"#).is_err());
+        for control in [
+            Control {
+                movement: [f32::NAN, 0.],
+                ..default()
+            },
+            Control {
+                pitch: f32::INFINITY,
+                ..default()
+            },
+            Control {
+                slot: Some(2),
+                ..default()
+            },
+            Control {
+                streak: Some(3),
+                ..default()
+            },
+        ] {
+            assert!(control.normalized().is_none());
+        }
+        let clamped = Control {
+            movement: [-10., 8.],
+            yaw: TAU,
+            pitch: 9.,
+            ..default()
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(clamped.movement, [-1., 1.]);
+        assert!(clamped.yaw.abs() < 1e-5);
+        assert_eq!(clamped.pitch, 85_f32.to_radians());
+    }
+}
