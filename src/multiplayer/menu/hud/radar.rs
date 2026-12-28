@@ -105,6 +105,7 @@ pub(super) fn setup(
                     p.spawn((
                         Marker::Label(index),
                         label(&face, "", 17., Color::WHITE),
+                        TextShadow::default(),
                         rect(0., 0., 116., 24.),
                         Visibility::Hidden,
                     ))
@@ -209,10 +210,21 @@ fn goal(rules: &MatchRules, id: u32, team: u8, index: usize) -> Option<Goal<'_>>
     }
     let timed = objective.state == ObjectiveState::Planted
         || (rules.mode == Mode::Headquarters && objective.state == ObjectiveState::Locked);
+    let (color, label) = if matches!(rules.mode, Mode::CaptureTheFlag | Mode::OneFlag)
+        && let Some(carrier) = objective.carrier.and_then(|id| rules.player(id))
+    {
+        if carrier.team == team {
+            (FRIEND, "Escort")
+        } else {
+            (ENEMY, "Intercept")
+        }
+    } else {
+        (tint(objective, team), objective.label.as_str())
+    };
     Some(Goal {
         position: objective.position,
-        color: tint(objective, team),
-        label: &objective.label,
+        color,
+        label,
         progress: objective.progress,
         seconds: timed.then(|| objective.remaining().ceil() as u32),
     })
@@ -384,6 +396,11 @@ fn bomb_and_flag_markers_include_the_return_trip() {
     flags.bases = [Vec3::X, Vec3::Z];
     flags.objectives = vec![Objective::default(); 2];
     flags.objectives[1].carrier = Some(1);
+    flags.join(1, 0);
+    let escort = goal(&flags, 2, 0, 1).unwrap();
+    assert_eq!((escort.color, escort.label), (FRIEND, "Escort"));
+    let intercept = goal(&flags, 3, 1, 1).unwrap();
+    assert_eq!((intercept.color, intercept.label), (ENEMY, "Intercept"));
     assert!(goal(&flags, 1, 0, 1).is_none());
     assert_eq!(goal(&flags, 1, 0, 2).unwrap().position, Vec3::X);
     assert!(goal(&flags, 2, 0, 2).is_none());

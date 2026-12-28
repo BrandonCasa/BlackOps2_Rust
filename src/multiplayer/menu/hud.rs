@@ -121,6 +121,7 @@ fn scorestreak_charge_stays_full_for_an_unspent_reward_after_death() {
 
 #[derive(Component)]
 enum Feedback {
+    Ammo,
     Damage,
     Crosshair,
     Hit,
@@ -184,6 +185,7 @@ fn setup(
                         rect(40., 565., 293., 118.),
                     ));
                     p.spawn((
+                        Feedback::Ammo,
                         icon(&server, "ammo", Color::WHITE),
                         rect(947., 565., 293., 118.),
                     ));
@@ -269,6 +271,7 @@ fn setup(
                 p.spawn((
                     Readout::Hint,
                     label(&face, "", 21., Color::WHITE),
+                    TextShadow::default(),
                     rect(296., 55., 688., 36.),
                 ))
                 .insert(TextLayout::no_wrap().with_justify(Justify::Center));
@@ -276,6 +279,7 @@ fn setup(
                     p.spawn((
                         Readout::Feed(index),
                         label(&face, "", 16., PALE),
+                        TextShadow::default(),
                         rect(55., 422. + index as f32 * 22., 470., 23.),
                     ));
                 }
@@ -292,6 +296,8 @@ fn feedback(
     };
     for (effect, mut image) in &mut images {
         let alpha = match effect {
+            Feedback::Ammo if health(life) > 0 && !soldier.remote_camera() => 1.,
+            Feedback::Ammo => 0.,
             Feedback::Damage => {
                 soldier
                     .damage_flash
@@ -333,6 +339,7 @@ fn readouts(
     };
     let current = inventory.active();
     let definition = inventory.definition(&soldier.weapons);
+    let alive = health(life) > 0;
     let costs = standing.streaks.each_ref().map(|id| {
         catalog()
             .scorestreaks
@@ -385,6 +392,14 @@ fn readouts(
                 format!("{ours}   /   {theirs}")
             }
             Readout::Mode => format!("{}    R{}", rules.mode.title().to_uppercase(), rules.round),
+            Readout::Hint
+                if !alive
+                    && rules.phase == Phase::Playing
+                    && soldier.respawn > 0.
+                    && rules.can_respawn(soldier.id) =>
+            {
+                format!("RESPAWN IN {:.1}s", soldier.respawn)
+            }
             Readout::Hint if soldier.remote_camera() => format!(
                 "[{}]   ATTACK         [{}]   EXIT",
                 controls.label(Action::Fire),
@@ -392,7 +407,7 @@ fn readouts(
             ),
             Readout::Hint => rules.hint(soldier.id).to_uppercase(),
             Readout::Weapon | Readout::Magazine | Readout::Reserve | Readout::Gear
-                if soldier.remote_camera() =>
+                if !alive || soldier.remote_camera() =>
             {
                 String::new()
             }
@@ -424,6 +439,10 @@ fn readouts(
                 "LETHAL   {}       TACTICAL   {}",
                 soldier.grenades, soldier.tactical
             ),
+            Readout::Health if !alive => {
+                color = ENEMY;
+                "SPECTATING".into()
+            }
             Readout::Health => {
                 let hp = health(life);
                 color = if hp <= 25 { ENEMY } else { FRIEND };
