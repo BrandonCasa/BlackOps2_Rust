@@ -83,12 +83,9 @@ def surfaces(model):
     """Decode once per source model, even when it appears in hundreds of placements."""
     for surface in model["collSurfs"] or ():
         vertices, indices = {}, []
-        # Long, thin triangles on suspension cables magnify float32 plane
-        # rounding. Permit 10 ppm of the span, capped at one millimetre.
-        low, high = surface.unpack("<3f", "mins"), surface.unpack("<3f", "maxs")
-        span = max(b - a for a, b in zip(low, high))
-        tolerance = max(.01, min(.001 / INCH, span * 1e-5))
-        for points in collision_triangles(surface, bounds_tolerance=tolerance):
+        # Long, thin crane and suspension cable triangles magnify float32
+        # plane rounding. Retain the recovered positions to within one mm.
+        for points in collision_triangles(surface, bounds_tolerance=.001 / INCH):
             for point in points:
                 indices.append(vertices.setdefault(tuple(point), len(vertices)))
         if indices:

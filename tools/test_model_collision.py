@@ -62,10 +62,11 @@ class MoverCollision(unittest.TestCase):
 class MultiplayerProps(unittest.TestCase):
     def test_long_cables_can_round_less_than_a_millimetre_outside_the_surface(self):
         cable = surface()
-        cable["mins"][1] = -4000.
-        cable["maxs"][0] = 6.964
         model = dict(collSurfs=[cable])
-        self.assertEqual(len(list(surfaces(model))), 1)
+        for length, error in [(4000., .036), (1653., .0191)]:
+            cable["mins"][1] = -length
+            cable["maxs"][0] = 7. - error
+            self.assertEqual(len(list(surfaces(model))), 1)
         cable["maxs"][0] = 6.959
         with self.assertRaisesRegex(AssertionError, "exceed their native bounds"):
             list(surfaces(model))
