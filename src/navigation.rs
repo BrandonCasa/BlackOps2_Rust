@@ -234,7 +234,8 @@ fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
 
 impl Navigation {
     /// Multiplayer paths use the same directed graph without gameplay-zone
-    /// locks. Links with a disconnect count are intentionally unavailable.
+    /// locks. Disconnected links and animated traversals such as window vaults
+    /// are not walkable edges.
     pub(crate) fn from_walkable_paths(bytes: &[u8]) -> Result<Self, String> {
         let (source, ids) = crate::origins::navigation::PathData::read(bytes)?;
         let mut nodes = Vec::with_capacity(source.nodes.len());
@@ -249,7 +250,7 @@ impl Navigation {
             edges.push(
                 node.links
                     .into_iter()
-                    .filter(|link| link.disconnect_count == 0)
+                    .filter(|link| link.disconnect_count == 0 && link.negotiation == 0)
                     .map(|link| Edge {
                         to: ids[&link.target],
                         same_zone: true,
@@ -1011,14 +1012,17 @@ impl Navigation {
     }
 }
 #[test]
-fn multiplayer_routes_use_sparse_ids_and_skip_disconnected_links() {
+fn multiplayer_routes_exclude_disconnected_links_and_animation_only_shortcuts() {
     let path = serde_json::json!({"nodes": [
         {"index": 87, "type": 1, "origin": [50, -100, 25], "spawnflags": 0,
          "animscript": "", "links": [{"target": 19, "fDist": 100., "flags": 0,
          "negotiationLink": 0, "disconnectCount": 0}]},
         {"index": 19, "type": 1, "origin": [50, 0, 25], "spawnflags": 0,
          "animscript": "", "links": [{"target": 87, "fDist": 100., "flags": 0,
-         "negotiationLink": 0, "disconnectCount": 1}]}
+         "negotiationLink": 0, "disconnectCount": 1},
+         {"target": 71, "fDist": 25., "flags": 0, "negotiationLink": 1, "disconnectCount": 0}]},
+        {"index": 71, "type": 18, "origin": [75, 0, 25], "spawnflags": 0,
+         "animscript": "", "links": []}
     ]});
     let nav = Navigation::from_walkable_paths(&serde_json::to_vec(&path).unwrap()).unwrap();
     let access = ZoneAccess::default();
@@ -1027,6 +1031,7 @@ fn multiplayer_routes_use_sparse_ids_and_skip_disconnected_links() {
     assert!((nav.edges[0][0].cost - 2.54).abs() < 1e-5);
     assert!(nav.direct_allowed(a, b, &access));
     assert!(!nav.direct_allowed(b, a, &access));
+    assert!(nav.edges[1].is_empty());
 }
 
 #[test]

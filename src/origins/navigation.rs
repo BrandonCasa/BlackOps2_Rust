@@ -26,7 +26,7 @@ pub(crate) struct PathLink {
     distance: f32,
     flags: u8,
     #[serde(rename = "negotiationLink")]
-    negotiation: u8,
+    pub negotiation: u8,
     #[serde(rename = "disconnectCount")]
     pub disconnect_count: u8,
 }
