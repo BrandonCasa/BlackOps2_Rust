@@ -430,6 +430,33 @@ def test_streaks(game):
     return {"ticks": m.ticks, "scorestreaks": triggered, "earned_score": m.stats(a)["score"]}
 
 
+def test_bot_sightlines(game):
+    """Separate combat decisions from routing. Place two pairs, then let bots play."""
+    state = game.state()
+    assert len(state["players"]) == 4 and all(p["bot"] for p in state["players"])
+    for index, player in enumerate(state["players"]):
+        side = player["team"]
+        game.place(player["id"], [7.25 + index // 2 * 1.45, -.6, 7. if side == 0 else 1.7],
+                   yaw=math.pi if side else 0.)
+    shots, deaths, revived = set(), set(), set()
+    for _ in range(12):
+        state = game.step(30)
+        for player in state["players"]:
+            slot = player["id"]
+            if player["magazine"] < player["capacity"]:
+                shots.add(slot)
+            if state["rules"]["players"][str(slot)]["deaths"] > 0:
+                deaths.add(slot)
+                if player["health"] > 0:
+                    revived.add(slot)
+        if revived and len(shots) >= 2:
+            break
+    scores = state["rules"]["scores"]
+    assert len(shots) >= 2 and deaths and revived and sum(scores) > 0, (shots, deaths, revived, scores)
+    return {"ticks": state["tick"], "scores": scores, "shooters": sorted(shots),
+            "deaths": sorted(deaths), "revived": sorted(revived)}
+
+
 def test_bots(game):
     """No placement or scripted inputs. Finish by score with autonomous opponents."""
     start = game.state()
@@ -451,11 +478,12 @@ def test_bots(game):
             deaths[key] = rules["players"][str(key)]["deaths"]
             if deaths[key] and player["health"] > 0:
                 revived.add(key)
-        if epoch % 10 == 0 or rules["phase"] == "Finished":
+        if epoch % 5 == 0 or rules["phase"] == "Finished":
             game.save("bot_progress", {
                 "ticks": state["tick"], "scores": rules["scores"], "phase": rules["phase"],
                 "moved": sorted(moved), "fired": sorted(shot), "respawned": sorted(revived),
                 "deaths": dict(deaths),
+                "positions": {p["id"]: p["position"] for p in state["players"]},
             })
         if rules["phase"] == "Finished":
             break
