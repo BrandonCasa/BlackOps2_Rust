@@ -287,7 +287,7 @@ fn emit(
         }
         for index in 0..pieces {
             let wobble = Vec3::new(random(), random(), random());
-            let spin = random() * 3.14;
+            let spin = random() * std::f32::consts::PI;
             match *event {
                 Effect::Blood { .. } => debris(
                     position,

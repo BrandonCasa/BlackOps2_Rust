@@ -651,7 +651,7 @@ fn scene_ready(
 }
 
 fn asset_failures(mut failures: MessageReader<bevy::asset::UntypedAssetLoadFailedEvent>) {
-    for failure in failures.read() {
+    if let Some(failure) = failures.read().next() {
         panic!("Required asset {}: {}", failure.path, failure.error);
     }
 }

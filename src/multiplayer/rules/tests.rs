@@ -565,7 +565,7 @@ fn private_gun_game_sets_keep_their_order_and_serialize_the_selection() {
         }
         assert_eq!(game.weapon(0), Some("knife_ballistic_mp"));
         assert_eq!(
-            serde_json::to_value(&game.settings).unwrap()["gun_selection"],
+            serde_json::to_value(game.settings).unwrap()["gun_selection"],
             selection
         );
     }

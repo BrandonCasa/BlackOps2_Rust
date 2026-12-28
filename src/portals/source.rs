@@ -1,3 +1,5 @@
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6};
+
 pub const GRAMOPHONES: [[f32; 3]; 5] = [
     [-8.610600, 1.765300, -2.806700],
     [79.895700, -14.554200, -116.014500],
@@ -136,19 +138,19 @@ pub const RETURN_POSES: [[SourcePose; 4]; 4] = [
         SourcePose {
             feet: [79.45120000, -14.83360000, -107.89920000],
             pitch: -0.00000000,
-            yaw: -0.52359878,
+            yaw: -FRAC_PI_6,
         },
     ],
     [
         SourcePose {
             feet: [87.57920000, -8.12800000, -29.26080000],
             pitch: -0.00000000,
-            yaw: 0.52359878,
+            yaw: FRAC_PI_6,
         },
         SourcePose {
             feet: [82.90560000, -8.12800000, -28.85440000],
             pitch: -0.00000000,
-            yaw: -0.52359878,
+            yaw: -FRAC_PI_6,
         },
         SourcePose {
             feet: [84.93760000, -8.12800000, -31.29280000],
@@ -175,7 +177,7 @@ pub const RETURN_POSES: [[SourcePose; 4]; 4] = [
         SourcePose {
             feet: [-79.45120000, -3.86080000, 10.76960000],
             pitch: -0.00000000,
-            yaw: 1.57079633,
+            yaw: FRAC_PI_2,
         },
         SourcePose {
             feet: [-78.43520000, -3.65760000, 7.31520000],
@@ -215,7 +217,7 @@ pub const ENTRANCE_FRAMES: [SourcePose; 4] = [
     SourcePose {
         feet: [82.33410000, -14.98600000, -111.54410000],
         pitch: -0.00000000,
-        yaw: -1.57079633,
+        yaw: -FRAC_PI_2,
     },
     SourcePose {
         feet: [84.75980000, -8.38200000, -34.91230000],
@@ -225,7 +227,7 @@ pub const ENTRANCE_FRAMES: [SourcePose; 4] = [
     SourcePose {
         feet: [-85.91550000, -4.39420000, 9.77900000],
         pitch: -0.00000000,
-        yaw: 1.57079633,
+        yaw: FRAC_PI_2,
     },
     SourcePose {
         feet: [36.36010000, -2.70510000, 40.11930000],
@@ -247,11 +249,11 @@ pub const RETURN_FRAMES: [SourcePose; 4] = [
     SourcePose {
         feet: [242.62257800, -8.91540000, 175.39512800],
         pitch: -0.00000000,
-        yaw: 0.78539816,
+        yaw: FRAC_PI_4,
     },
     SourcePose {
         feet: [288.74466000, -8.99160000, 175.29352800],
         pitch: -0.00000000,
-        yaw: -0.78539816,
+        yaw: -FRAC_PI_4,
     },
 ];

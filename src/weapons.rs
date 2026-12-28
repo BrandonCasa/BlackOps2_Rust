@@ -1647,9 +1647,7 @@ impl WeaponInventory {
             return false;
         };
         let total = pool.rounds + gun.magazine;
-        if total >= definition.reserve + 1
-            || (slot == self.active && gun.magazine == 0 && total != 0)
-        {
+        if total > definition.reserve || (slot == self.active && gun.magazine == 0 && total != 0) {
             return false;
         }
         if slot != self.active && gun.magazine == 0 {

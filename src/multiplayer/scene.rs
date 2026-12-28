@@ -57,9 +57,11 @@ fn graphical_defaults_preserve_the_saved_mouse_controls() {
     use crate::input::ControlSettings;
 
     let path = std::env::temp_dir().join(format!("origins-match-{}.json", std::process::id()));
-    let mut saved = ControlSettings::default();
-    saved.sensitivity = 1.37;
-    saved.invert_mouse_y = true;
+    let saved = ControlSettings {
+        sensitivity: 1.37,
+        invert_mouse_y: true,
+        ..default()
+    };
     settings::write(&path, &saved).unwrap();
     let mut app = App::new();
     install_controls(&mut app, Some(path.clone()));
