@@ -1078,3 +1078,20 @@ fn encode_scene(
     }
     pass.draw(0..3, 0..1);
 }
+
+#[test]
+fn render_view_requires_both_depth_and_resolved_color() {
+    let mut images = Assets::<Image>::default();
+    let depth = NativeEffectView {
+        float_z: images.add(Image::default()),
+        float_z_sampler: default(),
+        z_near: Vec4::X,
+        render_target_size: Vec4::ONE,
+    };
+    let color = NativeSceneImage(images.add(Image::default()));
+    assert!(NativeRenderView::extract_component((Some(&depth), None)).is_none());
+    assert!(NativeRenderView::extract_component((None, Some(&color))).is_none());
+    let (_, frame) = NativeRenderView::extract_component((Some(&depth), Some(&color))).unwrap();
+    assert_eq!(frame.float_z, depth.float_z.id());
+    assert_eq!(frame.resolved_scene, color.0.id());
+}

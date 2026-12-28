@@ -161,6 +161,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn map_sampler_slots_remain_aligned_with_their_image() {
+        let mut images = Assets::<Image>::default();
+        let handles = [images.add(Image::default()), images.add(Image::default())];
+        let map = MapMaterial {
+            layout: default(),
+            shader: default(),
+            textures: handles.iter().map(|h| (h.clone(), default())).collect(),
+            constants: default(),
+        };
+        let slots = map.bindings::<3>();
+        for (i, expected) in handles.iter().enumerate() {
+            let (binding, image, _) = slots[i].unwrap();
+            assert_eq!(binding, (2 * i) as u32);
+            assert_eq!(image, expected);
+        }
+        assert!(slots[2].is_none());
+    }
+
+    #[test]
     fn first_normal_uses_the_primary_frame_even_on_a_blend_layer() {
         for (family, uv, exported, stride, legacy) in [
             ("lit_sm_r0c0_b1c1n1", 1, 1, 4, true),

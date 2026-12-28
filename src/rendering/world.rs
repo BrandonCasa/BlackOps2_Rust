@@ -863,3 +863,15 @@ fn model_draws_keep_camera_inputs_without_a_world_uniform() {
         previous = Some(constants);
     }
 }
+
+#[test]
+fn world_readiness_tracks_only_loaded_image_dependencies() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<Image>();
+    let handle = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+    let server = app.world().resource::<AssetServer>();
+    let mut world = NativeWorldRoot { images: Vec::new() };
+    assert!(world.images_ready(server));
+    world.images.push(handle);
+    assert!(!world.images_ready(server));
+}
