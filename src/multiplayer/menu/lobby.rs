@@ -301,7 +301,7 @@ impl Menu {
                     Row::open(Page::Rules, "Adjust score, time, rounds and team options."),
                     row("Lobby", Hosting).value(lobby.hosting.label()).hint(match lobby.hosting {
                         self::Hosting::Offline => "Play offline with bots. Choose Direct IP or LAN to host for other players.".into(),
-                        self::Hosting::Private => format!("Host an unlisted match. Share your IP address and UDP port {} with friends.", network::DEFAULT_PORT),
+                        self::Hosting::Private => format!("Host an unlisted match. Share your IP address and TCP port {} with friends.", network::DEFAULT_PORT),
                         self::Hosting::Public => "Advertise this match to other players on your local network.".into(),
                     }),
                     row("Player limit", Capacity)
@@ -553,8 +553,8 @@ impl Menu {
         if let Some(entry) = listing {
             config.map = entry.lobby.map.clone();
             config.mode = Mode::parse(&entry.lobby.mode).ok_or("Unsupported game mode.")?;
-            config.settings = config.mode.defaults();
         }
+        config.settings = config.mode.defaults();
         config.validate()?;
         Ok(Launch::Multiplayer(config))
     }

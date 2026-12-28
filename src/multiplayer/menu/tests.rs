@@ -189,6 +189,23 @@ fn every_map_and_mode_can_be_selected_and_settings_follow_the_mode() {
 }
 
 #[test]
+fn direct_join_ignores_invalid_rules_from_an_unstarted_private_match() {
+    let mut menu = menu();
+    for choice in ["Multiplayer", "Server Browser", "Direct Connect"] {
+        choose(&mut menu, choice);
+    }
+    menu.lobby.settings.time_limit = 0;
+    menu.lobby.settings.score_limit = 0;
+    assert!(menu.lobby.settings.validate(menu.lobby.mode).is_err());
+    let Some(Launch::Multiplayer(config)) = choose(&mut menu, "Join Server") else {
+        panic!()
+    };
+    assert_eq!(config.settings, config.mode.defaults());
+    assert_eq!(config.connect.unwrap().port(), network::DEFAULT_PORT);
+    assert_eq!(menu.lobby.settings.score_limit, 0);
+}
+
+#[test]
 fn private_credentials_survive_join_but_never_enter_menu_state_or_save() {
     for family in ["Multiplayer", "Zombies"] {
         let mut menu = menu();
