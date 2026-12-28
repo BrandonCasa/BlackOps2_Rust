@@ -238,3 +238,44 @@ fn derive_zones(game: &GameDefinition, data: &PathData) -> Result<BTreeMap<u16, 
     }
     Ok(zones)
 }
+
+#[test]
+fn native_paths_keep_directed_ids_and_convert_costs_and_axes_once() {
+    let mut game: GameDefinition = super::read(std::path::Path::new("gameplay/origins/game.json"));
+    game.content.navigation_nodes.clear();
+    game.content.navigation_links.clear();
+    game.access.volumes.clear();
+    let zone = game.content.zones[0].id.clone();
+    game.navigation_zones = BTreeMap::from([(19, zone.clone()), (87, zone)]);
+    let mut source = serde_json::json!({"nodes": [
+        {"index": 87, "type": 1, "origin": [50, -100, 25], "spawnflags": 0,
+         "animscript": "", "links": [{"target": 19, "fDist": 100., "flags": 0,
+         "negotiationLink": 0, "disconnectCount": 0}]},
+        {"index": 19, "type": 1, "origin": [50, 0, 25], "spawnflags": 0,
+         "animscript": "", "links": []}
+    ]});
+    bind(&mut game, &serde_json::to_vec(&source).unwrap()).unwrap();
+    let nodes = &game.content.navigation_nodes;
+    assert_eq!(nodes.len(), 2);
+    for (actual, expected) in nodes[0].position.into_iter().zip([1.27, 0.635, 2.54]) {
+        assert!((actual - expected).abs() < 1e-5);
+    }
+    assert_eq!(game.content.navigation_links.len(), 1);
+    let edge = &game.content.navigation_links[0];
+    assert_eq!(edge.from, nodes[0].id);
+    assert_eq!(edge.to, nodes[1].id);
+    assert!((edge.cost.unwrap() - 2.54).abs() < 1e-5);
+    source["nodes"][1]["index"] = 87.into();
+    assert!(
+        bind(&mut game, &serde_json::to_vec(&source).unwrap())
+            .unwrap_err()
+            .contains("duplicate")
+    );
+    source["nodes"][1]["index"] = 19.into();
+    source["nodes"][0]["links"][0]["target"] = 20.into();
+    assert!(
+        bind(&mut game, &serde_json::to_vec(&source).unwrap())
+            .unwrap_err()
+            .contains("invalid target")
+    );
+}
