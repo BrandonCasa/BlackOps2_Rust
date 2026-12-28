@@ -25,6 +25,50 @@ fn choose(menu: &mut Menu, label: &str) -> Option<Launch> {
 }
 
 #[test]
+fn hovered_rows_stay_put_until_navigation_leaves_the_view() {
+    let mut menu = menu();
+    for choice in ["Multiplayer", "Private Match", "Map"] {
+        choose(&mut menu, choice);
+    }
+    press(&mut menu, MenuCommand::Focus(view::PAGE_SIZE - 1));
+    assert_eq!(menu.first_row, 0);
+    press(&mut menu, MenuCommand::Down);
+    assert_eq!(menu.first_row, 1);
+    press(&mut menu, MenuCommand::Focus(1));
+    assert_eq!(menu.first_row, 1);
+    press(&mut menu, MenuCommand::Up);
+    assert_eq!(menu.first_row, 0);
+    press(&mut menu, MenuCommand::Up);
+    assert_eq!(menu.first_row + view::PAGE_SIZE, menu.rows.len());
+    press(&mut menu, MenuCommand::Back);
+    assert_eq!(menu.first_row, 0);
+}
+
+#[test]
+fn gun_game_sets_are_specific_to_gun_game_and_reset_with_the_mode() {
+    let mut menu = menu();
+    for choice in [
+        "Multiplayer",
+        "Private Match",
+        "Game Mode",
+        "Gun Game",
+        "Edit Game Rules",
+    ] {
+        choose(&mut menu, choice);
+    }
+    for index in [1, 2, 3, 0, 1] {
+        choose(&mut menu, "Weapon set");
+        assert_eq!(menu.lobby.settings.gun_selection, index);
+    }
+    press(&mut menu, MenuCommand::Back);
+    for choice in ["Game Mode", "Team Deathmatch", "Edit Game Rules"] {
+        choose(&mut menu, choice);
+    }
+    assert_eq!(menu.lobby.settings.gun_selection, 0);
+    assert!(!menu.status().rows.iter().any(|s| s == "Weapon set"));
+}
+
+#[test]
 fn private_match_uses_the_selected_map_rules_and_bots() {
     let mut menu = menu();
     let root = std::env::temp_dir().join(format!("mp-menu-{}", std::process::id()));

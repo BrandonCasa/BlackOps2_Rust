@@ -41,6 +41,7 @@ pub(super) enum MatchOption {
     Time,
     Rounds,
     Teams,
+    GunSelection,
     Hardcore,
     FriendlyFire,
     Reset,
@@ -222,6 +223,7 @@ impl Menu {
         let row = |label: &str, action| Row::new(label, Choice::Match(action));
         let password = || {
             Row::new("Password", Choice::Edit(Field::Password))
+                .icon("locked")
                 .value(if lobby.password.is_empty() {
                     "None"
                 } else {
@@ -282,6 +284,14 @@ impl Menu {
                         row("Teams", Teams)
                             .value(settings.team_count.to_string())
                             .hint("Choose three to six teams for a Multi-Team game."),
+                    );
+                }
+                if lobby.mode == super::rules::Mode::GunGame {
+                    let sets = ["Standard", "Close Quarters", "Marksman", "Random"];
+                    rows.push(
+                        row("Weapon set", GunSelection)
+                            .value(sets[usize::from(settings.gun_selection)])
+                            .hint("Choose which weapons to use for Gun Game."),
                     );
                 }
                 rows.push(row("Restore defaults", Reset));
@@ -355,11 +365,14 @@ impl Menu {
                         .hint("Available games refresh every two seconds."),
                 ];
                 for entry in &lobby.listings {
-                    let lock = if entry.locked { "Locked   " } else { "" };
+                    let mut server = row(&entry.lobby.name, Join(entry.addr));
+                    if entry.locked {
+                        server = server.icon("locked");
+                    }
                     rows.push(
-                        row(&entry.lobby.name, Join(entry.addr))
+                        server
                             .value(format!(
-                                "{lock}{}/{}    {} ms",
+                                "{}/{}    {} ms",
                                 entry.players, entry.lobby.capacity, entry.ping_ms
                             ))
                             .hint(format!(
@@ -503,6 +516,7 @@ impl Menu {
             }
             Rounds => settings.round_limit = cycle(settings.round_limit, delta, 0, 12),
             Teams => settings.team_count = cycle(settings.team_count, delta, 2, 6),
+            GunSelection => settings.gun_selection = cycle(settings.gun_selection, delta, 0, 3),
             Hardcore => settings.hardcore = !settings.hardcore,
             FriendlyFire => settings.friendly_fire = !settings.friendly_fire,
             _ if step != 0 => (),

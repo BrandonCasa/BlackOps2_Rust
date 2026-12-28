@@ -177,7 +177,9 @@ fn feedback(
                     .max(if health(life) <= 25 { 0.48 } else { 0. })
             }
             Feedback::Hit => soldier.hit_marker,
-            Feedback::Crosshair if health(life) > 0 => 0.86 * (1. - inventory.ads),
+            Feedback::Crosshair if health(life) > 0 && !soldier.remote_camera() => {
+                0.86 * (1. - inventory.ads)
+            }
             Feedback::Crosshair => 0.,
         }
         .clamp(0., 1.);
@@ -231,7 +233,17 @@ fn readouts(
                 format!("{ours}   /   {theirs}")
             }
             Readout::Mode => format!("{}    R{}", rules.mode.title().to_uppercase(), rules.round),
+            Readout::Hint if soldier.remote_camera() => format!(
+                "[{}]   ATTACK         [{}]   EXIT",
+                controls.label(Action::Fire),
+                controls.label(Action::Interact)
+            ),
             Readout::Hint => rules.hint(soldier.id).to_uppercase(),
+            Readout::Weapon | Readout::Magazine | Readout::Reserve | Readout::Gear
+                if soldier.remote_camera() =>
+            {
+                String::new()
+            }
             Readout::Weapon => {
                 if matches!(
                     inventory.action,

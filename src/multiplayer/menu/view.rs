@@ -54,11 +54,7 @@ fn layout(menu: &Menu) -> (f32, f32, usize) {
         Page::Quit | Page::Leave | Page::Campaign | Page::Prestige => (282., 52.),
         _ => (155., 43.),
     };
-    let start = menu
-        .selected
-        .saturating_sub(PAGE_SIZE / 2)
-        .min(menu.rows.len().saturating_sub(PAGE_SIZE));
-    (top, stride, start)
+    (top, stride, menu.first_row)
 }
 
 pub(super) fn row_at(window: &Window, cursor: Vec2, menu: &Menu) -> Option<usize> {
@@ -331,6 +327,15 @@ impl Screen<'_> {
                 ));
             }
             let ink = if selected { Color::BLACK } else { PALE };
+            let inset = if let Some(glyph) = row.icon {
+                parent.spawn((
+                    icon(self.server, glyph, ink),
+                    rect(LEFT + 13., y + (height - 20.) * 0.5, 20., 20.),
+                ));
+                41.
+            } else {
+                16.
+            };
             let width = if row.value.is_empty() {
                 WIDTH - 27.
             } else {
@@ -350,7 +355,12 @@ impl Screen<'_> {
                 label_text,
                 label_size,
                 ink,
-                rect(LEFT + 16., y + (height - label_size) * 0.5, width, height),
+                rect(
+                    LEFT + inset,
+                    y + (height - label_size) * 0.5,
+                    width + 16. - inset,
+                    height,
+                ),
             );
             if !row.value.is_empty() {
                 let ink = if selected { Color::BLACK } else { ORANGE };
@@ -616,8 +626,8 @@ impl Screen<'_> {
             rect(1063., 174., 96., 29.),
         );
         parent.spawn((rect(645., 218., 514., 1.), BackgroundColor(RULE)));
-        if let Some(Choice::Item(_, id)) = menu.rows.get(menu.selected).map(|row| &row.choice) {
-            let (x, w) = if catalog().weapon(id).is_some() {
+        if let Some(Choice::Item(slot, id)) = menu.rows.get(menu.selected).map(|row| &row.choice) {
+            let (x, w) = if matches!(slot, Slot::Weapon(_) | Slot::Camo(_) | Slot::Wildcards) {
                 (674., 462.)
             } else {
                 (790., 231.)
@@ -668,7 +678,12 @@ impl Screen<'_> {
             .chain(&class.wildcards);
         parent.spawn((rect(645., 444., 514., 1.), BackgroundColor(RULE)));
         for (i, item) in gear.take(10).enumerate() {
-            self.gear(parent, item, rect(644. + i as f32 * 52., 462., 46., 46.));
+            let (y, h) = if class.wildcards.contains(item) {
+                (473., 23.)
+            } else {
+                (462., 46.)
+            };
+            self.gear(parent, item, rect(644. + i as f32 * 52., y, 46., h));
         }
         let status = class.validate().err().unwrap_or_else(|| {
             format!(

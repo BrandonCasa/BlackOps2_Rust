@@ -54,9 +54,13 @@ pub enum MenuCommand {
 
 #[derive(Resource, Default, Serialize)]
 pub struct MenuStatus {
+    pub sequence: u64,
     pub page: String,
     pub selected: usize,
     pub rows: Vec<String>,
+    pub values: Vec<String>,
+    pub editing: bool,
+    pub capturing: bool,
     pub detail: String,
     pub error: Option<String>,
     pub map: String,
@@ -158,6 +162,7 @@ enum Choice {
 }
 
 struct Row {
+    icon: Option<&'static str>,
     label: String,
     value: String,
     hint: String,
@@ -168,6 +173,7 @@ impl Row {
     fn new(label: impl Into<String>, choice: Choice) -> Self {
         Self {
             label: label.into(),
+            icon: None,
             value: String::new(),
             hint: String::new(),
             choice,
@@ -183,6 +189,11 @@ impl Row {
         self
     }
 
+    fn icon(mut self, icon: &'static str) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
     fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();
         self
@@ -191,6 +202,8 @@ impl Row {
 
 #[derive(Resource)]
 struct Menu {
+    sequence: u64,
+    first_row: usize,
     page: Page,
     parents: Vec<(Page, usize)>,
     selected: usize,
@@ -243,6 +256,8 @@ impl Menu {
             edit: None,
             capture: None,
             apply_class: false,
+            sequence: 0,
+            first_row: 0,
             record_filter: None,
         }
     }
@@ -346,11 +361,19 @@ impl Menu {
             _ => self.lobby_rows(),
         };
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
+        self.first_row = self
+            .first_row
+            .clamp(
+                self.selected.saturating_sub(view::PAGE_SIZE - 1),
+                self.selected,
+            )
+            .min(self.rows.len().saturating_sub(view::PAGE_SIZE));
     }
 
     fn open(&mut self, page: Page) {
         self.parents.push((self.page, self.selected));
         self.page = page;
+        self.first_row = 0;
         self.selected = match page {
             Page::Classes => self.player.selected,
             Page::Items(_) => 1,
@@ -387,6 +410,10 @@ impl Menu {
                 if let Some((page, row)) = self.parents.pop() {
                     self.page = page;
                     self.selected = row;
+                    self.first_row = 0;
+                    if page == Page::Home {
+                        self.lobby.zombies = false;
+                    }
                 }
             }
         }
@@ -403,6 +430,7 @@ impl Menu {
         command: MenuCommand,
         controls: &mut ControlSettings,
     ) -> Result<Option<Launch>, String> {
+        self.sequence = self.sequence.wrapping_add(1);
         self.error = None;
         if let Some(action) = self.capture {
             match command {
@@ -534,9 +562,13 @@ impl Menu {
             .map_or_else(String::new, |r| r.hint.clone());
         let is_class = matches!(self.page, Page::Class | Page::Items(_));
         MenuStatus {
+            sequence: self.sequence,
             page: self.page.title().into(),
             selected: self.selected,
             rows: self.rows.iter().map(|row| row.label.clone()).collect(),
+            values: self.rows.iter().map(|row| row.value.clone()).collect(),
+            editing: self.edit.is_some(),
+            capturing: self.capture.is_some(),
             detail,
             error: self.error.clone(),
             map: self.lobby.map_id().into(),
@@ -587,7 +619,8 @@ fn install(app: &mut App) {
             PreUpdate,
             (input, apply, cursor)
                 .chain()
-                .after(bevy::input::InputSystems),
+                .after(bevy::input::InputSystems)
+                .before(crate::multiplayer::combat::CombatSet::Input),
         )
         .add_systems(Update, (volume, lobby::refresh_browser, view::draw).chain())
         .add_systems(PostUpdate, view::scale.before(bevy::ui::UiSystems::Layout));
