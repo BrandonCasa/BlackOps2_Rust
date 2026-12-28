@@ -21,6 +21,28 @@ def row(cls="script_model", name="", position="0 0 0", **values):
 
 
 class MultiplayerMap(unittest.TestCase):
+    def test_water_uses_its_technique_family_and_preserves_sparse_slots(self):
+        from mp_maps import water_techniques
+
+        slots = {f"techniques[{i}]": None for i in range(36)}
+        slots["techniques[4]"] = dict(name="lit", flags=193, passCount=1)
+        slots["techniques[7]"] = dict(name="spot", flags=209, passCount=1)
+        original = SimpleNamespace(record={"techniqueSet": SimpleNamespace(record=slots)})
+        self.assertEqual(water_techniques(original), [
+            dict(slot=4, name="lit", flags=193, passCount=1),
+            dict(slot=7, name="spot", flags=209, passCount=1),
+        ])
+
+    def test_only_resolved_water_moves_out_of_opaque_rendering(self):
+        from mp_maps import forward_water
+
+        pool = dict(techniqueSet="wpc_cod7water_q516wf90", cameraRegion="litOpaque")
+        other = dict(techniqueSet="unrelated", cameraRegion="litOpaque")
+        forward_water(pool)
+        forward_water(other)
+        self.assertEqual(pool["cameraRegion"], "litTrans")
+        self.assertEqual(other["cameraRegion"], "litOpaque")
+
     def test_all_zone_ids_unique_and_bound_to_their_load_pack(self):
         self.assertEqual(len(json.loads(CATALOG.read_bytes())), len(MAPS))
         self.assertEqual(len(MAPS), 31)
