@@ -294,3 +294,43 @@ fn terminal(
         next.set(GameState::GameOver);
     }
 }
+
+#[test]
+fn regeneration_leaves_downed_players_in_last_stand() {
+    use crate::life::{PlayerLethalPolicy, ResolvedDamage};
+    let game: GameDefinition =
+        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut time = Time::<Fixed>::from_hz(60.);
+    time.advance_by(time.timestep());
+    let mut app = App::new();
+    app.insert_resource(time)
+        .insert_resource(game)
+        .init_resource::<HealthEvidence>()
+        .add_systems(Update, regenerate);
+    let mut health =
+        Vitality::human(100, 100, 1, PlayerLethalPolicy::DownWithEligibleTeammate).unwrap();
+    health.apply(ResolvedDamage::new(100).unwrap()).unwrap();
+    let entity = app
+        .world_mut()
+        .spawn((
+            Player {
+                yaw: 0.,
+                pitch: 0.,
+                velocity: Vec3::ZERO,
+                height: 1.8,
+                eye_height: 1.62,
+                grounded: true,
+                crouched: false,
+                prone: false,
+            },
+            health,
+        ))
+        .id();
+    for _ in 0..360 {
+        app.update();
+    }
+    let health = app.world().get::<Vitality>(entity).unwrap();
+    assert_eq!(health.state(), LifeState::Downed);
+    assert_eq!(health.current(), Some(1));
+    assert!(app.world().resource::<HealthEvidence>().heals.is_empty());
+}
