@@ -10,12 +10,10 @@ def _survivor(state, slot):
     return next(player for player in state["players"] if player["id"] == slot)
 
 
-def _join(server, stack, exe, directory, name, password):
-    from runner import Game
-
+def _join(server, stack, start_game, directory, name, password):
     address = server.state()["server"]["addr"]
     args = ["--join", address, "--headless", "--name", name]
-    client = stack.enter_context(Game(exe, args, directory, name=name, env=password))
+    client = stack.enter_context(start_game(args, directory, name=name, env=password))
     identity = client.state()["client"]
     assert identity["lobby"]["zombies"] and identity["lobby"]["capacity"] == 4
     assert identity["error"] is None
@@ -120,19 +118,17 @@ def _engage(server, client, first, second, start):
     return player["kills"]
 
 
-def test_survival(exe, log_dir, zone):
-    from runner import Game
-
+def test_survival(start_game, log_dir, zone):
     password = {"ORIGINS_MATCH_PASSWORD": secrets.token_urlsafe(16)}
     directory = log_dir / f"survival-{zone}"
     args = ["--dedicated", "zombies", "--map", zone, "--bind", "127.0.0.1:0"]
-    with Game(exe, args, directory, paused=True, name="server", env=password) as server:
+    with start_game(args, directory, paused=True, name="server", env=password) as server:
         empty = server.step(60)
         assert not empty["players"] and not empty["walkers"] and empty["map"] == zone
         assert empty["server"]["lobby"]["zombies"] and not empty["server"]["lobby"]["public"]
         with ExitStack() as stack:
-            first, a = _join(server, stack, exe, directory, "Alice", password)
-            second, b = _join(server, stack, exe, directory, "Bob", password)
+            first, a = _join(server, stack, start_game, directory, "Alice", password)
+            second, b = _join(server, stack, start_game, directory, "Bob", password)
             assert a != b and server.state()["server"]["players"] == 2
             start = _controls(server, first, a)
             kills = _engage(server, second, a, b, start)

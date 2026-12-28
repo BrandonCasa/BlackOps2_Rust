@@ -1,6 +1,7 @@
 """Run multiplayer gameplay checks against a dev-tools executable on loopback."""
 
 import argparse
+from functools import partial
 import http.client
 import json
 import os
@@ -20,9 +21,10 @@ class Game:
 
     hz = 60
 
-    def __init__(self, exe, args, log_dir, *, paused=False, name="game", env=None):
-        self.exe = Path(exe).resolve()
-        self.args = list(args)
+    def __init__(self, exe, args, log_dir, *, paused=False, name="game", env=None, asset_root=None):
+        self.args = [str(Path(exe).resolve()), *args]
+        if asset_root is not None:
+            self.args.extend(["--asset-root", str(asset_root)])
         self.directory = (Path(log_dir) / name).resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.profile = self.directory / "profile"
@@ -47,7 +49,7 @@ class Game:
     def __enter__(self):
         with (self.directory / "game.log").open("wb") as output:
             self.process = subprocess.Popen(
-                [str(self.exe), *self.args], env=self.env, cwd=ROOT, stdout=output,
+                self.args, env=self.env, cwd=ROOT, stdout=output,
                 stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             self.wait(lambda s: s["ready"], timeout=180 if "--headless" in self.args else 360)
@@ -194,22 +196,34 @@ def test_level(game, zone):
     return {"map": zone, "moving": len(moving), "grounded": len(grounded), "ticks": 300}
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, default=ROOT / "target/debug/origins.exe")
     parser.add_argument("--log-dir", type=Path, default=ROOT / "target/reports/mp" / time.strftime("%Y%m%d-%H%M%S"))
     suites = ["menu", "maps", "combat", "arsenal", "modes", "network", "zombies",
               "render", "coop_render", "coop_doors"]
-    parser.add_argument("--suite", nargs="+", choices=suites, default=suites)
+    parser.add_argument("--suite", nargs="+", choices=suites)
+    parser.add_argument("--arena", action="store_true",
+                        help="Use a generated test floor for combat, arsenal, modes and network")
     parser.add_argument("--mode", nargs="+")
     parser.add_argument("--map", nargs="+")
     parser.add_argument("--stop-on-failure", action="store_true")
-    options = parser.parse_args()
+    options = parser.parse_args(argv)
     if not __debug__:
         parser.error("The gameplay checks require Python assertions. Disable -O and PYTHONOPTIMIZE.")
     if not options.exe.is_file():
         parser.error(f"{options.exe} is missing. Build with cargo build --locked --features dev-tools.")
+    arena_suites = ["combat", "arsenal", "modes", "network"]
+    selected = options.suite or (arena_suites if options.arena else suites)
+    if options.arena and (options.map or not set(selected).issubset(arena_suites)):
+        parser.error("--arena only supports combat, arsenal, modes and network without --map")
     options.log_dir.mkdir(parents=True, exist_ok=True)
+    arena = None
+    if options.arena:
+        from arena import build_arena
+        arena = build_arena(options.log_dir, DEFAULT_MAP)
+        print(f"Using synthetic test arena in {arena}", flush=True)
+    start_game = partial(Game, options.exe, asset_root=arena)
     results = {}
 
     def check(name, test):
@@ -221,6 +235,8 @@ def main():
             traceback.print_exc()
             result = {"passed": False, "reason": str(err)}
         result["seconds"] = round(time.monotonic() - start, 2)
+        if arena is not None:
+            result["arena"] = arena.name
         results[name] = result
         print(name, "PASS" if result["passed"] else "FAIL", result["seconds"], flush=True)
         (options.log_dir / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
@@ -228,12 +244,12 @@ def main():
             sys.exit(1)
 
     def local(name, args, test, paused=True):
-        with Game(options.exe, args, options.log_dir, name=name, paused=paused) as game:
+        with start_game(args, options.log_dir, name=name, paused=paused) as game:
             result = test(game)
             game.save("end", game.state())
             return result
 
-    for suite in options.suite:
+    for suite in selected:
         if suite == "maps":
             catalog = json.loads((ROOT / "gameplay/multiplayer/maps.json").read_text(encoding="utf-8"))
             for zone in options.map or [entry["id"] for entry in catalog]:
@@ -271,18 +287,18 @@ def main():
             check(suite, lambda: local(suite, ["--menu"], test_menu, False))
         elif suite == "network":
             from network import test_network
-            check(suite, lambda: test_network(options.exe, options.log_dir))
+            check(suite, lambda: test_network(start_game, options.log_dir))
         elif suite == "zombies":
             from zombies import test_survival
             for zone in options.map or ["origins", "tranzit", "dierise", "buried"]:
-                check(f"survival-{zone}", lambda: test_survival(options.exe, options.log_dir, zone))
+                check(f"survival-{zone}", lambda: test_survival(start_game, options.log_dir, zone))
         elif suite == "coop_render":
             from network import test_coop_render
             for zone in options.map or ["origins"]:
-                check(f"coop-render-{zone}", lambda: test_coop_render(options.exe, options.log_dir, zone))
+                check(f"coop-render-{zone}", lambda: test_coop_render(start_game, options.log_dir, zone))
         elif suite == "coop_doors":
             from network import test_coop_doors
-            check(suite, lambda: test_coop_doors(options.exe, options.log_dir))
+            check(suite, lambda: test_coop_doors(start_game, options.log_dir))
         elif suite == "render":
             from menu import test_match_menu
             from modes import test_objective_render

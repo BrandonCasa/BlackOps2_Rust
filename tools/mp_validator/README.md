@@ -12,6 +12,15 @@ python tools/mp_validator/runner.py --suite combat arsenal modes network
 python tools/mp_validator/runner.py --suite zombies coop_doors coop_render --map origins
 ```
 
+To test the headless game without exported data, run
+`python tools/mp_validator/runner.py --arena`. This runs combat, arsenal, modes and
+network against the real executable on a generated flat floor. Use
+`--arena --suite network` for the shorter host and client check. Each arena lives
+in its own directory under the report folder. Every result records its arena name.
+The fixture uses the Nuketown zone ID for the scripted placements. Only runs on
+local exports exercise the actual map geometry, navigation and render assets.
+The runner rejects `--map` and other suites in arena mode.
+
 The default run selects all suites. Use `--exe` to select a different dev-tools build,
 `--log-dir` for a separate result folder or `--stop-on-failure` for a quick diagnosis.
 Map filters use multiplayer zone IDs for multiplayer checks and Zombies names for survival.

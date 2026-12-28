@@ -1,9 +1,42 @@
-"""Regression checks for the BRP runner's per-game teardown."""
+"""Regression checks for isolated BRP scenarios and process teardown."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from runner import Game
+from runner import DEFAULT_MAP, Game, main
+
+
+class ArenaTests(unittest.TestCase):
+    def test_arena_is_opt_in_and_scoped_to_the_report(self):
+        def network(start_game, directory):
+            session = start_game(["--dedicated", "mp"], directory)
+            return session.args
+
+        with TemporaryDirectory() as tmp, patch("network.test_network", network), redirect_stdout(StringIO()):
+            root = Path(tmp).resolve()
+            args = ["--exe", __file__, "--log-dir", tmp, "--suite", "network"]
+            for arena in (True, False):
+                self.assertEqual(main(args + (["--arena"] if arena else [])), 0)
+                result = json.loads((root / "results.json").read_text(encoding="utf-8"))["network"]
+                self.assertEqual(result["evidence"][:3], [str(Path(__file__).resolve()), "--dedicated", "mp"])
+                if arena:
+                    assets = root / result["arena"]
+                    self.assertEqual(result["evidence"][3:], ["--asset-root", str(assets)])
+                    self.assertTrue((assets / "levels" / DEFAULT_MAP / "collision.bin").is_file())
+                else:
+                    self.assertNotIn("arena", result)
+                    self.assertNotIn("--asset-root", result["evidence"])
+
+    def test_arena_cannot_stand_in_for_real_map_coverage(self):
+        for args in (["--suite", "maps"], ["--suite", "render"], ["--map", DEFAULT_MAP]):
+            with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+                main(["--exe", __file__, "--arena", *args])
+            self.assertEqual(error.exception.code, 2)
 
 
 class GameStopTests(unittest.TestCase):

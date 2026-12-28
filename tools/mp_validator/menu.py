@@ -374,6 +374,7 @@ def zombies(menu):
 
 def test_menu(game):
     menu = Menu(game)
+    start = menu.ui["sequence"]
     assert menu.ui["rows"] == ["Multiplayer", "Zombies", "Campaign", "Options", "Quit Game"]
     menu.capture("main-menu")
     menu.send("up")
@@ -447,6 +448,7 @@ def test_menu(game):
     assert profile["selected"] == 1 and profile["name"] == "BRP Test"
     assert profile["class_names"][1] == "Marksman"
     assert SECRET not in json.dumps(profile)
+    return {"commands": menu.ui["sequence"] - start, "profile_saved": True, "launches_intercepted": True}
 
 
 def test_match_menu(game):

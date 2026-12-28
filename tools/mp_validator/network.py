@@ -1,7 +1,6 @@
 """Loopback checks for a dedicated game and independent player processes."""
 import json
 import math
-import os
 from pathlib import Path
 import secrets
 import socket
@@ -101,18 +100,14 @@ def _join(address, name):
     return ["--join", address, "--headless", "--name", name]
 
 
-def _expect_rejection(exe, address, log_dir, reason, *, wrong_password=False):
-    home = log_dir / ("wrong-password" if wrong_password else "rejected")
-    home.mkdir(parents=True, exist_ok=True)
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("ORIGINS_MP_", "ORIGINS_VALIDATOR_", "ORIGINS_MATCH_"))}
-    env["LOCALAPPDATA"] = str(home.resolve())
-    if wrong_password:
-        env[PASSWORD] = secrets.token_urlsafe(24)
+def _expect_rejection(start_game, address, log_dir, reason, *, wrong_password=False):
+    name = "wrong-password" if wrong_password else "rejected"
+    env = {PASSWORD: secrets.token_urlsafe(24)} if wrong_password else {}
+    client = start_game(_join(address, "Denied"), log_dir, name=name, env=env)
     attempt = subprocess.run(
-        [str(exe.resolve()), *_join(address, "Denied")], env=env,
-        cwd=Path(__file__).resolve().parents[2], timeout=20, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        client.args, env=client.env, cwd=Path(__file__).resolve().parents[2],
+        timeout=20, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert attempt.returncode != 0 and reason.encode() in attempt.stdout, reason
     if wrong_password:
@@ -130,27 +125,25 @@ def _face(server, observer, client, slot, yaw):
     observer.wait(turned)
 
 
-def test_network(exe: Path, log_dir: Path):
-    from runner import Game
-
+def test_network(start_game, log_dir: Path):
     dedicated = ["--dedicated", "mp", "--map", "mp_nuketown_2020", "--bots", "0",
                  "--mode", "tdm", "--bind", f"{HOST}:0"]
     dedicated.extend(["--capacity", "2"])
     public = {PASSWORD: ""}
-    with Game(exe, [*dedicated, "--public"], log_dir, name="public", env=public) as server:
+    with start_game([*dedicated, "--public"], log_dir, name="public", env=public) as server:
         session = server.wait(lambda s: s["ready"] and s["server"])["server"]
         address = session["addr"]
         listing = _advertisement(address)
         assert listing and listing["lobby"] == session["lobby"] and not listing["locked"]
         assert listing["players"] == 0
-        with Game(exe, _join(address, "Alpha"), log_dir, name="alpha", env=public) as first:
+        with start_game(_join(address, "Alpha"), log_dir, name="alpha", env=public) as first:
             a = _joined(first, "Alpha")
-            with Game(exe, _join(address, "Bravo"), log_dir, name="bravo", env=public) as second:
+            with start_game(_join(address, "Bravo"), log_dir, name="bravo", env=public) as second:
                 b = _joined(second, "Bravo")
                 assert (a, b) == (0, 1)
                 assert _advertisement(address)["players"] == 2
                 _face(server, second, first, a, 1.125)
-                _expect_rejection(exe, address, log_dir, "The lobby is full")
+                _expect_rejection(start_game, address, log_dir, "The lobby is full")
                 _face(server, second, first, a, -.75)
                 assert server.state()["server"]["players"] == 2
                 _combat(server, first, second, a, b)
@@ -160,7 +153,7 @@ def test_network(exe: Path, log_dir: Path):
                 # A client that is still completing admission has no slot.
                 _face(server, first, first, a, 1.5)
                 assert _advertisement(address)["players"] == 1
-            with Game(exe, _join(address, "Charlie"), log_dir, name="charlie", env=public) as third:
+            with start_game(_join(address, "Charlie"), log_dir, name="charlie", env=public) as third:
                 assert _joined(third, "Charlie") == b
                 updated = first.wait(lambda s: _player(s, b) and _player(s, b)["name"] == "Charlie")
                 assert updated["rules"]["players"][str(b)]["deaths"] == 0
@@ -171,32 +164,31 @@ def test_network(exe: Path, log_dir: Path):
         server.wait(lambda s: s["server"]["players"] == 0 and not s["players"])
 
     private = {PASSWORD: secrets.token_urlsafe(24)}
-    with Game(exe, dedicated, log_dir, name="private", env=private) as server:
+    with start_game(dedicated, log_dir, name="private", env=private) as server:
         address = server.wait(lambda s: s["ready"] and s["server"])["server"]["addr"]
         assert _advertisement(address) is None
-        _expect_rejection(exe, address, log_dir, "Incorrect lobby password", wrong_password=True)
+        _expect_rejection(start_game, address, log_dir, "Incorrect lobby password", wrong_password=True)
         assert server.state()["server"]["players"] == 0
-        with Game(exe, _join(address, "Friend"), log_dir, name="friend", env=private) as client:
+        with start_game(_join(address, "Friend"), log_dir, name="friend", env=private) as client:
             assert _joined(client, "Friend") == 0
             server.wait(lambda s: s["server"]["players"] == 1)
             server.stop()
             closed = client.wait(lambda s: s["client"]["error"] is not None)["client"]
             assert closed["slot"] is None and closed["lobby"] is None
-    test_bot_replacement(exe, log_dir)
-    finished = test_finished_admission(exe, log_dir)
+    test_bot_replacement(start_game, log_dir)
+    finished = test_finished_admission(start_game, log_dir)
     return {"clients": 2, "melee_kills": 1, "slot_reused": b, "private_join": True,
             "full_rejected": True, "password_rejected": True, "server_stop_detected": True,
             "bot_replaced": True, "finished_match": finished}
 
 
-def test_bot_replacement(exe: Path, log_dir: Path):
+def test_bot_replacement(start_game, log_dir: Path):
     """Replacing the last opponent must not end an elimination match."""
-    from runner import Game
 
     args = ["--dedicated", "mp", "--map", "mp_nuketown_2020", "--mode", "oic",
             "--bind", f"{HOST}:0", "--capacity", "2", "--bots", "1"]
     directory = log_dir / "replacement"
-    with Game(exe, args, directory, paused=True, name="host") as server:
+    with start_game(args, directory, paused=True, name="host") as server:
         address = server.state()["server"]["addr"]
 
         def check_roster(humans):
@@ -212,10 +204,10 @@ def test_bot_replacement(exe: Path, log_dir: Path):
                 time.sleep(0.04)
             raise AssertionError(f"Expected {humans} ready players, got {players}")
 
-        with Game(exe, _join(address, "First"), directory, name="first") as first:
+        with start_game(_join(address, "First"), directory, name="first") as first:
             match_id = check_roster(1)
             assert _joined(first, "First") == 0
-            with Game(exe, _join(address, "Second"), directory, name="second") as second:
+            with start_game(_join(address, "Second"), directory, name="second") as second:
                 assert check_roster(2) == match_id
                 assert _joined(second, "Second") == 1
                 for peer in (first, second):
@@ -226,14 +218,12 @@ def test_bot_replacement(exe: Path, log_dir: Path):
             assert restored["rules"]["phase"] == "Playing" and restored["rules"]["match_id"] == match_id
 
 
-def test_finished_admission(exe: Path, log_dir: Path):
-    from runner import Game
-
+def test_finished_admission(start_game, log_dir: Path):
     args = ["--dedicated", "mp", "--map", "mp_nuketown_2020", "--mode", "tdm",
             "--public", "--bind", f"{HOST}:0", "--capacity", "4", "--bots", "2",
             "--score-limit", "1"]
     directory = log_dir / "finished"
-    with Game(exe, args, directory, paused=True, name="host", env={PASSWORD: ""}) as server:
+    with start_game(args, directory, paused=True, name="host", env={PASSWORD: ""}) as server:
         start = server.state()
         address = start["server"]["addr"]
         assert _advertisement(address)["lobby"] == start["server"]["lobby"]
@@ -250,7 +240,7 @@ def test_finished_admission(exe: Path, log_dir: Path):
         assert result["rules"]["scores"][a["team"]] == 1
         server.save("scoreboard", result)
         assert _advertisement(address) is None
-        _expect_rejection(exe, address, directory, "The match has ended")
+        _expect_rejection(start_game, address, directory, "The match has ended")
         after = server.step(6)
         assert after["server"]["players"] == 0
         assert after["rules"]["phase"] == "Finished"
@@ -258,9 +248,8 @@ def test_finished_admission(exe: Path, log_dir: Path):
     return {"discovery_removed": True, "admission_rejected": True}
 
 
-def test_coop_doors(exe: Path, log_dir: Path):
+def test_coop_doors(start_game, log_dir: Path):
     from contextlib import ExitStack
-    from runner import Game
     from zombies import _join as join_survivor
 
     definition = Path(__file__).resolve().parents[2] / "gameplay/origins/game.json"
@@ -278,10 +267,10 @@ def test_coop_doors(exe: Path, log_dir: Path):
     directory = log_dir / "coop-doors"
     args = ["--dedicated", "zombies", "--map", "origins", "--bind", f"{HOST}:0"]
     private = {PASSWORD: secrets.token_urlsafe(24)}
-    with Game(exe, args, directory, paused=True, name="server", env=private) as server:
+    with start_game(args, directory, paused=True, name="server", env=private) as server:
         for attempt in (1, 2):
             with ExitStack() as clients:
-                buyer, slot = join_survivor(server, clients, exe, directory, f"Buyer{attempt}", private)
+                buyer, slot = join_survivor(server, clients, start_game, directory, f"Buyer{attempt}", private)
                 server.place(slot, origin)
                 before = _player(server.step(5), slot)
                 assert set(before["open_doors"]) == closed and before["points"] >= price, before
@@ -301,7 +290,7 @@ def test_coop_doors(exe: Path, log_dir: Path):
                     buyer.release(slot)
                 server.save(f"purchase{attempt}", state)
                 if attempt == 1:
-                    late, other = join_survivor(server, clients, exe, directory, "Late", private)
+                    late, other = join_survivor(server, clients, start_game, directory, "Late", private)
                     assert set(_player(late.state(), other)["open_doors"]) == opened
             server.wait(lambda s: s["server"]["players"] == 0, timeout=30)
             cleared = server.step(6)
@@ -326,17 +315,16 @@ def _capture(client, label, expected):
     return str(capture)
 
 
-def test_coop_render(exe: Path, log_dir: Path, zone="origins"):
+def test_coop_render(start_game, log_dir: Path, zone="origins"):
     """Exercise the graphical client against authoritative co-op actors."""
-    from runner import Game
 
     directory = log_dir / f"coop-render-{zone}"
     dedicated = ["--dedicated", "zombies", "--map", zone, "--bind", f"{HOST}:0"]
-    with Game(exe, dedicated, directory, name="host", paused=True) as server:
+    with start_game(dedicated, directory, name="host", paused=True) as server:
         address = server.state()["server"]["addr"]
         join = ["--join", address, "--name", "Scout"]
-        with Game(exe, join, directory, name="camera") as viewer, \
-                Game(exe, _join(address, "Ranger"), directory, name="teammate") as ally:
+        with start_game(join, directory, name="camera") as viewer, \
+                start_game(_join(address, "Ranger"), directory, name="teammate") as ally:
             initial = server.step(24)
             a, b = _joined(viewer, "Scout"), _joined(ally, "Ranger")
             assert a != b and initial["server"]["players"] == 2
