@@ -54,5 +54,6 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(surface);
     out.color = main_pass_post_lighting_processing(surface, out.color);
+    out.color = vec4<f32>(sqrt(max(out.color.rgb, vec3<f32>(0.0))), 1.);
     return out;
 }

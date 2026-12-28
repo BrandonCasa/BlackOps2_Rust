@@ -69,6 +69,10 @@ struct Camouflage {
 }
 
 impl MaterialExtension for Camouflage {
+    fn alpha_mode() -> Option<AlphaMode> {
+        Some(AlphaMode::Blend)
+    }
+
     fn specialize(
         _: &MaterialExtensionPipeline,
         descriptor: &mut RenderPipelineDescriptor,
