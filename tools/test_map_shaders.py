@@ -83,6 +83,12 @@ class ShaderInputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing primary light vertex or fog"):
             self.translate_without_vertex_fog("lit_sm_r0c0")
 
+    def test_projection_registers_are_not_bound_on_regular_world_or_model_inputs(self):
+        for model in (False, True):
+            for index in (132, 133, 135):
+                with self.assertRaises(KeyError):
+                    self.inputs("ps", model=model).operand(f"cb0[{index}]")
+
     def test_two_row_pool_lightmap_preserves_its_own_fragment_fog(self):
         for family in ("wpc_cod7water_pool", "wpc_cod7debrisflow_canal"):
             source, _ = self.translate_without_vertex_fog(family)
