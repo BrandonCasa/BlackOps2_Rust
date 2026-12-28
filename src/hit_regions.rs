@@ -321,7 +321,19 @@ impl NativeVolume {
         (enter < 1.).then_some(enter * range)
     }
 }
-pub type RayTargets<'w, 's> = Query<
+pub trait RayFilter: bevy::ecs::query::QueryFilter {
+    const ALIVE: LifeState;
+}
+
+impl RayFilter for Without<Player> {
+    const ALIVE: LifeState = LifeState::ActorAlive;
+}
+
+impl RayFilter for With<Player> {
+    const ALIVE: LifeState = LifeState::Standing;
+}
+
+pub type RayTargets<'w, 's, F = Without<Player>> = Query<
     'w,
     's,
     (
@@ -330,10 +342,10 @@ pub type RayTargets<'w, 's> = Query<
         &'static Transform,
         &'static Hitboxes,
     ),
-    Without<Player>,
+    F,
 >;
-pub fn cast(
-    targets: &RayTargets,
+pub fn cast<F: RayFilter>(
+    targets: &RayTargets<F>,
     world: &SpatialQuery,
     shooter: Entity,
     origin: Vec3,
@@ -342,9 +354,7 @@ pub fn cast(
 ) -> Option<ActorHit> {
     let hit = targets
         .iter()
-        .filter(|(target, health, _, _)| {
-            *target != shooter && health.state() == LifeState::ActorAlive
-        })
+        .filter(|(target, health, _, _)| *target != shooter && health.state() == F::ALIVE)
         .filter_map(|(target, _, transform, hitboxes)| {
             hitboxes
                 .cast(transform, origin, direction, range)
@@ -415,12 +425,27 @@ fn zombie_traces_skip_players_and_terminal_actors() {
                 let hit = cast(&targets, &query, shooter, origin, Dir3::NEG_Z, 5.).unwrap();
                 assert_eq!(hit.target, live);
                 let trace = penetrating(
-                    &targets, &surfaces, &query, shooter, origin, Dir3::NEG_Z, 5., None,
+                    &targets,
+                    &surfaces,
+                    &query,
+                    shooter,
+                    origin,
+                    Dir3::NEG_Z,
+                    5.,
+                    None,
                 );
                 assert_eq!(trace.hits.len(), 1);
                 assert_eq!(trace.hits[0].0.target, live);
-                let hit = melee(&targets, &query, shooter, origin, Quat::IDENTITY, 5., [0.2; 2])
-                    .unwrap();
+                let hit = melee(
+                    &targets,
+                    &query,
+                    shooter,
+                    origin,
+                    Quat::IDENTITY,
+                    5.,
+                    [0.2; 2],
+                )
+                .unwrap();
                 assert_eq!(hit.target, live);
             },
         )
@@ -473,8 +498,8 @@ fn drone_shots_can_leave_the_shooters_own_hitboxes() {
         .unwrap();
 }
 
-pub fn melee(
-    targets: &RayTargets,
+pub fn melee<F: RayFilter>(
+    targets: &RayTargets<F>,
     world: &SpatialQuery,
     shooter: Entity,
     eye: Vec3,
@@ -530,8 +555,8 @@ pub struct BulletTrace {
     pub impacts: Vec<BulletImpact>,
     pub distance: f32,
 }
-pub fn penetrating(
-    targets: &RayTargets,
+pub fn penetrating<F: RayFilter>(
+    targets: &RayTargets<F>,
     surfaces: &PenetrationSurfaces,
     world: &SpatialQuery,
     shooter: Entity,
@@ -542,9 +567,7 @@ pub fn penetrating(
 ) -> BulletTrace {
     let mut actors: Vec<_> = targets
         .iter()
-        .filter(|(target, health, _, _)| {
-            *target != shooter && health.state() == LifeState::ActorAlive
-        })
+        .filter(|(target, health, _, _)| *target != shooter && health.state() == F::ALIVE)
         .filter_map(|(target, _, pose, boxes)| {
             boxes
                 .cast(pose, origin, direction, range)

@@ -90,7 +90,7 @@ impl GrenadeLaunch {
     }
 }
 
-fn native_launch_velocity(
+pub(crate) fn native_launch_velocity(
     tuning: &ThrowableDefinition,
     rotation: Quat,
     player_velocity: Vec3,
@@ -164,7 +164,7 @@ impl GrenadeInventory {
         self.held = false;
         self.recovery = 0.;
     }
-    fn advance(
+    pub(crate) fn advance(
         &mut self,
         held: bool,
         tuning: &ThrowableDefinition,
