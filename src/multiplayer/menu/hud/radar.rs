@@ -30,14 +30,15 @@ pub(super) enum Marker {
 pub(super) fn setup(
     mut commands: Commands,
     config: Res<MatchConfig>,
+    rules: Res<MatchRules>,
     level: Res<Level>,
     face: Res<MenuFont>,
     server: Res<AssetServer>,
 ) {
-    let map_visible = !config.settings.hardcore
+    let map_visible = !rules.settings.hardcore
         && level.minimap.is_some()
         && config.level_root().join("minimap.png").is_file();
-    let maximum = marker_count(config.mode);
+    let maximum = marker_count(rules.mode);
     commands
         .spawn((
             super::HudLayer,

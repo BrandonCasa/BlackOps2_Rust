@@ -38,11 +38,11 @@ struct HudLayer;
 
 fn overlay_visibility(
     blocked: Res<super::InputBlocked>,
-    mut layers: Query<&mut Visibility, With<HudLayer>>,
+    mut layers: Query<(Ref<HudLayer>, &mut Visibility)>,
 ) {
-    if blocked.is_changed() {
-        for mut layer in &mut layers {
-            *layer = if blocked.0 {
+    for (layer, mut visibility) in &mut layers {
+        if blocked.is_changed() || layer.is_added() {
+            *visibility = if blocked.0 {
                 Visibility::Hidden
             } else {
                 Visibility::Inherited
@@ -83,6 +83,62 @@ fn opening_the_match_menu_hides_both_hud_layers_until_resume() {
         for entity in layers {
             assert_eq!(app.world().get::<Visibility>(entity), Some(&expected));
         }
+    }
+}
+
+#[test]
+fn a_joining_player_builds_the_hud_once_with_the_hosts_rules() {
+    use crate::multiplayer::{Level, rules::Mode};
+
+    for hardcore in [true, false] {
+        let mut app = App::new();
+        let level: Level = serde_json::from_value(serde_json::json!({
+            "map": "test", "spawns": [], "objectives": []
+        }))
+        .unwrap();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .insert_resource(level)
+            .insert_resource(MenuFont(default()))
+            .insert_resource(super::InputBlocked(true))
+            .insert_resource(MatchConfig::default())
+            .insert_resource(MatchRules::new(Mode::TeamDeathmatch, &[]));
+        install(&mut app);
+        app.update();
+        let mut layers = app
+            .world_mut()
+            .query_filtered::<&Visibility, With<HudLayer>>();
+        assert_eq!(layers.iter(app.world()).count(), 0);
+
+        app.world_mut()
+            .resource_mut::<MatchRules>()
+            .settings
+            .hardcore = hardcore;
+        app.world_mut().spawn(LocalPlayer);
+        app.update();
+        assert_eq!(layers.iter(app.world()).count(), 2);
+        assert!(layers.iter(app.world()).all(|v| *v == Visibility::Hidden));
+        app.world_mut().resource_mut::<super::InputBlocked>().0 = false;
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(layers.iter(world).count(), 2);
+        assert!(layers.iter(world).all(|v| *v == Visibility::Inherited));
+        let mut feedback = world.query::<&Feedback>();
+        assert_eq!(
+            feedback
+                .iter(world)
+                .any(|f| matches!(f, Feedback::Crosshair)),
+            !hardcore
+        );
+        assert_eq!(
+            feedback.iter(world).any(|f| matches!(f, Feedback::Ammo)),
+            !hardcore
+        );
+        let mut readouts = world.query::<&Readout>();
+        assert_eq!(
+            readouts.iter(world).any(|r| matches!(r, Readout::Health)),
+            !hardcore
+        );
     }
 }
 
@@ -135,8 +191,18 @@ enum Feedback {
 }
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(Startup, (setup, radar::setup, loading::setup))
-        .add_systems(Update, (loading::update, overlay_visibility))
+    // The first client snapshot installs the host's rules before spawning
+    // LocalPlayer. Until then the local mode defaults are only provisional.
+    app.add_systems(Startup, loading::setup)
+        .add_systems(Update, loading::update)
+        .add_systems(
+            Update,
+            (
+                (setup, radar::setup).run_if(any_with_component::<LocalPlayer>.and_then(run_once)),
+                overlay_visibility,
+            )
+                .chain(),
+        )
         .add_systems(
             Update,
             (
