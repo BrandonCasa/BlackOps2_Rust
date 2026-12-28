@@ -36,6 +36,9 @@ class NativeImages(unittest.TestCase):
             self.assertEqual(zones, ["common", "patch", "map"])
             self.assertEqual(missing, [])
             self.assertEqual([(s["name"], s["pixels"]) for s in images], [("mark", b"last")])
+            self.assertEqual(_sources(walks, names={"unrelated"})[0], [])
+            selected, _, _ = _sources(walks, names={"mark"})
+            self.assertEqual(selected, images)
 
     def test_restage_recovers_a_partial_dds_without_weakening_source_checks(self):
         header = bytearray(148)

@@ -1,0 +1,81 @@
+import json
+import math
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from mp_maps import CATALOG, MAPS, environment, loading_zone, match_data, write_collision
+
+
+def brush(half):
+    return {"bounds": {"midPoint": dict(x=0, y=0, z=0), "halfSize": dict(zip("xyz", half))}}
+
+
+def row(cls="script_model", name="", position="0 0 0", **values):
+    return dict(classname=cls, targetname=name, origin=position, **values)
+
+
+class MultiplayerMap(unittest.TestCase):
+    def test_all_zone_ids_unique_and_bound_to_their_load_pack(self):
+        self.assertEqual(len(json.loads(CATALOG.read_bytes())), len(MAPS))
+        self.assertEqual(len(MAPS), 31)
+        self.assertEqual(loading_zone("mp_nuketown_2020"), "dlc0_load_mp")
+        self.assertEqual(loading_zone("mp_takeoff"), "dlc4_load_mp")
+        self.assertEqual(loading_zone("mp_raid"), "code_post_gfx_mp")
+        self.assertEqual(sum(d is None for d in MAPS.values()), 14)
+        for dlc in range(1, 5):
+            self.assertEqual(list(MAPS.values()).count(dlc), 4)
+
+    def test_spawn_axes_and_native_objective_order(self):
+        rows = [row("mp_tdm_spawn", position="100 50 25"), row("mp_dm_spawn", angles="0 90 0"),
+                row(name="ctf_flag_allies"), row(name="ctf_flag_axis"), row(name="hq_hardpoint"),
+                row("script_origin", "koth_zone_center", "500 0 0", script_index="2"),
+                row("script_struct", "koth_zone_center", "500 0 0", script_index="2"),
+                row("script_origin", "koth_zone_center", "0 0 0", script_index="1"),
+                row("trigger_multiple", "koth_zone_trigger", "498 0 0", model="*1"),
+                row("trigger_multiple", "koth_zone_trigger", "0 0 0", model="*2")]
+        rows += [row(name="bombzone", script_label="_" + key) for key in "ab"]
+        rows += [row(name="flag_primary", script_label="_" + key, radius="100") for key in "abc"]
+        models = [None, brush([100, 50, 25]), brush([100, 100, 100])]
+        data = match_data("mp_raid", rows, models)
+        self.assertEqual(data["spawns"][0]["position"], [2.54, .635, -1.27])
+        self.assertAlmostEqual(data["spawns"][0]["yaw"], -math.pi / 2)
+        self.assertEqual(data["spawns"][1]["yaw"], 0)
+        hills = [p for p in data["objectives"] if p["kind"] == "hill"]
+        self.assertEqual([p["index"] for p in hills], [1, 2])
+        self.assertEqual(hills[1]["half_extents"], [2.54, .635, 1.27])
+        self.assertAlmostEqual(hills[1]["position"][0], 498 * .0254)
+        with self.assertRaisesRegex(ValueError, "dom_c"):
+            match_data("mp_raid", rows[:-1], models)
+
+    def test_render_brush_excludes_world_and_collision_only_submodels(self):
+        rows = [row("script_brushmodel", model="*1")]
+        data = environment(rows, {1: {"origin": [100, 50, 25], "entity": 0}},
+                           [None, brush([100, 100, 100])],
+                           [{"surfaceCount": i} for i in (20, 1, 0)])
+        part, = data["brush_entities"]
+        self.assertEqual(part["position"], [2.54, .635, -1.27])
+        self.assertEqual(part["source"]["model"], "*1")
+        self.assertEqual(part["visual_meshes"], 1)
+
+    def test_headless_mesh_welds_positions_preserving_contents_and_mode(self):
+        primitive = {"attributes": {"POSITION": 0}, "indices": 1}
+        doc = {"nodes": [
+            {"mesh": 0, "extras": {"group": "soup"}},
+            {"mesh": 0, "extras": {"group": "clip", "contents": "0x10000", "entity": 0}},
+        ], "meshes": [{"primitives": [primitive]}]}
+        values = [[(1., 0., 0.), (0., 1., 0.), (0., 0., 1.)], [0, 1, 2, 2, 1, 0]]
+        reader = SimpleNamespace(read_glb=lambda path: (doc, b""),
+                                 read_accessor=lambda doc, binary, index: values[index])
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("sys.modules", {"scripts.cod.gltf": reader}):
+            path = Path(tmp) / "collision.bin"
+            modes = write_collision(None, path, [row(script_gameobjectname="bombzone_dem")])
+            self.assertEqual(modes, {1: ("dem",)})
+            binary = path.read_bytes()
+            self.assertEqual(struct.unpack_from("<4sI", binary), (b"MPC1", 2))
+            self.assertEqual(struct.unpack_from("<III", binary, 8), (1, 3, 2))
+            self.assertEqual(struct.unpack_from("<III", binary, 80), (65536, 3, 2))
+            self.assertEqual(len(binary), 152)

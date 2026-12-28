@@ -1,0 +1,239 @@
+"""Bind multiplayer map entities, collision, navigation and map art to one native world."""
+import collections
+import io
+import json
+import math
+import shutil
+import struct
+from pathlib import Path
+
+from map_gameplay import INCH, at, rotation, save, xyz, yaw
+
+CATALOG = Path(__file__).resolve().parents[1] / "gameplay/multiplayer/maps.json"
+MAPS = {entry["id"]: entry["dlc"] for entry in json.loads(CATALOG.read_bytes())}
+SHARED = ("code_post_gfx_mp", "common_mp", "common_patch_mp", "patch_mp")
+
+
+def loading_zone(name):
+    dlc = MAPS[name]
+    return "code_post_gfx_mp" if dlc is None else f"dlc{dlc}_load_mp"
+
+
+def layers(zone, current):
+    from scripts.cod import backends
+
+    for name in SHARED:
+        source = str(zone.with_name(name + ".ff"))
+        yield backends.for_fastfile(source).walk(source)
+    yield current
+
+
+def play_modes(row):
+    """Group native game-object labels under their owning mode."""
+    names = []
+    for token in row.get("script_gameobjectname", "").lower().split():
+        names.extend({
+            "ctf": ("ctf", "oneflag"),
+            "bombzone": ("sd",),
+            "bombzone_dem": ("dem",),
+            "blocker": ("sd", "dem"),
+        }.get(token, (token,)))
+    return sorted(set(names))
+
+
+def objective(row):
+    name = row.get("targetname")
+    label = row.get("script_label", "").lstrip("_").lower()
+    if name == "flag_primary" and label:
+        return "dom_" + label
+    if name in ("bombzone", "bombzone_dem") and label:
+        return ("bomb_" if name == "bombzone" else "dem_") + label
+    if name == "koth_zone_center" and row["classname"] == "script_origin":
+        return "hill"
+    return {
+        "ctf_flag_allies": "ctf_0", "ctf_flag_axis": "ctf_1",
+        "hq_hardpoint": "hq", "sd_bomb": "sd_bomb", "sab_bomb": "sab_bomb",
+    }.get(name)
+
+
+def local_bounds(model):
+    box = model["bounds"]
+    center = xyz(box["midPoint"].values())
+    half = list(map(abs, xyz(box["halfSize"].values())))
+    return center, half
+
+
+def match_data(name, rows, models):
+    def pose(row, kind):
+        return dict(kind=kind, position=at(row), yaw=yaw(row) - math.pi / 2)
+
+    spawns, objectives, triggers = [], [], []
+    for row in rows:
+        cls = row["classname"]
+        if cls.startswith("mp_") and "_spawn" in cls:
+            spawns.append(pose(row, cls))
+        if row.get("targetname") == "koth_zone_trigger":
+            model = models[int(row["model"][1:])]
+            center, half = local_bounds(model)
+            triggers.append(([p + d for p, d in zip(at(row), center)], half))
+        kind = objective(row)
+        if kind:
+            point = dict(pose(row, kind), name=row["targetname"], index=int(row.get("script_index", 0)))
+            if "radius" in row:
+                point["radius"] = float(row["radius"]) * INCH
+            objectives.append(point)
+    # The entity lump orders hills independently of their numbered rotation.
+    objectives.sort(key=lambda point: point["index"])
+    for point in objectives:
+        if point["kind"] == "hill" and triggers:
+            nearest = min(triggers, key=lambda t: math.dist(t[0], point["position"]))
+            point["position"], point["half_extents"] = nearest
+            triggers.remove(nearest)
+    required = {"dom_a", "dom_b", "dom_c", "ctf_0", "ctf_1", "bomb_a", "bomb_b", "hill", "hq"}
+    missing = required - {point["kind"] for point in objectives}
+    if missing or not spawns:
+        raise ValueError(f"{name}: {len(spawns)} spawns, missing objectives {sorted(missing)}")
+    return dict(map=name, spawns=spawns, objectives=objectives)
+
+
+def environment(rows, placements, models, meshes):
+    brushes = []
+    for n, mesh in enumerate(meshes):
+        count = mesh["surfaceCount"]
+        if not n or not count:
+            continue
+        placement = placements[n]
+        center, half = local_bounds(models[n])
+        bounds = [[c + sign * h for c, h in zip(center, half)] for sign in (-1, 1)]
+        if "entity" in placement:
+            row = rows[placement["entity"]]
+            orient = rotation(row)
+        else:
+            row = {"model": f"*{n}", "classname": placement["classname"]}
+            orient = [0, 0, 0, 1]
+        if row["model"] != f"*{n}":
+            raise ValueError(f"Wrong brush owner for *{n}")
+        # MPC1 owns the collision on both clients and headless servers.
+        brushes.append(dict(id=f"brush.{n}", source=row, position=xyz(placement["origin"]),
+                            rotation=orient, bounds=bounds, volumes=[], visual_meshes=count))
+    return dict(brush_entities=brushes)
+
+
+def write_collision(glb, destination, rows):
+    """Compact and group the SDK mesh by source contents and mode restriction."""
+    from scripts.cod.gltf import read_accessor, read_glb
+
+    doc, binary = read_glb(str(glb))
+    groups = collections.defaultdict(list)
+    positions = {}
+    for node in doc["nodes"]:
+        extras = node["extras"]
+        contents = 1 if extras["group"] == "soup" else int(extras["contents"], 16)
+        modes = play_modes(rows[extras["entity"]]) if "entity" in extras else []
+        for primitive in doc["meshes"][node["mesh"]]["primitives"]:
+            accessor = primitive["attributes"]["POSITION"]
+            if accessor not in positions:
+                positions[accessor] = read_accessor(doc, binary, accessor)
+            indices = read_accessor(doc, binary, primitive["indices"])
+            if not indices or len(indices) % 3:
+                raise ValueError("Collision mesh contains an incomplete triangle")
+            groups[contents, tuple(modes), accessor].extend(indices)
+    if not groups:
+        raise ValueError("No collision groups exported")
+    restrictions = {}
+    with destination.open("wb") as output:
+        output.write(struct.pack("<4sI", b"MPC1", len(groups)))
+        for i, ((contents, modes, accessor), indices) in enumerate(groups.items()):
+            if modes:
+                restrictions[i] = modes
+            remap = {}
+            compact = [remap.setdefault(index, len(remap)) for index in indices]
+            output.write(struct.pack("<III", contents, len(remap), len(compact) // 3))
+            output.write(b"".join(struct.pack("<3f", *positions[accessor][j]) for j in remap))
+            output.write(struct.pack(f"<{len(compact)}I", *compact))
+    return restrictions
+
+
+def preview(zone, output, work):
+    from PIL import Image
+    from scripts.cod import backends
+
+    source = str(zone.with_name(loading_zone(zone.stem) + ".ff"))
+    backends.for_fastfile(source).dump(source, str(work), "loadscreen")
+    with Image.open(work / "images" / f"loadscreen_{zone.stem}.dds") as image:
+        image.resize((1280, 720), Image.Resampling.LANCZOS).save(output / "preview.png")
+
+
+def minimap(rows, path, output):
+    from PIL import Image
+    from scripts.cod.metadata import minimap_frame
+
+    corners = [list(map(float, e["origin"].split())) for e in rows if e.get("targetname") == "minimap_corner"]
+    spawn = next(e for e in rows if e["classname"] == "worldspawn")
+    north = float(spawn.get("northyaw", 0))
+    frame = minimap_frame(*corners, north)
+    # Rotate the square into world X/Z so the HUD only needs a scale and translation.
+    with Image.open(path) as image:
+        image = image.convert("RGBA").rotate(north - 90, expand=True)
+        image.save(output / "minimap.png")
+    points = [xyz([*frame[key], 0])[::2] for key in ("top_left", "top_right", "bottom_left", "bottom_right")]
+    return [[fn(axis) for axis in zip(*points)] for fn in (min, max)]
+
+
+def gameplay(zone, assets, backend):
+    from scripts.cod.entities import parse_ents
+    from map_collision import export_collision
+
+    work = assets.parent / "collision-work"
+    _, manifest, clip, ents, placements = export_collision(zone, work, assets, backend)
+    rows = parse_ents(ents)
+    models = clip["cmodels"]
+    game = match_data(zone.stem, rows, models)
+    game["collision_modes"] = write_collision(assets / "collision.glb", assets / "collision.bin", rows)
+    save(assets / "environment.json", environment(rows, placements, models, manifest["models"]))
+    backend.dump(str(zone), str(work / "path"), "pathdata")
+    pathdata, = (work / "path").rglob("*.pathdata.json")
+    shutil.copyfile(pathdata, assets / "pathdata.json")
+    preview(zone, assets, work / "loading")
+    save(assets / "entities.json", {"entities": rows})
+    save(assets / "match.json", game)
+    (assets / "collision.glb").unlink()
+    (assets / "clipmap.json").unlink()
+    print(f"{zone.stem}: {len(game['spawns'])} spawns, {len(game['objectives'])} objectives", flush=True)
+
+
+def textures(zone, assets, reports, walks, world, materials, required):
+    """Only mount images actually referenced by this world's BSP, props and sky."""
+    from native_images import _sources
+    from repack_ktx2 import Ktx, dds, verify
+
+    compass = materials["compass_map_" + zone.stem]
+    compass_name = next(t["image"] for t in compass["textures"] if t.get("name") == "colorMap")
+    wanted = {world["outdoorImage"], compass_name}
+    wanted.update(p["reflectionImage"] for p in world["reflectionProbes"])
+    wanted.update(p["secondary"] for p in world["lightmaps"])
+    wanted.update(p["attenuationImage"] for p in world["lightDefinitions"].values())
+    wanted.update(t.get("image") for name in required for t in materials[name]["textures"])
+    wanted.discard(None)
+    images, sources, unavailable = _sources(walks, names=wanted)
+    missing = wanted - {image["name"] for image in images}
+    if missing:
+        raise ValueError(f"{zone.stem}: missing map textures {sorted(missing)}: {unavailable}")
+    out = assets / "images"
+    out.mkdir(exist_ok=True)
+    library = Ktx(CATALOG.parents[2] / "target/tools/ktx/sdk/bin/ktx.dll")
+    total = 0
+    for image in images:
+        if image["name"] == compass_name:
+            rows = json.loads((assets / "entities.json").read_bytes())["entities"]
+            game = json.loads((assets / "match.json").read_bytes())
+            game["minimap"] = minimap(rows, io.BytesIO(image["dds"]), assets)
+            save(assets / "match.json", game)
+        path = out / (image["name"].replace("*", "_") + ".ktx2")
+        info, mips = dds(image["dds"])
+        library.write(info, mips, path)
+        verify(path.read_bytes(), info, mips)
+        total += len(image["pixels"])
+    save(reports / "native-images.json", dict(source_zones=sources, textures=len(images),
+                                               verified_payload_bytes=total))
+    print(f"{zone.stem}: verified {len(images)} textures, {total} payload bytes", flush=True)
