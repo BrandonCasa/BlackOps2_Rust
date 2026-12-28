@@ -56,14 +56,17 @@ def check(level, assets, report):
         translated = assets / "shaders" / (family + ".wesl")
         body = text(SOURCES / source)
         layout = program["layout"]
-        dimensions = ["2d"] * len(program["textures"])
-        if layout.get("material_cube"):
-            dimensions[-1:] = ["cube"]
+        count = len(program["textures"])
+        material_cube = layout.get("material_cube", False)
+        if material_cube and (not count or layout["probe"]):
+            raise ValueError(f"{family} requires exactly one final material cube and no probe")
+        bindings = [(str(i * 2), f"image_{i}", "cube" if material_cube and i == count - 1 else "2d")
+                    for i in range(count)]
         if layout["probe"]:
-            dimensions.append("cube")
-        declared = re.findall(r"@group\(2\) @binding\(\d+\) var \w+: texture_(\w+)<", body)
-        if declared != dimensions:
-            raise ValueError(f"{family} texture dimensions differ from {source}. Re-export {level}.")
+            bindings.append((str(count * 2), "reflection_probe", "cube"))
+        declared = re.findall(r"@group\(2\) @binding\((\d+)\) var (\w+): texture_(\w+)<", body)
+        if declared != bindings:
+            raise ValueError(f"{family} texture bindings differ from {source}. Re-export {level}.")
         if text(translated) != header + body:
             raise ValueError(f"{translated} differs from the checked-in program {source}")
     return len(modules)

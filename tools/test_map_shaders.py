@@ -277,22 +277,33 @@ class ShaderCatalog(unittest.TestCase):
         tracking.write(assets / "fx_shaders.json", "{}")
         tracking.write(assets / "native_fx_source.wesl", f"// {level}")
 
-    def test_stale_material_metadata_cannot_bind_a_cube_as_a_planar_texture(self):
+    def test_material_cube_cannot_be_rebound_as_a_planar_image_or_scene_probe(self):
         level = "mp_test"
-        self.stage(level, "reflection", "@group(2) @binding(0) var image_0: texture_cube<f32>;\n")
+        self.stage(level, "reflection",
+                   "@group(2) @binding(0) var image_0: texture_2d<f32>;\n"
+                   "@group(2) @binding(2) var image_1: texture_cube<f32>;\n")
         assets = self.library / level
         path = assets / "materials/example.json"
         material = json.loads(path.read_text())
         program = material["sourceProgram"]
-        program["textures"] = ["envMap"]
-        material["textures"] = [{"name": "envMap"}]
-        tracking.write(path, json.dumps(material))
+        material["textures"] = [{"name": "colorMap"}, {"name": "envMap"}]
         tracking.refresh_multiplayer(self.library, self.reports, [level])
-        with self.assertRaisesRegex(ValueError, "texture dimensions"):
-            tracking.check(level, assets, self.reports / level)
-        program["layout"]["material_cube"] = True
-        tracking.write(path, json.dumps(material))
-        self.assertEqual(tracking.check(level, assets, self.reports / level), 1)
+
+        def check(textures, *, probe=False, material_cube=False):
+            program["textures"] = textures
+            program["layout"] = dict(probe=probe, material_cube=material_cube)
+            tracking.write(path, json.dumps(material))
+            return tracking.check(level, assets, self.reports / level)
+
+        with self.assertRaisesRegex(ValueError, "texture bindings"):
+            check(["colorMap", "envMap"])
+        with self.assertRaisesRegex(ValueError, "texture bindings"):
+            check(["colorMap"], probe=True)
+        with self.assertRaisesRegex(ValueError, "final material cube"):
+            check([], material_cube=True)
+        with self.assertRaisesRegex(ValueError, "final material cube"):
+            check(["colorMap"], probe=True, material_cube=True)
+        self.assertEqual(check(["colorMap", "envMap"], material_cube=True), 1)
 
     def test_three_zombie_maps_share_identical_programs_and_detect_drift(self):
         self.assertEqual(set(tracking.LEVELS), {"tranzit", "buried", "dierise"})
