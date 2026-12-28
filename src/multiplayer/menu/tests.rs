@@ -299,6 +299,46 @@ fn class_changes_only_apply_after_validation() {
 }
 
 #[test]
+fn pause_commands_apply_the_field_of_view_and_class_to_the_match() {
+    fn command(app: &mut App, command: MenuCommand) {
+        app.world_mut().write_message(command);
+        app.update();
+    }
+    fn select(app: &mut App, label: &str) {
+        let index = app
+            .world()
+            .resource::<Menu>()
+            .rows
+            .iter()
+            .position(|r| r.label == label)
+            .unwrap();
+        command(app, MenuCommand::Focus(index));
+        command(app, MenuCommand::Select);
+    }
+    let mut app = App::new();
+    app.add_message::<MenuCommand>()
+        .add_message::<Launch>()
+        .init_resource::<InputBlocked>()
+        .init_resource::<MatchConfig>()
+        .init_resource::<ControlSettings>()
+        .insert_resource(Menu::new(PathBuf::new(), true, false, None))
+        .add_systems(Update, apply);
+    command(&mut app, MenuCommand::Back);
+    assert!(app.world().resource::<InputBlocked>().0);
+    select(&mut app, "Options");
+    select(&mut app, "Multiplayer field of view");
+    assert_eq!(app.world().resource::<MatchConfig>().fov, 95.);
+    command(&mut app, MenuCommand::Back);
+    select(&mut app, "Choose Class");
+    select(&mut app, "Custom 2");
+    assert!(!app.world().resource::<InputBlocked>().0);
+    assert_eq!(
+        app.world().resource::<MatchConfig>().loadout,
+        Loadout::presets()[1]
+    );
+}
+
+#[test]
 fn pause_returns_to_play_without_changing_live_inventory() {
     let mut menu = Menu::new(PathBuf::new(), true, false, None);
     press(&mut menu, MenuCommand::Back);
