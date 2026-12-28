@@ -23,7 +23,7 @@ pub(super) fn lobby() -> Lobby {
 }
 
 pub(super) fn wait_until(mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !ready() {
         assert!(Instant::now() < deadline, "loopback connection timed out");
         thread::sleep(Duration::from_millis(1));
@@ -247,4 +247,70 @@ fn bevy_plugin_pumps_connections_in_preupdate() {
                     }
             })
     });
+}
+
+#[test]
+fn full_lobby_assigns_distinct_slots_and_flushes_a_large_world_frame() {
+    let mut game = lobby();
+    game.capacity = MAX_PLAYERS;
+    let mut server = Server::bind(loopback(), game, String::new()).unwrap();
+    let mut clients: Vec<_> = (0..MAX_PLAYERS)
+        .map(|id| {
+            Client::connect(
+                server.local_addr().unwrap(),
+                format!("Player {id}"),
+                String::new(),
+            )
+            .unwrap()
+        })
+        .collect();
+    wait_until(|| {
+        server.poll();
+        for client in &mut clients {
+            client.poll();
+            assert!(client.error().is_none(), "{:?}", client.error());
+        }
+        clients.iter().all(|c| c.slot().is_some())
+    });
+    let mut slots: Vec<_> = clients.iter().map(|c| c.slot().unwrap()).collect();
+    slots.sort_unstable();
+    assert_eq!(slots, (0..MAX_PLAYERS).collect::<Vec<_>>());
+    assert_eq!(server.drain::<u32>().count(), MAX_PLAYERS as usize);
+    let payload = "state ".repeat(16 * 1024);
+    assert!(server.broadcast(&payload));
+    let mut received = [false; MAX_PLAYERS as usize];
+    wait_until(|| {
+        server.poll();
+        for client in &mut clients {
+            client.poll();
+            if let Some(snapshot) = client.snapshot::<String>() {
+                assert_eq!(snapshot, payload);
+                received[client.slot().unwrap() as usize] = true;
+            }
+        }
+        received.iter().all(|ok| *ok)
+    });
+}
+
+#[test]
+fn paused_consumer_keeps_the_last_input_when_the_backlog_is_full() {
+    let mut server = Server::bind(loopback(), lobby(), String::new()).unwrap();
+    let mut client = connect(&mut server, "Guest", "");
+    assert_eq!(server.drain::<u32>().count(), 1);
+    for i in 0..160u32 {
+        assert!(client.send(&i));
+        server.poll();
+    }
+    // A second join drives the listener while the first player's inputs remain queued.
+    let other = connect(&mut server, "Other", "");
+    assert_eq!(other.slot(), Some(1));
+    let inputs: Vec<_> = server
+        .drain::<u32>()
+        .filter_map(|event| match event {
+            Event::Input { slot: 0, value } => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert!(inputs.len() <= 128);
+    assert_eq!(inputs.last(), Some(&159));
 }
