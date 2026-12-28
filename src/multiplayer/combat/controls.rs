@@ -140,12 +140,20 @@ pub(super) fn install(app: &mut App, headless: bool) {
 
 // Keep simulating the match when a controller opens the menu. The shared
 // input collector suppresses held buttons until release in the paused state.
-fn mirror_pause(blocked: Option<Res<InputBlocked>>, mut state: ResMut<State<GameState>>) {
-    let next = if blocked.is_some_and(|menu| menu.0) {
+fn mirror_pause(
+    blocked: Option<Res<InputBlocked>>,
+    mut state: ResMut<State<GameState>>,
+    mut was_blocked: Local<bool>,
+) {
+    let open = blocked.is_some_and(|menu| menu.0);
+    // Closing a class menu can precede input::collect in this same PreUpdate.
+    // Let collect consume the selection click and suppress it until release.
+    let next = if open || *was_blocked {
         GameState::Paused
     } else {
         GameState::Playing
     };
+    *was_blocked = open;
     if **state != next {
         *state = State::new(next);
     }
@@ -247,6 +255,22 @@ fn remember(battle: Res<Battle>, mut players: Query<(&mut CommandsForTick, Has<L
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_a_class_menu_consumes_the_selection_frame() {
+        let mut app = App::new();
+        app.insert_resource(State::new(GameState::Playing))
+            .insert_resource(InputBlocked(true))
+            .add_systems(PreUpdate, mirror_pause);
+        let paused = |app: &App| **app.world().resource::<State<GameState>>() == GameState::Paused;
+        app.update();
+        assert!(paused(&app));
+        app.world_mut().resource_mut::<InputBlocked>().0 = false;
+        app.update();
+        assert!(paused(&app));
+        app.update();
+        assert!(!paused(&app));
+    }
 
     #[test]
     fn a_remote_command_cannot_set_velocity_or_invalid_slots() {
