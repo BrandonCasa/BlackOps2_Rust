@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 from native_model_inputs import export_collision
 from mp_props import export, placements
-from verify_mp_map import check_collision
+from verify_mp_map import check_collision, check_owners
 
 
 class Record(dict):
@@ -77,6 +77,13 @@ class MultiplayerProps(unittest.TestCase):
                 self.assertAlmostEqual(value, want * .0254, places=6)
             prop, = json.loads((assets / "props.json").read_bytes())
             self.assertEqual((prop["health"], prop["contents"]), (45, 1))
+            check_owners(data, game, [prop])
+            with self.assertRaisesRegex(ValueError, "Out-of-range"):
+                check_owners(data, game, [])
+            with self.assertRaisesRegex(ValueError, "different modes"):
+                check_owners(data, game, [dict(modes=["sd"])])
+            with self.assertRaisesRegex(ValueError, "surface binding"):
+                check_owners(data, dict(game, collision_surface_flags={}), [prop])
 
     def test_dynamic_quaternion_conversion_and_mode_model_exclusions(self):
         dynamic = dict(model=",panel", origin=dict(x=1, y=2, z=3), health=20, contents=-1,
