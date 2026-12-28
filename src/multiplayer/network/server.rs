@@ -171,6 +171,12 @@ impl Server {
                     if peer.queued < 128 {
                         self.events.push_back(Event::Input { slot, value: bytes });
                         peer.queued += 1;
+                    } else if let Some(Event::Input { value, .. }) =
+                        self.events.iter_mut().rev().find(
+                            |event| matches!(event, Event::Input { slot: id, .. } if *id == slot),
+                        )
+                    {
+                        *value = bytes;
                     }
                 }
                 (Some(_), PING) => peer.channel.send(encode(PONG, &())?)?,
