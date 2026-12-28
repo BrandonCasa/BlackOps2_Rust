@@ -126,13 +126,30 @@ def classes(menu):
     menu.choose("Create a Class")
     assert len(menu.ui["rows"]) == 5
     menu.capture("classes")
-    menu.choose(menu.ui["rows"][1])
+    names = menu.ui["rows"]
+    menu.choose(names[1])
     menu.capture("edit-class")
+    menu.choose("Rename class")
+    menu.send("clear")
+    menu.send({"text": names[0].lower()})
+    menu.send("select", error=True)
+    assert menu.ui["editing"]
+    menu.back("Edit Class")
+    assert menu.value("Rename class") == names[1]
     menu.edit("Rename class", "Marksman")
     assert menu.value("Rename class") == "Marksman"
+    preset = menu.ui["values"]
+    menu.choose("Clear class")
+    assert menu.ui["points"] == 0
+    menu.choose("Primary camo", error=True)
+    menu.choose("Secondary attachments", error=True)
+    menu.choose("Reset to preset")
+    assert menu.ui["values"] == preset
     menu.choose("Clear class")
     assert menu.ui["points"] == 0
     menu.choose("Primary")
+    primaries = [w["name"] for w in catalog["weapons"] if w["primary"]]
+    assert menu.ui["rows"][1:] == primaries
     menu.focus("AN-94")
     menu.capture("primary")
     menu.send("select")
@@ -150,7 +167,39 @@ def classes(menu):
     menu.send("select")
     assert menu.ui["points"] == 3 and menu.value("Primary camo") == "Gold"
     menu.choose("Secondary")
+    secondaries = [w["name"] for w in catalog["weapons"] if not w["primary"]]
+    assert menu.ui["rows"][1:] == secondaries
+    menu.focus("Five-seven")
+    menu.capture("secondary")
     menu.choose("Five-seven")
+    menu.choose("Secondary camo")
+    menu.choose("Gold")
+    assert menu.value("Secondary camo") == "Gold" and menu.ui["points"] == 4
+    menu.choose("Secondary attachments")
+    menu.choose("Suppressor")
+    menu.capture("secondary-attachments")
+    menu.choose("Extended Clip", error=True)
+    menu.back("Edit Class")
+    assert menu.value("Secondary attachments") == "Suppressor" and menu.ui["points"] == 5
+    menu.send("clear")
+    assert menu.ui["points"] == 4
+    menu.choose("Secondary camo")
+    menu.choose("Remove")
+    assert menu.value("Secondary camo") != "Gold"
+    menu.choose("Wildcards")
+    menu.choose("Overkill")
+    menu.back("Edit Class")
+    menu.choose("Secondary")
+    permitted = set(primaries + secondaries) - {"AN-94"}
+    assert set(menu.ui["rows"][1:]) == permitted
+    menu.choose("MP7")
+    assert menu.value("Secondary") == "MP7"
+    menu.choose("Wildcards")
+    menu.choose("Remove")
+    menu.choose("Save and equip", error=True)
+    menu.choose("Secondary")
+    menu.choose("Five-seven")
+    assert menu.ui["points"] == 4
     for slot, item in [
         ("Perk 1", "Lightweight"), ("Perk 2", "Toughness"), ("Perk 3", "Dexterity"),
         ("Lethal", "Grenade"), ("Tactical", "Concussion"), ("Wildcards", "Primary Gunfighter"),
@@ -205,6 +254,10 @@ def private_matches(menu):
     menu.choose("Map")
     maps = json.loads((CATALOG / "maps.json").read_text(encoding="utf-8"))
     assert len(maps) == 31 and menu.ui["rows"] == [m["name"] for m in maps]
+    for level in maps:
+        menu.choose(level["name"])
+        assert menu.ui["map"] == level["id"] and menu.value("Map") == level["name"]
+        menu.choose("Map")
     menu.focus("Raid")
     menu.capture("map-picker")
     menu.send("select")
@@ -339,6 +392,13 @@ def test_menu(game):
     menu.send("right")
     assert menu.value("Stats") == "Team Deathmatch"
     menu.capture("combat-record")
+    filters = {menu.value("Stats")}
+    for _ in range(len(MODES) - 1):
+        menu.send("right")
+        filters.add(menu.value("Stats"))
+    assert filters == set(MODES)
+    menu.send("right")
+    assert menu.value("Stats") == "Career"
     menu.choose("Enter Prestige")
     menu.capture("prestige")
     menu.choose("Enter prestige", error=True)
