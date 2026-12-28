@@ -158,6 +158,70 @@ fn two_survivors_at_the_same_exit_pay_once_and_lose_the_door_prompt() {
 }
 
 #[test]
+fn wall_buys_sell_guns_and_reserve_ammo_without_equipping_mines_or_grenades() {
+    use crate::origins::InteractionAction;
+
+    let mut game = game();
+    let weapons = crate::weapons::test_weapons();
+    game.content.weapons = weapons.to_vec();
+    let mut world = World::new();
+    world.init_resource::<Survival>();
+    world.insert_resource(collision::initial_access(&game));
+    let mut schedule = Schedule::default();
+    schedule.add_systems(survivors::interact);
+
+    let mut player = world.spawn(Survivor::spawn(0, "Guest".into(), &game));
+    player.get_mut::<Input>().unwrap().0.interact = true;
+    let mut survivor = player.get_mut::<Survivor>().unwrap();
+    survivor.inventory.cancel_action();
+    survivor.points = 1000;
+    let id = player.id();
+    let position = |name| {
+        let site = game.content.interactions.iter().find(|site| {
+            matches!(&site.action, InteractionAction::Weapon {weapon, ..} if weapon.0 == name)
+        }).unwrap();
+        let placement = game
+            .content
+            .placements
+            .iter()
+            .find(|p| p.id == site.placement)
+            .unwrap();
+        Vec3::from_array(placement.position) + Vec3::Y * (game.tuning.standing_height * 0.5)
+    };
+    let [semtex, mine, rifle] = [
+        "weapon.sticky_grenade_zm",
+        "weapon.claymore_zm",
+        "weapon.m14_zm",
+    ]
+    .map(position);
+    world.insert_resource(game);
+    for point in [semtex, mine] {
+        world.get_mut::<Transform>(id).unwrap().translation = point;
+        schedule.run(&mut world);
+        let player = world.get::<Survivor>(id).unwrap();
+        assert!(player.prompt.is_empty(), "{}", player.prompt);
+        assert_eq!(
+            player.inventory.active().unwrap().definition.0,
+            "weapon.c96_zm"
+        );
+        assert_eq!(player.points, 1000);
+    }
+    world.get_mut::<Transform>(id).unwrap().translation = rifle;
+    schedule.run(&mut world);
+    let gun = weapons.iter().find(|w| w.id.0 == "weapon.m14_zm").unwrap();
+    let mut player = world.get_mut::<Survivor>(id).unwrap();
+    assert_eq!(player.inventory.active().unwrap().definition, gun.id);
+    assert_eq!(player.points, 500);
+    player.inventory.set_ammo(gun, 3, None, 0).unwrap();
+    schedule.run(&mut world);
+    schedule.run(&mut world);
+    let player = world.get::<Survivor>(id).unwrap();
+    assert_eq!(player.points, 250);
+    assert_eq!(player.inventory.reserve(gun), gun.reserve);
+    assert_eq!(player.inventory.active().unwrap().magazine, 3);
+}
+
+#[test]
 fn one_shell_can_hit_a_walker_four_times_but_only_kill_it_once() {
     let gun = crate::weapons::test_weapons()
         .iter()

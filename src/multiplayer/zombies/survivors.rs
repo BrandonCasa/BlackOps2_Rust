@@ -7,7 +7,7 @@ use crate::{
     life::{DamageOutcome, LifeState, ResolvedDamage, ReviveRestoration, Vitality},
     movement::{Mobility, SprintState},
     multiplayer::combat::{MovementModifiers, step_player},
-    origins::InteractionAction,
+    origins::{ContentId, InteractionAction, WeaponDelivery},
     player_health::Recovery,
     weapons::{self, WeaponEmission, WeaponIntent},
 };
@@ -106,21 +106,69 @@ pub(super) fn movement(
     }
 }
 
-// Placements stay fixed for the match. Only door access and the player's
-// inventory change as survivors approach a purchase.
-pub(super) struct PurchaseSites(Vec<(usize, Vec3)>);
+enum Purchase {
+    Door {
+        connection: ContentId,
+        price: u32,
+    },
+    Gun {
+        index: usize,
+        price: u32,
+        ammo_price: u32,
+    },
+}
+
+struct Site {
+    point: Vec3,
+    reach_squared: f32,
+    purchase: Purchase,
+}
+
+// Only door access and the player's inventory change during a match.
+pub(super) struct PurchaseSites(Vec<Site>);
 
 impl FromWorld for PurchaseSites {
     fn from_world(world: &mut World) -> Self {
         let content = &world.resource::<GameDefinition>().content;
         let mut sites = Vec::new();
-        for (index, site) in content.interactions.iter().enumerate() {
-            if matches!(
-                site.action,
-                InteractionAction::Weapon { .. } | InteractionAction::Door { .. }
-            ) && let Some(placement) = content.placements.iter().find(|p| p.id == site.placement)
-            {
-                sites.push((index, Vec3::from_array(placement.position)));
+        for site in &content.interactions {
+            let purchase = match &site.action {
+                InteractionAction::Door { connection, price } => Purchase::Door {
+                    connection: connection.clone(),
+                    price: *price,
+                },
+                InteractionAction::Weapon {
+                    weapon,
+                    price,
+                    ammo_price,
+                } => {
+                    // Survival traces shots. A mine or grenade must never be
+                    // sold into a gun slot and fired as a hitscan weapon.
+                    let Some(index) = content.weapons.iter().position(|gun| {
+                        gun.id == *weapon && gun.mechanics.delivery == WeaponDelivery::Hitscan
+                    }) else {
+                        continue;
+                    };
+                    let gun = &content.weapons[index];
+                    Purchase::Gun {
+                        index,
+                        price: *price,
+                        ammo_price: crate::interactions::wall_cost(
+                            *price,
+                            *ammo_price,
+                            false,
+                            Some(gun),
+                        ),
+                    }
+                }
+                _ => continue,
+            };
+            if let Some(placement) = content.placements.iter().find(|p| p.id == site.placement) {
+                sites.push(Site {
+                    point: Vec3::from_array(placement.position),
+                    reach_squared: site.reach * site.reach,
+                    purchase,
+                });
             }
         }
         Self(sites)
@@ -164,37 +212,27 @@ pub(super) fn interact(
         let closest = sites
             .0
             .iter()
-            .filter_map(|&(index, point)| {
-                let site = &content.interactions[index];
-                if let InteractionAction::Door { connection, .. } = &site.action
+            .filter_map(|site| {
+                if let Purchase::Door { connection, .. } = &site.purchase
                     && access.opened(connection)
                 {
                     return None;
                 }
-                let near = feet.with_y(point.y.clamp(feet.y, feet.y + survivor.player.height));
-                let distance = point.distance_squared(near);
-                (distance <= site.reach * site.reach).then_some((distance, &site.action))
+                let near = feet.with_y(site.point.y.clamp(feet.y, feet.y + survivor.player.height));
+                let distance = site.point.distance_squared(near);
+                (distance <= site.reach_squared).then_some((distance, &site.purchase))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, action)) = closest else { continue };
         match action {
-            InteractionAction::Weapon {
-                weapon,
+            Purchase::Gun {
+                index,
                 price,
                 ammo_price,
             } => {
-                let Some(gun) = content.weapons.iter().find(|w| w.id == *weapon) else {
-                    continue;
-                };
-                let owned = survivor
-                    .inventory
-                    .owned()
-                    .any(|(_, gun)| gun.definition == *weapon);
-                let cost = if owned {
-                    ammo_price.unwrap_or(*price / 2)
-                } else {
-                    *price
-                };
+                let gun = &content.weapons[*index];
+                let owned = survivor.inventory.owned_ids().any(|id| *id == gun.id);
+                let cost = if owned { *ammo_price } else { *price };
                 let suffix = if owned { " ammo" } else { "" };
                 write!(survivor.prompt, "Buy {}{suffix}  [{cost}]", gun.name).unwrap();
                 if !pressed || survivor.points < cost {
@@ -209,7 +247,7 @@ pub(super) fn interact(
                     survivor.points -= cost;
                 }
             }
-            InteractionAction::Door { connection, price } => {
+            Purchase::Door { connection, price } => {
                 write!(survivor.prompt, "Open door  [{price}]").unwrap();
                 if !pressed || survivor.points < *price || access.unlock(&game, connection).is_err()
                 {
@@ -224,7 +262,6 @@ pub(super) fn interact(
                     }
                 }
             }
-            _ => unreachable!(),
         }
     }
 }

@@ -1074,7 +1074,7 @@ pub(crate) fn interact(
     };
 }
 
-fn wall_cost(
+pub(crate) fn wall_cost(
     price: u32,
     ammo_price: Option<u32>,
     throwable: bool,

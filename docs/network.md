@@ -29,6 +29,8 @@ In multiplayer, `--capacity` includes the playing host and bots. When all seats 
 
 In Zombies, joining reserves a seat while the map loads. The host spawns the survivor once the client reports that the level is ready. A dedicated server waits for the first survivor before starting round one.
 
+Co-op survival supports shared doors and wall purchases of firearms and reserve ammo. Grenades and mines are unavailable in co-op. Solo Zombies keeps its equipment and quest systems.
+
 Join from the game menu or use the command below with the host's LAN IP and chosen port. The client selects the host's game and map automatically.
 
 ```powershell
