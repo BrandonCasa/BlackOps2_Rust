@@ -182,10 +182,48 @@ def test_network(exe: Path, log_dir: Path):
             server.stop()
             closed = client.wait(lambda s: s["client"]["error"] is not None)["client"]
             assert closed["slot"] is None and closed["lobby"] is None
+    test_bot_replacement(exe, log_dir)
     finished = test_finished_admission(exe, log_dir)
     return {"clients": 2, "melee_kills": 1, "slot_reused": b, "private_join": True,
             "full_rejected": True, "password_rejected": True, "server_stop_detected": True,
-            "finished_match": finished}
+            "bot_replaced": True, "finished_match": finished}
+
+
+def test_bot_replacement(exe: Path, log_dir: Path):
+    """Replacing the last opponent must not end an elimination match."""
+    from runner import Game
+
+    args = ["--dedicated", "mp", "--map", "mp_nuketown_2020", "--mode", "oic",
+            "--bind", f"{HOST}:0", "--capacity", "2", "--bots", "1"]
+    directory = log_dir / "replacement"
+    with Game(exe, args, directory, paused=True, name="host") as server:
+        address = server.state()["server"]["addr"]
+
+        def check_roster(humans):
+            server.wait(lambda s: s["server"]["players"] == humans)
+            # Admission precedes the client's first class selection. Advance
+            # one snapshot at a time until the ready player takes the seat.
+            for _ in range(20):
+                state = server.step(3)
+                players = state["players"]
+                if len(players) == 2 and sum(p["bot"] for p in players) == 2 - humans:
+                    assert state["rules"]["phase"] == "Playing", state["rules"]
+                    return state["rules"]["match_id"]
+                time.sleep(0.04)
+            raise AssertionError(f"Expected {humans} ready players, got {players}")
+
+        with Game(exe, _join(address, "First"), directory, name="first") as first:
+            match_id = check_roster(1)
+            assert _joined(first, "First") == 0
+            with Game(exe, _join(address, "Second"), directory, name="second") as second:
+                assert check_roster(2) == match_id
+                assert _joined(second, "Second") == 1
+                for peer in (first, second):
+                    state = peer.wait(lambda s: _player(s, 1) and _player(s, 1)["name"] == "Second")
+                    assert state["rules"]["phase"] == "Playing" and state["rules"]["match_id"] == match_id
+            assert check_roster(1) == match_id
+            restored = first.wait(lambda s: any(p["bot"] for p in s["players"]))
+            assert restored["rules"]["phase"] == "Playing" and restored["rules"]["match_id"] == match_id
 
 
 def test_finished_admission(exe: Path, log_dir: Path):

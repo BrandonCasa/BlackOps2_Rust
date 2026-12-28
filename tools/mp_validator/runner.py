@@ -205,6 +205,8 @@ def main():
     parser.add_argument("--map", nargs="+")
     parser.add_argument("--stop-on-failure", action="store_true")
     options = parser.parse_args()
+    if not __debug__:
+        parser.error("The gameplay checks require Python assertions. Disable -O and PYTHONOPTIMIZE.")
     if not options.exe.is_file():
         parser.error(f"{options.exe} is missing. Build with cargo build --locked --features dev-tools.")
     options.log_dir.mkdir(parents=True, exist_ok=True)
