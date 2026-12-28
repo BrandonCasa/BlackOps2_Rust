@@ -36,10 +36,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
         let facets = textureSampleGrad(secondary, pattern_sampler, uv, dx, dy).rg;
         let alignment = dot(surface.N, surface.V);
         let phase = 38.0 * alignment + 17.0 * facets.x + 9.0 * sample_color.b;
-        // A phase jump between stones is intentional. Only average toward the
-        // lobe mean when the viewing angle varies rapidly within a pixel.
-        let glint = pow(max(0.0, cos(phase)), 36.0);
-        let shine = mix(glint, 0.06603, smoothstep(0.25, 2.0, 38.0 * fwidth(alignment)));
+        // The weapon normal map also drives the sparkle. Filter the texture
+        // footprint, but keep the sharp, view-dependent flashes at full strength.
+        let shine = pow(max(0.0, cos(phase)), 36.0);
         color = mix(vec3<f32>(0.14, 0.2, 0.25), vec3<f32>(0.91, 0.98, 1.), facets.y);
         radiance = color * shine * 3.;
     } else if finish_type == 3u {

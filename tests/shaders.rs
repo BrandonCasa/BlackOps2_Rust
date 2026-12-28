@@ -120,7 +120,9 @@ fn multiplayer_materials() {
     for (file, extra) in [
         ("gear", &[][..]),
         ("gear", &["MAY_DISCARD"]),
+        ("gear", &["MAY_DISCARD", "STANDARD_MATERIAL_NORMAL_MAP"]),
         ("arsenal/camo", &[]),
+        ("arsenal/camo", &["STANDARD_MATERIAL_NORMAL_MAP"]),
         ("effect", &[]),
         (
             "effect",
