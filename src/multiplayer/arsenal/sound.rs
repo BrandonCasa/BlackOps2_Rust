@@ -1,4 +1,4 @@
-use super::models::Library;
+use super::{models::Library, rigs::Playback};
 use crate::{input::ControlSettings, multiplayer::combat::CombatCamera};
 use bevy::{audio::Volume, prelude::*};
 use serde::Deserialize;
@@ -13,6 +13,8 @@ pub(super) struct Variation {
     rate: f32,
     distance: [f32; 2],
     delay: f32,
+    #[serde(default)]
+    looping: bool,
 }
 
 #[derive(Message)]
@@ -20,6 +22,7 @@ pub(super) struct Cue {
     owner: Entity,
     alias: String,
     local: bool,
+    driver: Option<Entity>,
 }
 
 impl Cue {
@@ -28,15 +31,25 @@ impl Cue {
             owner,
             alias: alias.into(),
             local,
+            driver: None,
         }
     }
+
+    pub fn sustain(mut self, driver: Entity) -> Self {
+        self.driver = Some(driver);
+        self
+    }
 }
+
+#[derive(Component)]
+pub(super) struct Looping(Entity);
 
 struct Pending {
     delay: f32,
     source: Handle<AudioSource>,
     gain: f32,
     rate: f32,
+    driver: Option<Entity>,
 }
 
 #[derive(Default)]
@@ -75,7 +88,15 @@ pub(super) fn play(
     camera: Query<&Transform, With<CombatCamera>>,
     transforms: Query<&Transform>,
     controls: Option<Res<ControlSettings>>,
+    drivers: Query<&Playback>,
+    loops: Query<(Entity, &Looping)>,
 ) {
+    let stopped = |driver| !drivers.get(driver).is_ok_and(|p| p.clock.sustained);
+    for (voice, driver) in &loops {
+        if stopped(driver.0) {
+            commands.entity(voice).despawn();
+        }
+    }
     let effects = controls.as_ref().map_or(1., |c| c.audio.effects);
     for cue in events.read() {
         let distance = if cue.local {
@@ -117,22 +138,34 @@ pub(super) fn play(
                 source,
                 gain,
                 rate: voice.rate,
+                driver: cue.driver.filter(|_| voice.looping),
             });
         }
     }
     mixer.pending.retain_mut(|voice| {
+        if voice.driver.is_some_and(stopped) {
+            return false;
+        }
         voice.delay -= time.delta_secs();
         if voice.delay > 0. {
             return true;
         }
-        commands.spawn((
+        let settings = if voice.driver.is_some() {
+            PlaybackSettings::LOOP
+        } else {
+            PlaybackSettings::DESPAWN
+        };
+        let mut entity = commands.spawn((
             AudioPlayer::new(voice.source.clone()),
             PlaybackSettings {
                 volume: Volume::Linear(voice.gain),
                 speed: voice.rate.max(0.01),
-                ..PlaybackSettings::DESPAWN
+                ..settings
             },
         ));
+        if let Some(driver) = voice.driver {
+            entity.insert(Looping(driver));
+        }
         false
     });
 }

@@ -17,6 +17,7 @@ pub(super) struct Clock {
     sequence: Option<(u64, WeaponSignal)>,
     elapsed: f32,
     aim: Option<BlendNodeIndex>,
+    pub(super) sustained: bool,
 }
 
 fn movement(player: &Player, sprint: &SprintState, inventory: &WeaponInventory) -> &'static str {
@@ -113,6 +114,32 @@ fn sound(rig: &Playback, signal: WeaponSignal) -> Option<&str> {
     rig.actions.get(key).map(String::as_str)
 }
 
+fn sustain(driver: Entity, rig: &mut Playback, firing: bool, cues: &mut MessageWriter<Cue>) {
+    if rig.clock.sustained == firing {
+        return;
+    }
+    let [start, looping, end] = match rig.role {
+        Role::Hands => [
+            "startFireSoundPlayer",
+            "loopFireSoundPlayer",
+            "loopFireEndSoundPlayer",
+        ],
+        Role::Body => ["startFireSound", "loopFireSound", "loopFireEndSound"],
+        _ => return,
+    };
+    let Some(alias) = rig.actions.get(looping) else {
+        return;
+    };
+    rig.clock.sustained = firing;
+    let local = rig.role == Role::Hands;
+    if let Some(alias) = rig.actions.get(if firing { start } else { end }) {
+        cues.write(Cue::new(rig.owner, alias, local));
+    }
+    if firing {
+        cues.write(Cue::new(rig.owner, alias, local).sustain(driver));
+    }
+}
+
 pub(super) fn sample(
     mut graph_assets: ClipAssets,
     library: Res<Library>,
@@ -120,6 +147,7 @@ pub(super) fn sample(
     time: Res<Time>,
     actors: Query<(&Player, &SprintState, &WeaponInventory, Option<&Throw>)>,
     mut rigs: Query<(
+        Entity,
         &mut Playback,
         &mut SceneClips,
         &mut AnimationPlayer,
@@ -128,7 +156,7 @@ pub(super) fn sample(
     )>,
 ) {
     let dt = time.delta_secs();
-    for (mut rig, mut scenes, mut player, mut graph, visible) in &mut rigs {
+    for (driver, mut rig, mut scenes, mut player, mut graph, visible) in &mut rigs {
         let Ok((actor, sprint, inventory, throwing)) = actors.get(rig.owner) else {
             continue;
         };
@@ -150,6 +178,12 @@ pub(super) fn sample(
         }
         let seconds = start + dt;
         rig.clock.elapsed = seconds;
+        sustain(
+            driver,
+            &mut rig,
+            signal == WeaponSignal::Fire && start < 0.14,
+            &mut cues,
+        );
         let aiming = held.is_none() && inventory.ads > 0.5;
         let event = track(
             &rig,
