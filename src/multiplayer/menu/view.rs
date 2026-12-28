@@ -1,6 +1,6 @@
 use super::{
-    Choice, Field, Loadout, Menu, MenuStatus, Page, Slot, arsenal::catalog, lobby::MatchOption,
-    maps, rules::Mode,
+    Choice, Field, Loadout, Menu, MenuCommand, MenuStatus, Page, Slot, arsenal::catalog,
+    lobby::MatchOption, maps, rules::Mode,
 };
 use crate::{hud::native::rect, input::menu::MenuFont};
 use bevy::{
@@ -57,15 +57,38 @@ fn layout(menu: &Menu) -> (f32, f32, usize) {
     (top, stride, menu.first_row)
 }
 
-pub(super) fn row_at(window: &Window, cursor: Vec2, menu: &Menu) -> Option<usize> {
+pub(super) fn pointer(window: &Window, cursor: Vec2, menu: &Menu) -> Option<(usize, MenuCommand)> {
     let point =
         (cursor - Vec2::new(window.width(), window.height()) * 0.5) / factor(window) + SIZE * 0.5;
+    hit(point, menu)
+}
+
+fn hit(point: Vec2, menu: &Menu) -> Option<(usize, MenuCommand)> {
+    if (654. ..=695.).contains(&point.y) {
+        if (LEFT..=243.).contains(&point.x) {
+            return Some((menu.selected, MenuCommand::Select));
+        }
+        if (252. ..=389.).contains(&point.x) {
+            return Some((menu.selected, MenuCommand::Back));
+        }
+    }
     let (top, stride, start) = layout(menu);
     if point.x < LEFT || point.x > LEFT + WIDTH || point.y < top {
         return None;
     }
     let index = ((point.y - top) / stride) as usize;
-    (index < PAGE_SIZE && start + index < menu.rows.len()).then_some(start + index)
+    if index >= PAGE_SIZE {
+        return None;
+    }
+    let row = menu.rows.get(start + index)?;
+    let command = if row.adjustable() && (LEFT + 228. ..=LEFT + 268.).contains(&point.x) {
+        MenuCommand::Left
+    } else if row.adjustable() && point.x >= LEFT + WIDTH - 40. {
+        MenuCommand::Right
+    } else {
+        MenuCommand::Select
+    };
+    Some((start + index, command))
 }
 
 pub(super) fn canvas() -> Node {
@@ -77,6 +100,36 @@ pub(super) fn canvas() -> Node {
         justify_content: JustifyContent::Center,
         ..default()
     }
+}
+
+#[test]
+fn pointer_adjusts_slider_rows_and_respects_the_scroll_offset() {
+    let mut menu = Menu::new(Default::default(), false, false, None);
+    menu.open(Page::Audio);
+    menu.refresh(&Default::default());
+    let (y, stride, _) = layout(&menu);
+    let center = y + stride * 0.5;
+    assert!(matches!(
+        hit(Vec2::new(LEFT + 247., center), &menu),
+        Some((0, MenuCommand::Left))
+    ));
+    assert!(matches!(
+        hit(Vec2::new(LEFT + WIDTH - 20., center), &menu),
+        Some((0, MenuCommand::Right))
+    ));
+    assert!(matches!(
+        hit(Vec2::new(283., 672.), &menu),
+        Some((0, MenuCommand::Back))
+    ));
+    menu.open(Page::Maps);
+    menu.selected = PAGE_SIZE + 4;
+    menu.refresh(&Default::default());
+    let (y, _, _) = layout(&menu);
+    assert!(matches!(
+        hit(Vec2::new(LEFT + WIDTH - 20., y + 3.), &menu),
+        Some((5, MenuCommand::Select))
+    ));
+    assert!(hit(Vec2::ZERO, &menu).is_none());
 }
 
 pub(super) fn frame() -> Node {
@@ -364,14 +417,26 @@ impl Screen<'_> {
             );
             if !row.value.is_empty() {
                 let ink = if selected { Color::BLACK } else { ORANGE };
-                let value = short(&row.value.to_uppercase(), 23);
-                self.right(
-                    parent,
-                    value,
-                    17.,
-                    ink,
-                    rect(LEFT + 244., y + (height - 17.) * 0.5, WIDTH - 260., height),
+                let value = short(
+                    &row.value.to_uppercase(),
+                    if row.adjustable() { 18 } else { 23 },
                 );
+                let bounds = if row.adjustable() {
+                    for (x, angle) in [
+                        (LEFT + 243., std::f32::consts::PI),
+                        (LEFT + WIDTH - 26., 0.),
+                    ] {
+                        parent.spawn((
+                            icon(self.server, "arrow", ink),
+                            rect(x, y + (height - 15.) * 0.5, 10., 15.),
+                            UiTransform::from_rotation(Rot2::radians(angle)),
+                        ));
+                    }
+                    rect(LEFT + 262., y + (height - 17.) * 0.5, WIDTH - 303., height)
+                } else {
+                    rect(LEFT + 244., y + (height - 17.) * 0.5, WIDTH - 260., height)
+                };
+                self.right(parent, value, 17., ink, bounds);
             }
         }
         if menu.rows.len() > PAGE_SIZE {

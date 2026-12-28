@@ -22,7 +22,7 @@ struct Line {
 #[derive(PartialEq)]
 struct Board {
     phase: Phase,
-    round: u8,
+    round: u32,
     scores: Vec<u32>,
     lines: Vec<Line>,
     ping: Option<u32>,
@@ -88,6 +88,7 @@ pub(super) fn update(
         Vec::new()
     } else if matches!(rules.mode, Mode::CaptureTheFlag | Mode::OneFlag)
         && rules.phase == Phase::Finished
+        && rules.settings.round_limit > 0
     {
         rules.round_wins.map(u32::from).to_vec()
     } else {

@@ -502,13 +502,15 @@ impl Menu {
                 lobby.bots = lobby.bots.min(lobby.capacity - 1);
             }
             Score => {
-                let increment = if lobby.mode.defaults().score_limit < 10 {
-                    1
+                let (increment, maximum) = if lobby.mode == super::rules::Mode::GunGame {
+                    (10, 200)
+                } else if lobby.mode.defaults().score_limit < 10 {
+                    (1, 1000)
                 } else {
-                    5
+                    (5, 1000)
                 };
                 settings.score_limit =
-                    (settings.score_limit as i32 + delta * increment).clamp(0, 1000) as u32;
+                    (settings.score_limit as i32 + delta * increment).clamp(0, maximum) as u32;
             }
             Time => {
                 settings.time_limit =

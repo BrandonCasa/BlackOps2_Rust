@@ -170,6 +170,27 @@ struct Row {
 }
 
 impl Row {
+    fn adjustable(&self) -> bool {
+        use MatchOption::*;
+        matches!(
+            self.choice,
+            Choice::RecordFilter
+                | Choice::Setting(_)
+                | Choice::Match(
+                    Hosting
+                        | Capacity
+                        | Bots
+                        | Score
+                        | Time
+                        | Rounds
+                        | Teams
+                        | GunSelection
+                        | Hardcore
+                        | FriendlyFire
+                )
+        )
+    }
+
     fn new(label: impl Into<String>, choice: Choice) -> Self {
         Self {
             label: label.into(),
@@ -608,6 +629,7 @@ impl Plugin for MatchUiPlugin {
 }
 
 fn install(app: &mut App) {
+    #[cfg(not(feature = "renzora"))]
     crate::hud::install_svg(app);
     view::install(app);
     app.add_message::<Launch>()
@@ -773,8 +795,11 @@ fn input(
                 KeyCode::Escape => send(MenuCommand::Back),
                 KeyCode::Backspace => send(MenuCommand::Backspace),
                 KeyCode::Delete => send(MenuCommand::Clear),
-                _ if let Some(text) = &event.text => send(MenuCommand::Text(text.to_string())),
-                _ => (),
+                _ => {
+                    if let Some(text) = &event.text {
+                        send(MenuCommand::Text(text.to_string()));
+                    }
+                }
             }
         }
         return;
@@ -785,12 +810,12 @@ fn input(
         && (*previous != Some(point) || mouse.just_pressed(MouseButton::Left))
     {
         *previous = Some(point);
-        if let Some(index) = view::row_at(window, point, &menu) {
+        if let Some((index, action)) = view::pointer(window, point, &menu) {
             if menu.selected != index {
                 send(MenuCommand::Focus(index));
             }
             if mouse.just_pressed(MouseButton::Left) {
-                send(MenuCommand::Select);
+                send(action);
                 return;
             }
         }
