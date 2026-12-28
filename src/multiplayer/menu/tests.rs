@@ -177,6 +177,32 @@ fn private_credentials_survive_join_but_never_enter_menu_state_or_save() {
 }
 
 #[test]
+fn class_name_is_part_of_the_uncommitted_draft() {
+    let mut menu = menu();
+    for choice in ["Multiplayer", "Create a Class", "Custom 1", "Rename class"] {
+        choose(&mut menu, choice);
+    }
+    press(&mut menu, MenuCommand::Clear);
+    press(&mut menu, MenuCommand::Text("Anchor".into()));
+    press(&mut menu, MenuCommand::Select);
+    press(&mut menu, MenuCommand::Back);
+    assert_eq!(menu.status().rows[0], "Custom 1");
+    choose(&mut menu, "Custom 1");
+    choose(&mut menu, "Rename class");
+    press(&mut menu, MenuCommand::Clear);
+    press(&mut menu, MenuCommand::Text("Custom 2".into()));
+    assert!(
+        menu.run_command(MenuCommand::Select, &mut ControlSettings::default())
+            .is_err()
+    );
+    press(&mut menu, MenuCommand::Clear);
+    press(&mut menu, MenuCommand::Text("Anchor".into()));
+    press(&mut menu, MenuCommand::Select);
+    choose(&mut menu, "Save and equip");
+    assert_eq!(menu.status().rows[0], "Anchor");
+}
+
+#[test]
 fn class_changes_only_apply_after_validation() {
     let mut menu = menu();
     let original = menu.player.current().clone();

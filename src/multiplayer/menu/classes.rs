@@ -1,5 +1,5 @@
 use super::{
-    Choice, Menu, Page, Row,
+    Choice, Field, Menu, Page, Row,
     arsenal::{Gun, Loadout, catalog},
     rules::valid_streaks,
 };
@@ -240,7 +240,7 @@ impl Menu {
                 .iter()
                 .enumerate()
                 .map(|(index, class)| {
-                    let label = format!("Custom {}", index + 1);
+                    let label = &self.player.class_names[index];
                     let hint = if self.in_match {
                         "Equip for the next spawn."
                     } else {
@@ -272,6 +272,11 @@ impl Menu {
                             .hint("Choose an item. Delete clears this slot."),
                     );
                 }
+                rows.push(
+                    Row::new("Rename class", Choice::Edit(Field::ClassName))
+                        .value(&self.draft_name)
+                        .hint("The new name is applied when you save and equip this class."),
+                );
                 rows.push(Row::new("Reset to preset", Choice::ResetClass));
                 rows.push(Row::new("Clear class", Choice::ClearClass));
                 rows

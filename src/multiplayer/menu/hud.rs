@@ -53,8 +53,7 @@ pub(super) fn install(app: &mut App) {
             (
                 feedback,
                 readouts.run_if(on_timer(Duration::from_millis(50))),
-                scoreboard::update,
-                scoreboard::finish,
+                (scoreboard::finish, scoreboard::update).chain(),
             )
                 .run_if(resource_exists::<LevelReady>),
         )

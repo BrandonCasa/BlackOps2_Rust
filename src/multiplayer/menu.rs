@@ -236,6 +236,7 @@ struct Menu {
     save_path: Option<PathBuf>,
     class: usize,
     draft: Loadout,
+    draft_name: String,
     lobby: LobbyState,
     edit: Option<(Field, String)>,
     capture: Option<Action>,
@@ -271,6 +272,7 @@ impl Menu {
             campaign_installed,
             class: player.selected,
             draft: player.current().clone(),
+            draft_name: player.class_names[player.selected].clone(),
             player,
             save_path,
             lobby: LobbyState::new(root),
@@ -539,12 +541,14 @@ impl Menu {
                             self.resume();
                         } else {
                             self.draft = self.player.classes[index].clone();
+                            self.draft_name = self.player.class_names[index].clone();
                             self.open(Page::Class);
                         }
                     }
                     Choice::SaveClass => {
                         self.draft.validate()?;
                         self.player.classes[self.class] = self.draft.clone();
+                        self.player.class_names[self.class] = self.draft_name.clone();
                         self.player.selected = self.class;
                         self.save_player();
                         self.back();

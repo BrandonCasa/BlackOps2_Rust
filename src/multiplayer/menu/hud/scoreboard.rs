@@ -205,6 +205,25 @@ pub(super) fn update(
                     "ESC    MATCH MENU"
                 };
                 p.spawn((label(&face, note, 17., PALE), rect(158., 635., 420., 25.)));
+                if board.phase == Phase::Finished
+                    && let Some(standing) = rules.player(me.id)
+                {
+                    let profile = &menu.player.profile;
+                    let award = if let Some(error) = &menu.error {
+                        short(error, 46)
+                    } else {
+                        format!(
+                            "+{} XP     /     LV {}     /     {}",
+                            standing.xp,
+                            profile.level(),
+                            profile.rank().to_uppercase()
+                        )
+                    };
+                    p.spawn((
+                        label(&face, award, 17., ORANGE),
+                        rect(561., 635., 458., 25.),
+                    ));
+                }
                 if let Some(ms) = board.ping {
                     p.spawn((
                         label(&face, format!("{ms} MS"), 17., MUTED),

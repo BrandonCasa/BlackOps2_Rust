@@ -6,12 +6,15 @@ use super::{
 use serde::{Deserialize, Serialize};
 use std::{fs, io::Write, path::Path};
 
+pub(super) const MAX_CLASS_NAME: usize = 18;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct PlayerFile {
     pub name: String,
     pub profile: Profile,
     pub classes: Vec<Loadout>,
+    pub class_names: Vec<String>,
     pub selected: usize,
     pub streaks: [String; 3],
     pub fov: f32,
@@ -19,10 +22,12 @@ pub(super) struct PlayerFile {
 
 impl Default for PlayerFile {
     fn default() -> Self {
+        let classes = Loadout::presets();
         Self {
             name: "Player".into(),
             profile: Profile::default(),
-            classes: Loadout::presets(),
+            class_names: (1..=classes.len()).map(|i| format!("Custom {i}")).collect(),
+            classes,
             selected: 0,
             streaks: default_streaks(),
             fov: 90.,
@@ -45,6 +50,12 @@ impl PlayerFile {
             .map_err(|e| format!("Invalid multiplayer profile: {e}"))?;
         if file.selected >= file.classes.len()
             || file.classes.len() != Loadout::presets().len()
+            || file.class_names.len() != file.classes.len()
+            || file.class_names.iter().any(|name| {
+                name.trim().is_empty()
+                    || name.chars().count() > MAX_CLASS_NAME
+                    || name.chars().any(char::is_control)
+            })
             || !valid_streaks(&file.streaks)
             || !(65.0..=120.0).contains(&file.fov)
             || file.name.trim().is_empty()
@@ -96,6 +107,12 @@ mod tests {
         assert_eq!(saved.selected, 2);
         assert_eq!(saved.current(), file.current());
         assert_eq!(saved.streaks, file.streaks);
+        let mut previous = serde_json::to_value(&file).unwrap();
+        previous.as_object_mut().unwrap().remove("class_names");
+        fs::write(&path, serde_json::to_vec(&previous).unwrap()).unwrap();
+        let upgraded = PlayerFile::read(&path).unwrap();
+        assert_eq!(upgraded.class_names[2], "Custom 3");
+        assert_eq!(upgraded.current(), saved.current());
         file.selected = file.classes.len();
         file.save(&path).unwrap();
         assert!(PlayerFile::read(&path).is_err());

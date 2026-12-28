@@ -12,6 +12,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Field {
     Name,
+    ClassName,
     Password,
     Address,
 }
@@ -20,6 +21,7 @@ impl Field {
     pub fn label(self) -> &'static str {
         match self {
             Self::Name => "Player name",
+            Self::ClassName => "Class name",
             Self::Password => "Password",
             Self::Address => "Server address",
         }
@@ -169,6 +171,7 @@ impl Menu {
     pub fn start_edit(&mut self, field: Field) {
         let text = match field {
             Field::Name => self.player.name.clone(),
+            Field::ClassName => self.draft_name.clone(),
             Field::Password => self.lobby.password.clone(),
             Field::Address => self.lobby.address.clone(),
         };
@@ -181,10 +184,10 @@ impl Menu {
         };
         match command {
             MenuCommand::Text(input) => {
-                let max = if *field == Field::Name {
-                    network::MAX_NAME
-                } else {
-                    128
+                let max = match field {
+                    Field::Name => network::MAX_NAME,
+                    Field::ClassName => super::profile::MAX_CLASS_NAME,
+                    Field::Address | Field::Password => 128,
                 };
                 for ch in input.chars().filter(|c| !c.is_control()) {
                     if text.chars().count() >= max || text.len() + ch.len_utf8() > 128 {
@@ -206,6 +209,22 @@ impl Menu {
                         }
                         self.player.name = text.trim().to_owned();
                         self.save_player();
+                    }
+                    Field::ClassName => {
+                        let name = text.trim();
+                        if name.is_empty() {
+                            return Err("Enter a class name.".into());
+                        }
+                        if self
+                            .player
+                            .class_names
+                            .iter()
+                            .enumerate()
+                            .any(|(i, other)| i != self.class && name.eq_ignore_ascii_case(other))
+                        {
+                            return Err("Another class already has that name.".into());
+                        }
+                        self.draft_name = name.into();
                     }
                     Field::Password => self.lobby.password = text.clone(),
                     Field::Address => self.lobby.address = text.trim().to_owned(),

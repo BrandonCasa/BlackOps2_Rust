@@ -126,8 +126,10 @@ def classes(menu):
     menu.choose("Create a Class")
     assert len(menu.ui["rows"]) == 5
     menu.capture("classes")
-    menu.choose("Custom 2")
+    menu.choose(menu.ui["rows"][1])
     menu.capture("edit-class")
+    menu.edit("Rename class", "Marksman")
+    assert menu.value("Rename class") == "Marksman"
     menu.choose("Clear class")
     assert menu.ui["points"] == 0
     menu.choose("Primary")
@@ -171,8 +173,8 @@ def classes(menu):
     menu.back("Edit Class")
     menu.capture("pick-10")
     menu.choose("Save and equip")
-    assert menu.ui["class"] == 1 and menu.value("Custom 2") == "EQUIPPED"
-    menu.choose("Custom 2")
+    assert menu.ui["class"] == 1 and menu.value("Marksman") == "EQUIPPED"
+    menu.choose("Marksman")
     assert menu.ui["points"] == 10 and menu.value("Primary camo") == "Gold"
     menu.send("page_down")
     assert menu.ui["selected"] == 10
@@ -360,6 +362,7 @@ def test_menu(game):
     assert len(saves) == 1
     profile = json.loads(saves[0].read_text(encoding="utf-8"))
     assert profile["selected"] == 1 and profile["name"] == "BRP Test"
+    assert profile["class_names"][1] == "Marksman"
     assert SECRET not in json.dumps(profile)
 
 
@@ -374,7 +377,7 @@ def test_match_menu(game):
     menu.capture("match-choose-class")
     previous = menu.ui["class"]
     selected = (previous + 1) % len(menu.ui["rows"])
-    menu.choose(f"Custom {selected + 1}")
+    menu.choose(menu.ui["rows"][selected])
     assert menu.ui["page"] == "Playing" and menu.ui["class"] == selected
     menu.send("back")
     menu.choose("Options")

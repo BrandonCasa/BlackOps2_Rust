@@ -317,7 +317,7 @@ impl Screen<'_> {
             };
             self.text(parent, category, 17., ORANGE, rect(88., 46., 600., 24.));
             let title = match menu.page {
-                Page::Class => format!("CUSTOM {}", menu.class + 1),
+                Page::Class => menu.draft_name.to_uppercase(),
                 Page::Classes if menu.in_match => "CHOOSE CLASS".into(),
                 page => page.title().to_uppercase(),
             };
