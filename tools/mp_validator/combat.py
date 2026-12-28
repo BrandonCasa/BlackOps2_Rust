@@ -151,8 +151,21 @@ def test_combat(game):
     m.park()
     m.duel(a, b)
     assert m.stats(a)["kills"] == 2
+    # Exchange weapons without refilling the dropped magazine or changing the next class.
+    dropped, = [d for d in devices(m, b, "Kit") if abs(d["position"][2] - 3.) < .25]
+    m.move_to(a, dropped["position"])
+    m.step(.5)
+    picked = command(m, a, 1.25, interact=True)
+    assert picked["weapon"] == "an94_mp" and picked["magazine"] == quiet["magazine"], picked
+    assert picked["loadout"]["primary"] == new_class["primary"] and devices(m, a, "Kit")
+    suppressed = command(m, a, .1, fire=True)
+    assert suppressed["magazine"] < picked["magazine"] and suppressed["status"]["spotted"] == 0.
+    m.duel(b, a)
+    m.respawn(a)
+    assert m.player(a)["weapon"] == "mp7_mp"
     return {"ticks": m.ticks, "damage": 100 - wounded["health"], "headshots": m.stats(a)["headshots"],
-            "assists": m.stats(ally)["assists"], "respawn_class": fresh["weapon"]}
+            "assists": m.stats(ally)["assists"], "respawn_class": fresh["weapon"],
+            "picked_up": picked["weapon"]}
 
 
 def devices(m, owner, kind):
@@ -169,6 +182,72 @@ def throw(m, owner, tactical=False, *, pitch=-1.36, seconds=1.2, yaw=0.):
     after = command(m, owner, seconds, pitch=pitch, yaw=yaw)
     assert after[key] == before - 1, after
     return after
+
+
+def countermeasures(m):
+    a, b = m.a, m.b
+    # Fast Hands returns a cooked enemy grenade and starts a fresh fuse.
+    equip(m, kit(lethal="frag_grenade_mp"))
+    equip(m, kit(perks=(None, "fast_hands", None)), b)
+    pose(m, a)
+    command(m, a, 1.75, lethal=True, pitch=-1.48)
+    command(m, a, .9, pitch=-1.48)
+    grenade, = devices(m, a, "Frag")
+    m.place(a, [-30., -.60, 9.5])
+    m.move_to(b, grenade["position"])
+    returned = command(m, b, .1, interact=True, pitch=-1.48)
+    assert not devices(m, a, "Frag") and devices(m, b, "Frag"), returned
+    m.place(b, [-33., -.60, 9.5])
+    m.step(2.)
+    assert devices(m, b, "Frag"), "Fast Hands did not reset the cooked grenade"
+    m.step(2.)
+    assert not devices(m, b, "Frag")
+
+    # Engineer can retreat during the extended proximity trigger delay.
+    equip(m, kit(lethal="claymore_mp"))
+    equip(m, kit(perks=(None, None, "engineer")), b)
+    pose(m, a)
+    throw(m, a, pitch=0.)
+    mine, = devices(m, a, "Claymore")
+    x, y, z = mine["position"]
+    m.place(a, [-30., -.60, 9.5])
+    m.place(b, [x, y + .98, z - 1.])
+    m.step(.7)
+    assert m.player(b)["health"] == 100 and devices(m, a, "Claymore")
+    m.place(b, [-33., -.60, 9.5])
+    m.step(1.5)
+    assert devices(m, a, "Claymore")
+    m.place(b, [x, y + .98, z - 1.])
+    m.step(2.)
+    assert m.player(b)["killer"] == a
+    m.respawn(b)
+
+    # Repeat the unprotected tactical scenarios with the defensive classes.
+    equip(m, kit(perks=(None, "hard_wired", "tactical_mask")), b)
+    for tactical, field in (("emp_grenade_mp", "emp"), ("concussion_grenade_mp", "concussion")):
+        equip(m, kit(tactical=tactical))
+        pose(m, a)
+        pose(m, b, [8., -.60, 2.35])
+        throw(m, a, True, seconds=2.2)
+        victim = m.player(b)
+        if field == "emp":
+            assert victim["status"][field] > 0. and not victim["jammed"], victim
+        else:
+            assert victim["status"][field] == 0. and victim["health"] == 99, victim
+
+    equip(m, kit(perks=(None, "cold_blooded", None)), b)
+    equip(m, kit(tactical="sensor_grenade_mp"))
+    pose(m, a)
+    pose(m, b, [8., -.60, 2.35])
+    throw(m, a, True, seconds=2.2)
+    assert devices(m, a, "Sensor") and m.player(b)["status"]["spotted"] == 0.
+    equip(m, kit(tactical="emp_grenade_mp", perks=(None, "scavenger", None)))
+    pose(m, a, [8., -.60, 8.])
+    assert throw(m, a, True, seconds=2.2)["tactical"] == 0
+    m.duel(a, b)
+    assert m.player(a)["tactical"] == 1, "No supplies recovered from enemy equipment"
+    m.respawn(b)
+    return ["fast_hands", "engineer", "hard_wired", "tactical_mask", "cold_blooded", "scavenger"]
 
 
 def test_equipment(game):
@@ -244,6 +323,8 @@ def test_equipment(game):
     assert not devices(m, a, "Insertion")
     checked.append("tactical_insertion_mp")
 
+    perks = countermeasures(m)
+
     # Steal an enemy trophy, then make it intercept its previous owner's grenade.
     equip(m, kit(tactical="pda_hack_mp"))
     equip(m, kit(tactical="trophy_system_mp", lethal="frag_grenade_mp"), b)
@@ -260,7 +341,7 @@ def test_equipment(game):
 
     catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
     assert set(checked) == {item["id"] for item in catalog["lethal"] + catalog["tactical"]}
-    return {"ticks": m.ticks, "equipment": checked}
+    return {"ticks": m.ticks, "equipment": checked, "countermeasures": perks}
 
 
 def test_streaks(game):

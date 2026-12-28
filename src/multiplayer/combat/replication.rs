@@ -13,7 +13,7 @@ use crate::{
     movement::{MotionFeedback, SprintState},
     multiplayer::{
         MatchConfig,
-        arsenal::{Gun, Loadout},
+        arsenal::{Gun, Loadout, catalog},
         network::{Client, Event, InputBuffer, MAX_NAME, MAX_PLAYERS, Server},
         rules::{MatchRules, valid_streaks},
     },
@@ -248,6 +248,23 @@ pub(super) struct RemotePose {
     remaining: u8,
 }
 
+// A traded gun can exceed the spawn budget or occupy the other slot. Only
+// server snapshots carry traded weapons. Client selections always use Pick 10.
+fn valid_equipment(class: &Loadout) -> bool {
+    if class.validate().is_ok() {
+        return true;
+    }
+    let mut kit = class.clone();
+    let guns = [kit.primary.take(), kit.secondary.take()];
+    kit.validate().is_ok()
+        && guns.into_iter().flatten().all(|gun| {
+            if gun.weapon == "knife_held_mp" {
+                return gun == Gun::new("knife_held_mp");
+            }
+            catalog().weapon(&gun.weapon).is_some() && gun.validate(3).is_ok()
+        })
+}
+
 impl Actor<'_> {
     fn valid(&self, rules: &MatchRules) -> bool {
         self.name.chars().count() <= MAX_NAME
@@ -260,7 +277,7 @@ impl Actor<'_> {
             && rules
                 .player(self.id)
                 .is_some_and(|player| player.team < rules.settings.team_count)
-            && (rules.mode.party() || self.class.validate().is_ok())
+            && (rules.mode.party() || valid_equipment(&self.class))
     }
 
     fn apply(
@@ -479,6 +496,26 @@ pub(super) fn receive_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchanges_replicate_without_relaxing_spawn_budgets_or_accepting_unknown_guns() {
+        let mut kit = Loadout::default();
+        let mut gun = Gun::new("an94_mp");
+        gun.attachments.push("silencer".into());
+        kit.secondary = Some(gun);
+        assert!(kit.validate().is_err());
+        assert!(valid_equipment(&kit));
+        kit.secondary
+            .as_mut()
+            .unwrap()
+            .attachments
+            .push("unknown".into());
+        assert!(!valid_equipment(&kit));
+        kit.secondary = Some(Gun::new("unknown_mp"));
+        assert!(!valid_equipment(&kit));
+        kit.secondary = Some(Gun::new("frag_grenade_mp"));
+        assert!(!valid_equipment(&kit));
+    }
 
     #[test]
     fn input_packets_never_accept_a_target_position_or_damage() {
