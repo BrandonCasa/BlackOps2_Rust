@@ -56,14 +56,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var_os("CARGO_FEATURE_GAME").is_some() {
         let checkout = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-        let ui = checkout.join("gameplay/origins/ui");
-        println!("cargo:rerun-if-changed={}", ui.display());
-        let artwork = std::fs::read_dir(ui)
-            .expect("read SVG directory")
-            .map(|entry| {
-                std::path::Path::new("ui").join(entry.expect("read SVG entry").file_name())
-            })
-            .filter(|path| path.extension().is_some_and(|ext| ext == "svg"));
+        let copy = |source: std::path::PathBuf, destination: std::path::PathBuf| {
+            println!("cargo:rerun-if-changed={}", source.display());
+            stage(&source, &destination)
+                .unwrap_or_else(|error| panic!("Stage {}: {error}", destination.display()));
+        };
+        let target = checkout.join("target/assets");
         for name in [
             "game.json",
             "cinematics.json",
@@ -71,16 +69,24 @@ fn main() {
             "weapons.json",
             "audio.json",
             "fx_catalog.json",
-        ]
-        .into_iter()
-        .map(std::path::PathBuf::from)
-        .chain(artwork)
-        {
-            let source = checkout.join("gameplay/origins").join(&name);
-            let destination = checkout.join("target/assets").join(name);
-            println!("cargo:rerun-if-changed={}", source.display());
-            stage(&source, &destination)
-                .unwrap_or_else(|error| panic!("Stage {}: {error}", destination.display()));
+        ] {
+            copy(
+                checkout.join("gameplay/origins").join(name),
+                target.join(name),
+            );
+        }
+        for (folder, destination) in [("origins", "ui"), ("multiplayer", "multiplayer/ui")] {
+            let ui = checkout.join("gameplay").join(folder).join("ui");
+            println!("cargo:rerun-if-changed={}", ui.display());
+            for entry in std::fs::read_dir(ui).expect("read SVG directory") {
+                let entry = entry.expect("read SVG entry");
+                if entry.path().extension().is_some_and(|ext| ext == "svg") {
+                    copy(
+                        entry.path(),
+                        target.join(destination).join(entry.file_name()),
+                    );
+                }
+            }
         }
     }
 
