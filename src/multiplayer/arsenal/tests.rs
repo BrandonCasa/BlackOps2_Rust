@@ -11,6 +11,12 @@ fn every_unlocked_slot_has_a_weapon_and_legal_attachments() {
     assert_eq!(list.perks.len(), 16);
     assert_eq!(list.wildcards.len(), 8);
     assert_eq!(list.scorestreaks.len(), 22);
+    assert_eq!(list.label("ghost"), "Ghost");
+    assert!(
+        list.camos
+            .iter()
+            .all(|c| !list.perks.iter().any(|p| p.id == c.id))
+    );
     for entry in &list.weapons {
         let mut gun = Gun::new(&entry.id);
         let def = gun.definition().unwrap();
@@ -85,6 +91,10 @@ fn perks_and_equipment_require_the_corresponding_wildcards() {
     assert!(class.validate().is_err());
     class.tactical = vec!["pda_hack_mp".into(); 2];
     assert!(class.validate().is_err());
+    class.tactical = vec!["willy_pete_mp".into(); 2];
+    assert!(class.validate().is_err());
+    class.tactical.pop();
+    class.validate().unwrap();
 }
 
 #[test]

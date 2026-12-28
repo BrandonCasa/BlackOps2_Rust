@@ -166,6 +166,11 @@ def short_id(row, name):
     return row[4] + "_mp"
 
 
+def option_id(name):
+    # The Ghost perk and Ghost camo use different slots but share their short name.
+    return "ghost_camo" if name == "camo_ghost" else name.removeprefix("camo_")
+
+
 def build(sources, guns, mods, depths):
     text = labels(sources)
     stats = table(sources, "statstable.csv")
@@ -209,7 +214,7 @@ def build(sources, guns, mods, depths):
     used = set().union(*(v.keys() for v in variants.values()))
     for r in options:
         if r[4].startswith("camo_"):
-            result["camos"].append(dict(id=r[4][5:], name=text[r[3]]))
+            result["camos"].append(dict(id=option_id(r[4]), name=text[r[3]]))
         if r[4] in used:
             result["attachments"].append(dict(id=r[4], name=text[r[3]],
                                                compatible=[k for k in r[11].split() if k in used]))

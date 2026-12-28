@@ -140,7 +140,7 @@ impl Gun {
         self.attachments.iter().any(|a| a == attachment)
     }
 
-    fn fits(&self, attachment: &str) -> bool {
+    pub(super) fn fits(&self, attachment: &str) -> bool {
         let list = catalog();
         list.weapon(&self.weapon)
             .is_some_and(|gun| gun.attachments.iter().any(|a| a == attachment))
@@ -325,7 +325,12 @@ impl Loadout {
                     && slot.iter().all(|other| other == id)
                     && options.iter().any(|item| item.id == *id)
                     && (slot.len() == 1
-                        || !matches!(id.as_str(), "pda_hack_mp" | "tactical_insertion_mp"))
+                        || id != "pda_hack_mp"
+                            && list.specs[id]
+                                .base
+                                .throwable
+                                .as_ref()
+                                .is_some_and(|t| t.capacity >= slot.len() as u32))
             })
         };
         let permitted = if tactician {

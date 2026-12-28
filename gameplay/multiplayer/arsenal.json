@@ -141,7 +141,7 @@
     {"id":"zombies","name":"Zombies"},
     {"id":"snake","name":"Viper"},
     {"id":"bacon","name":"Bacon"},
-    {"id":"ghost","name":"Ghosts"},
+    {"id":"ghost_camo","name":"Ghosts"},
     {"id":"paladin","name":"Paladin"},
     {"id":"cybertron","name":"Cyborg"},
     {"id":"dragon","name":"Dragon"},
