@@ -456,6 +456,7 @@ def module(family, records, technique, model, header):
     # They never sample the third (directional visibility) row for a primary pass.
     water = family.startswith((
         "wpc_cod7water_", "wpc_cod7debrisflow_", "wpc_cod7watershore_", "wpc_cod7waterflowreflect_",
+        "wpc_cod7wetblend_7q54z448",
     ))
     if water and ps.directional_uv is None and vs.primary_fog is None:
         primary = False

@@ -132,7 +132,8 @@ class ShaderInputs(unittest.TestCase):
             self.inputs("ps").operand("cb0[100]")
 
     def test_two_row_pool_lightmap_preserves_its_own_fragment_fog(self):
-        for family in ("wpc_cod7water_pool", "wpc_cod7debrisflow_canal", "wpc_cod7watershore_river"):
+        for family in ("wpc_cod7water_pool", "wpc_cod7debrisflow_canal", "wpc_cod7watershore_river",
+                       "wpc_cod7wetblend_7q54z448"):
             source, _ = self.translate_without_vertex_fog(family)
             self.assertIn("return native_output(o0);", source)
             self.assertNotIn("primary_vertex", source)
