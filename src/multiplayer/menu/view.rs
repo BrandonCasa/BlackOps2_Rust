@@ -407,9 +407,11 @@ impl Screen<'_> {
             };
             let label_text = short(
                 &row.label.to_uppercase(),
-                if row.value.is_empty() { 34 } else { 24 },
+                if row.value.is_empty() { 34 } else { 25 },
             );
-            let label_size = if !row.value.is_empty() && label_text.len() > 19 {
+            let label_size = if row.adjustable() && label_text.len() > 22 {
+                16.
+            } else if !row.value.is_empty() && label_text.len() > 19 {
                 18.
             } else {
                 size
@@ -506,6 +508,29 @@ impl Screen<'_> {
         let map = maps()[menu.lobby.map].name;
         let mode = menu.lobby.mode;
         match menu.page {
+            Page::Campaign => {
+                parent.spawn((rect(617., 260., 576., 166.), BackgroundColor(DARK)));
+                parent.spawn((rect(617., 260., 576., 2.), BackgroundColor(ORANGE)));
+                let (title, description) = if menu.campaign_installed {
+                    (
+                        "SINGLE PLAYER",
+                        "Launch the installed campaign in a separate window using Steam.",
+                    )
+                } else {
+                    (
+                        "CAMPAIGN UNAVAILABLE",
+                        "Install the single-player game in your Steam library to launch it here.",
+                    )
+                };
+                self.text(
+                    parent,
+                    title,
+                    30.,
+                    Color::WHITE,
+                    rect(645., 287., 512., 38.),
+                );
+                self.paragraph(parent, description, PALE, rect(646., 341., 510., 70.));
+            }
             Page::Maps | Page::Private | Page::Rules => {
                 let index = match focused {
                     Some(Choice::Match(MatchOption::Map(index))) => *index,
@@ -741,16 +766,16 @@ impl Screen<'_> {
             format!("{points} / {}", Loadout::LIMIT),
             24.,
             ink,
-            rect(1063., 174., 96., 29.),
+            rect(1084., 174., 75., 29.),
         );
         parent.spawn((rect(645., 218., 514., 1.), BackgroundColor(RULE)));
         if let Some(Choice::Item(slot, id)) = menu.rows.get(menu.selected).map(|row| &row.choice) {
-            let (x, w) = if matches!(slot, Slot::Weapon(_) | Slot::Camo(_) | Slot::Wildcards) {
-                (674., 462.)
-            } else {
-                (790., 231.)
+            let preview = match slot {
+                Slot::Weapon(_) | Slot::Camo(_) | Slot::Wildcards => rect(674., 236., 462., 231.),
+                Slot::Lethal | Slot::Tactical => rect(841., 287., 128., 128.),
+                _ => rect(790., 236., 231., 231.),
             };
-            self.gear(parent, id, rect(x, 236., w, 231.));
+            self.gear(parent, id, preview);
             self.text(
                 parent,
                 catalog().label(id).to_uppercase(),
@@ -805,14 +830,18 @@ impl Screen<'_> {
             };
             self.gear(parent, item, rect(644. + i as f32 * 52., y, 46., h));
         }
-        let status = class.validate().err().unwrap_or_else(|| {
-            format!(
-                "{} PERKS     /     {} EQUIPMENT     /     {} WILDCARDS",
-                class.perks.iter().map(Vec::len).sum::<usize>(),
-                class.lethal.len() + class.tactical.len(),
-                class.wildcards.len()
-            )
-        });
+        let status = class
+            .validate()
+            .err()
+            .filter(|message| menu.error.as_ref() != Some(message))
+            .unwrap_or_else(|| {
+                format!(
+                    "{} PERKS     /     {} EQUIPMENT     /     {} WILDCARDS",
+                    class.perks.iter().map(Vec::len).sum::<usize>(),
+                    class.lethal.len() + class.tactical.len(),
+                    class.wildcards.len()
+                )
+            });
         self.text(
             parent,
             short(&status, 54),
@@ -890,8 +919,15 @@ impl Screen<'_> {
             rect(0., 0., 1280., 720.),
             BackgroundColor(Color::srgba(0., 0., 0., 0.76)),
         ));
-        parent.spawn((rect(320., 242., 640., 236.), BackgroundColor(DARK)));
+        parent.spawn((
+            rect(320., 242., 640., 236.),
+            BackgroundColor(Color::srgb(0.035, 0.046, 0.056)),
+        ));
         parent.spawn((rect(320., 242., 640., 3.), BackgroundColor(ORANGE)));
+        if self.menu.edit.is_some() {
+            parent.spawn((rect(344., 315., 592., 54.), BackgroundColor(Color::BLACK)));
+            parent.spawn((rect(344., 368., 592., 1.), BackgroundColor(RULE)));
+        }
         self.text(
             parent,
             field.to_uppercase(),
@@ -901,8 +937,8 @@ impl Screen<'_> {
         );
         self.text(
             parent,
-            value,
-            27.,
+            &value,
+            if value.chars().count() > 30 { 22. } else { 27. },
             Color::WHITE,
             rect(350., 326., 578., 42.),
         );

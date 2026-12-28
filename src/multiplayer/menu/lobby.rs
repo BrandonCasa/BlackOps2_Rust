@@ -178,6 +178,14 @@ pub(super) fn clock(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+fn time_limit(seconds: u32) -> String {
+    if seconds == 0 {
+        "Unlimited".into()
+    } else {
+        clock(seconds)
+    }
+}
+
 impl Menu {
     pub fn start_edit(&mut self, field: Field) {
         let text = match field {
@@ -270,24 +278,38 @@ impl Menu {
         let mode = || {
             Row::new("Game Mode", Choice::Open(Page::Modes))
                 .value(lobby.mode.title())
-                .hint(lobby.mode.description())
+                .hint(if self.page == Page::FindMatch {
+                    "Choose a game mode to search for on your local network."
+                } else {
+                    lobby.mode.description()
+                })
         };
         let browse = || Row::open(Page::Browser, "Choose a LAN server or enter an address.");
-        let zm_map = || Row::new("Map", Choice::Open(Page::ZombieMaps)).value(lobby.zombie.title());
+        let zm_map = || {
+            Row::new("Map", Choice::Open(Page::ZombieMaps))
+                .value(lobby.zombie.title())
+                .hint("Choose the location for your Zombies game.")
+        };
         match self.page {
             Page::Private => {
                 let mut rows = vec![
                     row("Start Match", Start).hint("Start with the current map, class and rules."),
-                    Row::new("Map", Choice::Open(Page::Maps)).value(maps()[lobby.map].name),
+                    Row::new("Map", Choice::Open(Page::Maps))
+                        .value(maps()[lobby.map].name)
+                        .hint("Choose the map for this match."),
                     mode(),
                     Row::open(Page::Rules, "Adjust score, time, rounds and team options."),
-                    row("Lobby", Hosting).value(lobby.hosting.label()).hint(
-                        "Local plays offline. Direct IP is unlisted. LAN advertises this server.",
-                    ),
-                    row("Player limit", Capacity).value(lobby.capacity.to_string()),
+                    row("Lobby", Hosting).value(lobby.hosting.label()).hint(match lobby.hosting {
+                        self::Hosting::Offline => "Play offline with bots. Choose Direct IP or LAN to host for other players.".into(),
+                        self::Hosting::Private => format!("Host an unlisted match. Share your IP address and UDP port {} with friends.", network::DEFAULT_PORT),
+                        self::Hosting::Public => "Advertise this match to other players on your local network.".into(),
+                    }),
+                    row("Player limit", Capacity)
+                        .value(lobby.capacity.to_string())
+                        .hint("The player limit includes the host and bots."),
                     row("Bots", Bots)
                         .value(lobby.bots.to_string())
-                        .hint("The host occupies one player slot."),
+                        .hint("Add computer-controlled players to this match."),
                 ];
                 if lobby.hosting != self::Hosting::Offline {
                     rows.push(password());
@@ -301,18 +323,24 @@ impl Menu {
             Page::Rules => {
                 let settings = lobby.settings;
                 let mut rows = vec![
-                    row("Score limit", Score).value(limit(settings.score_limit)),
-                    row("Time limit", Time).value(if settings.time_limit == 0 {
-                        "Unlimited".into()
-                    } else {
-                        clock(settings.time_limit)
-                    }),
-                    row("Round limit", Rounds).value(limit(settings.round_limit.into())),
-                    row("Hardcore", Hardcore).value(yes(settings.hardcore)),
+                    row("Score limit", Score)
+                        .value(limit(settings.score_limit))
+                        .hint("Set the winning score for this game mode."),
+                    row("Time limit", Time)
+                        .value(time_limit(settings.time_limit))
+                        .hint("Set the duration of each round."),
+                    row("Round limit", Rounds)
+                        .value(limit(settings.round_limit.into()))
+                        .hint("Set the number of rounds for the match."),
+                    row("Hardcore", Hardcore)
+                        .value(yes(settings.hardcore))
+                        .hint("Reduce player health and limit information on the HUD."),
                 ];
                 if lobby.mode.team_based() {
                     rows.push(
-                        row("Friendly fire", FriendlyFire).value(yes(settings.friendly_fire)),
+                        row("Friendly fire", FriendlyFire)
+                            .value(yes(settings.friendly_fire))
+                            .hint("Allow teammates to damage one another."),
                     );
                 }
                 if lobby.mode.multi_team() {
@@ -330,15 +358,28 @@ impl Menu {
                             .hint("Choose which weapons to use for Gun Game."),
                     );
                 }
-                rows.push(row("Restore defaults", Reset));
+                rows.push(
+                    row("Restore defaults", Reset)
+                        .hint("Reset all rules to the defaults for this game mode."),
+                );
                 rows
             }
             Page::Modes => super::rules::Mode::ALL
                 .into_iter()
                 .map(|m| {
+                    let defaults = m.defaults();
                     row(m.title(), Mode(m))
                         .value(if m.party() { "Party" } else { "Core" })
-                        .hint(m.description())
+                        .hint(format!(
+                            "{}     /     Score limit {}     /     Time limit {}",
+                            if m.team_based() {
+                                "Teams"
+                            } else {
+                                "Free-for-all"
+                            },
+                            limit(defaults.score_limit),
+                            time_limit(defaults.time_limit),
+                        ))
                 })
                 .collect(),
             Page::Maps => maps()
@@ -366,7 +407,10 @@ impl Menu {
             ],
             Page::ZombieMaps => MapId::ALL
                 .into_iter()
-                .map(|id| row(id.title(), ZombieMap(id)).hint(id.full_title()))
+                .map(|id| {
+                    row(id.title(), ZombieMap(id))
+                        .hint("Select this map for your next Zombies game.")
+                })
                 .collect(),
             Page::ZombieHost => vec![
                 row("Start Server", HostZombies)

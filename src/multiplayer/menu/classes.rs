@@ -78,7 +78,16 @@ impl Slot {
                 let mut gun = gun(class, primary)?.clone();
                 if !gun.has(id) {
                     if !class.can_attach(primary, id) {
-                        return Some("REMOVE A CONFLICTING ATTACHMENT FIRST".into());
+                        return Some(
+                            if class.points() >= Loadout::LIMIT {
+                                "FREE A CLASS POINT FIRST"
+                            } else if gun.fits(id) {
+                                "REMOVE AN ATTACHMENT TO FREE A SLOT"
+                            } else {
+                                "REMOVE A CONFLICTING ATTACHMENT FIRST"
+                            }
+                            .into(),
+                        );
                     }
                     gun.attachments.push(id.to_owned());
                 }
@@ -95,7 +104,10 @@ impl Slot {
 
     fn options(self, class: &Loadout) -> Vec<Row> {
         let entries = catalog();
-        let mut rows = vec![Row::new("Remove", Choice::ClearSlot(self))];
+        let mut rows = vec![
+            Row::new("Remove", Choice::ClearSlot(self))
+                .hint("Clear this slot and return to your class."),
+        ];
         let mut item = |id: &str, equipped: bool, note: &str| {
             let hint = match id {
                 "perk1_greed" => "Equip two perks from tier one.",
@@ -154,8 +166,16 @@ impl Slot {
                 {
                     for id in &weapon.attachments {
                         let current = g.attachments.contains(id);
-                        let available = current || class.can_attach(primary, id);
-                        item(id, current, if available { "" } else { "CONFLICT" });
+                        let note = if current || class.can_attach(primary, id) {
+                            ""
+                        } else if class.points() >= Loadout::LIMIT {
+                            "PICK 10 FULL"
+                        } else if g.fits(id) {
+                            "SLOTS FULL"
+                        } else {
+                            "CONFLICT"
+                        };
+                        item(id, current, note);
                     }
                 }
             }
@@ -322,8 +342,15 @@ impl Menu {
                         .value(&self.draft_name)
                         .hint("The new name is applied when you save and equip this class."),
                 );
-                rows.push(Row::new("Reset to preset", Choice::ResetClass));
-                rows.push(Row::new("Clear class", Choice::ClearClass));
+                rows.push(
+                    Row::new("Reset to preset", Choice::ResetClass).hint(
+                        "Restore the original loadout for this class. Your name is unchanged.",
+                    ),
+                );
+                rows.push(
+                    Row::new("Clear class", Choice::ClearClass)
+                        .hint("Remove all items. Use Save and equip to keep your changes."),
+                );
                 rows
             }
             Page::Items(slot) => slot.options(&self.draft),

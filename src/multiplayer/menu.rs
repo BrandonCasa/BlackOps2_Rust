@@ -327,10 +327,7 @@ impl Menu {
                     .hint("Leave this application and open the Steam campaign."),
                 cancel(),
             ],
-            Page::Campaign => vec![
-                Row::new("Back", Choice::Back)
-                    .hint("The separate Steam campaign is not installed."),
-            ],
+            Page::Campaign => vec![Row::new("Back", Choice::Back).hint("Return to the main menu.")],
             Page::Multiplayer => vec![
                 Row::open(
                     Page::FindMatch,
@@ -379,8 +376,16 @@ impl Menu {
                 Row::open(Page::Options, "Adjust controls and audio."),
                 Row::new("Leave Match", Choice::Open(Page::Leave)).hint("Return to the main menu."),
             ],
-            Page::Leave => vec![cancel(), Row::new("Leave Match", Choice::Leave)],
-            Page::Quit => vec![cancel(), Row::new("Quit Game", Choice::Quit)],
+            Page::Leave => vec![
+                cancel().hint("Stay in the current match."),
+                Row::new("Leave Match", Choice::Leave)
+                    .hint("Leave the game and return to the main menu."),
+            ],
+            Page::Quit => vec![
+                cancel().hint("Return to the main menu."),
+                Row::new("Quit Game", Choice::Quit)
+                    .hint("Close the game and return to the desktop."),
+            ],
             _ => self.lobby_rows(),
         };
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));

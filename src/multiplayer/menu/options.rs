@@ -49,24 +49,38 @@ impl Menu {
                     Row::open(Page::Audio, "Adjust volume and subtitle preferences."),
                     option("Multiplayer field of view", Fov)
                         .value(format!("{:.0}°", self.player.fov))
-                        .hint("Horizontal viewing angle. Applies to your next match."),
+                        .hint(
+                            "Adjust the horizontal field of view in multiplayer from 65° to 120°.",
+                        ),
                 ];
                 if !self.in_match {
                     rows.push(
-                        Row::new("Player name", Choice::Edit(Field::Name)).value(&self.player.name),
+                        Row::new("Player name", Choice::Edit(Field::Name))
+                            .value(&self.player.name)
+                            .hint("Choose the name other players see in multiplayer matches."),
                     );
                 }
                 rows
             }
             Page::Controls => vec![
                 option("Mouse sensitivity", Sensitivity)
-                    .value(format!("{:.2}", controls.sensitivity)),
+                    .value(format!("{:.2}", controls.sensitivity))
+                    .hint("Adjust how fast you turn when moving the mouse."),
                 option("Aim sensitivity", AimSensitivity)
-                    .value(format!("{:.2}", controls.ads_sensitivity)),
-                option("Invert mouse Y", Invert).value(yes(controls.invert_mouse_y)),
-                option("Aim down sights", Aim).value(mode(controls.aim_mode)),
-                option("Sprint", Sprint).value(mode(controls.sprint_mode)),
-                option("Crouch", Crouch).value(mode(controls.crouch_mode)),
+                    .value(format!("{:.2}", controls.ads_sensitivity))
+                    .hint("Adjust how fast you turn while aiming down sights."),
+                option("Invert mouse Y", Invert)
+                    .value(yes(controls.invert_mouse_y))
+                    .hint("When enabled, moving the mouse up looks down."),
+                option("Aim down sights", Aim)
+                    .value(mode(controls.aim_mode))
+                    .hint("Hold to aim or press once to toggle your sights."),
+                option("Sprint", Sprint)
+                    .value(mode(controls.sprint_mode))
+                    .hint("Hold to sprint or press once to start sprinting."),
+                option("Crouch", Crouch)
+                    .value(mode(controls.crouch_mode))
+                    .hint("Hold to crouch or press once to toggle your stance."),
             ],
             Page::Bindings => Action::ALL
                 .into_iter()
@@ -83,11 +97,17 @@ impl Menu {
                 })
                 .collect(),
             Page::Audio => vec![
-                volume("Master volume", Master, controls.audio.master),
-                volume("Sound effects", Effects, controls.audio.effects),
-                volume("Music", Music, controls.audio.music),
-                volume("Dialogue", Dialogue, controls.audio.dialogue),
-                option("Subtitles", Subtitles).value(yes(controls.audio.subtitles)),
+                volume("Master volume", Master, controls.audio.master)
+                    .hint("Set the overall volume for all game audio."),
+                volume("Sound effects", Effects, controls.audio.effects)
+                    .hint("Adjust weapon, movement and environmental sounds."),
+                volume("Music", Music, controls.audio.music)
+                    .hint("Adjust music volume where available."),
+                volume("Dialogue", Dialogue, controls.audio.dialogue)
+                    .hint("Adjust spoken dialogue where available."),
+                option("Subtitles", Subtitles)
+                    .value(yes(controls.audio.subtitles))
+                    .hint("Show subtitles for supported dialogue."),
             ],
             _ => unreachable!(),
         }
