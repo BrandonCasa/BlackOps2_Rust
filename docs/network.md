@@ -56,3 +56,5 @@ For the BRP network scenarios, export `mp_nuketown_2020` with at least the gamep
 cargo build --locked --features dev-tools --bin origins
 python tools/mp_validator/runner.py --suite network
 ```
+
+With Origins exported, use `python tools/mp_validator/runner.py --suite zombies coop_doors --map origins` to exercise co-op controls, revives, shared door purchases, late joins and fresh sessions. On a machine with graphics support, `python tools/mp_validator/runner.py --suite coop_render --map origins` captures the joining player's view of a teammate and a live walker.
