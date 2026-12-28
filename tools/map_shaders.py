@@ -79,7 +79,7 @@ class MapPort(dxbc.Port):
             27: scene + ".fog_consts", 28: scene + ".fog_consts2",
             29: scene + ".sun_fog_dir", 30: scene + ".sun_fog_color",
             31: scene + ".sun_fog", 56: "scene.lighting_lookup_scale",
-            58: "frame.z_near", 95: "scene.target_size",
+            58: "frame.z_near",
             117: f"vec4<f32>({scene}.camera_origin, 0.0)",
             **{i: f"{scene}.view_projection_rows[{i-36}]" for i in range(36, 40)},
             **{i: f"vec4<f32>({', '.join('1.0' if j == i - 144 else '0.0' for j in range(4))})"
@@ -87,6 +87,8 @@ class MapPort(dxbc.Port):
             **{i: f"vec4<f32>({', '.join('1.0' if j == i - 114 else '0.0' for j in range(4))})"
                for i in range(114, 117)},
         }
+        if model:
+            self.code_constants[95] = "scene.target_size"
         self.dynamic = {
             (1, 8 + i): f"draw.inverse_transpose[{i}]" for i in range(3)
         }
@@ -402,7 +404,7 @@ def texture_bindings(ps, technique, layout):
                     layout["material_cube"] = True
                 variable = f"image_{len(textures)}"
                 textures.append(slot)
-                if slot not in CODE_IMAGES:
+                if dimension == "2d" and slot not in CODE_IMAGES:
                     ps.material_images.add(variable)
                     if "specular" in slot.lower():
                         ps.specular_textures.add(variable)
@@ -420,6 +422,16 @@ def texture_bindings(ps, technique, layout):
                 ps.sampler_vars[sr] = variable + "_sampler"
     if layout["depth"] and layout["lighting"]:
         raise ValueError("Depth and atlas must not share a bind group")
+    # NativeWorldScene has no screen dimensions. Soft particles and water
+    # bind the FX frame. Refraction without depth reads the resolved image.
+    if not ps.model:
+        if layout["depth"]:
+            ps.code_constants[95] = "frame.render_target_size"
+        elif "resolvedPostSun" in textures and "cb0[95]" in ps.body:
+            image = textures.index("resolvedPostSun")
+            ps.lines.append(f"    let size = vec2<f32>(textureDimensions(image_{image}));")
+            ps.lines.append("    let target_size = vec4<f32>(size, vec2<f32>(1.0) / size);")
+            ps.code_constants[95] = "target_size"
     return header, textures
 
 

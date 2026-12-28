@@ -340,7 +340,7 @@ struct SourceVaryings {
     r1 = vec4<f32>(instruction_77.x, r1.y, r1.z, r1.w);
     let instruction_78 = clamp(fma((scene.sun_fog).yyyy, (r1).xxxx, (scene.sun_fog).xxxx), vec4<f32>(0.0), vec4<f32>(1.0));
     r1 = vec4<f32>(instruction_78.x, r1.y, r1.z, r1.w);
-    let instruction_79 = sample_material(scene.texture_mip_scale, image_6, image_6_sampler, ((r5).xyzx).xyz);
+    let instruction_79 = textureSample(image_6, image_6_sampler, ((r5).xyzx).xyz);
     r3 = instruction_79;
     let instruction_80 = ((r3).xxyz) * ((r3).xxyz);
     r1 = vec4<f32>(r1.x, instruction_80.y, instruction_80.z, instruction_80.w);

@@ -79,8 +79,9 @@ See [menu controls and profiles](docs/multiplayer-menu.md),
 [BRP gameplay checks](tools/mp_validator/README.md).
 The multiplayer shader catalog lives in `gameplay/multiplayer/<zone>/shader_modules.json`
 and its WESL sources live in `src/rendering/maps/multiplayer`.
-Re-export older client maps that use material cubemaps, including Hijacked, to refresh
-the texture bindings. A gameplay-only export does not update graphics metadata.
+Re-export older client maps that use material cubemaps, water refraction or screen
+distortion, including Hijacked and Plaza. The client needs the updated texture
+bindings and shaders. A gameplay-only export leaves graphics metadata unchanged.
 
 ### TranZit, Die Rise and Buried
 

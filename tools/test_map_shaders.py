@@ -69,6 +69,7 @@ class ShaderInputs(unittest.TestCase):
     def inputs(stage="vs", model=False, code=""):
         def init(port, record, shader_stage):
             port.text, port.stage = code, shader_stage
+            port.body, port.lines = code, []
         with patch.object(dxbc.Port, "__init__", init):
             return MapPort(stage, {}, "", model, {})
 
@@ -147,8 +148,8 @@ class ShaderInputs(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing emissive technique"):
             technique_name("water", techset, "emissive")
 
-    def texture_inputs(self, name, assignment):
-        ps = self.inputs("ps")
+    def texture_inputs(self, name, assignment, code=""):
+        ps = self.inputs("ps", code=code)
         ps.resources = {"t0": ("Diffuse", "2d"), "s0": ("Diffuse", ""),
                         "t1": (name, "2d"), "s1": (name, "")}
         layout = dict(lighting=False, depth=False, probe=False)
@@ -161,6 +162,7 @@ class ShaderInputs(unittest.TestCase):
         layout = dict(lighting=False, depth=False, probe=False)
         source, textures = texture_bindings(ps, "Environment = material.envMap;", layout)
         self.assertEqual(textures, ["colorMap", "envMap"])
+        self.assertEqual(ps.material_images, {"image_0"})
         self.assertTrue(layout["material_cube"])
         self.assertFalse(layout["probe"])
         self.assertIn("@group(2) @binding(2) var image_1: texture_cube<f32>", source)
@@ -189,6 +191,17 @@ class ShaderInputs(unittest.TestCase):
             self.assertEqual(ps.sampler_vars["s1"], "image_1_sampler")
             self.assertIn("@group(2) @binding(2) var image_1: texture_2d<f32>", source)
             validate({"textures": [{"name": "colorMap"}]}, {"textures": textures, "constants": []})
+
+    def test_target_size_uses_the_uniforms_available_to_each_pass(self):
+        self.assertEqual(self.inputs("ps", model=True).operand("cb0[95]"), "scene.target_size")
+        water, _, _ = self.texture_inputs("floatZSampler", "")
+        self.assertEqual(water.operand("cb0[95]"), "frame.render_target_size")
+        glass, _, _ = self.texture_inputs("refract", "refract = sampler.resolvedPostSun;", "cb0[95].xyxx")
+        self.assertEqual(glass.operand("cb0[95]"), "target_size")
+        self.assertIn("textureDimensions(image_1)", glass.lines[0])
+        self.assertIn("vec2<f32>(1.0) / size", glass.lines[1])
+        with self.assertRaises(KeyError):
+            self.inputs("ps").operand("cb0[95]")
 
     def test_soft_depth_reads_use_the_separate_effect_group(self):
         ps, source, textures = self.texture_inputs("floatZSampler", "")

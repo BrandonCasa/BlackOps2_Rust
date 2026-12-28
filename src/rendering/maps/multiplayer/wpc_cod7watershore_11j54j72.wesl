@@ -146,7 +146,7 @@ struct SourceVaryings {
     r1 = vec4<f32>(instruction_18.x, r1.y, r1.z, r1.w);
     let instruction_19 = fma((r0).xyzx, -((r1).xxxx), (r1).yzwy);
     r3 = vec4<f32>(instruction_19.x, instruction_19.y, instruction_19.z, r3.w);
-    let instruction_20 = sample_material(scene.texture_mip_scale, image_4, image_4_sampler, ((r3).xyzx).xyz);
+    let instruction_20 = textureSample(image_4, image_4_sampler, ((r3).xyzx).xyz);
     r3 = instruction_20;
     let instruction_21 = clamp(vec4<f32>(dot(((r0).xyzx).xyz, (-((r1).yzwy)).xyz)), vec4<f32>(0.0), vec4<f32>(1.0));
     r1 = vec4<f32>(instruction_21.x, r1.y, r1.z, r1.w);

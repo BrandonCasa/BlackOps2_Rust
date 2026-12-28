@@ -108,6 +108,8 @@ struct SourceVaryings {
 @fragment fn fragment(input: SourceVaryings) -> NativeOutput {
     var surface_diffuse = vec3<f32>(0.0);
     var surface_normal = normalize(input.geometric_normal);
+    let size = vec2<f32>(textureDimensions(image_0));
+    let target_size = vec4<f32>(size, vec2<f32>(1.0) / size);
     var o0: vec4<f32>;
     var r0: vec4<f32>;
     var r1: vec4<f32>;
@@ -158,11 +160,11 @@ struct SourceVaryings {
     r3 = vec4<f32>(instruction_18.x, r3.y, instruction_18.z, r3.w);
     let instruction_19 = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     r2 = vec4<f32>(r2.x, instruction_19.y, r2.z, instruction_19.w);
-    let instruction_20 = ((input.position).xyxx) / ((scene.target_size).xyxx);
+    let instruction_20 = ((input.position).xyxx) / ((target_size).xyxx);
     r0 = vec4<f32>(instruction_20.x, instruction_20.y, r0.z, r0.w);
     let instruction_21 = ((r2).zzzw) + ((r0).xxxy);
     r2 = vec4<f32>(r2.x, r2.y, instruction_21.z, instruction_21.w);
-    let instruction_22 = (vec4<f32>(1.0, 1.0, 1.0, 1.0)) / ((scene.target_size).xyxx);
+    let instruction_22 = (vec4<f32>(1.0, 1.0, 1.0, 1.0)) / ((target_size).xyxx);
     r4 = vec4<f32>(instruction_22.x, instruction_22.y, r4.z, r4.w);
     let instruction_23 = ((r0).wwww) * ((r4).xyxx);
     r5 = vec4<f32>(instruction_23.x, instruction_23.y, r5.z, r5.w);

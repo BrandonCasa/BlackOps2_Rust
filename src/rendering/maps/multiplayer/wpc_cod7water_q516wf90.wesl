@@ -383,7 +383,7 @@ struct SourceVaryings {
     r3 = vec4<f32>(instruction_54.x, instruction_54.y, instruction_54.z, r3.w);
     let instruction_55 = ((r3).wwww) * ((input.v7).wwww);
     r1 = vec4<f32>(r1.x, r1.y, instruction_55.z, r1.w);
-    let instruction_56 = ((input.position).xyxx) * ((scene.target_size).zwzz);
+    let instruction_56 = ((input.position).xyxx) * ((frame.render_target_size).zwzz);
     r4 = vec4<f32>(instruction_56.x, instruction_56.y, r4.z, r4.w);
     let instruction_57 = textureSample(float_z, float_z_sampler, ((r4).xyxx).xy);
     r4 = instruction_57;
@@ -399,7 +399,7 @@ struct SourceVaryings {
     r3 = vec4<f32>(r3.x, r3.y, r3.z, instruction_62.w);
     let instruction_63 = fma((r1).xyxx, (r3).wwww, (input.position).xyxx);
     r1 = vec4<f32>(instruction_63.x, instruction_63.y, r1.z, r1.w);
-    let instruction_64 = ((r1).xyxx) * ((scene.target_size).zwzz);
+    let instruction_64 = ((r1).xyxx) * ((frame.render_target_size).zwzz);
     r1 = vec4<f32>(instruction_64.x, instruction_64.y, r1.z, r1.w);
     let instruction_65 = textureSample(image_2, image_2_sampler, ((r1).xyxx).xy);
     r4 = instruction_65;
