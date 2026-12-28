@@ -275,7 +275,7 @@ impl MatchRules {
             return;
         }
         // Capture, fuse and respawn timers use the same 50 ms steps at any render rate.
-        self.clock.pending += f64::from(dt) * f64::from(HZ);
+        self.clock.pending += f64::from(dt * HZ as f32);
         while self.clock.pending + 1e-6 >= 1.0 {
             self.clock.pending -= 1.0;
             self.clock.frame += 1;
@@ -292,10 +292,8 @@ impl MatchRules {
                     .values_mut()
                     .filter(|player| player.respawn_delay > 0.0)
                 {
-                    player.respawn_delay = (player.respawn_delay - 0.05).max(0.0);
-                    if player.respawn_delay < 0.001 {
-                        player.respawn_delay = 0.0;
-                    }
+                    let ticks = (player.respawn_delay * HZ as f32).round();
+                    player.respawn_delay = (ticks - 1.0) / HZ as f32;
                 }
                 self.advance_objectives(players);
                 self.check_score();
