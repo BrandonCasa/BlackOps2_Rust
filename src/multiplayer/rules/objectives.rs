@@ -1,5 +1,6 @@
 mod bombs;
 mod flags;
+mod props;
 mod zones;
 
 use super::{HZ, MatchRules, Mode, Phase, Presence, Standing, Winner};
@@ -11,6 +12,8 @@ use std::collections::BTreeMap;
 pub struct Site {
     pub kind: String,
     pub position: Vec3,
+    #[serde(default)]
+    pub yaw: f32,
     pub half_extents: Option<Vec3>,
     pub radius: Option<f32>,
 }
@@ -29,6 +32,8 @@ pub enum ObjectiveState {
 pub struct Objective {
     pub label: String,
     pub position: Vec3,
+    #[serde(default)]
+    pub yaw: f32,
     pub owner: Option<u8>,
     pub carrier: Option<u32>,
     pub contested: bool,
@@ -87,6 +92,7 @@ impl Site {
         Objective {
             label: label.into(),
             position: self.position,
+            yaw: self.yaw,
             home: self.position,
             radius: self.radius.unwrap_or(radius),
             extent: self.half_extents,

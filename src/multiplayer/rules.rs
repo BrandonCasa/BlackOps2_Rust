@@ -5,10 +5,12 @@ mod rounds;
 mod scoring;
 #[cfg(test)]
 mod tests;
+mod visuals;
 
 pub use mode::{MatchSettings, Mode};
 pub use objectives::{Objective, ObjectiveState, Site};
 pub use scoring::{Profile, Record, Standing, default_streaks, valid_streaks};
+pub use visuals::install_objectives;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};

@@ -4,6 +4,68 @@ fn point(x: f32) -> Vec3 {
     Vec3::X * x
 }
 
+#[test]
+fn flag_models_follow_factions_capture_state_and_the_viewer() {
+    let factions = ["fbi", "pmc"];
+    let mut ctf = arena(Mode::CaptureTheFlag);
+    assert_eq!(
+        ctf.prop(1, Some(0), factions).unwrap().model,
+        "mp_flag_axis_2"
+    );
+    ctf.tick(0.1, &[here(0, 10.)]);
+    assert!(ctf.prop(1, Some(0), factions).is_none());
+    let captured = ctf.prop(1, Some(1), factions).unwrap();
+    assert_eq!(captured.model, "mp_flag_axis_2_carry");
+    assert_eq!(captured.carrier, Some(0));
+    let mut neutral = arena(Mode::OneFlag);
+    assert_eq!(neutral.prop_count(), 3);
+    assert_eq!(
+        neutral.prop(0, None, factions).unwrap().model,
+        "mp_flag_neutral"
+    );
+    neutral.tick(0.1, &[here(0, 0.)]);
+    assert_eq!(
+        neutral.prop(0, None, factions).unwrap().model,
+        "mp_flag_allies_2_carry"
+    );
+    neutral.tick(0.1, &[here(0, 10.)]);
+    assert!(neutral.prop(0, None, factions).is_none());
+    let goal = neutral.prop(1, None, factions).unwrap();
+    assert_eq!(goal.position, point(-10.));
+    assert!(goal.yaw.is_finite());
+    assert_eq!(goal.model, "mp_flag_allies_2");
+}
+
+#[test]
+fn model_visibility_tracks_loose_bombs_and_friendly_tags() {
+    let teams = ["seals", "pla"];
+    let mut sd = arena(Mode::SearchAndDestroy);
+    assert!(sd.prop(0, Some(0), teams).is_none());
+    assert!(sd.prop(2, Some(0), teams).is_some());
+    sd.tick(0.1, &[here(0, -10.)]);
+    assert!(sd.prop(2, Some(1), teams).is_none());
+    sd.tick(6., &[here(0, 0.)]);
+    assert_eq!(
+        sd.prop(0, Some(1), teams).unwrap().model,
+        "prop_suitcase_bomb"
+    );
+    assert!(sd.prop(2, Some(1), teams).is_none());
+    let mut hq = arena(Mode::Headquarters);
+    assert!(hq.prop(0, Some(0), teams).is_none());
+    hq.tick(30.0, &[]);
+    assert_eq!(
+        hq.prop(0, Some(0), teams).unwrap().model,
+        "t6_wpn_supply_drop_hq"
+    );
+    let mut kc = arena(Mode::KillConfirmed);
+    assert!(kc.kill(Some(0), 1, Vec3::ZERO, KillCause::Gun));
+    assert_eq!(kc.prop(0, Some(0), teams).unwrap().model, "p6_dogtags");
+    assert_eq!(
+        kc.prop(0, Some(1), teams).unwrap().model,
+        "p6_dogtags_friend"
+    );
+}
+
 fn here(id: u32, x: f32) -> Presence {
     Presence {
         id,
