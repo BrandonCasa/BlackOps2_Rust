@@ -4,12 +4,14 @@
 
 mod channel;
 mod client;
+mod input;
 mod lobby;
 mod server;
 #[cfg(test)]
 mod tests;
 
 pub use client::Client;
+pub(crate) use input::InputBuffer;
 pub use lobby::{Browser, Listing, Lobby};
 pub use server::{Event, Server};
 

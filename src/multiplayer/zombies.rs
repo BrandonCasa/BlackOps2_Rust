@@ -8,7 +8,7 @@ mod survivors;
 use super::{
     LevelReady, MatchConfig,
     combat::Control,
-    network::{Client, Event, Server},
+    network::{Client, Event, InputBuffer, MAX_ZOMBIES_PLAYERS, Server},
 };
 use crate::{
     GameState,
@@ -247,9 +247,11 @@ fn receive(
     mut commands: Commands,
     mut server: ResMut<Server>,
     game: Res<GameDefinition>,
+    time: Res<Time<Fixed>>,
     mut players: Query<(Entity, &Survivor, &mut Input)>,
+    mut pending: Local<[Option<InputBuffer<Control>>; MAX_ZOMBIES_PLAYERS as usize]>,
 ) {
-    let mut slots = [None; super::network::MAX_ZOMBIES_PLAYERS as usize];
+    let mut slots = [None; MAX_ZOMBIES_PLAYERS as usize];
     for (entity, player, _) in &players {
         slots[player.id as usize] = Some(entity);
     }
@@ -258,23 +260,40 @@ fn receive(
             Event::Joined { slot, name } => {
                 let entity = commands.spawn(Survivor::spawn(slot, name, &game)).id();
                 slots[slot as usize] = Some(entity);
+                pending[slot as usize] = Some(InputBuffer::default());
             }
             Event::Left { slot } => {
+                pending[slot as usize] = None;
                 if let Some(entity) = slots[slot as usize].take() {
                     commands.entity(entity).despawn();
                 }
             }
             Event::Input { slot, value } => {
-                if let Some(entity) = slots[slot as usize]
+                if let Some(buffer) = &mut pending[slot as usize]
                     && let Some(control) = value.normalized()
                 {
-                    if let Ok((_, _, mut input)) = players.get_mut(entity) {
-                        input.0 = control;
-                    } else {
-                        commands.entity(entity).insert(Input(control));
-                    }
+                    buffer.push(control);
                 }
             }
+        }
+    }
+    for (slot, buffer) in slots.into_iter().zip(pending.iter_mut()) {
+        let (Some(entity), Some(buffer)) = (slot, buffer) else {
+            continue;
+        };
+        let next = buffer.sample(time.delta_secs());
+        if let Ok((_, _, mut input)) = players.get_mut(entity) {
+            if let Some(control) = next {
+                input.0 = control;
+            } else if buffer.stale() {
+                input.0 = Control {
+                    yaw: input.0.yaw,
+                    pitch: input.0.pitch,
+                    ..default()
+                };
+            }
+        } else if let Some(control) = next {
+            commands.entity(entity).insert(Input(control));
         }
     }
 }
