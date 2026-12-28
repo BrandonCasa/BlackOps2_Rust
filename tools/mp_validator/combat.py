@@ -300,6 +300,24 @@ def countermeasures(m):
     return ["fast_hands", "engineer", "hard_wired", "tactical_mask", "cold_blooded", "scavenger"]
 
 
+def hack_sensor(m):
+    hacker, owner = m.a, m.b
+    ally = next(i for i in m.ids if i != hacker and m.player(i)["team"] == m.team)
+    equip(m, kit(tactical="pda_hack_mp"))
+    equip(m, kit(tactical="sensor_grenade_mp"), owner)
+    pose(m, ally, [8.85, -.60, 2.35])
+    pose(m, hacker, [8., -.60, 1.5])
+    pose(m, owner)
+    throw(m, owner, True)
+    sensor, = devices(m, owner, "Sensor")
+    assert m.player(ally)["status"]["spotted"] > 0. and m.player(owner)["status"]["spotted"] == 0.
+
+    throw(m, hacker, True, **aim(m.player(hacker), sensor["position"]))
+    m.step(.9)  # Let the old reveal expire and a new pulse reach the former owner.
+    assert not devices(m, owner, "Sensor") and devices(m, hacker, "Sensor")
+    assert m.player(ally)["status"]["spotted"] == 0. and m.player(owner)["status"]["spotted"] > 0.
+
+
 def cooked_frag(m):
     a = m.a
     pose(m, a)
@@ -388,6 +406,7 @@ def test_equipment(game):
     checked_item("tactical_insertion_mp")
 
     perks = countermeasures(m)
+    hack_sensor(m)
 
     # Steal an enemy trophy, then make it intercept its previous owner's grenade.
     equip(m, kit(tactical="pda_hack_mp"))

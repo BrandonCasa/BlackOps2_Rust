@@ -18,27 +18,48 @@ use crate::{
 use avian3d::prelude::SpatialQuery;
 use bevy::prelude::*;
 
-#[derive(Clone, Message)]
+#[derive(Message)]
 pub(in crate::multiplayer::combat) struct Blast {
-    pub owner: Option<u32>,
-    pub center: Vec3,
-    pub radius: f32,
-    pub inner: f32,
-    pub damage: [u32; 2],
-    pub cause: KillCause,
-    pub status: Option<Affliction>,
+    owner: Option<u32>,
+    center: Vec3,
+    payload: Payload,
 }
 
 impl Blast {
-    pub fn new(owner: impl Into<Option<u32>>, center: Vec3, radius: f32, damage: [u32; 2]) -> Self {
+    pub fn streak(owner: u32, center: Vec3, radius: f32) -> Self {
+        let mut payload = Payload::new(radius, [250, 25]);
+        payload.cause = KillCause::Streak;
+        payload.at(owner, center)
+    }
+}
+
+// A grenade can be returned and a device can change hands. Bind the source
+// and position only when a pulse or explosion actually happens.
+#[derive(Clone, Copy)]
+pub(super) struct Payload {
+    radius: f32,
+    inner: f32,
+    damage: [u32; 2],
+    cause: KillCause,
+    status: Option<Affliction>,
+}
+
+impl Payload {
+    fn new(radius: f32, damage: [u32; 2]) -> Self {
         Self {
-            owner: owner.into(),
-            center,
             radius,
             inner: 0.,
             damage,
             cause: KillCause::Explosive,
             status: None,
+        }
+    }
+
+    pub(super) fn at(self, owner: impl Into<Option<u32>>, center: Vec3) -> Blast {
+        Blast {
+            owner: owner.into(),
+            center,
+            payload: self,
         }
     }
 
@@ -66,7 +87,7 @@ pub(in crate::multiplayer::combat) struct Projectile {
     lifetime: f32,
     fuse: f32,
     direct: u32,
-    blast: Blast,
+    payload: Payload,
     tuning: Option<ThrowableDefinition>,
     attached: Option<(Entity, Vec3)>,
     locked: Option<Entity>,
@@ -102,7 +123,6 @@ impl Projectile {
             self.fuse = tuning.fuse_seconds;
         }
         self.owner = defender.id;
-        self.blast.owner = Some(defender.id);
         self.velocity = Some(crate::equipment::native_launch_velocity(
             tuning,
             rotation,
@@ -138,14 +158,9 @@ impl Projectile {
     ) -> Self {
         let kind = armed.kind;
         let tuning = &armed.tuning;
-        let mut blast = Blast::new(
-            owner,
-            position,
-            tuning.radius,
-            [tuning.inner_damage, tuning.outer_damage],
-        );
-        blast.inner = tuning.inner_radius;
-        blast.status = match kind {
+        let mut payload = Payload::new(tuning.radius, [tuning.inner_damage, tuning.outer_damage]);
+        payload.inner = tuning.inner_radius;
+        payload.status = match kind {
             Item::Stun => Some(Affliction::Concussion(4.)),
             Item::Shock => Some(Affliction::Concussion(2.5)),
             Item::Flash => Some(Affliction::Flash(4.)),
@@ -154,7 +169,7 @@ impl Projectile {
             _ => None,
         };
         if kind == Item::Sensor {
-            blast.damage = [0; 2];
+            payload.damage = [0; 2];
         }
         let timed = matches!(
             kind,
@@ -170,7 +185,7 @@ impl Projectile {
             lifetime: 10.,
             fuse: if timed { fuse } else { f32::INFINITY },
             direct: if kind == Item::Axe { 125 } else { 0 },
-            blast,
+            payload,
             tuning: Some(tuning.clone()),
             attached: None,
             locked: None,
@@ -193,9 +208,9 @@ pub(in crate::multiplayer::combat) fn launch(
         "weapon.smaw_mp" | "weapon.fhj18_mp" | "weapon.usrpg_mp" => Item::Rocket,
         _ => Item::Shell,
     };
-    let mut blast = Blast::new(owner, position, m.explosion_radius, m.explosion_damage);
+    let mut payload = Payload::new(m.explosion_radius, m.explosion_damage);
     if weapon.id.0 == "weapon.m32_mp" {
-        blast.cause = KillCause::Streak;
+        payload.cause = KillCause::Streak;
     }
     commands.spawn(Projectile {
         kind,
@@ -211,7 +226,7 @@ pub(in crate::multiplayer::combat) fn launch(
             f32::INFINITY
         },
         direct: weapon.damage,
-        blast,
+        payload,
         tuning: None,
         attached: None,
         locked,
@@ -248,8 +263,7 @@ pub(in crate::multiplayer::combat) fn projectiles(
             shot.position = pose.translation + offset;
         }
         if shot.fuse <= 0. {
-            shot.blast.center = shot.position;
-            blasts.write(shot.blast.clone());
+            blasts.write(shot.payload.at(shot.owner, shot.position));
             commands.entity(entity).despawn();
             continue;
         }
@@ -308,8 +322,8 @@ pub(in crate::multiplayer::combat) fn projectiles(
                 && let Some(distance) = device.intersection(shot.position, direction, limit)
             {
                 device.damage(shot.owner, shot.direct, &rules);
-                shot.blast.center = shot.position + *direction * distance;
-                blasts.write(shot.blast.clone());
+                let point = shot.position + *direction * distance;
+                blasts.write(shot.payload.at(shot.owner, point));
                 commands.entity(entity).despawn();
                 continue 'shots;
             }
@@ -329,7 +343,7 @@ pub(in crate::multiplayer::combat) fn projectiles(
         {
             let cause = match shot.kind {
                 Item::Axe => KillCause::Axe,
-                Item::Shell | Item::Rocket => shot.blast.cause,
+                Item::Shell | Item::Rocket => shot.payload.cause,
                 _ => KillCause::Gun,
             };
             impacts.write(Impact::hit(
@@ -340,10 +354,9 @@ pub(in crate::multiplayer::combat) fn projectiles(
                 cause,
             ));
         }
-        shot.blast.center = shot.position;
         match shot.kind {
             Item::Rocket | Item::Shell => {
-                blasts.write(shot.blast.clone());
+                blasts.write(shot.payload.at(shot.owner, shot.position));
             }
             Item::Bolt | Item::Semtex => {
                 shot.velocity = None;
@@ -379,7 +392,7 @@ pub(in crate::multiplayer::combat) fn projectiles(
                 };
                 let mut device =
                     Device::new(kind, shot.owner, shot.position, shot.forward, seconds);
-                device.blast = Some(shot.blast.clone());
+                device.payload = Some(shot.payload);
                 commands.spawn(device);
             }
         }
@@ -399,39 +412,39 @@ pub(in crate::multiplayer::combat) fn blasts(
 ) {
     objective.clear();
     objective.extend(rules.drain_blasts().map(|(center, owner)| {
-        Blast::new(
-            owner,
-            center,
-            512. * crate::assets::SOURCE_UNIT_METERS,
-            [200, 20],
-        )
+        Payload::new(512. * crate::assets::SOURCE_UNIT_METERS, [200, 20]).at(owner, center)
     }));
-    for blast in explosions.read().chain(objective.iter()) {
-        let owner = blast.owner.filter(|&id| rules.player(id).is_some());
+    for &Blast {
+        owner,
+        center,
+        payload,
+    } in explosions.read().chain(objective.iter())
+    {
+        let owner = owner.filter(|&id| rules.player(id).is_some());
         let source = players
             .iter()
             .find(|(_, soldier, ..)| Some(soldier.id) == owner)
             .map_or(Entity::PLACEHOLDER, |(entity, ..)| entity);
-        if !matches!(blast.status, Some(Affliction::Reveal(_))) {
+        if !matches!(payload.status, Some(Affliction::Reveal(_))) {
             effects.write(Effect::Explosion {
-                position: blast.center,
-                radius: blast.radius,
+                position: center,
+                radius: payload.radius,
             });
         }
         for (entity, soldier, player, pose, life) in &players {
-            let delta = pose.translation - blast.center;
+            let delta = pose.translation - center;
             let distance = delta.length();
-            if distance > blast.radius
+            if distance > payload.radius
                 || health(life) == 0
-                || blast_blocked(&query, blast.center, delta, source, entity, |e| {
+                || blast_blocked(&query, center, delta, source, entity, |e| {
                     players.contains(e)
                 })
             {
                 continue;
             }
-            let strength = blast.strength(distance);
-            let amount = (blast.damage[1] as f32).lerp(blast.damage[0] as f32, strength) as u32;
-            let status = match blast.status {
+            let strength = payload.strength(distance);
+            let amount = (payload.damage[1] as f32).lerp(payload.damage[0] as f32, strength) as u32;
+            let status = match payload.status {
                 Some(Affliction::Flash(seconds)) => {
                     let forward = Quat::from_rotation_y(player.yaw) * Vec3::NEG_Z;
                     let alignment = forward.dot(-delta.normalize_or_zero()).clamp(0., 1.);
@@ -448,22 +461,22 @@ pub(in crate::multiplayer::combat) fn blasts(
             impacts.write(Impact {
                 target: entity,
                 attacker: owner,
-                origin: blast.center,
+                origin: center,
                 amount,
-                cause: blast.cause,
+                cause: payload.cause,
                 status,
             });
         }
-        if blast.damage[0] > 5 || matches!(blast.status, Some(Affliction::Emp(_))) {
+        if payload.damage[0] > 5 || matches!(payload.status, Some(Affliction::Emp(_))) {
             for mut device in &mut devices {
-                let distance = device.position.distance(blast.center);
-                if distance > blast.radius || device.kind == Item::Smoke {
+                let distance = device.position.distance(center);
+                if distance > payload.radius || device.kind == Item::Smoke {
                     continue;
                 }
-                let amount = if matches!(blast.status, Some(Affliction::Emp(_))) {
+                let amount = if matches!(payload.status, Some(Affliction::Emp(_))) {
                     u32::MAX
                 } else {
-                    (blast.damage[0] as f32 * blast.strength(distance)) as u32
+                    (payload.damage[0] as f32 * payload.strength(distance)) as u32
                 };
                 if let Some(owner) = owner {
                     device.damage(owner, amount, &rules);
@@ -475,9 +488,9 @@ pub(in crate::multiplayer::combat) fn blasts(
 
 #[test]
 fn blast_falloff_keeps_the_full_inner_radius_and_minimum_edge_damage() {
-    let mut blast = Blast::new(0, Vec3::ZERO, 5., [150, 25]);
-    blast.inner = 1.;
-    assert_eq!(blast.strength(0.75), 1.);
-    assert_eq!(blast.strength(3.), 0.5);
-    assert_eq!(blast.strength(5.), 0.);
+    let mut payload = Payload::new(5., [150, 25]);
+    payload.inner = 1.;
+    assert_eq!(payload.strength(0.75), 1.);
+    assert_eq!(payload.strength(3.), 0.5);
+    assert_eq!(payload.strength(5.), 0.);
 }

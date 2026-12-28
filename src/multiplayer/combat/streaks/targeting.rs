@@ -67,9 +67,7 @@ fn target(
 }
 
 fn explode(device: &Device, point: Vec3, radius: f32, blasts: &mut MessageWriter<Blast>) {
-    let mut blast = Blast::new(device.owner, point, radius, [250, 25]);
-    blast.cause = KillCause::Streak;
-    blasts.write(blast);
+    blasts.write(Blast::streak(device.owner, point, radius));
 }
 
 fn walk(device: &mut Device, displacement: Vec3, query: &SpatialQuery) {

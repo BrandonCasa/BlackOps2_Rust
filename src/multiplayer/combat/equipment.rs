@@ -182,7 +182,7 @@ pub(in crate::multiplayer::combat) struct Device {
     pub pulse: f32,
     pub charges: u8,
     triggered: Option<f32>,
-    blast: Option<Blast>,
+    payload: Option<flight::Payload>,
     loot: Option<Pickup>,
 }
 
@@ -206,7 +206,7 @@ impl Device {
             pulse: 0.,
             charges: 2,
             triggered: None,
-            blast: None,
+            payload: None,
             loot: None,
         }
     }
@@ -578,8 +578,8 @@ pub(super) fn deployables(
         }
         if kind == Item::Sensor && device.pulse <= 0. && device.health > 0 {
             device.pulse = 0.8;
-            if let Some(blast) = device.blast.clone() {
-                blasts.write(blast);
+            if let Some(payload) = device.payload {
+                blasts.write(payload.at(device.owner, device.position));
             }
         }
         if device.age > 0.6 && matches!(kind, Item::Betty | Item::Claymore | Item::Shock) {
@@ -627,13 +627,13 @@ pub(super) fn deployables(
         }
         if device.health == 0 {
             if (kind.explosive() || kind == Item::Shock)
-                && let Some(mut blast) = device.blast.take()
+                && let Some(payload) = device.payload
             {
-                blast.owner = Some(device.owner);
+                let mut center = device.position;
                 if kind == Item::Betty {
-                    blast.center.y += 0.9;
+                    center.y += 0.9;
                 }
-                blasts.write(blast);
+                blasts.write(payload.at(device.owner, center));
             }
             commands.entity(entity).despawn();
         }
