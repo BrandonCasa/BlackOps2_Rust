@@ -105,6 +105,18 @@ fn attachments_and_damage_steps_use_the_patched_weapon_values() {
 }
 
 #[test]
+fn fmj_extends_authored_surface_depths_without_turning_solid_materials_soft() {
+    let mut gun = Gun::new("an94_mp");
+    let base = gun.definition().unwrap().mechanics.penetration.unwrap();
+    gun.attachments.push("fmj".into());
+    let fmj = gun.definition().unwrap().mechanics.penetration.unwrap();
+    assert_eq!(base[2], 0.3302);
+    assert_eq!(base[5], 0.2286);
+    assert_eq!(base[29], 0.);
+    assert_eq!(fmj, base.map(|depth| depth * 2.));
+}
+
+#[test]
 fn multiplayer_classes_run_the_shared_inventory_and_dual_hand_fire() {
     let mut class = Loadout::empty();
     let mut pistol = Gun::new("fiveseven_mp");
@@ -131,4 +143,45 @@ fn multiplayer_classes_run_the_shared_inventory_and_dual_hand_fire() {
     let active = inventory.active().unwrap();
     assert_eq!(active.magazine, weapons[0].magazine - 1);
     assert_eq!(active.left_magazine, Some(active.magazine));
+}
+
+#[test]
+fn alternate_modes_preserve_rifle_ammo_and_track_grenades_separately() {
+    for (device, expected) in [("sf", 29), ("gl", 1)] {
+        let mut class = Loadout::empty();
+        let mut gun = Gun::new("an94_mp");
+        gun.attachments.push(device.into());
+        class.primary = Some(gun);
+        class.validate().unwrap();
+        let weapons = class.definitions();
+        let mut inventory = WeaponInventory::default();
+        inventory.grant(&weapons[0]).unwrap();
+        inventory.tick(
+            0.,
+            WeaponIntent {
+                pressed: true,
+                held: true,
+                ..Default::default()
+            },
+            &weapons,
+        );
+        inventory.tick(1., WeaponIntent::default(), &weapons);
+        assert_eq!(inventory.active().unwrap().magazine, 29);
+        assert!(inventory.toggle_staff_mode(&weapons));
+        assert_eq!(inventory.active().unwrap().magazine, expected);
+        inventory.tick(1., WeaponIntent::default(), &weapons);
+        assert!(inventory.toggle_staff_mode(&weapons));
+        assert_eq!(inventory.active().unwrap().magazine, 29);
+    }
+}
+
+#[test]
+fn invalid_loadouts_cannot_select_unlisted_modes_or_auxiliary_weapons() {
+    for id in ["sf_an94_mp", "knife_mp", "m32_wager_mp", "../../none"] {
+        let class = Loadout {
+            primary: Some(Gun::new(id)),
+            ..Loadout::default()
+        };
+        assert!(class.validate().is_err());
+    }
 }
