@@ -95,6 +95,10 @@ impl Server {
         &self.lobby
     }
 
+    pub fn has_remote_players(&self) -> bool {
+        self.peers.iter().any(|peer| peer.slot.is_some())
+    }
+
     pub fn players(&self) -> u8 {
         u8::from(self.host) + self.peers.iter().filter(|peer| peer.slot.is_some()).count() as u8
     }
@@ -236,7 +240,7 @@ impl Server {
     }
 
     pub fn broadcast(&mut self, snapshot: &impl Serialize) -> bool {
-        if !self.peers.iter().any(|peer| peer.slot.is_some()) {
+        if !self.has_remote_players() {
             return false;
         }
         let Ok(frame) = encode(SNAPSHOT, snapshot) else {
