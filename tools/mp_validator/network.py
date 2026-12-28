@@ -186,6 +186,57 @@ def test_network(exe: Path, log_dir: Path):
             "full_rejected": True, "password_rejected": True, "server_stop_detected": True}
 
 
+def test_coop_doors(exe: Path, log_dir: Path):
+    from contextlib import ExitStack
+    from runner import Game
+    from zombies import _join as join_survivor
+
+    definition = Path(__file__).resolve().parents[2] / "gameplay/origins/game.json"
+    game = json.loads(definition.read_text(encoding="utf-8"))
+    catalog = game["content"]
+    first = "connection.activate_zone_bunker_1.zone_start_a.zone_bunker_1a"
+    door = next(d for d in game["access"]["doors"] if d["connection"] == first)
+    site = next(i for i in catalog["interactions"] if i["action"].get("connection") == first)
+    origin = next(p["position"] for p in catalog["placements"] if p["id"] == site["placement"])
+    price = site["action"]["price"]
+    closed = {c["id"] for c in catalog["zone_connections"] if c["initially_open"]}
+    opened = closed | set(door["connections"])
+    assert first not in closed and first in opened
+
+    directory = log_dir / "coop-doors"
+    args = ["--dedicated", "zombies", "--map", "origins", "--bind", f"{HOST}:0"]
+    private = {PASSWORD: secrets.token_urlsafe(24)}
+    with Game(exe, args, directory, paused=True, name="server", env=private) as server:
+        for attempt in (1, 2):
+            with ExitStack() as clients:
+                buyer, slot = join_survivor(server, clients, exe, directory, f"Buyer{attempt}", private)
+                server.place(slot, origin)
+                before = _player(server.step(5), slot)
+                assert set(before["open_doors"]) == closed and before["points"] >= price, before
+                assert before["prompt"] == f"Open door  [{price}]", before
+                buyer.control(slot, interact=True)
+                try:
+                    for _ in range(30):
+                        time.sleep(0.05)
+                        state = server.step(3)
+                        if first in _player(state, slot)["open_doors"]:
+                            break
+                    after = _player(state, slot)
+                    assert after["points"] == before["points"] - price, after
+                    assert set(after["open_doors"]) == opened, after
+                    buyer.wait(lambda s: set(_player(s, slot)["open_doors"]) == opened)
+                finally:
+                    buyer.release(slot)
+                server.save(f"purchase{attempt}", state)
+                if attempt == 1:
+                    late, other = join_survivor(server, clients, exe, directory, "Late", private)
+                    assert set(_player(late.state(), other)["open_doors"]) == opened
+            server.wait(lambda s: s["server"]["players"] == 0, timeout=30)
+            cleared = server.step(6)
+            assert not cleared["players"] and cleared["survival"]["round"] == 0, cleared
+    return {"purchases": 2, "connections_opened": len(opened - closed), "late_join": True}
+
+
 def _view(origin, target, height):
     dx, dy, dz = [b - a for a, b in zip(origin, target)]
     yaw = math.atan2(-dx, -dz)
