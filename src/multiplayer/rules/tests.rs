@@ -267,6 +267,30 @@ fn chamber_preserves_the_starting_bullet_until_a_second_player_joins() {
 }
 
 #[test]
+fn bomb_interaction_exposes_only_the_active_user_to_the_perk_system() {
+    let mut game = arena(Mode::Demolition);
+    game.tick(1., &[here(0, 0.)]);
+    assert!(game.planting_or_defusing(0));
+    assert!(!game.planting_or_defusing(1));
+    game.tick(4., &[here(0, 0.)]);
+    assert!(!game.planting_or_defusing(0));
+    game.tick(1., &[here(1, 0.)]);
+    assert!(game.planting_or_defusing(1));
+    game.tick(0.1, &[]);
+    assert!(!game.planting_or_defusing(1));
+}
+
+#[test]
+fn damage_assists_earn_credit_by_fraction_of_health_taken() {
+    let mut game = arena(Mode::TeamDeathmatch);
+    for pct in [0, 25, 49, 50, 74, 75, 100] {
+        game.damage_assist(0, pct);
+    }
+    let player = game.player(0).unwrap();
+    assert_eq!((player.assists, player.score, player.xp), (6, 200, 300));
+}
+
+#[test]
 fn free_for_all_counts_kills_and_hardcore_delays_respawns() {
     let mut game = arena(Mode::FreeForAll);
     game.settings.score_limit = 2;
@@ -372,6 +396,29 @@ fn hq_locks_then_denies_defender_respawns_until_destroyed() {
     assert!(game.respawn(0));
     assert_eq!(game.scores[0], 20);
     assert_eq!(game.objectives[0].position, point(10.));
+}
+
+#[test]
+fn hardpoint_requires_a_change_of_control_before_rewarding_the_same_team_again() {
+    let mut game = arena(Mode::Hardpoint);
+    game.tick(0.5, &[here(0, 0.)]);
+    let first = game.player(0).unwrap().clone();
+    game.tick(1., &[]);
+    assert!(game.objectives[0].owner.is_none());
+    game.tick(2., &[here(0, 0.)]);
+    let back = game.player(0).unwrap();
+    assert_eq!(back.captures, 1);
+    assert_eq!(
+        (back.score, back.xp, back.streak),
+        (first.score, first.xp, first.streak)
+    );
+    assert_eq!(game.scores[0], 2);
+    game.tick(0.5, &[here(1, 0.)]);
+    game.tick(0.5, &[here(0, 0.)]);
+    let reclaimed = game.player(0).unwrap();
+    assert_eq!(reclaimed.captures, 2);
+    assert_eq!(reclaimed.score, 400);
+    assert_eq!(reclaimed.xp, 450);
 }
 
 #[test]

@@ -1,6 +1,13 @@
 use super::{HZ, MatchRules, Mode, ObjectiveState, Presence, Vec3, occupant};
 
 impl MatchRules {
+    pub fn planting_or_defusing(&self, id: u32) -> bool {
+        matches!(self.mode, Mode::SearchAndDestroy | Mode::Demolition)
+            && self.phase == super::Phase::Playing
+            && self.alive(id)
+            && self.objectives.iter().any(|site| site.actor == Some(id))
+    }
+
     fn bomb_count(&self) -> usize {
         if self.overtime { 1 } else { 2 }
     }

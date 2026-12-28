@@ -117,7 +117,12 @@ impl MatchRules {
             if let Some((team, _)) = occupying {
                 if zone.owner != Some(team) {
                     zone.owner = Some(team);
-                    zone.credit_zone(&mut self.players, present, team, 200, 100);
+                    if zone.last_holder != Some(team) {
+                        let quick_capture = zone.ticks - 1 > 57 * HZ;
+                        let xp = if quick_capture { 350 } else { 100 };
+                        zone.credit_zone(&mut self.players, present, team, 200, xp);
+                        zone.last_holder = Some(team);
+                    }
                     zone.held = 0;
                 }
                 zone.held += 1;

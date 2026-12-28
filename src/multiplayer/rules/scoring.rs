@@ -142,13 +142,27 @@ impl MatchRules {
     }
 
     pub fn assist(&mut self, id: u32, points: u32) {
+        self.credit_assist(id, points.min(50), points.min(75));
+    }
+
+    pub fn damage_assist(&mut self, id: u32, percent: u32) {
+        let (points, xp) = match percent {
+            0 => return,
+            1..=49 => (25, 25),
+            50..=74 => (25, 50),
+            _ => (50, 75),
+        };
+        self.credit_assist(id, points, xp);
+    }
+
+    fn credit_assist(&mut self, id: u32, points: u32, xp: u32) {
         if self.phase == Phase::Playing
             && self.mode.team_based()
             && points != 0
             && let Some(player) = self.players.get_mut(&id)
         {
             player.assists += 1;
-            player.award(points.min(50), points.min(75));
+            player.award(points, xp);
         }
     }
 

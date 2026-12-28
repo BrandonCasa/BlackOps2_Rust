@@ -55,6 +55,8 @@ pub struct Objective {
     held: u32,
     #[serde(skip)]
     stops_clock: bool,
+    #[serde(skip)]
+    last_holder: Option<u8>,
 }
 
 impl Objective {
