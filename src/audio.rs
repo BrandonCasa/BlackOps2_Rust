@@ -296,15 +296,28 @@ pub struct AudioDefinition {
     pub master: Option<MasterDefinition>,
 }
 impl AudioDefinition {
+    // Origins predates the per-map ambient room declarations.
+    fn fallback_room(&self) -> &str {
+        if self.default_room.is_empty() {
+            "tomb_outdoor"
+        } else {
+            &self.default_room
+        }
+    }
+
     fn contexts_for(
         &self,
         room: &str,
         player: Option<&crate::player::Player>,
     ) -> impl Fn(u32) -> u32 + Copy {
-        let room = self
-            .room_contexts
-            .get(room)
-            .or_else(|| self.room_contexts.get("tomb_outdoor"));
+        let room = self.room_contexts.get(room).or_else(|| {
+            if self.ambient.contains_key(room) {
+                // A declared room can intentionally have no overrides.
+                None
+            } else {
+                self.room_contexts.get(self.fallback_room())
+            }
+        });
         let stance = self
             .stance
             .zip(player)
@@ -1547,8 +1560,18 @@ fn route(
         let input = streams.get(&pending.0);
         if let Some(input) = input {
             let native = &game.audio.aliases[&sound.alias].native[sound.native];
-            let voice = Arc::new(reverb::VoiceControl::new(native));
-            room.enqueue(input, sound.looping, voice.clone());
+            let voice = match room.enqueue(input, sound.looping, native) {
+                Ok(voice) => voice,
+                Err(error) => {
+                    warn!(
+                        "Unable to decode {} ({:?}): {error}",
+                        sound.alias,
+                        pending.0.path()
+                    );
+                    commands.entity(entity).try_despawn();
+                    continue;
+                }
+            };
             if !room.started {
                 let bus = room.start_bus(game.audio.master.as_ref(), silent.is_some());
                 #[cfg(feature = "renzora")]

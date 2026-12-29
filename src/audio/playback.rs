@@ -513,6 +513,19 @@ fn room_overrides_stance_which_overrides_global_sound_context() {
 }
 
 #[test]
+fn only_an_unknown_room_inherits_the_map_default_context() {
+    let audio = AudioDefinition {
+        default_room: "open".into(),
+        ambient: [("open".into(), default()), ("quiet".into(), default())].into(),
+        contexts: [(1, 11)].into(),
+        room_contexts: [("open".into(), [(1, 15)].into())].into(),
+        ..default()
+    };
+    assert_eq!(audio.contexts_for("", None)(1), 15);
+    assert_eq!(audio.contexts_for("quiet", None)(1), 11);
+}
+
+#[test]
 fn stealing_a_loop_cancels_its_pending_child_in_the_same_frame() {
     use crate::test_support;
     use bevy::ecs::system::RunSystemOnce;
