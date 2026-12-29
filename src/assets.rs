@@ -1,4 +1,8 @@
-use std::{borrow::Cow, ffi::OsString, path::PathBuf};
+use std::{
+    borrow::Cow,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use avian3d::prelude::*;
 use bevy::{
@@ -60,50 +64,88 @@ pub struct LaunchOptions {
     pub asset_root: PathBuf,
 }
 
+pub(crate) fn installed_assets(accept: impl Fn(&Path) -> bool) -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .map_err(|err| err.to_string())?
+        .ancestors()
+        .skip(1)
+        .map(|parent| parent.join("assets"))
+        .find(|path| accept(path))
+        .ok_or_else(|| {
+            "Place the assets directory beside the executable or its profile directory".to_owned()
+        })
+}
+
+pub(crate) fn argument(
+    flag: &str,
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<OsString, String> {
+    args.next()
+        .filter(|value| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--"))
+        .ok_or_else(|| format!("{flag} requires a value"))
+}
+
+pub(crate) fn asset_directory(
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<PathBuf, String> {
+    let path = argument("--asset-root", args)?;
+    std::path::absolute(path).map_err(|err| format!("Invalid --asset-root: {err}"))
+}
+
 impl LaunchOptions {
-    pub fn parse(mut args: impl Iterator<Item = OsString>) -> Self {
+    pub fn parse(args: impl Iterator<Item = OsString>) -> Self {
+        Self::try_parse(args)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .0
+    }
+
+    pub fn try_parse(mut args: impl Iterator<Item = OsString>) -> Result<(Self, MapId), String> {
         let mut root = None;
         let mut map = None;
         while let Some(arg) = args.next() {
             if arg == "--asset-root" {
-                root = Some(PathBuf::from(
-                    args.next().expect("--asset-root requires a directory"),
-                ));
+                root = Some(asset_directory(&mut args)?);
             } else if arg == "--map" {
-                let name = args.next().expect("--map requires a map name");
+                let name = argument("--map", &mut args)?;
                 map = Some(
                     MapId::parse(&name.to_string_lossy())
-                        .expect("--map must be origins, tranzit, dierise or buried"),
+                        .ok_or("--map must be origins, tranzit, dierise or buried")?,
                 );
             }
         }
-        let mut asset_root = root.unwrap_or_else(|| {
-            std::env::current_exe()
-                .expect("Game executable path")
-                .ancestors()
-                .skip(1)
-                .map(|parent| parent.join("assets"))
-                .find(|path| {
-                    map.unwrap_or_default()
-                        .root(path)
-                        .join("game.json")
-                        .is_file()
-                })
-                .expect("Place the assets directory beside the executable or its profile directory")
-        });
-        if let Some(id) = map {
-            if MapId::at(&asset_root) != id {
-                asset_root = id.root(&asset_root);
-            }
-            assert!(
-                asset_root.join("world.json").is_file() && MapId::at(&asset_root) == id,
+        let root = match root {
+            Some(path) => path,
+            None => installed_assets(|path| {
+                map.unwrap_or_default()
+                    .root(path)
+                    .join("game.json")
+                    .is_file()
+            })?,
+        };
+        Self::resolve(root, map)
+    }
+
+    pub(crate) fn resolve(
+        mut root: PathBuf,
+        requested: Option<MapId>,
+    ) -> Result<(Self, MapId), String> {
+        let mut current = MapId::try_at(&root)?;
+        if let Some(id) = requested
+            && current != id
+        {
+            root = id.root(&root);
+            current = MapId::try_at(&root)?;
+        }
+        let id = requested.unwrap_or(current);
+        if current != id || !root.join("world.json").is_file() {
+            return Err(format!(
                 "Missing {} export at {}. Run pwsh -File tools/export_assets.ps1 -Map {}",
                 id.title(),
-                asset_root.display(),
+                root.display(),
                 id.key()
-            );
+            ));
         }
-        Self { asset_root }
+        Ok((Self { asset_root: root }, id))
     }
 }
 
@@ -743,6 +785,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn invalid_solo_arguments_and_manifests_return_errors_before_window_startup() {
+        for args in [
+            "--map",
+            "--asset-root",
+            "--map missing",
+            "--asset-root --map origins",
+        ] {
+            assert!(LaunchOptions::try_parse(args.split_whitespace().map(Into::into)).is_err());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        assert!(LaunchOptions::resolve(root.clone(), None).is_err());
+        std::fs::write(root.join("world.json"), "{}").unwrap();
+        assert!(LaunchOptions::resolve(root.clone(), Some(MapId::Buried)).is_err());
+        std::fs::write(root.join("map.json"), "{").unwrap();
+        assert!(
+            matches!(LaunchOptions::resolve(root, None), Err(message) if message.contains("map.json"))
+        );
     }
 
     #[test]

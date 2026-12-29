@@ -39,13 +39,8 @@ struct Stem {
     channel: Channel,
 }
 impl Cinematics {
-    pub(crate) fn load(root: &std::path::Path) -> Self {
-        let path = root.join("cinematics.json");
-        serde_json::from_slice(
-            &std::fs::read(&path)
-                .unwrap_or_else(|error| panic!("Read {}: {error}", path.display())),
-        )
-        .unwrap_or_else(|error| panic!("Decode {}: {error}", path.display()))
+    pub(crate) fn load(root: &std::path::Path) -> Result<Self, String> {
+        crate::origins::try_read(&root.join("cinematics.json"))
     }
 }
 struct Video {

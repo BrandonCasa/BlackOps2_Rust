@@ -147,12 +147,15 @@ impl MapId {
     }
 
     pub(crate) fn at(root: &Path) -> Self {
+        Self::try_at(root).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    pub(crate) fn try_at(root: &Path) -> Result<Self, String> {
         let manifest = root.join("map.json");
-        if manifest.is_file() {
-            crate::origins::read(&manifest)
-        } else {
-            Self::Origins
-        }
+        // Origins predates map.json. A broken manifest is never the default.
+        crate::persistence::read(&manifest)
+            .map(|id| id.unwrap_or(Self::Origins))
+            .map_err(|err| format!("Read {}: {err}", manifest.display()))
     }
 
     pub(crate) fn root(self, library: &Path) -> PathBuf {

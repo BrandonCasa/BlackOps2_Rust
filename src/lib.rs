@@ -122,10 +122,15 @@ pub enum GameState {
 
 #[cfg(not(feature = "renzora"))]
 pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
-    let log = run_log::RunLog::open().expect("Create the game run log");
-    let options = assets::LaunchOptions::parse(arguments);
-    let map = maps::MapId::at(&options.asset_root);
-    let cinematics = cinematics::Cinematics::load(&options.asset_root);
+    assets::LaunchOptions::try_parse(arguments)
+        .and_then(solo_app)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[cfg(not(feature = "renzora"))]
+fn solo_app((options, map): (assets::LaunchOptions, maps::MapId)) -> Result<App, String> {
+    let cinematics = cinematics::Cinematics::load(&options.asset_root)?;
+    let log = run_log::RunLog::open().map_err(|err| format!("Create the game run log: {err}"))?;
     // Debug glTF loader frames need extra stack space.
     bevy::tasks::IoTaskPool::get_or_init(|| {
         bevy::tasks::TaskPoolBuilder::new()
@@ -147,7 +152,7 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
         asset_root,
     );
     install_game(&mut app);
-    app
+    Ok(app)
 }
 
 /// Both hosts need the same device features and surface attributes before

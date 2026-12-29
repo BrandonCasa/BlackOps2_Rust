@@ -180,7 +180,7 @@ fn invalid_motion_profiles_fail_before_spawning_a_player() {
     }
 }
 
-fn try_read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+pub(crate) fn try_read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     let bytes = std::fs::read(path).map_err(|error| format!("Read {}: {error}", path.display()))?;
     serde_json::from_slice(&bytes).map_err(|error| format!("Decode {}: {error}", path.display()))
 }

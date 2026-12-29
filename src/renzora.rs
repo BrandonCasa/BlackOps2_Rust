@@ -166,10 +166,21 @@ impl Plugin for OriginsPlugin {
             return;
         }
         let asset_root = project.path.clone();
+        let inputs = crate::maps::MapId::try_at(&asset_root).and_then(|id| {
+            crate::cinematics::Cinematics::load(&asset_root).map(|movies| (id, movies))
+        });
+        let (map, cinematics) = match inputs {
+            Ok(data) => data,
+            Err(reason) => {
+                error!("Cannot load Origins project: {reason}");
+                app.add_plugins(physics::OriginsPhysicsPlugin::Scene);
+                return;
+            }
+        };
         app.add_plugins(physics::OriginsPhysicsPlugin::Gameplay);
         info!("Origins runtime loading {}", asset_root.display());
-        app.insert_resource(crate::maps::MapId::at(&asset_root))
-            .insert_resource(crate::cinematics::Cinematics::load(&asset_root))
+        app.insert_resource(map)
+            .insert_resource(cinematics)
             .insert_resource(crate::assets::LaunchOptions { asset_root })
             .add_plugins(origins_dlss::DlssPlugin);
         preview::install(app);

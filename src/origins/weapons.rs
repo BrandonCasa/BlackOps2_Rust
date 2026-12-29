@@ -343,15 +343,8 @@ pub(super) fn survival(
 // Both simulations need the action names. They determine when a first or
 // empty raise takes precedence over a weapon's standard draw time.
 fn load(game: &GameDefinition, root: &Path) -> Result<(Catalog, Sources), String> {
-    let mut catalog: Catalog = super::read(&root.join("weapons.json"));
-    let file = root.join("source-weapons.json");
-    let facts: Sources = serde_json::from_slice(&std::fs::read(&file).map_err(|error| {
-        format!(
-            "Required weapon source bindings {}: {error}",
-            file.display()
-        )
-    })?)
-    .map_err(|error| format!("Invalid weapon source bindings: {error}"))?;
+    let mut catalog: Catalog = super::try_read(&root.join("weapons.json"))?;
+    let facts: Sources = super::try_read(&root.join("source-weapons.json"))?;
     for presentation in &mut catalog.presentations {
         for clip in &mut presentation.animations {
             canonical_clip(clip);
@@ -515,17 +508,13 @@ fn load(game: &GameDefinition, root: &Path) -> Result<(Catalog, Sources), String
 
 pub(super) fn bind(game: &mut GameDefinition, root: &Path) -> Result<(), String> {
     let (mut catalog, facts) = load(game, root)?;
-    let file = root.join("source-hands.json");
     let hands: BTreeMap<String, BTreeMap<String, String>> =
-        serde_json::from_slice(&std::fs::read(&file).map_err(|error| {
-            format!("Required hands source bindings {}: {error}", file.display())
-        })?)
-        .map_err(|error| format!("Invalid hands source bindings: {error}"))?;
+        super::try_read(&root.join("source-hands.json"))?;
     let hands = hands
         .get(game.map.characters()[0])
         .ok_or_else(|| format!("{} hand clip bindings missing", game.map.title()))?;
     let tracks: BTreeMap<String, SourceClip> =
-        super::read(&root.join("source-viewmodel-clips.json"));
+        super::try_read(&root.join("source-viewmodel-clips.json"))?;
     for animation in &mut catalog.animations {
         let name = animation.id.0.rsplit('.').next().unwrap();
         if let Some(track) = tracks.get(name) {
