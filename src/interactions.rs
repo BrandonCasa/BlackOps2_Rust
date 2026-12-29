@@ -799,7 +799,8 @@ pub(crate) fn interact(
         match session.purchase(*price, || {
             access
                 .unlock(&definition, connection)
-                .map_err(|()| InteractionRejection::Unavailable)
+                .then_some(())
+                .ok_or(InteractionRejection::Unavailable)
         }) {
             Ok(()) => {
                 for flag in source

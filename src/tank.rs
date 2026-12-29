@@ -207,7 +207,7 @@ fn kill_trigger_definition() -> crate::environment::triggers::TriggerDefinition 
             [-1., 1.].into_iter().flat_map(move |y| {
                 [-1., 1.]
                     .into_iter()
-                    .map(move |z| (half * Vec3::new(x, y, z)).to_array())
+                    .map(move |z| half * Vec3::new(x, y, z))
             })
         })
         .collect();
@@ -223,7 +223,7 @@ fn kill_trigger_definition() -> crate::environment::triggers::TriggerDefinition 
         shape: crate::environment::triggers::TriggerShape::Convex {
             volumes: vec![crate::environment::VolumeDefinition {
                 id: "script.tank.kill.box".into(),
-                position: [0., 0., 0.],
+                position: Vec3::ZERO,
                 vertices,
                 contents: crate::environment::triggers::contact_contents(0) | 0x200000,
                 surface_flags: Vec::new(),

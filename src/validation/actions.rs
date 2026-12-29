@@ -284,7 +284,7 @@ pub(super) fn execute(world: &mut World, request: &Request) -> Result<bool, Stri
                         let mut access = world.resource_mut::<crate::access::ZoneAccess>();
                         let mut activated = Vec::new();
                         for connection in connections {
-                            if access.unlock(&game, &connection).is_ok() {
+                            if access.unlock(&game, &connection) {
                                 for link in game
                                     .access
                                     .flag_links

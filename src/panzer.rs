@@ -644,16 +644,8 @@ fn reset(
         .filter(|v| v.zone.0 == "zone.ug_bottom_zone")
         .map(|v| {
             (
-                Collider::convex_hull(
-                    &v.volume
-                        .vertices
-                        .iter()
-                        .copied()
-                        .map(Vec3::from_array)
-                        .collect::<Vec<_>>(),
-                )
-                .expect("Panzer underground zone hull"),
-                Vec3::from_array(v.volume.position),
+                v.volume.collider().expect("Panzer underground zone hull"),
+                v.volume.position,
             )
         })
         .collect();

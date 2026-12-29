@@ -113,6 +113,19 @@ pub struct ZoneAccess {
     pub active: BTreeSet<ZoneId>,
 }
 impl ZoneAccess {
+    pub(crate) fn initial(content: &ContentCatalog) -> Self {
+        let mut access = Self::default();
+        access.open.extend(
+            content
+                .zone_connections
+                .iter()
+                .filter(|connection| connection.initially_open)
+                .map(|connection| connection.id.clone()),
+        );
+        access.refresh(content);
+        access
+    }
+
     pub fn opened(&self, id: &ContentId) -> bool {
         self.open.contains(id)
     }
@@ -166,19 +179,66 @@ impl ZoneAccess {
             }
         }
     }
-    pub fn unlock(&mut self, definition: &GameDefinition, id: &ContentId) -> Result<(), ()> {
+    pub fn unlock(&mut self, definition: &GameDefinition, id: &ContentId) -> bool {
         if self.opened(id) {
-            return Err(());
+            return false;
         }
         let Some(door) = definition.access.doors.iter().find(|d| d.connection == *id) else {
-            return Err(());
+            return false;
         };
-        self.open.extend(door.connections.iter().cloned());
+        // A leaf with no linked connections still opens its own blocker.
+        self.open.insert(id.clone());
+        self.open
+            .extend(door.connections.iter().filter(|link| *link != id).cloned());
         self.purchases += 1;
         self.refresh(&definition.content);
-        Ok(())
+        true
     }
 }
+
+impl DoorDefinition {
+    pub(crate) fn blockers(
+        &self,
+    ) -> impl Iterator<Item = (DoorBlocker, RigidBody, Collider, Transform)> {
+        self.blocks.iter().filter_map(|volume| {
+            Some((
+                DoorBlocker(self.connection.clone()),
+                RigidBody::Static,
+                volume.collider()?,
+                volume.transform(),
+            ))
+        })
+    }
+
+    pub(crate) fn models(
+        &self,
+        game: &GameDefinition,
+        server: &AssetServer,
+    ) -> impl Iterator<Item = (DoorProp, WorldAssetRoot, Transform, Visibility)> {
+        let sound = self
+            .sound
+            .as_ref()
+            .and_then(|id| game.audio.bindings.get(&id.0));
+        self.props.iter().filter_map(move |part| {
+            let scene = game
+                .content
+                .presentation(&part.presentation)?
+                .scene
+                .as_ref()?;
+            let start = Transform::from_translation(Vec3::from_array(part.position))
+                .with_rotation(Quat::from_rotation_y(part.yaw));
+            let mut end = start;
+            end.translation += Vec3::from_array(part.offset);
+            Some((
+                DoorProp::new(self, start, end, 0., sound.cloned()),
+                WorldAssetRoot(server.load(scene.clone())),
+                start,
+                Visibility::Inherited,
+            ))
+        })
+    }
+}
+
 #[derive(Component)]
 pub struct DoorBlocker(pub ContentId);
 #[derive(Component)]
@@ -210,33 +270,6 @@ impl DoorProp {
             sound: sound.or_else(|| door.debris.then(|| "zmb_whoosh".into())),
         }
     }
-}
-#[derive(Resource, Default)]
-pub struct DoorEvidence {
-    pub removed: u32,
-    pub animated: u32,
-    pub sounds: u32,
-    pub playing_sounds: u32,
-}
-impl DoorEvidence {
-    fn play(&mut self, commands: &mut Commands, alias: &str, source: SoundSource) {
-        let sound = crate::audio::emit(commands, alias, source);
-        commands.entity(sound).insert(DoorAudio);
-        self.sounds += 1;
-    }
-}
-#[derive(Component)]
-struct DoorAudio;
-fn audio_evidence(
-    mut playback: MessageReader<crate::audio::PlaybackEvent>,
-    sounds: Query<(), With<DoorAudio>>,
-    mut evidence: ResMut<DoorEvidence>,
-) {
-    evidence.playing_sounds += playback
-        .read()
-        .filter(|event| event.status == crate::audio::PlaybackStatus::Accepted)
-        .filter(|event| sounds.contains(event.entity))
-        .count() as u32;
 }
 #[derive(Resource, Default)]
 pub struct CurrentZone(pub Option<ZoneId>);
@@ -436,7 +469,6 @@ impl Plugin for AccessPlugin {
             .init_resource::<CurrentZone>()
             .init_resource::<PlayerZoneContacts>()
             .init_resource::<ZoneScan>()
-            .init_resource::<DoorEvidence>()
             .add_systems(
                 OnEnter(GameState::StartingSession),
                 (
@@ -444,10 +476,6 @@ impl Plugin for AccessPlugin {
                     crate::maps::doors::assemble,
                 )
                     .in_set(crate::session::SessionSetup::World),
-            )
-            .add_systems(
-                PostUpdate,
-                audio_evidence.after(crate::audio::AudioPlayback),
             )
             .add_systems(
                 Update,
@@ -532,7 +560,6 @@ fn assemble(
     server: Res<AssetServer>,
     players: Query<(), With<Player>>,
     mut access: ResMut<ZoneAccess>,
-    mut evidence: ResMut<DoorEvidence>,
     volumes: Query<(), With<ZoneSensor>>,
     mut zone: ResMut<CurrentZone>,
     mut contacts: ResMut<PlayerZoneContacts>,
@@ -546,14 +573,7 @@ fn assemble(
     *scan = default();
     if volumes.is_empty() {
         for v in &definition.access.volumes {
-            if let Some(shape) = Collider::convex_hull(
-                &v.volume
-                    .vertices
-                    .iter()
-                    .copied()
-                    .map(Vec3::from_array)
-                    .collect::<Vec<_>>(),
-            ) {
+            if let Some(shape) = v.volume.collider() {
                 commands.spawn((
                     SessionEntity,
                     ZoneSensor {
@@ -563,13 +583,12 @@ fn assemble(
                     shape,
                     Sensor,
                     CollisionLayers::new(ZONE_SENSOR_LAYER, LayerMask::NONE),
-                    Transform::from_translation(Vec3::from_array(v.volume.position)),
+                    v.volume.transform(),
                 ));
             }
         }
     }
-    *evidence = default();
-    *access = default();
+    *access = ZoneAccess::initial(&definition.content);
     if definition
         .access
         .flag_links
@@ -578,57 +597,13 @@ fn assemble(
     {
         access.flags.insert("always_on".into());
     }
-    access.open.extend(
-        definition
-            .content
-            .zone_connections
-            .iter()
-            .filter(|c| c.initially_open)
-            .map(|c| c.id.clone()),
-    );
-    access.refresh(&definition.content);
     for door in &definition.access.doors {
-        for v in &door.blocks {
-            if let Some(shape) = Collider::convex_hull(
-                &v.vertices
-                    .iter()
-                    .copied()
-                    .map(Vec3::from_array)
-                    .collect::<Vec<_>>(),
-            ) {
-                commands.spawn((
-                    SessionEntity,
-                    DoorBlocker(door.connection.clone()),
-                    RigidBody::Static,
-                    shape,
-                    Transform::from_translation(Vec3::from_array(v.position)),
-                ));
-            }
+        for body in door.blockers() {
+            commands.spawn((SessionEntity, body));
         }
-        if door.debris || definition.map != crate::maps::MapId::Origins {
-            continue;
-        }
-        let sound = door
-            .sound
-            .as_ref()
-            .and_then(|id| definition.audio.bindings.get(&id.0));
-        for p in &door.props {
-            let scene = definition
-                .content
-                .presentation(&p.presentation)
-                .and_then(|s| s.scene.as_ref());
-            if let Some(scene) = scene {
-                let start = Transform::from_translation(Vec3::from_array(p.position))
-                    .with_rotation(Quat::from_rotation_y(p.yaw));
-                let mut end = start;
-                end.translation += Vec3::from_array(p.offset);
-                commands.spawn((
-                    SessionEntity,
-                    DoorProp::new(door, start, end, 0., sound.cloned()),
-                    WorldAssetRoot(server.load(scene.clone())),
-                    start,
-                    Visibility::Inherited,
-                ));
+        if !door.debris && definition.map == crate::maps::MapId::Origins {
+            for model in door.models(&definition, &server) {
+                commands.spawn((SessionEntity, model));
             }
         }
     }
@@ -639,12 +614,10 @@ pub(crate) fn opening(
     access: Res<ZoneAccess>,
     blockers: Query<(Entity, &DoorBlocker)>,
     mut props: Query<(Entity, &mut DoorProp, &mut Transform)>,
-    mut evidence: ResMut<DoorEvidence>,
 ) {
     for (entity, block) in &blockers {
         if access.opened(&block.0) {
             commands.entity(entity).despawn();
-            evidence.removed += 1;
         }
     }
     for (entity, mut prop, mut transform) in &mut props {
@@ -656,7 +629,7 @@ pub(crate) fn opening(
             continue;
         }
         if let Some(alias) = prop.sound.take() {
-            evidence.play(&mut commands, &alias, SoundSource::attached(entity));
+            crate::audio::emit(&mut commands, alias, SoundSource::attached(entity));
         }
         let t = prop.motion.sample(prop.age);
         transform.translation = prop.start.translation.lerp(prop.end.translation, t);
@@ -672,7 +645,7 @@ pub(crate) fn opening(
                     "misc/fx_zombie_couch_effect",
                     Transform::from_translation(prop.end.translation),
                 );
-                evidence.play(
+                crate::audio::emit(
                     &mut commands,
                     "zmb_couch_slam",
                     SoundSource::World(prop.end.translation),
@@ -681,7 +654,6 @@ pub(crate) fn opening(
             } else {
                 commands.entity(entity).remove::<DoorProp>();
             }
-            evidence.animated += 1;
         }
     }
 }
@@ -703,22 +675,27 @@ fn unlocked_door_releases_collision_then_completes_one_animation() {
     let end = Transform::from_xyz(4., 0., 0.);
     let mut world = World::new();
     world.init_resource::<ZoneAccess>();
-    world.init_resource::<DoorEvidence>();
     let mut step = Time::<Fixed>::from_hz(60.);
     step.advance_by(std::time::Duration::from_millis(500));
     world.insert_resource(step);
     let blocker = world.spawn(DoorBlocker(door.connection.clone())).id();
     let leaf = world
-        .spawn((DoorProp::new(&door, start, end, 0., None), start))
+        .spawn((
+            DoorProp::new(&door, start, end, 0., Some("door_open".into())),
+            start,
+        ))
         .id();
     world.run_system_once(opening).unwrap();
     assert!(world.get::<DoorBlocker>(blocker).is_some());
     assert_eq!(world.get::<Transform>(leaf), Some(&start));
 
-    world
-        .resource_mut::<ZoneAccess>()
-        .open
-        .insert(door.connection);
+    let mut game = crate::test_support::GAME.clone();
+    game.access.doors = vec![door.clone()];
+    let mut access = world.resource_mut::<ZoneAccess>();
+    assert!(!access.unlock(&game, &ContentId("unknown".into())));
+    assert!(access.unlock(&game, &door.connection));
+    assert!(!access.unlock(&game, &door.connection));
+    assert_eq!(access.purchases, 1);
     world.run_system_once(opening).unwrap();
     assert!(world.get::<DoorBlocker>(blocker).is_none());
     assert!((world.get::<Transform>(leaf).unwrap().translation.x - 2.).abs() < 0.0001);
@@ -726,6 +703,12 @@ fn unlocked_door_releases_collision_then_completes_one_animation() {
     assert_eq!(world.get::<Transform>(leaf), Some(&end));
     assert!(world.get::<DoorProp>(leaf).is_none());
     world.run_system_once(opening).unwrap();
-    let evidence = world.resource::<DoorEvidence>();
-    assert_eq!((evidence.removed, evidence.animated), (1, 1));
+    assert_eq!(world.get::<Transform>(leaf), Some(&end));
+    assert_eq!(
+        world
+            .query::<&crate::audio::SoundRequest>()
+            .iter(&world)
+            .count(),
+        1
+    );
 }

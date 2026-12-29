@@ -551,7 +551,7 @@ fn spawn_room_play(mut game: GameDefinition, floor: Vec3) -> App {
     for x in [-10., 10.] {
         for y in [-2., 2.] {
             for z in [-10., 10.] {
-                vertices.push([x, y, z]);
+                vertices.push(Vec3::new(x, y, z));
             }
         }
     }
@@ -560,7 +560,7 @@ fn spawn_room_play(mut game: GameDefinition, floor: Vec3) -> App {
         zone: zone.clone(),
         volume: VolumeDefinition {
             id: "start".into(),
-            position: floor.into(),
+            position: floor,
             vertices,
             contents: 0,
             surface_flags: Vec::new(),

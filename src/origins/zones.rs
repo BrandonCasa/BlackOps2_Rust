@@ -150,7 +150,7 @@ struct BrushModel {
 #[derive(Deserialize)]
 struct Hull {
     contents: u32,
-    vertices: Vec<[f32; 3]>,
+    vertices: Vec<Vec3>,
 }
 
 pub(crate) fn bind(
@@ -305,13 +305,7 @@ pub(crate) fn bind(
             let hull = hulls
                 .get(&brush.to_string())
                 .ok_or_else(|| format!("missing site hull {brush}"))?;
-            let vertices: Vec<_> = hull
-                .vertices
-                .iter()
-                .copied()
-                .map(Vec3::from_array)
-                .collect();
-            if let Some(shape) = avian3d::prelude::Collider::convex_hull(&vertices) {
+            if let Some(shape) = avian3d::prelude::Collider::convex_hull(&hull.vertices) {
                 pieces.push((Vec3::ZERO, Quat::IDENTITY, shape));
             }
         }
@@ -385,16 +379,14 @@ pub(crate) fn bind(
                         vertices.push(*vertex);
                     }
                 }
-                if !(4..=128).contains(&vertices.len())
-                    || vertices.iter().flatten().any(|x| !x.is_finite())
-                {
+                if !(4..=128).contains(&vertices.len()) || vertices.iter().any(|v| !v.is_finite()) {
                     return Err(format!(
                         "Trigger {id} external hull {index} has invalid vertices"
                     ));
                 }
                 pieces.push(VolumeDefinition {
                     id: format!("{id}.brush.{index}"),
-                    position: [0.; 3],
+                    position: Vec3::ZERO,
                     vertices,
                     contents: hull.contents,
                     surface_flags: Vec::new(),
@@ -415,16 +407,16 @@ pub(crate) fn bind(
             let half = Vec3::new(scalar("width")?, scalar("height")?, scalar("length")?) * 0.5;
             let vertices = (0..8)
                 .map(|corner| {
-                    [
+                    Vec3::new(
                         if corner & 1 == 0 { -half.x } else { half.x },
                         if corner & 2 == 0 { -half.y } else { half.y },
                         if corner & 4 == 0 { -half.z } else { half.z },
-                    ]
+                    )
                 })
                 .collect();
             pieces.push(VolumeDefinition {
                 id: format!("{id}.box"),
-                position: [0.; 3],
+                position: Vec3::ZERO,
                 vertices,
                 contents: 0,
                 surface_flags: Vec::new(),
@@ -451,12 +443,10 @@ pub(crate) fn bind(
         }
         if let Some(zone) = zone {
             volumes.extend(pieces.into_iter().map(|mut volume| {
-                volume.vertices = volume
-                    .vertices
-                    .into_iter()
-                    .map(|vertex| (pose.rotation * Vec3::from_array(vertex)).to_array())
-                    .collect();
-                volume.position = pose.translation.to_array();
+                for vertex in &mut volume.vertices {
+                    *vertex = pose.rotation * *vertex;
+                }
+                volume.position = pose.translation;
                 ZoneVolumeDefinition {
                     zone: zone.id.clone(),
                     volume,

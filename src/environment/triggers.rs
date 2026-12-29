@@ -89,21 +89,11 @@ impl TriggerDefinition {
                 triangle_shapes,
                 ..
             } => super::brushes::compound(volumes, triangle_shapes),
-            TriggerShape::Convex { volumes } => {
-                let pieces: Option<Vec<_>> = volumes
-                    .iter()
-                    .map(|v| {
-                        Collider::convex_hull(
-                            &v.vertices
-                                .iter()
-                                .copied()
-                                .map(Vec3::from_array)
-                                .collect::<Vec<_>>(),
-                        )
-                        .map(|shape| (Vec3::from_array(v.position), Quat::IDENTITY, shape))
-                    })
-                    .collect();
-                pieces.filter(|p| !p.is_empty()).map(Collider::compound)
+            TriggerShape::Convex { volumes } => super::brushes::compound(volumes, &[]),
+            TriggerShape::Cylinder { radius, height }
+                if !radius.is_finite() || !height.is_finite() || *radius <= 0. || *height <= 0. =>
+            {
+                None
             }
             TriggerShape::Cylinder { radius, height } => Some(Collider::compound(vec![(
                 Vec3::Y * height * 0.5,
@@ -130,72 +120,62 @@ impl TriggerDefinition {
                 let pose = self.transform();
                 volumes
                     .iter()
-                    .map(|volume| pose.transform_point(volume_center(volume)))
+                    .filter_map(volume_center)
+                    .map(|center| pose.transform_point(center))
                     .chain(triangle_shapes.iter().flat_map(|shape| {
-                        shape.indices.iter().map(move |indices| {
-                            pose.transform_point(
-                                (Vec3::from_array(shape.vertices[indices[0] as usize])
-                                    + Vec3::from_array(shape.vertices[indices[1] as usize])
-                                    + Vec3::from_array(shape.vertices[indices[2] as usize]))
-                                    / 3.,
-                            )
+                        shape.indices.iter().filter_map(move |&indices| {
+                            let [a, b, c] = shape.face(indices)?;
+                            Some(pose.transform_point((a + b + c) / 3.))
                         })
                     }))
                     .collect()
             }
-            TriggerShape::Convex { volumes } => {
-                volumes.iter().map(|v| origin + volume_center(v)).collect()
-            }
+            TriggerShape::Convex { volumes } => volumes
+                .iter()
+                .filter_map(volume_center)
+                .map(|center| origin + center)
+                .collect(),
             TriggerShape::Cylinder { height, .. } => vec![origin + Vec3::Y * height * 0.5],
         }
     }
     pub fn outside_point(&self) -> Vec3 {
-        let max = match &self.shape {
-            TriggerShape::Brush {
-                volumes,
-                triangle_shapes,
-                ..
-            } => {
-                let rotation = self.transform().rotation;
-                volumes
-                    .iter()
-                    .flat_map(|volume| {
-                        volume.vertices.iter().map(move |vertex| {
-                            rotation
-                                * (Vec3::from_array(volume.position) + Vec3::from_array(*vertex))
-                        })
-                    })
-                    .chain(triangle_shapes.iter().flat_map(|shape| {
-                        shape
-                            .vertices
-                            .iter()
-                            .map(|vertex| rotation * Vec3::from_array(*vertex))
-                    }))
-                    .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max)
-            }
-            TriggerShape::Convex { volumes } => volumes
-                .iter()
-                .flat_map(|v| {
-                    v.vertices
+        let max =
+            match &self.shape {
+                TriggerShape::Brush {
+                    volumes,
+                    triangle_shapes,
+                    ..
+                } => {
+                    let rotation = self.transform().rotation;
+                    volumes
                         .iter()
-                        .map(|p| Vec3::from_array(v.position) + Vec3::from_array(*p))
-                })
-                .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max),
-            TriggerShape::Cylinder { radius, height } => Vec3::new(*radius, *height, *radius),
-        };
+                        .flat_map(|volume| {
+                            volume
+                                .vertices
+                                .iter()
+                                .map(move |vertex| rotation * (volume.position + *vertex))
+                        })
+                        .chain(triangle_shapes.iter().flat_map(|shape| {
+                            shape.vertices.iter().map(|vertex| rotation * *vertex)
+                        }))
+                        .reduce(Vec3::max)
+                        .unwrap_or_default()
+                }
+                TriggerShape::Convex { volumes } => volumes
+                    .iter()
+                    .flat_map(|v| v.vertices.iter().map(|p| v.position + *p))
+                    .reduce(Vec3::max)
+                    .unwrap_or_default(),
+                TriggerShape::Cylinder { radius, height } => Vec3::new(*radius, *height, *radius),
+            };
         Vec3::from_array(self.position) + max + Vec3::splat(0.1)
     }
 }
 
-fn volume_center(volume: &VolumeDefinition) -> Vec3 {
-    Vec3::from_array(volume.position)
-        + volume
-            .vertices
-            .iter()
-            .copied()
-            .map(Vec3::from_array)
-            .sum::<Vec3>()
-            / volume.vertices.len() as f32
+fn volume_center(volume: &VolumeDefinition) -> Option<Vec3> {
+    let vertices = &volume.vertices;
+    (!vertices.is_empty())
+        .then(|| volume.position + vertices.iter().sum::<Vec3>() / vertices.len() as f32)
 }
 
 #[derive(Component)]
@@ -716,4 +696,53 @@ pub(super) fn register(app: &mut App) {
 
 pub(crate) fn reset(world: &mut World) {
     world.insert_resource(TriggerQueue::default());
+}
+
+#[test]
+fn authored_trigger_samples_agree_with_their_physics_shapes() {
+    for trigger in &crate::test_support::GAME.environment.triggers {
+        let shape = trigger
+            .collider()
+            .unwrap_or_else(|| panic!("no collider for {}", trigger.id));
+        let pose = trigger.transform();
+        let samples = trigger.interior_points();
+        assert!(!samples.is_empty(), "{}", trigger.id);
+        for point in samples {
+            assert!(
+                shape.contains_point(pose.translation, pose.rotation, point),
+                "missed {} at {point}",
+                trigger.id
+            );
+        }
+        assert!(
+            !shape.contains_point(pose.translation, pose.rotation, trigger.outside_point()),
+            "{}",
+            trigger.id
+        );
+    }
+}
+
+#[test]
+fn malformed_faces_are_rejected_before_physics_and_debug_sampling() {
+    let mut trigger = crate::test_support::GAME.environment.triggers[0].clone();
+    trigger.position = [0.; 3];
+    for indices in [[0, 1, u32::MAX], [1, 1, 2]] {
+        trigger.shape = TriggerShape::Brush {
+            rotation: Quat::IDENTITY.to_array(),
+            volumes: Vec::new(),
+            triangle_shapes: vec![super::brushes::TriangleShape {
+                id: "broken".into(),
+                contents: 1,
+                surface_flags: 0,
+                vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+                indices: vec![indices],
+            }],
+        };
+        assert!(trigger.collider().is_none());
+        assert!(trigger.interior_points().is_empty());
+    }
+    for radius in [-1., 0., f32::NAN] {
+        trigger.shape = TriggerShape::Cylinder { radius, height: 1. };
+        assert!(trigger.collider().is_none());
+    }
 }

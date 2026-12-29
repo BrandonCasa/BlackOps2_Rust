@@ -52,12 +52,23 @@ fn invalid_mud_intervals_fail_before_the_first_movement_tick() {
 #[derive(Clone, serde::Deserialize)]
 pub struct VolumeDefinition {
     pub id: String,
-    pub position: [f32; 3],
-    pub vertices: Vec<[f32; 3]>,
+    pub position: Vec3,
+    pub vertices: Vec<Vec3>,
     #[serde(default)]
     pub contents: u32,
     #[serde(default)]
     pub surface_flags: Vec<u32>,
+}
+impl VolumeDefinition {
+    pub(crate) fn collider(&self) -> Option<Collider> {
+        if !self.position.is_finite() || self.vertices.iter().any(|vertex| !vertex.is_finite()) {
+            return None;
+        }
+        Collider::convex_hull(&self.vertices)
+    }
+    pub(crate) fn transform(&self) -> Transform {
+        Transform::from_translation(self.position)
+    }
 }
 /// Avian casts include sensors. Skip authored triggers in movement queries
 /// without changing the layers used by scripts or the game's own sensors.
@@ -178,21 +189,14 @@ fn spawn(mut commands: Commands, game: Res<GameDefinition>, existing: Query<(), 
     }
     if let Some(mud) = &game.environment.mud {
         for volume in &mud.volumes {
-            if let Some(shape) = Collider::convex_hull(
-                &volume
-                    .vertices
-                    .iter()
-                    .copied()
-                    .map(Vec3::from_array)
-                    .collect::<Vec<_>>(),
-            ) {
+            if let Some(shape) = volume.collider() {
                 commands.spawn((
                     MudVolume,
                     crate::gameplay::SessionEntity,
                     shape,
                     Sensor,
                     CollisionLayers::new(2u32, LayerMask::NONE),
-                    Transform::from_translation(Vec3::from_array(volume.position)),
+                    volume.transform(),
                     Name::new(volume.id.clone()),
                 ));
             }

@@ -249,8 +249,7 @@ pub(super) fn interact(
             }
             Purchase::Door { connection, price } => {
                 write!(survivor.prompt, "Open door  [{price}]").unwrap();
-                if !pressed || survivor.points < *price || access.unlock(&game, connection).is_err()
-                {
+                if !pressed || survivor.points < *price || !access.unlock(&game, connection) {
                     continue;
                 }
                 survivor.points -= price;
