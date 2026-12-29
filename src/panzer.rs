@@ -15,6 +15,9 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 mod source;
+mod volumes;
+pub(crate) use volumes::FlameVolume;
+use volumes::{ClawTrigger, bind_triggers};
 
 #[derive(Component, Default)]
 pub struct CapturedByPanzer(pub Option<Entity>);
@@ -338,149 +341,6 @@ struct FlameIgnited {
     remaining: f32,
     pulse: f32,
     sound: Entity,
-}
-
-#[derive(Component)]
-struct FlameVolume {
-    owner: Option<Entity>,
-}
-#[derive(Component)]
-struct ClawTrigger(Entity);
-
-fn bind_triggers(
-    mut commands: Commands,
-    game: Res<GameDefinition>,
-    panzers: Query<(Entity, &Panzer)>,
-    rigs: Query<&crate::enemies::ActorRig>,
-    sockets: Query<&GlobalTransform>,
-    mut volumes: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &mut Transform,
-        Option<&mut FlameVolume>,
-        &mut crate::environment::triggers::TriggerState,
-    )>,
-    mut claws: Query<
-        (
-            Entity,
-            &ClawTrigger,
-            &mut Transform,
-            &mut crate::environment::triggers::TriggerState,
-        ),
-        Without<crate::environment::triggers::MapTrigger>,
-    >,
-) {
-    let mut occupied = BTreeSet::new();
-    for (_, _, _, volume, _) in &volumes {
-        if let Some(owner) = volume.and_then(|volume| volume.owner)
-            && panzers
-                .get(owner)
-                .is_ok_and(|(_, panzer)| panzer.uses_flamethrower())
-        {
-            occupied.insert(owner);
-        }
-    }
-    for (entity, trigger, mut pose, volume, mut state) in &mut volumes {
-        let Some(source) = game.environment.triggers.iter().find(|source| {
-            source.id == trigger.0
-                && source
-                    .source
-                    .get("script_noteworthy")
-                    .is_some_and(|name| name == "flamethrower_trigger")
-        }) else {
-            continue;
-        };
-        let mut owner = volume
-            .as_ref()
-            .and_then(|volume| volume.owner)
-            .filter(|owner| occupied.contains(owner));
-        if owner.is_none() {
-            owner = panzers
-                .iter()
-                .find(|(owner, panzer)| {
-                    !occupied.contains(owner)
-                        && panzer.uses_flamethrower()
-                        && rigs
-                            .iter()
-                            .any(|rig| rig.socket(*owner, "tag_flamethrower_FX").is_some())
-                })
-                .map(|(owner, _)| owner);
-            if let Some(owner) = owner {
-                occupied.insert(owner);
-            }
-        }
-        state.automatic = false;
-        state.enabled = owner.is_some();
-        if let Some(owner) = owner
-            && let Some(socket) = rigs
-                .iter()
-                .find_map(|rig| rig.socket(owner, "tag_flamethrower_FX"))
-            && let Ok(socket) = sockets.get(socket)
-        {
-            *pose = socket.compute_transform();
-        } else {
-            *pose = source.transform();
-        }
-        if let Some(mut volume) = volume {
-            volume.owner = owner;
-        } else {
-            commands.entity(entity).insert(FlameVolume { owner });
-        }
-    }
-    let mut claw_owners: BTreeSet<_> = claws.iter().map(|(_, claw, _, _)| claw.0).collect();
-    for (entity, claw, mut pose, mut state) in &mut claws {
-        let Ok((_, panzer)) = panzers.get(claw.0) else {
-            commands.entity(entity).despawn();
-            continue;
-        };
-        if matches!(panzer.phase, PanzerPhase::Dead(_)) {
-            commands.entity(entity).despawn();
-            continue;
-        }
-        state.enabled = true;
-        if let Some(socket) = rigs.iter().find_map(|rig| rig.claw_socket(claw.0))
-            && let Ok(socket) = sockets.get(socket)
-        {
-            *pose = socket.compute_transform();
-        }
-    }
-    for (owner, panzer) in &panzers {
-        if claw_owners.contains(&owner) || matches!(panzer.phase, PanzerPhase::Dead(_)) {
-            continue;
-        }
-        let Some(socket) = rigs.iter().find_map(|rig| rig.claw_socket(owner)) else {
-            continue;
-        };
-        let Ok(socket) = sockets.get(socket) else {
-            continue;
-        };
-        let definition = crate::environment::triggers::TriggerDefinition {
-            id: format!("script.panzer.claw.{}", owner.to_bits()),
-            position: socket.translation().to_array(),
-            target_position: None,
-            source: [
-                ("classname".into(), "trigger_damage".into()),
-                ("spawnflags".into(), "0".into()),
-            ]
-            .into(),
-            shape: crate::environment::triggers::TriggerShape::Cylinder {
-                radius: 3. * 0.0254,
-                height: 15. * 0.0254,
-            },
-        };
-        if let Some(entity) = crate::environment::triggers::spawn_owned(
-            &mut commands,
-            &definition,
-            owner,
-            crate::environment::support::EnvironmentOwner::Enemy,
-        ) {
-            commands
-                .entity(entity)
-                .remove::<crate::environment::triggers::MapTrigger>()
-                .insert((ClawTrigger(owner), socket.compute_transform()));
-            claw_owners.insert(owner);
-        }
-    }
 }
 
 fn claw_hits(

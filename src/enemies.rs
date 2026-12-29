@@ -917,6 +917,27 @@ pub(crate) struct ActorRig {
     sockets: HashMap<String, Entity>,
 }
 impl ActorRig {
+    #[cfg(test)]
+    pub(crate) fn fixture(
+        owner: Entity,
+        presentation: ContentId,
+        sockets: HashMap<String, Entity>,
+    ) -> Self {
+        Self {
+            presentation,
+            replacement: false,
+            primary: true,
+            owner,
+            source: default(),
+            socket: None,
+            socket_entity: None,
+            partial_root: None,
+            ready: true,
+            attached: true,
+            sockets,
+        }
+    }
+
     pub(crate) fn owner(&self) -> Entity {
         self.owner
     }
@@ -3020,19 +3041,7 @@ fn leg_wounds_keep_the_rig_at_the_existing_body_origin_until_crawler_conversion(
     let body = app
         .world_mut()
         .spawn((
-            ActorRig {
-                presentation: enemy.presentation.clone().unwrap(),
-                replacement: false,
-                primary: true,
-                owner,
-                source: default(),
-                socket: None,
-                socket_entity: None,
-                partial_root: None,
-                ready: true,
-                attached: true,
-                sockets: default(),
-            },
+            ActorRig::fixture(owner, enemy.presentation.clone().unwrap(), default()),
             Transform::from_translation(-standing),
             Visibility::Inherited,
         ))
@@ -3245,24 +3254,16 @@ fn fallback_gibs_remove_only_the_selected_lower_legs() {
         let [hip_left, hip_right, knee_left, knee_right] =
             std::array::from_fn(|_| app.world_mut().spawn(Transform::IDENTITY).id());
         app.world_mut().spawn((
-            ActorRig {
-                presentation: ContentId("actor.fallback".into()),
-                replacement: false,
-                primary: true,
+            ActorRig::fixture(
                 owner,
-                source: default(),
-                socket: None,
-                socket_entity: None,
-                partial_root: None,
-                ready: true,
-                attached: true,
-                sockets: HashMap::from([
+                ContentId("actor.fallback".into()),
+                HashMap::from([
                     ("j_hip_le".into(), hip_left),
                     ("j_hip_ri".into(), hip_right),
                     ("j_knee_le".into(), knee_left),
                     ("j_knee_ri".into(), knee_right),
                 ]),
-            },
+            ),
             Transform::IDENTITY,
             Visibility::Inherited,
         ));

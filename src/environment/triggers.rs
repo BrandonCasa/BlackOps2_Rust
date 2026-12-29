@@ -73,6 +73,9 @@ impl TriggerDefinition {
         if let Some(sensor) = SoundSensor::from_trigger(self) {
             entity.insert(sensor);
         }
+        if let Some(volume) = crate::panzer::FlameVolume::from_trigger(self) {
+            entity.insert(volume);
+        }
         if self
             .source
             .get("classname")
