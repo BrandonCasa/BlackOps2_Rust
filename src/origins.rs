@@ -63,7 +63,7 @@ pub struct GameDefinition {
     pub access: crate::access::AccessDefinition,
     #[serde(default)]
     pub audio: crate::audio::AudioDefinition,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "read_tuning")]
     pub tuning: Tuning,
 }
 
@@ -140,6 +140,43 @@ impl Default for Tuning {
             zombie_damage: 50,
             zombie_speed: 1.15,
         }
+    }
+}
+
+fn read_tuning<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Tuning, D::Error> {
+    use serde::de::Error;
+    let tuning = Tuning::deserialize(input)?;
+    let m = &tuning.mobility;
+    for (name, value) in [
+        ("walk_speed", tuning.walk_speed),
+        ("gravity", tuning.gravity),
+        ("dive_slide", m.dive_slide),
+    ] {
+        if !value.is_finite() || value <= 0. {
+            return Err(D::Error::custom(format!("{name} must be positive")));
+        }
+    }
+    if m.fall_fatal <= m.fall_minimum || m.dive_fall_fatal <= m.dive_fall_minimum {
+        return Err(D::Error::custom(
+            "Fatal fall height must exceed the damage threshold",
+        ));
+    }
+    m.stance.validate().map_err(D::Error::custom)?;
+    Ok(tuning)
+}
+
+#[cfg(test)]
+#[test]
+fn invalid_motion_profiles_fail_before_spawning_a_player() {
+    use serde_json::json;
+    assert!(read_tuning(json!({})).is_ok());
+    for profile in [
+        json!({"gravity":0}),
+        json!({"walk_speed":0}),
+        json!({"mobility":{"dive_slide":0}}),
+        json!({"mobility":{"fall_minimum":10,"fall_fatal":10}}),
+    ] {
+        assert!(read_tuning(profile).is_err());
     }
 }
 

@@ -61,6 +61,24 @@ impl Default for StanceTuning {
     }
 }
 impl StanceTuning {
+    pub(crate) fn validate(&self) -> Result<(), &'static str> {
+        if self.seconds.iter().any(|&x| !x.is_finite() || x <= 0.)
+            || !self.other_speed.is_finite()
+            || self.other_speed < 0.
+        {
+            return Err("Invalid stance transition timing");
+        }
+        for curve in &self.curves {
+            if curve.is_empty()
+                || curve.iter().flatten().any(|x| !x.is_finite())
+                || !curve.is_sorted_by(|a, b| a[0] < b[0])
+            {
+                return Err("Stance curve needs finite points in strictly increasing time order");
+            }
+        }
+        Ok(())
+    }
+
     fn sample(&self, kind: usize, percent: f32) -> f32 {
         let points = &self.curves[kind];
         let Some(pair) = points.windows(2).find(|pair| percent <= pair[1][0]) else {
@@ -239,5 +257,17 @@ impl Mobility {
         } else {
             tuning.walk_speed * scale
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn camera_curves_allow_overshoot_but_require_ordered_times() {
+    let mut stance = StanceTuning::default();
+    assert!(stance.validate().is_ok());
+    assert!(stance.sample(3, 5.) < 0.);
+    for invalid in [vec![], vec![[0., 1.], [0., 0.]], vec![[20., 0.], [10., 1.]]] {
+        stance.curves[0] = invalid;
+        assert!(stance.validate().is_err());
     }
 }
