@@ -244,7 +244,7 @@ def gameplay(zone, assets, backend, *, dedicated=False):
 def textures(zone, assets, reports, walks, world, materials, required):
     """Only mount images actually referenced by this world's BSP, props and sky."""
     from native_images import _sources
-    from repack_ktx2 import Ktx, dds, verify
+    from repack_ktx2 import Ktx, repack
 
     compass = materials["compass_map_" + zone.stem]
     compass_name = next(t["image"] for t in compass["textures"] if t.get("name") == "colorMap")
@@ -275,11 +275,7 @@ def textures(zone, assets, reports, walks, world, materials, required):
             game["minimap"] = minimap(rows, io.BytesIO(image["dds"]), assets)
             save(assets / "match.json", game)
         stem = zone.stem + "_lut_win" if image["name"] == lut else image["name"].replace("*", "_")
-        path = out / (stem + ".ktx2")
-        info, mips = dds(image["dds"])
-        library.write(info, mips, path)
-        verify(path.read_bytes(), info, mips)
-        total += len(image["pixels"])
+        total += repack(library, image["dds"], out / (stem + ".ktx2"))
     save(reports / "native-images.json", dict(source_zones=sources, textures=len(images), lut=lut,
                                                verified_payload_bytes=total))
     print(f"{zone.stem}: verified {len(images)} textures, {total} payload bytes", flush=True)
