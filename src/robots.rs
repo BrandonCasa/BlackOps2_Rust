@@ -180,12 +180,11 @@ pub(crate) struct Foot {
     light: Entity,
     fx: Option<Entity>,
     clips: [usize; 3],
+    hatch: Entity,
     impact: Entity,
 }
 #[derive(Component)]
 pub struct FootTarget(pub(crate) Entity);
-#[derive(Component)]
-struct FootSocket(Entity);
 pub(crate) const FOOT_COLLISION_LAYER: u32 = 1024;
 #[derive(Component)]
 struct SafeSpot;
@@ -448,7 +447,8 @@ fn ready(
     event: On<WorldInstanceReady>,
     mut commands: Commands,
     mut bodies: Query<&mut RobotBody>,
-    feet: Query<&Foot>,
+    mut feet: Query<(&mut Foot, Option<&Children>)>,
+    targets: Query<(), With<FootTarget>>,
     tags: Query<&Name>,
     surfaces: Query<&Mesh3d>,
     meshes: Res<Assets<Mesh>>,
@@ -457,34 +457,29 @@ fn ready(
     spawner: Res<WorldInstanceSpawner>,
 ) {
     if let Ok(mut body) = bodies.get_mut(event.entity) {
-        for side in 0..2 {
-            let tag = if side == 0 {
-                "tag_attach_hatch_le"
-            } else {
-                "tag_attach_hatch_ri"
-            };
-            let Some(socket) = spawner.iter_instance_entities(event.instance_id).find(|e| {
-                tags.get(*e)
-                    .is_ok_and(|name| name.as_str().eq_ignore_ascii_case(tag))
-            }) else {
-                panic!("Robot {} required socket {tag} missing", body.index);
-            };
-            let impact_tag = if side == 0 {
-                "tag_hatch_fx_le"
-            } else {
-                "tag_hatch_fx_ri"
-            };
-            let impact = spawner
-                .iter_instance_entities(event.instance_id)
-                .find(|e| {
+        let sockets = [
+            ["tag_attach_hatch_le", "tag_hatch_fx_le"],
+            ["tag_attach_hatch_ri", "tag_hatch_fx_ri"],
+        ];
+        for (side, names) in sockets.into_iter().enumerate() {
+            let [Some(hatch), Some(impact)] = names.map(|tag| {
+                spawner.iter_instance_entities(event.instance_id).find(|e| {
                     tags.get(*e)
-                        .is_ok_and(|name| name.as_str().eq_ignore_ascii_case(impact_tag))
+                        .is_ok_and(|name| name.as_str().eq_ignore_ascii_case(tag))
                 })
-                .unwrap_or_else(|| {
-                    panic!("Robot {} required socket {impact_tag} missing", body.index)
-                });
-            if let Some(root) = body.feet[side] {
-                commands.entity(root).insert(FootSocket(socket));
+            }) else {
+                return commands.queue(crate::assets::LoadFailure(format!(
+                    "Robot {} requires hatch and impact sockets {names:?}",
+                    body.index
+                )));
+            };
+            // Reimporting the robot replaces both skeleton entities. Keep the
+            // hatch state and its clips, and rebind both points together.
+            if let Some(root) = body.feet[side]
+                && let Ok((mut foot, _)) = feet.get_mut(root)
+            {
+                foot.hatch = hatch;
+                foot.impact = impact;
                 continue;
             }
             let Some(scene) = crate::assets::native_scene(&game, "veh_t6_dlc_zm_robot_foot_hatch")
@@ -492,15 +487,12 @@ fn ready(
                 continue;
             };
             let side_name = if side == 0 { "left" } else { "right" };
+            let trigger = format!("trig_stomp_kill_{side_name}_{}", body.index);
             let Some(kill) = game
                 .environment
                 .triggers
                 .iter()
-                .find(|t| {
-                    t.source.get("targetname").is_some_and(|n| {
-                        n == &format!("trig_stomp_kill_{side_name}_{}", body.index)
-                    })
-                })
+                .find(|t| t.source.get("targetname") == Some(&trigger))
                 .and_then(|t| t.collider())
             else {
                 continue;
@@ -549,25 +541,22 @@ fn ready(
                             })
                             .unwrap_or_else(|| panic!("Required robot hatch clip {name}"))
                     }),
+                    hatch,
                     impact,
                 },
                 RetainMaterials.root(&server, scene),
-                FootSocket(socket),
                 Transform::IDENTITY,
                 Visibility::Hidden,
                 ChildOf(event.entity),
                 DamageEmitter::Robot(format!("robot.{}", body.index)),
                 ColliderDisabled,
             ));
+            let clip = format!("clip_foot_{side_name}_{}", body.index);
             if let Some(shape) = game
                 .environment
                 .brush_entities
                 .iter()
-                .find(|b| {
-                    b.source
-                        .get("targetname")
-                        .is_some_and(|n| n == &format!("clip_foot_{side_name}_{}", body.index))
-                })
+                .find(|b| b.source.get("targetname") == Some(&clip))
                 .and_then(|b| b.collider())
             {
                 commands.entity(root).insert((
@@ -579,7 +568,13 @@ fn ready(
                 ));
             }
         }
-    } else if feet.contains(event.entity) {
+    } else if let Ok((_, children)) = feet.get(event.entity) {
+        // Sensors are children of the persistent foot, outside the glTF instance.
+        if let Some(children) = children {
+            for child in children.iter().filter(|child| targets.contains(*child)) {
+                commands.entity(child).despawn();
+            }
+        }
         for mesh in spawner.iter_instance_entities(event.instance_id) {
             if let Ok(handle) = surfaces.get(mesh)
                 && let Some(shape) = meshes.get(&handle.0).and_then(Collider::trimesh_from_mesh)
@@ -602,41 +597,24 @@ fn ready(
     }
 }
 fn follow_sockets(
-    mut poses: ParamSet<(
-        Query<(&Transform, Option<&ChildOf>)>,
-        Query<(Entity, &FootSocket, &ChildOf, &mut Transform)>,
-    )>,
+    transforms: Query<(&Transform, &ChildOf), Without<Foot>>,
+    mut feet: Query<(&Foot, &ChildOf, &mut Transform)>,
 ) {
-    let attachments: Vec<_> = poses
-        .p1()
-        .iter()
-        .map(|(entity, socket, parent, _)| (entity, socket.0, parent.parent()))
-        .collect();
-    let transforms = poses.p0();
-    let followed: Vec<_> = attachments
-        .into_iter()
-        .filter_map(|(entity, socket, parent)| {
-            let mut cursor = socket;
-            let mut local = Mat4::IDENTITY;
-            while cursor != parent {
-                let Ok((pose, Some(ancestor))) = transforms.get(cursor) else {
-                    return None;
-                };
-                local = pose.to_matrix() * local;
-                cursor = ancestor.parent();
-            }
-            // The attached model already imports a Y-up root.
-            Some((
-                entity,
-                Transform::from_matrix(local * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2))
-                    .with_scale(Vec3::ONE),
-            ))
-        })
-        .collect();
-    for (entity, followed) in followed {
-        if let Ok((_, _, _, mut pose)) = poses.p1().get_mut(entity) {
-            pose.set_if_neq(followed);
+    'feet: for (foot, parent, mut pose) in &mut feet {
+        let mut cursor = foot.hatch;
+        let mut local = Mat4::IDENTITY;
+        while cursor != parent.parent() {
+            let Ok((joint, ancestor)) = transforms.get(cursor) else {
+                continue 'feet;
+            };
+            local = joint.to_matrix() * local;
+            cursor = ancestor.parent();
         }
+        // The attached model already imports a Y-up root.
+        pose.set_if_neq(
+            Transform::from_matrix(local * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2))
+                .with_scale(Vec3::ONE),
+        );
     }
 }
 fn walk_clip(robot: usize, step: usize) -> String {
@@ -922,14 +900,15 @@ fn foot_events(
         else {
             continue;
         };
-        let impact = globals.get(foot.impact).expect("Robot foot impact socket");
-        let point = impact.translation();
         if matches!(event.action, FootAction::Kill) {
             foot.active = true;
             foot.finish = 0.;
             foot.poll = 0.;
         } else if matches!(event.action, FootAction::Impact | FootAction::OpeningImpact) {
             foot.finish = 0.5;
+            // A skeleton reload can land between a foot event and propagation.
+            let impact = globals.get(foot.impact).unwrap_or(foot_pose);
+            let point = impact.translation();
             stomps.write(RobotStomp(point));
             crate::native_fx::emit(
                 &mut commands,
@@ -951,14 +930,12 @@ fn foot_events(
                     opening,
                 },
             ));
-        } else {
-            if let FootAction::Sound(alias) = event.action {
-                crate::audio::emit(
-                    &mut commands,
-                    alias,
-                    crate::audio::SoundSource::attached(entity),
-                );
-            }
+        } else if let FootAction::Sound(alias) = event.action {
+            crate::audio::emit(
+                &mut commands,
+                alias,
+                crate::audio::SoundSource::attached(entity),
+            );
         }
     }
     for (entity, mut foot, pose) in &mut feet {
