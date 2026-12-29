@@ -111,7 +111,7 @@ fn setup(
             core: transit.then(|| game.site("core_mover").pose.translation),
         },
     ));
-    for object in &game.sites {
+    for object in game.sites.iter() {
         if object.class() == "script_model"
             && (object.named("elec_switch")
                 || object

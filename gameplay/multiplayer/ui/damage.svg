@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="108" viewBox="0 0 192 108">
+  <defs>
+    <radialGradient id="edge" r=".7">
+      <stop offset=".42" stop-color="#ff0800" stop-opacity="0"/>
+      <stop offset=".63" stop-color="#ae0301" stop-opacity=".16"/>
+      <stop offset=".78" stop-color="#840000" stop-opacity=".56"/>
+      <stop offset="1" stop-color="#2b0000"/>
+    </radialGradient>
+  </defs>
+  <path d="M0 0H192V108H0Z" fill="url(#edge)"/>
+</svg>

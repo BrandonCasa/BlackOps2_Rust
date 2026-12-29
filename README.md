@@ -56,6 +56,33 @@ It verifies the export before copying it into `target/assets`. See
 `target/reports/asset-coverage.json` for counts and `target/reports` for stage logs.
 Run the same command again after cleaning `target`. Game files stay local.
 
+### Standalone menu and multiplayer
+
+Use your local English multiplayer installation with the same exporter.
+Choose an installed zone such as `mp_nuketown_2020` or select `mp` for the full set, including DLC.
+Even a single client map uses Carrier (`zone/all/mp_carrier.ff`) for shared objective models
+and the English multiplayer localization files in `zone/english` for the arsenal.
+A dedicated server can use `-GameplayOnly` to prepare collision and match data.
+
+```powershell
+./tools/export_assets.ps1 -Map mp_nuketown_2020
+cargo run --locked --features dev-tools -- --menu
+cargo run --locked --features dev-tools -- --mp --map mp_nuketown_2020 --mode tdm --bots 7
+```
+
+Running the standalone game without arguments opens the main menu.
+Use `--map origins` for direct solo Zombies. A private Zombies host runs
+networked survival. The existing solo route retains quest and cinematic systems.
+
+See [menu controls and profiles](docs/multiplayer-menu.md),
+[dedicated hosts and LAN matchmaking](docs/network.md) and
+[BRP gameplay checks](tools/mp_validator/README.md).
+The multiplayer shader catalog lives in `gameplay/multiplayer/<zone>/shader_modules.json`
+and its WESL sources live in `src/rendering/maps/multiplayer`.
+Re-export older client maps that use material cubemaps, water refraction or screen
+distortion, including Hijacked and Plaza. The client needs the updated texture
+bindings and shaders. A gameplay-only export leaves graphics metadata unchanged.
+
 ### TranZit, Die Rise and Buried
 
 Export one or more installed maps with PowerShell 7. Origins stays the default.
@@ -77,9 +104,44 @@ renderer declarations from `tools/map_shaders.py` before its program body.
 The exporter compares the generated code and effects bindings with Git.
 After changing the translator, regenerate all three sets with `tools/map_shaders.py`
 and refresh the tracked programs with `python tools/track_map_shaders.py --write`.
-Run it without `--write` to check the three staged sets.
+Run it without `--write` to check the three staged sets. For a staged multiplayer
+map, use `python tools/track_map_shaders.py --multiplayer mp_raid` with its zone name.
 
-To run one complete assisted route, use a standalone dev-tools build.
+After changing shared shader declarations or tracked programs, run a full export
+for any maps already staged. `-GameplayOnly` leaves the graphics files unchanged.
+
+### Testing from the checkout
+
+After [setup](#setup), run these checks from the repository root. The standalone
+library uses the checked-in gameplay fixtures. The build-tool suite covers asset
+staging and editor setup. Both can run without a local game export.
+
+```powershell
+cargo test --locked --lib --features dev-tools
+cargo test --locked --manifest-path tools/origins/Cargo.toml
+cargo test --locked --no-default-features --test shaders -- --include-ignored
+python -m unittest discover -s tools
+python -m unittest discover -s tools/ee_validator
+python -m unittest discover -s tools/mp_validator
+```
+
+`--include-ignored` on the shader suite compiles the full tracked catalog.
+With all four Zombies maps exported, run the library command with
+`-- --ignored load_each_zombie_world` appended to check each world's lighting
+and brush data. The Python checks for exported world and arsenal files skip
+automatically when those files are absent.
+
+For end-to-end checks without exports, build the standalone executable and run
+the [arena scenarios](tools/mp_validator/README.md). These use a generated floor
+and loopback clients. Each run writes `results.json` in a timestamped directory
+under `target/reports/mp/`.
+
+```powershell
+cargo build --locked --features dev-tools --bin origins
+python tools/mp_validator/runner.py --arena
+```
+
+To run a complete assisted route on an exported map, use the same build.
 
 ```powershell
 python tools/ee_validator/run.py --map dierise --side maxis --until finale --background --quit

@@ -88,6 +88,11 @@ impl Plugin for RoundPlugin {
             .init_resource::<crate::rounds::Population>()
             .init_resource::<crate::rounds::RoundEvidence>()
             .add_systems(
+                OnEnter(GameState::StartingSession),
+                crate::session::reset::<crate::rounds::RoundEvidence>
+                    .in_set(crate::session::SessionSetup::Prepare),
+            )
+            .add_systems(
                 FixedUpdate,
                 (
                     crate::rounds::advance

@@ -290,7 +290,7 @@ impl Wounds {
         if self.frozen > 0. || self.ice_recovery > 0. {
             return;
         }
-        let random = session.random() as f32 / u32::MAX as f32;
+        let random = session.fraction();
         self.frozen = if always_kill {
             0.5 + random * 0.2
         } else {

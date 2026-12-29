@@ -1,0 +1,562 @@
+//! Clients only submit controls and loadout choices. The host owns movement,
+//! weapon timing, health, score, objectives and all spawned devices.
+use super::{
+    Battle, CommandsForTick, Control, KillFeed, LocalPlayer, Soldier, Status,
+    bots::Bot,
+    equipment::{Device, Item, Projectile, Throw},
+    health,
+    players::{self, Pawn, Selection},
+    presentation::{Effect, Prop, ReplicaProps},
+};
+use crate::{
+    life::Vitality,
+    movement::{MotionFeedback, SprintState},
+    multiplayer::{
+        MatchConfig,
+        arsenal::Loadout,
+        network::{Client, Event, InputBuffer, MAX_PLAYERS, Server, valid_pose},
+        rules::{MatchRules, valid_streaks},
+    },
+    player::{Player, PreviousEye},
+    weapons::{WeaponInventory, WeaponPlayback, WeaponSignal},
+};
+use avian3d::prelude::ColliderDisabled;
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Packet {
+    control: Option<Control>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection: Option<Selection>,
+}
+
+#[derive(Default)]
+pub(super) struct Peer {
+    pub name: String,
+    pub initial: Option<Selection>,
+    pub entity: Option<Entity>,
+    queue: InputBuffer<Control>,
+}
+
+#[derive(Resource, Default)]
+pub(super) struct Peers {
+    pub changed: bool,
+    pub slots: [Option<Peer>; MAX_PLAYERS as usize],
+}
+
+pub(super) fn send_commands(
+    mut client: ResMut<Client>,
+    config: Res<MatchConfig>,
+    players: Query<&CommandsForTick, With<LocalPlayer>>,
+    mut previous: Local<Option<Selection>>,
+) {
+    if client.slot().is_none() {
+        return;
+    }
+    let selection = previous
+        .as_ref()
+        .is_none_or(|prior| prior.loadout != config.loadout || prior.streaks != config.streaks)
+        .then(|| Selection::from(&*config));
+    let control = players.single().ok().map(|input| input.current);
+    if selection.is_none() && control.is_none() {
+        return;
+    }
+    let packet = Packet { control, selection };
+    if client.send(&packet) && packet.selection.is_some() {
+        *previous = packet.selection;
+    }
+}
+
+pub(super) fn receive_commands(
+    time: Res<Time<Fixed>>,
+    server: Option<ResMut<Server>>,
+    mut peers: ResMut<Peers>,
+    mut actors: Query<(&mut CommandsForTick, &mut Selection)>,
+) {
+    let Some(mut server) = server else { return };
+    for event in server.drain::<Packet>() {
+        match event {
+            Event::Joined { slot, name } => {
+                peers.slots[slot as usize] = Some(Peer { name, ..default() });
+            }
+            Event::Left { slot } => {
+                if peers.slots[slot as usize]
+                    .take()
+                    .is_some_and(|p| p.entity.is_some())
+                {
+                    peers.changed = true;
+                }
+            }
+            Event::Input { slot, value } => {
+                let Some(peer) = peers.slots[slot as usize].as_mut() else {
+                    continue;
+                };
+                if let Some(control) = value.control.and_then(Control::normalized) {
+                    peer.queue.push(control);
+                }
+                if let Some(choice) = value.selection
+                    && choice.loadout.validate().is_ok()
+                    && valid_streaks(&choice.streaks)
+                {
+                    if let Some(entity) = peer.entity {
+                        if let Ok((_, mut selection)) = actors.get_mut(entity) {
+                            selection.set_if_neq(choice);
+                        }
+                    } else {
+                        peer.initial = Some(choice);
+                        peers.changed = true;
+                    }
+                }
+            }
+        }
+    }
+    for peer in peers.slots.iter_mut().flatten() {
+        let Some(entity) = peer.entity else { continue };
+        let Ok((mut input, _)) = actors.get_mut(entity) else {
+            continue;
+        };
+        if let Some(control) = peer.queue.sample(time.delta_secs()) {
+            input.current = control;
+        } else if peer.queue.stale() {
+            input.current = Control::looking(input.current.yaw, input.current.pitch);
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Frame<'a> {
+    tick: u64,
+    rules: Cow<'a, MatchRules>,
+    feed: Cow<'a, KillFeed>,
+    players: Vec<Actor<'a>>,
+    effects: Vec<Effect>,
+    props: Vec<Prop>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Actor<'a> {
+    id: u32,
+    name: Cow<'a, str>,
+    class: Cow<'a, Loadout>,
+    position: Vec3,
+    velocity: Vec3,
+    angles: [f32; 2],
+    height: [f32; 2],
+    grounded: bool,
+    sprinting: bool,
+    hp: u32,
+    equipment: [u8; 2],
+    throwing: Option<(Item, bool)>,
+    hit: f32,
+    hurt: f32,
+    status: Status,
+    respawn: f32,
+    killer: Option<u32>,
+    gun: Cow<'a, str>,
+    clip: u32,
+    other: Option<u32>,
+    reserve: u32,
+    playback: WeaponPlayback,
+}
+
+pub(super) fn send_frame(
+    mut server: ResMut<Server>,
+    battle: Res<Battle>,
+    peers: Res<Peers>,
+    rules: Res<MatchRules>,
+    feed: Res<KillFeed>,
+    mut events: MessageReader<Effect>,
+    mut pending: Local<Vec<Effect>>,
+    players: Query<(
+        &Player,
+        &Transform,
+        &Soldier,
+        &Vitality,
+        &WeaponInventory,
+        &SprintState,
+        &Throw,
+    )>,
+    devices: Query<(Entity, &Device)>,
+    shots: Query<(Entity, &Projectile)>,
+) {
+    if rules.phase == crate::multiplayer::rules::Phase::Finished {
+        server.close_admission();
+        for (slot, peer) in peers.slots.iter().enumerate() {
+            if peer.as_ref().is_some_and(|peer| peer.entity.is_none()) {
+                server.reject_unspawned(slot as u8);
+            }
+        }
+    }
+    if !server.has_remote_players() {
+        pending.clear();
+        events.clear();
+        return;
+    }
+    pending.extend(events.read().cloned());
+    if !battle.tick.is_multiple_of(3) {
+        return;
+    }
+    let mut frame = Frame {
+        tick: battle.tick,
+        rules: Cow::Borrowed(&rules),
+        feed: Cow::Borrowed(&feed),
+        players: Vec::with_capacity(players.iter().len()),
+        effects: std::mem::take(&mut *pending),
+        props: devices
+            .iter()
+            .map(|(id, device)| device.prop(id))
+            .chain(shots.iter().map(|(id, shot)| shot.prop(id)))
+            .collect(),
+    };
+    for (player, pose, soldier, life, inventory, sprint, hand) in &players {
+        let Some(active) = inventory.active() else {
+            continue;
+        };
+        let Some(weapon) = inventory.definition(&soldier.weapons) else {
+            continue;
+        };
+        frame.players.push(Actor {
+            id: soldier.id,
+            name: Cow::Borrowed(&soldier.name),
+            class: Cow::Borrowed(&soldier.loadout),
+            position: pose.translation,
+            velocity: player.velocity,
+            angles: [player.yaw, player.pitch],
+            height: [player.height, player.eye_height],
+            grounded: player.grounded,
+            sprinting: sprint.sprinting,
+            hp: health(life),
+            equipment: [soldier.grenades, soldier.tactical],
+            throwing: hand.phase(),
+            hit: soldier.hit_marker,
+            hurt: soldier.damage_flash,
+            status: soldier.status.clone(),
+            respawn: soldier.respawn,
+            killer: soldier.killer,
+            gun: Cow::Borrowed(&active.definition.0),
+            clip: active.magazine,
+            other: active.left_magazine,
+            reserve: inventory.reserve(weapon),
+            playback: inventory.playback(),
+        });
+    }
+    server.broadcast(&frame);
+    frame.effects.clear();
+    *pending = frame.effects;
+}
+
+#[derive(Component)]
+pub(super) struct RemotePose {
+    goal: Vec3,
+    remaining: u8,
+}
+
+// Human and bot IDs occupy separate ranges. Validate the whole roster before
+// applying any part of a snapshot, then consume one entry per existing pawn.
+const ACTOR_SLOTS: usize = players::FIRST_BOT as usize + MAX_PLAYERS as usize;
+
+fn index_actors<'a>(
+    actors: &'a [Actor<'a>],
+    rules: &MatchRules,
+) -> Option<[Option<&'a Actor<'a>>; ACTOR_SLOTS]> {
+    if actors.len() > MAX_PLAYERS as usize || rules.players.len() > MAX_PLAYERS as usize {
+        return None;
+    }
+    let mut slots = [None; ACTOR_SLOTS];
+    for actor in actors {
+        let slot = slots.get_mut(actor.id as usize)?;
+        if (u32::from(MAX_PLAYERS)..players::FIRST_BOT).contains(&actor.id)
+            || slot.is_some()
+            || !actor.valid(rules)
+        {
+            return None;
+        }
+        *slot = Some(actor);
+    }
+    Some(slots)
+}
+
+impl Actor<'_> {
+    fn valid(&self, rules: &MatchRules) -> bool {
+        valid_pose(
+            &self.name,
+            self.position,
+            self.velocity,
+            self.angles,
+            self.height,
+        ) && self.hp <= 100
+            && self.playback.valid()
+            && rules
+                .player(self.id)
+                .is_some_and(|player| player.team < rules.settings.team_count)
+            && (rules.mode.party() || self.class.valid_after_pickups())
+    }
+
+    fn apply(
+        &self,
+        battle: &Battle,
+        rules: &MatchRules,
+        local: bool,
+        player: &mut Player,
+        soldier: &mut Soldier,
+        life: &mut Vitality,
+        inventory: &mut WeaponInventory,
+        sprint: &mut SprintState,
+        feedback: &mut MotionFeedback,
+    ) {
+        let respawning = health(life) == 0 && self.hp > 0;
+        if soldier.name != self.name {
+            soldier.name = self.name.to_string();
+        }
+        soldier.team = rules.player(self.id).unwrap().team;
+        if *self.class != soldier.loadout || respawning {
+            soldier.loadout = players::mode_class(rules, self.id, &self.class);
+            *inventory = soldier.equip();
+            *feedback = default();
+        }
+        if !local || battle.headless || respawning {
+            [player.yaw, player.pitch] = self.angles;
+        }
+        player.velocity = self.velocity;
+        [player.height, player.eye_height] = self.height;
+        player.crouched = player.height < battle.tuning.standing_height;
+        player.prone = player.height == battle.tuning.mobility.prone_height;
+        player.grounded = self.grounded;
+        sprint.sprinting = self.sprinting;
+        *life = players::vitality(if rules.settings.hardcore { 30 } else { 100 }, self.hp);
+        [soldier.grenades, soldier.tactical] = self.equipment;
+        soldier.hit_marker = self.hit;
+        soldier.damage_flash = self.hurt;
+        soldier.status = self.status.clone();
+        soldier.killer = self.killer;
+        soldier.respawn = self.respawn;
+        let Some(weapon) = soldier.replica_weapon(inventory, &self.gun) else {
+            return;
+        };
+        inventory.set_ammo(weapon, self.clip, self.other, self.reserve);
+        let fired = inventory.sequence != self.playback.sequence
+            && self.playback.signal == WeaponSignal::Fire;
+        inventory.apply_playback(self.playback);
+        if fired {
+            feedback.fire(weapon, inventory, self.playback.sequence as u32);
+        }
+    }
+}
+
+pub(super) fn receive_frame(
+    mut commands: Commands,
+    mut client: ResMut<Client>,
+    battle: Res<Battle>,
+    mut rules: ResMut<MatchRules>,
+    mut feed: ResMut<KillFeed>,
+    mut effects: MessageWriter<Effect>,
+    mut props: ResMut<ReplicaProps>,
+    mut last_tick: Local<u64>,
+    mut actors: Query<(
+        Entity,
+        &mut Player,
+        &mut Transform,
+        &mut Soldier,
+        &mut Vitality,
+        &mut WeaponInventory,
+        &mut SprintState,
+        &mut MotionFeedback,
+        &mut RemotePose,
+        &mut PreviousEye,
+        &mut Throw,
+        Has<LocalPlayer>,
+    )>,
+) {
+    let Some(slot) = client.slot() else { return };
+    let incoming = client.snapshot::<Frame>().filter(|frame| {
+        frame.tick > *last_tick
+            && frame.rules.mode == rules.mode
+            && frame.rules.round > 0
+            && frame.rules.settings.validate(frame.rules.mode).is_ok()
+    });
+    if let Some(frame) = incoming
+        && let Some(mut roster) = index_actors(&frame.players, &frame.rules)
+    {
+        *last_tick = frame.tick;
+        *rules = frame.rules.into_owned();
+        *feed = frame.feed.into_owned();
+        props.0 = frame.props;
+        effects.write_batch(frame.effects);
+        for (
+            entity,
+            mut player,
+            pose,
+            mut soldier,
+            mut life,
+            mut inventory,
+            mut sprint,
+            mut feedback,
+            mut remote,
+            _,
+            mut hand,
+            local,
+        ) in &mut actors
+        {
+            let Some(actor) = roster[soldier.id as usize].take() else {
+                commands.entity(entity).despawn();
+                continue;
+            };
+            hand.replica = actor.throwing;
+            remote.goal = actor.position;
+            remote.remaining =
+                if actor.position.distance_squared(pose.translation) > 4. || battle.headless {
+                    1
+                } else {
+                    3
+                };
+            if (health(&life) == 0) != (actor.hp == 0) {
+                commands.entity(entity).insert(if actor.hp == 0 {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                });
+            }
+            actor.apply(
+                &battle,
+                &rules,
+                local,
+                &mut player,
+                &mut soldier,
+                &mut life,
+                &mut inventory,
+                &mut sprint,
+                &mut feedback,
+            );
+        }
+        for actor in roster.into_iter().flatten() {
+            let local = actor.id == u32::from(slot);
+            let class = players::mode_class(&rules, actor.id, &actor.class);
+            let mut pawn = Pawn::new(
+                &battle,
+                actor.id,
+                actor.name.to_string(),
+                rules.player(actor.id).unwrap().team,
+                actor.position - Vec3::Y * actor.height[0] * 0.5,
+                actor.angles[0],
+                class,
+                rules.settings.hardcore,
+            );
+            actor.apply(
+                &battle,
+                &rules,
+                false,
+                &mut pawn.player,
+                &mut pawn.soldier,
+                &mut pawn.vitality,
+                &mut pawn.inventory,
+                &mut pawn.sprint,
+                &mut pawn.feedback,
+            );
+            pawn.throwing.replica = actor.throwing;
+            pawn.position.translation = actor.position;
+            pawn.previous_eye.0 = pawn.player.eye(&pawn.position);
+            if actor.hp == 0 {
+                pawn.visibility = Visibility::Hidden;
+            }
+            let mut entity = commands.spawn((
+                Name::new(actor.name.to_string()),
+                pawn,
+                ColliderDisabled,
+                RemotePose {
+                    goal: actor.position,
+                    remaining: 0,
+                },
+            ));
+            if local {
+                entity.insert(LocalPlayer);
+            }
+            if actor.id >= players::FIRST_BOT {
+                entity.insert(Bot::default());
+            }
+        }
+    }
+    for (_, player, mut pose, _, _, _, _, _, mut remote, mut previous_eye, _, _) in &mut actors {
+        previous_eye.0 = player.eye(&pose);
+        if remote.remaining != 0 {
+            pose.translation = pose
+                .translation
+                .lerp(remote.goal, 1. / remote.remaining as f32);
+            remote.remaining -= 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshots_require_unique_ids_in_the_human_and_bot_ranges() {
+        use crate::multiplayer::rules::Mode;
+
+        let mut rules = MatchRules::new(Mode::TeamDeathmatch, &[]);
+        let actor = |id| Actor {
+            id,
+            name: "Guest".into(),
+            class: Cow::Owned(Loadout::default()),
+            position: Vec3::ZERO,
+            velocity: Vec3::ZERO,
+            angles: [0.; 2],
+            height: [1.8, 1.6],
+            grounded: true,
+            sprinting: false,
+            hp: 100,
+            equipment: [1, 2],
+            throwing: None,
+            hit: 0.,
+            hurt: 0.,
+            status: default(),
+            respawn: 0.,
+            killer: None,
+            gun: "weapon.mp7_mp".into(),
+            clip: 30,
+            other: None,
+            reserve: 60,
+            playback: WeaponInventory::default().playback(),
+        };
+        let bot = players::FIRST_BOT;
+        let reserved = u32::from(MAX_PLAYERS);
+        for id in [0, bot, reserved, u32::MAX] {
+            assert!(rules.join(id, 0));
+        }
+        let actors = [actor(bot), actor(0)];
+        let slots = index_actors(&actors, &rules).unwrap();
+        assert_eq!(slots[0].unwrap().id, 0);
+        assert_eq!(slots[bot as usize].unwrap().id, bot);
+        assert!(index_actors(&[actor(0), actor(0)], &rules).is_none());
+        assert!(index_actors(&[actor(reserved)], &rules).is_none());
+        assert!(index_actors(&[actor(u32::MAX)], &rules).is_none());
+    }
+
+    #[test]
+    fn input_packets_never_accept_a_target_position_or_damage() {
+        assert!(
+            serde_json::from_str::<Packet>(r#"{"control":{"fire":true,"damage":100}}"#).is_err()
+        );
+        assert!(serde_json::from_str::<Packet>(r#"{"control":null,"position":[1,2,3]}"#).is_err());
+        let packet = Packet {
+            control: Some(Control {
+                fire: true,
+                ..default()
+            }),
+            selection: None,
+        };
+        let bytes = serde_json::to_vec(&packet).unwrap();
+        assert!(bytes.len() < 512);
+        assert!(
+            serde_json::from_slice::<Packet>(&bytes)
+                .unwrap()
+                .control
+                .unwrap()
+                .fire
+        );
+    }
+}

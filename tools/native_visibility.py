@@ -5,6 +5,29 @@ import sys
 from pathlib import Path
 
 
+FLOAT_MAX = float.fromhex("0x1.fffffep+127")
+EMPTY_TREE = [[FLOAT_MAX] * 3, [-FLOAT_MAX] * 3]
+EMPTY_CELL = [[131072.0] * 3, [-131072.0] * 3]
+
+
+def cell_bounds(authored, trees):
+    # Some cells have no portal bounds even though their tree contains models.
+    # Keep the root's extent, or a degenerate box for a wholly unused cell.
+    if authored == EMPTY_CELL and trees:
+        root = trees[0]
+        authored = root["bounds"]
+        if (authored in (EMPTY_TREE, EMPTY_CELL) and len(trees) == 1
+                and not (root["children"][1] or root["surfaces"][1] or root["models"])):
+            authored = [[0.0] * 3, [0.0] * 3]
+    # Raid retains empty leaves with uninitialized min/max accumulators.
+    # Keep the slot for relative child offsets.
+    for tree in trees:
+        if (tree["bounds"] in (EMPTY_TREE, EMPTY_CELL)
+                and not (tree["children"][1] or tree["surfaces"][1] or tree["models"])):
+            tree["bounds"] = authored
+    return authored
+
+
 def export_visibility(world, assets):
     cells = world["cells"]
     cell_indices = {cell.address: index for index, cell in enumerate(cells)}
@@ -50,7 +73,7 @@ def export_visibility(world, assets):
                             "hullAxes": [list(v) for v in struct.iter_unpack("<3f", portal.bytes("hullAxis"))],
                             "bounds": [list(v) for v in struct.iter_unpack("<3f", portal.bytes("bounds"))]})
         assert len(portals) == cell["portalCount"]
-        result["cells"].append({"bounds": bounds(cell), "trees": trees, "portals": portals})
+        result["cells"].append({"bounds": cell_bounds(bounds(cell), trees), "trees": trees, "portals": portals})
     for occluder in world["occluders"] or ():
         result["occluders"].append({"flags": occluder["flags"],
                                     "points": [list(v) for v in struct.iter_unpack("<3f", occluder.bytes("points"))]})

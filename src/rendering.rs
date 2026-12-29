@@ -2,9 +2,29 @@ use crate::{GameState, assets::GameDefinition, player::Player};
 use bevy::prelude::*;
 #[cfg(feature = "renzora")]
 use renzora_scene_api::{DefaultCamera, SceneCamera, UiViewCamera};
+
+// Bevy resolves embedded assets relative to the calling module. Register and
+// load each entry in one place, retaining the handle for the pipeline's lifetime.
+macro_rules! shader_entry {
+    ($app:expr,$path:literal) => {{
+        bevy::asset::embedded_asset!($app, $path);
+        bevy::asset::load_embedded_asset!($app, $path)
+    }};
+}
+
+// A broken export must reach the caller even from an IO task.
+macro_rules! require_export {
+    ($valid:expr, $($message:tt)+) => {
+        if !$valid {
+            return Err(format!($($message)+));
+        }
+    };
+}
+
 pub(crate) mod culling;
 pub(crate) mod display;
 mod dlss;
+pub(crate) mod geometry;
 pub(crate) use dlss::{GraphicsSupport, reset_history};
 pub(crate) mod fog;
 pub(crate) mod frame;
@@ -14,6 +34,7 @@ pub(crate) mod hybrid;
 pub(crate) mod light_grid;
 pub(crate) mod lighting;
 pub(crate) mod material;
+mod material_group;
 pub(crate) mod model_lighting;
 pub(crate) mod models;
 pub mod native;
@@ -25,7 +46,7 @@ pub(crate) mod native_model;
 pub(crate) mod native_rangefinder_ui;
 pub(crate) mod native_sky;
 pub(crate) mod native_sonar;
-mod native_vision;
+pub(crate) mod native_vision;
 pub(crate) mod native_water;
 pub(crate) mod native_weapon_view;
 #[cfg(feature = "renzora")]
@@ -34,6 +55,8 @@ mod projectors;
 pub(crate) mod reflection;
 pub(crate) mod shadow;
 pub(crate) mod skinning;
+mod uniform_group;
+mod vertex;
 pub(crate) mod world;
 pub(crate) const BASE_FOV_DEGREES: f32 = 55.;
 #[derive(Component, Clone, Copy, Default)]
@@ -50,8 +73,7 @@ fn apply_amplifier_charge(
     >,
 ) {
     for (charge, mut inputs) in &mut crystals {
-        inputs.script_vectors[0] = [charge.0.clamp(0., 1.), 0., 0., 0.];
-        inputs.script_available |= 1;
+        inputs.vectors[0] = Vec4::new(charge.0.clamp(0., 1.), 0., 0., 0.);
     }
 }
 
@@ -361,7 +383,7 @@ fn source_camera_constants(
         With<GameCamera>,
     >,
 ) {
-    let (Some(world), Some(clock), Some(map)) = (world, clock, map) else {
+    let (Some(world), Some(clock)) = (world, clock) else {
         return;
     };
     // Native eye-relative inches to Bevy Y-up metres.
@@ -371,8 +393,8 @@ fn source_camera_constants(
     if world.is_added() {
         *triggered_bank = FogBank::default();
     }
-    let bank = match *map {
-        crate::maps::MapId::Origins => {
+    let bank = match map.as_deref() {
+        Some(crate::maps::MapId::Origins) => {
             let weather = weather.expect("Origins weather");
             sun.diffuse_color = weather.sun_diffuse();
             match weather.vision {
@@ -381,10 +403,10 @@ fn source_camera_constants(
                 crate::environment::weather::WeatherKind::Snow => 4,
             }
         }
-        crate::maps::MapId::TranZit => {
+        Some(crate::maps::MapId::TranZit) => {
             triggered_bank.update(powered, on_bus.is_some_and(|bus| bus.0), 8, 5)
         }
-        crate::maps::MapId::Buried => {
+        Some(crate::maps::MapId::Buried) => {
             let stink = buried.is_some_and(|vision| vision.stink > 0.);
             triggered_bank.update(powered, stink, 2, 2)
         }
@@ -441,18 +463,13 @@ fn source_camera_constants(
         let mut scene = native::NativeWorldScene {
             view_projection_rows: rows,
             inverse_view_rows: source_inverse_view_rows(rotation),
-            fog_color: Vec4::ZERO,
-            fog_consts: Vec4::ZERO,
-            fog_consts2: Vec4::ZERO,
-            sun_fog_dir: Vec4::ZERO,
-            sun_fog_color: Vec4::ZERO,
-            sun_fog: Vec4::ZERO,
-            hdr_control0: Vec4::ZERO,
             game_time: native::shader_game_time(clock.milliseconds(&time) as f32 * 0.001),
             sun_position: sun.dir.extend(0.0),
             sun_diffuse: sun.diffuse_color,
             omni_lights: submissions.view(eye_native),
+            camera_origin: eye_native,
             texture_mip_scale: 1.0,
+            ..default()
         };
         fog.write_scene(
             &world,
@@ -648,4 +665,16 @@ mod camera_tests {
         assert!(world.get::<SceneCamera>(game).is_some());
         assert_eq!(world.run_system_once(runtime_camera).unwrap(), game);
     }
+}
+
+#[test]
+fn fog_bank_preserves_the_last_power_or_override_transition() {
+    let mut bank = FogBank::default();
+    assert_eq!(bank.update(false, false, 8, 5), 1);
+    assert_eq!(bank.update(true, false, 8, 5), 8);
+    assert_eq!(bank.update(true, true, 8, 5), 5);
+    assert_eq!(bank.update(true, false, 8, 5), 1);
+    assert_eq!(bank.update(true, false, 8, 5), 1);
+    assert_eq!(bank.update(false, false, 8, 5), 1);
+    assert_eq!(bank.update(true, false, 8, 5), 8);
 }

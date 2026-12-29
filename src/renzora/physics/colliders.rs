@@ -81,20 +81,30 @@ fn placed_collider(
         return None;
     }
     let moved = offset != Vec3::ZERO || rotation != Quat::IDENTITY;
+    // Renzora forwards editable dimensions verbatim. Parry asserts on a
+    // negative cylinder and would build invalid bounds for non-finite sizes.
+    let positive = |x: f32| x.is_finite() && x > 0.;
     let collider = match shape {
         ResolvedShape::Cuboid { half_extents } => {
             let size = *half_extents * 2.;
+            if !size.is_finite() || size.min_element() <= 0. {
+                return None;
+            }
             Collider::cuboid(size.x, size.y, size.z)
         }
-        ResolvedShape::Sphere { radius } => Collider::sphere(*radius),
+        ResolvedShape::Sphere { radius } if positive(*radius) => Collider::sphere(*radius),
         ResolvedShape::Capsule {
             radius,
             half_height,
-        } => Collider::capsule(*radius, half_height * 2.),
+        } if positive(*radius) && *half_height >= 0. && (half_height * 2.).is_finite() => {
+            Collider::capsule(*radius, half_height * 2.)
+        }
         ResolvedShape::Cylinder {
             radius,
             half_height,
-        } => Collider::cylinder(*radius, half_height * 2.),
+        } if positive(*radius) && positive(half_height * 2.) => {
+            Collider::cylinder(*radius, half_height * 2.)
+        }
         ResolvedShape::TriMesh(mesh) => {
             // Renzora forwards the mesh's indices as-is. Parry indexes the
             // vertices while building the BVH and forbids nested composites.
@@ -103,7 +113,6 @@ fn placed_collider(
                 .iter()
                 .flatten()
                 .any(|&i| i as usize >= mesh.vertices.len())
-                || !mesh.vertices.iter().all(|v| v.is_finite())
             {
                 return None;
             }
@@ -113,6 +122,9 @@ fn placed_collider(
                     *point = rotation * *point + offset;
                 }
             }
+            if !vertices.iter().all(|v| v.is_finite()) {
+                return None;
+            }
             return Collider::try_trimesh(vertices, mesh.indices.clone())
                 .ok()
                 .map(|c| (c, None));
@@ -121,12 +133,9 @@ fn placed_collider(
             let (shape, center) = heightfield(field)?;
             let pose =
                 Transform::from_translation(offset + rotation * center).with_rotation(rotation);
-            return Some((shape, Some(pose)));
+            return pose.translation.is_finite().then_some((shape, Some(pose)));
         }
-        ResolvedShape::Rectangle { .. }
-        | ResolvedShape::Circle { .. }
-        | ResolvedShape::Capsule2d { .. }
-        | ResolvedShape::Polygon2d(_) => return None,
+        _ => return None, // Invalid dimensions or a 2D shape.
     };
     let collider = if moved {
         Collider::compound(vec![(offset, rotation, collider)])

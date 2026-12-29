@@ -12,7 +12,9 @@ struct FilmEffects {
 
 fn flame_frame(uv: vec2<f32>, frame: u32) -> vec3<f32> {
     let cell = vec2<f32>(f32(frame & 3u), f32((frame >> 2u) & 3u));
-    return textureSampleLevel(overlay_color, linear_clamp, (uv + cell) * 0.25, 0.0).rgb;
+    let inset = 2.0 / vec2<f32>(textureDimensions(overlay_color));
+    let local = clamp(uv, inset, 1.0 - inset);
+    return textureSampleLevel(overlay_color, linear_clamp, (local + cell) * 0.25, 0.0).rgb;
 }
 
 fn flame_distortion(uv: vec2<f32>, original: vec3<f32>) -> vec3<f32> {
@@ -66,6 +68,17 @@ fn vulture(uv: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(0.0, 0.9, 0.0) * (0.4 * effects.screen.x * vignette * noise * mask);
 }
 
+// Roll off the peak as one color to retain the hue of fire and neon.
+// Blend in the original channel curve to keep the white core of hot lights.
+fn film_shoulder(color: vec3<f32>) -> vec3<f32> {
+    let knee = 0.75;
+    let excess = max(color - knee, vec3<f32>(0.0));
+    let mapped = min(color, vec3<f32>(knee)) + 0.25 * (1.0 - exp(-4.0 * excess));
+    let peak = max(color.r, max(color.g, color.b));
+    let white = max(mapped.r, max(mapped.g, mapped.b));
+    return mix(mapped, color * (white / max(peak, 1e-6)), 0.4);
+}
+
 struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }
 @fragment fn apply(input: Input) -> @location(0) vec4<f32> {
     var source_uv = input.uv;
@@ -97,9 +110,8 @@ struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32
     } else if effects.screen.x < 0.0 {
         encoded = afterlife(source_uv, encoded);
     }
-    let restored = sqrt(fma(encoded * encoded, vec3<f32>(4.0), light));
-    let shoulder = fma(vec3<f32>(1.0) - exp2(fma(restored, vec3<f32>(-5.770780086517334), vec3<f32>(4.328084945678711))), vec3<f32>(0.25), vec3<f32>(0.75));
-    let h = select(restored, shoulder, restored > vec3<f32>(0.75));
+    let radiance = fma(encoded * encoded, vec3<f32>(4.0), light);
+    let h = film_shoulder(sqrt(max(radiance, vec3<f32>(0.0))));
     let blue = h.b * 31.0;
     let uv = vec2<f32>((floor(blue) * 32.0 + h.r * 31.0 + 0.5) / 1024.0, (h.g * 31.0 + 0.5) / 32.0);
     let a = textureSample(generated_lut, linear_clamp, uv).rgb;
@@ -108,6 +120,10 @@ struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32
     if effects.screen.x > 0. {
         result += vulture(input.uv);
     }
+    // Static interleaved gradient noise, one quantization step peak-to-peak.
+    // Dither before fades so blackout and flash frames remain exact.
+    let noise = fract(52.9829189 * fract(dot(input.position.xy, vec2<f32>(0.06711056, 0.00583715))));
+    result = saturate(result + (noise - 0.5) / 255.0);
     if effects.screen.w != 0.0 {
         let fade = select(0.0, 1.0, effects.screen.w > 0.0);
         result = mix(result, vec3<f32>(fade), abs(effects.screen.w));

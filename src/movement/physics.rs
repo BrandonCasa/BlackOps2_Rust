@@ -62,9 +62,6 @@ pub struct PhysicsTuning {
 pub struct MotionOutput {
     pub slide: MoveAndSlideOutput,
     pub step_adjustment: f32,
-    pub step_rise: Option<f32>,
-    pub step_normal: Option<Vec3>,
-    pub step_surface: Option<(Vec3, f32)>,
 }
 impl Default for PhysicsTuning {
     fn default() -> Self {
@@ -308,9 +305,6 @@ pub fn move_and_slide(
         },
     );
     let unstepped_height = result.position.y;
-    let mut step_rise = None;
-    let mut step_normal = None;
-    let mut step_surface = None;
     let travel = velocity.xz() * delta.as_secs_f32();
     let actual = result.position.xz() - start.xz();
     if motor.grounded && travel.length_squared() > 0.000001 {
@@ -326,7 +320,6 @@ pub fn move_and_slide(
                 |_| MoveAndSlideHitResponse::Accept,
             );
             let rise = (up.position.y - start.y).clamp(0., motor.step_height);
-            step_rise = Some(rise);
             if rise > config.skin_width {
                 let mut stepped = slide.move_and_slide(
                     motor.collider,
@@ -338,20 +331,15 @@ pub fn move_and_slide(
                     filter,
                     |_| MoveAndSlideHitResponse::Accept,
                 );
-                let down = query.cast_shape(
+                if let Some(hit) = query.cast_shape(
                     motor.collider,
                     stepped.position,
                     Quat::IDENTITY,
                     Dir3::NEG_Y,
                     &ShapeCastConfig::from_max_distance(rise + tuning.ground_probe),
                     filter,
-                );
-                step_normal = down.map(|hit| hit.normal1);
-                step_surface = down.and_then(|hit| {
+                ) && let Some((normal, height)) =
                     walkable_surface(slide, hit.entity, hit.point1, hit.normal1, filter, tuning)
-                });
-                if let Some(hit) = down
-                    && let Some((normal, height)) = step_surface
                     && height - motor.collider.aabb(start, Quat::IDENTITY, 0.).min.y
                         <= motor.step_height + config.skin_width
                     && (stepped.position.xz() - start.xz()).dot(travel)
@@ -381,9 +369,6 @@ pub fn move_and_slide(
     result.position = separate(result.position);
     MotionOutput {
         step_adjustment: result.position.y - unstepped_height,
-        step_rise,
-        step_normal,
-        step_surface,
         slide: result,
     }
 }

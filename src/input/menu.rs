@@ -1,4 +1,7 @@
-use super::{Action, Binding, ControlSettings, DlssMode, PressMode, settings::SettingsStore};
+use super::{
+    Action, Binding, ControlSettings, DlssMode, Setting, SettingsMenu::Pause,
+    settings::SettingsStore,
+};
 mod neural_rendering;
 use crate::{
     GameState,
@@ -97,20 +100,10 @@ enum Choice {
     Renderer,
     Dlss,
     Reconstruction,
-    Master,
-    Music,
-    Effects,
-    Dialogue,
-    Subtitles,
+    Adjust(Setting),
     Restart,
     MainMenu,
     Exit,
-    Sensitivity,
-    AdsSensitivity,
-    Invert,
-    AimMode,
-    CrouchMode,
-    SprintMode,
     Bind(Action),
     Previous,
     Next,
@@ -120,20 +113,30 @@ enum Choice {
 
 fn choices(menu: &ControlMenu) -> Vec<Choice> {
     use Choice::*;
+    use Setting::*;
     match menu.tab {
         None => return vec![Resume, Settings, Restart, MainMenu, Exit],
         Some(self::Tab::Graphics) => return vec![Renderer, Dlss, Reconstruction, Back],
-        Some(self::Tab::Audio) => return vec![Master, Music, Effects, Dialogue, Subtitles, Back],
+        Some(self::Tab::Audio) => {
+            return vec![
+                Adjust(Master),
+                Adjust(Music),
+                Adjust(Effects),
+                Adjust(Dialogue),
+                Adjust(Subtitles),
+                Back,
+            ];
+        }
         Some(self::Tab::Controls) => {}
     }
     let page = menu.page;
     let mut rows = vec![
-        Choice::Sensitivity,
-        Choice::AdsSensitivity,
-        Choice::Invert,
-        Choice::AimMode,
-        Choice::CrouchMode,
-        Choice::SprintMode,
+        Adjust(Sensitivity),
+        Adjust(AimSensitivity),
+        Adjust(Invert),
+        Adjust(Aim),
+        Adjust(Crouch),
+        Adjust(Sprint),
     ];
     rows.extend(
         Action::ALL
@@ -151,13 +154,6 @@ fn choices(menu: &ControlMenu) -> Vec<Choice> {
     rows.extend([Choice::Defaults, Choice::Back]);
     rows
 }
-fn mode(mode: PressMode) -> &'static str {
-    if mode == PressMode::Hold {
-        "Hold"
-    } else {
-        "Toggle"
-    }
-}
 fn label(choice: Choice) -> &'static str {
     match choice {
         Choice::Resume => "Resume game",
@@ -166,20 +162,20 @@ fn label(choice: Choice) -> &'static str {
         Choice::Renderer => "Ray tracing quality",
         Choice::Dlss => "DLSS mode",
         Choice::Reconstruction => "Ray Reconstruction",
-        Choice::Master => "Master volume",
-        Choice::Music => "Music volume",
-        Choice::Effects => "SFX volume",
-        Choice::Dialogue => "Voice volume",
-        Choice::Subtitles => "Subtitles",
+        Choice::Adjust(Setting::Master) => "Master volume",
+        Choice::Adjust(Setting::Music) => "Music volume",
+        Choice::Adjust(Setting::Effects) => "SFX volume",
+        Choice::Adjust(Setting::Dialogue) => "Voice volume",
+        Choice::Adjust(Setting::Subtitles) => "Subtitles",
         Choice::Restart => "Restart game",
         Choice::MainMenu => "Quit to menu",
         Choice::Exit => "Exit application",
-        Choice::Sensitivity => "Mouse sensitivity",
-        Choice::AdsSensitivity => "ADS mouse sensitivity",
-        Choice::Invert => "Invert vertical mouse",
-        Choice::AimMode => "Aim down sights",
-        Choice::CrouchMode => "Crouch",
-        Choice::SprintMode => "Sprint",
+        Choice::Adjust(Setting::Sensitivity) => "Mouse sensitivity",
+        Choice::Adjust(Setting::AimSensitivity) => "ADS mouse sensitivity",
+        Choice::Adjust(Setting::Invert) => "Invert vertical mouse",
+        Choice::Adjust(Setting::Aim) => "Aim down sights",
+        Choice::Adjust(Setting::Crouch) => "Crouch",
+        Choice::Adjust(Setting::Sprint) => "Sprint",
         Choice::Bind(action) => action.label(),
         Choice::Previous => "Previous bindings",
         Choice::Next => "Next bindings",
@@ -222,17 +218,7 @@ fn value(choice: Choice, settings: &ControlSettings, support: GraphicsSupport) -
             }
         }
         .into(),
-        Choice::Master => format!("{:.0}%", settings.audio.master * 100.),
-        Choice::Music => format!("{:.0}%", settings.audio.music * 100.),
-        Choice::Effects => format!("{:.0}%", settings.audio.effects * 100.),
-        Choice::Dialogue => format!("{:.0}%", settings.audio.dialogue * 100.),
-        Choice::Subtitles => toggle(settings.audio.subtitles).into(),
-        Choice::Sensitivity => format!("{:.1}x", settings.sensitivity),
-        Choice::AdsSensitivity => format!("{:.1}x", settings.ads_sensitivity),
-        Choice::Invert => toggle(settings.invert_mouse_y).into(),
-        Choice::AimMode => mode(settings.aim_mode).into(),
-        Choice::CrouchMode => mode(settings.crouch_mode).into(),
-        Choice::SprintMode => mode(settings.sprint_mode).into(),
+        Choice::Adjust(setting) => Pause.value(setting, settings),
         Choice::Bind(action) => settings.label(action),
         _ => return None,
     })
@@ -441,7 +427,6 @@ fn activate(
     settings: &mut ControlSettings,
     next: &mut NextState<GameState>,
     store: &mut SettingsStore,
-    audio: &mut crate::audio::AudioSettings,
 ) {
     match choice {
         Choice::Resume => next.set(GameState::Playing),
@@ -485,37 +470,7 @@ fn activate(
                 settings.graphics.ray_reconstruction = !settings.graphics.ray_reconstruction;
             }
         }
-        Choice::Master | Choice::Music | Choice::Effects | Choice::Dialogue => {
-            let value = match choice {
-                Choice::Master => &mut audio.master,
-                Choice::Music => &mut audio.music,
-                Choice::Effects => &mut audio.effects,
-                _ => &mut audio.dialogue,
-            };
-            *value = (*value + direction * 0.05).clamp(0., 1.);
-        }
-        Choice::Subtitles => audio.subtitles = !audio.subtitles,
-        Choice::Sensitivity => {
-            settings.sensitivity =
-                ((settings.sensitivity * 10.).round() + direction).clamp(1., 100.) / 10.
-        }
-        Choice::AdsSensitivity => {
-            settings.ads_sensitivity =
-                ((settings.ads_sensitivity * 10.).round() + direction).clamp(1., 100.) / 10.
-        }
-        Choice::Invert => settings.invert_mouse_y = !settings.invert_mouse_y,
-        Choice::AimMode | Choice::CrouchMode | Choice::SprintMode => {
-            let mode = match choice {
-                Choice::AimMode => &mut settings.aim_mode,
-                Choice::CrouchMode => &mut settings.crouch_mode,
-                _ => &mut settings.sprint_mode,
-            };
-            *mode = if *mode == PressMode::Hold {
-                PressMode::Toggle
-            } else {
-                PressMode::Hold
-            };
-        }
+        Choice::Adjust(setting) => Pause.adjust(setting, settings, direction),
         Choice::Bind(action) => {
             menu.capturing = Some(action);
             menu.notice.clear();
@@ -551,7 +506,6 @@ pub(crate) fn navigate(
     mut store: ResMut<SettingsStore>,
     rows: Query<(&MenuRow, Ref<Hovered>)>,
     mut frontend: MessageWriter<crate::frontend::FrontendAction>,
-    mut audio: ResMut<crate::audio::AudioSettings>,
     cheats: Option<Res<crate::cheats::Cheats>>,
     nr_panel: Query<&Hovered, With<neural_rendering::Panel>>,
     #[cfg(feature = "dev-tools")] validator: Option<Res<crate::validation::Controller>>,
@@ -583,66 +537,62 @@ pub(crate) fn navigate(
     if nr_panel.iter().any(Hovered::get) {
         return;
     }
-    let choices = choices(&menu);
-    if keys.just_pressed(KeyCode::ArrowUp) {
-        menu.selected = (menu.selected + choices.len() - 1) % choices.len();
-    }
-    if keys.just_pressed(KeyCode::ArrowDown) {
-        menu.selected = (menu.selected + 1) % choices.len();
-    }
-    let selected = menu.selected.min(choices.len() - 1);
-    if keys.just_pressed(KeyCode::Enter)
-        || keys.just_pressed(KeyCode::ArrowLeft)
-        || keys.just_pressed(KeyCode::ArrowRight)
-    {
-        let choice = choices[selected];
-        let adjust = matches!(
-            choice,
-            Choice::Sensitivity
-                | Choice::AdsSensitivity
-                | Choice::Renderer
-                | Choice::Dlss
-                | Choice::Reconstruction
-                | Choice::Invert
-                | Choice::AimMode
-                | Choice::CrouchMode
-                | Choice::SprintMode
-                | Choice::Master
-                | Choice::Music
-                | Choice::Effects
-                | Choice::Dialogue
-                | Choice::Subtitles
-        );
-        if keys.just_pressed(KeyCode::Enter) || adjust {
-            let direction = if keys.just_pressed(KeyCode::ArrowLeft) {
-                -1.
-            } else {
-                1.
-            };
-            activate(
+    if keys.any_just_pressed([
+        KeyCode::ArrowUp,
+        KeyCode::ArrowDown,
+        KeyCode::ArrowLeft,
+        KeyCode::ArrowRight,
+        KeyCode::Enter,
+    ]) {
+        let choices = choices(&menu);
+        if keys.just_pressed(KeyCode::ArrowUp) {
+            menu.selected = (menu.selected + choices.len() - 1) % choices.len();
+        }
+        if keys.just_pressed(KeyCode::ArrowDown) {
+            menu.selected = (menu.selected + 1) % choices.len();
+        }
+        let selected = menu.selected.min(choices.len() - 1);
+        if keys.just_pressed(KeyCode::Enter)
+            || keys.just_pressed(KeyCode::ArrowLeft)
+            || keys.just_pressed(KeyCode::ArrowRight)
+        {
+            let choice = choices[selected];
+            let adjust = matches!(
                 choice,
-                direction,
-                &mut menu,
-                &mut settings,
-                &mut next,
-                &mut store,
-                &mut audio,
+                Choice::Adjust(_) | Choice::Renderer | Choice::Dlss | Choice::Reconstruction
             );
+            if keys.just_pressed(KeyCode::Enter) || adjust {
+                let direction = if keys.just_pressed(KeyCode::ArrowLeft) {
+                    -1.
+                } else {
+                    1.
+                };
+                activate(
+                    choice,
+                    direction,
+                    &mut menu,
+                    &mut settings,
+                    &mut next,
+                    &mut store,
+                );
+            }
         }
     }
     if mouse.just_pressed(MouseButton::Right)
         && let Some((row, _)) = rows.iter().find(|(_, hovered)| hovered.0)
         && matches!(
             row.choice,
-            Choice::Sensitivity
-                | Choice::AdsSensitivity
-                | Choice::Renderer
+            Choice::Renderer
                 | Choice::Dlss
                 | Choice::Reconstruction
-                | Choice::Master
-                | Choice::Music
-                | Choice::Effects
-                | Choice::Dialogue
+                | Choice::Adjust(
+                    Setting::Sensitivity
+                        | Setting::AimSensitivity
+                        | Setting::Master
+                        | Setting::Music
+                        | Setting::Effects
+                        | Setting::Dialogue
+                )
         )
     {
         activate(
@@ -652,7 +602,6 @@ pub(crate) fn navigate(
             &mut settings,
             &mut next,
             &mut store,
-            &mut audio,
         );
     }
     for (row, hovered) in &rows {
@@ -661,15 +610,7 @@ pub(crate) fn navigate(
         }
     }
     if let Some(choice) = pointer_choice {
-        activate(
-            choice,
-            1.,
-            &mut menu,
-            &mut settings,
-            &mut next,
-            &mut store,
-            &mut audio,
-        );
+        activate(choice, 1., &mut menu, &mut settings, &mut next, &mut store);
     }
     if let Some(action) = menu.pending_action.take() {
         frontend.write(action);
@@ -702,6 +643,12 @@ fn capture(
     mut wheel: MessageReader<MouseWheel>,
 ) {
     menu.handled_input = false;
+    let Some(action) = menu.capturing.filter(|_| **state == GameState::Paused) else {
+        keys.clear();
+        mouse.clear();
+        wheel.clear();
+        return;
+    };
     let key = keys
         .read()
         .find(|e| {
@@ -725,12 +672,6 @@ fn capture(
     keys.clear();
     mouse.clear();
     wheel.clear();
-    if **state != GameState::Paused {
-        return;
-    }
-    let Some(action) = menu.capturing else {
-        return;
-    };
     menu.handled_input = key.is_some() || button.is_some() || scroll.is_some();
     if let Some(key) = key {
         // A rejected binding must not trigger its shortcut in Update.
@@ -864,13 +805,11 @@ fn labels(
 
 #[test]
 fn right_click_turns_down_only_the_hovered_volume() {
-    use crate::audio::AudioSettings;
     let mut app = App::new();
     let (settings, store) = SettingsStore::load(None);
     app.insert_resource(settings)
         .insert_resource(store)
         .init_resource::<NextState<GameState>>()
-        .init_resource::<AudioSettings>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<ButtonInput<MouseButton>>()
         .insert_resource(ControlMenu {
@@ -882,7 +821,7 @@ fn right_click_turns_down_only_the_hovered_volume() {
     app.world_mut().spawn((
         MenuRow {
             index: 2,
-            choice: Choice::Effects,
+            choice: Choice::Adjust(Setting::Effects),
         },
         Hovered(true),
     ));
@@ -890,7 +829,7 @@ fn right_click_turns_down_only_the_hovered_volume() {
         .resource_mut::<ButtonInput<MouseButton>>()
         .press(MouseButton::Right);
     app.update();
-    let audio = app.world().resource::<AudioSettings>();
+    let audio = &app.world().resource::<ControlSettings>().audio;
     assert_eq!(audio.effects, 0.95);
     assert_eq!(audio.master, 1.);
 }

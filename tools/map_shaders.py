@@ -5,10 +5,12 @@ import re
 from pathlib import Path
 
 import dxbc_to_wesl as dxbc
+from dxbc_to_wesl import registers
 from export_fx_shaders import disassemble
 
 
 RENDERING = Path(__file__).resolve().parents[1] / "src/rendering"
+CODE_IMAGES = {"lightmapSamplerSecondary", "resolvedPostSun"}
 
 
 def source(module, symbol):
@@ -23,6 +25,8 @@ def common_source():
     # Keep the exported shaders self-contained. Standalone and editor use
     # different Bevy asset sources, while these uniform contracts are identical.
     gbuffer = (RENDERING / "native_gbuffer.wesl").read_text(encoding="utf-8")
+    gbuffer = gbuffer.replace("import package::rendering::native_brdf::direct_specular;",
+                              source("native_brdf", "direct_specular"))
     projector = "import package::rendering::native_projector::{native_projector, projected_light};"
     if projector in gbuffer:
         gbuffer = gbuffer.replace(projector, (RENDERING / "native_projector.wesl").read_text(encoding="utf-8"))
@@ -48,22 +52,11 @@ def name_hash(name):
 
 
 def named(entries, name):
-    choices = [e for e in entries if e.get("name", "").lower() == name.lower() or e.get("nameHash") == name_hash(name)]
+    key, hashed = name.lower(), name_hash(name)
+    choices = [e for e in entries if (e.get("name") or "").lower() == key or e.get("nameHash") == hashed]
     if len(choices) != 1:
         raise ValueError(f"Expected one {name} binding, found {len(choices)}")
     return choices[0]
-
-
-def registers(asm):
-    buffers = dict(re.findall(r"^//\s+([\w$]+)\s+cbuffer\s+\w+\s+\w+\s+cb(\d+)", asm, re.M))
-    for group, body in re.findall(r"// cbuffer ([\w$]+)\n(.*?)(?=// \})", asm, re.S):
-        if group not in buffers:
-            continue
-        for name, offset, size, tail in re.findall(
-            r"//\s+float\d?\s+(\w+);\s*// Offset:\s*(\d+) Size:\s*(\d+)(.*)", body
-        ):
-            if "unused" not in tail:
-                yield name, int(buffers[group]), int(offset) // 4, int(size) // 4
 
 
 class MapPort(dxbc.Port):
@@ -78,13 +71,16 @@ class MapPort(dxbc.Port):
             27: scene + ".fog_consts", 28: scene + ".fog_consts2",
             29: scene + ".sun_fog_dir", 30: scene + ".sun_fog_color",
             31: scene + ".sun_fog", 56: "scene.lighting_lookup_scale",
-            58: "frame.z_near", 95: "scene.target_size",
+            58: "frame.z_near",
+            117: f"vec4<f32>({scene}.camera_origin, 0.0)",
             **{i: f"{scene}.view_projection_rows[{i-36}]" for i in range(36, 40)},
             **{i: f"vec4<f32>({', '.join('1.0' if j == i - 144 else '0.0' for j in range(4))})"
                for i in range(144, 147)},
             **{i: f"vec4<f32>({', '.join('1.0' if j == i - 114 else '0.0' for j in range(4))})"
                for i in range(114, 117)},
         }
+        if model:
+            self.code_constants[95] = "scene.target_size"
         self.dynamic = {
             (1, 8 + i): f"draw.inverse_transpose[{i}]" for i in range(3)
         }
@@ -102,6 +98,13 @@ class MapPort(dxbc.Port):
         bindings = dict(re.findall(r"\b(\w+)\s*=\s*material\.(\w+);", technique))
         self.occlusion_amount = None
         for name, buffer, component, width in registers(self.text):
+            if buffer == 0 and name == "materialColor":
+                # No material debug tint. Alpha zero keeps the authored color.
+                self.code_constants[component // 4] = "vec4<f32>(0.0)"
+            if buffer == 0 and name == "cloudLayerControl0":
+                # Plaza's bar lights interpolate between two authored emission
+                # levels. With no cloud-layer script override, keep the base.
+                self.code_constants[component // 4] = "vec4<f32>(0.0)"
             if buffer not in (1, 2):
                 continue
             key = buffer, component // 4
@@ -124,6 +127,44 @@ class MapPort(dxbc.Port):
         self.primary_fog = None
         self.primary_visibility = None
         self.directional_uv = None
+
+    def water_controls(self):
+        # Ocean vertex programs reuse postFxControl0..6 for four Gerstner
+        # components. MP r_waterWave defaults use unit wavelengths/speeds,
+        # zero angles, phases, amplitudes and steepness. The authored normal
+        # and foam layers continue to scroll independently via gameTime.
+        self.code_constants.update({
+            **{i: "vec4<f32>(6.28318531, 0.0, 1.0, 0.0)" for i in range(120, 124)},
+            124: f"vec4<f32>({self.scene}.game_time.w * 6.28318531)",
+            125: "vec4<f32>(0.0)",
+            126: "vec4<f32>(0.0)",
+        })
+
+    def spillway_edges(self):
+        """Keep Hydro's animated spillway on the world pass with hard intersections."""
+        from itertools import chain
+
+        # The separate effect-depth group is bound only on model draws. The
+        # spillway computes (soft opacity, 1 - opacity) before applying its
+        # distance fade. Start at full opacity and retain that fade and foam.
+        lines = [line.strip() for line in self.body.splitlines()
+                 if line.strip() and not line.strip().startswith(("dcl_", "//"))]
+        prefix = lines[:10]
+        if ([line.split()[0] for line in prefix] != [
+                "div", "sample", "max", "div", "add", "max", "div", "min", "mul_sat", "add"]
+                or not prefix[-1].startswith("add r0.y, -r0.x, ")
+                or self.resources.get("t1", (None,))[0] != "floatZSampler"
+                or "t1.xyzw" not in prefix[1] or "cb0[58]" not in prefix[3]):
+            raise ValueError("Unexpected spillway depth calculation")
+        del self.resources["t1"]
+        # Hydro's script can override the distortion and two flow offsets via
+        # bloomScale and motionblurDirectionAndMagnitude. No override is set
+        # for the initial state, so both offsets start at the texture origin.
+        self.dynamic[2, 5] = self.dynamic[2, 6] = "vec4<f32>(0.0)"
+        for _ in range(sum(line.count("l(") for line in prefix)):
+            next(self.immediates)
+        self.immediates = chain([(0x3f800000, 0, 0, 0)], self.immediates)
+        self.body = "\n".join(["mov r0.xy, l(1.0, 0.0, 0.0, 0.0)", *lines[10:]])
 
     def trace_inputs(self, dest):
         """Track the source pixel shader's linear diffuse, mapped normal and emitted light."""
@@ -165,12 +206,12 @@ class MapPort(dxbc.Port):
         # A reflection is N * (-2 * dot(I,N)) + I. Read N before the destination
         # overwrites it. Nonreflective directional lighting instead normalizes N
         # immediately before computing its response to the lightmap.
-        if self.has_probe and opcode == "mad" and mask == "xyz" and (
+        if self.has_probe and opcode == "mad" and mask in ("xyz", "xyw", "xzw", "yzw") and (
             re.fullmatch(r"r\d+\.[xyzw]{4}", args[0])
             and re.fullmatch(r"-r\d+\.([xyzw])\1\1\1", args[1])
             and re.fullmatch(r"r\d+\.[xyzw]{4}", args[2])
         ):
-            self.lines.append(f"    surface_normal = ({self.operand(args[0])}).xyz;")
+            self.lines.append(f"    surface_normal = ({self.operand(args[0])}).{mask};")
             self.captured.add("normal")
         if not self.has_probe and self.has_normal and opcode == "mul" and previous_rsq in args:
             self.captured.add("normal")
@@ -200,27 +241,7 @@ class MapPort(dxbc.Port):
             index, component, mask = spring.groups()
             phase = f"f32(bitcast<u32>(r{index}.{component})) * 0.3926990817"
             return f"sin(vec4<f32>({self.scene}.game_time.w + {phase}) + vec4<f32>(0.0, 1.57079633, 0.0, 3.14159265)).{mask}"
-        match = re.fullmatch(r"(-?)(\|?)(?:cb(\d+)\[(\d+)\]|v(\d+))(?:\.([xyzw]+))?(\|?)", arg)
-        if not match:
-            return super().operand(arg, integer)
-        neg, absolute, buffer, index, slot, swizzle, _ = match.groups()
-        if buffer:
-            if buffer == "0":
-                value = self.code_constants[int(index)]
-            else:
-                value = self.dynamic[int(buffer), int(index)]
-        elif self.stage == "vs":
-            semantic, number, _, _ = self.inputs[int(slot)]
-            value = self.fields[semantic, number]
-        else:
-            value = "input.position" if int(slot) == self.input_builtin else "input.v" + slot
-        if swizzle:
-            value = f"({value}).{swizzle.ljust(4, swizzle[-1])}"
-        if integer:
-            value = f"bitcast<vec4<i32>>({value})"
-        if absolute:
-            value = f"abs({value})"
-        return f"-({value})" if neg else value
+        return super().operand(arg, integer)
 
     def write(self, dest, expression):
         # Only authored 2D material reads use the renderer's mip-scale override.
@@ -229,8 +250,7 @@ class MapPort(dxbc.Port):
             expression = expression.replace("textureSample(", f"sample_material({self.scene}.texture_mip_scale, ", 1)
         if "textureSampleLevel(reflection_probe," in expression:
             level = expression.rsplit(", ", 1)[1][:-1]
-            self.lines.append(f"    capture_gloss(1.0 - ({level}) * 0.25);")
-        before = self.temp
+            expression = expression.rsplit(", ", 1)[0] + f", probe_mip(surface_normal, {level}))"
         guide = None
         opcode, args = self.instruction
         if self.stage == "vs":
@@ -250,25 +270,31 @@ class MapPort(dxbc.Port):
             if opcode == "mad" and "0.666667" in args[2] and "0.333333" in args[2]:
                 self.directional_uv = dest.split(".")[0] + ".zwzz"
             self.previous_square = args[0] if opcode == "mul" and args[0] == args[1] else None
-        super().write(dest, expression)
-        if sample and args[0] == self.directional_uv and args[1] == "t13.xyzw":
-            self.lines.append(f"    capture_primary_visibility(instruction_{before}.a);")
+        visibility = sample and args[0] == self.directional_uv and args[1] == "t13.xyzw"
+        occlusion = sample and sample[1] == self.occlusion_texture
+        diffuse = sample and sample[1] == self.albedo_texture and "diffuse" not in self.captured
+        value = super().write(dest, expression, capture=guide or visibility or occlusion or diffuse)
+        if visibility:
+            self.lines.append(f"    capture_primary_visibility({value}.a);")
             self.captured.add("visibility")
-        if sample and sample[1] == self.occlusion_texture:
+        if occlusion:
             # The lit omni and spot passes use red for the specular lobe.
             # Green is the independent reflection probe occlusion.
-            self.lines.append(f"    capture_specular_occlusion(instruction_{before}.r);")
+            self.lines.append(f"    capture_specular_occlusion({value}.r);")
         if guide and guide[0] == "reflectance":
-            self.lines.append(f"    capture_reflectance(instruction_{before}.{guide[1]});")
+            self.lines.append(f"    capture_reflectance({value}.{guide[1]});")
         elif guide:
-            self.lines.append(f"    {guide[0]} = instruction_{before}.{guide[1]};")
-        elif sample and sample[1] == self.albedo_texture and "diffuse" not in self.captured:
-            self.lines.append(f"    surface_diffuse = instruction_{before}.rgb * instruction_{before}.rgb;")
+            self.lines.append(f"    {guide[0]} = {value}.{guide[1]};")
+        elif diffuse:
+            self.lines.append(f"    surface_diffuse = {value}.rgb * {value}.rgb;")
 
 
 def vertex_fields(vs, family):
     model = vs.model
     layers = family.split("_")[2:] if family.startswith("lit_sm_") else []
+    # Some lightmapped MP families omit "sm" but still consume blended UVs.
+    if not layers and family.startswith("lit_") and any(x[:2] == ("TEXCOORD", 3) for x in vs.inputs.values()):
+        layers = family.split("_")[1:]
     extra = layers[1:]
     # The first normal uses the primary tangent frame, regardless of layer order.
     transforms = max(0, sum("n" in layer for layer in layers) - 1)
@@ -284,6 +310,10 @@ def vertex_fields(vs, family):
         ("NORMAL", 0): "input.normal",
         ("TEXCOORD", 2): "input.tangent",
     }
+    if family == "wpc_cod7wetblend_7q54z448":
+        # Mirage's fountain binds its tangent frame through two texcoords.
+        vs.fields["TEXCOORD", 2] = "input.normal"
+        vs.fields["TEXCOORD", 3] = "input.tangent"
     if vertex_lit:
         fields.append((5, "light", 4))
         vs.fields["TEXCOORD", 1] = "input.light"
@@ -314,13 +344,16 @@ def texture_bindings(ps, technique, layout):
     for register, (name, dimension) in ps.resources.items():
         if not register.startswith("t"):
             continue
-        assignment = re.search(r"\b" + re.escape(name) + r"\s*=\s*material\.(\w+);", technique)
+        assignment = re.search(r"\b" + re.escape(name) + r"\s*=\s*(?:material\.|sampler\.(?=resolvedPostSun;))(\w+);",
+                               technique)
         slot = assignment[1] if assignment else name
         slots.append((slot, register, name, dimension))
     # Binding zero also supplies the albedo for ray hits in the hybrid renderer.
     priority = ["colorMap", "Diffuse_Map", "ColorMap", "diffuse_map", "Diffuse", "Emissive_Map", "Layer1Map"]
-    slots.sort(key=lambda row: (priority.index(row[0]) if row[0] in priority else len(priority),
-                                row[3] == "cube"))
+    # Group 2 has planar images followed by at most one cube, supplied by
+    # either the material or the scene's reflection probe.
+    slots.sort(key=lambda row: (row[3] == "cube",
+                                priority.index(row[0]) if row[0] in priority else len(priority)))
     for slot, register, name, dimension in slots:
         if slot == "modelLightingSampler":
             layout["lighting"] = True
@@ -331,13 +364,21 @@ def texture_bindings(ps, technique, layout):
             header += "@group(3) @binding(0) var<uniform> frame: NativeFxFrame;\n"
         else:
             group, binding = 2, len(textures) * 2
+            if layout["probe"] or layout.get("material_cube"):
+                raise ValueError("Only one final cube is supported in a map material")
+            if dimension == "3d":
+                raise ValueError(f"Unsupported volume texture in map material: {slot}")
             if slot == "reflectionProbeSampler":
+                if dimension != "cube":
+                    raise ValueError("Reflection probes require a cube texture")
                 layout["probe"] = True
                 variable = "reflection_probe"
             else:
+                if dimension == "cube":
+                    layout["material_cube"] = True
                 variable = f"image_{len(textures)}"
                 textures.append(slot)
-                if slot != "lightmapSamplerSecondary":
+                if dimension == "2d" and slot not in CODE_IMAGES:
                     ps.material_images.add(variable)
                     if "specular" in slot.lower():
                         ps.specular_textures.add(variable)
@@ -355,12 +396,28 @@ def texture_bindings(ps, technique, layout):
                 ps.sampler_vars[sr] = variable + "_sampler"
     if layout["depth"] and layout["lighting"]:
         raise ValueError("Depth and atlas must not share a bind group")
+    # NativeWorldScene has no screen dimensions. Soft particles and water
+    # bind the FX frame. Refraction without depth reads the resolved image.
+    if not ps.model:
+        if layout["depth"]:
+            ps.code_constants[95] = "frame.render_target_size"
+        elif "resolvedPostSun" in textures and "cb0[95]" in ps.body:
+            image = textures.index("resolvedPostSun")
+            ps.lines.append(f"    let size = vec2<f32>(textureDimensions(image_{image}));")
+            ps.lines.append("    let target_size = vec4<f32>(size, vec2<f32>(1.0) / size);")
+            ps.code_constants[95] = "target_size"
     return header, textures
 
 
 def module(family, records, technique, model, header):
     constants = {}
     vs, ps = (MapPort(stage, records[stage], technique, model, constants) for stage in ("vs", "ps"))
+    if "_cod7water" in family or family.startswith("wpc_sw4_3d_water_simple_"):
+        vs.water_controls()
+    if family == "wpc_sw4_3d_water_simple_e199ww6q" and not model:
+        # No scripted lift or radial displacement is active on the base map.
+        vs.code_constants.update({i: "vec4<f32>(0.0)" for i in range(127, 131)})
+        ps.spillway_edges()
     fields, layout = vertex_fields(vs, family)
     layout.update(probe=False, lighting=False, depth=False)
     textures_header, textures = texture_bindings(ps, technique, layout)
@@ -391,6 +448,14 @@ def module(family, records, technique, model, header):
         raise ValueError("Material exceeds native binding capacity")
     varyings = [i for i in vs.outputs if i != vs.output_builtin and f"input.v{i}" in pixel]
     primary = "unlit" not in family and (vs.primary_visibility is not None or "lightmapSamplerSecondary" in textures)
+    # Pools and canals read the first two baked rows and compute fog per pixel.
+    # They never sample the third (directional visibility) row for a primary pass.
+    water = family.startswith((
+        "wpc_cod7water_", "wpc_cod7debrisflow_", "wpc_cod7watershore_", "wpc_cod7waterflowreflect_",
+        "wpc_cod7wetblend_7q54z448",
+    ))
+    if water and ps.directional_uv is None and vs.primary_fog is None:
+        primary = False
     if ps.specular_textures and "reflectance" not in ps.captured:
         raise ValueError(f"Missing linear specular color in {family}")
     if primary and not (vs.primary_fog and "position" in vs.captured):
@@ -404,8 +469,12 @@ def module(family, records, technique, model, header):
         header += "    @location(13) primary: vec4<f32>,\n"
         if model:
             header += "    @location(14) visibility: f32,\n"
-    header += """    @location(12) geometric_normal: vec3<f32>,
-}
+    # The translated pixel program supplies its own normal when present.
+    # Only the remaining techniques need an extra vertex transform and varying.
+    geometric = "normal" not in ps.captured
+    if geometric:
+        header += "    @location(12) geometric_normal: vec3<f32>,\n"
+    header += """}
 @vertex fn vertex(input: SourceVertex) -> SourceVaryings {
 """
     vert += f"\n    var result: SourceVaryings;\n    result.position = o{vs.output_builtin};\n"
@@ -415,16 +484,21 @@ def module(family, records, technique, model, header):
         vert += f"    result.primary = vec4<f32>(primary_vertex, {vs.primary_fog});\n"
         if model:
             vert += f"    result.visibility = {vs.primary_visibility};\n"
-    vert += """    let decoded = select(2.0 * input.normal.xyz, 2.0 * input.normal.xyz - vec3<f32>(2.0),
+    if geometric:
+        vert += """    let decoded = select(2.0 * input.normal.xyz, 2.0 * input.normal.xyz - vec3<f32>(2.0),
         input.normal.xyz >= vec3<f32>(0.5));
     result.geometric_normal = vec3<f32>(dot(decoded, object.world_rows[0].xyz),
         dot(decoded, object.world_rows[1].xyz), dot(decoded, object.world_rows[2].xyz));
-    return result;
+"""
+    vert += """    return result;
 }
 @fragment fn fragment(input: SourceVaryings) -> NativeOutput {
     var surface_diffuse = vec3<f32>(0.0);
-    var surface_normal = normalize(input.geometric_normal);
 """
+    if geometric:
+        vert += "    let surface_normal = input.geometric_normal;\n"
+    else:
+        vert += "    var surface_normal: vec3<f32>;\n"
     pixel += """
     if material.alpha_test.x == 1.0 && !(o0.a > 0.0) { discard; }
     if material.alpha_test.x == 128.0 && o0.a < 0.501960813999176 { discard; }
@@ -445,37 +519,67 @@ def module(family, records, technique, model, header):
 
 def validate(material, program):
     for slot in program["textures"]:
-        if slot != "lightmapSamplerSecondary":
+        if slot not in CODE_IMAGES:
             named(material["textures"], slot)
     for group in program["constants"]:
         for constant in group:
             named(material["constants"], constant["name"])
-            if not 1 <= constant["width"] <= 4 - constant["offset"]:
+            offset, width = constant["offset"], constant["width"]
+            if type(offset) is not int or type(width) is not int or offset < 0 or not 1 <= width <= 4 - offset:
                 raise ValueError(f"Invalid constant {constant}")
+
+
+def native_families():
+    """Techsets selected directly by the native binder bypass map translation."""
+    files = [RENDERING / "material.rs", *(RENDERING / "material").glob("*.rs")]
+    families = {"mc_skycubemaphdr_1f117w7u"}
+    for path in files:
+        source = path.read_text(encoding="utf-8").partition("#[cfg(test)]")[0]
+        families.update(re.findall(r'"((?:mc|mlv|wpc|wc|lit)_[a-zA-Z0-9_]+)"', source))
+    return families
 
 
 def materials(assets):
     world = json.loads((assets / "world.json").read_bytes())
     names = {surface["materialFile"] for surface in world["surfaces"]}
-    catalog = json.loads((assets / "fx_catalog.json").read_bytes())
-    names.update(
-        "materials/" + visual["decal_materials"][1].lstrip(",") + ".json"
-        for effect in catalog["effects"].values()
-        for element in effect["elements"] if element["type"] == 11
-        for visual in element["visuals"] if visual and visual.get("decal_materials")
-    )
     models = set()
+    multiplayer = world.get("baseName", "").startswith("mp_")
+    if multiplayer:
+        models.update(surface["materialFile"] for entry in world["modelGeometry"].values()
+                      for lod in entry["lods"] for surface in lod["surfaces"])
+    else:
+        catalog = json.loads((assets / "fx_catalog.json").read_bytes())
+        names.update(
+            "materials/" + visual["decal_materials"][1].lstrip(",") + ".json"
+            for effect in catalog["effects"].values()
+            for element in effect["elements"] if element["type"] == 11
+            for visual in element["visuals"] if visual and visual.get("decal_materials")
+        )
     for path in sorted((assets / "model_export").rglob("*.native_model")):
         model = json.loads(path.read_bytes())
         models.update(surface["materialFile"] for lod in model["lods"] for surface in lod["surfaces"])
-    binder = (RENDERING / "material.rs").read_text(encoding="utf-8")
+    native = native_families()
     for model, files in ((False, names), (True, models)):
         for name in sorted(files):
             material = json.loads((assets / name).read_bytes())
             family = material["techniqueSet"]
-            if family == "mc_skycubemaphdr_1f117w7u" or f'"{family}"' in binder:
+            if multiplayer and material.get("cameraRegion") == "none":
+                continue
+            if family in native:
                 continue
             yield family, name, model, material
+
+
+def technique_name(family, techset, slot):
+    # Encore's pond lit pass requires a second projected view and a float-Z
+    # input that the world pipeline cannot bind. The same techset supplies
+    # a standalone control-map pass using the shallow and deep water colors.
+    if family.startswith("wpc_cod7waterflowreflect_") and slot == "lit":
+        slot = "unlit"
+    match = re.search(r'"' + slot + r'":\s*(?:"[^"\n]+":\s*)*(\w+);', techset)
+    if not match:
+        raise ValueError(f"Missing {slot} technique for {family}")
+    return match[1]
 
 
 def export(assets, oat, reports, zones):
@@ -501,10 +605,8 @@ def export(assets, oat, reports, zones):
                 raise ValueError(f"Invalid shader family {family}")
             techset = find("techsets", family + ".techset").read_text()
             slot = "emissive" if material["cameraRegion"].startswith("emissive") else "lit"
-            match = re.search(r'"' + slot + r'":\s*(?:"[^"\n]+":\s*)*(\w+);', techset)
-            if not match:
-                raise ValueError(f"Missing {slot} technique for {family}")
-            technique = find("techniques", match[1] + ".tech").read_text()
+            selected = technique_name(family, techset, slot)
+            technique = find("techniques", selected + ".tech").read_text()
             records = {}
             for stage, shader in re.findall(r'(vertex|pixel)Shader\s+4.0\s+"([^"]+)"', technique):
                 prefix = "vs" if stage == "vertex" else "ps"
@@ -524,7 +626,7 @@ def export(assets, oat, reports, zones):
                 temporary.write_text(wesl, encoding="utf-8")
                 temporary.replace(module_path)
             programs[family] = program
-            coverage[family] = dict(model=model, technique=match[1], materials=[])
+            coverage[family] = dict(model=model, technique=selected, materials=[])
         try:
             validate(material, programs[family])
         except ValueError as error:
@@ -545,6 +647,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("assets", "oat", "reports"):
         parser.add_argument("--" + arg, type=Path, required=True)
+    parser.add_argument("--multiplayer", help="Multiplayer map zone")
     args = parser.parse_args()
-    zones = json.loads((args.assets / "fx_catalog.json").read_bytes())["zones"]
+    if args.multiplayer:
+        from mp_maps import SHARED
+        zones = [*SHARED, args.multiplayer]
+    else:
+        zones = json.loads((args.assets / "fx_catalog.json").read_bytes())["zones"]
     print(export(args.assets, args.oat, args.reports, zones))

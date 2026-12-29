@@ -1,10 +1,5 @@
-use crate::{
-    GameState,
-    assets::GameDefinition,
-    gameplay::{GameStep, Session},
-    player::Player,
-};
-use avian3d::prelude::*;
+use super::triggers::{AmbientRoom, ListenerContacts, SoundSensor, scan_listener};
+use crate::{GameState, assets::GameDefinition, gameplay::Session, player::Player};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -24,7 +19,7 @@ const BASE_SUN_INTENSITY: f32 = 8.;
 const SUN_STEP: f32 = 0.05;
 const SUN_COLOR_SECONDS: f32 = 10.;
 
-#[derive(Resource, Serialize)]
+#[derive(Resource)]
 pub struct Weather {
     #[cfg(feature = "dev-tools")]
     pub(crate) selection: Option<(u32, WeatherKind)>,
@@ -36,11 +31,8 @@ pub struct Weather {
     pub last_snow: u32,
     pub last_rain: u32,
     pub overrides: BTreeMap<u32, WeatherKind>,
-    pub transitions: Vec<serde_json::Value>,
     pub ambient_room: String,
-    pub ambient_alias: String,
-    pub precipitation_bursts: u64,
-    pub strikes: u64,
+    ambient_alias: &'static str,
     sun_color: Vec3,
     sun_intensity: f32,
     delay: f32,
@@ -58,7 +50,6 @@ pub struct Weather {
     flash_elapsed: f32,
     flash_clock: f32,
     strike_position: Vec3,
-    #[serde(skip)]
     audio: Option<Entity>,
 }
 impl Weather {
@@ -151,11 +142,7 @@ impl Weather {
     }
 
     fn random(&mut self) -> u32 {
-        self.client_seed = self
-            .client_seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1);
-        (self.client_seed >> 32) as u32
+        crate::gameplay::random::next(&mut self.client_seed)
     }
 }
 impl Default for Weather {
@@ -171,11 +158,8 @@ impl Default for Weather {
             last_snow: 0,
             last_rain: 0,
             overrides: BTreeMap::new(),
-            transitions: Vec::new(),
             ambient_room: String::new(),
-            ambient_alias: String::new(),
-            precipitation_bursts: 0,
-            strikes: 0,
+            ambient_alias: "",
             sun_color: CLEAR_SUN_COLOR,
             sun_intensity: BASE_SUN_INTENSITY,
             delay: 0.,
@@ -200,14 +184,13 @@ impl Default for Weather {
 pub(crate) fn reset(world: &mut World) {
     let mut weather = Weather::default();
     let mut session = world.resource_mut::<Session>();
-    weather.overrides.insert(
-        if session.random() % 2 == 0 { 2 } else { 3 },
-        WeatherKind::Snow,
-    );
+    weather
+        .overrides
+        .insert(if session.one_in(2) { 2 } else { 3 }, WeatherKind::Snow);
     for round in 4..=8 {
         weather.overrides.insert(
             round,
-            if session.random() % 2 == 0 {
+            if session.one_in(2) {
                 WeatherKind::Clear
             } else {
                 WeatherKind::Rain
@@ -225,7 +208,7 @@ impl Plugin for WeatherPlugin {
             FixedUpdate,
             (round_weather, tick)
                 .chain()
-                .after(GameStep::Rounds)
+                .after(scan_listener)
                 .run_if(in_state(GameState::Playing)),
         );
     }
@@ -274,26 +257,14 @@ fn round_weather(
             _ => {}
         }
         weather.delay = 2.;
-        if weather.transitions.len() >= 128 {
-            weather.transitions.remove(0);
-        }
-        let intensity = weather.intensity;
-        weather
-            .transitions
-            .push(serde_json::json!({"round":event.round,"kind":kind,"intensity":intensity}));
     }
 }
 
-fn ambience(
-    package: Option<&super::triggers::TriggerDefinition>,
-    weather: WeatherKind,
-) -> (&str, &'static str) {
+fn ambience(package: Option<&AmbientRoom>, weather: WeatherKind) -> (&str, &'static str) {
     let room = package
-        .and_then(|p| p.source.get("script_ambientroom"))
-        .map_or("tomb_outdoor", String::as_str);
-    let indoor = package
-        .and_then(|p| p.source.get("script_noteworthy"))
-        .is_some_and(|tag| tag == "indoor");
+        .and_then(|p| p.name.as_deref())
+        .unwrap_or("tomb_outdoor");
+    let indoor = package.is_some_and(|p| p.indoor);
     let alias = match room {
         "tomb_cave" => "amb_cave_wind_2d",
         "tomb_spiral_staircase_bot" => "amb_spiral_rm_air_2d",
@@ -313,8 +284,7 @@ fn ambience(
 
 #[test]
 fn tunnels_and_overhangs_use_the_authored_weather_mix() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     for (room, alias) in [
         ("tomb_tunnel", "amb_weather_2d_rain_indoor"),
         ("tomb_overhang", "amb_weather_2d_rain_indoor"),
@@ -326,7 +296,14 @@ fn tunnels_and_overhangs_use_the_authored_weather_mix() {
                 .get("script_ambientroom")
                 .is_some_and(|r| r == room)
         });
-        assert_eq!(ambience(package, WeatherKind::Rain), (room, alias));
+        let package = package.and_then(SoundSensor::from_trigger);
+        assert_eq!(
+            ambience(
+                package.as_ref().and_then(SoundSensor::room),
+                WeatherKind::Rain
+            ),
+            (room, alias)
+        );
     }
     assert_eq!(
         ambience(None, WeatherKind::Snow).1,
@@ -339,12 +316,12 @@ pub(crate) fn tick(
     time: Res<Time<Fixed>>,
     game: Res<GameDefinition>,
     mut weather: ResMut<Weather>,
-    players: Query<(Entity, &Player, &Transform, &Collider)>,
-    spatial: SpatialQuery,
-    triggers: Query<&super::triggers::MapTrigger>,
+    players: Query<(Entity, &Player, &Transform)>,
+    contacts: Res<ListenerContacts>,
+    sensors: Query<&SoundSensor>,
     exists: Query<()>,
 ) {
-    let Ok((player_entity, player, pose, collider)) = players.single() else {
+    let Ok((player_entity, player, pose)) = players.single() else {
         return;
     };
     let dt = time.delta_secs();
@@ -361,51 +338,29 @@ pub(crate) fn tick(
         if let Some(entity) = weather.audio.take() {
             crate::audio::fade_out(&mut commands, entity, 0.5);
         }
-        weather.ambient_alias.clear();
+        weather.ambient_alias = "";
     }
-    let package = spatial
-        .shape_intersections(
-            collider,
-            pose.translation,
-            pose.rotation,
-            &SpatialQueryFilter::from_mask(super::triggers::TRIGGER_LAYER),
-        )
-        .into_iter()
-        .filter_map(|e| triggers.get(e).ok())
-        .filter_map(|t| game.environment.triggers.iter().find(|d| d.id == t.0))
-        .filter(|d| {
-            d.source
-                .get("targetname")
-                .is_some_and(|n| n == "ambient_package")
-        })
-        .min_by_key(|d| {
-            d.source
-                .get("script_ambientpriority")
-                .and_then(|n| n.parse::<u32>().ok())
-                .unwrap_or(99)
-        });
+    let package = contacts.rooms(&sensors).min_by_key(|room| room.priority);
     let (room, suffix) = ambience(package, weather.presented);
-    room.clone_into(&mut weather.ambient_room);
+    if weather.ambient_room != room {
+        room.clone_into(&mut weather.ambient_room);
+    }
     if weather.audio.is_some_and(|e| !exists.contains(e)) {
         weather.audio = None;
-        weather.ambient_alias.clear();
+        weather.ambient_alias = "";
     }
     if weather.audio_delay == 0. && suffix != weather.ambient_alias {
         if let Some(entity) = weather.audio.take() {
             crate::audio::fade_out(&mut commands, entity, 0.5);
         }
-        suffix.clone_into(&mut weather.ambient_alias);
+        weather.ambient_alias = suffix;
         if game.audio.aliases.contains_key(suffix) {
-            let entity = crate::audio::emit_loop(
+            let entity = crate::audio::fade_in_loop(
                 &mut commands,
                 suffix,
                 crate::audio::SoundSource::attached(player_entity),
+                0.5,
             );
-            commands.entity(entity).insert(crate::audio::SoundFade {
-                remaining: 0.5,
-                duration: 0.5,
-                out: false,
-            });
             weather.audio = Some(entity);
         }
     }
@@ -434,7 +389,6 @@ pub(crate) fn tick(
                     "amb_thunder_clap_zm",
                     weather.strike_position,
                 );
-                weather.strikes += 1;
                 weather.flashes_left = 3 + weather.random() % 2;
                 weather.lightning_clock = 0.2 + (weather.random() % 1000) as f32 * 0.0001 + 0.1;
             } else {
@@ -468,7 +422,6 @@ pub(crate) fn tick(
         WeatherKind::Rain => (0.35 / weather.presented_intensity.max(1) as f32).max(0.15),
         _ => 0.5 / weather.presented_intensity.max(1) as f32,
     };
-    weather.precipitation_bursts += 1;
     crate::native_fx::emit(
         &mut commands,
         if weather.presented == WeatherKind::Rain {
@@ -484,4 +437,20 @@ fn sound(commands: &mut Commands, game: &GameDefinition, alias: &str, position: 
     if game.audio.aliases.contains_key(alias) {
         crate::audio::emit(commands, alias, crate::audio::SoundSource::World(position));
     }
+}
+
+#[test]
+fn changing_rain_intensity_preserves_lightning_until_the_weather_clears() {
+    let mut weather = Weather::default();
+    weather.puzzle_precipitation(WeatherKind::Rain, 1);
+    weather.start_flash(0.3, 32.);
+    weather.advance_sun(SUN_STEP);
+    let bright = weather.sun_diffuse();
+    assert!(bright.z > BASE_SUN_INTENSITY && bright.z < 32.);
+    weather.puzzle_precipitation(WeatherKind::Rain, 4);
+    assert_eq!(weather.sun_diffuse(), bright);
+    weather.puzzle_precipitation(WeatherKind::Clear, 0);
+    assert_eq!(weather.sun_diffuse().z, BASE_SUN_INTENSITY);
+    weather.advance_sun(SUN_STEP);
+    assert_eq!(weather.sun_diffuse().z, BASE_SUN_INTENSITY);
 }

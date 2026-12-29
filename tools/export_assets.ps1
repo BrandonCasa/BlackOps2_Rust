@@ -29,8 +29,15 @@ $definitions = [ordered]@{
     tranzit = @{ Zone = 'zm_transit'; Bank = 'classic_transit' }
 }
 $requested = @($Map -split ',' | ForEach-Object { $_.ToLowerInvariant().Replace(' ', '') -replace '^transit$', 'tranzit' })
+$multiplayer = @()
+if ($requested -match '^(multiplayer$|mp(?:_|$))') {
+    $catalog = Get-Content -Raw -LiteralPath "$checkout/gameplay/multiplayer/maps.json" | ConvertFrom-Json
+    $multiplayer = @($catalog | Where-Object { $_.id -in $requested -or 'mp' -in $requested -or 'multiplayer' -in $requested })
+}
 foreach ($key in $requested) {
-    if (!$definitions.Contains($key) -and $key -ne 'all') { throw "Unknown map '$key'. Choose origins, tranzit, dierise, buried or all." }
+    if (!$definitions.Contains($key) -and $key -notin 'all', 'mp', 'multiplayer' -and $key -notin $multiplayer.id) {
+        throw "Unknown map '$key'. Choose a Zombies map, all, mp or an installed multiplayer zone such as mp_raid."
+    }
 }
 $selected = @($definitions.Keys | Where-Object { $_ -in $requested -or 'all' -in $requested })
 if ($GameplayOnly) {
@@ -41,7 +48,8 @@ if ($GameplayOnly) {
         & "$tools/python-3.13.9/tools/python.exe" -E -s -u "$PSScriptRoot/map_gameplay.py" --map $key --assets $assets
         if ($LASTEXITCODE -ne 0) { throw "Gameplay refresh failed for $key." }
     }
-    return
+    if (!$multiplayer) { return }
+    $selected = @()
 }
 
 if (!$GameDir) {
@@ -50,8 +58,28 @@ if (!$GameDir) {
 }
 
 $shared = 'code_post_gfx_zm', 'common_zm', 'patch_zm'
-$required = @($shared | ForEach-Object { "zone/all/$_.ff" })
-$required += 'zone/all/base.ipak', 'zone/all/zm.ipak', 'zone/all/patch_zm.ipak'
+$required = @()
+if (!$GameplayOnly) { $required += 'zone/all/base.ipak' }
+if ($selected) {
+    $required += @($shared | ForEach-Object { "zone/all/$_.ff" })
+    $required += 'zone/all/zm.ipak', 'zone/all/patch_zm.ipak'
+}
+if ($multiplayer) {
+    $mpShared = 'code_post_gfx_mp', 'common_mp', 'common_patch_mp', 'patch_mp'
+    $required += @($mpShared | ForEach-Object { "zone/all/$_.ff" })
+    if (!$GameplayOnly) {
+        $required += 'zone/all/ui_mp.ff', 'zone/all/patch_ui_mp.ff', 'zone/all/mp.ipak', 'zone/all/patch_mp.ipak'
+        if ('mp_carrier' -notin $multiplayer.id) { $required += 'zone/all/mp_carrier.ff' }
+        $required += 'zone/english/en_code_post_gfx_mp.ff', 'zone/english/en_common_mp.ff',
+            'zone/english/en_patch_mp.ff', 'zone/english/en_ui_mp.ff', 'zone/english/en_patch_ui_mp.ff'
+    }
+    foreach ($entry in $multiplayer) {
+        $required += "zone/all/$($entry.id).ff"
+        if (!$GameplayOnly -and $null -ne $entry.dlc) {
+            $required += "zone/all/dlc$($entry.dlc)_load_mp.ff", "zone/all/dlc$($entry.dlc).ipak"
+        }
+    }
+}
 foreach ($key in $selected) {
     $def = $definitions[$key]
     $name = $def.Zone
@@ -70,7 +98,7 @@ foreach ($key in $selected) {
 }
 $missing = $required | Where-Object { !(Test-Path -LiteralPath (Join-Path $GameDir $_) -PathType Leaf) }
 if ($missing) {
-    throw "Point -GameDir at the English BO2 Zombies installation with the selected maps. Missing under ${GameDir}: $($missing -join ', ')"
+    throw "Point -GameDir at the English BO2 installation with the selected maps. Missing under ${GameDir}: $($missing -join ', ')"
 }
 $steam = (Resolve-Path -LiteralPath $GameDir).Path
 $zone = Join-Path $steam 'zone/all'
@@ -109,11 +137,6 @@ function Invoke-Exporter($Name, [string[]]$Arguments) {
 }
 
 Write-Host 'Setting up local export tools'
-Install-Archive 'mpv-0.42.0.zip' 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip' `
-    'C7D4FF6A67DD33659F71D81EFA56335FEA2213C7522FD67235F3ABF0D9EA1DBD' "$tools/mpv" 'mpv.exe'
-Install-Archive 'oat-v0.33.0.zip' 'https://github.com/Laupetin/OpenAssetTools/releases/download/v0.33.0/oat-windows.zip' `
-    '4BF366CEC03558A4B0F20BC8F197A51F4B9DAD0AA3EDC52B0E40FEF2DD95A4F5' "$tools/oat" 'Unlinker.exe'
-$unlinker = Join-Path $tools 'oat/Unlinker.exe'
 $revision = '088dac3bdee0e6e653871f877ad8ee4326d314a4'
 $external = Join-Path $tools "open-fastfile-$revision"
 Install-Archive "open-fastfile-$revision.zip" "https://github.com/eithan1231/open-fastfile/archive/$revision.zip" `
@@ -127,6 +150,17 @@ if (!(Test-Path -LiteralPath $dependencies)) {
     if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed.' }
     New-Item -ItemType File -Path $dependencies | Out-Null
 }
+if ($GameplayOnly) {
+    $arguments = @('--tool', $external, '--zone', $zone, '--assets', "$runtime/levels", '--reports', $reports, '--maps')
+    Invoke-Exporter mp_dedicated ($arguments + $multiplayer.id)
+    Write-Host "Verified $($multiplayer.Count) multiplayer server levels. See $reports/mp_dedicated.log"
+    return
+}
+Install-Archive 'mpv-0.42.0.zip' 'https://github.com/mpv-player/mpv/releases/download/v0.42.0/mpv-v0.42.0-x86_64-w64-mingw32-full.zip' `
+    'C7D4FF6A67DD33659F71D81EFA56335FEA2213C7522FD67235F3ABF0D9EA1DBD' "$tools/mpv" 'mpv.exe'
+Install-Archive 'oat-v0.33.0.zip' 'https://github.com/Laupetin/OpenAssetTools/releases/download/v0.33.0/oat-windows.zip' `
+    '4BF366CEC03558A4B0F20BC8F197A51F4B9DAD0AA3EDC52B0E40FEF2DD95A4F5' "$tools/oat" 'Unlinker.exe'
+$unlinker = Join-Path $tools 'oat/Unlinker.exe'
 $node = Join-Path $tools 'node-v22.21.1-win-x64'
 Install-Archive 'node-v22.21.1.zip' 'https://nodejs.org/dist/v22.21.1/node-v22.21.1-win-x64.zip' `
     '3C624E9FBE07E3217552EC52A0F84E2BDC2E6FFA7348F3FDFB9FBF8F42E23FCF' $tools 'node-v22.21.1-win-x64/node.exe'
@@ -245,6 +279,47 @@ foreach ($key in $selected) {
     } finally {
         $env:PATH = $oldPath
         if (Test-Path -LiteralPath $stage) {
+            $resolved = (Resolve-Path -LiteralPath $stage).Path
+            if ((Split-Path $resolved -Parent) -ne $extracted) { throw "Unexpected staging path $resolved" }
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
+    }
+}
+
+if ($multiplayer) {
+    $reports = Join-Path $reportRoot 'multiplayer'
+    New-Item -ItemType Directory -Path $reports -Force | Out-Null
+    Invoke-Exporter mp_ui @('--tool', $external, '--game-dir', $steam, '--output', "$library/multiplayer/ui")
+    Invoke-Exporter mp_arsenal @('--game', $steam, '--tools', $tools, '--target', $target)
+    $zones = @($mpShared)
+    foreach ($entry in $multiplayer) {
+        $name = $entry.id
+        $reports = Join-Path $reportRoot $name
+        $runtime = Join-Path $library "levels/$name"
+        $stage = Join-Path $extracted ([IO.Path]::GetRandomFileName())
+        $assets = Join-Path $stage 'assets'
+        New-Item -ItemType Directory -Path $reports,$assets -Force | Out-Null
+        try {
+            Write-Host "Exporting $($entry.name) ($name)"
+            if (!$SkipOat) {
+                $files = @($zones + $name | ForEach-Object { Join-Path $zone "$_.ff" })
+                $log = Join-Path $reports 'oat-techsets.log'
+                & $unlinker --no-color --load "$zone/code_post_gfx_mp.ff" --include-assets techset --output-folder "$oat/?zone?" --search-path $zone @files *> $log
+                if ($LASTEXITCODE -ne 0 -or !(Select-String -LiteralPath $log -Pattern 'Finished with .* 0 errors') -or
+                    (Select-String -LiteralPath $log -Pattern '^ERROR:')) { throw "Multiplayer shader extraction failed. See $log" }
+                $zones = @()
+            }
+            Invoke-Exporter export_world_inputs @($assets, $external, "$zone/$name.ff", $reports)
+            Invoke-Exporter map_shaders @('--assets', $assets, '--oat', $oat, '--reports', $reports, '--multiplayer', $name)
+            Invoke-Exporter verify_mp_map @('--assets', $assets, '--reports', $reports, '--map', $name)
+            if (Test-Path -LiteralPath $runtime) {
+                Get-ChildItem -LiteralPath $assets | Copy-Item -Destination $runtime -Recurse -Force
+            } else {
+                New-Item -ItemType Directory -Path (Split-Path $runtime -Parent) -Force | Out-Null
+                Move-Item -LiteralPath $assets -Destination $runtime
+            }
+            Write-Host "Verified $name in $runtime. See $reports/asset-coverage.json"
+        } finally {
             $resolved = (Resolve-Path -LiteralPath $stage).Path
             if ((Split-Path $resolved -Parent) -ne $extracted) { throw "Unexpected staging path $resolved" }
             Remove-Item -LiteralPath $resolved -Recurse -Force

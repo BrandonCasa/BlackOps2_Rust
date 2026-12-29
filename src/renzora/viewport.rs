@@ -115,6 +115,13 @@ fn level_changed(
     } else if let (Some(project), Some((root, _))) = (project, current) {
         let asset_root = project.path.clone();
         if has_export(&asset_root) {
+            let map = match crate::maps::MapId::try_at(&asset_root) {
+                Ok(map) => map,
+                Err(reason) => {
+                    error_once!("Cannot preview Origins map: {reason}");
+                    return;
+                }
+            };
             // Alpha8 mirrors the default scene camera's lens onto its viewport
             // cameras. Let its projection controller own aspect and navigation.
             for (camera, lens) in &cameras {
@@ -131,7 +138,7 @@ fn level_changed(
             }
             commands.entity(root).insert(PreviewOwner);
             info!("Origins editor loading {}", asset_root.display());
-            commands.insert_resource(crate::maps::MapId::at(&asset_root));
+            commands.insert_resource(map);
             commands.insert_resource(LaunchOptions { asset_root });
         }
     }

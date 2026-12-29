@@ -1,5 +1,8 @@
-import package::rendering::native_gbuffer::{NativeOutput, native_output, capture_diffuse, capture_gloss};
-import package::rendering::native_world::sample_material;
+import package::rendering::native_world::{unit_direction, sample_material, surface_probe};
+import package::rendering::native_gbuffer::{
+    NativeOutput, native_output, capture_diffuse, guide_roughness,
+};
+import package::rendering::native_brdf::direct_specular;
 import package::rendering::native_model::{NativeModelScene, NativeModelObject, NativeModelVertexInput};
 import package::rendering::native_scripted_model::{
     NativeModelScriptedScene, native_lit_view, native_scripted_model_vertex_lighting,
@@ -99,11 +102,11 @@ fn tile_surface(input: Varyings) -> TileSurface {
     let weight1 = fma(-macro_sample.g, macro_sample.g, 1.0) * material.heights_ao.x;
     let slope = fma(vec2<f32>(material.heights_ao.y), macro_slope,
         fma(vec2<f32>(weight1), slope1, slope2 * (weight * material.heights_ao.w)));
-    let geometric = input.normal * inverseSqrt(dot(input.normal, input.normal));
+    let geometric = unit_direction(input.normal);
     let bitangent = native_scripted_bitangent(geometric, input.tangent_sign);
     let displaced = fma(vec3<f32>(slope.y), bitangent,
         fma(vec3<f32>(slope.x), input.tangent_sign.xyz, geometric));
-    let normal = displaced * inverseSqrt(dot(displaced, displaced));
+    let normal = unit_direction(displaced);
     let color1 = sample_material(scene.world.texture_mip_scale, micro_color1, micro_color1_sampler, input.micro_uv.xy).rgb;
     let color2 = sample_material(scene.world.texture_mip_scale, micro_color2, micro_color2_sampler, input.micro_uv.zw).rgb;
     let colored = fma(vec3<f32>(weight), color2 - color1, color1) * input.color.rgb;
@@ -123,32 +126,16 @@ fn tile_specular(input: Varyings, surface: TileSurface, lighting: NativeModelScr
     let sample2 = sample_material(scene.world.texture_mip_scale, micro_specular2, micro_specular2_sampler, input.micro_uv.zw);
     let specular = fma(vec4<f32>(surface.layer_weight), sample2 - sample1, sample1);
     let gloss = specular.r;
-    capture_gloss(gloss);
-    let reflectance = specular.gba * specular.gba;
-    let eye = input.eye_fog.xyz * inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz));
-    let reflected = fma(surface.normal, vec3<f32>(-2.0 * dot(eye, surface.normal)), eye);
-    let probe_sample = textureSampleLevel(probe, probe_sampler, reflected, fma(gloss, -4.0, 4.0));
-    let radiance = probe_sample.rgb * (1.0 / (probe_sample.a + 0.000001));
-    let coefficients = fma(vec4<f32>(gloss), vec4<f32>(1.0416667461395264, 0.4749999940395355, 0.018229199573397636, 0.25),
-        vec4<f32>(0.0, 0.0, -0.015625, 0.75));
-    let grazing = exp2(-9.28 * clamp(dot(surface.normal, -eye), 0.0, 1.0));
-    let fresnel = fma(coefficients.x, min(grazing, coefficients.y), coefficients.z);
-    let response = clamp(fma(reflectance, vec3<f32>(coefficients.w - fresnel), vec3<f32>(fresnel)), vec3<f32>(0.0), vec3<f32>(1.0));
-    let environment = (surface.ao * material.reflection.x) * (radiance * response);
-    let half_unnormalized = fma(-input.eye_fog.xyz,
-        vec3<f32>(inverseSqrt(dot(input.eye_fog.xyz, input.eye_fog.xyz))), lighting.sun_position.xyz);
-    let half_vector = half_unnormalized * inverseSqrt(dot(half_unnormalized, half_unnormalized));
-    let ndoth = clamp(dot(surface.normal, half_vector), 0.0, 1.0);
-    let hdotl = clamp(dot(half_vector, lighting.sun_position.xyz), 0.0, 1.0);
-    let exponent = exp2(gloss * 13.0);
-    let lobe = exp2(log2(ndoth) * exponent) * fma(exponent, 0.125, 0.25);
-    let sun_fresnel = fma(fma(-specular.gba, specular.gba, vec3<f32>(1.0)), vec3<f32>(exp2(-10.0 * hdotl)), reflectance);
-    let gloss_factor = clamp(gloss + 0.545, 0.0, 1.0);
-    let denominator = fma(hdotl * hdotl, gloss_factor, -gloss_factor) + 1.01;
-    let ndotl = clamp(dot(lighting.sun_position.xyz, surface.normal), 0.0, 1.0);
-    let direct = ((sun_fresnel * (lobe * (ndotl / denominator))) * surface.ao)
-        * (input.grid_coords_and_vis.w * lighting.sun_diffuse.rgb);
-    return fma(environment, input.reflection_correction, direct);
+    let f0 = specular.gba * specular.gba;
+    let reflected = surface_probe(input.eye_fog.xyz, surface.normal, gloss, f0, probe, probe_sampler);
+    var light = reflected * (input.reflection_correction * material.reflection.x);
+    @if(!HYBRID && !TRACED_MATERIAL) {
+        let v = -unit_direction(input.eye_fog.xyz);
+        let l = lighting.sun_position.xyz;
+        let sun = lighting.sun_diffuse.rgb * (input.grid_coords_and_vis.w * saturate(dot(surface.normal, l)));
+        light += sun * direct_specular(surface.normal, v, l, guide_roughness, f0);
+    }
+    return surface.ao * light;
 }
 fn shade_diffuse(input: Varyings) -> vec4<f32> {
     let surface = tile_surface(input);
@@ -164,17 +151,7 @@ fn shade_specular(input: Varyings) -> vec4<f32> {
     let fogged = fma(vec3<f32>(input.eye_fog.w), lit - input.fog_color, input.fog_color);
     return vec4<f32>(sqrt(fogged * scene.world.hdr_control0.x), 1.0);
 }
-fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
 @fragment
 fn fragment_diffuse(input: Varyings) -> NativeOutput { return native_output(shade_diffuse(input)); }
 @fragment
-fn fragment_diffuse_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_diffuse(input)); }
-@fragment
 fn fragment_specular(input: Varyings) -> NativeOutput { return native_output(shade_specular(input)); }
-@fragment
-fn fragment_specular_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_specular(input)); }

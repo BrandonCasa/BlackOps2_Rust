@@ -91,39 +91,35 @@ fn generators(
         let Some(site) = sites.sites.get(&visual.id) else {
             continue;
         };
-        let Some(profile) = game
-            .content
-            .generators
-            .iter()
-            .find(|profile| profile.id == visual.id)
-        else {
+        let Some(profile) = game.content.generator(&visual.id) else {
             continue;
         };
-        if fx.state != Some(site.state) && site.state == GeneratorState::Capturing {
-            if let Some(scene) = crate::assets::native_scene(&game, "p6_zm_tm_zone_capture_hole") {
-                for (index, spot) in profile.emergence.iter().enumerate() {
-                    if existing.iter().any(|hole| {
-                        hole.generator == visual.id && hole.index == index && hole.closing.is_none()
-                    }) {
-                        continue;
-                    }
-                    commands.spawn((
-                        SessionEntity,
-                        Hole {
-                            generator: visual.id.clone(),
-                            index,
-                            origin: None,
-                            effects: Vec::new(),
-                            sound: None,
-                            closing: None,
-                            delay: 0.,
-                        },
-                        WorldAssetRoot(server.load(scene.clone())),
-                        Transform::from_translation(Vec3::from_array(spot.position))
-                            .with_rotation(Quat::from_rotation_y(spot.yaw)),
-                        Visibility::Inherited,
-                    ));
+        if fx.state != Some(site.state)
+            && site.state == GeneratorState::Capturing
+            && let Some(scene) = crate::assets::native_scene(&game, "p6_zm_tm_zone_capture_hole")
+        {
+            for (index, spot) in profile.emergence.iter().enumerate() {
+                if existing.iter().any(|hole| {
+                    hole.generator == visual.id && hole.index == index && hole.closing.is_none()
+                }) {
+                    continue;
                 }
+                commands.spawn((
+                    SessionEntity,
+                    Hole {
+                        generator: visual.id.clone(),
+                        index,
+                        origin: None,
+                        effects: Vec::new(),
+                        sound: None,
+                        closing: None,
+                        delay: 0.,
+                    },
+                    WorldAssetRoot(server.load(scene.clone())),
+                    Transform::from_translation(Vec3::from_array(spot.position))
+                        .with_rotation(Quat::from_rotation_y(spot.yaw)),
+                    Visibility::Inherited,
+                ));
             }
         }
         let active = matches!(
@@ -186,20 +182,16 @@ fn generators(
                 fx.light_clock = 9.;
             }
         }
-        if fx.state != Some(site.state) && site.state == GeneratorState::Active {
-            if let Some(placement) = game
-                .content
-                .placements
-                .iter()
-                .find(|placement| placement.id == profile.placement)
-            {
-                crate::native_fx::emit(
-                    &mut commands,
-                    "maps/zombie_tomb/fx_tomb_capture_complete",
-                    Transform::from_translation(Vec3::from_array(placement.position))
-                        .with_rotation(Quat::from_rotation_y(placement.yaw)),
-                );
-            }
+        if fx.state != Some(site.state)
+            && site.state == GeneratorState::Active
+            && let Some(placement) = game.content.placement(&profile.placement)
+        {
+            crate::native_fx::emit(
+                &mut commands,
+                "maps/zombie_tomb/fx_tomb_capture_complete",
+                Transform::from_translation(Vec3::from_array(placement.position))
+                    .with_rotation(Quat::from_rotation_y(placement.yaw)),
+            );
         }
         fx.phase = site.pump_clip;
         fx.state = Some(site.state);
@@ -219,7 +211,7 @@ fn holes(
             .is_some_and(|site| site.state == GeneratorState::Capturing);
         if !active && hole.closing.is_none() {
             hole.closing = Some(0.);
-            hole.delay = 0.5 + session.random() as f32 / u32::MAX as f32 * 1.5;
+            hole.delay = 0.5 + session.fraction() * 1.5;
         }
         if let Some(previous) = hole.closing {
             let elapsed = previous + time.delta_secs();
@@ -307,12 +299,7 @@ fn actors(
         let Ok(mut fx) = effects.get_mut(entity) else {
             continue;
         };
-        let Some(profile) = game
-            .content
-            .enemies
-            .iter()
-            .find(|profile| profile.id == zombie.definition)
-        else {
+        let Some(profile) = game.content.enemy(&zombie.definition) else {
             continue;
         };
         let random = |index: u64, count: usize| {

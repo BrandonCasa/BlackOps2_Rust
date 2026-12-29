@@ -1,5 +1,6 @@
 use super::super::{
     native::{NativeUnlitProgram, NativeWorldMaterial, PreparedNativeMaterial},
+    native_map::MapMaterial,
     native_model::{NativeModelMaterial, PreparedModelMaterial, SourceCharacterProgram},
     native_water::{NativeWaterMaterial, PreparedWaterMaterial},
 };
@@ -48,11 +49,27 @@ impl Emission {
 }
 
 impl HitTexture {
-    pub(crate) fn world(source: &NativeWorldMaterial) -> Self {
+    fn map(material: &MapMaterial) -> Option<Self> {
+        // Probe cubes and the resolved scene are not 2D material albedo.
+        if material.layout.textures <= u8::from(material.layout.material_cube)
+            || material.resolved_slot == Some(0)
+        {
+            return None;
+        }
+        Some(Self {
+            color: material.textures.first()?.0.id(),
+            emission: None,
+        })
+    }
+
+    pub(crate) fn world(source: &NativeWorldMaterial) -> Option<Self> {
         use NativeWorldMaterial::*;
-        let color = source.images().next().expect("world base color").id();
+        if let Map(material) = source {
+            return Self::map(material);
+        }
+        let color = source.images().next()?.id();
         let emission = match source {
-            Ember { ember_map, .. } => Some(Emission::new(ember_map.id(), 6.0, false)),
+            Ember { ember_map, .. } => Some(Emission::new(ember_map.0.id(), 6.0, false)),
             Lava { .. } => Some(Emission::new(color, 1.0, false)),
             Unlit {
                 program: NativeUnlitProgram::Add,
@@ -65,26 +82,27 @@ impl HitTexture {
             )),
             _ => None,
         };
-        Self { color, emission }
+        Some(Self { color, emission })
     }
 
     pub(crate) fn model(source: &NativeModelMaterial) -> Option<Self> {
         use NativeModelMaterial::*;
         // Character, Phong and scripted models bind normals at slot zero.
         let color = match source {
+            Map(material) => return Self::map(material),
             SourceCharacter { base, .. }
             | PhongEmissive { base, .. }
             | Flicker { base, .. }
             | ClanTag { base, .. }
             | ClothReveal { base, .. }
             | Cloth { base, .. }
-            | TransparentPhong { base, .. } => base.color_map.id(),
+            | TransparentPhong { base, .. } => base.color_map.0.id(),
             Cornea { mask, .. } => mask.0.id(),
             Effect { textures, .. } => textures.first()?.0.id(),
             TileBlend { textures, .. } => textures[4].0.id(),
             Staff3Layer { textures, .. }
             | Crystal3Layer { textures, .. }
-            | Camo3Layer { textures, .. } => textures.layer1_map.id(),
+            | Camo3Layer { textures, .. } => textures.layers[0].0.id(),
             _ => source.images().next()?.id(),
         };
         let emission = match source {
@@ -92,12 +110,16 @@ impl HitTexture {
                 glow_map,
                 constants,
                 ..
-            } => Some(Emission::new(glow_map.id(), constants.controls.z, true)),
+            } => Some(Emission::new(glow_map.0.id(), constants.controls.z, true)),
             Flicker {
                 emissive_map,
                 constants,
                 ..
-            } => Some(Emission::new(emissive_map.id(), constants.controls.x, true)),
+            } => Some(Emission::new(
+                emissive_map.0.id(),
+                constants.controls.x,
+                true,
+            )),
             SourceCharacter {
                 emission: Some((map, _)),
                 program,
@@ -179,7 +201,8 @@ pub(in crate::rendering) struct HitMaterials {
     tiles: Tiles,
     records: Vec<[[u8; 4]; 4]>,
     slots: Vec<Option<(MaterialKey, Option<HitTexture>)>>,
-    ready_rigid: Option<(u32, usize)>,
+    ready_rigid: Option<u32>,
+    ready_animated: Option<u64>,
 }
 
 const TILE_SIZE: u32 = 64;
@@ -282,6 +305,121 @@ fn init(device: Res<RenderDevice>, mut commands: Commands) {
     commands.insert_resource(Integrator { pipeline, layout });
 }
 
+impl HitMaterials {
+    // A ready material can deliberately have no planar texture. A missing
+    // material or image stays pending until the render asset becomes ready.
+    fn refresh(
+        &mut self,
+        scene: &RayScene,
+        mut resolve: impl FnMut(MaterialKey) -> Option<(Option<HitTexture>, u8)>,
+        mut upload: impl FnMut(HitTexture, Upload),
+    ) -> Option<usize> {
+        let count = scene.materials.len();
+        // Keep polling incomplete material loads, including late texture arrivals.
+        let first = if self.ready_rigid == Some(scene.rigid_revision) {
+            if self.ready_animated == scene.animated_revision {
+                return None;
+            }
+            scene.rigid_material_count
+        } else {
+            0
+        };
+        let mut changed = count > self.slots.len();
+        for (index, slot) in self.slots.iter_mut().enumerate().skip(first) {
+            if let Some((key, texture)) = *slot
+                && scene.materials.get(index) != Some(&key)
+            {
+                if let Some(texture) = texture {
+                    self.tiles.release(TileKey::Color(texture.color));
+                    if let Some(glow) = texture.emission {
+                        self.tiles.release(TileKey::Emission(glow));
+                    }
+                }
+                *slot = None;
+                self.records[index] = [[0; 4]; 4];
+                changed = true;
+            }
+        }
+        self.records.resize(count, [[0; 4]; 4]);
+        self.slots.resize(count, None);
+        self.ready_rigid = Some(scene.rigid_revision);
+        self.ready_animated = scene.animated_revision;
+        let mut defer = |index| {
+            if index < scene.rigid_material_count {
+                self.ready_rigid = None;
+            } else {
+                self.ready_animated = None;
+            }
+        };
+        for (index, (&key, slot)) in scene
+            .materials
+            .iter()
+            .zip(&mut self.slots)
+            .enumerate()
+            .skip(first)
+        {
+            if slot.is_some() {
+                continue;
+            }
+            let (texture, cutoff) = match resolve(key) {
+                Some((None, _)) => {
+                    let water = matches!(key, MaterialKey::Water(_));
+                    self.records[index] = [0, 0, 0, u32::from(water)].map(u32::to_le_bytes);
+                    changed = true;
+                    *slot = Some((key, None));
+                    continue;
+                }
+                Some((Some(texture), cutoff)) => (texture, cutoff),
+                _ => {
+                    defer(index);
+                    continue;
+                }
+            };
+            let Some((tile, color)) = self.tiles.reserve(TileKey::Color(texture.color)) else {
+                defer(index);
+                continue;
+            };
+            let emission = texture
+                .emission
+                .and_then(|e| self.tiles.reserve(TileKey::Emission(e)));
+            let (emission_tile, glow) =
+                emission.map_or((1, false), |(index, upload)| (index + 2, upload));
+            let color_origin = tile_origin(tile);
+            self.records[index] = [
+                color_origin.x,
+                color_origin.y,
+                emission_tile,
+                u32::from(cutoff),
+            ]
+            .map(u32::to_le_bytes);
+            changed = true;
+            if color || glow {
+                upload(
+                    texture,
+                    Upload {
+                        emission_tile,
+                        color_origin,
+                        write_color: color as u32,
+                        write_emission: glow as u32,
+                        mask_alpha: texture.emission.is_some_and(|e| e.mask_alpha) as u32,
+                        scale: texture
+                            .emission
+                            .map_or(0.0, |e| f32::from_bits(e.scale_bits)),
+                    },
+                );
+            }
+            *slot = Some((
+                key,
+                Some(HitTexture {
+                    color: texture.color,
+                    emission: texture.emission.filter(|_| emission.is_some()),
+                }),
+            ));
+        }
+        changed.then_some(first)
+    }
+}
+
 fn update(
     scene: Res<RayScene>,
     mut table: ResMut<HitMaterials>,
@@ -299,14 +437,33 @@ fn update(
     let table = &mut *table;
     let count = scene.materials.len();
     if count == 0 || scene.tlas.is_none() {
-        table.buffer = None;
-        table.atlas = None;
-        table.tiles = default();
-        table.slots.clear();
-        table.records.clear();
-        table.ready_rigid = None;
+        if table.buffer.is_some() {
+            *table = default();
+        }
         return;
     }
+    uniforms.clear();
+    dispatches.clear();
+    let Some(first) = table.refresh(
+        &scene,
+        |key| {
+            let (texture, cutoff) = match key {
+                MaterialKey::World(id, cutoff) => world.get(id).map(|m| (m.hit_texture, cutoff)),
+                MaterialKey::Model(id, cutoff) => models.get(id).map(|m| (m.hit_texture, cutoff)),
+                MaterialKey::Water(id) => water.get(id).map(|_| (None, 0)),
+            }?;
+            if let Some(texture) = texture {
+                images.get(texture.color)?;
+                if let Some(e) = texture.emission {
+                    images.get(e.map)?;
+                }
+            }
+            Some((texture, cutoff))
+        },
+        |texture, upload| dispatches.push((texture, uniforms.push(&upload))),
+    ) else {
+        return;
+    };
     let bytes = count as u64 * RECORD_SIZE;
     let recreate = table
         .buffer
@@ -324,107 +481,8 @@ fn update(
             }),
         );
     }
-    let mut changed = recreate || count > table.slots.len();
-    uniforms.clear();
-    dispatches.clear();
-    let revision = (scene.rigid_revision, scene.rigid_material_count);
-    let first = if table.ready_rigid == Some(revision) {
-        scene.rigid_material_count
-    } else {
-        0
-    };
-    for (index, slot) in table.slots.iter_mut().enumerate().skip(first) {
-        if let Some((key, texture)) = *slot
-            && scene.materials.get(index) != Some(&key)
-        {
-            if let Some(texture) = texture {
-                table.tiles.release(TileKey::Color(texture.color));
-                if let Some(glow) = texture.emission {
-                    table.tiles.release(TileKey::Emission(glow));
-                }
-            }
-            *slot = None;
-            table.records[index] = [[0; 4]; 4];
-            changed = true;
-        }
-    }
-    table.records.resize(count, [[0; 4]; 4]);
-    table.slots.resize(count, None);
-    table.ready_rigid = Some(revision);
-    for (index, (&key, slot)) in scene
-        .materials
-        .iter()
-        .zip(&mut table.slots)
-        .enumerate()
-        .skip(first)
-    {
-        if slot.is_some() {
-            continue;
-        }
-        let (texture, cutoff) = match key {
-            MaterialKey::World(id, cutoff) => (world.get(id).and_then(|m| m.hit_texture), cutoff),
-            MaterialKey::Model(id, cutoff) => (models.get(id).and_then(|m| m.hit_texture), cutoff),
-            MaterialKey::Water(id) => {
-                if water.get(id).is_some() {
-                    table.records[index] = [0u32, 0, 0, 1].map(u32::to_le_bytes);
-                    changed = true;
-                    *slot = Some((key, None));
-                    continue;
-                }
-                (None, 0)
-            }
-        };
-        let Some(texture) = texture.filter(|t| {
-            images.get(t.color).is_some() && t.emission.is_none_or(|e| images.get(e.map).is_some())
-        }) else {
-            if index < scene.rigid_material_count {
-                table.ready_rigid = None;
-            }
-            continue;
-        };
-        let Some((tile, color)) = table.tiles.reserve(TileKey::Color(texture.color)) else {
-            if index < scene.rigid_material_count {
-                table.ready_rigid = None;
-            }
-            continue;
-        };
-        let emission = texture
-            .emission
-            .and_then(|e| table.tiles.reserve(TileKey::Emission(e)));
-        let (emission_tile, glow) =
-            emission.map_or((1, false), |(index, upload)| (index + 2, upload));
-        let color_origin = tile_origin(tile);
-        table.records[index] = [
-            color_origin.x,
-            color_origin.y,
-            emission_tile,
-            u32::from(cutoff),
-        ]
-        .map(u32::to_le_bytes);
-        changed = true;
-        if color || glow {
-            let offset = uniforms.push(&Upload {
-                emission_tile,
-                color_origin,
-                write_color: color as u32,
-                write_emission: glow as u32,
-                mask_alpha: texture.emission.is_some_and(|e| e.mask_alpha) as u32,
-                scale: texture
-                    .emission
-                    .map_or(0.0, |e| f32::from_bits(e.scale_bits)),
-            });
-            dispatches.push((texture, offset));
-        }
-        *slot = Some((
-            key,
-            Some(HitTexture {
-                color: texture.color,
-                emission: texture.emission.filter(|_| emission.is_some()),
-            }),
-        ));
-    }
     let start = if recreate { 0 } else { first };
-    if changed && start < count {
+    if start < count {
         queue.write_buffer(
             table.buffer.as_ref().unwrap(),
             start as u64 * RECORD_SIZE,
@@ -467,4 +525,107 @@ fn update(
         let groups = TILE_SIZE / 8;
         pass.dispatch_workgroups(groups, groups, 1);
     }
+}
+
+#[test]
+fn only_material_images_can_feed_the_planar_ray_atlas() {
+    let mut map = MapMaterial {
+        layout: default(),
+        shader: default(),
+        textures: Vec::new(),
+        constants: default(),
+        resolved_slot: None,
+    };
+    assert!(HitTexture::map(&map).is_none());
+    map.textures.push(default());
+    map.layout.probe = true;
+    assert!(HitTexture::map(&map).is_none());
+    map.layout.probe = false;
+    map.layout.textures = 1;
+    map.layout.material_cube = true;
+    assert!(HitTexture::map(&map).is_none());
+    map.layout.material_cube = false;
+    map.resolved_slot = Some(0);
+    assert!(HitTexture::map(&map).is_none());
+    map.resolved_slot = None;
+    assert_eq!(HitTexture::map(&map).unwrap().color, map.textures[0].0.id());
+}
+
+#[test]
+fn ray_material_updates_distinguish_motion_rebinding_and_late_images() {
+    let mut scene = RayScene::default();
+    let wall = MaterialKey::World(default(), 0);
+    let lamp = MaterialKey::Model(default(), 90);
+    let water = MaterialKey::Water(default());
+    scene.materials = vec![wall, lamp];
+    scene.rigid_material_count = 1;
+    scene.animated_revision = Some(1);
+    let mut table = HitMaterials::default();
+    let texture = HitTexture {
+        color: default(),
+        emission: Some(Emission::new(default(), 3., true)),
+    };
+
+    // The actor's image is still loading. Its shared albedo must be
+    // referenced twice, but uploaded once.
+    assert_eq!(
+        table.refresh(
+            &scene,
+            |key| {
+                (key == wall).then_some((
+                    Some(HitTexture {
+                        emission: None,
+                        ..texture
+                    }),
+                    0,
+                ))
+            },
+            |_, upload| {
+                assert_eq!((upload.write_color, upload.write_emission), (1, 0));
+            }
+        ),
+        Some(0)
+    );
+    assert!(table.slots[1].is_none());
+    assert_eq!(
+        table.refresh(
+            &scene,
+            |key| {
+                assert!(key == lamp);
+                Some((Some(texture), 90))
+            },
+            |_, upload| {
+                assert_eq!((upload.write_color, upload.write_emission), (0, 1));
+                assert_eq!(upload.scale, 3.);
+            }
+        ),
+        Some(1)
+    );
+    assert_eq!(table.tiles.live[&TileKey::Color(texture.color)].1, 2);
+    assert_eq!(u32::from_le_bytes(table.records[1][3]), 90);
+    assert_eq!(
+        table.refresh(&scene, |_| unreachable!(), |_, _| unreachable!()),
+        None
+    );
+
+    // The actor leaves. Retire only its glow tile, keeping the wall.
+    scene.materials.pop();
+    scene.animated_revision = Some(2);
+    assert_eq!(
+        table.refresh(&scene, |_| unreachable!(), |_, _| unreachable!()),
+        Some(1)
+    );
+    assert_eq!(table.tiles.live.len(), 1);
+    assert_eq!(table.tiles.live[&TileKey::Color(texture.color)].1, 1);
+
+    // The new rigid geometry has the same number of slots.
+    scene.rigid_revision += 1;
+    scene.materials[0] = water;
+    assert_eq!(
+        table.refresh(&scene, |_| Some((None, 0)), |_, _| unreachable!()),
+        Some(0)
+    );
+    assert_eq!(table.records[0].map(u32::from_le_bytes), [0, 0, 0, 1]);
+    assert!(table.tiles.live.is_empty());
+    assert_eq!(table.tiles.free.len(), 2);
 }

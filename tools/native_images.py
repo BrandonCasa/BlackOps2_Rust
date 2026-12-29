@@ -69,7 +69,7 @@ def _write(path, data, write):
     return changed
 
 
-def _sources(walks):
+def _sources(walks, *, names=None):
     from scripts.cod.t6 import ipak
     from scripts.cod.t6.dumpers.image import LOADDEF, NOMIPMAPS, CUBEMAP, VOLMAP
 
@@ -78,7 +78,7 @@ def _sources(walks):
     for walk in walks:
         zones.append(str(walk.path))
         for asset in walk.by_type("image"):
-            if asset.name.startswith(","):
+            if asset.name.startswith(",") or (names is not None and asset.name not in names):
                 continue
             record = asset.record
             raw = record.captured("LoadImageData")

@@ -14,7 +14,16 @@ use crate::{
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
+mod animation;
+mod flames;
+use flames::{Flames, burning};
 mod source;
+mod target;
+use target::Target;
+const PULL_SPEED: f32 = 5.08;
+mod volumes;
+pub(crate) use volumes::FlameVolume;
+use volumes::{ClawTrigger, bind_triggers};
 
 #[derive(Component, Default)]
 pub struct CapturedByPanzer(pub Option<Entity>);
@@ -163,29 +172,6 @@ impl PanzerAnimations {
         nearest
     }
 }
-const FLAME_AIM: [&str; 9] = [
-    "ai_zombie_mech_ft_aim_1",
-    "ai_zombie_mech_ft_aim_2",
-    "ai_zombie_mech_ft_aim_3",
-    "ai_zombie_mech_ft_aim_4",
-    "ai_zombie_mech_ft_aim_5",
-    "ai_zombie_mech_ft_aim_6",
-    "ai_zombie_mech_ft_aim_7",
-    "ai_zombie_mech_ft_aim_8",
-    "ai_zombie_mech_ft_aim_9",
-];
-const CLAW_AIM: [&str; 9] = [
-    "ai_zombie_mech_grapple_aim_1",
-    "ai_zombie_mech_grapple_aim_2",
-    "ai_zombie_mech_grapple_aim_3",
-    "ai_zombie_mech_grapple_aim_4",
-    "ai_zombie_mech_grapple_aim_5",
-    "ai_zombie_mech_grapple_aim_6",
-    "ai_zombie_mech_grapple_aim_7",
-    "ai_zombie_mech_grapple_aim_8",
-    "ai_zombie_mech_grapple_aim_9",
-];
-
 fn aim_index(pose: Transform, target: Vec3, right_offset: f32) -> Option<usize> {
     let local = pose.rotation.inverse() * (target - pose.translation) - Vec3::X * right_offset;
     let yaw = local.x.atan2(-local.z).to_degrees();
@@ -210,13 +196,6 @@ fn aim_index(pose: Transform, target: Vec3, right_offset: f32) -> Option<usize> 
     Some(row * 3 + column)
 }
 
-fn crossed_note(seconds: f32, start: f32, end: f32, duration: f32, looping: bool) -> bool {
-    if looping {
-        ((end - seconds) / duration).ceil().max(0.) > ((start - seconds) / duration).ceil().max(0.)
-    } else {
-        seconds >= start && seconds < end
-    }
-}
 impl Panzer {
     fn uses_flamethrower(&self) -> bool {
         matches!(
@@ -226,6 +205,63 @@ impl Panzer {
                 | PanzerPhase::FlameSweep
                 | PanzerPhase::HeldBurn
         )
+    }
+    fn interrupt(&mut self, pose: Transform, phase: PanzerPhase) -> Option<Entity> {
+        if !self.can_interrupt() {
+            return None;
+        }
+        self.firing = false;
+        self.boosting = false;
+        self.anchor = pose;
+        self.phase = phase;
+        self.animation_elapsed = 0.;
+        self.captured.take()
+    }
+
+    /// Score each newly broken armor part once. A destroyed core overrides
+    /// lesser pain reactions, even when one shot breaks multiple parts.
+    fn reaction(
+        &mut self,
+        impact: &Impact,
+        health: &Vitality,
+        armor: &Armor,
+        session: &mut Session,
+    ) -> Option<(PanzerPhase, bool)> {
+        let explosive = matches!(impact.category, DamageCategory::Explosive)
+            || impact.source.id().contains("staff_");
+        let detached = matches!(
+            self.phase,
+            PanzerPhase::Claw { .. }
+                | PanzerPhase::ClawCatch { .. }
+                | PanzerPhase::ClawReturn { .. }
+                | PanzerPhase::Pulling(_)
+                | PanzerPhase::HeldBurn
+        );
+        let claw_hit = detached && impact.region.left_arm()
+            || self.captured.is_some()
+                && explosive
+                && armor.explosive_damage.saturating_sub(self.claw_baseline)
+                    > health.maximum() / 10;
+        let mut reaction = claw_hit.then_some(PanzerPhase::Pain(PainKind::Head));
+        if armor.broken && !self.plate_rewarded {
+            self.plate_rewarded = true;
+            if impact.source.player_attributed() {
+                session.award(100);
+            }
+            reaction = Some(PanzerPhase::Pain(PainKind::Faceplate));
+        }
+        if armor.powerplant_cover == 0 && !self.cover_reacted {
+            self.cover_reacted = true;
+            reaction = Some(PanzerPhase::Pain(PainKind::Powercore));
+        }
+        if armor.powerplant_destroyed && !self.core_rewarded {
+            self.core_rewarded = true;
+            if impact.source.player_attributed() {
+                session.award(100);
+            }
+            reaction = Some(PanzerPhase::Stunned(4.));
+        }
+        Some((reaction?, claw_hit && impact.source.player_attributed()))
     }
     fn can_interrupt(&self) -> bool {
         !matches!(
@@ -237,71 +273,6 @@ impl Panzer {
                 | PanzerPhase::Knockdown { .. }
                 | PanzerPhase::Dead(_)
         )
-    }
-    fn finishing_claw_intro(&self) -> bool {
-        self.claw_intro_seconds > 0.
-            && matches!(
-                self.phase,
-                PanzerPhase::Claw { .. }
-                    | PanzerPhase::ClawCatch { .. }
-                    | PanzerPhase::ClawReturn { .. }
-                    | PanzerPhase::Pulling(_)
-                    | PanzerPhase::ShieldBreak(_)
-            )
-    }
-    pub fn animation(&self) -> (&'static str, bool) {
-        if self.finishing_claw_intro() {
-            return ("ai_zombie_mech_grapple_intro_sprint_to_aim_5", false);
-        }
-        match self.phase {
-            PanzerPhase::Landing => ("ai_zombie_mech_intro_jump_in", false),
-            PanzerPhase::Exit { .. } => ("ai_zombie_mech_exit", false),
-            PanzerPhase::Hover { .. } => ("ai_zombie_mech_exit_hover", true),
-            PanzerPhase::Arrive { .. } => ("ai_zombie_mech_arrive", false),
-            PanzerPhase::Pursuit => ("ai_zombie_mech_run", true),
-            PanzerPhase::LiftOff => ("ai_zombie_mech_sprint_booster_liftoff", false),
-            PanzerPhase::Sprint => ("ai_zombie_mech_sprint_booster_loop", true),
-            PanzerPhase::TouchDown => ("ai_zombie_mech_sprint_booster_touchdown", false),
-            PanzerPhase::Melee => (
-                ["ai_zombie_mech_melee_a", "ai_zombie_mech_melee_b"][self.melee],
-                false,
-            ),
-            PanzerPhase::FlameWindup => ("ai_zombie_mech_ft_intro_sprint_to_aim_5", false),
-            PanzerPhase::Flame => (FLAME_AIM[self.aim], true),
-            PanzerPhase::FlameSweep => ("ai_zombie_mech_ft_sweep_up", false),
-            PanzerPhase::ClawWindup => ("ai_zombie_mech_grapple_intro_sprint_to_aim_5", false),
-            PanzerPhase::Claw { .. }
-            | PanzerPhase::ClawCatch { .. }
-            | PanzerPhase::ClawReturn { .. }
-            | PanzerPhase::Pulling(_)
-            | PanzerPhase::ShieldBreak(_) => (CLAW_AIM[self.aim], true),
-            PanzerPhase::HeldBurn => ("ai_zombie_mech_ft_burn_player", false),
-            PanzerPhase::Stunned(_) => ("ai_zombie_mech_stunned", true),
-            PanzerPhase::Pain(kind) => (
-                match kind {
-                    PainKind::Head => "ai_zombie_mech_head_pain",
-                    PainKind::Faceplate => "ai_zombie_mech_faceplate_pain",
-                    PainKind::Powercore => "ai_zombie_mech_powercore_pain",
-                },
-                false,
-            ),
-            PanzerPhase::Knockdown { kind, stage, .. } => (
-                match kind {
-                    KnockdownKind::Robot => [
-                        "ai_zombie_mech_injury_hit_by_footstep",
-                        "ai_zombie_mech_injury_down_by_footstep_loop",
-                        "ai_zombie_mech_injury_recover_from_footstep",
-                    ][stage as usize],
-                    KnockdownKind::Tank => [
-                        "ai_zombie_mech_injury_hit_by_tank",
-                        "ai_zombie_mech_injury_down_by_tank_loop",
-                        "ai_zombie_mech_injury_recover_from_tank",
-                    ][stage as usize],
-                },
-                stage == 1,
-            ),
-            PanzerPhase::Dead(_) => ("ai_zombie_mech_death", false),
-        }
     }
 }
 #[derive(Message)]
@@ -333,156 +304,6 @@ pub fn queue_nuke(commands: &mut Commands, target: Entity, attacker: Entity, del
         },
     ));
 }
-#[derive(Component)]
-struct FlameIgnited {
-    remaining: f32,
-    pulse: f32,
-    sound: Entity,
-}
-
-#[derive(Component)]
-struct FlameVolume {
-    owner: Option<Entity>,
-}
-#[derive(Component)]
-struct ClawTrigger(Entity);
-
-fn bind_triggers(
-    mut commands: Commands,
-    game: Res<GameDefinition>,
-    panzers: Query<(Entity, &Panzer)>,
-    rigs: Query<&crate::enemies::ActorRig>,
-    sockets: Query<&GlobalTransform>,
-    mut volumes: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &mut Transform,
-        Option<&mut FlameVolume>,
-        &mut crate::environment::triggers::TriggerState,
-    )>,
-    mut claws: Query<
-        (
-            Entity,
-            &ClawTrigger,
-            &mut Transform,
-            &mut crate::environment::triggers::TriggerState,
-        ),
-        Without<crate::environment::triggers::MapTrigger>,
-    >,
-) {
-    let mut occupied = BTreeSet::new();
-    for (_, _, _, volume, _) in &volumes {
-        if let Some(owner) = volume.and_then(|volume| volume.owner)
-            && panzers
-                .get(owner)
-                .is_ok_and(|(_, panzer)| panzer.uses_flamethrower())
-        {
-            occupied.insert(owner);
-        }
-    }
-    for (entity, trigger, mut pose, volume, mut state) in &mut volumes {
-        let Some(source) = game.environment.triggers.iter().find(|source| {
-            source.id == trigger.0
-                && source
-                    .source
-                    .get("script_noteworthy")
-                    .is_some_and(|name| name == "flamethrower_trigger")
-        }) else {
-            continue;
-        };
-        let mut owner = volume
-            .as_ref()
-            .and_then(|volume| volume.owner)
-            .filter(|owner| occupied.contains(owner));
-        if owner.is_none() {
-            owner = panzers
-                .iter()
-                .find(|(owner, panzer)| {
-                    !occupied.contains(owner)
-                        && panzer.uses_flamethrower()
-                        && rigs
-                            .iter()
-                            .any(|rig| rig.socket(*owner, "tag_flamethrower_FX").is_some())
-                })
-                .map(|(owner, _)| owner);
-            if let Some(owner) = owner {
-                occupied.insert(owner);
-            }
-        }
-        state.automatic = false;
-        state.enabled = owner.is_some();
-        if let Some(owner) = owner
-            && let Some(socket) = rigs
-                .iter()
-                .find_map(|rig| rig.socket(owner, "tag_flamethrower_FX"))
-            && let Ok(socket) = sockets.get(socket)
-        {
-            *pose = socket.compute_transform();
-        } else {
-            *pose = source.transform();
-        }
-        if let Some(mut volume) = volume {
-            volume.owner = owner;
-        } else {
-            commands.entity(entity).insert(FlameVolume { owner });
-        }
-    }
-    let mut claw_owners: BTreeSet<_> = claws.iter().map(|(_, claw, _, _)| claw.0).collect();
-    for (entity, claw, mut pose, mut state) in &mut claws {
-        let Ok((_, panzer)) = panzers.get(claw.0) else {
-            commands.entity(entity).despawn();
-            continue;
-        };
-        if matches!(panzer.phase, PanzerPhase::Dead(_)) {
-            commands.entity(entity).despawn();
-            continue;
-        }
-        state.enabled = true;
-        if let Some(socket) = rigs.iter().find_map(|rig| rig.claw_socket(claw.0))
-            && let Ok(socket) = sockets.get(socket)
-        {
-            *pose = socket.compute_transform();
-        }
-    }
-    for (owner, panzer) in &panzers {
-        if claw_owners.contains(&owner) || matches!(panzer.phase, PanzerPhase::Dead(_)) {
-            continue;
-        }
-        let Some(socket) = rigs.iter().find_map(|rig| rig.claw_socket(owner)) else {
-            continue;
-        };
-        let Ok(socket) = sockets.get(socket) else {
-            continue;
-        };
-        let definition = crate::environment::triggers::TriggerDefinition {
-            id: format!("script.panzer.claw.{}", owner.to_bits()),
-            position: socket.translation().to_array(),
-            target_position: None,
-            source: [
-                ("classname".into(), "trigger_damage".into()),
-                ("spawnflags".into(), "0".into()),
-            ]
-            .into(),
-            shape: crate::environment::triggers::TriggerShape::Cylinder {
-                radius: 3. * 0.0254,
-                height: 15. * 0.0254,
-            },
-        };
-        if let Some(entity) = crate::environment::triggers::spawn_owned(
-            &mut commands,
-            &definition,
-            owner,
-            crate::environment::support::EnvironmentOwner::Enemy,
-        ) {
-            commands
-                .entity(entity)
-                .remove::<crate::environment::triggers::MapTrigger>()
-                .insert((ClawTrigger(owner), socket.compute_transform()));
-            claw_owners.insert(owner);
-        }
-    }
-}
-
 fn claw_hits(
     mut hits: MessageReader<crate::environment::support::EnvironmentalHit>,
     triggers: Query<(&ClawTrigger, &crate::environment::triggers::TriggerState)>,
@@ -644,16 +465,8 @@ fn reset(
         .filter(|v| v.zone.0 == "zone.ug_bottom_zone")
         .map(|v| {
             (
-                Collider::convex_hull(
-                    &v.volume
-                        .vertices
-                        .iter()
-                        .copied()
-                        .map(Vec3::from_array)
-                        .collect::<Vec<_>>(),
-                )
-                .expect("Panzer underground zone hull"),
-                Vec3::from_array(v.volume.position),
+                v.volume.collider().expect("Panzer underground zone hull"),
+                v.volume.position,
             )
         })
         .collect();
@@ -800,7 +613,7 @@ fn schedule(
         } else {
             waves.pending = 1;
             waves.wave_count += 1;
-            waves.timer = 10. + session.random() as f32 / u32::MAX as f32 * 5.;
+            waves.timer = 10. + session.fraction() * 5.;
         }
     }
     if waves.pending == 0 {
@@ -915,15 +728,6 @@ fn a_second_nuke_does_not_replace_a_pending_panzer_hit() {
     );
 }
 
-fn release(entity: Entity, panzer: &mut Panzer, captured: &mut CapturedByPanzer) {
-    if captured.0 == Some(entity) {
-        captured.0 = None;
-    }
-    panzer.captured = None;
-    panzer.firing = false;
-    panzer.phase = PanzerPhase::Pursuit;
-}
-
 fn clear_capture(
     mut players: Query<(Entity, &mut CapturedByPanzer)>,
     panzers: Query<(&Panzer, &Vitality)>,
@@ -952,27 +756,14 @@ fn behavior(
             &Vitality,
             &mut Armor,
             &mut Visibility,
+            Option<&Children>,
         ),
         (
             Without<Player>,
             Without<crate::cheats::physics::LivingRagdoll>,
         ),
     >,
-    mut players: Query<
-        (
-            Entity,
-            &mut Player,
-            &mut Transform,
-            &Collider,
-            &Vitality,
-            &mut CapturedByPanzer,
-            &mut crate::crafting::BuildableInventory,
-            &crate::solo_revive::PerkInventory,
-            &mut crate::movement::Mobility,
-            &crate::movement::platforms::PlatformSupport,
-        ),
-        (With<Player>, Without<Panzer>),
-    >,
+    mut players: Query<Target, Without<Panzer>>,
     mut damage: ResMut<DamageQueue>,
     mut received: MessageReader<DamageApplied>,
     mut navigation: ResMut<crate::navigation::Navigation>,
@@ -998,19 +789,7 @@ fn behavior(
         Query<&GlobalTransform>,
     ),
     mut released: MessageWriter<PanzerClawReleased>,
-    (mut ignitable, flame_volumes): (
-        Query<
-            (
-                Entity,
-                &Transform,
-                &Vitality,
-                Has<FlameIgnited>,
-                Has<crate::tank::TankMotion>,
-            ),
-            (With<Zombie>, Without<Player>, Without<Panzer>),
-        >,
-        Query<(&FlameVolume, &Collider, &Transform), (Without<Panzer>, Without<Player>)>,
-    ),
+    flames: Flames,
 ) {
     let (animations, requests, rigs, mut rumble, tank_body, tank_state, mut waves, sockets) =
         scripted;
@@ -1026,67 +805,31 @@ fn behavior(
     let dt = time.delta_secs();
     waves.foot_shake_delay = (waves.foot_shake_delay - dt).max(0.);
     for event in received.read() {
-        if let Ok((entity, mut panzer, pose, _, health, armor, _)) =
-            panzers.get_mut(event.impact.target)
+        let hit = &event.impact;
+        let Ok((entity, mut panzer, pose, _, health, armor, ..)) = panzers.get_mut(hit.target)
+        else {
+            continue;
+        };
+        let Some((phase, credit_rescue)) = panzer.reaction(hit, health, &armor, &mut session)
+        else {
+            continue;
+        };
+        // Interrupt even if no one is captured. Award the rescue only for
+        // the player who actually freed a captive by hitting the claw.
+        if let Some(captive) = panzer.interrupt(*pose, phase)
+            && let Ok(mut target) = players.get_mut(captive)
+            && target.captured.detach(entity)
+            && credit_rescue
         {
-            let explosive = matches!(event.impact.category, DamageCategory::Explosive)
-                || event.impact.source.id().contains("staff_");
-            let detached = matches!(
-                panzer.phase,
-                PanzerPhase::Claw { .. }
-                    | PanzerPhase::ClawCatch { .. }
-                    | PanzerPhase::ClawReturn { .. }
-                    | PanzerPhase::Pulling(_)
-                    | PanzerPhase::HeldBurn
-            );
-            let claw_hit = detached && event.impact.region.left_arm()
-                || panzer.captured.is_some()
-                    && explosive
-                    && armor.explosive_damage.saturating_sub(panzer.claw_baseline)
-                        > health.maximum() / 10;
-            let mut reaction = claw_hit.then_some(PanzerPhase::Pain(PainKind::Head));
-            if armor.broken && !panzer.plate_rewarded {
-                panzer.plate_rewarded = true;
-                if event.impact.source.player_attributed() {
-                    session.award(100);
-                }
-                reaction = Some(PanzerPhase::Pain(PainKind::Faceplate));
-            }
-            if armor.powerplant_cover == 0 && !panzer.cover_reacted {
-                panzer.cover_reacted = true;
-                reaction = Some(PanzerPhase::Pain(PainKind::Powercore));
-            }
-            if armor.powerplant_destroyed && !panzer.core_rewarded {
-                panzer.core_rewarded = true;
-                if event.impact.source.player_attributed() {
-                    session.award(100);
-                }
-                reaction = Some(PanzerPhase::Stunned(4.));
-            }
-            if let Some(phase) = reaction
-                && panzer.can_interrupt()
-            {
-                if let Some(owner) = panzer.captured.take()
-                    && let Ok((_, _, _, _, _, mut captured, _, _, _, _)) = players.get_mut(owner)
-                    && captured.0 == Some(entity)
-                {
-                    captured.0 = None;
-                    if claw_hit && event.impact.source.player_attributed() {
-                        released.write(PanzerClawReleased {
-                            releaser: event.impact.attacker,
-                            captive: owner,
-                        });
-                    }
-                }
-                panzer.firing = false;
-                panzer.boosting = false;
-                panzer.anchor = *pose;
-                panzer.phase = phase;
-                panzer.animation_elapsed = 0.;
-            }
+            released.write(PanzerClawReleased {
+                releaser: hit.attacker,
+                captive,
+            });
         }
     }
-    for (entity, mut panzer, mut pose, collider, health, mut armor, mut visible) in &mut panzers {
+    for (entity, mut panzer, mut pose, collider, health, mut armor, mut visible, children) in
+        &mut panzers
+    {
         armor.ice_cooldown = (armor.ice_cooldown - dt).max(0.);
         if health.state() != LifeState::ActorAlive {
             continue;
@@ -1097,53 +840,37 @@ fn behavior(
         {
             continue;
         }
-        if !rigs.iter().any(|rig| rig.ready_for(entity)) {
+        let Some(rig) = children.and_then(|parts| {
+            rigs.iter_many(parts)
+                .matched()
+                .find(|rig| rig.ready_for(entity))
+        }) else {
             continue;
-        }
+        };
         if let Ok(request) = requests.get(entity) {
             commands.entity(entity).remove::<KnockdownRequest>();
-            if panzer.can_interrupt() {
-                if let Some(owner) = panzer.captured.take()
-                    && let Ok((_, _, _, _, _, mut captured, _, _, _, _)) = players.get_mut(owner)
-                {
-                    if captured.0 == Some(entity) {
-                        captured.0 = None;
-                    }
-                }
-                panzer.anchor = *pose;
-                panzer.firing = false;
-                panzer.boosting = false;
-                panzer.phase = PanzerPhase::Knockdown {
-                    kind: request.0,
-                    stage: 0,
-                    remaining: match request.0 {
-                        KnockdownKind::Robot => 10.,
-                        KnockdownKind::Tank => 5.,
-                    },
-                };
-                panzer.animation_elapsed = 0.;
+            let phase = PanzerPhase::Knockdown {
+                kind: request.0,
+                stage: 0,
+                remaining: match request.0 {
+                    KnockdownKind::Robot => 10.,
+                    KnockdownKind::Tank => 5.,
+                },
+            };
+            if let Some(captive) = panzer.interrupt(*pose, phase)
+                && let Ok(mut target) = players.get_mut(captive)
+            {
+                target.captured.detach(entity);
             }
         }
-        if panzer.finishing_claw_intro() && panzer.animation_elapsed >= panzer.claw_intro_seconds {
-            panzer.claw_intro_seconds = 0.;
-            panzer.animation_elapsed = 0.;
-        }
-        let (previous, looping) = panzer.animation();
+        let frame = panzer.frame(dt, &animations, &game);
         panzer.flame_cooldown = (panzer.flame_cooldown - dt).max(0.);
         panzer.claw_cooldown = (panzer.claw_cooldown - dt).max(0.);
-        let current_clip = animations.clip(&game, previous);
-        let clip_start = panzer.animation_elapsed;
-        let clip_end = clip_start + dt;
-        for note in current_clip.notifications.iter().filter(|n| {
-            crossed_note(
-                n.seconds,
-                clip_start,
-                clip_end,
-                current_clip.seconds,
-                looping,
-            )
-        }) {
-            match note.event.as_str() {
+        let (mut melee_hit, mut launch_claw) = (false, false);
+        for event in frame.events() {
+            match event {
+                "fire" => melee_hit = true,
+                "muzzleflash" => launch_claw = true,
                 "booster_on" => panzer.boosting = true,
                 "booster_off" => panzer.boosting = false,
                 "start_ft" => {
@@ -1164,7 +891,7 @@ fn behavior(
                     } else {
                         "tag_foot_steam_RI"
                     };
-                    if let Some(socket) = rigs.iter().find_map(|rig| rig.socket(entity, tag)) {
+                    if let Some(socket) = rig.socket(entity, tag) {
                         crate::native_fx::attach(
                             &mut commands,
                             "maps/zombie_tomb/fx_tomb_mech_foot_step_steam",
@@ -1173,10 +900,10 @@ fn behavior(
                         );
                     }
                     if waves.foot_shake_delay == 0.
-                        && let Ok((_, player, player_pose, ..)) = players.single()
+                        && let Ok(player) = players.single()
                     {
                         let origin = pose.translation - Vec3::Y * 1.2;
-                        let feet = player_pose.translation - Vec3::Y * player.height * 0.5;
+                        let feet = player.pose.translation - Vec3::Y * player.body.height * 0.5;
                         let distance = feet.xz().distance(origin.xz()) / 0.0254;
                         if (feet.y - origin.y).abs() < 100. * 0.0254
                             && distance < 1500.
@@ -1206,183 +933,30 @@ fn behavior(
         }
         panzer.vocal_timer -= dt;
         if panzer.vocal_timer <= 0. {
-            panzer.vocal_timer = 3. + session.random() as f32 / u32::MAX as f32 * 3.;
+            panzer.vocal_timer = 3. + session.fraction() * 3.;
             crate::audio::emit(
                 &mut commands,
                 "zmb_ai_mechz_vox_ambient",
                 crate::audio::SoundSource::attached(entity),
             );
         }
-        if matches!(
-            panzer.phase,
-            PanzerPhase::Exit { .. } | PanzerPhase::Hover { .. } | PanzerPhase::Arrive { .. }
+        if frame.scripted(
+            &mut panzer,
+            &mut pose,
+            &mut visible,
+            commands.entity(entity),
+            || animations.clip(&game, "ai_zombie_mech_arrive"),
         ) {
-            let clip = current_clip;
-            panzer.animation_elapsed += dt;
-            let elapsed = panzer.animation_elapsed;
-            let center = Vec3::Y * 1.2;
-            match panzer.phase {
-                PanzerPhase::Exit { origin, yaw, .. } => {
-                    let motion = clip
-                        .root_motion
-                        .as_ref()
-                        .expect("native Panzer exit root motion");
-                    pose.translation = origin
-                        + center
-                        + Quat::from_rotation_y(yaw)
-                            * Vec3::from_array(motion.translation_at(elapsed));
-                }
-                PanzerPhase::Arrive { landing } => {
-                    let motion = clip
-                        .root_motion
-                        .as_ref()
-                        .expect("native Panzer arrival root motion");
-                    pose.translation = landing
-                        + center
-                        + Quat::from_rotation_y(panzer.arrival_yaw)
-                            * Vec3::from_array(motion.translation_at(elapsed));
-                    pose.rotation = Quat::from_rotation_y(panzer.arrival_yaw);
-                }
-                _ => {}
-            }
-            let finished = elapsed
-                >= if matches!(panzer.phase, PanzerPhase::Hover { .. }) {
-                    3.1
-                } else {
-                    clip.seconds
-                };
-            if finished {
-                panzer.phase = match panzer.phase {
-                    PanzerPhase::Exit { landing, .. } => {
-                        *visible = Visibility::Hidden;
-                        commands.entity(entity).insert(ColliderDisabled);
-                        PanzerPhase::Hover { landing }
-                    }
-                    PanzerPhase::Hover { landing } => {
-                        let arrival = animations
-                            .clip(&game, "ai_zombie_mech_arrive")
-                            .root_motion
-                            .as_ref()
-                            .expect("native Panzer arrival root motion");
-                        pose.translation = landing
-                            + center
-                            + Quat::from_rotation_y(panzer.arrival_yaw)
-                                * Vec3::from_array(arrival.translation_at(0.));
-                        pose.rotation = Quat::from_rotation_y(panzer.arrival_yaw);
-                        *visible = Visibility::Inherited;
-                        PanzerPhase::Arrive { landing }
-                    }
-                    PanzerPhase::Arrive { .. } => {
-                        commands.entity(entity).remove::<ColliderDisabled>();
-                        PanzerPhase::Pursuit
-                    }
-                    _ => unreachable!(),
-                };
-                panzer.animation_elapsed = 0.;
-            }
             continue;
         }
-        let independent = match panzer.phase {
-            PanzerPhase::Pain(_) => {
-                if let Some(motion) = &current_clip.root_motion {
-                    pose.translation = panzer.anchor.translation
-                        + panzer.anchor.rotation
-                            * Vec3::from_array(motion.translation_at(clip_end));
-                }
-                if clip_end >= current_clip.seconds {
-                    panzer.phase = PanzerPhase::Pursuit;
-                }
-                true
-            }
-            PanzerPhase::Landing => {
-                let motion = current_clip
-                    .root_motion
-                    .as_ref()
-                    .expect("Panzer entrance source root motion");
-                pose.translation = panzer.anchor.translation
-                    + panzer.anchor.rotation * Vec3::from_array(motion.translation_at(clip_end));
-                panzer.phase = if clip_end < current_clip.seconds {
-                    PanzerPhase::Landing
-                } else {
-                    commands.entity(entity).remove::<ColliderDisabled>();
-                    panzer.boosting = false;
-                    PanzerPhase::Pursuit
-                };
-                true
-            }
-            PanzerPhase::Knockdown {
-                kind,
-                stage,
-                remaining,
-            } => {
-                if let Some(motion) = &current_clip.root_motion {
-                    pose.translation = panzer.anchor.translation
-                        + panzer.anchor.rotation
-                            * Vec3::from_array(motion.translation_at(clip_end));
-                }
-                if clip_end >= current_clip.seconds {
-                    panzer.phase = match stage {
-                        0 => PanzerPhase::Knockdown {
-                            kind,
-                            stage: 1,
-                            remaining,
-                        },
-                        1 if remaining > current_clip.seconds => PanzerPhase::Knockdown {
-                            kind,
-                            stage: 1,
-                            remaining: remaining - current_clip.seconds,
-                        },
-                        1 => PanzerPhase::Knockdown {
-                            kind,
-                            stage: 2,
-                            remaining: 0.,
-                        },
-                        _ => PanzerPhase::Pursuit,
-                    };
-                    panzer.anchor = *pose;
-                    panzer.animation_elapsed = 0.;
-                } else {
-                    panzer.animation_elapsed = clip_end;
-                }
-                continue;
-            }
-            PanzerPhase::Stunned(remaining) => {
-                panzer.phase = if remaining > dt {
-                    PanzerPhase::Stunned(remaining - dt)
-                } else {
-                    PanzerPhase::Pursuit
-                };
-                true
-            }
-            _ => false,
-        };
-        if independent {
-            panzer.animation_elapsed = if previous == panzer.animation().0 {
-                panzer.animation_elapsed + dt
-            } else {
-                0.
-            };
-            continue;
-        }
-        let Ok((
-            owner,
-            mut player,
-            mut player_pose,
-            player_collider,
-            vitality,
-            mut captured,
-            mut shield,
-            perks,
-            mut mobility,
-            support,
-        )) = players.single_mut()
-        else {
+        let Ok(mut victim) = players.single_mut() else {
             continue;
         };
-        if vitality.state() != LifeState::Standing
+        let owner = victim.entity;
+        if victim.health.state() != LifeState::Standing
             || (effects.zombie_blood > 0. && panzer.captured.is_none())
         {
-            release(entity, &mut panzer, &mut captured);
+            victim.release(entity, &mut panzer);
             panzer.boosting = false;
             panzer.claw_intro_seconds = 0.;
             panzer.animation_elapsed = 0.;
@@ -1391,7 +965,12 @@ fn behavior(
             panzer.tank_tag = None;
             continue;
         }
-        let delta = player_pose.translation - pose.translation;
+        let claw_origin = || {
+            rig.socket(entity, "tag_claw")
+                .and_then(|socket| sockets.get(socket).ok())
+                .map(GlobalTransform::translation)
+        };
+        let delta = victim.pose.translation - pose.translation;
         let distance = delta.length();
         let path_check = panzer.jump_check <= dt;
         if matches!(
@@ -1429,7 +1008,7 @@ fn behavior(
                     panzer.jump_origin = None;
                     panzer.failed_paths = 0;
                     if let Some((index, landing)) = animations.landing(
-                        player_pose.translation,
+                        victim.pose.translation,
                         &access,
                         &query,
                         &sensors,
@@ -1476,7 +1055,7 @@ fn behavior(
         let underground = animations.underground.iter().any(|(shape, position)| {
             shape.contains_point(*position, Quat::IDENTITY, pose.translation)
         });
-        let on_tank = tank.is_some_and(|(entity, _)| support.entity == Some(entity));
+        let on_tank = tank.is_some_and(|(entity, _)| victim.support.entity == Some(entity));
         let tank_goal = if on_tank {
             let (_, tank_pose) = tank.unwrap();
             let goals = crate::tank::panzer_goals(tank_pose);
@@ -1504,7 +1083,7 @@ fn behavior(
             }
             None
         };
-        let flame_aim = aim_index(aim_pose, player_pose.translation, 26. * 0.0254);
+        let flame_aim = aim_index(aim_pose, victim.pose.translation, 26. * 0.0254);
         if matches!(panzer.phase, PanzerPhase::Flame | PanzerPhase::FlameWindup) {
             let Some(aim) = flame_aim.filter(|_| visible && distance <= 50000_f32.sqrt() * 0.0254)
             else {
@@ -1514,31 +1093,18 @@ fn behavior(
                 continue;
             };
             panzer.aim = aim;
-        } else if let Some(aim) = aim_index(aim_pose, player_pose.translation, 0.) {
+        } else if let Some(aim) = aim_index(aim_pose, victim.pose.translation, 0.) {
             panzer.aim = aim;
         }
         if panzer.firing {
-            let touching = flame_volumes
-                .iter()
-                .find(|(volume, _, _)| volume.owner == Some(entity))
-                .map(|(_, shape, pose)| {
-                    query.shape_intersections(
-                        shape,
-                        pose.translation,
-                        pose.rotation,
-                        &SpatialQueryFilter::default().with_excluded_entities([entity]),
-                    )
-                })
-                .unwrap_or_default();
+            let sweep = matches!(panzer.phase, PanzerPhase::FlameSweep)
+                && tank_state.phase != crate::tank::TankPhase::Moving;
+            let hit = flames.touch(&mut commands, &query, entity, owner, sweep);
             panzer.flame_tick -= dt;
             if panzer.flame_tick <= 0. {
                 panzer.flame_tick += 0.5;
-                if touching.contains(&owner)
-                    || matches!(panzer.phase, PanzerPhase::FlameSweep)
-                        && on_tank
-                        && tank_state.phase != crate::tank::TankPhase::Moving
-                {
-                    let juggernog = perks.owned.iter().any(|id| id.0 == "perk.juggernog");
+                if hit || sweep && on_tank {
+                    let juggernog = victim.perks.owned.iter().any(|id| id.0 == "perk.juggernog");
                     strike(
                         &mut damage,
                         entity,
@@ -1546,26 +1112,6 @@ fn behavior(
                         if juggernog { 45 } else { 30 },
                         DamageCategory::Fire,
                     );
-                }
-            }
-            for (target, _, vitality, burning, riding) in &mut ignitable {
-                if !burning
-                    && vitality.state() == LifeState::ActorAlive
-                    && (touching.contains(&target)
-                        || matches!(panzer.phase, PanzerPhase::FlameSweep)
-                            && riding
-                            && tank_state.phase != crate::tank::TankPhase::Moving)
-                {
-                    let sound = crate::audio::emit_loop(
-                        &mut commands,
-                        "zmb_fire_loop",
-                        crate::audio::SoundSource::attached(target),
-                    );
-                    commands.entity(target).insert(FlameIgnited {
-                        remaining: 12.,
-                        pulse: 0.,
-                        sound,
-                    });
                 }
             }
         }
@@ -1599,10 +1145,10 @@ fn behavior(
                     && (7.62..=25.4).contains(&distance)
                     && facing > 45_f32.to_radians().cos()
                     && !underground
-                    && !(player.prone && mobility.dive.is_some())
+                    && !(victim.body.prone && victim.mobility.dive.is_some())
                     && !armor.powerplant_destroyed
                     && panzer.claw_cooldown == 0.
-                    && captured.0.is_none()
+                    && victim.captured.0.is_none()
                 {
                     panzer.phase = PanzerPhase::ClawWindup;
                     panzer.claw_intro_seconds = 0.;
@@ -1615,7 +1161,7 @@ fn behavior(
                             .jump_origin
                             .map(|i| animations.spawns[i].pose.translation)
                             .or(tank_goal.map(|p| p - Vec3::Y * 1.2))
-                            .unwrap_or(player_pose.translation - Vec3::Y * player.height * 0.5),
+                            .unwrap_or(victim.feet()),
                         &access,
                     ) + Vec3::Y * 1.2;
                     steering = (target - pose.translation).with_y(0.).normalize_or_zero();
@@ -1623,28 +1169,19 @@ fn behavior(
                         PanzerPhase::Pursuit if distance > 9.144 && !armor.powerplant_destroyed => {
                             panzer.phase = PanzerPhase::LiftOff
                         }
-                        PanzerPhase::LiftOff if clip_end >= current_clip.seconds => {
+                        PanzerPhase::LiftOff if frame.finished() => {
                             panzer.phase = PanzerPhase::Sprint
                         }
                         PanzerPhase::Sprint if distance < 6.096 => {
                             panzer.phase = PanzerPhase::TouchDown
                         }
-                        PanzerPhase::TouchDown if clip_end >= current_clip.seconds => {
+                        PanzerPhase::TouchDown if frame.finished() => {
                             panzer.phase = PanzerPhase::Pursuit
                         }
                         _ => {}
                     }
-                    let motion = current_clip
-                        .root_motion
-                        .as_ref()
-                        .expect("Panzer movement source root motion");
-                    let displacement = Vec3::from_array(if looping {
-                        motion.loop_displacement(clip_start, clip_end)
-                    } else {
-                        let a = Vec3::from_array(motion.translation_at(clip_start));
-                        (Vec3::from_array(motion.translation_at(clip_end)) - a).to_array()
-                    });
-                    let step = displacement
+                    let step = frame
+                        .displacement()
                         .xz()
                         .length()
                         .min(target.xz().distance(feet.xz()));
@@ -1684,25 +1221,19 @@ fn behavior(
                 }
             }
             PanzerPhase::Melee => {
-                if current_clip
-                    .notifications
-                    .iter()
-                    .any(|n| n.event == "fire" && n.seconds >= clip_start && n.seconds < clip_end)
-                    && distance < 2.2
-                    && visible
-                {
+                if melee_hit && distance < 2.2 && visible {
                     strike(&mut damage, entity, owner, 75, DamageCategory::Melee);
                 }
-                if clip_end >= current_clip.seconds {
+                if frame.finished() {
                     panzer.phase = PanzerPhase::Pursuit;
                 }
             }
-            PanzerPhase::FlameWindup if clip_end >= current_clip.seconds => {
+            PanzerPhase::FlameWindup if frame.finished() => {
                 panzer.phase = PanzerPhase::Flame;
             }
             PanzerPhase::FlameWindup | PanzerPhase::Flame => {}
             PanzerPhase::FlameSweep => {
-                if clip_end >= current_clip.seconds {
+                if frame.finished() {
                     panzer.firing = false;
                     if on_tank && tank_state.phase != crate::tank::TankPhase::Moving {
                         panzer.animation_elapsed = 0.;
@@ -1713,28 +1244,24 @@ fn behavior(
                 }
             }
             PanzerPhase::HeldBurn => {
-                if clip_end >= current_clip.seconds {
-                    release(entity, &mut panzer, &mut captured);
+                if frame.finished() {
+                    victim.release(entity, &mut panzer);
                 }
             }
             PanzerPhase::ClawWindup => {
-                if current_clip.notifications.iter().any(|n| {
-                    n.event == "muzzleflash" && n.seconds >= clip_start && n.seconds < clip_end
-                }) {
-                    if captured.0.is_some() || !visible || on_tank {
+                if !launch_claw && frame.finished() {
+                    panzer.phase = PanzerPhase::Pursuit;
+                } else if launch_claw {
+                    let Some(tip) = claw_origin()
+                        .filter(|_| victim.captured.0.is_none() && visible && !on_tank)
+                    else {
                         panzer.phase = PanzerPhase::Pursuit;
                         panzer.animation_elapsed = 0.;
                         continue;
-                    }
-                    panzer.claw_intro_seconds = current_clip.seconds;
-                    let tip = rigs
-                        .iter()
-                        .find_map(|rig| rig.socket(entity, "tag_claw"))
-                        .and_then(|socket| sockets.get(socket).ok())
-                        .expect("Ready Panzer claw socket")
-                        .translation();
-                    let target =
-                        player_pose.translation + Vec3::Y * (36. * 0.0254 - player.height * 0.5);
+                    };
+                    panzer.claw_intro_seconds = frame.duration();
+                    let target = victim.pose.translation
+                        + Vec3::Y * (36. * 0.0254 - victim.body.height * 0.5);
                     let travel = target - tip;
                     panzer.phase = PanzerPhase::Claw {
                         tip,
@@ -1750,20 +1277,9 @@ fn behavior(
             }
             PanzerPhase::ShieldBreak(remaining) => {
                 if remaining <= dt {
-                    if shield.shield_health > 0 {
-                        shield.shield_health -= 1;
-                        crate::actions::Rumble::shield(
-                            &mut commands,
-                            player_pose.translation - Vec3::Y * player.height * 0.5,
-                            shield.shield_health == 0,
-                        );
-                    }
-                    if shield.shield_health == 0 {
-                        shield.shield_held = false;
-                        shield.owned.remove("tomb_shield_zm");
-                    }
+                    victim.damage_shield(&mut commands, 1);
                     panzer.phase = PanzerPhase::ClawReturn {
-                        tip: player_pose.translation,
+                        tip: victim.pose.translation,
                     };
                 } else {
                     panzer.phase = PanzerPhase::ShieldBreak(remaining - dt);
@@ -1786,45 +1302,13 @@ fn behavior(
                     )
                 });
                 let contact = blocker.is_some_and(|hit| hit.entity == owner)
-                    || blocker.is_none() && (tip + step).distance(player_pose.translation) < 0.65;
-                if contact && captured.0.is_none() {
-                    if shield.shield_held && shield.shield_health > 0 {
-                        shield.shield_health = shield
-                            .shield_health
-                            .saturating_sub(crate::crafting::SHIELD_HEALTH - 1);
-                        crate::actions::Rumble::shield(
-                            &mut commands,
-                            player_pose.translation - Vec3::Y * player.height * 0.5,
-                            shield.shield_health == 0,
-                        );
-                        if shield.shield_health == 0 {
-                            shield.shield_held = false;
-                            shield.owned.remove("tomb_shield_zm");
-                        }
+                    || blocker.is_none() && (tip + step).distance(victim.pose.translation) < 0.65;
+                if contact && victim.captured.0.is_none() {
+                    if victim.shield.shield_held && victim.shield.shield_health > 0 {
+                        victim.damage_shield(&mut commands, crate::crafting::SHIELD_HEALTH - 1);
                         panzer.phase = PanzerPhase::ShieldBreak(1.);
                     } else {
-                        if let Some(shape) = player.resize(
-                            &mut player_pose,
-                            game.tuning.radius,
-                            game.tuning.standing_height,
-                            &slide,
-                            &crate::environment::player_solids(
-                                std::iter::once(owner).chain(&sensors),
-                            ),
-                        ) {
-                            commands.entity(owner).insert(shape);
-                        }
-                        if player.height == game.tuning.standing_height {
-                            player.prone = false;
-                            player.crouched = false;
-                            player.eye_height = game.tuning.eye_height;
-                            mobility.stance = crate::movement::Stance::Standing;
-                            mobility.stance_eye = default();
-                        }
-                        player.yaw = delta.x.atan2(delta.z);
-                        player.velocity = Vec3::ZERO;
-                        mobility.dive = None;
-                        captured.0 = Some(entity);
+                        victim.catch(&mut commands, entity, delta, &game, &slide, &sensors);
                         panzer.captured = Some(owner);
                         panzer.claw_baseline = armor.explosive_damage;
                         panzer.phase = PanzerPhase::ClawCatch {
@@ -1852,18 +1336,17 @@ fn behavior(
                         remaining: remaining - dt,
                     };
                 } else if panzer.captured == Some(owner) {
-                    panzer.phase = PanzerPhase::Pulling(distance / 5.08);
+                    panzer.phase = PanzerPhase::Pulling(distance / PULL_SPEED);
                 } else {
                     panzer.phase = PanzerPhase::ClawReturn { tip };
                 }
             }
             PanzerPhase::ClawReturn { tip } => {
-                let home = rigs
-                    .iter()
-                    .find_map(|rig| rig.socket(entity, "tag_claw"))
-                    .and_then(|socket| sockets.get(socket).ok())
-                    .expect("Ready Panzer claw socket")
-                    .translation();
+                let Some(home) = claw_origin() else {
+                    victim.release(entity, &mut panzer);
+                    panzer.animation_elapsed = 0.;
+                    continue;
+                };
                 let travel = home - tip;
                 panzer.phase = if travel.length() <= 25.4 * dt {
                     PanzerPhase::Pursuit
@@ -1874,28 +1357,16 @@ fn behavior(
                 };
             }
             PanzerPhase::Pulling(remaining) => {
-                if panzer.captured != Some(owner) || captured.0 != Some(entity) || remaining <= dt {
-                    release(entity, &mut panzer, &mut captured);
+                if panzer.captured != Some(owner)
+                    || victim.captured.0 != Some(entity)
+                    || remaining <= dt
+                {
+                    victim.release(entity, &mut panzer);
                 } else if distance < 1.8 {
                     panzer.flame_tick = 0.;
                     panzer.phase = PanzerPhase::HeldBurn;
                 } else {
-                    let velocity =
-                        (pose.translation - player_pose.translation).normalize_or_zero() * 5.08;
-                    let result = slide.move_and_slide(
-                        player_collider,
-                        player_pose.translation,
-                        Quat::IDENTITY,
-                        velocity,
-                        time.delta(),
-                        &MoveAndSlideConfig::default(),
-                        &crate::environment::player_solids(
-                            [owner, entity].into_iter().chain(&sensors),
-                        ),
-                        |_| MoveAndSlideHitResponse::Accept,
-                    );
-                    player_pose.translation = result.position;
-                    player.velocity = Vec3::ZERO;
+                    victim.pull(entity, delta, time.delta(), &slide, &sensors);
                     panzer.phase = PanzerPhase::Pulling(remaining - dt);
                 }
             }
@@ -1918,11 +1389,7 @@ fn behavior(
                 panzer.jump_origin = None;
             }
         }
-        panzer.animation_elapsed = if previous == panzer.animation().0 {
-            panzer.animation_elapsed + dt
-        } else {
-            0.
-        };
+        frame.finish(&mut panzer);
     }
 }
 fn deaths(
@@ -1955,9 +1422,8 @@ fn deaths(
         panzer.animation_elapsed = 0.;
         if let Some(owner) = panzer.captured.take()
             && let Ok(mut captured) = players.get_mut(owner)
-            && captured.0 == Some(entity)
         {
-            captured.0 = None;
+            captured.detach(entity);
         }
         commands.entity(entity).insert(ColliderDisabled);
         crate::audio::emit(
@@ -2082,64 +1548,6 @@ fn deaths(
         commands.entity(entity).insert(Visibility::Hidden);
     }
 }
-fn burning(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    mut burning: Query<(Entity, &Zombie, &Transform, &Vitality, &mut FlameIgnited)>,
-    players: Query<(Entity, &Transform, &Vitality), With<Player>>,
-    mut damage: ResMut<DamageQueue>,
-    mut blasts: ResMut<crate::equipment::BlastQueue>,
-    session: Res<crate::session::SessionId>,
-) {
-    for (entity, zombie, pose, health, mut burn) in &mut burning {
-        burn.remaining -= time.delta_secs();
-        if health.state() == LifeState::ActorDead {
-            blasts.0.push(crate::equipment::BlastRequest {
-                session: *session,
-                owner: entity,
-                definition: WeaponId("weapon.panzer_ignited_zombie".into()),
-                center: pose.translation,
-                radius: 3.2512,
-                inner_radius: 0.,
-                inner_damage: 30,
-                outer_damage: 15,
-                direction: None,
-                category: Some(DamageCategory::Explosive),
-                player_damage: None,
-                source: Some(ImpactSource::Enemy(zombie.definition.clone())),
-            });
-            commands.entity(burn.sound).try_despawn();
-            commands.entity(entity).remove::<FlameIgnited>();
-            commands.entity(entity).insert(Visibility::Hidden);
-            continue;
-        }
-        if burn.remaining <= 0. {
-            commands.entity(burn.sound).try_despawn();
-            commands.entity(entity).remove::<FlameIgnited>();
-            continue;
-        }
-        burn.pulse -= time.delta_secs();
-        if burn.pulse <= 0. {
-            burn.pulse += 1.;
-            for (target, body, vitality) in &players {
-                if vitality.state() == LifeState::Standing
-                    && body.translation.distance_squared(pose.translation) < 0.635_f32.powi(2)
-                {
-                    damage.0.push(Impact {
-                        point: None,
-                        attacker: entity,
-                        target,
-                        source: ImpactSource::Enemy(zombie.definition.clone()),
-                        category: DamageCategory::Fire,
-                        region: HitRegion::Torso,
-                        amount: 2,
-                    });
-                }
-            }
-        }
-    }
-}
-
 #[derive(Component, Default)]
 struct PanzerFeedback {
     flame: Option<Entity>,
@@ -2161,25 +1569,25 @@ fn feedback(
         let dead = matches!(panzer.phase, PanzerPhase::Dead(_));
         let hidden = matches!(panzer.phase, PanzerPhase::Hover { .. });
         if !dead && !hidden {
-            if state.headlamp.is_none() {
-                if let Some(owner) = socket("tag_headlamp_FX") {
-                    state.headlamp = Some(crate::native_fx::attach(
-                        &mut commands,
-                        "maps/zombie_tomb/fx_tomb_mech_head_light",
-                        owner,
-                        Transform::IDENTITY,
-                    ));
-                }
+            if state.headlamp.is_none()
+                && let Some(owner) = socket("tag_headlamp_FX")
+            {
+                state.headlamp = Some(crate::native_fx::attach(
+                    &mut commands,
+                    "maps/zombie_tomb/fx_tomb_mech_head_light",
+                    owner,
+                    Transform::IDENTITY,
+                ));
             }
-            if state.exhaust.is_none() {
-                if let Some(owner) = socket("tag_back_exhaust_FX") {
-                    state.exhaust = Some(crate::native_fx::attach(
-                        &mut commands,
-                        "maps/zombie_tomb/fx_tomb_mech_exhaust_smoke",
-                        owner,
-                        Transform::IDENTITY,
-                    ));
-                }
+            if state.exhaust.is_none()
+                && let Some(owner) = socket("tag_back_exhaust_FX")
+            {
+                state.exhaust = Some(crate::native_fx::attach(
+                    &mut commands,
+                    "maps/zombie_tomb/fx_tomb_mech_exhaust_smoke",
+                    owner,
+                    Transform::IDENTITY,
+                ));
             }
         } else {
             for emitter in [state.headlamp.take(), state.exhaust.take()]
@@ -2367,4 +1775,60 @@ fn part_failsafe(
             ));
         }
     }
+}
+
+#[test]
+fn one_hit_can_break_both_parts_but_cannot_award_them_twice() {
+    let mut world = World::new();
+    let player = world.spawn_empty().id();
+    let id = spawn(
+        &mut world.commands(),
+        Vec3::ZERO,
+        1000,
+        true,
+        PanzerPhase::Pursuit,
+        Quat::IDENTITY,
+    );
+    world.flush();
+    let mut panzer = world.get_mut::<Panzer>(id).unwrap();
+    let health = Vitality::ordinary_actor(1000, 1000).unwrap();
+    let mut armor = Armor::panzer(1000);
+    let mut session = Session::default();
+    let before = session.points;
+    let mut hit = Impact {
+        attacker: player,
+        target: id,
+        point: None,
+        source: ImpactSource::Weapon(WeaponId("weapon.m14".into())),
+        category: DamageCategory::Explosive,
+        region: HitRegion::Torso,
+        amount: 200,
+    };
+    panzer.captured = Some(player);
+    panzer.claw_baseline = 30;
+    armor.explosive_damage = 130;
+    assert!(
+        panzer
+            .reaction(&hit, &health, &armor, &mut session)
+            .is_none()
+    );
+    armor.explosive_damage += 1;
+    assert!(matches!(
+        panzer.reaction(&hit, &health, &armor, &mut session),
+        Some((PanzerPhase::Pain(PainKind::Head), true))
+    ));
+    armor.broken = true;
+    armor.powerplant_cover = 0;
+    armor.powerplant_destroyed = true;
+    hit.category = DamageCategory::Bullet;
+    assert!(matches!(
+        panzer.reaction(&hit, &health, &armor, &mut session),
+        Some((PanzerPhase::Stunned(4.), false))
+    ));
+    assert!(
+        panzer
+            .reaction(&hit, &health, &armor, &mut session)
+            .is_none()
+    );
+    assert_eq!(session.points, before + 200);
 }

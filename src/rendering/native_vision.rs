@@ -28,34 +28,41 @@ const TRANSIT: [&str; 13] = [
 const POWER_INTERIOR_OFF: usize = 9 * 2;
 const POWER_FLUCTUATE: usize = TRANSIT.len() * 2;
 
+fn read_vision(root: &Path, name: &str) -> Result<NativeFilmControls, String> {
+    let path = root.join("vision").join(format!("{name}.vision"));
+    let source = std::fs::read_to_string(&path)
+        .map_err(|error| format!("Read {}: {error}", path.display()))?;
+    NativeFilmControls::parse_source(&source).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 struct VisionSources(Vec<NativeFilmControls>);
 impl VisionSources {
-    fn load(root: &Path, map: MapId) -> Self {
-        let read = |name: &str| {
-            let path = root.join("vision").join(format!("{name}.vision"));
-            let source = std::fs::read_to_string(&path).unwrap_or_else(|error| {
-                panic!("Required original vision {}: {error}", path.display())
-            });
-            NativeFilmControls::parse_source(&source)
-                .unwrap_or_else(|error| panic!("Original vision {}: {error}", path.display()))
+    fn load(root: &Path, map: MapId) -> Result<Self, String> {
+        let names = match map {
+            MapId::Origins => ["zm_tomb", "zm_tomb_rain", "zm_tomb_snow"],
+            MapId::DieRise => ["zm_highrise_off", "zm_highrise_on", "zm_whos_who"],
+            MapId::Buried => ["zm_buried", "zm_buried_maxis", "cheat_bw"],
+            MapId::TranZit => {
+                let mut controls = Vec::with_capacity(POWER_FLUCTUATE + 1);
+                for district in TRANSIT {
+                    for power in ["off", "on"] {
+                        controls.push(read_vision(
+                            root,
+                            &format!("zm_transit_{district}_{power}"),
+                        )?);
+                    }
+                }
+                controls.push(read_vision(root, "zm_transit_power_int_fluctuate")?);
+                return Ok(Self(controls));
+            }
         };
-        Self(match map {
-            MapId::Origins => ["zm_tomb", "zm_tomb_rain", "zm_tomb_snow"].map(read).into(),
-            MapId::DieRise => ["zm_highrise_off", "zm_highrise_on", "zm_whos_who"]
-                .map(read)
-                .into(),
-            MapId::Buried => ["zm_buried", "zm_buried_maxis", "cheat_bw"]
-                .map(read)
-                .into(),
-            MapId::TranZit => TRANSIT
-                .into_iter()
-                .flat_map(|district| {
-                    ["off", "on"].map(|power| read(&format!("zm_transit_{district}_{power}")))
-                })
-                .chain([read("zm_transit_power_int_fluctuate")])
-                .collect(),
-        })
+        names
+            .into_iter()
+            .map(|name| read_vision(root, name))
+            .collect::<Result<_, _>>()
+            .map(Self)
     }
+
     fn controls(&self, index: usize) -> NativeFilmControls {
         self.0[index]
     }
@@ -189,25 +196,53 @@ pub(crate) struct NativeVisionPlugin;
 impl Plugin for NativeVisionPlugin {
     fn build(&self, app: &mut App) {
         // The editor adds or removes LaunchOptions in PreUpdate on tab changes.
-        app.add_systems(Update, load_vision.run_if(resource_added::<LaunchOptions>))
-            .add_systems(
-                PostUpdate,
-                update_vision
-                    .after(super::source_camera_constants)
-                    .run_if(resource_exists::<NativeVision>),
-            );
+        app.add_systems(
+            Update,
+            load_vision
+                .pipe(crate::assets::install_loaded)
+                .run_if(resource_added::<LaunchOptions>),
+        )
+        .add_systems(
+            PostUpdate,
+            update_vision
+                .after(super::source_camera_constants)
+                .run_if(resource_exists::<NativeVision>)
+                .run_if(resource_exists::<MapId>),
+        );
     }
 }
+#[cfg(not(feature = "renzora"))]
+pub(crate) fn multiplayer(
+    server: &AssetServer,
+    root: &Path,
+    zone: &str,
+) -> Result<NativeVision, String> {
+    let controls = read_vision(root, zone)?;
+    let image = server
+        .load_builder()
+        .with_settings(|settings: &mut ImageLoaderSettings| {
+            settings.is_srgb = false;
+        })
+        .load(format!("images/{zone}_lut_win.ktx2"));
+    Ok(NativeVision::new(
+        VisionSources(vec![controls]),
+        0,
+        SessionId::default(),
+        image,
+        None,
+        None,
+    ))
+}
+
 fn load_vision(
-    mut commands: Commands,
     options: Res<LaunchOptions>,
     server: Res<AssetServer>,
     map: Res<MapId>,
     weather: Option<Res<Weather>>,
     power: Option<Res<Power>>,
     session: Res<SessionId>,
-) {
-    let sources = VisionSources::load(&options.asset_root, *map);
+) -> Result<NativeVision, String> {
+    let sources = VisionSources::load(&options.asset_root, *map)?;
     let (selected, _) = selection(*map, weather.as_deref(), power.as_deref(), 0);
     let lut_file = match *map {
         MapId::Origins => "images/zm_tomb_lut_win.ktx2",
@@ -246,14 +281,14 @@ fn load_vision(
         ]
         .map(load)
     });
-    commands.insert_resource(NativeVision::new(
+    Ok(NativeVision::new(
         sources,
         selected,
         *session,
         load(lut_file),
         overlay,
         burn,
-    ));
+    ))
 }
 fn update_vision(
     mut vision: ResMut<NativeVision>,
@@ -369,5 +404,26 @@ fn update_vision(
         }
     } else if vision.needs_update(selected, *session, now) {
         vision.advance(selected, duration, *session, now);
+    }
+}
+
+#[test]
+fn zombie_vision_keeps_district_and_power_selection() {
+    let mut power = Power::default();
+    for (on, off) in [(false, 0), (true, 1)] {
+        power.on = on;
+        for (id, district, duration) in
+            [(0, 0, 2000), (12, 12, 2000), (501, 1, 5000), (508, 8, 8000)]
+        {
+            assert_eq!(
+                selection(MapId::TranZit, None, Some(&power), id),
+                (district * 2 + off, duration),
+            );
+        }
+        assert_eq!(
+            selection(MapId::DieRise, None, Some(&power), 0),
+            (off, 2000)
+        );
+        assert_eq!(selection(MapId::Buried, None, Some(&power), 0), (0, 2000));
     }
 }

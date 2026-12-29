@@ -10,8 +10,8 @@ use crate::{
     interactions::InteractionFocus,
     life::{LifeState, Vitality},
     origins::{AnimationDefinition, EnemyAnimation},
+    perks::PerkInventory,
     powerups::{PowerupCollected, PowerupEffects},
-    solo_revive::PerkInventory,
 };
 use std::collections::BTreeMap;
 
@@ -77,7 +77,7 @@ impl Opening {
             };
         }
         let name = format!("tag_entry_point{}", i + 1);
-        let sites = game.sites.iter().filter(|s| s.named(&name));
+        let sites = game.sites.named(&name);
         let trigger = sites
             .clone()
             .find(|s| s.get("script_noteworthy") == "zombie")
@@ -187,8 +187,8 @@ pub(super) fn spawn(
         let tag = format!("tag_entry_point{}", slot + 1);
         let barrier = game
             .sites
-            .iter()
-            .find(|s| s.named(&tag) && s.class().starts_with("zbarrier_"))
+            .named(&tag)
+            .find(|s| s.class().starts_with("zbarrier_"))
             .unwrap();
         let n = barrier.get("zbarriernumboards").parse().unwrap();
         for i in 1..=n {
@@ -378,23 +378,15 @@ fn repair(
             opening.wait = 0.;
         }
         let choice = if active {
-            let missing = opening
-                .pieces
-                .iter()
-                .filter(|p| p.state == BoardState::Missing)
-                .count();
-            if missing > 0 {
-                let n = session.random() as usize % missing;
+            session.choose(
                 opening
                     .pieces
                     .iter()
                     .enumerate()
-                    .filter(|(_, p)| p.state == BoardState::Missing)
-                    .nth(n)
-                    .map(|(i, _)| i)
-            } else {
-                None
-            }
+                    .filter_map(|(index, piece)| {
+                        (piece.state == BoardState::Missing).then_some(index)
+                    }),
+            )
         } else {
             None
         };
@@ -426,14 +418,8 @@ fn repair(
                     );
                     Rumble::explosion(&mut commands, point, [0.25, 0.2, 150. * INCH]);
                     w.repaired += 1;
-                    barriers.repaired += 1;
                     if piece.reward {
-                        barriers.reward_counter = barriers.reward_counter.saturating_add(10);
-                        if barriers.reward_counter < session.round.saturating_mul(50).min(500) {
-                            let points = 10 * effects.multiplier();
-                            session.award(points);
-                            barriers.awarded += points;
-                        }
+                        barriers.award_repair(&mut session, 10, effects.multiplier());
                     }
                 }
                 _ => {}

@@ -73,46 +73,45 @@ pub(super) fn update(
     let Some(game) = game else {
         return;
     };
-    if room.room != weather.ambient_room || room.room.is_empty() {
-        let Some(profile) = game
-            .audio
-            .rooms
-            .get(&weather.ambient_room)
-            .or_else(|| game.audio.rooms.get("tomb_outdoor"))
-        else {
-            return;
-        };
-        let previous = room
-            .state
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .1;
-        room.from = previous;
-        room.state
-            .write()
-            .unwrap_or_else(|error| error.into_inner())
-            .0 = profile.parameters;
-        room.room = weather.ambient_room.clone();
+    let audio = &game.audio;
+    let Some((name, profile)) = audio
+        .rooms
+        .get_key_value(&weather.ambient_room)
+        .or_else(|| audio.rooms.get_key_value(audio.fallback_room()))
+    else {
+        return;
+    };
+    // Compare the resolved room. An empty or unknown sensor must not restart
+    // the transition to the map's default reverb every frame.
+    if room.room == *name && room.elapsed >= 2. {
+        return;
+    }
+    let room = &mut *room;
+    let mut target = room
+        .state
+        .write()
+        .unwrap_or_else(|error| error.into_inner());
+    if room.room != *name {
+        room.from = target.1;
+        target.0 = profile.parameters;
+        room.room.clone_from(name);
         room.elapsed = 0.;
     }
     room.elapsed = (room.elapsed + time.delta_secs()).min(2.);
-    room.state
-        .write()
-        .unwrap_or_else(|error| error.into_inner())
-        .1 = room.from + (0.75 - room.from) * room.elapsed / 2.;
+    target.1 = room.from + (0.75 - room.from) * room.elapsed / 2.;
 }
 struct Network {
     parameters: Preset,
-    ring: [Vec<f32>; 4],
-    early_delay: [usize; 16],
-    late_delay: [usize; 16],
+    ring: Vec<[f32; 4]>,
+    early_delay: [[usize; 4]; 4],
+    late_delay: [[usize; 2]; 4],
     early_matrix: [[f32; 4]; 4],
-    late_matrix: [[f32; 4]; 4],
-    input: [f32; 4],
-    early: [f32; 4],
-    late: [f32; 4],
-    damped: [f32; 4],
-    highpass: [[f32; 4]; 2],
+    late_matrix: [[f32; 2]; 4],
+    input: Vec4,
+    early: Vec4,
+    late: Vec4,
+    damped: Vec4,
+    highpass: [Vec4; 2],
     cursor: usize,
     rate: f32,
 }
@@ -121,16 +120,16 @@ impl Network {
         let size = ((32768. * rate as f32 / 48000.).ceil() as usize).next_power_of_two();
         let mut network = Self {
             parameters: Preset::default(),
-            ring: std::array::from_fn(|_| vec![0.; size]),
-            early_delay: [0; 16],
-            late_delay: [0; 16],
+            ring: vec![[0.; 4]; size],
+            early_delay: [[0; 4]; 4],
+            late_delay: [[0; 2]; 4],
             early_matrix: [[0.; 4]; 4],
-            late_matrix: [[0.; 4]; 4],
-            input: [0.; 4],
-            early: [0.; 4],
-            late: [0.; 4],
-            damped: [0.; 4],
-            highpass: [[0.; 4]; 2],
+            late_matrix: [[0.; 2]; 4],
+            input: Vec4::ZERO,
+            early: Vec4::ZERO,
+            late: Vec4::ZERO,
+            damped: Vec4::ZERO,
+            highpass: [Vec4::ZERO; 2],
             cursor: 0,
             rate: rate as f32,
         };
@@ -156,89 +155,78 @@ impl Network {
             [side, opposite, rear, near],
         ];
         let (sin, cos) = (self.parameters.0[14] * std::f32::consts::FRAC_PI_2).sin_cos();
-        self.late_matrix = [
-            [cos, sin, 0., 0.],
-            [sin, -cos, 0., 0.],
-            [0., 0., -cos, sin],
-            [0., 0., sin, cos],
-        ];
+        self.late_matrix = [[cos, sin], [sin, -cos], [-cos, sin], [sin, cos]];
         let early = [
-            941., 149., 673., 277., 211., 797., 421., 577., 751., 349., 1009., 173., 499., 613.,
-            239., 877.,
+            [941., 149., 673., 277.],
+            [211., 797., 421., 577.],
+            [751., 349., 1009., 173.],
+            [499., 613., 239., 877.],
         ];
-        let late = [
-            1103., 1283., 0., 0., 1439., 1619., 0., 0., 0., 0., 1759., 1949., 0., 0., 751., 941.,
-        ];
-        for index in 0..16 {
-            self.early_delay[index] =
-                (early[index] * target.0[12] * self.rate / 48000.).round_ties_even() as usize;
-            self.late_delay[index] =
-                (late[index] * target.0[13] * self.rate / 48000.).round_ties_even() as usize;
-        }
+        let delay = |samples: f32, scale: f32| {
+            (samples * scale * self.rate / 48000.).round_ties_even() as usize
+        };
+        self.early_delay = early.map(|row| row.map(|v| delay(v, target.0[12])));
+        self.late_delay = [[1103., 1283.], [1439., 1619.], [1759., 1949.], [751., 941.]]
+            .map(|row| row.map(|v| delay(v, target.0[13])));
     }
     fn sample(&mut self, input: [f32; 4]) -> [f32; 4] {
-        // Feedback can leave the room processing subnormal values for the
-        // entire pause menu. Flush inaudible filter tails before that point.
-        let decay = |value: f32| if value.abs() < 1e-20 { 0. } else { value };
-        let parameters = self.parameters.0;
-        let mask = self.ring[0].len() - 1;
-        for output in 0..4 {
-            let mut early = 0.;
-            let mut late = 0.;
+        // Subnormal filter tails can keep the mixer busy for an entire pause.
+        let decay = |v: Vec4| Vec4::select(v.abs().cmplt(Vec4::splat(1e-20)), Vec4::ZERO, v);
+        let p = &self.parameters.0;
+        let mask = self.ring.len() - 1;
+        let read =
+            |channel: usize, delay| self.ring[self.cursor.wrapping_sub(delay) & mask][channel];
+        let early = Vec4::from_array(std::array::from_fn(|out| {
+            let mut value = 0.;
             for channel in 0..4 {
-                let index = output * 4 + channel;
-                early += self.ring[channel]
-                    [self.cursor.wrapping_sub(self.early_delay[index]) & mask]
-                    * self.early_matrix[output][channel];
-                late += self.ring[channel][self.cursor.wrapping_sub(self.late_delay[index]) & mask]
-                    * self.late_matrix[output][channel];
+                value +=
+                    read(channel, self.early_delay[out][channel]) * self.early_matrix[out][channel];
             }
-            self.early[output] = decay(
-                self.early[output] * parameters[6] + early * (1. - parameters[6]) * parameters[1],
-            );
-            self.late[output] = decay(
-                self.late[output] * parameters[9] + late * (1. - parameters[9]) * parameters[2],
-            );
-        }
-        let mix = std::f32::consts::FRAC_1_SQRT_2;
-        let mixed = [
-            (self.late[3] + self.late[2]) * mix,
-            (-self.late[2] + self.late[3]) * mix,
-            (-self.late[1] + self.late[0]) * mix,
-            (self.late[1] + self.late[0]) * mix,
-        ];
-        let highpass = parameters[15].powi(2);
-        let mut output = [0.; 4];
-        for channel in 0..4 {
-            self.input[channel] =
-                decay(input[channel] * (1. - parameters[8]) + self.input[channel] * parameters[8]);
-            self.damped[channel] =
-                decay(mixed[channel] * (1. - parameters[7]) + self.damped[channel] * parameters[7]);
-            self.highpass[0][channel] = decay(
-                (self.input[channel] * parameters[11]
-                    + self.damped[channel]
-                    + self.early[channel] * parameters[3])
-                    * parameters[5]
-                    * 3.
-                    * (highpass - 1.)
-                    - self.highpass[0][channel] * highpass,
-            );
-            self.highpass[1][channel] = decay(
-                self.highpass[0][channel] * (highpass - 1.) - self.highpass[1][channel] * highpass,
-            );
-            self.ring[channel][self.cursor] = decay(mixed[channel] + self.input[channel]);
-            output[channel] = self.highpass[1][channel];
-        }
+            value
+        }));
+        // The late matrix is block diagonal. Each output only samples its own pair.
+        let late = Vec4::from_array(std::array::from_fn(|out| {
+            let start = (out / 2) * 2;
+            let [left, right] = self.late_delay[out];
+            let [a, b] = self.late_matrix[out];
+            read(start, left) * a + read(start + 1, right) * b
+        }));
+        self.early = decay(self.early * p[6] + early * (1. - p[6]) * p[1]);
+        self.late = decay(self.late * p[9] + late * (1. - p[9]) * p[2]);
+        let [a, b, c, d] = self.late.to_array();
+        let mixed = Vec4::new(d + c, -c + d, -b + a, a + b) * std::f32::consts::FRAC_1_SQRT_2;
+        self.input = decay(Vec4::from_array(input) * (1. - p[8]) + self.input * p[8]);
+        self.damped = decay(mixed * (1. - p[7]) + self.damped * p[7]);
+        let highpass = p[15].powi(2);
+        let send = (self.input * p[11] + self.damped + self.early * p[3]) * p[5] * 3.;
+        self.highpass[0] = decay(send * (highpass - 1.) - self.highpass[0] * highpass);
+        self.highpass[1] = decay(self.highpass[0] * (highpass - 1.) - self.highpass[1] * highpass);
+        self.ring[self.cursor] = decay(mixed + self.input).to_array();
         self.cursor = (self.cursor + 1) & mask;
-        output
+        self.highpass[1].to_array()
     }
 }
+#[test]
+fn room_impulse_keeps_the_first_reflection_across_ring_wrap() {
+    let mut network = Network::new(48000);
+    network.cursor = network.ring.len() - 100;
+    network.parameters.0[15] = 0.5;
+    assert_eq!(network.sample([1., 0., 0., 0.]), [0.; 4]);
+    for _ in 1..211 {
+        assert_eq!(network.sample([0.; 4]), [0.; 4]);
+    }
+    // Channel zero reaches the second output through the 211-sample rear tap.
+    let [a, b, c, d] = network.sample([0.; 4]);
+    assert_eq!([a, c, d], [0.; 3]);
+    assert!((b - 0.23864853).abs() < 1e-6);
+}
+
 #[test]
 fn silent_output_advances_the_mixer_without_emitting_reverb() {
     for silent in [false, true] {
         let mut room = ListenerRoom::default();
         // Start with a nonzero reverb tail in both channels.
-        room.mixer.lock().unwrap().network.highpass[1] = [0.5; 4];
+        room.mixer.lock().unwrap().network.highpass[1] = Vec4::splat(0.5);
         let bus = room.start_bus(None, silent);
         let samples: Vec<_> = bus.decoder().take(1024).collect();
         assert_eq!(samples.iter().all(|&sample| sample == 0.), silent);
@@ -258,15 +246,15 @@ fn silent_room_stops_recirculating_inaudible_filter_residue() {
     let mut room = Network::new(48000);
     room.parameters.0[15] = 0.1;
     room.parameters.0[8] = 0.5;
-    room.highpass = [[1e-28; 4]; 2];
-    room.input = [1e-30; 4];
-    room.early = [1e-29; 4];
-    room.late = [1e-28; 4];
+    room.highpass = [Vec4::splat(1e-28); 2];
+    room.input = Vec4::splat(1e-30);
+    room.early = Vec4::splat(1e-29);
+    room.late = Vec4::splat(1e-28);
     assert_eq!(room.sample([0.; 4]), [0.; 4]);
-    assert_eq!(room.input, [0.; 4]);
-    assert!(room.ring.iter().all(|channel| channel[0] == 0.));
+    assert_eq!(room.input, Vec4::ZERO);
+    assert_eq!(room.ring[0], [0.; 4]);
     room.sample([1., 0., 0., 0.]);
-    assert_eq!(room.ring[0][1], 0.5);
+    assert_eq!(room.ring[1][0], 0.5);
 }
 
 pub(super) struct VoiceControl {
@@ -281,10 +269,9 @@ pub(super) struct VoiceControl {
     pub(super) spatial: [AtomicU32; 2],
     pub(super) done: AtomicBool,
     pub(super) positioned: bool,
-    pan: [[f32; 2]; 2],
 }
 impl VoiceControl {
-    pub(super) fn new(native: &super::NativeSound) -> Self {
+    fn new(native: &super::NativeSound) -> Self {
         Self {
             wet: AtomicU32::new(0),
             filter: AtomicU32::new(1_f32.to_bits()),
@@ -297,17 +284,13 @@ impl VoiceControl {
             spatial: std::array::from_fn(|_| AtomicU32::new(1_f32.to_bits())),
             done: AtomicBool::new(false),
             positioned: native.spatial && native.panning,
-            pan: if native.panning {
-                [[1.; 2]; 2]
-            } else {
-                native.pan
-            },
         }
     }
 }
 struct Reader {
     source: Box<dyn Source<Item = Sample> + Send>,
     channels: usize,
+    pan: [f32; 2],
     rate: u32,
     current: Option<[f32; 2]>,
     next: Option<[f32; 2]>,
@@ -316,15 +299,24 @@ struct Reader {
     control: Arc<VoiceControl>,
 }
 impl Reader {
-    fn new(input: &AudioSource, looping: bool, control: Arc<VoiceControl>) -> Self {
+    fn new(
+        input: &AudioSource,
+        looping: bool,
+        native: &super::NativeSound,
+    ) -> Result<Self, String> {
+        // Bevy's AudioLoader accepts raw bytes. Decodable::decoder unwraps the
+        // format probe, so report a decoder error at the individual voice instead.
+        let decoder = <AudioSource as Decodable>::Decoder::builder()
+            .with_data(std::io::Cursor::new(input.clone()));
         let source: Box<dyn Source<Item = Sample> + Send> = if looping {
-            let cursor = std::io::Cursor::new(input.clone());
-            Box::new(
-                <AudioSource as Decodable>::Decoder::new_looped(cursor)
-                    .expect("native looping audio must contain a supported encoded source"),
-            )
+            Box::new(decoder.build_looped().map_err(|e| e.to_string())?)
         } else {
-            Box::new(input.decoder())
+            Box::new(
+                decoder
+                    .with_byte_len(input.bytes.len() as u64)
+                    .build()
+                    .map_err(|e| e.to_string())?,
+            )
         };
         let channels = source.channels().get() as usize;
         let rate = source.sample_rate().get();
@@ -336,11 +328,19 @@ impl Reader {
             next: None,
             fraction: 0,
             previous: [0.; 2],
-            control,
+            pan: if native.panning {
+                [1.; 2]
+            } else {
+                native.pan[usize::from(channels > 1)]
+            },
+            control: Arc::new(VoiceControl::new(native)),
         };
         reader.current = reader.read();
+        if reader.current.is_none() {
+            return Err("Missing first audio frame".to_owned());
+        }
         reader.next = reader.read();
-        reader
+        Ok(reader)
     }
     fn read(&mut self) -> Option<[f32; 2]> {
         let left = self.source.next()?;
@@ -367,14 +367,13 @@ impl Reader {
             self.next = self.read();
         }
         if coefficients != [1., 0.] {
-            for channel in 0..2 {
-                sample[channel] =
-                    sample[channel] * coefficients[0] - self.previous[channel] * coefficients[1];
-                self.previous[channel] = sample[channel];
+            for (value, previous) in sample.iter_mut().zip(&mut self.previous) {
+                *value = *value * coefficients[0] - *previous * coefficients[1];
+                *previous = *value;
             }
         }
-        for channel in 0..2 {
-            sample[channel] *= self.control.pan[usize::from(self.channels > 1)][channel];
+        for (value, pan) in sample.iter_mut().zip(self.pan) {
+            *value *= pan;
         }
         Some(sample)
     }
@@ -394,7 +393,7 @@ impl Reader {
             .round_ties_even() as u32;
         #[cfg(feature = "dev-tools")]
         let mut peak = 0_f32;
-        for (output, input) in dry.chunks_exact_mut(2).zip(wet) {
+        for (output, input) in dry.as_chunks_mut::<2>().0.iter_mut().zip(wet) {
             let Some(sample) = self.sample(step, coefficients) else {
                 break;
             };
@@ -440,18 +439,16 @@ impl WetMixer {
             }
             active
         });
-        for (output, input) in output.chunks_exact_mut(2).zip(sends) {
+        for (output, input) in output.as_chunks_mut::<2>().0.iter_mut().zip(sends) {
             let wet = self.network.sample(input);
             let mixed = [
                 output[0] + wet[0] * self.gain,
                 output[1] + wet[2] * self.gain,
             ];
-            output.copy_from_slice(
-                &self
-                    .master
-                    .as_mut()
-                    .map_or(mixed, |master| master.sample(mixed)),
-            );
+            *output = self
+                .master
+                .as_mut()
+                .map_or(mixed, |master| master.sample(mixed));
         }
         // Keep voice clocks and validator peaks live, including the first audio callback.
         if self.silent {
@@ -460,13 +457,20 @@ impl WetMixer {
     }
 }
 impl ListenerRoom {
-    pub(super) fn enqueue(&self, input: &AudioSource, looping: bool, control: Arc<VoiceControl>) {
-        let reader = Reader::new(input, looping, control);
+    pub(super) fn enqueue(
+        &self,
+        input: &AudioSource,
+        looping: bool,
+        native: &super::NativeSound,
+    ) -> Result<Arc<VoiceControl>, String> {
+        let reader = Reader::new(input, looping, native)?;
+        let control = reader.control.clone();
         self.mixer
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .voices
             .push(reader);
+        Ok(control)
     }
     pub(super) fn start_bus(
         &mut self,
@@ -565,4 +569,85 @@ fn low_pass_approaches_bypass_without_a_tone_jump() {
         assert!(-feedback >= previous && -feedback < 0.001);
         previous = -feedback;
     }
+}
+
+#[cfg(test)]
+fn test_sound() -> &'static super::NativeSound {
+    crate::test_support::AUDIO
+        .audio
+        .aliases
+        .values()
+        .flat_map(|a| &a.native)
+        .next()
+        .unwrap()
+}
+
+#[test]
+fn stereo_source_ends_or_repeats_after_the_last_complete_frame() {
+    // Two signed 16-bit stereo frames at 48 kHz, decoded by the game backend.
+    let mut wav = b"RIFF".to_vec();
+    wav.extend(44u32.to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend([1u16, 2].map(u16::to_le_bytes).as_flattened());
+    wav.extend([48000u32, 192000].map(u32::to_le_bytes).as_flattened());
+    wav.extend([4u16, 16].map(u16::to_le_bytes).as_flattened());
+    wav.extend(b"data");
+    wav.extend(8u32.to_le_bytes());
+    wav.extend(
+        [16384i16, -16384, 8192, 0]
+            .map(i16::to_le_bytes)
+            .as_flattened(),
+    );
+    let input = AudioSource { bytes: wav.into() };
+    let mut native = test_sound().clone();
+    native.panning = false;
+    native.pan = [[1.; 2], [0.5, 1.]];
+    for looping in [false, true] {
+        let mut reader = Reader::new(&input, looping, &native).unwrap();
+        let mut next = || reader.sample(32768, [1., 0.]);
+        let first = Some([0.25, -0.5]);
+        assert_eq!(next(), first);
+        assert_eq!(next(), Some([0.125, 0.]));
+        assert_eq!(next(), if looping { first } else { None });
+    }
+}
+
+#[test]
+fn invalid_audio_never_enters_the_room_mixer() {
+    let room = ListenerRoom::default();
+    let native = test_sound();
+    let input = AudioSource {
+        bytes: Arc::from(b"broken audio".as_slice()),
+    };
+    for looping in [false, true] {
+        assert!(room.enqueue(&input, looping, native).is_err());
+        assert!(room.mixer.lock().unwrap().voices.is_empty());
+    }
+}
+
+#[test]
+fn missing_room_uses_map_default_and_completes_the_transition() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut game = crate::test_support::GAME.clone();
+    game.audio.default_room = "courtyard".into();
+    let mut parameters = Preset::default().0;
+    parameters[3] = 0.314;
+    game.audio
+        .rooms
+        .insert("courtyard".into(), super::RoomDefinition { parameters });
+    let mut clock = Time::<()>::default();
+    clock.advance_by(Duration::from_millis(500));
+    let mut world = World::new();
+    world.insert_resource(game);
+    world.insert_resource(clock);
+    world.init_resource::<ListenerRoom>();
+    world.init_resource::<crate::environment::weather::Weather>();
+    for _ in 0..4 {
+        world.run_system_once(update).unwrap();
+    }
+    let room = world.resource::<ListenerRoom>();
+    let preset = room.state.read().unwrap();
+    assert_eq!(preset.0, parameters);
+    assert_eq!(preset.1, 0.75);
 }

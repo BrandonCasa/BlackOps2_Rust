@@ -2,7 +2,7 @@ use crate::input::Action;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     pub session: u64,
@@ -12,7 +12,7 @@ pub(super) struct Request {
     pub label: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
     Start,
@@ -179,4 +179,13 @@ pub(super) struct Receipt {
     pub resulting_session: Option<u64>,
     pub error: Option<String>,
     pub after: Value,
+}
+
+impl Receipt {
+    pub(super) fn execute(&mut self, tick: u64) {
+        if self.phase == Phase::Accepted {
+            self.phase = Phase::Executed;
+            self.executed_tick = Some(tick);
+        }
+    }
 }

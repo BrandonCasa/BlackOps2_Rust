@@ -3,7 +3,6 @@ use super::{
     lighting::{LightingCoefficients, grid_coordinates},
 };
 use bevy::{
-    platform::collections::HashMap,
     prelude::*,
     render::{
         Render, RenderApp, RenderSystems,
@@ -15,10 +14,10 @@ use bevy::{
             TextureViewDescriptor, TextureViewDimension,
         },
         renderer::{RenderDevice, RenderQueue},
-        sync_world::MainEntity,
+        sync_world::{MainEntity, MainEntityHashMap},
     },
 };
-use std::{fmt, sync::Arc};
+use std::sync::Arc;
 
 const STATIC_SLOTS: usize = 4096;
 
@@ -69,17 +68,6 @@ pub(crate) struct ModelLighting {
     pub sh: [Vec4; 3],
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct StaticLightingAtlasFull;
-
-impl fmt::Display for StaticLightingAtlasFull {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("all 4096 original static model-lighting slots are still in use")
-    }
-}
-
-impl std::error::Error for StaticLightingAtlasFull {}
-
 struct StaticSlot {
     owner: MainEntity,
     colors_index: usize,
@@ -96,10 +84,9 @@ pub(crate) struct ModelLightingAtlas {
     coefficients: Arc<LightingCoefficients>,
     grid: Arc<super::light_grid::LightGrid>,
     dynamic_usage: DynamicSlots,
-    dynamic_handles: HashMap<MainEntity, u16>,
+    dynamic_handles: MainEntityHashMap<u16>,
     dynamic_slots: Vec<Option<DynamicSlot>>,
-    /// Zero is reserved for an unassigned handle.
-    handles: HashMap<MainEntity, u16>,
+    handles: MainEntityHashMap<u16>,
     slots: Vec<StaticSlot>,
     frame: Option<u32>,
     reusable: Vec<u16>,
@@ -154,9 +141,9 @@ impl ModelLightingAtlas {
             coefficients,
             grid,
             dynamic_usage: DynamicSlots::default(),
-            dynamic_handles: HashMap::with_capacity(4096),
+            dynamic_handles: MainEntityHashMap::with_capacity(4096),
             dynamic_slots: (0..4096).map(|_| None).collect(),
-            handles: HashMap::with_capacity(STATIC_SLOTS),
+            handles: MainEntityHashMap::with_capacity(STATIC_SLOTS),
             slots: Vec::with_capacity(STATIC_SLOTS),
             frame: None,
             reusable: Vec::with_capacity(STATIC_SLOTS),
@@ -170,22 +157,21 @@ impl ModelLightingAtlas {
         colors_index: usize,
         visibility: u8,
         frame: u32,
-    ) -> Result<ModelLighting, StaticLightingAtlasFull> {
+    ) -> Option<ModelLighting> {
         if self.frame != Some(frame) {
             self.frame = Some(frame);
             self.reusable.clear();
             self.reusable_built = false;
         }
 
-        if let Some(&handle) = self.handles.get(&owner) {
-            let slot = handle - 1;
+        if let Some(&slot) = self.handles.get(&owner) {
             let resident = &mut self.slots[usize::from(slot)];
             assert_eq!(
                 resident.colors_index, colors_index,
                 "A static model's authored colorsIndex changed while resident"
             );
             resident.last_used = frame;
-            return Ok(ModelLighting {
+            return Some(ModelLighting {
                 grid_coords_and_vis: grid_coordinates(slot, visibility),
                 sh: resident.sh,
             });
@@ -208,8 +194,8 @@ impl ModelLightingAtlas {
             self.handles.remove(&self.slots[index].owner);
             self.slots[index] = resident;
         }
-        self.handles.insert(owner, slot + 1);
-        Ok(ModelLighting {
+        self.handles.insert(owner, slot);
+        Some(ModelLighting {
             grid_coords_and_vis: grid_coordinates(slot, visibility),
             sh: lighting.sh,
         })
@@ -222,26 +208,24 @@ impl ModelLightingAtlas {
         frame: u32,
     ) -> Option<(ModelLighting, u8)> {
         self.dynamic_usage.begin_frame(frame);
-        if let Some(&slot) = self.dynamic_handles.get(&owner) {
+        let sample = if let Some(&slot) = self.dynamic_handles.get(&owner) {
             let resident = self.dynamic_slots[usize::from(slot)]
-                .as_ref()
+                .as_mut()
                 .expect("resident dynamic light slot");
             if resident.origin == origin {
                 self.dynamic_usage.touch(slot);
                 return Some((resident.lighting, resident.sample.primary_light));
             }
-        }
-        let sample = self.grid.sample(origin);
-        if let Some(&slot) = self.dynamic_handles.get(&owner) {
-            let resident = self.dynamic_slots[usize::from(slot)]
-                .as_mut()
-                .expect("resident dynamic light slot");
+            let sample = self.grid.sample(origin);
             if resident.sample == sample {
                 resident.origin = origin;
                 self.dynamic_usage.touch(slot);
                 return Some((resident.lighting, sample.primary_light));
             }
-        }
+            sample
+        } else {
+            self.grid.sample(origin)
+        };
         // In-flight frames may still read the previous block.
         let slot = self.dynamic_usage.allocate()?;
         let lighting = self
@@ -256,10 +240,10 @@ impl ModelLightingAtlas {
             sh: lighting.sh,
         };
         let resident = &mut self.dynamic_slots[usize::from(slot)];
-        if let Some(old) = resident {
-            if self.dynamic_handles.get(&old.owner) == Some(&slot) {
-                self.dynamic_handles.remove(&old.owner);
-            }
+        if let Some(old) = resident
+            && self.dynamic_handles.get(&old.owner) == Some(&slot)
+        {
+            self.dynamic_handles.remove(&old.owner);
         }
         *resident = Some(DynamicSlot {
             owner,
@@ -297,9 +281,9 @@ impl ModelLightingAtlas {
         );
     }
 
-    fn allocate_slot(&mut self, frame: u32) -> Result<u16, StaticLightingAtlasFull> {
+    fn allocate_slot(&mut self, frame: u32) -> Option<u16> {
         if self.slots.len() < STATIC_SLOTS {
-            return Ok(self.slots.len() as u16);
+            return Some(self.slots.len() as u16);
         }
         if !self.reusable_built {
             self.reusable.extend(
@@ -313,10 +297,10 @@ impl ModelLightingAtlas {
         }
         while let Some(slot) = self.reusable.pop() {
             if frame.wrapping_sub(self.slots[usize::from(slot)].last_used) > 3 {
-                return Ok(slot);
+                return Some(slot);
             }
         }
-        Err(StaticLightingAtlasFull)
+        None
     }
 }
 struct DynamicSlots {

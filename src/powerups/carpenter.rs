@@ -19,6 +19,7 @@ pub(super) fn available(barriers: &Barriers) -> bool {
     barriers
         .windows
         .values()
+        .map(|window| &window.boards)
         .filter(|boards| {
             !boards.is_empty() && boards.iter().all(|s| matches!(s, BoardState::Missing))
         })
@@ -72,38 +73,28 @@ pub(super) fn repair(
                     <= (750. * 0.0254f32).powi(2)
                 {
                     job.windows.push_back(index);
-                } else if let Some(boards) = barriers.windows.get_mut(&window.id) {
-                    let count = boards
-                        .iter()
-                        .filter(|b| matches!(b, BoardState::Missing))
-                        .count();
-                    for board in boards {
-                        if matches!(board, BoardState::Missing) {
+                } else if let Some(window) = barriers.windows.get_mut(&window.id) {
+                    for board in &mut window.boards {
+                        if *board == BoardState::Missing {
                             *board = BoardState::Closed;
                         }
                     }
-                    barriers.repaired += count as u32;
                 }
             }
             job.started = true;
         }
         while let Some(&index) = job.windows.front() {
             let id = &game.content.barriers[index].id;
-            if let Some(boards) = barriers.windows.get_mut(id) {
-                let missing = boards
-                    .iter()
-                    .filter(|b| matches!(b, BoardState::Missing))
-                    .count();
-                if job.checks < 20 && missing > 0 {
-                    let mut open = boards
-                        .iter_mut()
-                        .filter(|b| matches!(b, BoardState::Missing));
-                    *open.nth(session.random() as usize % missing).unwrap() =
-                        BoardState::Closing(0.);
+            if let Some(window) = barriers.windows.get_mut(id) {
+                if job.checks < 20 && window.close_one(&mut session).is_some() {
                     job.checks += 1;
                     break;
                 }
-                if boards.iter().any(|b| matches!(b, BoardState::Closing(_))) {
+                if window
+                    .boards
+                    .iter()
+                    .any(|b| matches!(b, BoardState::Closing(_)))
+                {
                     break;
                 }
             }
@@ -134,11 +125,12 @@ fn requires_five_fully_open_windows() {
     let mut state = Barriers::default();
     for i in 0..5 {
         assert!(!available(&state));
-        state
-            .windows
-            .insert(ContentId(i.to_string()), vec![BoardState::Missing; 6]);
+        state.windows.insert(
+            ContentId(i.to_string()),
+            crate::barriers::BarrierWindow::new(vec![BoardState::Missing; 6], default()),
+        );
     }
     assert!(available(&state));
-    state.windows.values_mut().next().unwrap()[0] = BoardState::Closing(0.);
+    state.windows.values_mut().next().unwrap().boards[0] = BoardState::Closing(0.);
     assert!(!available(&state));
 }

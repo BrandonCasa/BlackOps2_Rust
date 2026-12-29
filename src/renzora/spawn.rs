@@ -105,8 +105,7 @@ mod tests {
 
     #[test]
     fn restarts_recheck_the_marker_and_keep_the_export_as_fallback() {
-        let mut game: GameDefinition =
-            crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+        let mut game = crate::test_support::GAME.clone();
         game.access.doors.clear();
         let original = (game.spawn, game.yaw);
         let mut app = App::new();

@@ -1,0 +1,163 @@
+"""Regression checks for isolated BRP scenarios and process teardown."""
+import json
+import subprocess
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from runner import DEFAULT_MAP, Game, main
+
+
+class ArenaTests(unittest.TestCase):
+    def test_arena_is_opt_in_and_scoped_to_the_report(self):
+        def network(start_game, directory):
+            session = start_game(["--dedicated", "mp"], directory)
+            return session.args
+
+        with TemporaryDirectory() as tmp, patch("network.test_network", network), redirect_stdout(StringIO()):
+            root = Path(tmp).resolve()
+            args = ["--exe", __file__, "--log-dir", tmp, "--suite", "network"]
+            for arena in (True, False):
+                self.assertEqual(main(args + (["--arena"] if arena else [])), 0)
+                result = json.loads((root / "results.json").read_text(encoding="utf-8"))["network"]
+                self.assertEqual(result["evidence"][:3], [str(Path(__file__).resolve()), "--dedicated", "mp"])
+                if arena:
+                    assets = root / result["arena"]
+                    self.assertEqual(result["evidence"][3:], ["--asset-root", str(assets)])
+                    self.assertTrue((assets / "levels" / DEFAULT_MAP / "collision.bin").is_file())
+                else:
+                    self.assertNotIn("arena", result)
+                    self.assertNotIn("--asset-root", result["evidence"])
+
+    def test_survival_arena_does_not_report_four_exported_maps(self):
+        args = ["--exe", __file__, "--suite", "zombies"]
+        with TemporaryDirectory() as tmp, patch("zombies.test_survival", return_value={}) as play, redirect_stdout(StringIO()):
+            root = Path(tmp)
+            self.assertEqual(main([*args, "--log-dir", tmp, "--arena"]), 0)
+            results = json.loads((root / "results.json").read_text(encoding="utf-8"))
+            self.assertEqual(list(results), ["survival-arena"])
+            self.assertEqual(play.call_count, 1)
+            self.assertEqual(play.call_args.args[-1], "origins")
+            assets = root / results["survival-arena"]["arena"]
+            self.assertEqual((assets / "collision-bevy.glb").read_bytes()[:4], b"glTF")
+            play.reset_mock()
+            self.assertEqual(main([*args, "--log-dir", tmp]), 0)
+            self.assertEqual([call.args[-1] for call in play.call_args_list],
+                             ["origins", "tranzit", "dierise", "buried"])
+
+    def test_unknown_map_and_mode_fail_before_writing_reports(self):
+        for suite, flag, name in [("maps", "--map", "../invalid"),
+                                  ("modes", "--mode", "no_such_mode"),
+                                  ("zombies", "--map", "mp_raid"),
+                                  ("render", "--map", "origins")]:
+            with self.subTest(suite=suite), TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
+                report = Path(tmp) / "report"
+                with self.assertRaises(SystemExit) as error:
+                    main(["--exe", __file__, "--log-dir", str(report), "--suite", suite, flag, name])
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(report.exists())
+
+    def test_mixed_filters_only_launch_the_matching_game(self):
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()), \
+                patch("runner.Game") as launch, patch("runner.test_level", return_value={}) as level, \
+                patch("zombies.test_survival", return_value={}) as play:
+            args = ["--exe", __file__, "--log-dir", tmp, "--suite", "maps", "zombies",
+                    "--map", "dierise", "mp_raid"]
+            self.assertEqual(main(args), 0)
+            launch.assert_called_once()
+            self.assertEqual(level.call_args.args[-1], "mp_raid")
+            self.assertEqual(play.call_args.args[-1], "dierise")
+
+    def test_arena_cannot_stand_in_for_real_map_coverage(self):
+        for args in (["--suite", "maps"], ["--suite", "render"], ["--map", DEFAULT_MAP]):
+            with self.subTest(args=args), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+                main(["--exe", __file__, "--arena", *args])
+            self.assertEqual(error.exception.code, 2)
+
+
+class SurvivalJoinTests(unittest.TestCase):
+    def test_paused_host_advances_until_a_loaded_survivor_appears(self):
+        from zombies import _join
+
+        server, client, stack = Mock(), Mock(), Mock()
+        stack.enter_context.return_value = client
+        server.state.return_value = {"server": {"addr": "127.0.0.1:1"}}
+        client.state.return_value = {"client": {"slot": 1, "error": None,
+                                                "lobby": {"zombies": True, "capacity": 4}}}
+        loaded = {"players": [{"id": 1, "name": "Alice", "local": True}]}
+        server.step.side_effect = [{"players": []}, loaded]
+        client.wait.return_value = loaded
+        with patch("zombies.time.sleep"):
+            self.assertEqual(_join(server, stack, Mock(), Path("."), "Alice", {}), (client, 1))
+        self.assertEqual(server.step.call_count, 2)
+
+
+class GameStopTests(unittest.TestCase):
+    def setUp(self):
+        self.game = Game.__new__(Game)
+        self.game.args = ["--menu"]
+        self.game.call = Mock()
+        self.game.process = Mock(spec=subprocess.Popen)
+        self.game.process.poll.return_value = None
+
+    def test_teardown_runs_even_when_writing_the_failure_snapshot_fails(self):
+        self.game.last = {"ready": True}
+        self.game.save = Mock(side_effect=OSError("report is full"))
+        with self.assertRaisesRegex(OSError, "report is full"):
+            self.game.__exit__(ValueError, None, None)
+        self.game.process.wait.assert_called_once()
+
+    def test_child_that_ignores_termination_is_still_reaped(self):
+        timeout = subprocess.TimeoutExpired("game", 6)
+        self.game.process.wait.side_effect = [timeout, timeout, -9]
+        self.game.stop()
+        self.game.process.terminate.assert_called_once()
+        self.game.process.kill.assert_called_once()
+        self.assertEqual(self.game.process.wait.call_count, 3)
+
+    def test_malformed_quit_reply_still_waits_for_exit(self):
+        self.game.call.side_effect = json.JSONDecodeError("partial reply", "{", 1)
+        self.game.stop()
+        self.game.process.wait.assert_called_once()
+
+    def test_exited_child_is_untouched(self):
+        self.game.process.poll.return_value = 0
+        self.game.stop()
+        self.game.call.assert_not_called()
+        self.game.process.terminate.assert_not_called()
+
+    def test_quit_receipt_is_followed_by_a_wait(self):
+        self.game.stop()
+        self.game.call.assert_called_once_with("quit")
+        self.game.process.wait.assert_called_once()
+        self.game.process.terminate.assert_not_called()
+
+    def test_unresponsive_child_is_terminated_and_reaped(self):
+        self.game.process.wait.side_effect = [subprocess.TimeoutExpired("game", 6), 1]
+        self.game.stop()
+        self.game.process.terminate.assert_called_once_with()
+        self.assertEqual(self.game.process.wait.call_count, 2)
+
+    def test_quit_connection_loss_rechecks_child_before_termination(self):
+        self.game.call.side_effect = ConnectionResetError()
+        self.game.process.poll.side_effect = [None, 0]
+        self.game.stop()
+        self.game.process.terminate.assert_not_called()
+
+    def test_graphical_app_has_time_to_release_device_after_brp_disconnects(self):
+        self.game.call.side_effect = ConnectionResetError()
+        self.game.stop()
+        self.assertGreaterEqual(self.game.process.wait.call_args.kwargs["timeout"], 30)
+        self.game.process.terminate.assert_not_called()
+
+    def test_dedicated_server_keeps_short_shutdown_timeout(self):
+        self.game.args = ["--dedicated", "mp"]
+        self.game.stop()
+        self.game.process.wait.assert_called_once_with(timeout=6)
+
+
+if __name__ == "__main__":
+    unittest.main()

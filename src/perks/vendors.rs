@@ -7,13 +7,19 @@ use crate::{
     interactions::{InteractionFocus, InteractionRejection},
     life::{LifeState, Vitality},
     origins::{ContentId, PerkId},
+    perks::PerkInventory,
     player::Player,
-    solo_revive::PerkInventory,
-    weapons::{WeaponAction, WeaponInventory},
+    weapons::WeaponInventory,
 };
 use avian3d::prelude::*;
-use bevy::{prelude::*, world_serialization::WorldAssetRoot};
+use bevy::{
+    prelude::*,
+    world_serialization::{WorldAssetRoot, WorldInstanceReady},
+};
 
+const PRICE: u32 = 1500;
+
+const MACHINE_YAW: [f32; 6] = [0., 0., 210., 270., 315., 270.];
 const MACHINES: [[f32; 3]; 6] = [
     [-6.8072, -7.5184, -94.2848],
     [23.5712, 7.6708, 87.1728],
@@ -27,7 +33,7 @@ pub(crate) struct Machine {
     index: usize,
     generator: Option<ContentId>,
 }
-#[derive(Component)]
+#[derive(Component, Default)]
 #[require(crate::animation::SceneClips)]
 struct MachineVisual {
     source: Option<Handle<Gltf>>,
@@ -36,8 +42,9 @@ struct MachineVisual {
     age: f32,
     location_clock: f32,
     light_mode: u8,
-    lights: Vec<Entity>,
-    ball: Option<Entity>,
+    light: Option<Entity>,
+    ball_joint: Option<Entity>,
+    ball_light: Option<Entity>,
     roll: u32,
     cycling: bool,
     cycle_age: f32,
@@ -48,32 +55,28 @@ struct MachineVisual {
     steam: f32,
     steam_clock: f32,
 }
-#[derive(Clone, Debug)]
-pub enum BottlePhase {
+#[derive(Default)]
+enum BottlePhase {
+    #[default]
     Idle,
     Rolling {
         owner: Entity,
         perk: PerkId,
         remaining: f32,
         bear: bool,
-        refund: u32,
     },
     Available {
         owner: Entity,
         perk: PerkId,
         remaining: f32,
-        refund: u32,
     },
     Moving(f32),
 }
 #[derive(Resource)]
-pub struct Wunderfizz {
-    pub active: usize,
-    pub phase: BottlePhase,
-    pub rolls: u32,
-    pub collected: u32,
-    pub expired: u32,
-    pub moves: u32,
+pub(crate) struct Wunderfizz {
+    active: usize,
+    phase: BottlePhase,
+    rolls: u32,
     uses: u32,
     move_after: u32,
     latched: bool,
@@ -85,25 +88,30 @@ impl Default for Wunderfizz {
             active: 2,
             phase: BottlePhase::Idle,
             rolls: 0,
-            collected: 0,
-            expired: 0,
-            moves: 0,
             uses: 0,
             move_after: 4,
             latched: false,
-            rotation: Vec::new(),
+            rotation: [
+                "juggernog",
+                "quick_revive",
+                "speed_cola",
+                "double_tap",
+                "stamin_up",
+                "deadshot",
+                "mule_kick",
+                "phd_flopper",
+                "electric_cherry",
+            ]
+            .into_iter()
+            .map(|id| PerkId(format!("perk.{id}")))
+            .collect(),
         }
     }
-}
-#[derive(Component)]
-pub struct PerkBottle {
-    pub perk: PerkId,
-    pub remaining: f32,
 }
 pub struct VendorPlugin;
 impl Plugin for VendorPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Wunderfizz>();
+        app.init_resource::<Wunderfizz>().add_observer(bind_ball);
         app.add_systems(
             OnEnter(GameState::StartingSession),
             setup.in_set(crate::session::SessionSetup::World),
@@ -114,13 +122,7 @@ impl Plugin for VendorPlugin {
         )
         .add_systems(
             FixedUpdate,
-            (
-                tick,
-                interact,
-                ground_bottles,
-                presentation,
-                machine_presentation,
-            )
+            (tick, interact, presentation, machine_presentation)
                 .chain()
                 .in_set(GameStep::Interactions)
                 .after(crate::tank::interact)
@@ -141,30 +143,17 @@ fn setup(
     game: Res<GameDefinition>,
     server: Res<AssetServer>,
 ) {
-    *state = default();
-    state.active = 2 + session.random() as usize % 2;
-    state.move_after = 4 + session.random() % 3;
-    state.rotation = [
-        "juggernog",
-        "quick_revive",
-        "speed_cola",
-        "double_tap",
-        "stamin_up",
-        "deadshot",
-        "mule_kick",
-        "phd_flopper",
-        "electric_cherry",
-    ]
-    .into_iter()
-    .map(|id| PerkId(format!("perk.{id}")))
-    .collect();
+    *state = Wunderfizz {
+        active: 2 + session.random() as usize % 2,
+        move_after: 4 + session.random() % 3,
+        ..default()
+    };
     for (i, position) in MACHINES.iter().enumerate() {
         let mut entity = commands.spawn((
             Machine::new(i, &game),
             SessionEntity,
-            Transform::from_translation(Vec3::from_array(*position)).with_rotation(
-                Quat::from_rotation_y([0_f32, 0., 210., 270., 315., 270.][i].to_radians()),
-            ),
+            Transform::from_translation(Vec3::from_array(*position))
+                .with_rotation(Quat::from_rotation_y(MACHINE_YAW[i].to_radians())),
             Visibility::Inherited,
         ));
         let mut source = None;
@@ -174,22 +163,7 @@ fn setup(
         }
         entity.insert(MachineVisual {
             source,
-            active: false,
-            mode: u8::MAX,
-            age: 0.,
-            location_clock: 0.,
-            light_mode: u8::MAX,
-            lights: Vec::new(),
-            ball: None,
-            roll: 0,
-            cycling: false,
-            cycle_age: 0.,
-            pulse_clock: 0.,
-            motor: None,
-            vortex: None,
-            vortex_stop: None,
-            steam: 0.,
-            steam_clock: 0.,
+            ..default()
         });
         commands.spawn((
             VendorBottle {
@@ -211,9 +185,7 @@ impl Machine {
             .iter()
             .filter_map(|g| {
                 game.content
-                    .placements
-                    .iter()
-                    .find(|p| p.id == g.placement)
+                    .placement(&g.placement)
                     .map(|p| (&g.id, Vec3::from_array(p.position).distance_squared(point)))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -230,9 +202,8 @@ impl Machine {
 #[test]
 fn each_wunderfizz_site_tracks_its_nearest_generator_through_power_changes() {
     use crate::generators::{Capture, GeneratorState, Generators};
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    let machines: [_; MACHINES.len()] = std::array::from_fn(|index| Machine::new(index, &game));
+    let game = &*crate::test_support::GAME;
+    let machines: [_; MACHINES.len()] = std::array::from_fn(|index| Machine::new(index, game));
     for (active, name) in [
         "tank_trench",
         "church",
@@ -269,9 +240,8 @@ fn eligible(
         return perks.can_buy_solo(&game.solo_revive).is_ok();
     }
     game.content
-        .perks
-        .iter()
-        .any(|perk| perk.id == *id && perk.has_supported_effect())
+        .perk(id)
+        .is_some_and(|perk| perk.has_supported_effect())
 }
 fn roll(
     game: &GameDefinition,
@@ -279,9 +249,12 @@ fn roll(
     state: &mut Wunderfizz,
     session: &mut Session,
 ) -> Option<PerkId> {
-    let mut keys: Vec<_> = (0..state.rotation.len()).collect();
-    crate::economy::source_shuffle(&mut keys, session);
-    let mut extra = Vec::new();
+    // The script shuffles the keys before the values. Its first shuffle only
+    // affects the RNG stream, including the roll for each bonus entry.
+    let count = state.rotation.len();
+    for _ in 0..count {
+        session.random();
+    }
     for id in [
         "double_tap",
         "deadshot",
@@ -289,13 +262,14 @@ fn roll(
         "phd_flopper",
         "electric_cherry",
     ] {
-        if session.random() % 4 == 0 {
-            extra.insert(0, PerkId(format!("perk.{id}")));
+        if session.one_in(4) {
+            state.rotation.push(PerkId(format!("perk.{id}")));
         }
     }
-    crate::economy::source_shuffle(&mut extra, session);
-    crate::economy::source_shuffle(&mut state.rotation, session);
-    state.rotation.extend(extra);
+    let (regular, extra) = state.rotation.split_at_mut(count);
+    extra.reverse(); // The source prepends each bonus entry.
+    crate::economy::source_shuffle(extra, session);
+    crate::economy::source_shuffle(regular, session);
     state
         .rotation
         .iter()
@@ -308,22 +282,10 @@ struct VendorBottle {
     scene: Option<String>,
 }
 fn bottle_scene<'a>(game: &'a GameDefinition, perk: &PerkId) -> Option<&'a String> {
-    let bottle = game
-        .content
-        .perks
-        .iter()
-        .find(|p| p.id == *perk)?
-        .drink
-        .as_ref()?;
-    let weapon = game
-        .content
-        .weapons
-        .iter()
-        .find(|w| w.id == bottle.bottle)?;
+    let bottle = game.content.perk(perk)?.drink.as_ref()?;
+    let weapon = game.content.weapon(&bottle.bottle)?;
     game.content
-        .presentations
-        .iter()
-        .find(|p| Some(&p.id) == weapon.pickup.as_ref())?
+        .presentation(weapon.pickup.as_ref()?)?
         .scene
         .as_ref()
 }
@@ -369,16 +331,18 @@ fn presentation(
         } else {
             bottle_scene(&game, selected)
         };
-        if let Some(scene) = scene {
-            if bottle.scene.as_ref() != Some(scene) {
-                commands
-                    .entity(entity)
-                    .insert(WorldAssetRoot(server.load(scene.clone())));
-                bottle.scene = Some(scene.clone());
-            }
-            visibility.set_if_neq(Visibility::Inherited);
+        let Some(scene) = scene else {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        if bottle.scene.as_ref() != Some(scene) {
+            commands
+                .entity(entity)
+                .insert(WorldAssetRoot(server.load(scene.clone())));
+            bottle.scene = Some(scene.clone());
         }
-        let yaw = [0_f32, 0., 210., 270., 315., 270.][bottle.index].to_radians();
+        visibility.set_if_neq(Visibility::Inherited);
+        let yaw = MACHINE_YAW[bottle.index].to_radians();
         let movement = Quat::from_rotation_y(yaw) * Vec3::Z * 0.254;
         let outward = elapsed < 4.;
         let clock = if outward {
@@ -413,8 +377,6 @@ fn machine_presentation(
     game: Res<GameDefinition>,
     generators: Res<crate::generators::Generators>,
     mut session: ResMut<Session>,
-    children: Query<&Children>,
-    names: Query<&Name>,
     mut clips: crate::animation::ClipAssets,
     mut machines: Query<(
         Entity,
@@ -503,14 +465,14 @@ fn machine_presentation(
             1
         };
         if light != visual.light_mode {
-            for old in visual.lights.drain(..) {
-                commands.entity(old).despawn();
-            }
-            if let Some(old) = visual.ball.take() {
-                commands.entity(old).despawn();
+            for old in [visual.light.take(), visual.ball_light.take()]
+                .into_iter()
+                .flatten()
+            {
+                commands.entity(old).try_despawn();
             }
             if light > 0 {
-                visual.lights.push(crate::native_fx::attach(
+                visual.light = Some(crate::native_fx::attach(
                     &mut commands,
                     if light == 2 {
                         "maps/zombie_tomb/fx_tomb_dieselmagic_light_green"
@@ -523,19 +485,16 @@ fn machine_presentation(
             }
             visual.light_mode = light;
         }
-        if light == 2 && visual.ball.is_none() {
-            if let Some(ball) = children.iter_descendants(entity).find(|child| {
-                names
-                    .get(*child)
-                    .is_ok_and(|name| name.as_str() == "j_ball")
-            }) {
-                visual.ball = Some(crate::native_fx::attach(
-                    &mut commands,
-                    "maps/zombie_tomb/fx_tomb_dieselmagic_light",
-                    ball,
-                    Transform::default(),
-                ));
-            }
+        if light == 2
+            && visual.ball_light.is_none()
+            && let Some(ball) = visual.ball_joint
+        {
+            visual.ball_light = Some(crate::native_fx::attach(
+                &mut commands,
+                "maps/zombie_tomb/fx_tomb_dieselmagic_light",
+                ball,
+                Transform::default(),
+            ));
         }
         if active {
             visual.location_clock -= dt;
@@ -545,7 +504,7 @@ fn machine_presentation(
                     "maps/zombie_tomb/fx_tomb_dieselmagic_identify",
                     Transform::from_translation(pose.translation),
                 );
-                visual.location_clock += 3. + session.random() as f32 / u32::MAX as f32;
+                visual.location_clock += 3. + session.fraction();
             }
         }
         if cycling && visual.roll != state.rolls {
@@ -558,16 +517,12 @@ fn machine_presentation(
                 "zmb_rand_perk_start",
                 crate::audio::SoundSource::attached(entity),
             );
-            let sound = crate::audio::emit_loop(
+            let sound = crate::audio::fade_in_loop(
                 &mut commands,
                 "zmb_rand_perk_loop",
                 crate::audio::SoundSource::attached(entity),
+                0.5,
             );
-            commands.entity(sound).insert(crate::audio::SoundFade {
-                remaining: 0.5,
-                duration: 0.5,
-                out: false,
-            });
             visual.motor = Some(sound);
             crate::audio::emit(
                 &mut commands,
@@ -654,23 +609,39 @@ fn machine_presentation(
         visual.cycling = cycling;
     }
 }
+fn bind_ball(
+    event: On<WorldInstanceReady>,
+    mut commands: Commands,
+    mut visuals: Query<&mut MachineVisual>,
+    children: Query<&Children>,
+    names: Query<&Name>,
+) {
+    let Ok(mut visual) = visuals.get_mut(event.entity) else {
+        return;
+    };
+    if let Some(light) = visual.ball_light.take() {
+        commands.entity(light).try_despawn();
+    }
+    visual.ball_joint = children
+        .iter_descendants(event.entity)
+        .find(|&joint| names.get(joint).is_ok_and(|name| name.as_str() == "j_ball"));
+}
+
 fn ball_visibility(
     state: Res<Wunderfizz>,
-    machines: Query<(Entity, &Machine)>,
-    children: Query<&Children>,
-    mut bones: Query<(&Name, &mut Transform)>,
+    machines: Query<(&Machine, &MachineVisual)>,
+    mut bones: Query<&mut Transform>,
 ) {
-    for (entity, machine) in &machines {
-        let active =
-            machine.index == state.active && !matches!(state.phase, BottlePhase::Moving(_));
-        for child in children.iter_descendants(entity) {
-            if let Ok((name, mut pose)) = bones.get_mut(child)
-                && name.as_str() == "j_ball"
-            {
-                let scale = Vec3::splat(if active { 1. } else { 0. });
-                if pose.scale != scale {
-                    pose.scale = scale;
-                }
+    for (machine, visual) in &machines {
+        let Some(joint) = visual.ball_joint else {
+            continue;
+        };
+        if let Ok(mut pose) = bones.get_mut(joint) {
+            let active =
+                machine.index == state.active && !matches!(state.phase, BottlePhase::Moving(_));
+            let scale = if active { Vec3::ONE } else { Vec3::ZERO };
+            if pose.scale != scale {
+                pose.scale = scale;
             }
         }
     }
@@ -682,77 +653,52 @@ fn tick(
     players: Query<&PerkInventory, With<Player>>,
 ) {
     let dt = time.delta_secs();
-    state.phase = match std::mem::replace(&mut state.phase, BottlePhase::Idle) {
-        BottlePhase::Rolling {
-            owner,
-            perk,
-            mut remaining,
-            bear,
-            refund,
-        } => {
-            remaining -= dt;
-            if remaining > 0. {
-                BottlePhase::Rolling {
-                    owner,
-                    perk,
-                    remaining,
-                    bear,
-                    refund,
-                }
-            } else if bear {
-                session.points = session.points.saturating_add(refund);
-                BottlePhase::Moving(10.)
-            } else {
-                BottlePhase::Available {
-                    owner,
-                    perk,
-                    remaining: 10.,
-                    refund,
-                }
-            }
+    let finished = match &mut state.phase {
+        BottlePhase::Idle => return,
+        BottlePhase::Rolling { remaining, .. } | BottlePhase::Moving(remaining) => {
+            *remaining -= dt;
+            *remaining <= 0.
         }
-        BottlePhase::Available {
-            owner,
-            perk,
-            remaining,
-            refund,
-        } => BottlePhase::Available {
-            owner,
-            perk,
-            remaining: remaining - dt,
-            refund,
-        },
-        BottlePhase::Moving(mut remaining) => {
-            remaining -= dt;
-            if remaining <= 0. {
-                let previous = state.active;
-                state.active = (previous + 1 + session.random() as usize % (MACHINES.len() - 1))
-                    % MACHINES.len();
+        BottlePhase::Available { remaining, .. } => {
+            *remaining -= dt;
+            false
+        }
+    };
+    if finished {
+        state.phase = match std::mem::take(&mut state.phase) {
+            BottlePhase::Rolling { bear: true, .. } => {
+                session.points = session.points.saturating_add(PRICE);
+                BottlePhase::Moving(10.)
+            }
+            BottlePhase::Rolling { owner, perk, .. } => BottlePhase::Available {
+                owner,
+                perk,
+                remaining: 10.,
+            },
+            BottlePhase::Moving(_) => {
+                state.active =
+                    (state.active + 1 + session.random() as usize % (MACHINES.len() - 1))
+                        % MACHINES.len();
                 state.uses = 0;
                 state.move_after = 4 + session.random() % 3;
-                state.moves += 1;
                 BottlePhase::Idle
-            } else {
-                BottlePhase::Moving(remaining)
             }
+            other => other,
         }
-        BottlePhase::Idle => BottlePhase::Idle,
-    };
+    }
     if let BottlePhase::Available {
         owner,
         perk,
         remaining,
-        refund,
     } = &state.phase
     {
         let unavailable = players
             .get(*owner)
             .is_ok_and(|p| p.owned.contains(perk) || p.owned.len() >= p.purchase_limit());
+        if unavailable {
+            session.points = session.points.saturating_add(PRICE);
+        }
         if unavailable || *remaining <= 0. {
-            if unavailable {
-                session.points = session.points.saturating_add(*refund);
-            }
-            state.expired += 1;
             state.phase = BottlePhase::Idle;
         }
     }
@@ -772,7 +718,6 @@ fn wunderfizz_bear_returns_the_price_without_awarding_score() {
                 perk: PerkId("perk.deadshot".into()),
                 remaining: 0.,
                 bear: true,
-                refund: 1500,
             },
             ..default()
         })
@@ -825,7 +770,7 @@ pub(crate) fn interact(
         With<Player>,
     >,
 ) {
-    if !input.use_held {
+    if !input.use_held && state.latched {
         state.latched = false;
     }
     let Ok((owner, _, _, health, perks, mut inventory, drinking, tactical, grenades, mines)) =
@@ -857,16 +802,14 @@ pub(crate) fn interact(
     if drinking {
         return;
     }
-    let busy = !matches!(
-        inventory.action,
-        WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
-    ) || tactical.busy()
+    let busy = !inventory.action.ready_or_reloading()
+        || tactical.busy()
         || grenades.busy()
         || mines.busy()
         || reserved.contains(owner);
-    match state.phase.clone() {
+    match &state.phase {
         BottlePhase::Idle => {
-            focus.prompt = format!("Press {key} for Wunderfizz [Cost: 1500]");
+            focus.prompt = format!("Press {key} for Wunderfizz [Cost: {PRICE}]");
             if !pressed {
                 return;
             }
@@ -887,7 +830,7 @@ pub(crate) fn interact(
                 return;
             }
 
-            if let Err(error) = session.purchase(1500, || Ok::<_, InteractionRejection>(())) {
+            if let Err(error) = session.purchase(PRICE, || Ok::<_, InteractionRejection>(())) {
                 focus.rejection = Some(error);
                 return;
             }
@@ -900,7 +843,6 @@ pub(crate) fn interact(
                 perk,
                 remaining: if bear { 7. } else { 4. },
                 bear,
-                refund: 1500,
             };
             focus.accepted += 1;
         }
@@ -910,11 +852,11 @@ pub(crate) fn interact(
             remaining,
             ..
         } => {
-            let Some(definition) = game.content.perks.iter().find(|p| p.id == perk) else {
+            let Some(definition) = game.content.perk(perk) else {
                 return;
             };
             focus.prompt = format!("Press {key} to take {} [{remaining:.0}s]", definition.name);
-            if !pressed || buyer != owner || busy {
+            if !pressed || *buyer != owner || busy {
                 return;
             }
             if perks.owned.len() >= perks.purchase_limit() {
@@ -926,7 +868,6 @@ pub(crate) fn interact(
                     inventory.cancel_action();
                     commands.entity(owner).insert(drink);
                     state.phase = BottlePhase::Idle;
-                    state.collected += 1;
                     focus.accepted += 1;
                     focus.prompt.clear();
                 }
@@ -935,50 +876,6 @@ pub(crate) fn interact(
         }
         BottlePhase::Rolling { .. } => focus.prompt = "Wunderfizz rolling".into(),
         BottlePhase::Moving(_) => focus.prompt = "Wunderfizz relocating".into(),
-    }
-}
-fn ground_bottles(
-    mut commands: Commands,
-    time: Res<Time<Fixed>>,
-    game: Res<GameDefinition>,
-    mut bottles: Query<(Entity, &mut PerkBottle, &Transform), Without<Player>>,
-    players: Query<
-        (
-            Entity,
-            &Vitality,
-            &Transform,
-            &PerkInventory,
-            &WeaponInventory,
-            Has<super::PerkDrinking>,
-        ),
-        With<Player>,
-    >,
-) {
-    let mut collecting = std::collections::HashSet::new();
-    for (entity, mut bottle, pose) in &mut bottles {
-        bottle.remaining -= time.delta_secs();
-        if bottle.remaining <= 0. {
-            commands.entity(entity).despawn();
-            continue;
-        }
-        for (owner, health, body, perks, inventory, drinking) in &players {
-            if collecting.contains(&owner)
-                || health.state() != LifeState::Standing
-                || drinking
-                || perks.owned.contains(&bottle.perk)
-                || body.translation.distance_squared(pose.translation) > 2.25
-            {
-                continue;
-            }
-            if let Some(perk) = game.content.perks.iter().find(|p| p.id == bottle.perk)
-                && let Ok(drink) = super::PerkDrinking::new(perk, inventory, &game)
-            {
-                collecting.insert(owner);
-                commands.entity(owner).insert(drink);
-                commands.entity(entity).despawn();
-                break;
-            }
-        }
     }
 }
 
@@ -996,15 +893,122 @@ pub(crate) fn grant_random_perk(
             let crate::origins::InteractionAction::Perk { perk } = &site.action else {
                 return None;
             };
-            eligible(game, perks, perk, pending).then_some(perk.clone())
+            eligible(game, perks, perk, pending).then_some(perk)
         })
         .collect();
     crate::economy::source_shuffle(&mut candidates, session);
-    let perk = candidates.first()?.clone();
+    let perk = (*candidates.first()?).clone();
     if perk == game.solo_revive.perk {
         perks.buy_solo(&game.solo_revive).ok()?;
     } else {
         perks.owned.insert(perk.clone());
     }
     Some(perk)
+}
+
+#[test]
+fn wunderfizz_preserves_the_seed_and_bonus_weighting_across_consecutive_rolls() {
+    let mut state = Wunderfizz::default();
+    let mut session = Session::default();
+    let perks = PerkInventory::default();
+    for (expected, length) in [
+        ("double_tap", 10),
+        ("deadshot", 12),
+        ("stamin_up", 13),
+        ("electric_cherry", 15),
+        ("deadshot", 16),
+        ("speed_cola", 17),
+    ] {
+        let id = roll(&crate::test_support::GAME, &perks, &mut state, &mut session).unwrap();
+        assert_eq!(id.0, format!("perk.{expected}"));
+        assert_eq!(state.rotation.len(), length);
+    }
+    assert_eq!(session.seed, 0x9bdd_dde7_41b9_c9d6);
+}
+
+#[test]
+fn bottle_roll_refunds_if_the_player_got_the_perk_elsewhere_but_not_on_timeout() {
+    let mut app = App::new();
+    let perk = PerkId("perk.juggernog".into());
+    let owner = app
+        .world_mut()
+        .spawn(crate::test_support::standing_player(1.8, 1.62))
+        .id();
+    app.init_resource::<Session>()
+        .init_resource::<Time<Fixed>>()
+        .init_resource::<Wunderfizz>()
+        .add_systems(Update, tick);
+    let before = app.world().resource::<Session>().points;
+    for acquired in [false, true] {
+        if acquired {
+            app.world_mut()
+                .get_mut::<PerkInventory>(owner)
+                .unwrap()
+                .owned
+                .insert(perk.clone());
+        }
+        app.world_mut().resource_mut::<Wunderfizz>().phase = BottlePhase::Rolling {
+            owner,
+            perk: perk.clone(),
+            remaining: 0.,
+            bear: false,
+        };
+        app.update();
+        if !acquired {
+            assert!(matches!(
+                app.world().resource::<Wunderfizz>().phase,
+                BottlePhase::Available { .. }
+            ));
+            app.world_mut()
+                .resource_mut::<Time<Fixed>>()
+                .advance_by(std::time::Duration::from_secs(10));
+        }
+        app.update();
+        assert!(matches!(
+            app.world().resource::<Wunderfizz>().phase,
+            BottlePhase::Idle
+        ));
+        assert_eq!(
+            app.world().resource::<Session>().points,
+            before + if acquired { PRICE } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn ball_visibility_follows_the_current_model_after_rebinding() {
+    use bevy::world_serialization::{WorldAsset, WorldInstanceSpawner};
+    let mut app = App::new();
+    app.init_resource::<Wunderfizz>()
+        .add_observer(bind_ball)
+        .add_systems(Update, ball_visibility);
+    let entity = app
+        .world_mut()
+        .spawn((
+            Machine {
+                index: 2,
+                generator: None,
+            },
+            MachineVisual::default(),
+        ))
+        .id();
+    let mut spawner = WorldInstanceSpawner::default();
+    for _ in 0..2 {
+        let joint = app
+            .world_mut()
+            .spawn((ChildOf(entity), Name::new("j_ball"), Transform::default()))
+            .id();
+        let instance_id = spawner.spawn(Handle::<WorldAsset>::default());
+        app.world_mut().trigger(WorldInstanceReady {
+            entity,
+            instance_id,
+        });
+        for (active, scale) in [(0, Vec3::ZERO), (2, Vec3::ONE)] {
+            app.world_mut().resource_mut::<Wunderfizz>().active = active;
+            app.update();
+            assert_eq!(app.world().get::<Transform>(joint).unwrap().scale, scale);
+        }
+        app.world_mut().despawn(joint);
+        app.update();
+    }
 }

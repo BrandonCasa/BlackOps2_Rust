@@ -1,6 +1,6 @@
 pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
     (
-        "tomb_shield_zm_door",
+        "part.tomb_shield_zm.door",
         &[
             [83.37169, 3.41249, 3.6576],
             [31.9278, 2.79019, 1.905254],
@@ -8,7 +8,7 @@ pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
         ],
     ),
     (
-        "tomb_shield_zm_top",
+        "part.tomb_shield_zm.top",
         &[
             [80.868774, -13.888466, -106.461052],
             [42.996866, -8.151876, -100.85324],
@@ -16,11 +16,11 @@ pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
         ],
     ),
     (
-        "equip_dieseldrone_zm_brain",
+        "part.equip_dieseldrone_zm.brain",
         &[[68.2752, -8.65505, -128.6256]],
     ),
     (
-        "equip_dieseldrone_zm_engine",
+        "part.equip_dieseldrone_zm.engine",
         &[
             [-2.857627, 8.370646, -9.54344],
             [-7.225741, 1.122467, 4.84632],
@@ -28,7 +28,7 @@ pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
         ],
     ),
     (
-        "tomb_shield_zm_bracket",
+        "part.tomb_shield_zm.bracket",
         &[
             [24.006556, -8.75665, -108.296964],
             [-42.801032, -6.912864, -99.035108],
@@ -36,7 +36,7 @@ pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
         ],
     ),
     (
-        "equip_dieseldrone_zm_body",
+        "part.equip_dieseldrone_zm.body",
         &[
             [33.9344, -2.835986, 47.412402],
             [-25.378486, 3.590925, 35.7632],
@@ -44,14 +44,14 @@ pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
         ],
     ),
     (
-        "gramophone_vinyl_player",
+        "part.gramophone_vinyl.player",
         &[
             [-8.719312, 1.231646, 0.160528],
             [-6.932422, 1.303528, -6.664706],
         ],
     ),
     (
-        "gramophone_vinyl_ice",
+        "part.gramophone_vinyl.ice",
         &[
             [0.7112, -8.0264, -97.917],
             [-0.9398, -7.3787, -110.6043],
@@ -59,7 +59,7 @@ pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
         ],
     ),
     (
-        "gramophone_vinyl_fire",
+        "part.gramophone_vinyl.fire",
         &[
             [19.719544, 8.2931, 61.546486],
             [14.301978, 2.237232, 64.055752],
@@ -67,7 +67,7 @@ pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
         ],
     ),
     (
-        "gramophone_vinyl_master",
+        "part.gramophone_vinyl.master",
         &[
             [-7.6835, 3.6068, 23.9776],
             [3.9243, 8.8392, -4.1021],
@@ -75,7 +75,7 @@ pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
         ],
     ),
     (
-        "gramophone_vinyl_air",
+        "part.gramophone_vinyl.air",
         &[
             [-60.0202, 3.6195, -1.4986],
             [-67.9323, 5.9436, -19.2659],
@@ -83,7 +83,7 @@ pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
         ],
     ),
     (
-        "gramophone_vinyl_elec",
+        "part.gramophone_vinyl.elec",
         &[
             [64.6303, 4.3942, -0.9652],
             [88.9889, -7.493, -31.5087],
@@ -91,23 +91,24 @@ pub const PART_SITES: &[(&str, &[[f32; 3]])] = &[
         ],
     ),
     (
-        "elemental_staff_lightning_gem",
+        "part.elemental_staff_lightning.gem",
         &[[256.63906, -10.334498, 194.818]],
     ),
     (
-        "elemental_staff_water_gem",
+        "part.elemental_staff_water.gem",
         &[[268.62786, -10.385298, 194.818]],
     ),
     (
-        "elemental_staff_air_gem",
+        "part.elemental_staff_air.gem",
         &[[268.62786, -10.036302, 206.8068]],
     ),
     (
-        "elemental_staff_fire_gem",
+        "part.elemental_staff_fire.gem",
         &[[256.65176, -9.985502, 206.8068]],
     ),
 ];
-pub const PART_MODELS: &[(&str, &str)] = &[
+pub(super) type PartModel = (&'static str, &'static str);
+pub(super) const DRONE: [PartModel; 3] = [
     (
         "part.equip_dieseldrone_zm.body",
         "veh_t6_dlc_zm_quad_piece_body",
@@ -120,76 +121,92 @@ pub const PART_MODELS: &[(&str, &str)] = &[
         "part.equip_dieseldrone_zm.engine",
         "veh_t6_dlc_zm_quad_piece_engine",
     ),
+];
+pub(super) const SHIELD: [PartModel; 3] = [
     ("part.tomb_shield_zm.top", "t6_wpn_zmb_shield_dlc4_top"),
     ("part.tomb_shield_zm.door", "t6_wpn_zmb_shield_dlc4_door"),
     (
         "part.tomb_shield_zm.bracket",
         "t6_wpn_zmb_shield_dlc4_bracket",
     ),
-    (
-        "part.elemental_staff_air.gem",
-        "t6_wpn_zmb_staff_crystal_air_part",
-    ),
-    (
-        "part.elemental_staff_air.upper_staff",
-        "t6_wpn_zmb_staff_tip_air_world",
-    ),
-    (
-        "part.elemental_staff_air.middle_staff",
-        "t6_wpn_zmb_staff_stem_air_part",
-    ),
-    (
-        "part.elemental_staff_air.lower_staff",
-        "t6_wpn_zmb_staff_revive_part",
-    ),
-    (
-        "part.elemental_staff_fire.gem",
-        "t6_wpn_zmb_staff_crystal_fire_part",
-    ),
-    (
-        "part.elemental_staff_fire.upper_staff",
-        "t6_wpn_zmb_staff_tip_fire_world",
-    ),
-    (
-        "part.elemental_staff_fire.middle_staff",
-        "t6_wpn_zmb_staff_stem_fire_part",
-    ),
-    (
-        "part.elemental_staff_fire.lower_staff",
-        "t6_wpn_zmb_staff_revive_part",
-    ),
-    (
-        "part.elemental_staff_lightning.gem",
-        "t6_wpn_zmb_staff_crystal_bolt_part",
-    ),
-    (
-        "part.elemental_staff_lightning.upper_staff",
-        "t6_wpn_zmb_staff_tip_lightning_world",
-    ),
-    (
-        "part.elemental_staff_lightning.middle_staff",
-        "t6_wpn_zmb_staff_stem_bolt_part",
-    ),
-    (
-        "part.elemental_staff_lightning.lower_staff",
-        "t6_wpn_zmb_staff_revive_part",
-    ),
-    (
-        "part.elemental_staff_water.gem",
-        "t6_wpn_zmb_staff_crystal_water_part",
-    ),
-    (
-        "part.elemental_staff_water.upper_staff",
-        "t6_wpn_zmb_staff_tip_water_world",
-    ),
-    (
-        "part.elemental_staff_water.middle_staff",
-        "t6_wpn_zmb_staff_stem_water_part",
-    ),
-    (
-        "part.elemental_staff_water.lower_staff",
-        "t6_wpn_zmb_staff_revive_part",
-    ),
+];
+// Staff order matches the four upgrade stations. The three shaft pieces
+// are drawn from top to bottom, and the gem is used separately on the HUD.
+pub(super) const STAFFS: [[PartModel; 4]; 4] = [
+    [
+        (
+            "part.elemental_staff_fire.upper_staff",
+            "t6_wpn_zmb_staff_tip_fire_world",
+        ),
+        (
+            "part.elemental_staff_fire.middle_staff",
+            "t6_wpn_zmb_staff_stem_fire_part",
+        ),
+        (
+            "part.elemental_staff_fire.lower_staff",
+            "t6_wpn_zmb_staff_revive_part",
+        ),
+        (
+            "part.elemental_staff_fire.gem",
+            "t6_wpn_zmb_staff_crystal_fire_part",
+        ),
+    ],
+    [
+        (
+            "part.elemental_staff_water.upper_staff",
+            "t6_wpn_zmb_staff_tip_water_world",
+        ),
+        (
+            "part.elemental_staff_water.middle_staff",
+            "t6_wpn_zmb_staff_stem_water_part",
+        ),
+        (
+            "part.elemental_staff_water.lower_staff",
+            "t6_wpn_zmb_staff_revive_part",
+        ),
+        (
+            "part.elemental_staff_water.gem",
+            "t6_wpn_zmb_staff_crystal_water_part",
+        ),
+    ],
+    [
+        (
+            "part.elemental_staff_air.upper_staff",
+            "t6_wpn_zmb_staff_tip_air_world",
+        ),
+        (
+            "part.elemental_staff_air.middle_staff",
+            "t6_wpn_zmb_staff_stem_air_part",
+        ),
+        (
+            "part.elemental_staff_air.lower_staff",
+            "t6_wpn_zmb_staff_revive_part",
+        ),
+        (
+            "part.elemental_staff_air.gem",
+            "t6_wpn_zmb_staff_crystal_air_part",
+        ),
+    ],
+    [
+        (
+            "part.elemental_staff_lightning.upper_staff",
+            "t6_wpn_zmb_staff_tip_lightning_world",
+        ),
+        (
+            "part.elemental_staff_lightning.middle_staff",
+            "t6_wpn_zmb_staff_stem_bolt_part",
+        ),
+        (
+            "part.elemental_staff_lightning.lower_staff",
+            "t6_wpn_zmb_staff_revive_part",
+        ),
+        (
+            "part.elemental_staff_lightning.gem",
+            "t6_wpn_zmb_staff_crystal_bolt_part",
+        ),
+    ],
+];
+const RECORDS: [PartModel; 6] = [
     ("part.gramophone_vinyl.player", "p6_zm_tm_gramophone"),
     ("part.gramophone_vinyl.master", "p6_zm_tm_record_master"),
     ("part.gramophone_vinyl.air", "p6_zm_tm_record_wind"),
@@ -197,6 +214,16 @@ pub const PART_MODELS: &[(&str, &str)] = &[
     ("part.gramophone_vinyl.fire", "p6_zm_tm_record_fire"),
     ("part.gramophone_vinyl.elec", "p6_zm_tm_record_lightning"),
 ];
+
+pub(super) fn model(id: &str) -> Option<&'static str> {
+    SHIELD
+        .iter()
+        .chain(&DRONE)
+        .chain(STAFFS.iter().flatten())
+        .chain(&RECORDS)
+        .find_map(|&(key, model)| (key == id).then_some(model))
+}
+
 pub const PART_ROTATIONS: &[([f32; 3], [f32; 3])] = &[
     (
         [83.371690, 3.412490, 3.657600],

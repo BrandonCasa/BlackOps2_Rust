@@ -1,4 +1,4 @@
-import package::rendering::native_gbuffer::{capture_primary_visibility, capture_diffuse, capture_gloss};
+import package::rendering::native_gbuffer::{capture_primary_visibility, capture_diffuse, capture_reflectance, probe_mip};
 
 struct NativeOmniLights {
     position_x: vec4<f32>,
@@ -26,6 +26,7 @@ struct NativeWorldScene {
     sun_position: vec4<f32>,
     sun_diffuse: vec4<f32>,
     omni_lights: NativeOmniLights,
+    camera_origin: vec3<f32>,
     texture_mip_scale: f32,
 }
 
@@ -68,29 +69,125 @@ struct NativeWorldVertexInput {
 }
 
 struct NativeWorldVaryings {
-    clip_position: vec4<f32>,
-    color: vec4<f32>,
-    uv_lightmap: vec4<f32>,
-    normal_fog: vec4<f32>,
-    fog_color: vec3<f32>,
-    bitangent: vec3<f32>,
-    tangent: vec3<f32>,
-    eye_to_vertex: vec3<f32>,
-    reflection_correction: vec3<f32>,
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) uv_lightmap: vec4<f32>,
+    @location(2) normal_fog: vec4<f32>,
+    @location(3) fog_color: vec3<f32>,
+    @location(4) bitangent: vec3<f32>,
+    @location(5) tangent: vec3<f32>,
+    @location(6) eye_to_vertex: vec3<f32>,
+    @location(7) reflection_correction: vec3<f32>,
 }
 
 fn native_world_unpack_direction(packed: vec3<f32>) -> vec3<f32> {
     return select(2.0 * packed, 2.0 * packed - vec3<f32>(2.0), packed >= vec3<f32>(0.5));
 }
 
-fn native_world_vertex_with_basis(
-    input: NativeWorldVertexInput,
-    decoded_normal: vec3<f32>,
-    decoded_tangent: vec3<f32>,
-    scene: NativeWorldScene,
-    object: NativeWorldObject,
-) -> NativeWorldVaryings {
-    let position = vec4<f32>(input.position.xyz, 1.0);
+// T6 integrates an exponential layer below the fog ceiling and constant
+// density above it. At the horizon the derivative is the density at the eye.
+// Return linear fog RGB and opacity together, including the sun-facing tint.
+fn scene_fog(position: vec3<f32>, scene: NativeWorldScene) -> vec4<f32> {
+    let distance = length(position);
+    let direction = position / max(distance, 1e-6);
+    let sun = saturate(fma(scene.sun_fog.y, dot(scene.sun_fog_dir.xyz, direction), scene.sun_fog.x));
+    let tint = mix(scene.fog_color, scene.sun_fog_color, sun);
+    let c = scene.fog_consts;
+    let dz = position.z * c.w;
+    let height = c.x + dz;
+    let integral = select(height + 1.0, exp(min(height, 0.0)), height < 0.0);
+    let horizontal = abs(dz) < 1e-4;
+    let eye = scene.fog_consts2.x;
+    let density = select((integral - eye) / select(dz, 1.0, horizontal), saturate(eye), horizontal);
+    let amount = 1.0 - saturate(exp2(fma(density * c.y, distance, c.z)));
+    return vec4<f32>(tint.rgb, amount * tint.a);
+}
+
+// The sequence and 10 Hz ember clock are shared by character and world
+// materials. The scanner samples the same sequence at continuous time.
+fn source_noise(seed: f32) -> vec4<f32> {
+    let k = vec4<f32>(81.23948669433594, 17.348024368286133, 37.34983825683594, 59.394840240478516);
+    var noise = vec4<f32>(seed);
+    noise.x = fract(dot(noise, k));
+    noise.y = fract(dot(noise, k));
+    noise.z = fract(dot(noise, k));
+    noise.w = fract(dot(noise, k));
+    noise.x = fract(dot(noise, k));
+    noise.y = fract(dot(noise, k));
+    noise.z = fract(dot(noise, k));
+    noise.w = fract(dot(noise, k));
+    return noise;
+}
+
+fn ember_flicker(seconds: f32, seed: f32, low: f32, high: f32) -> f32 {
+    let ticks = fma(seconds, 10.0, -fract(seconds * 10.0));
+    let random = source_noise(fma(ticks, 0.1, seed)).w;
+    return fma(random, high - low, low);
+}
+
+// This ratio is independent of eye distance. Avoid a divide at tangent
+// views and project only the face visible to the camera.
+fn parallax_ray(eye_to_vertex: vec3<f32>, normal: vec3<f32>,
+    tangent: vec3<f32>, bitangent: vec3<f32>) -> vec2<f32> {
+    let facing = -dot(eye_to_vertex, normal);
+    let along = vec2<f32>(dot(eye_to_vertex, tangent), dot(eye_to_vertex, bitangent));
+    return select(vec2<f32>(0.0), along / max(facing, 1e-6), facing > 0.0);
+}
+
+fn layer_uv(
+    uv: vec2<f32>, ray: vec2<f32>,
+    scale: vec2<f32>, offset: vec2<f32>, scroll: vec2<f32>,
+    origin: vec2<f32>, rotation: vec2<f32>, depth: f32, seconds: f32,
+) -> vec2<f32> {
+    let displacement = ray * depth;
+    let shifted = fma(offset, scale, fma(uv - origin, scale, displacement * scale));
+    let angle = (fma(rotation.y, seconds, 1.0) * rotation.x) * 6.2831854820251465;
+    let sine = sin(angle);
+    let cosine = cos(angle);
+    let rotated = vec2<f32>(dot(vec2<f32>(cosine, sine), shifted),
+        dot(vec2<f32>(-sine, cosine), shifted));
+    return fma(vec2<f32>(seconds) * scroll, scale, rotated) + origin;
+}
+
+// Front and middle each have their own reveal control. The back
+// layer stores coverage in alpha and is composited over black.
+fn layered_color(front: vec4<f32>, middle: vec4<f32>, back: vec4<f32>,
+    weights: vec2<f32>) -> vec3<f32> {
+    let base = mix(back.rgb * back.a, middle.rgb, middle.a * weights.y);
+    return mix(base, front.rgb, front.a * weights.x);
+}
+
+fn reveal_weight(amount: f32, alpha: f32, controls: vec2<f32>) -> f32 {
+    let t = fma(amount, 0.998, 0.001);
+    let slopes = pow(vec2<f32>(t, 1.0 - t), controls.yy) * vec2<f32>(-1.0, 1.0);
+    let edges = saturate(fma(controls.xx, slopes, vec2<f32>(1.0 - t)));
+    if edges.x == edges.y { return step(edges.x, alpha); }
+    return saturate((alpha - edges.x) / (edges.y - edges.x));
+}
+
+// A collapsed or cancelling tangent must not introduce NaNs into lighting
+// or the normal and roughness buffer. Keep zero vectors at zero.
+fn unit_direction(v: vec3<f32>) -> vec3<f32> {
+    return v * inverseSqrt(max(dot(v, v), 1e-12));
+}
+
+fn world_direction(v: vec3<f32>, object: NativeWorldObject) -> vec3<f32> {
+    return unit_direction(vec3<f32>(dot(v, object.world_rows[0].xyz),
+        dot(v, object.world_rows[1].xyz), dot(v, object.world_rows[2].xyz)));
+}
+
+// T6 stores signed slopes around byte 128 in the first two channels.
+fn normal_slope(sample: vec2<f32>) -> vec2<f32> {
+    return fma(sample, vec2<f32>(255.0 / 63.5), vec2<f32>(-128.0 / 63.5));
+}
+
+fn slope_normal(slope: vec2<f32>, n: vec3<f32>, t: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    return unit_direction(fma(vec3<f32>(slope.y), b, fma(vec3<f32>(slope.x), t, n)));
+}
+
+fn world_position_fog(position_xyz: vec3<f32>, color: vec4<f32>, uv: vec2<f32>,
+    lightmap_uv: vec2<f32>, scene: NativeWorldScene, object: NativeWorldObject) -> NativeWorldVaryings {
+    let position = vec4<f32>(position_xyz, 1.0);
     let world_position = vec4<f32>(
         dot(position, object.world_rows[0]),
         dot(position, object.world_rows[1]),
@@ -104,54 +201,41 @@ fn native_world_vertex_with_basis(
         dot(world_position, scene.view_projection_rows[2]),
         dot(world_position, scene.view_projection_rows[3]),
     );
-    output.color = input.color * object.color;
-    output.uv_lightmap = vec4<f32>(input.uv, input.lightmap_uv);
+    output.color = color * object.color;
+    output.uv_lightmap = vec4<f32>(uv, lightmap_uv);
 
-    let height_term = fma(scene.fog_consts.w, world_position.z, scene.fog_consts.x);
-    let height_exp = exp2(min(height_term, 64.0) * 1.4426950216293335);
-    let height_integral = select(height_term + 1.0, height_exp, height_term < 0.0);
-    let height_delta = world_position.z * scene.fog_consts.w;
-    let near_horizontal = abs(height_delta) < 9.999999747378752e-05;
-    let denominator = select(height_delta, 1.0, near_horizontal);
-    let fog_integral = select(
-        (height_integral - scene.fog_consts2.x) / denominator,
-        clamp(scene.fog_consts2.x, 0.0, 1.0),
-        near_horizontal,
-    ) * scene.fog_consts.y;
-    let distance_squared = dot(world_position.xyz, world_position.xyz);
-    let direction = inverseSqrt(distance_squared) * world_position.xyz;
-    let sun_amount = clamp(fma(scene.sun_fog.y, dot(scene.sun_fog_dir.xyz, direction), scene.sun_fog.x), 0.0, 1.0);
-    let fog_amount = 1.0 - min(exp2(fma(fog_integral, sqrt(distance_squared), scene.fog_consts.z)), 1.0);
-    let fog = fma(vec4<f32>(sun_amount), scene.sun_fog_color - scene.fog_color, scene.fog_color);
+    let fog = scene_fog(world_position.xyz, scene);
     output.fog_color = fog.xyz;
-
-    let transformed_normal = vec3<f32>(
-        dot(decoded_normal, object.world_rows[0].xyz),
-        dot(decoded_normal, object.world_rows[1].xyz),
-        dot(decoded_normal, object.world_rows[2].xyz),
-    );
-    let normal = inverseSqrt(dot(transformed_normal, transformed_normal)) * transformed_normal;
-    output.normal_fog = vec4<f32>(normal, fma(-fog_amount, fog.w, 1.0));
-    let transformed_tangent = vec3<f32>(
-        dot(decoded_tangent, object.world_rows[0].xyz),
-        dot(decoded_tangent, object.world_rows[1].xyz),
-        dot(decoded_tangent, object.world_rows[2].xyz),
-    );
-    let tangent = inverseSqrt(dot(transformed_tangent, transformed_tangent)) * transformed_tangent;
-    output.tangent = tangent;
-    output.bitangent = sign(input.position.w) * cross(normal, tangent);
     output.eye_to_vertex = world_position.xyz;
+    output.normal_fog = vec4<f32>(vec3<f32>(0.0), 1.0 - fog.a);
+    return output;
+}
 
+fn probe_correction(normal: vec3<f32>, object: NativeWorldObject) -> vec3<f32> {
     let quadratic = vec4<f32>(normal.z * normal.x, normal.y * normal.z, normal.x * normal.y,
         fma(normal.x, normal.x, -normal.y * normal.y));
     let reflection_linear = dot(object.reflection_lighting_sh1, vec4<f32>(normal, 1.0));
     let reflection_quadratic = dot(object.reflection_lighting_sh2, quadratic);
     let reflection_scale = fma(object.reflection_lighting_sh0.w, normal.z * normal.z,
         reflection_quadratic + reflection_linear);
-    output.reflection_correction = vec3<f32>(1.0) / max(
-        reflection_scale * object.reflection_lighting_sh0.xyz,
-        vec3<f32>(0.10000000149011612),
-    );
+    return 1.0 / max(reflection_scale * object.reflection_lighting_sh0.xyz, vec3<f32>(0.1));
+}
+
+fn native_world_vertex_with_basis(
+    input: NativeWorldVertexInput,
+    decoded_normal: vec3<f32>,
+    decoded_tangent: vec3<f32>,
+    scene: NativeWorldScene,
+    object: NativeWorldObject,
+) -> NativeWorldVaryings {
+    var output = world_position_fog(input.position.xyz, input.color, input.uv,
+        input.lightmap_uv, scene, object);
+    let normal = world_direction(decoded_normal, object);
+    let tangent = world_direction(decoded_tangent, object);
+    output.normal_fog = vec4<f32>(normal, output.normal_fog.w);
+    output.tangent = tangent;
+    output.bitangent = sign(input.position.w) * cross(normal, tangent);
+    output.reflection_correction = probe_correction(normal, object);
     return output;
 }
 
@@ -163,6 +247,45 @@ fn native_world_vertex(
     return native_world_vertex_with_basis(input,
         native_world_unpack_direction(input.packed_normal),
         native_world_unpack_direction(input.packed_tangent), scene, object);
+}
+
+fn surface_probe(eye: vec3<f32>, normal: vec3<f32>, gloss: f32, f0: vec3<f32>,
+    probe: texture_cube<f32>, probe_sampler: sampler) -> vec3<f32> {
+    capture_reflectance(f0);
+    let mip = probe_mip(normal, 4.0 * (1.0 - gloss));
+    let incident = unit_direction(eye);
+    let sample = textureSampleLevel(probe, probe_sampler, reflect(incident, normal), mip);
+    // Apply T6's fitted response at the authored gloss. Only the probe
+    // lookup uses the wider footprint. This matches the translated maps.
+    let nv = saturate(dot(normal, -incident));
+    let edge = min(exp2(-9.28 * nv), 0.475 * gloss);
+    let bias = gloss * (edge / 0.96 + 0.0182292) - 0.015625;
+    let scale = 0.75 + 0.25 * gloss - bias;
+    return (sample.rgb / (sample.a + 1e-6)) * saturate(fma(f0, vec3<f32>(scale), vec3<f32>(bias)));
+}
+
+fn gloss_probe(eye: vec3<f32>, normal: vec3<f32>, gloss: f32,
+    probe: texture_cube<f32>, probe_sampler: sampler) -> vec3<f32> {
+    return surface_probe(eye, normal, gloss, vec3<f32>(0.04), probe, probe_sampler);
+}
+
+// The three stacked lightmap banks store ambient, directional radiance,
+// then light direction and visibility. Only the diffuse term uses the bump normal.
+fn world_lighting(lm_uv: vec2<f32>, geometry: vec3<f32>, correction: vec3<f32>,
+    normal: vec3<f32>, diffuse: vec3<f32>, reflected: vec3<f32>,
+    lightmap: texture_2d<f32>, light_sampler: sampler) -> vec3<f32> {
+    let uv = lm_uv * vec2<f32>(1.0, 1.0 / 3.0);
+    let a = textureSample(lightmap, light_sampler, uv);
+    let b = textureSample(lightmap, light_sampler, uv + vec2<f32>(0.0, 1.0 / 3.0));
+    let c = textureSample(lightmap, light_sampler, uv + vec2<f32>(0.0, 2.0 / 3.0));
+    capture_primary_visibility(c.a);
+    capture_diffuse(normal, diffuse);
+    let ambient = a.rgb / (a.a + 1e-6);
+    let directed = b.rgb / (b.a + 1e-6);
+    let light = 2.0 * c.rgb - 1.0;
+    let irradiance = ambient + directed * saturate(dot(light, normal));
+    let environment = ambient + directed * saturate(dot(light, geometry));
+    return diffuse * irradiance + reflected * (environment * correction);
 }
 
 fn native_world_fragment(
@@ -178,40 +301,13 @@ fn native_world_fragment(
     reflection_sampler: sampler,
 ) -> vec4<f32> {
     let normal_sample = sample_material(scene.texture_mip_scale, normal_map, normal_sampler, input.uv_lightmap.xy);
-    let slopes = fma(normal_sample.xy, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
-    let mapped_normal = fma(vec3<f32>(slopes.y), input.bitangent,
-        fma(vec3<f32>(slopes.x), input.tangent, input.normal_fog.xyz));
-    let normal = inverseSqrt(dot(mapped_normal, mapped_normal)) * mapped_normal;
-    let incident = inverseSqrt(dot(input.eye_to_vertex, input.eye_to_vertex)) * input.eye_to_vertex;
-    let reflection_direction = fma(normal, vec3<f32>(-2.0 * dot(incident, normal)), incident);
-    let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
-    let color_sample = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
-    let gloss = color_sample.a;
-    capture_gloss(gloss);
-    let probe_sample = textureSampleLevel(reflection_probe, reflection_sampler, reflection_direction, fma(-4.0, gloss, 4.0));
-    let probe = probe_sample.rgb / (probe_sample.a + 9.999999974752427e-07);
-    let reflection_strength = fma(gloss, min(fresnel, gloss * 0.4749999940395355),
-        fma(gloss, 0.027499999850988388, 0.014999999664723873));
-    let colored = color_sample.rgb * input.color.rgb;
-    let diffuse = colored * colored;
-    capture_diffuse(normal, diffuse);
-    let reflected = reflection_strength * probe;
-
-    let lm_uv = input.uv_lightmap.zw;
-    let ambient_uv = lm_uv * vec2<f32>(1.0, 0.3333333432674408);
-    let ambient_sample = textureSample(lightmap_secondary, lightmap_sampler, ambient_uv);
-    let ambient = ambient_sample.rgb / (ambient_sample.a + 9.999999974752427e-07);
-    let other_uv = fma(lm_uv.xyxy, vec4<f32>(1.0, 0.3333333432674408, 1.0, 0.3333333432674408),
-        vec4<f32>(0.0, 0.3333333432674408, 0.0, 0.6666666865348816));
-    let directional_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.xy);
-    let direction_sample = textureSample(lightmap_secondary, lightmap_sampler, other_uv.zw);
-    capture_primary_visibility(direction_sample.a);
-    let light_direction = fma(direction_sample.rgb, vec3<f32>(2.0), vec3<f32>(-1.0));
-    let directional = directional_sample.rgb / (directional_sample.a + 9.999999974752427e-07);
-    let diffuse_light = fma(directional, vec3<f32>(clamp(dot(light_direction, normal), 0.0, 1.0)), ambient);
-    let reflection_light = fma(directional, vec3<f32>(clamp(dot(light_direction, input.normal_fog.xyz), 0.0, 1.0)), ambient)
-        * input.reflection_correction;
-    let lit = fma(diffuse, diffuse_light, reflected * reflection_light);
+    let slopes = normal_slope(normal_sample.xy);
+    let normal = slope_normal(slopes, input.normal_fog.xyz, input.tangent, input.bitangent);
+    let color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
+    let reflected = gloss_probe(input.eye_to_vertex, normal, color.a, reflection_probe, reflection_sampler);
+    let tinted = color.rgb * input.color.rgb;
+    let lit = world_lighting(input.uv_lightmap.zw, input.normal_fog.xyz, input.reflection_correction,
+        normal, tinted * tinted, reflected, lightmap_secondary, lightmap_sampler);
     let fogged = fma(vec3<f32>(input.normal_fog.w), lit - input.fog_color, input.fog_color);
     // RGB is already encoded. A second sRGB pass would distort it.
     return vec4<f32>(sqrt(fogged * scene.hdr_control0.x), 1.0);

@@ -177,7 +177,7 @@ struct Definition {
 pub(super) struct Materials(BTreeMap<String, Definition>);
 
 impl Materials {
-    pub(super) fn load(root: &std::path::Path, catalog: &super::Catalog) -> Self {
+    pub(super) fn load(root: &std::path::Path, catalog: &super::Catalog) -> Result<Self, String> {
         let names: std::collections::BTreeSet<_> = catalog
             .effects
             .values()
@@ -188,23 +188,18 @@ impl Materials {
             .filter_map(|visual| visual.decal_materials.as_ref())
             .map(|pair| pair[1].trim_start_matches(','))
             .collect();
-        Self(
-            names
-                .into_iter()
-                .map(|name| {
-                    (
-                        name.to_owned(),
-                        Definition {
-                            source: MaterialDefinition::read(
-                                &root.join(format!("materials/{name}.json")),
-                            )
-                            .unwrap_or_else(|error| panic!("World decal {name}: {error}")),
-                            bound: BTreeMap::new(),
-                        },
-                    )
-                })
-                .collect(),
-        )
+        let mut definitions = BTreeMap::new();
+        for name in names {
+            let source = MaterialDefinition::read(&root.join(format!("materials/{name}.json")))?;
+            definitions.insert(
+                name.to_owned(),
+                Definition {
+                    source,
+                    bound: BTreeMap::new(),
+                },
+            );
+        }
+        Ok(Self(definitions))
     }
 }
 
@@ -323,20 +318,14 @@ pub(super) fn spawn_world(
             let mut indices = Vec::new();
             let mut minimum = Vec3::splat(f32::INFINITY);
             let mut maximum = Vec3::splat(f32::NEG_INFINITY);
-            for triangle in world.indices
-                [receiver.first_index * 2..(receiver.first_index + receiver.index_count) * 2]
-                .chunks_exact(6)
-            {
-                let source = std::array::from_fn(|i| {
-                    source_vertex(
-                        &world.primary,
-                        receiver.vertex_offset
-                            + usize::from(u16::from_le_bytes([
-                                triangle[i * 2],
-                                triangle[i * 2 + 1],
-                            ])) * 36,
-                    )
-                });
+            for triangle in crate::rendering::geometry::triangle_offsets(
+                &world.indices,
+                receiver.first_index,
+                receiver.index_count,
+                receiver.vertex_offset,
+                36,
+            ) {
+                let source = triangle.map(|offset| source_vertex(&world.primary, offset));
                 let clipped = projection.clip(source);
                 let polygon = &clipped.vertices[..clipped.count];
                 if polygon.len() < 3 {
@@ -419,10 +408,10 @@ pub(super) fn fade(
         }
         let value = color.at(particle.age, particle.life);
         for draw in &draws.0 {
-            if let Ok(mut target) = colors.get_mut(*draw) {
-                if target.0 != value {
-                    target.0 = value;
-                }
+            if let Ok(mut target) = colors.get_mut(*draw)
+                && target.0 != value
+            {
+                target.0 = value;
             }
         }
     }

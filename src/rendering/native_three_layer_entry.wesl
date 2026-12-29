@@ -46,42 +46,16 @@ struct VertexInput {
     @location(8) normal_transform2: vec4<f32>,
 }
 
-struct Varyings {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) blend_color: vec3<f32>,
-    @location(1) uv_lightmap: vec4<f32>,
-    @location(2) normal_fog: vec4<f32>,
-    @location(3) fog_color: vec3<f32>,
-    @location(4) bitangent: vec3<f32>,
-    @location(5) tangent: vec3<f32>,
-    @location(6) eye_to_vertex: vec3<f32>,
-    @location(7) layer_uvs: vec4<f32>,
-    @location(8) normal_transform1: vec4<f32>,
-    @location(9) normal_transform2: vec4<f32>,
-    @location(10) reflection_correction: vec3<f32>,
-}
-
 @vertex
-fn vertex(input: VertexInput) -> Varyings {
+fn vertex(input: VertexInput) -> NativeWorldThreeLayerVaryings {
     let primary = NativeWorldVertexInput(input.position, input.color, input.uv,
         input.packed_normal.xyz, input.packed_tangent.xyz, input.lightmap_uv);
-    let result = native_world_three_layer_vertex(primary, input.layer_uvs,
+    return native_world_three_layer_vertex(primary, input.layer_uvs,
         input.normal_transform1, input.normal_transform2, scene, object);
-    return Varyings(result.clip_position, result.blend_color, result.uv_lightmap,
-        result.normal_fog, result.fog_color, result.bitangent, result.tangent,
-        result.eye_to_vertex, result.layer_uvs, result.normal_transform1,
-        result.normal_transform2, result.reflection_correction);
 }
 
-fn source_varyings(input: Varyings) -> NativeWorldThreeLayerVaryings {
-    return NativeWorldThreeLayerVaryings(input.clip_position, input.blend_color,
-        input.uv_lightmap, input.normal_fog, input.fog_color, input.bitangent,
-        input.tangent, input.eye_to_vertex, input.layer_uvs, input.normal_transform1,
-        input.normal_transform2, input.reflection_correction);
-}
-
-fn shade(input: Varyings) -> vec4<f32> {
-    return native_world_three_layer_reveal_fragment(source_varyings(input), scene,
+fn shade(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
+    return native_world_three_layer_reveal_fragment(input, scene,
         reveal2, color_map, color_sampler, normal_map, normal_sampler,
         color_map1, color_sampler1, normal_map1, normal_sampler1,
         color_map2, color_sampler2, normal_map2, normal_sampler2,
@@ -89,8 +63,8 @@ fn shade(input: Varyings) -> vec4<f32> {
         reflection_probe, reflection_sampler);
 }
 
-fn shade_double_reveal(input: Varyings) -> vec4<f32> {
-    return native_world_three_layer_double_reveal_fragment(source_varyings(input),
+fn shade_double_reveal(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
+    return native_world_three_layer_double_reveal_fragment(input,
         scene, double_reveal, color_map, color_sampler, normal_map, normal_sampler,
         color_map1, color_sampler1, normal_map1, normal_sampler1,
         specular_map1, specular_sampler1, color_map2, color_sampler2,
@@ -99,13 +73,13 @@ fn shade_double_reveal(input: Varyings) -> vec4<f32> {
 }
 
 @fragment
-fn fragment(input: Varyings) -> NativeOutput {
+fn fragment(input: NativeWorldThreeLayerVaryings) -> NativeOutput {
     return primary_output(shade(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 
 @fragment
-fn fragment_double_reveal(input: Varyings) -> NativeOutput {
+fn fragment_double_reveal(input: NativeWorldThreeLayerVaryings) -> NativeOutput {
     return primary_output(shade_double_reveal(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }

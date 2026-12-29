@@ -296,7 +296,7 @@ fn rock_loops(
 ) {
     for (entity, secret) in &sites {
         if matches!(secret.0, Target::Rock(_))
-            && crate::audio::resolve_alias(&game, "zmb_meteor_loop").is_some()
+            && game.audio.resolve_alias("zmb_meteor_loop").is_some()
         {
             let sound = crate::audio::emit_loop(
                 &mut commands,
@@ -414,7 +414,7 @@ fn interact(
             .collect();
         if lines
             .iter()
-            .any(|alias| crate::audio::resolve_alias(&game, alias).is_none())
+            .any(|alias| game.audio.resolve_alias(alias).is_none())
         {
             warn!(
                 "Maxis audio log {} is missing a required original voice line",
@@ -470,16 +470,7 @@ fn aiming_with_dsr_scope(
 
 #[test]
 fn church_scare_uses_the_aim_toggle_and_requires_a_scope() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let dsr = weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.dsr50_upgraded_zm")
-        .unwrap();
+    let dsr = crate::test_support::weapon("weapon.dsr50_upgraded_zm");
     let mut inventory = crate::weapons::WeaponInventory::default();
     inventory.grant(dsr).unwrap();
     let mut input = crate::input::GameInput::default();
@@ -622,7 +613,7 @@ fn tick(
         && inventory.ads == 1.
         && zone.0.as_ref().is_some_and(|z| z.0.ends_with("nml_18"))
         && forward.dot((Vec3::new(30.0228, 25.4, 59.5884) - eye).normalize_or_zero()) > 0.998;
-    if !valid || crate::audio::resolve_alias(&game, "zmb_easteregg_scarydog").is_none() {
+    if !valid || game.audio.resolve_alias("zmb_easteregg_scarydog").is_none() {
         return;
     }
     state.scared = true;

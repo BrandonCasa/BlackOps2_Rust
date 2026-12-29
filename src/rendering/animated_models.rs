@@ -161,24 +161,21 @@ impl AnimatedModel {
         }
         for lod in &self.definition.lods {
             for surface in &lod.surfaces {
-                if !surface.vertex_byte_offset.is_multiple_of(32)
-                    || surface.vertex_byte_offset + u64::from(surface.vertex_count) * 32
-                        > self.vertices.len() as u64
-                    || u64::from(surface.first_index) * 2 + u64::from(surface.tri_count) * 6
-                        > self.indices.len() as u64
-                    || surface.blend_byte_offset + surface.blend_byte_length
-                        > self.blends.len() as u64
+                if !super::geometry::packed_surface(
+                    &self.vertices,
+                    &self.indices,
+                    surface.vertex_byte_offset,
+                    surface.vertex_count,
+                    surface.first_index,
+                    surface.tri_count,
+                ) || surface
+                    .blend_byte_offset
+                    .saturating_add(surface.blend_byte_length)
+                    > self.blends.len() as u64
                 {
-                    return Err(invalid("native animated surface exceeds its source buffer"));
-                }
-                if super::hybrid::enabled() {
-                    let start = surface.first_index as usize * 2;
-                    let end = start + surface.tri_count as usize * 6;
-                    if self.indices[start..end].chunks_exact(2).any(|bytes| {
-                        u32::from(u16::from_le_bytes([bytes[0], bytes[1]])) >= surface.vertex_count
-                    }) {
-                        return Err(invalid("native animated indices must be surface-local"));
-                    }
+                    return Err(invalid(
+                        "invalid native animated surface or non-local indices",
+                    ));
                 }
                 if surface.tension_byte_length != 0 {
                     return Err(invalid(
@@ -237,6 +234,10 @@ impl AnimatedModel {
         Ok(())
     }
 }
+
+/// A placed model can use its own transform without an intermediate GLTF rig.
+#[derive(Component)]
+pub(crate) struct NativePlacement;
 
 #[derive(Component)]
 pub(crate) struct AnimatedModelInstance {
@@ -351,7 +352,10 @@ fn select_lods(
 
 fn bind_native_bones<F: QueryFilter>(
     mut commands: Commands,
-    instances: Query<(Entity, &AnimatedModelInstance), (Without<NativeBoneBinding>, F)>,
+    instances: Query<
+        (Entity, &AnimatedModelInstance, Has<NativePlacement>),
+        (Without<NativeBoneBinding>, F),
+    >,
     models: Res<Assets<AnimatedModel>>,
     inverse_bindposes: Res<Assets<SkinnedMeshInverseBindposes>>,
     children: Query<&Children>,
@@ -359,7 +363,7 @@ fn bind_native_bones<F: QueryFilter>(
     meshes: Query<(), With<Mesh3d>>,
     names: Query<&Name>,
 ) {
-    for (entity, instance) in &instances {
+    for (entity, instance, placed) in &instances {
         let Some(model) = models.get(&instance.model) else {
             continue;
         };
@@ -373,16 +377,21 @@ fn bind_native_bones<F: QueryFilter>(
             .find_map(|e| skins.get(e).ok().map(|skin| (e, skin)));
         let Some((mesh, skin)) = skinned else {
             assert!(
-                model.definition.lods[lod]
-                    .surfaces
-                    .iter()
-                    .all(|surface| surface.blend_vertex_counts == [0; 4]),
+                placed
+                    || model.definition.lods[lod]
+                        .surfaces
+                        .iter()
+                        .all(|surface| surface.blend_vertex_counts == [0; 4]),
                 "blended native model must retain its Bevy skin"
             );
-            let mesh = children
-                .iter_descendants(entity)
-                .find(|&e| meshes.contains(e))
-                .expect("native model instance must retain its Bevy mesh");
+            let mesh = if placed {
+                entity
+            } else {
+                children
+                    .iter_descendants(entity)
+                    .find(|&e| meshes.contains(e))
+                    .expect("native model instance must retain its Bevy mesh")
+            };
             commands.entity(entity).insert((
                 NativeBoneBinding {
                     mesh,
@@ -622,9 +631,12 @@ fn load_native_instance(
     children: Query<&Children>,
     meshes: Query<(), With<Mesh3d>>,
     server: Res<AssetServer>,
-    definition: Res<crate::assets::GameDefinition>,
+    definition: Option<Res<crate::assets::GameDefinition>>,
     mut commands: Commands,
 ) {
+    let Some(definition) = definition else {
+        return;
+    };
     let Ok(root) = roots.get(event.entity) else {
         return;
     };
@@ -664,6 +676,7 @@ pub(crate) fn native_model_for_scene(
                 .scene_models
                 .get(path.as_ref())
                 .unwrap_or_else(|| panic!("Missing original model binding for {path}"))
+                .model
                 .as_str(),
             0,
         )
@@ -737,8 +750,7 @@ impl ViewmodelReadiness<'_, '_> {
 
 fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
     mut commands: Commands,
-    packed: Query<(), With<crate::presentation::camo::PackCamo>>,
-    camo: Res<crate::presentation::camo::PackMaterials>,
+    camo: Option<Res<crate::presentation::camo::PackMaterials>>,
     models: Res<Assets<AnimatedModel>>,
     changed_models: Query<(), AssetChanged<AnimatedModelInstance>>,
     probes: Option<Res<super::reflection::ReflectionWorld>>,
@@ -753,6 +765,7 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
             Ref<InheritedVisibility>,
             Option<&mut AnimatedDraws>,
             Option<&mut DynamicLightingOrigin>,
+            Has<crate::presentation::camo::PackCamo>,
         ),
         F,
     >,
@@ -770,8 +783,16 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
     };
     let source_frame = super::world::source_frame().inverse();
     let axes = Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
-    for (entity, instance, binding, root_transform, visibility, mut draws, lighting_origin) in
-        &mut instances
+    for (
+        entity,
+        instance,
+        binding,
+        root_transform,
+        visibility,
+        mut draws,
+        lighting_origin,
+        packed,
+    ) in &mut instances
     {
         if !EARLY && !visibility.get() {
             continue;
@@ -836,6 +857,10 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
                 previous = std::mem::take(&mut current.materials);
             }
         }
+        let pack = packed.then(|| {
+            camo.as_deref()
+                .expect("Pack-a-Punch materials for upgraded weapons")
+        });
         let source_probe = &probes.probes[probe];
         let probe_image = super::material::image(&server, &source_probe.reflection_image);
         let sh =
@@ -849,8 +874,8 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
             let (material, state) = draw_materials
                 .entry(surface.material_file.clone())
                 .or_insert_with(|| {
-                    let (material, state) = if packed.contains(entity) {
-                        camo.bind(&surface.material, source, &server, probe_image.clone())
+                    let (material, state) = if let Some(pack) = pack {
+                        pack.bind(&surface.material, source, &server, probe_image.clone())
                     } else {
                         source.model(&server, probe_image.clone())
                     }
@@ -945,4 +970,47 @@ fn bind_animated_draws<const EARLY: bool, F: QueryFilter>(
             materials: draw_materials,
         });
     }
+}
+
+#[test]
+fn rigid_scene_models_retain_their_authored_mesh_and_identity_palette() {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    let mut assets = Assets::<AnimatedModel>::default();
+    let model = assets.add(AnimatedModel {
+        definition: ModelDefinition {
+            bounds: [[-1.; 3], [1.; 3]],
+            bone_names: vec!["root".into()],
+            root_bone_count: 1,
+            lod_ramp_type: 0,
+            lods: vec![ModelLod {
+                dist: 250.,
+                surfaces: Vec::new(),
+            }],
+            vertices_file: String::new(),
+            indices_file: String::new(),
+            blends_file: String::new(),
+            bind_file: String::new(),
+        },
+        vertices: default(),
+        indices: default(),
+        blends: default(),
+        bind: default(),
+        materials: default(),
+    });
+    world.insert_resource(assets);
+    let root = world
+        .spawn(AnimatedModelInstance {
+            model,
+            lod: Some(0),
+        })
+        .id();
+    let mesh = world.spawn((ChildOf(root), Mesh3d::default())).id();
+    world.run_system_once(bind_native_bones::<()>).unwrap();
+    assert_eq!(world.get::<NativeBoneBinding>(root).unwrap().mesh, mesh);
+    assert_eq!(
+        world.get::<NativeSkinPalette>(root).unwrap().0,
+        [Mat4::IDENTITY]
+    );
 }

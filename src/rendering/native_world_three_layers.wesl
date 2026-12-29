@@ -1,28 +1,28 @@
-import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
-    NativeWorldScene, NativeWorldObject, NativeWorldVertexInput, native_world_vertex,
+    normal_slope, slope_normal, gloss_probe, sample_material, NativeWorldScene, NativeWorldObject,
+    NativeWorldVertexInput, native_world_vertex,
 };
 import package::rendering::native_world_layers::{
     NativeWorldLayerVaryings, NativeWorldRevealMaterial,
-    native_world_layer_reveal_weight, native_world_layer_lighting, native_world_layer_probe, native_world_layer_normal,
+    native_world_layer_reveal_weight, native_world_layer_lighting, native_world_layer_normal,
 };
 import package::rendering::native_world_plain::{
     native_world_plain_specular_reflection,
 };
 
 struct NativeWorldThreeLayerVaryings {
-    clip_position: vec4<f32>,
-    blend_color: vec3<f32>,
-    uv_lightmap: vec4<f32>,
-    normal_fog: vec4<f32>,
-    fog_color: vec3<f32>,
-    bitangent: vec3<f32>,
-    tangent: vec3<f32>,
-    eye_to_vertex: vec3<f32>,
-    layer_uvs: vec4<f32>,
-    normal_transform1: vec4<f32>,
-    normal_transform2: vec4<f32>,
-    reflection_correction: vec3<f32>,
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) blend_color: vec3<f32>,
+    @location(1) uv_lightmap: vec4<f32>,
+    @location(2) normal_fog: vec4<f32>,
+    @location(3) fog_color: vec3<f32>,
+    @location(4) bitangent: vec3<f32>,
+    @location(5) tangent: vec3<f32>,
+    @location(6) eye_to_vertex: vec3<f32>,
+    @location(7) layer_uvs: vec4<f32>,
+    @location(8) normal_transform1: vec4<f32>,
+    @location(9) normal_transform2: vec4<f32>,
+    @location(10) reflection_correction: vec3<f32>,
 }
 
 struct NativeWorldThreeLayerRevealMaterial {
@@ -53,7 +53,7 @@ fn native_world_three_layer_transformed_slope(
     normal_sample: vec2<f32>,
     encoded_transform: vec4<f32>,
 ) -> vec2<f32> {
-    let slope = fma(normal_sample, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
+    let slope = normal_slope(normal_sample);
     let q = fma(encoded_transform, vec4<f32>(2.0), vec4<f32>(-1.0));
     return vec2<f32>(dot(slope, q.xy), dot(slope, q.zw));
 }
@@ -65,14 +65,12 @@ fn native_world_three_layer_normal(
     layer_normal2: vec2<f32>,
     weights: vec2<f32>,
 ) -> vec3<f32> {
-    let base_slope = fma(base_normal, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
+    let base_slope = normal_slope(base_normal);
     let slope1 = native_world_three_layer_transformed_slope(layer_normal1, input.normal_transform1);
     let blended1 = fma(vec2<f32>(weights.x), slope1 - base_slope, base_slope);
     let slope2 = native_world_three_layer_transformed_slope(layer_normal2, input.normal_transform2);
     let slope = fma(vec2<f32>(weights.y), slope2 - blended1, blended1);
-    let mapped_normal = fma(vec3<f32>(slope.y), input.bitangent,
-        fma(vec3<f32>(slope.x), input.tangent, input.normal_fog.xyz));
-    return inverseSqrt(dot(mapped_normal, mapped_normal)) * mapped_normal;
+    return slope_normal(slope, input.normal_fog.xyz, input.tangent, input.bitangent);
 }
 
 fn native_world_three_layer_lighting_input(
@@ -202,12 +200,10 @@ fn native_world_three_layer_reveal_lighting(
 
 fn native_world_color_three_normal(input: NativeWorldThreeLayerVaryings,
     base_normal: vec2<f32>, layer_normal2: vec2<f32>, weight2: f32) -> vec3<f32> {
-    let base_slope = fma(base_normal, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
+    let base_slope = normal_slope(base_normal);
     let slope2 = native_world_three_layer_transformed_slope(layer_normal2, input.normal_transform2);
     let slope = fma(vec2<f32>(weight2), slope2 - base_slope, base_slope);
-    let mapped = fma(vec3<f32>(slope.y), input.bitangent,
-        fma(vec3<f32>(slope.x), input.tangent, input.normal_fog.xyz));
-    return inverseSqrt(dot(mapped, mapped)) * mapped;
+    return slope_normal(slope, input.normal_fog.xyz, input.tangent, input.bitangent);
 }
 fn native_world_color_three_layer_normal_fragment(
     input: NativeWorldThreeLayerVaryings, scene: NativeWorldScene,
@@ -226,15 +222,12 @@ fn native_world_color_three_layer_normal_fragment(
     let normal = native_world_color_three_normal(input, normal0.rg, normal2.rg, weight2);
     let base = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
     let lighting_input = native_world_three_layer_lighting_input(input);
-    let probe = native_world_layer_probe(lighting_input, normal, base.a, reflection_probe, reflection_sampler);
-    let strength = fma(base.a, min(probe.fresnel, base.a * 0.4749999940395355),
-        fma(base.a, 0.027499999850988388, 0.014999999664723873));
-    let reflected = strength * probe.linear_color;
+    let probe = gloss_probe(lighting_input.eye_to_vertex, normal, base.a, reflection_probe, reflection_sampler);
     let layer = sample_material(scene.texture_mip_scale, color_map1, color_sampler1, input.layer_uvs.xy);
     let weight1 = layer.a * input.blend_color.g;
     let color1 = fma(vec3<f32>(weight1), layer.rgb - base.rgb, base.rgb);
     let color = fma(vec3<f32>(weight2), top.rgb - color1, color1);
-    return native_world_layer_lighting(lighting_input, scene, normal, color, reflected, lightmap_secondary, lightmap_sampler);
+    return native_world_layer_lighting(lighting_input, scene, normal, color, probe, lightmap_secondary, lightmap_sampler);
 }
 
 fn native_world_reveal_overlay_fragment(
@@ -302,15 +295,13 @@ fn native_world_layer_add_fragment(
     let normal0 = sample_material(scene.texture_mip_scale, normal_map, normal_sampler, input.uv_lightmap.xy);
     let normal = native_world_layer_normal(source, normal0.rg, normal1.rg, weight);
     let base = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
-    let probe = native_world_layer_probe(source, normal, base.a, reflection_probe, reflection_sampler);
-    let strength = fma(base.a, min(probe.fresnel, base.a * 0.4749999940395355),
-        fma(base.a, 0.027499999850988388, 0.014999999664723873));
+    let probe = gloss_probe(source.eye_to_vertex, normal, base.a, reflection_probe, reflection_sampler);
     let blended = fma(vec3<f32>(weight), layer.rgb - base.rgb, base.rgb);
     let overlay = sample_material(scene.texture_mip_scale, color_map2, color_sampler2, input.layer_uvs.zw);
     let added = overlay.rgb * input.blend_color.b;
     let color = fma(added, vec3<f32>(overlay.a), blended);
     var result = native_world_layer_lighting(source, scene, normal, color,
-        strength * probe.linear_color, lightmap_secondary, lightmap_sampler);
+        probe, lightmap_secondary, lightmap_sampler);
     result.a = clamp(fma(overlay.a, input.blend_color.b, 1.0), 0.0, 1.0);
     return result;
 }
@@ -335,13 +326,11 @@ fn native_world_three_normals_fragment(
     let normal = native_world_three_layer_normal(input, normal0.rg, normal1.rg, normal2.rg, weights);
     let base = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
     let source = native_world_three_layer_lighting_input(input);
-    let probe = native_world_layer_probe(source, normal, base.a, reflection_probe, reflection_sampler);
-    let strength = fma(base.a, min(probe.fresnel, base.a * 0.4749999940395355),
-        fma(base.a, 0.027499999850988388, 0.014999999664723873));
+    let probe = gloss_probe(source.eye_to_vertex, normal, base.a, reflection_probe, reflection_sampler);
     let color1 = fma(vec3<f32>(weights.x), layer1.rgb - base.rgb, base.rgb);
     let color = fma(vec3<f32>(weights.y), layer2.rgb - color1, color1);
     return native_world_layer_lighting(source, scene, normal, color,
-        strength * probe.linear_color, lightmap_secondary, lightmap_sampler);
+        probe, lightmap_secondary, lightmap_sampler);
 }
 
 fn native_world_three_layer_retained_specular_fragment(
@@ -392,10 +381,8 @@ fn native_world_color_overlays_fragment(
     reflection_probe: texture_cube<f32>, reflection_sampler: sampler,
 ) -> vec4<f32> {
     let normal_sample = sample_material(scene.texture_mip_scale, normal_map, normal_sampler, input.uv_lightmap.xy);
-    let slope = fma(normal_sample.rg, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
-    let mapped = fma(vec3<f32>(slope.y), input.bitangent,
-        fma(vec3<f32>(slope.x), input.tangent, input.normal_fog.xyz));
-    let normal = inverseSqrt(dot(mapped, mapped)) * mapped;
+    let slope = normal_slope(normal_sample.rg);
+    let normal = slope_normal(slope, input.normal_fog.xyz, input.tangent, input.bitangent);
     let base = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
     let layer1 = sample_material(scene.texture_mip_scale, color_map1, color_sampler1, input.layer_uvs.xy);
     let layer2 = sample_material(scene.texture_mip_scale, color_map2, color_sampler2, input.layer_uvs.zw);
@@ -415,11 +402,9 @@ fn native_world_color_overlays_fragment(
         color = fma(vec3<f32>(weight2), layer2.rgb - color1, color1);
     }
     let source = native_world_three_layer_lighting_input(input);
-    let probe = native_world_layer_probe(source, normal, gloss, reflection_probe, reflection_sampler);
-    let strength = fma(gloss, min(probe.fresnel, gloss * 0.4749999940395355),
-        fma(gloss, 0.027499999850988388, 0.014999999664723873));
+    let probe = gloss_probe(source.eye_to_vertex, normal, gloss, reflection_probe, reflection_sampler);
     var result = native_world_layer_lighting(source, scene, normal, color,
-        strength * probe.linear_color, lightmap_secondary, lightmap_sampler);
+        probe, lightmap_secondary, lightmap_sampler);
     result.a = alpha;
     return result;
 }

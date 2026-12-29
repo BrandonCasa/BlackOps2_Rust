@@ -1,7 +1,7 @@
 import package::rendering::native_gbuffer::{NativeOutput, native_output};
-import package::rendering::native_world::sample_material;
-import package::rendering::native_world::{NativeWorldScene, NativeWorldObject};
-import package::rendering::native_world::{NativeWorldVertexInput, native_world_vertex};
+import package::rendering::native_world::{
+    sample_material, NativeWorldScene, NativeWorldObject, NativeWorldVertexInput, native_world_vertex,
+};
 import package::rendering::native_world_lava::{NativeLavaConstants, NativeLavaVaryings, native_lava_fragment};
 import package::rendering::native_world_plain::{NativeWorldGeometricVertexInput, native_world_position_fog};
 import package::rendering::native_world_wallbuy::{NativeWorldParallaxLayer, NativeWallbuyInput,
@@ -27,30 +27,20 @@ struct LavaInput {
     @location(3) normal: vec4<f32>,
     @location(4) tangent: vec4<f32>,
 }
-struct LavaVaryings {
-    @builtin(position) position: vec4<f32>,
-    @location(0) fog_color: vec3<f32>,
-    @location(1) eye_fog: vec4<f32>,
-    @location(2) color: vec4<f32>,
-    @location(3) normal: vec3<f32>,
-    @location(4) tangent_sign: vec4<f32>,
-    @location(5) uv: vec2<f32>,
-}
 @vertex
-fn vertex_lava(input: LavaInput) -> LavaVaryings {
+fn vertex_lava(input: LavaInput) -> NativeLavaVaryings {
     let output = native_world_vertex(NativeWorldVertexInput(input.position, input.color, input.uv,
         input.normal.xyz, input.tangent.xyz, vec2<f32>(0.0)), scene, object);
-    return LavaVaryings(output.clip_position, output.fog_color,
+    return NativeLavaVaryings(output.clip_position, output.fog_color,
         vec4<f32>(output.eye_to_vertex, output.normal_fog.w), input.color,
         output.normal_fog.xyz, vec4<f32>(output.tangent, sign(input.position.w)), input.uv);
 }
-fn shade_lava(input: LavaVaryings) -> vec4<f32> {
-    return native_lava_fragment(NativeLavaVaryings(input.position, input.fog_color, input.eye_fog,
-        input.color, input.normal, input.tangent_sign, input.uv), scene, lava, vec4<f32>(0.0),
+fn shade_lava(input: NativeLavaVaryings) -> vec4<f32> {
+    return native_lava_fragment(input, scene, lava, vec4<f32>(0.0),
         color_map, color_sampler, lava_layer2, lava_sampler2, lava_layer3, lava_sampler3);
 }
 @fragment
-fn fragment_lava(input: LavaVaryings) -> NativeOutput { return native_output(shade_lava(input)); }
+fn fragment_lava(input: NativeLavaVaryings) -> NativeOutput { return native_output(shade_lava(input)); }
 
 struct WallbuyInput {
     @location(0) position: vec4<f32>,
@@ -110,8 +100,8 @@ fn vertex_no_fog(input: Input) -> Varyings {
 
 fn shade_add(input: Varyings) -> vec4<f32> {
     let color = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_fog.xy) * input.color;
-    let scaled = (color.rgb * color.rgb) * material.scale_rgb.x;
-    return vec4<f32>(sqrt((scaled * input.uv_fog.z) * scene.hdr_control0.x), color.a);
+    let exposure = material.scale_rgb.x * input.uv_fog.z * scene.hdr_control0.x;
+    return vec4<f32>(abs(color.rgb) * sqrt(max(0.0, exposure)), color.a);
 }
 
 fn shade_decal_add(input: Varyings) -> vec4<f32> {

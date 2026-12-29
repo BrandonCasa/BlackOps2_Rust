@@ -86,7 +86,7 @@ pub(crate) fn clip_binding<'a>(
     name: &str,
 ) -> Option<Option<&'a str>> {
     let scene = source.path()?.path().to_str()?;
-    Some(game.scene_animations.get(scene)?.get(name)?.as_deref())
+    game.scene_clip(scene, name)
 }
 
 impl SceneClips {

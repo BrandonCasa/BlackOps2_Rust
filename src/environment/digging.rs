@@ -135,7 +135,10 @@ impl Plugin for DiggingPlugin {
                     .after(super::weather::tick)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 interact
@@ -146,11 +149,7 @@ impl Plugin for DiggingPlugin {
     }
 }
 fn scene(game: &GameDefinition, id: &ContentId) -> Option<String> {
-    game.content
-        .presentations
-        .iter()
-        .find(|p| p.id == *id)
-        .and_then(|p| p.scene.clone())
+    game.content.presentation(id).and_then(|p| p.scene.clone())
 }
 fn visual(
     commands: &mut Commands,
@@ -328,7 +327,7 @@ fn replenish(
         if state.replenish_delay <= 0. {
             let round = state.replenish_round.take().unwrap();
             let mut indices: Vec<_> = (0..d.mounds.len()).collect();
-            shuffle(&mut indices, &mut session);
+            session.shuffle(&mut indices);
             let max = match weather.kind {
                 WeatherKind::Snow => 0,
                 WeatherKind::Rain => 5,
@@ -388,12 +387,6 @@ fn replenish(
         state.spawn_delay = 0.05;
     }
 }
-fn shuffle(values: &mut [usize], session: &mut Session) {
-    for i in (1..values.len()).rev() {
-        values.swap(i, session.random() as usize % (i + 1));
-    }
-}
-
 fn new_hidden(
     commands: &mut Commands,
     server: &AssetServer,
@@ -408,7 +401,7 @@ fn new_hidden(
         return;
     }
     let mut candidates: Vec<_> = (0..d.hidden.len()).collect();
-    shuffle(&mut candidates, session);
+    session.shuffle(&mut candidates);
     if let Some(&i) = candidates.iter().find(|i| !digger.hidden_used.contains(i)) {
         digger.hidden_used.insert(i);
         mound(commands, server, game, i, true);
@@ -432,7 +425,7 @@ fn animate(
             &Player,
             &Transform,
             &Vitality,
-            &mut crate::solo_revive::PerkInventory,
+            &mut crate::perks::PerkInventory,
         ),
         (Without<PerkSlotBottle>, Without<RisingPickup>),
     >,
@@ -491,7 +484,7 @@ fn animate(
     for (e, mut grenade) in &mut grenades {
         grenade.remaining -= dt;
         if grenade.remaining <= 0. {
-            if session.random() % 2 == 0 {
+            if session.one_in(2) {
                 crate::equipment::dig_grenade(
                     &mut commands,
                     &server,
@@ -548,10 +541,22 @@ fn select_interaction(
             _ => pose.translation,
         };
 
-        let reach = if matches!(target, DigTarget::Shovel(_)) { 1.6256 } else { 2.54 };
-        let min_dot = if matches!(target, DigTarget::Hidden(_)) { -1. } else { 0.85 };
+        let reach = if matches!(target, DigTarget::Shovel(_)) {
+            1.6256
+        } else {
+            2.54
+        };
+        let min_dot = if matches!(target, DigTarget::Hidden(_)) {
+            -1.
+        } else {
+            0.85
+        };
         if let Some(score) = search.visible(&spatial, point, reach, min_dot, 0.12) {
-            search.offer(entity, score, matches!(target, DigTarget::Mound(_)) && !digger.shovel);
+            search.offer(
+                entity,
+                score,
+                matches!(target, DigTarget::Mound(_)) && !digger.shovel,
+            );
         }
     }
 }
@@ -622,7 +627,9 @@ fn interact(
     if health.state() != LifeState::Standing {
         return;
     }
-    let Some((entity, target, pose, _, _, provenance)) = focus.target.and_then(|e| targets.get(e).ok()) else {
+    let Some((entity, target, pose, _, _, provenance)) =
+        focus.target.and_then(|e| targets.get(e).ok())
+    else {
         return;
     };
     let position = pose.translation;
@@ -634,9 +641,7 @@ fn interact(
         DigTarget::Weapon(id) => format!(
             "Press {key} to take {}",
             game.content
-                .weapons
-                .iter()
-                .find(|w| w.id == *id)
+                .weapon(id)
                 .map_or(id.0.as_str(), |w| w.name.as_str())
         ),
         DigTarget::Part(id) => format!("Press {key} to take {}", crate::crafting::part_name(&id.0)),
@@ -716,7 +721,7 @@ fn interact(
                 }
                 if session.random() % 100 > good {
                     digger.losing_streak += 1;
-                    if session.random() % 2 == 0 {
+                    if session.one_in(2) {
                         crate::equipment::dig_grenade(
                             &mut commands,
                             &server,
@@ -744,7 +749,7 @@ fn interact(
                         outcome = "zombie".into();
                         dialogue(&mut commands, owner, "dig_zombie", voice_cooldown);
                     }
-                } else if session.random() % 2 == 0 {
+                } else if session.one_in(2) {
                     outcome = powerup_loot(&mut state, &mut session, &digger, drops.count);
                     spawn_powerup(&mut commands, &server, &game, &outcome, point);
                     dialogue(
@@ -777,7 +782,7 @@ fn interact(
                         "weapon.{}",
                         choices[session.random() as usize % choices.len()]
                     ));
-                    let weapon = game.content.weapons.iter().find(|w| w.id == id).unwrap();
+                    let weapon = game.content.weapon(&id).unwrap();
                     let entity = visual(
                         &mut commands,
                         &server,
@@ -831,7 +836,7 @@ fn interact(
             );
         }
         DigTarget::Weapon(id) => {
-            let Some(weapon) = game.content.weapons.iter().find(|w| w.id == *id) else {
+            let Some(weapon) = game.content.weapon(id) else {
                 return;
             };
             let accepted = if let Some(profile) = &weapon.mine {
@@ -928,18 +933,13 @@ pub(crate) fn spawn_powerup(
     id: &str,
     position: Vec3,
 ) -> Option<Entity> {
-    let Some((index, definition)) = game
+    let (index, definition) = game
         .content
         .powerups
         .iter()
         .enumerate()
-        .find(|(_, p)| p.id.0 == format!("powerup.{id}"))
-    else {
-        return None;
-    };
-    let Some(presentation) = &definition.presentation else {
-        return None;
-    };
+        .find(|(_, p)| p.id.0.strip_prefix("powerup.") == Some(id))?;
+    let presentation = definition.presentation.as_ref()?;
     let entity = visual(
         commands,
         server,

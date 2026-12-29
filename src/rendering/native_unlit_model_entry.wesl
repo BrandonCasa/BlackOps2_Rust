@@ -1,7 +1,6 @@
 import package::rendering::native_gbuffer::{NativeOutput, native_output};
-import package::rendering::native_world::sample_material;
+import package::rendering::native_world::{sample_material, NativeWorldObject};
 import package::rendering::native_model::{NativeModelScene, NativeModelObject};
-import package::rendering::native_world::{NativeWorldObject};
 import package::rendering::native_world_plain::{NativeWorldGeometricVertexInput, native_world_position_fog};
 @group(0) @binding(0) var<uniform> scene: NativeModelScene;
 @group(1) @binding(0) var<uniform> object: NativeModelObject;
@@ -44,8 +43,6 @@ fn shade_decal_add(input: Varyings) -> vec4<f32> {
 }
 @fragment
 fn fragment_decal_add(input: Varyings) -> NativeOutput { return native_output(shade_decal_add(input)); }
-@fragment
-fn fragment_decal_add_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_decal_add(input)); }
 fn shade_replace(input: Varyings) -> vec4<f32> {
     let color = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv_fog.xy) * input.color;
     let delta = fma(color.rgb * color.rgb, vec3<f32>(material.scale_rgb.x), -input.fog_color);
@@ -77,32 +74,16 @@ fn shade_decal_multiply(input: Varyings) -> vec4<f32> {
     let opacity = (sample.a * input.color.a) * input.uv_fog.z;
     return vec4<f32>(fma(vec3<f32>(opacity), delta, vec3<f32>(1.0)), opacity);
 }
-fn attachment_srgb(encoded: vec4<f32>) -> vec4<f32> {
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
 @fragment
 fn fragment_replace(input: Varyings) -> NativeOutput { return native_output(shade_replace(input)); }
 @fragment
-fn fragment_replace_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_replace(input)); }
-@fragment
 fn fragment_blend(input: Varyings) -> NativeOutput { return native_output(shade_blend(input)); }
-@fragment
-fn fragment_blend_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_blend(input)); }
 @fragment
 fn fragment_add(input: Varyings) -> NativeOutput { return native_output(shade_add(input)); }
 @fragment
-fn fragment_add_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_add(input)); }
-@fragment
 fn fragment_multiply(input: Varyings) -> NativeOutput { return native_output(shade_multiply(input)); }
 @fragment
-fn fragment_multiply_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_multiply(input)); }
-@fragment
 fn fragment_decal_multiply(input: Varyings) -> NativeOutput { return native_output(shade_decal_multiply(input)); }
-@fragment
-fn fragment_decal_multiply_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_decal_multiply(input)); }
 
 fn shade_viewmodel(input: Varyings, premultiply: bool, alpha_mode: u32) -> vec4<f32> {
     let texel = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv_fog.xy);
@@ -116,10 +97,6 @@ fn shade_viewmodel(input: Varyings, premultiply: bool, alpha_mode: u32) -> vec4<
     return vec4<f32>(fogged, alpha);
 }
 @fragment fn fragment_viewmodel_add(input: Varyings) -> NativeOutput { return native_output(shade_viewmodel(input, true, 0u)); }
-@fragment fn fragment_viewmodel_add_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_viewmodel(input, true, 0u)); }
 @fragment fn fragment_viewmodel_sqrt_alpha(input: Varyings) -> NativeOutput { return native_output(shade_viewmodel(input, false, 1u)); }
-@fragment fn fragment_viewmodel_sqrt_alpha_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_viewmodel(input, false, 1u)); }
 @fragment fn fragment_viewmodel_alpha(input: Varyings) -> NativeOutput { return native_output(shade_viewmodel(input, false, 2u)); }
-@fragment fn fragment_viewmodel_alpha_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_viewmodel(input, false, 2u)); }
 @fragment fn fragment_viewmodel_opaque(input: Varyings) -> NativeOutput { return native_output(shade_viewmodel(input, false, 0u)); }
-@fragment fn fragment_viewmodel_opaque_srgb(input: Varyings) -> @location(0) vec4<f32> { return attachment_srgb(shade_viewmodel(input, false, 0u)); }

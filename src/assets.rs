@@ -1,4 +1,8 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    borrow::Cow,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use avian3d::prelude::*;
 use bevy::{
@@ -60,36 +64,88 @@ pub struct LaunchOptions {
     pub asset_root: PathBuf,
 }
 
+pub(crate) fn installed_assets(accept: impl Fn(&Path) -> bool) -> Result<PathBuf, String> {
+    std::env::current_exe()
+        .map_err(|err| err.to_string())?
+        .ancestors()
+        .skip(1)
+        .map(|parent| parent.join("assets"))
+        .find(|path| accept(path))
+        .ok_or_else(|| {
+            "Place the assets directory beside the executable or its profile directory".to_owned()
+        })
+}
+
+pub(crate) fn argument(
+    flag: &str,
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<OsString, String> {
+    args.next()
+        .filter(|value| !value.is_empty() && !value.as_encoded_bytes().starts_with(b"--"))
+        .ok_or_else(|| format!("{flag} requires a value"))
+}
+
+pub(crate) fn asset_directory(
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<PathBuf, String> {
+    let path = argument("--asset-root", args)?;
+    std::path::absolute(path).map_err(|err| format!("Invalid --asset-root: {err}"))
+}
+
 impl LaunchOptions {
-    pub fn parse(mut args: impl Iterator<Item = OsString>) -> Self {
+    pub fn parse(args: impl Iterator<Item = OsString>) -> Self {
+        Self::try_parse(args)
+            .unwrap_or_else(|error| panic!("{error}"))
+            .0
+    }
+
+    pub fn try_parse(mut args: impl Iterator<Item = OsString>) -> Result<(Self, MapId), String> {
         let mut root = None;
         let mut map = None;
         while let Some(arg) = args.next() {
             if arg == "--asset-root" {
-                root = Some(PathBuf::from(args.next().expect("--asset-root requires a directory")));
+                root = Some(asset_directory(&mut args)?);
             } else if arg == "--map" {
-                let name = args.next().expect("--map requires a map name");
-                map = Some(MapId::parse(&name.to_string_lossy())
-                    .expect("--map must be origins, tranzit, dierise or buried"));
+                let name = argument("--map", &mut args)?;
+                map = Some(
+                    MapId::parse(&name.to_string_lossy())
+                        .ok_or("--map must be origins, tranzit, dierise or buried")?,
+                );
             }
         }
-        let mut asset_root = root.unwrap_or_else(|| {
-            std::env::current_exe().expect("Game executable path")
-                .ancestors()
-                .skip(1)
-                .map(|parent| parent.join("assets"))
-                .find(|path| map.unwrap_or_default().root(path).join("game.json").is_file())
-                .expect("Place the assets directory beside the executable or its profile directory")
-        });
-        if let Some(id) = map {
-            if MapId::at(&asset_root) != id {
-                asset_root = id.root(&asset_root);
-            }
-            assert!(asset_root.join("world.json").is_file() && MapId::at(&asset_root) == id,
+        let root = match root {
+            Some(path) => path,
+            None => installed_assets(|path| {
+                map.unwrap_or_default()
+                    .root(path)
+                    .join("game.json")
+                    .is_file()
+            })?,
+        };
+        Self::resolve(root, map)
+    }
+
+    pub(crate) fn resolve(
+        mut root: PathBuf,
+        requested: Option<MapId>,
+    ) -> Result<(Self, MapId), String> {
+        let mut current = MapId::try_at(&root)?;
+        if let Some(id) = requested
+            && current != id
+        {
+            root = id.root(&root);
+            current = MapId::try_at(&root)?;
+        }
+        let id = requested.unwrap_or(current);
+        if current != id || !root.join("world.json").is_file() {
+            return Err(format!(
                 "Missing {} export at {}. Run pwsh -File tools/export_assets.ps1 -Map {}",
-                id.title(), asset_root.display(), id.key());
+                id.title(),
+                root.display(),
+                id.key()
+            ));
         }
-        Self { asset_root }
+        Ok((Self { asset_root: root }, id))
     }
 }
 
@@ -140,13 +196,60 @@ fn native_surface_type(surface: usize) -> Result<u32, String> {
     }
 }
 
-fn world_surface_colliders(
+fn collision_bits(value: &serde_json::Value) -> Option<u32> {
+    value
+        .as_u64()
+        .and_then(|bits| u32::try_from(bits).ok())
+        .or_else(|| u32::from_str_radix(value.as_str()?.trim_start_matches("0x"), 16).ok())
+}
+
+pub(crate) fn collision_contents(metadata: &serde_json::Value) -> Option<u32> {
+    collision_bits(&metadata["contents"]).or_else(|| (metadata["group"] == "soup").then_some(1))
+}
+
+fn collision_flags(metadata: &serde_json::Value) -> Option<u32> {
+    metadata
+        .get("surface_flags")
+        .map_or(Some(0), collision_bits)
+}
+
+#[derive(Bundle)]
+pub(crate) struct SurfaceCollider {
+    body: RigidBody,
+    collider: Collider,
+    world: WorldCollider,
+    pub contents: WorldContents,
+    layers: CollisionLayers,
+    pub flags: crate::movement::physics::SurfaceFlags,
+}
+
+impl SurfaceCollider {
+    pub fn new(
+        contents: u32,
+        flags: u32,
+        vertices: Vec<Vec3>,
+        triangles: Vec<[u32; 3]>,
+    ) -> Result<Self, String> {
+        let collider = Collider::try_trimesh(vertices, triangles)
+            .map_err(|error| format!("Invalid collision geometry: {error:?}"))?;
+        Ok(Self {
+            body: RigidBody::Static,
+            collider,
+            world: WorldCollider,
+            contents: WorldContents(contents),
+            layers: world_collision_layers(contents),
+            flags: crate::movement::physics::SurfaceFlags(flags),
+        })
+    }
+}
+
+fn mesh_surface_colliders(
     mesh: &Mesh,
     game: &GameDefinition,
     contents: u32,
     metadata: &serde_json::Value,
-) -> Result<Vec<((usize, u32), Collider)>, String> {
-    use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
+) -> Result<Vec<(usize, SurfaceCollider)>, String> {
+    use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
     if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
         return Err("Required collision mesh is not a triangle list".into());
     }
@@ -158,23 +261,35 @@ fn world_surface_colliders(
     let Some(VertexAttributeValues::Float32(surfaces)) = mesh.attribute(ATTRIBUTE_SURFACE) else {
         return Err("Required collision mesh has no Float32 _SURFACE attribute".into());
     };
+    let indices: Cow<'_, [u32]> = match mesh.indices() {
+        Some(Indices::U32(values)) => Cow::Borrowed(values),
+        Some(Indices::U16(values)) => Cow::Owned(values.iter().copied().map(u32::from).collect()),
+        None => {
+            let len =
+                u32::try_from(positions.len()).map_err(|_| "Collision vertex count exceeds u32")?;
+            Cow::Owned((0..len).collect())
+        }
+    };
+    world_surface_colliders(positions, surfaces, &indices, game, contents, metadata)
+}
+
+pub(crate) fn world_surface_colliders(
+    positions: &[[f32; 3]],
+    surfaces: &[f32],
+    indices: &[u32],
+    game: &GameDefinition,
+    contents: u32,
+    metadata: &serde_json::Value,
+) -> Result<Vec<(usize, SurfaceCollider)>, String> {
+    let source_flags = collision_flags(metadata).ok_or("Invalid collision surface_flags")?;
     if surfaces.len() != positions.len() {
         return Err("Required collision mesh contains invalid _SURFACE IDs or vertex count".into());
     }
-    let mut indices: Vec<u32> = if let Some(indices) = mesh.indices() {
-        indices
-            .iter()
-            .map(|index| {
-                u32::try_from(index).map_err(|_| "Collision vertex index exceeds u32".to_owned())
-            })
-            .collect::<Result<_, _>>()?
-    } else {
-        (0..u32::try_from(positions.len()).map_err(|_| "Collision vertex count exceeds u32")?)
-            .collect()
-    };
-    if indices.is_empty() || indices.len() % 3 != 0 {
+    let (triangles, remainder) = indices.as_chunks::<3>();
+    if triangles.is_empty() || !remainder.is_empty() {
         return Err("Required collision mesh contains no complete triangles".into());
     }
+    let mut triangles = Cow::Borrowed(triangles);
     if game.map == MapId::DieRise
         && contents == 0x0802_0000
         && let Some(starts) = metadata["brushStarts"].as_array()
@@ -189,17 +304,16 @@ fn world_surface_colliders(
             .filter_map(|link| link.negotiation.as_ref())
             .map(|link| Vec3::from_array(link.start.position))
             .collect();
-        let mut end = indices.len();
+        let mut end = triangles.len();
         for start in starts.iter().rev() {
             let start = start
                 .as_u64()
-                .filter(|&i| i < (end / 3) as u64)
-                .ok_or("Invalid collision brush boundaries")? as usize
-                * 3;
-            if end - start == 36 {
+                .filter(|&i| i < end as u64)
+                .ok_or("Invalid collision brush boundaries")? as usize;
+            if end - start == 12 {
                 let mut min = Vec3::splat(f32::INFINITY);
                 let mut max = Vec3::splat(f32::NEG_INFINITY);
-                for &i in &indices[start..end] {
+                for &i in triangles[start..end].as_flattened() {
                     let p =
                         Vec3::from_array(*positions.get(i as usize).ok_or("Missing brush vertex")?);
                     min = min.min(p);
@@ -211,7 +325,7 @@ fn world_surface_colliders(
                         && p.y < min.y
                         && max.y <= p.y + 72. * SOURCE_UNIT_METERS
                 }) {
-                    indices.drain(start..end);
+                    triangles.to_mut().drain(start..end);
                 }
             }
             end = start;
@@ -221,7 +335,7 @@ fn world_surface_colliders(
     if let Some(brushes) = game.walk_surfaces.get(&contents)
         && let Some(starts) = metadata["brushStarts"].as_array()
     {
-        walk.resize(indices.len() / 3, 0);
+        walk.resize(triangles.len(), 0);
         for (slot, brush) in brushes {
             let first = starts
                 .get(*slot)
@@ -231,10 +345,10 @@ fn world_surface_colliders(
                 .get(*slot + 1)
                 .and_then(|v| v.as_u64())
                 .map_or(walk.len(), |v| v as usize);
-            let range = indices
-                .get(first * 3..end * 3)
+            let range = triangles
+                .get(first..end)
                 .ok_or("Invalid clip brush range")?;
-            for (flag, triangle) in walk[first..end].iter_mut().zip(range.chunks_exact(3)) {
+            for (flag, &[a, b, c]) in walk[first..end].iter_mut().zip(range) {
                 let point = |i: u32| {
                     positions
                         .get(i as usize)
@@ -242,17 +356,20 @@ fn world_surface_colliders(
                         .map(Vec3::from_array)
                         .ok_or("Missing clip vertex")
                 };
-                let a = point(triangle[0])?;
+                let a = point(a)?;
                 // Exported convex brushes wind inward. Use the source face's outward normal.
-                *flag = brush.walk_flags((point(triangle[2])? - a).cross(point(triangle[1])? - a));
+                *flag = brush.walk_flags((point(c)? - a).cross(point(b)? - a));
             }
         }
     }
     let mut groups = std::collections::BTreeMap::new();
-    for (index, triangle) in indices.chunks_exact(3).enumerate() {
+    for (index, triangle) in triangles.iter().enumerate() {
         let surface = *surfaces
             .get(triangle[0] as usize)
             .ok_or("Collision triangle references a missing vertex")?;
+        if surface < 0. || surface.fract() != 0. {
+            return Err("Collision triangle has an invalid _SURFACE ID".into());
+        }
         if triangle[1..]
             .iter()
             .any(|&i| surfaces.get(i as usize) != Some(&surface))
@@ -261,28 +378,28 @@ fn world_surface_colliders(
         }
         groups
             .entry((surface as usize, walk.get(index).copied().unwrap_or(0)))
-            .or_insert_with(Vec::<u32>::new)
-            .extend_from_slice(triangle);
+            .or_insert_with(Vec::new)
+            .push(*triangle);
     }
     groups
         .into_iter()
-        .map(|(surface, indices)| {
+        .map(|((surface, walk), mut triangles)| {
+            let native = native_surface_type(surface)?;
             let mut remap = std::collections::HashMap::new();
             let mut vertices = Vec::new();
-            let triangles = indices
-                .chunks_exact(3)
-                .map(|triangle| {
-                    std::array::from_fn(|corner| {
-                        let original = triangle[corner];
-                        *remap.entry(original).or_insert_with(|| {
-                            let index = vertices.len() as u32;
-                            vertices.push(Vec3::from_array(positions[original as usize]));
-                            index
-                        })
-                    })
-                })
-                .collect();
-            Ok((surface, Collider::trimesh(vertices, triangles)))
+            for index in triangles.as_flattened_mut() {
+                let original = *index;
+                *index = *remap.entry(original).or_insert_with(|| {
+                    let index = vertices.len() as u32;
+                    vertices.push(Vec3::from_array(positions[original as usize]));
+                    index
+                });
+            }
+            let flags = walk | (source_flags & !(0x3f << 20)) | (native << 20);
+            Ok((
+                surface,
+                SurfaceCollider::new(contents, flags, vertices, triangles)?,
+            ))
         })
         .collect()
 }
@@ -326,7 +443,11 @@ pub(crate) fn install_preview(app: &mut App) {
         (
             begin_load.run_if(resource_added::<LaunchOptions>),
             poll_definition,
-            finish_load,
+            // A failed load is logged in the editor, which keeps running.
+            // Never start preview effects without their required inputs.
+            finish_load
+                .run_if(resource_exists::<crate::native_fx::Catalog>)
+                .run_if(resource_exists::<crate::rendering::native_vision::NativeVision>),
         )
             .chain()
             .run_if(resource_exists::<LaunchOptions>)
@@ -335,15 +456,74 @@ pub(crate) fn install_preview(app: &mut App) {
 }
 
 #[derive(Resource)]
-struct DefinitionTask(
-    bevy::tasks::Task<(
-        GameDefinition,
-        crate::rendering::models::LoadedModels,
-        crate::rendering::fog::WorldFogDefinition,
-        crate::rendering::world::LoadedWorld,
-        crate::rendering::model_lighting::ModelLightingSource,
-    )>,
-);
+struct DefinitionTask(bevy::tasks::Task<Result<(GameDefinition, WorldGraphics), String>>);
+
+pub(crate) struct WorldGraphics {
+    models: crate::rendering::models::LoadedModels,
+    fog: crate::rendering::fog::WorldFogDefinition,
+    draws: crate::rendering::world::LoadedWorld,
+}
+
+impl WorldGraphics {
+    pub(crate) fn load(root: &Path, file: &str, zone: &str) -> Result<Self, String> {
+        let metadata: WorldMetadata = crate::origins::try_read(&root.join(file))?;
+        if metadata.zone != zone {
+            return Err(format!(
+                "World and gameplay exports disagree at {}",
+                root.display()
+            ));
+        }
+        metadata.fog.validate()?;
+        let models = metadata.models.load(
+            root,
+            metadata.draws.reflection_probes(),
+            metadata.draws.placement_count(),
+        )?;
+        Ok(Self {
+            models,
+            fog: metadata.fog,
+            draws: metadata.draws.load(root, metadata.light_grid)?,
+        })
+    }
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct WorldAssets<'w> {
+    pub(crate) server: Res<'w, AssetServer>,
+    geometries: ResMut<'w, Assets<crate::rendering::native::NativeWorldGeometry>>,
+    materials: ResMut<'w, Assets<crate::rendering::native::NativeWorldMaterial>>,
+    model_materials: ResMut<'w, Assets<crate::rendering::native_model::NativeModelMaterial>>,
+    model_vertex_lighting: ResMut<'w, Assets<crate::rendering::native_model::ModelVertexLighting>>,
+    water_materials: ResMut<'w, Assets<crate::rendering::native_water::NativeWaterMaterial>>,
+}
+
+impl WorldAssets<'_> {
+    pub(crate) fn spawn(
+        &mut self,
+        commands: &mut Commands,
+        graphics: WorldGraphics,
+        environment: &crate::environment::EnvironmentDefinition,
+    ) -> Result<(), String> {
+        let models = graphics.models.prepare(
+            &self.server,
+            &mut self.geometries,
+            &mut self.model_materials,
+            &mut self.model_vertex_lighting,
+        )?;
+        graphics.draws.spawn(
+            commands,
+            &self.server,
+            &mut self.geometries,
+            &mut self.materials,
+            &mut self.water_materials,
+            &graphics.fog.initial_sun_light(),
+            environment,
+        )?;
+        commands.insert_resource(graphics.fog);
+        models.spawn(commands);
+        Ok(())
+    }
+}
 
 /// Drop map-owned buffers and in-flight work even when the next tab is empty.
 pub(crate) fn release_world(commands: &mut Commands) {
@@ -380,38 +560,10 @@ pub(crate) fn begin_load(
     let root = options.asset_root.clone();
     let task = bevy::tasks::IoTaskPool::get().spawn(async move {
         info!("Zombies asset root: {}", root.display());
-        let definition = GameDefinition::load_from_root(&root);
-        let metadata: WorldMetadata = crate::origins::read(&root.join(&definition.world_metadata));
-        assert_eq!(metadata.zone, definition.map.zone(), "World and gameplay exports disagree at {}", root.display());
-        metadata.fog.validate();
-        let coefficient_path = root.join(&metadata.light_grid.coefficients_file);
-        let coefficient_bytes = std::fs::read(&coefficient_path).unwrap_or_else(|error| {
-            panic!(
-                "Read original model lighting {}: {error}",
-                coefficient_path.display()
-            )
-        });
-        assert_eq!(
-            coefficient_bytes.len(),
-            metadata.light_grid.coeff_count * 54,
-            "Original model-lighting coefficient count"
-        );
-        let lighting = crate::rendering::model_lighting::ModelLightingSource {
-            coefficients: std::sync::Arc::new(
-                crate::rendering::lighting::LightingCoefficients::from_bytes(&coefficient_bytes),
-            ),
-            grid: std::sync::Arc::new(metadata.light_grid.load(&root)),
-        };
-        let models = metadata
-            .models
-            .load(&root, metadata.draws.reflection_probes());
-        (
-            definition,
-            models,
-            metadata.fog,
-            metadata.draws.load(&root),
-            lighting,
-        )
+        let definition = GameDefinition::try_load_from_root(&root)?;
+        let graphics =
+            WorldGraphics::load(&root, &definition.world_metadata, definition.map.zone())?;
+        Ok((definition, graphics))
     });
     commands.insert_resource(DefinitionTask(task));
 }
@@ -419,12 +571,7 @@ pub(crate) fn begin_load(
 fn poll_definition(
     mut commands: Commands,
     pending: Option<ResMut<DefinitionTask>>,
-    server: Res<AssetServer>,
-    mut geometries: ResMut<Assets<crate::rendering::native::NativeWorldGeometry>>,
-    mut materials: ResMut<Assets<crate::rendering::native::NativeWorldMaterial>>,
-    mut model_materials: ResMut<Assets<crate::rendering::native_model::NativeModelMaterial>>,
-    mut model_vertex_lighting: ResMut<Assets<crate::rendering::native_model::ModelVertexLighting>>,
-    mut water_materials: ResMut<Assets<crate::rendering::native_water::NativeWaterMaterial>>,
+    mut assets: WorldAssets,
 ) {
     let Some(mut pending) = pending else {
         return;
@@ -433,28 +580,48 @@ fn poll_definition(
         return;
     };
     commands.remove_resource::<DefinitionTask>();
-    let (definition, models, fog, draws, lighting) = definition;
-    let sun = fog.initial_sun_light();
-    commands.insert_resource(fog);
-    commands.insert_resource(lighting);
-    draws.spawn(
-        &mut commands,
-        &server,
-        &mut geometries,
-        &mut materials,
-        &mut water_materials,
-        &sun,
-        &definition,
-    );
-    spawn_collision(&mut commands, &server, &definition);
-    models.spawn(
-        &mut commands,
-        &server,
-        &mut geometries,
-        &mut model_materials,
-        &mut model_vertex_lighting,
-    );
+    let (definition, graphics) = match definition {
+        Ok(loaded) => loaded,
+        Err(reason) => return commands.queue(LoadFailure(reason)),
+    };
+    if let Err(reason) = assets.spawn(&mut commands, graphics, &definition.environment) {
+        return commands.queue(LoadFailure(reason));
+    }
+    spawn_collision(&mut commands, &assets.server, &definition);
     commands.insert_resource(definition);
+}
+
+/// Our rigs play separately exported animation clips. Keep the same loader settings
+/// for the glTF and its labeled scene, whichever the asset server sees first.
+#[derive(Clone, Copy)]
+pub(crate) enum ModelLoad {
+    RetainMaterials,
+    RenderOnly,
+}
+
+impl ModelLoad {
+    fn builder(self, server: &AssetServer) -> bevy::asset::LoadBuilder<'_> {
+        server
+            .load_builder()
+            .with_settings(move |settings: &mut bevy::gltf::GltfLoaderSettings| {
+                settings.load_animations = false;
+                if matches!(self, Self::RenderOnly) {
+                    settings.load_materials = bevy::asset::RenderAssetUsages::RENDER_WORLD;
+                }
+            })
+    }
+
+    pub(crate) fn root(self, server: &AssetServer, path: &str) -> WorldAssetRoot {
+        WorldAssetRoot(
+            self.builder(server)
+                .load(bevy::asset::AssetPath::parse(path)),
+        )
+    }
+
+    pub(crate) fn source(self, server: &AssetServer, path: &str) -> Handle<Gltf> {
+        self.builder(server)
+            .load(bevy::asset::AssetPath::parse(path).without_label())
+    }
 }
 
 pub(crate) fn native_scene<'a>(game: &'a GameDefinition, model: &str) -> Option<&'a String> {
@@ -485,7 +652,7 @@ fn spawn_collision(commands: &mut Commands, server: &AssetServer, definition: &G
 
 fn scene_ready(
     event: On<WorldInstanceReady>,
-    game: Res<GameDefinition>,
+    game: Option<Res<GameDefinition>>,
     roots: Query<(), With<MapRoot>>,
     children: Query<&Children>,
     parents: Query<&ChildOf>,
@@ -494,10 +661,12 @@ fn scene_ready(
     meshes: Res<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    let Ok(()) = roots.get(event.entity) else {
+    let (Some(game), Ok(())) = (game, roots.get(event.entity)) else {
         return;
     };
-    let mut colliders = 0;
+    // A single WorldCollider signals readiness. Stage all meshes so a failed
+    // scene cannot leave a half-built map eligible for StartingSession.
+    let mut pending = Vec::new();
     for entity in children.iter_descendants(event.entity) {
         let Ok(mesh) = mesh_entities.get(entity) else {
             continue;
@@ -508,7 +677,9 @@ fn scene_ready(
                 match serde_json::from_str::<serde_json::Value>(&extra.value) {
                     Ok(value) if value.get("group").is_some() => break Some(value),
                     Err(error) => {
-                        panic!("Invalid collision extras on {ancestor:?}: {error}");
+                        return commands.queue(LoadFailure(format!(
+                            "Invalid collision extras on {ancestor:?}: {error}"
+                        )));
                     }
                     _ => {}
                 }
@@ -522,61 +693,40 @@ fn scene_ready(
             }
         };
         let Some(metadata) = metadata else {
-            panic!("Collision mesh {entity:?} has no exported group metadata");
+            return commands.queue(LoadFailure(format!(
+                "Collision mesh {entity:?} has no exported group metadata"
+            )));
         };
         if metadata.get("part").is_some() {
             continue;
         }
-        let contents = metadata["contents"]
-            .as_str()
-            .and_then(|bits| u32::from_str_radix(bits.trim_start_matches("0x"), 16).ok())
-            .or_else(|| {
-                metadata["contents"]
-                    .as_u64()
-                    .and_then(|bits| u32::try_from(bits).ok())
-            })
-            .or_else(|| (metadata["group"] == "soup").then_some(1));
-        let Some(contents) = contents else {
-            panic!(
+        let Some(contents) = collision_contents(&metadata) else {
+            return commands.queue(LoadFailure(format!(
                 "Collision group {:?} has no source contents",
                 metadata["group"]
-            );
+            )));
         };
         let groups = match meshes
             .get(&mesh.0)
             .ok_or_else(|| "Required collision mesh asset is missing".to_owned())
-            .and_then(|mesh| world_surface_colliders(mesh, &game, contents, &metadata))
+            .and_then(|mesh| mesh_surface_colliders(mesh, &game, contents, &metadata))
         {
             Ok(groups) => groups,
             Err(error) => {
-                panic!("Collision mesh {:?}: {error}", mesh.0.path());
+                return commands.queue(LoadFailure(format!(
+                    "Collision mesh {:?}: {error}",
+                    mesh.0.path()
+                )));
             }
         };
-        let source_flags = match metadata.get("surface_flags") {
-            None => 0,
-            Some(value) => match value
-                .as_u64()
-                .and_then(|bits| u32::try_from(bits).ok())
-                .or_else(|| {
-                    value.as_str().and_then(|bits| {
-                        u32::from_str_radix(bits.trim_start_matches("0x"), 16).ok()
-                    })
-                }) {
-                Some(bits) => bits,
-                None => {
-                    panic!(
-                        "Collision mesh {:?} has invalid exported surface_flags",
-                        mesh.0.path()
-                    );
-                }
-            },
-        };
-        if let Some(error) = groups
-            .iter()
-            .find_map(|((surface, _), _)| native_surface_type(*surface).err())
-        {
-            panic!("{}", error);
-        }
+        pending.push((entity, metadata["group"] == "soup", groups));
+    }
+    if pending.iter().all(|(_, _, groups)| groups.is_empty()) {
+        return commands.queue(LoadFailure(
+            "Required collision scene contains no usable collision meshes".into(),
+        ));
+    }
+    for (entity, terrain, groups) in pending {
         commands.entity(entity).remove::<(
             Collider,
             RigidBody,
@@ -585,37 +735,55 @@ fn scene_ready(
             WorldTerrain,
             CollisionLayers,
         )>();
-        for ((surface, walk), collider) in groups {
+        for (surface, collider) in groups {
             let mut child = commands.spawn((
                 ChildOf(entity),
                 Transform::default(),
                 Visibility::default(),
                 Name::new(format!("Collision surface {}", ENGINE_SURFACES[surface])),
-                RigidBody::Static,
                 collider,
-                WorldCollider,
-                WorldContents(contents),
-                world_collision_layers(contents),
                 crate::audio::SurfaceSound(ENGINE_SURFACES[surface].to_owned()),
-                crate::movement::physics::SurfaceFlags(
-                    walk | (source_flags & !(0x3f << 20))
-                        | (native_surface_type(surface).expect("surface type validated") << 20),
-                ),
             ));
-            if metadata["group"] == "soup" {
+            if terrain {
                 child.insert(WorldTerrain);
             }
-            colliders += 1;
         }
-    }
-    if colliders == 0 {
-        panic!("Required collision scene contains no usable collision meshes");
     }
 }
 
-fn asset_failures(mut failures: MessageReader<bevy::asset::UntypedAssetLoadFailedEvent>) {
-    for failure in failures.read() {
-        panic!("Required asset {}: {}", failure.path, failure.error);
+/// Preview failures stay in the editor. The standalone host can hand a
+/// failed menu session back to the launcher or fail a direct command.
+pub(crate) struct LoadFailure(pub String);
+
+impl Command for LoadFailure {
+    type Out = ();
+    fn apply(self, _world: &mut World) {
+        error!("Cannot load level: {}", self.0);
+        #[cfg(not(feature = "renzora"))]
+        crate::multiplayer::load_failed(_world, self.0);
+    }
+}
+
+/// Commit a complete set of source data, or leave the resource absent.
+pub(crate) fn install_loaded<T: Resource>(
+    In(result): In<Result<T, String>>,
+    mut commands: Commands,
+) {
+    match result {
+        Ok(resource) => commands.insert_resource(resource),
+        Err(reason) => commands.queue(LoadFailure(reason)),
+    }
+}
+
+pub(crate) fn asset_failures(
+    mut commands: Commands,
+    mut failures: MessageReader<bevy::asset::UntypedAssetLoadFailedEvent>,
+) {
+    if let Some(failure) = failures.read().next() {
+        commands.queue(LoadFailure(format!(
+            "Required asset {}: {}",
+            failure.path, failure.error
+        )));
     }
 }
 
@@ -653,4 +821,251 @@ fn finish_load(
         commands.entity(entity).insert(Visibility::Inherited);
     }
     next.set(GameState::StartingSession);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zombie_launch_accepts_the_library_or_an_individual_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().to_owned();
+        for id in MapId::ALL {
+            let root = id.root(&library);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("world.json"), "{}").unwrap();
+            if id != MapId::Origins {
+                std::fs::write(root.join("map.json"), serde_json::to_vec(&id).unwrap()).unwrap();
+            }
+            for input in [&library, &root] {
+                for name in [id.key(), id.zone(), id.title()] {
+                    let args = [
+                        "--asset-root".into(),
+                        input.as_os_str().to_owned(),
+                        "--map".into(),
+                        name.into(),
+                    ];
+                    assert_eq!(LaunchOptions::parse(args.into_iter()).asset_root, root);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_solo_arguments_and_manifests_return_errors_before_window_startup() {
+        for args in [
+            "--map",
+            "--asset-root",
+            "--map missing",
+            "--asset-root --map origins",
+        ] {
+            assert!(LaunchOptions::try_parse(args.split_whitespace().map(Into::into)).is_err());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        assert!(LaunchOptions::resolve(root.clone(), None).is_err());
+        std::fs::write(root.join("world.json"), "{}").unwrap();
+        assert!(LaunchOptions::resolve(root.clone(), Some(MapId::Buried)).is_err());
+        std::fs::write(root.join("map.json"), "{").unwrap();
+        assert!(
+            matches!(LaunchOptions::resolve(root, None), Err(message) if message.contains("map.json"))
+        );
+    }
+
+    #[test]
+    fn world_collision_keeps_player_and_monster_clips_separate() {
+        let solid = world_collision_layers(1);
+        let player = world_collision_layers(0x10000);
+        let monster = world_collision_layers(0x20000);
+        for (layers, expected) in [(solid, 1), (player, 4), (monster, 64)] {
+            assert_eq!(layers.memberships.0 & (1 | 4 | 64), expected);
+        }
+    }
+
+    #[test]
+    fn collision_metadata_accepts_numeric_hex_and_terrain_groups() {
+        for contents in [serde_json::json!("0x00000001"), serde_json::json!(1)] {
+            let value = serde_json::json!({"contents": contents, "surface_flags": "0x100404"});
+            assert_eq!(collision_contents(&value), Some(1));
+            assert_eq!(collision_flags(&value), Some(0x100404));
+        }
+        let soup = serde_json::json!({"group":"soup"});
+        assert_eq!(collision_contents(&soup), Some(1));
+        assert_eq!(collision_flags(&soup), Some(0));
+        let bad = serde_json::json!({"contents": -1, "surface_flags": "bad value"});
+        assert_eq!(collision_contents(&bad), None);
+        assert_eq!(collision_flags(&bad), None);
+    }
+
+    #[test]
+    fn solo_and_dedicated_collision_agree_on_winding_surface_flags_and_layers() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::{Indices, PrimitiveTopology};
+
+        let game = &*crate::test_support::GAME;
+        let positions = [
+            [0., 0., 0.],
+            [0., 0., 1.],
+            [1., 0., 0.],
+            [1., 0., 0.],
+            [0., 0., 1.],
+            [1., 0., 1.],
+        ];
+        let surfaces = [31., 31., 31., 29., 29., 29.];
+        let metadata = serde_json::json!({"surface_flags": "0x700404"});
+        let raw = world_surface_colliders(
+            &positions,
+            &surfaces,
+            &[0, 1, 2, 3, 4, 5],
+            game,
+            1,
+            &metadata,
+        )
+        .unwrap();
+        assert_eq!(raw.len(), 2);
+        for ((surface, shape), (id, native, first)) in raw.iter().zip([(29, 31, 3), (31, 29, 0)]) {
+            assert_eq!(*surface, id);
+            assert_eq!(shape.flags.0, (native << 20) | 0x404);
+            assert_eq!(shape.layers, world_collision_layers(1));
+            let mesh = shape.collider.shape().as_trimesh().unwrap();
+            assert_eq!(mesh.indices(), &[[0, 1, 2]]);
+            let vertices: Vec<_> = mesh.vertices().iter().map(|p| p.to_array()).collect();
+            assert_eq!(vertices, positions[first..first + 3]);
+        }
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::MAIN_WORLD,
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions.to_vec())
+        .with_inserted_attribute(ATTRIBUTE_SURFACE, surfaces.to_vec());
+        for index in [
+            None,
+            Some(Indices::U16((0..6).collect())),
+            Some(Indices::U32((0..6).collect())),
+        ] {
+            if let Some(index) = index {
+                mesh.insert_indices(index);
+            }
+            let groups = mesh_surface_colliders(&mesh, game, 1, &metadata).unwrap();
+            assert_eq!(groups.len(), raw.len());
+            for ((id, body), (surface, source)) in groups.iter().zip(&raw) {
+                assert_eq!(id, surface);
+                assert_eq!(body.flags.0, source.flags.0);
+                let actual = body.collider.shape().as_trimesh().unwrap();
+                let expected = source.collider.shape().as_trimesh().unwrap();
+                assert_eq!(actual.vertices(), expected.vertices());
+                assert_eq!(actual.indices(), expected.indices());
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_mesh_cannot_activate_a_partial_collision_scene() {
+        use bevy::{asset::RenderAssetUsages, gltf::GltfExtras, mesh::PrimitiveTopology};
+        let mut app = App::new();
+        app.insert_resource(crate::test_support::GAME.clone())
+            .add_observer(scene_ready);
+        let world = app.world_mut();
+        let mut meshes = Assets::default();
+        let triangle = meshes.add(
+            Mesh::new(
+                PrimitiveTopology::TriangleList,
+                RenderAssetUsages::MAIN_WORLD,
+            )
+            .with_inserted_attribute(
+                Mesh::ATTRIBUTE_POSITION,
+                vec![[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]],
+            )
+            .with_inserted_attribute(ATTRIBUTE_SURFACE, vec![31.0_f32; 3]),
+        );
+        world.insert_resource(meshes);
+        let entity = world.spawn(MapRoot).id();
+        let group = world
+            .spawn((
+                ChildOf(entity),
+                GltfExtras {
+                    value: r#"{"group":"soup"}"#.into(),
+                },
+            ))
+            .id();
+        world.spawn((ChildOf(group), Mesh3d(triangle.clone())));
+        let bad = world.spawn((ChildOf(entity), Mesh3d(triangle))).id();
+        let event = WorldInstanceReady {
+            entity,
+            instance_id: WorldInstanceSpawner::default().spawn(Handle::<WorldAsset>::default()),
+        };
+        world.trigger(event);
+        world.flush();
+        assert_eq!(world.query::<&WorldCollider>().iter(world).count(), 0);
+        #[cfg(not(feature = "renzora"))]
+        assert_eq!(world.resource::<Messages<AppExit>>().len(), 1);
+        world.despawn(bad);
+        world.trigger(event);
+        world.flush();
+        assert_eq!(world.query::<&WorldTerrain>().iter(world).count(), 1);
+    }
+
+    #[test]
+    fn invalid_collision_surfaces_are_rejected_before_spawning() {
+        let game = &*crate::test_support::GAME;
+        let positions = [[0., 0., 0.], [0., 0., 1.], [1., 0., 0.]];
+        for surfaces in [
+            [-1.; 3],
+            [0.5; 3],
+            [30.; 3],
+            [33.; 3],
+            [0., 0., 1.],
+            [f32::NAN; 3],
+        ] {
+            assert!(
+                world_surface_colliders(
+                    &positions,
+                    &surfaces,
+                    &[0, 1, 2],
+                    game,
+                    1,
+                    &serde_json::Value::Null
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn source_axes_and_units_match_physics() {
+        let frame = crate::rendering::world::source_frame();
+        for (source, axis) in [
+            (Vec3::X, Vec3::X),
+            (Vec3::Y, Vec3::NEG_Z),
+            (Vec3::Z, Vec3::Y),
+        ] {
+            assert!(
+                frame
+                    .transform_vector3(source * 100.)
+                    .abs_diff_eq(axis * 2.54, 1e-5)
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the four local Zombies exports"]
+fn load_each_zombie_world_with_its_own_lighting_and_brushes() {
+    use bevy::ecs::system::RunSystemOnce;
+    let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/assets");
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins);
+    for map in MapId::ALL {
+        let world = app.world_mut();
+        world.insert_resource(LaunchOptions {
+            asset_root: map.root(&library),
+        });
+        world.run_system_once(begin_load).unwrap();
+        let task = world.remove_resource::<DefinitionTask>().unwrap();
+        let (definition, graphics) = bevy::tasks::block_on(task.0).unwrap();
+        assert_eq!(definition.map, map);
+        assert!(!definition.environment.brush_entities.is_empty());
+        graphics.fog.validate().unwrap();
+    }
 }

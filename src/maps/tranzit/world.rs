@@ -5,7 +5,7 @@ use crate::{
     enemies::{ActorRig, body_center},
     life::{LifeState, Vitality},
     movement::MotionFeedback,
-    solo_revive::PerkInventory,
+    perks::PerkInventory,
 };
 
 #[derive(Resource, Default)]
@@ -219,7 +219,7 @@ fn setup(
     server: Res<AssetServer>,
     mut fx: ResMut<Exploders>,
 ) {
-    for pane in game.sites.iter().filter(|s| s.named("transit_glass")) {
+    for pane in game.sites.named("transit_glass") {
         // Native model bounds. The larger pane's origin is five inches
         // below the geometric center. Use the authored orientation as-is.
         let (width, height, offset, broken) = match pane.model() {
@@ -246,8 +246,7 @@ fn setup(
     }
     let mut pits: Vec<Pit> = game
         .sites
-        .iter()
-        .filter(|s| s.named("lava_damage"))
+        .named("lava_damage")
         .filter_map(|site| {
             let scale = site.get("script_float").parse().unwrap_or(1.);
             if scale < 0.1 {
@@ -534,9 +533,7 @@ fn lava(
         }
         let offset = game
             .content
-            .enemies
-            .iter()
-            .find(|d| d.id == actor.definition)
+            .enemy(&actor.definition)
             .map_or(Vec3::Y * 36. * INCH, |d| body_center(d, actor.crawler()));
         let spot = enemy_pose.translation - offset;
         let socket = |name| {
@@ -618,7 +615,7 @@ fn lava(
             commands.entity(enemy).insert(Burning {
                 left: 12.,
                 tick: 1.,
-                damage_in: Some(1.25 * session.random() as f32 / u32::MAX as f32),
+                damage_in: Some(1.25 * session.fraction()),
                 spine,
                 source,
                 flames,
@@ -915,7 +912,7 @@ fn signals(
     for (point, until) in &mut state.wires {
         *until -= dt;
         if *until <= 0. {
-            *until = 3. + 7. * (session.random() as f32 / u32::MAX as f32);
+            *until = 3. + 7. * session.fraction();
             native_fx::emit(
                 &mut commands,
                 "maps/zombie/fx_zmb_tranzit_spark_blue_lg_os",
@@ -969,7 +966,7 @@ pub(super) fn inspect(world: &mut World, result: &mut serde_json::Value) {
     let grenades = world.resource::<crate::equipment::EquipmentEvidence>();
     let duds = grenades.duds;
     let reactor_grade = world.resource::<ReactorGrade>().0;
-    let last_grenade = grenades.events.last().cloned();
+    let last_grenade = grenades.last.clone();
     let mines = world.resource::<crate::mines::MineEvidence>();
     let blocked = mines.blocked;
     let planted = mines.placed;

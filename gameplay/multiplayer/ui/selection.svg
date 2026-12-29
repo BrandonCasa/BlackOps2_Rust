@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="486" height="44" viewBox="0 0 486 44">
+  <defs>
+    <linearGradient id="plate" x2="0" y2="1">
+      <stop stop-color="#fff"/>
+      <stop offset=".5" stop-color="#eee"/>
+      <stop offset="1" stop-color="#c8c8c8"/>
+    </linearGradient>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse">
+      <path d="M-1 1L1-1M0 6L6 0M5 7L7 5" stroke="#222" stroke-opacity=".16"/>
+    </pattern>
+  </defs>
+  <path d="M0 0H486V37L479 44H0Z" fill="url(#plate)"/>
+  <path d="M0 1H486M0 43H479" stroke="#fff" stroke-opacity=".75"/>
+  <path d="M6 5V39" stroke="#111" stroke-width="2" stroke-opacity=".78"/>
+  <path d="M470 0H486V37L479 44H462Z" fill="url(#hatch)"/>
+</svg>

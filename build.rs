@@ -1,27 +1,18 @@
 #![forbid(unsafe_code)]
 
-#[path = "tools/origins/src/compare.rs"]
-mod compare;
+#[cfg(feature = "game")]
+#[path = "tools/origins/src/staging.rs"]
+mod staging;
 
-fn stage(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
+#[cfg(feature = "game")]
+fn stage(source: &std::path::Path, destination: &std::path::Path) {
+    println!("cargo:rerun-if-changed={}", source.display());
     println!("cargo:rerun-if-changed={}", destination.display());
-    if compare::matches_file(source, destination)? {
-        return Ok(());
-    }
-    std::fs::create_dir_all(destination.parent().unwrap())?;
-    // Replace the directory entry without truncating another hard-linked export.
-    let temp = destination.with_added_extension(format!("{}.tmp", std::process::id()));
-    let mut input = std::fs::File::open(source)?;
-    let mut output = std::fs::File::create_new(&temp)?;
-    let copied = std::io::copy(&mut input, &mut output);
-    drop(output);
-    if let Err(error) = copied.and_then(|_| std::fs::rename(&temp, destination)) {
-        let _ = std::fs::remove_file(temp);
-        return Err(error);
-    }
-    Ok(())
+    staging::stage(source, destination)
+        .unwrap_or_else(|error| panic!("Stage {}: {error}", destination.display()));
 }
 
+#[cfg(feature = "game")]
 // Match the renderer's DLSS 310.9.1 SDK.
 fn download_reconstruction(out: &std::path::Path) -> std::path::PathBuf {
     let dll = out.join("nvngx_dlssd.dll");
@@ -54,38 +45,43 @@ fn main() {
     // Only the in-workspace plugin manifest enables the Renzora host.
     println!("cargo:rustc-check-cfg=cfg(feature, values(\"renzora\"))");
     println!("cargo:rerun-if-changed=build.rs");
-    if std::env::var_os("CARGO_FEATURE_GAME").is_some() {
-        let checkout = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-        let ui = checkout.join("gameplay/origins/ui");
+    #[cfg(feature = "game")]
+    install();
+}
+
+#[cfg(feature = "game")]
+fn install() {
+    println!("cargo:rerun-if-changed=tools/origins/src/staging.rs");
+    let checkout = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let target = checkout.join("target/assets");
+    for name in [
+        "game.json",
+        "cinematics.json",
+        "enemies.json",
+        "weapons.json",
+        "audio.json",
+        "fx_catalog.json",
+    ] {
+        stage(
+            &checkout.join("gameplay/origins").join(name),
+            &target.join(name),
+        );
+    }
+    for (folder, destination) in [("origins", "ui"), ("multiplayer", "multiplayer/ui")] {
+        let ui = checkout.join("gameplay").join(folder).join("ui");
         println!("cargo:rerun-if-changed={}", ui.display());
-        let artwork = std::fs::read_dir(ui)
-            .expect("read SVG directory")
-            .map(|entry| {
-                std::path::Path::new("ui").join(entry.expect("read SVG entry").file_name())
-            })
-            .filter(|path| path.extension().is_some_and(|ext| ext == "svg"));
-        for name in [
-            "game.json",
-            "cinematics.json",
-            "enemies.json",
-            "weapons.json",
-            "audio.json",
-            "fx_catalog.json",
-        ]
-        .into_iter()
-        .map(std::path::PathBuf::from)
-        .chain(artwork)
-        {
-            let source = checkout.join("gameplay/origins").join(&name);
-            let destination = checkout.join("target/assets").join(name);
-            println!("cargo:rerun-if-changed={}", source.display());
-            stage(&source, &destination)
-                .unwrap_or_else(|error| panic!("Stage {}: {error}", destination.display()));
+        for entry in std::fs::read_dir(ui).expect("read SVG directory") {
+            let entry = entry.expect("read SVG entry");
+            if entry.path().extension().is_some_and(|ext| ext == "svg") {
+                stage(
+                    &entry.path(),
+                    &target.join(destination).join(entry.file_name()),
+                );
+            }
         }
     }
 
-    if std::env::var_os("CARGO_FEATURE_GAME").is_some()
-        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
         // NGX expects both DLLs beside the executable.
@@ -100,11 +96,8 @@ fn main() {
             if name == "nvngx_dlssd.dll" && !dll.is_file() {
                 dll = download_reconstruction(&out_dir);
             }
-            println!("cargo:rerun-if-changed={}", dll.display());
             for directory in [profile_dir.to_path_buf(), profile_dir.join("deps")] {
-                let destination = directory.join(name);
-                stage(&dll, &destination)
-                    .unwrap_or_else(|error| panic!("Stage {}: {error}", destination.display()));
+                stage(&dll, &directory.join(name));
             }
         }
         println!("cargo:rustc-link-arg-bin=origins=/MANIFEST:EMBED");

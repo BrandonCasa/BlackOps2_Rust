@@ -54,10 +54,33 @@ struct Edge {
     chamber_blocked: bool,
     prop_blocked: bool,
     traversal: Traversal,
+    cost: f32,
+    rules: Option<Box<EdgeRules>>,
+}
+
+// Most links are unrestricted walks. Store door IDs and negotiation data
+// only on the few links that carry them.
+#[derive(Clone, Default)]
+struct EdgeRules {
     animation: Option<String>,
     blockers: Vec<ContentId>,
-    cost: f32,
     native: Option<NativeTraversal>,
+}
+
+impl EdgeRules {
+    fn for_link(
+        animation: Option<String>,
+        blockers: Vec<ContentId>,
+        native: Option<NativeTraversal>,
+    ) -> Option<Box<Self>> {
+        (animation.is_some() || !blockers.is_empty() || native.is_some()).then(|| {
+            Box::new(Self {
+                animation,
+                blockers,
+                native,
+            })
+        })
+    }
 }
 
 const TRAVERSAL_RADIUS_SQUARED: f32 = 0.8 * 0.8;
@@ -66,14 +89,35 @@ const TRAVERSAL_RADIUS_SQUARED: f32 = 0.8 * 0.8;
 const NATIVE_TRAVERSAL_HEIGHT: f32 = 72. * 0.0254;
 
 impl Edge {
+    fn walk(to: usize, cost: f32) -> Self {
+        Self {
+            to,
+            cost,
+            same_zone: true,
+            chamber_blocked: false,
+            prop_blocked: false,
+            traversal: Traversal::Walk,
+            rules: None,
+        }
+    }
+
+    fn native(&self) -> Option<NativeTraversal> {
+        self.rules.as_ref()?.native
+    }
+
+    #[cfg(test)]
+    fn blockers(&self) -> &[ContentId] {
+        self.rules.as_ref().map_or(&[], |rules| &rules.blockers)
+    }
+
     fn supports(&self, leaper: bool) -> bool {
-        self.native
+        self.native()
             .is_none_or(|link| if leaper { link.leapers } else { link.walkers })
     }
 
     fn at_start(&self, feet: Vec3, marker: Vec3) -> bool {
         let offset = marker - feet;
-        if self.native.is_some() && (0.0..=NATIVE_TRAVERSAL_HEIGHT).contains(&offset.y) {
+        if self.native().is_some() && (0.0..=NATIVE_TRAVERSAL_HEIGHT).contains(&offset.y) {
             offset.xz().length_squared() <= TRAVERSAL_RADIUS_SQUARED
         } else {
             offset.length_squared() <= TRAVERSAL_RADIUS_SQUARED
@@ -133,7 +177,7 @@ struct Work {
 }
 impl PartialEq for Work {
     fn eq(&self, other: &Self) -> bool {
-        self.cost == other.cost && self.node == other.node
+        self.cmp(other).is_eq()
     }
 }
 impl Eq for Work {}
@@ -154,8 +198,7 @@ impl Ord for Work {
 fn disconnected_native_markers_stay_blocked_on_the_runtime_graph() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     let marker = game
         .content
         .navigation_links
@@ -186,8 +229,7 @@ fn disconnected_native_markers_stay_blocked_on_the_runtime_graph() {
 fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut world = World::new();
     world.insert_resource(game);
     world.init_resource::<Navigation>();
@@ -233,6 +275,35 @@ fn raised_jump_markers_accept_grounded_zombies_on_the_same_floor() {
 }
 
 impl Navigation {
+    /// Multiplayer paths use the same directed graph without gameplay-zone
+    /// locks. Disconnected links and animated traversals such as window vaults
+    /// are not walkable edges.
+    pub(crate) fn from_walkable_paths(bytes: &[u8]) -> Result<Self, String> {
+        let (source, ids) = crate::origins::navigation::PathData::read(bytes)?;
+        let mut nodes = Vec::with_capacity(source.nodes.len());
+        let mut edges = Vec::with_capacity(source.nodes.len());
+        for node in source.nodes {
+            nodes.push(Node {
+                point: Vec3::from_array(node.position()),
+                zone: ZoneId("zone.unassigned".into()),
+                native: Some(node.native()),
+                exterior: false,
+            });
+            edges.push(
+                node.links
+                    .into_iter()
+                    .filter(|link| link.disconnect_count == 0 && link.negotiation == 0)
+                    .map(|link| Edge::walk(ids[&link.target], link.cost()))
+                    .collect(),
+            );
+        }
+        Ok(Self {
+            nodes,
+            edges,
+            ..default()
+        })
+    }
+
     fn index_approaches(&mut self, filter_spawns: bool) {
         // One-way drops make incoming and outgoing window paths asymmetric.
         let entrances: HashSet<_> = self.entrance_nodes.values().copied().collect();
@@ -310,12 +381,11 @@ impl Navigation {
         let blocked: Vec<_> = clips
             .flat_map(|(pose, shape)| self.paths_through(pose, shape))
             .collect();
-        if !blocked.is_empty() {
-            self.replace_blocked_paths(owner, Some(blocked));
-        }
+        self.replace_blocked_paths(owner, Some(blocked));
     }
 
     fn replace_blocked_paths(&mut self, owner: Entity, blocked: Option<Vec<(usize, usize)>>) {
+        let blocked = blocked.filter(|paths| !paths.is_empty());
         if self.blocked_paths.get(&owner) == blocked.as_ref() {
             return;
         }
@@ -367,9 +437,14 @@ impl Navigation {
                         )
                         .is_some()
                 } else {
-                    spatial
-                        .shape_intersections(&shape, start, Quat::IDENTITY, &filter)
-                        .contains(&owner)
+                    crate::environment::any_overlap(
+                        spatial,
+                        &shape,
+                        start,
+                        Quat::IDENTITY,
+                        &filter,
+                        |hit| hit == owner,
+                    )
                 };
                 if hit {
                     blocked.push((from, slot));
@@ -416,6 +491,9 @@ impl Navigation {
     }
 
     fn node_order(&self) -> &[usize] {
+        if self.nodes.is_empty() {
+            return &[];
+        }
         self.nodes_by_x.get_or_init(|| {
             // Elevator-local nodes form isolated paths in the moving car. Their
             // rest positions can be closer than the lobby floor on Die Rise.
@@ -512,10 +590,15 @@ impl Navigation {
         debug_assert!(self.nodes[from].accessible(access));
         !e.chamber_blocked
             && !e.prop_blocked
-            && e.native.is_none_or(|n| !n.disconnected)
-            && (matches!(e.traversal, Traversal::Walk) || e.animation.is_some())
             && (e.same_zone && !self.nodes[from].exterior || self.nodes[e.to].accessible(access))
-            && e.blockers.iter().all(|id| access.opened(id))
+            && match &e.rules {
+                None => matches!(e.traversal, Traversal::Walk),
+                Some(rules) => {
+                    rules.native.is_none_or(|n| !n.disconnected)
+                        && (matches!(e.traversal, Traversal::Walk) || rules.animation.is_some())
+                        && rules.blockers.iter().all(|id| access.opened(id))
+                }
+            }
     }
     pub fn direct_allowed(&self, a: Vec3, b: Vec3, access: &ZoneAccess) -> bool {
         self.nearest(a, access, false)
@@ -682,8 +765,8 @@ impl Navigation {
             Some(TraversalStep {
                 start: self.nodes[from].point,
                 end: self.nodes[edge.to].point,
-                alias: edge.animation.clone()?,
-                yaw: edge.native?.yaw,
+                alias: edge.rules.as_ref()?.animation.clone()?,
+                yaw: edge.native()?.yaw,
             })
         })
     }
@@ -716,8 +799,10 @@ impl Navigation {
         } = &mut search;
         costs.resize(self.nodes.len(), f32::INFINITY);
         costs.fill(f32::INFINITY);
-        previous.resize(self.nodes.len(), usize::MAX);
-        previous.fill(usize::MAX);
+        // Every node reached this search gets a predecessor before it enters
+        // the heap. The start is its own sentinel.
+        previous.resize(self.nodes.len(), start);
+        previous[start] = start;
         open.clear();
         let mut best = start;
         costs[start] = 0.;
@@ -755,7 +840,7 @@ impl Navigation {
         }
         let fallback = best != goal;
         let mut node = best;
-        while previous[node] != start && previous[node] != usize::MAX {
+        while previous[node] != start {
             node = previous[node];
         }
         self.search = search;
@@ -799,9 +884,9 @@ impl Navigation {
         Some(TraversalStep {
             start,
             end,
-            alias: edge.animation.clone()?,
+            alias: edge.rules.as_ref()?.animation.clone()?,
             yaw: edge
-                .native
+                .native()
                 .map_or_else(|| (-delta.z).atan2(delta.x), |n| n.yaw),
         })
     }
@@ -856,15 +941,12 @@ impl Navigation {
         // there is no better active site, subject to the final clearance test.
         let mut chosen = index;
         if self.last_spawn == Some(index) || !preferred(&self.spawns[index]) {
-            let mut candidates = self
+            let candidates = self
                 .admissions
                 .iter()
                 .copied()
                 .filter(|&i| preferred(&self.spawns[i]));
-            let count = candidates.clone().count();
-            if count > 0 {
-                chosen = candidates.nth(session.random() as usize % count)?;
-            }
+            chosen = session.choose(candidates).unwrap_or(index);
         }
         self.last_spawn = Some(chosen);
         self.spawns.get(chosen)
@@ -973,6 +1055,51 @@ impl Navigation {
     }
 }
 #[test]
+fn multiplayer_routes_exclude_disconnected_links_and_animation_only_shortcuts() {
+    let path = serde_json::json!({"nodes": [
+        {"index": 87, "type": 1, "origin": [50, -100, 25], "spawnflags": 0,
+         "animscript": "", "links": [{"target": 19, "fDist": 100., "flags": 0,
+         "negotiationLink": 0, "disconnectCount": 0}]},
+        {"index": 19, "type": 1, "origin": [50, 0, 25], "spawnflags": 0,
+         "animscript": "", "links": [{"target": 87, "fDist": 100., "flags": 0,
+         "negotiationLink": 0, "disconnectCount": 1},
+         {"target": 71, "fDist": 25., "flags": 0, "negotiationLink": 1, "disconnectCount": 0}]},
+        {"index": 71, "type": 18, "origin": [75, 0, 25], "spawnflags": 0,
+         "animscript": "", "links": []}
+    ]});
+    let nav = Navigation::from_walkable_paths(&serde_json::to_vec(&path).unwrap()).unwrap();
+    let access = ZoneAccess::default();
+    let (a, b) = (nav.nodes[0].point, nav.nodes[1].point);
+    assert!(a.distance(Vec3::new(1.27, 0.635, 2.54)) < 1e-5);
+    assert!((nav.edges[0][0].cost - 2.54).abs() < 1e-5);
+    assert!(nav.direct_allowed(a, b, &access));
+    assert!(!nav.direct_allowed(b, a, &access));
+    assert!(nav.edges[1].is_empty());
+}
+
+#[test]
+fn walking_routes_respect_directed_links_and_authored_costs() {
+    let mut nav = Navigation::default();
+    let access = ZoneAccess::default();
+    let [start, turn, end] = [Vec3::ZERO, Vec3::Z * 4., Vec3::X * 3.];
+    for point in [start, turn, end] {
+        nav.nodes.push(Node {
+            point,
+            zone: ZoneId("zone.unassigned".into()),
+            native: None,
+            exterior: false,
+        });
+    }
+    let edge = Edge::walk;
+    nav.edges = vec![vec![edge(2, 10.), edge(1, 4.)], vec![edge(2, 5.)], vec![]];
+    assert!(nav.direct_allowed(start, end, &access));
+    assert!(!nav.direct_allowed(end, start, &access));
+    assert_eq!(nav.destination(start, end, &access), turn);
+    assert_eq!(nav.destination(turn, end, &access), end);
+    assert_eq!(nav.route(2, 0, start, &access, false), (end, true));
+}
+
+#[test]
 fn a_leaper_only_return_jump_does_not_open_the_hallway_to_walkers() {
     let mut nav = Navigation::default();
     let mut access = ZoneAccess::default();
@@ -994,15 +1121,17 @@ fn a_leaper_only_return_jump_does_not_open_the_hallway_to_walkers() {
             chamber_blocked: false,
             prop_blocked: false,
             traversal: Traversal::Jump,
-            animation: Some("gap".into()),
-            blockers: vec![],
             cost: 0.381,
-            native: Some(NativeTraversal {
-                yaw: 0.,
-                disconnected: false,
-                walkers: index == 0,
-                leapers: true,
-            }),
+            rules: EdgeRules::for_link(
+                Some("gap".into()),
+                vec![],
+                Some(NativeTraversal {
+                    yaw: 0.,
+                    disconnected: false,
+                    walkers: index == 0,
+                    leapers: true,
+                }),
+            ),
         }]);
     }
     let upper = nav.nodes[0].point;
@@ -1061,17 +1190,7 @@ fn buried_quick_revive_redirects_walkers_until_the_machine_disappears() {
         nav.edges.push(
             (0..3)
                 .filter(|&to| to != i)
-                .map(|to| Edge {
-                    to,
-                    same_zone: true,
-                    chamber_blocked: false,
-                    prop_blocked: false,
-                    traversal: Traversal::Walk,
-                    animation: None,
-                    blockers: vec![],
-                    cost: 1.,
-                    native: None,
-                })
+                .map(|to| Edge::walk(to, 1.))
                 .collect(),
         );
     }
@@ -1116,17 +1235,7 @@ fn town_walkers_advance_past_the_landing_of_the_car_vault() {
         .collect();
     nav.edges.resize(3, Vec::new());
     for from in 0..2 {
-        nav.edges[from].push(Edge {
-            to: from + 1,
-            same_zone: true,
-            chamber_blocked: false,
-            prop_blocked: false,
-            traversal: Traversal::Walk,
-            animation: None,
-            blockers: vec![],
-            cost: 1.,
-            native: None,
-        });
+        nav.edges[from].push(Edge::walk(from + 1, 1.));
     }
     let access = ZoneAccess::default();
     let feet = turn.with_y(-1.4);
@@ -1149,17 +1258,7 @@ fn fallback_tracks_a_moving_target_with_the_same_unreachable_goal_node() {
         .collect();
     nav.edges.resize(4, Vec::new());
     for to in [1, 2] {
-        nav.edges[0].push(Edge {
-            to,
-            same_zone: true,
-            chamber_blocked: false,
-            prop_blocked: false,
-            traversal: Traversal::Walk,
-            animation: None,
-            blockers: vec![],
-            cost: 1.,
-            native: None,
-        });
+        nav.edges[0].push(Edge::walk(to, 1.));
     }
     let access = ZoneAccess::default();
     for side in [Vec3::NEG_X, Vec3::X, Vec3::NEG_X] {
@@ -1173,8 +1272,7 @@ fn fallback_tracks_a_moving_target_with_the_same_unreachable_goal_node() {
 #[test]
 fn the_east_walkway_does_not_send_a_walker_back_to_the_previous_node() {
     use bevy::ecs::system::RunSystemOnce;
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut world = World::new();
     world.insert_resource(game);
     world.init_resource::<Navigation>();
@@ -1188,7 +1286,7 @@ fn the_east_walkway_does_not_send_a_walker_back_to_the_previous_node() {
         nav.edges
             .iter()
             .flatten()
-            .flat_map(|edge| edge.blockers.iter().cloned()),
+            .flat_map(|edge| edge.blockers().iter().cloned()),
     );
     let [origin, next, goal] = [978, 331, 964].map(|i| nav.nodes[i].point);
     let middle = Vec3::new(14.224, 8.12, -2.2352);
@@ -1285,11 +1383,7 @@ pub(crate) fn reset(
         .map(|(index, source)| (&source.id, index))
         .collect();
     nav.edges = vec![Vec::new(); nav.nodes.len()];
-    let walker = definition
-        .content
-        .enemies
-        .iter()
-        .find(|e| e.id.0 == "enemy.zombie");
+    let walker = definition.content.enemy_named("enemy.zombie");
     let leaper = definition
         .content
         .enemies
@@ -1330,28 +1424,29 @@ pub(crate) fn reset(
                     .is_some_and(|clips| !clips.is_empty())
             })
         };
+        assert!(
+            cost.is_finite() && cost >= 0.,
+            "Invalid navigation cost for {:?}",
+            source.id
+        );
+        let native = source.negotiation.as_ref().map(|native| NativeTraversal {
+            yaw: native.start.yaw,
+            disconnected: native.disconnect_count != 0,
+            walkers: walker.is_none_or(supports),
+            leapers: leaper.is_some_and(supports),
+        });
         nav.edges[from].push(Edge {
-            to,
             same_zone,
-            chamber_blocked: false,
-            prop_blocked: false,
             traversal: source.traversal,
-            animation: source.source_animation.clone(),
-            blockers,
-            cost,
-            native: source.negotiation.as_ref().map(|native| NativeTraversal {
-                yaw: native.start.yaw,
-                disconnected: native.disconnect_count != 0,
-                walkers: walker.is_none_or(supports),
-                leapers: leaper.is_some_and(supports),
-            }),
+            rules: EdgeRules::for_link(source.source_animation.clone(), blockers, native),
+            ..Edge::walk(to, cost)
         });
     }
     // Origins already supplies its own authored door links.
     if definition.map != crate::maps::MapId::Origins {
         for (door, pose, shape) in &doors {
             for (from, slot) in nav.paths_through(pose, shape) {
-                let blockers = &mut nav.edges[from][slot].blockers;
+                let blockers = &mut nav.edges[from][slot].rules.get_or_insert_default().blockers;
                 if !blockers.contains(&door.0) {
                     blockers.push(door.0.clone());
                 }
@@ -1425,20 +1520,8 @@ pub(crate) fn blocked_walk_turn(
 fn navigation_physics_app() -> App {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut app = App::new();
-    app.add_plugins((
-        MinimalPlugins,
-        TransformPlugin,
-        PhysicsPlugins::new(PostUpdate),
-        bevy::asset::AssetPlugin::default(),
-        bevy::mesh::MeshPlugin,
-    ))
-    .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-        std::time::Duration::from_secs_f32(1. / 64.),
-    ));
-    app.finish();
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut app = crate::test_support::fixed_physics_app();
+    let game = crate::test_support::GAME.clone();
     app.insert_resource(game).init_resource::<Navigation>();
     app.world_mut().run_system_once(reset).unwrap();
     app
@@ -1530,7 +1613,7 @@ fn a_zombie_rounds_the_east_pack_walkway_before_turning_into_the_next_leg() {
                 nav.edges
                     .iter()
                     .flatten()
-                    .flat_map(|edge| edge.blockers.iter().cloned()),
+                    .flat_map(|edge| edge.blockers().iter().cloned()),
             );
             let feet = Vec3::new(11.844, 8.28675, -3.626);
             let aim = nav.nodes[964].point.with_y(8.13435);
@@ -1627,29 +1710,52 @@ impl Navigation {
     }
 }
 
-fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>) {
-    if !access.is_changed() {
+pub(crate) fn refresh(mut nav: ResMut<Navigation>, access: Res<ZoneAccess>, mut seen: Local<u32>) {
+    // A prop can cut off a walker spawn without anyone changing zones.
+    if access.is_changed() {
+        nav.invalidate();
+    } else if *seen == nav.revision || nav.walker_incoming.is_empty() {
         return;
     }
-    nav.invalidate();
-    nav.admissions = nav
-        .spawns
-        .iter()
-        .enumerate()
-        .filter(|(_, spawn)| {
-            access.active.contains(&spawn.zone) && access.reachable.contains(&spawn.zone)
-        })
-        .map(|(index, _)| index)
-        .collect();
+    *seen = nav.revision;
+    let nav = &mut *nav;
+    nav.admissions.clear();
+    nav.admissions
+        .extend(nav.spawns.iter().enumerate().filter_map(|(i, spawn)| {
+            (access.active.contains(&spawn.zone) && access.reachable.contains(&spawn.zone))
+                .then_some(i)
+        }));
     nav.reachable_spawns(&access);
+}
+
+#[test]
+fn a_purchase_and_a_fresh_game_each_invalidate_routes_once() {
+    let mut world = World::new();
+    world.init_resource::<Navigation>();
+    world.init_resource::<ZoneAccess>();
+    let mut schedule = Schedule::default();
+    schedule.add_systems(refresh);
+    schedule.run(&mut world);
+    let revision = world.resource::<Navigation>().revision;
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Navigation>().revision, revision);
+    world
+        .resource_mut::<ZoneAccess>()
+        .open
+        .insert(ContentId("test.door".into()));
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Navigation>().revision, revision + 1);
+    *world.resource_mut::<ZoneAccess>() = default();
+    schedule.run(&mut world);
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Navigation>().revision, revision + 2);
 }
 
 #[test]
 fn an_exterior_entrance_does_not_unlock_its_indoor_neighbor() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let mut game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     game.access = crate::origins::read(std::path::Path::new("gameplay/origins/access_spawns.json"));
     let mut world = World::new();
     world.insert_resource(game);
@@ -1682,8 +1788,7 @@ fn an_exterior_entrance_does_not_unlock_its_indoor_neighbor() {
 fn routes_can_leave_church_stairs_and_the_closed_bunker_door() {
     use bevy::ecs::system::RunSystemOnce;
 
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = crate::test_support::GAME.clone();
     let mut world = World::new();
     world.insert_resource(game);
     world.init_resource::<Navigation>();
@@ -1697,7 +1802,7 @@ fn routes_can_leave_church_stairs_and_the_closed_bunker_door() {
         nav.edges
             .iter()
             .flatten()
-            .flat_map(|e| e.blockers.iter().cloned()),
+            .flat_map(|e| e.blockers().iter().cloned()),
     );
 
     let downstairs = nav.nodes[1325].point;
@@ -1718,4 +1823,73 @@ fn routes_can_leave_church_stairs_and_the_closed_bunker_door() {
     access.open.insert(door);
     nav.invalidate();
     assert_eq!(nav.nearest(inside, &access, true), Some(2472));
+}
+
+#[test]
+fn moving_a_clip_refreshes_spawn_reachability_without_a_zone_change() {
+    // Walkers can mill around the alley, but its only exit crosses the prop.
+    let alley = ZoneId("zone.alley".into());
+    let room = ZoneId("zone.room".into());
+    let mut access = ZoneAccess::default();
+    access.reachable.extend([alley.clone(), room.clone()]);
+    access.active.clone_from(&access.reachable);
+    access.occupied.insert(room.clone());
+    let mut nav = Navigation::default();
+    assert!(nav.node_order().is_empty());
+    for (point, zone) in [
+        (Vec3::ZERO, alley.clone()),
+        (Vec3::NEG_X * 4., alley.clone()),
+        (Vec3::X * 4., room),
+    ] {
+        nav.nodes.push(Node {
+            point,
+            zone,
+            native: None,
+            exterior: false,
+        });
+    }
+    let edge = |to, same_zone| Edge {
+        same_zone,
+        ..Edge::walk(to, 4.)
+    };
+    nav.edges = vec![
+        vec![edge(1, true), edge(2, false)],
+        vec![edge(0, true)],
+        vec![],
+    ];
+    nav.index_approaches(true);
+    nav.spawns.push(Admission {
+        position: Vec3::ZERO,
+        zone: alley,
+        source: "alley".into(),
+        rising: true,
+        find_flesh: true,
+        yaw: 0.,
+        desired_origin: None,
+    });
+    let mut world = World::new();
+    let owner = world.spawn_empty().id();
+    world.insert_resource(nav);
+    world.insert_resource(access);
+    let mut schedule = Schedule::default();
+    schedule.add_systems(refresh);
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Navigation>().admissions, [0]);
+    let shape = Collider::cuboid(0.5, 2., 2.);
+    for (x, available) in [(2., false), (20., true), (2., false)] {
+        let pose = Transform::from_xyz(x, 0.8, 0.);
+        world
+            .resource_mut::<Navigation>()
+            .block_clips(owner, std::iter::once((&pose, &shape)));
+        schedule.run(&mut world);
+        let nav = world.resource::<Navigation>();
+        assert_eq!(nav.admissions.contains(&0), available);
+        assert_eq!(
+            nav.direct_allowed(Vec3::ZERO, Vec3::X * 4., world.resource::<ZoneAccess>()),
+            available
+        );
+    }
+    world.resource_mut::<Navigation>().connect_paths(owner);
+    schedule.run(&mut world);
+    assert_eq!(world.resource::<Navigation>().admissions, [0]);
 }

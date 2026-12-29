@@ -1,7 +1,7 @@
 use crate::{
     GameState,
     assets::GameDefinition,
-    environment::support::UseAim,
+    environment::triggers::{TriggerDefinition, TriggerEntities, TriggerSites},
     gameplay::{GameStep, Session, SessionEntity},
     input::GameInput,
     life::{LifeState, Vitality},
@@ -29,6 +29,16 @@ pub struct InteractionFocus {
     pub accepted: u32,
 }
 impl InteractionFocus {
+    pub(crate) fn trigger<'a>(
+        &self,
+        game: &'a GameDefinition,
+        sites: &TriggerSites,
+    ) -> Option<(Entity, &'a TriggerDefinition)> {
+        let (entity, trigger, _, _, state) = sites.get(self.target?).ok()?;
+        state.enabled.then_some(())?;
+        Some((entity, game.environment.trigger(&trigger.0)?))
+    }
+
     fn cancel(&mut self) {
         self.target = None;
         self.native_trigger = None;
@@ -112,10 +122,7 @@ impl InteractionSearch {
 
     pub fn score(&self, point: Vec3) -> f32 {
         let delta = point - self.eye;
-        crate::environment::support::use_score(
-            delta.length(),
-            self.forward.dot(delta.normalize_or_zero()),
-        )
+        use_score(delta.length(), self.forward.dot(delta.normalize_or_zero()))
     }
 
     pub fn visible(
@@ -146,7 +153,89 @@ impl InteractionSearch {
         {
             return None;
         }
-        Some(crate::environment::support::use_score(distance, alignment))
+        Some(use_score(distance, alignment))
+    }
+}
+
+fn use_score(distance: f32, alignment: f32) -> f32 {
+    distance / 0.0254 + (1. - alignment) * 256.
+}
+
+enum UseAim {
+    Center,
+    LookAt,
+    Door,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct TriggerSearch<'w, 's> {
+    pub search: Res<'w, InteractionSearch>,
+    pub game: Res<'w, GameDefinition>,
+    pub spatial: SpatialQuery<'w, 's>,
+    ids: Res<'w, TriggerEntities>,
+    sites: TriggerSites<'w, 's>,
+    modes: Query<'w, 's, &'static crate::access::TriggerClientMode>,
+}
+
+impl TriggerSearch<'_, '_> {
+    pub fn offer(&self, fallback: bool, accepts: impl Fn(&TriggerDefinition) -> bool) {
+        let Ok(mode) = self.modes.get(self.search.owner) else {
+            return;
+        };
+        for source in &self.game.environment.triggers {
+            if accepts(source)
+                && let Some((target, score)) = self.center(&source.id, mode.0)
+            {
+                self.search.offer(target, score, fallback);
+            }
+        }
+    }
+
+    pub fn center(&self, id: &str, mode: i32) -> Option<(Entity, f32)> {
+        self.candidate(id, mode, UseAim::Center, [self.search.owner])
+    }
+    fn candidate(
+        &self,
+        id: &str,
+        client_mode: i32,
+        aim: UseAim,
+        excluded: impl IntoIterator<Item = Entity>,
+    ) -> Option<(Entity, f32)> {
+        let (target, _, shape, pose, state) = self.sites.get(self.ids.get(id)?).ok()?;
+        let eye = self.search.eye;
+        if client_mode == 7 || !state.accepts_use(client_mode) {
+            return None;
+        }
+        let bounds = shape.aabb(pose.translation, pose.rotation, 0.);
+        let mut point = bounds.center();
+        if matches!(aim, UseAim::Door) {
+            point.y = eye.y.clamp(bounds.min.y, bounds.max.y);
+        }
+        let delta = point - eye;
+        let distance = delta.length();
+        if distance > self.game.tuning.use_radius {
+            return None;
+        }
+        let direction = Dir3::new(delta).ok();
+        let alignment = direction.map_or(1., |direction| self.search.forward.dot(*direction));
+        if matches!(aim, UseAim::LookAt) && alignment < 0.76 {
+            return None;
+        }
+        if let Some(direction) = direction
+            && self
+                .spatial
+                .cast_ray(
+                    eye,
+                    direction,
+                    distance,
+                    true,
+                    &crate::environment::solids(excluded.into_iter().chain([target])),
+                )
+                .is_some()
+        {
+            return None;
+        }
+        Some((target, use_score(distance, alignment)))
     }
 }
 
@@ -280,8 +369,7 @@ fn suppress_focus(
 }
 #[test]
 fn both_starting_exits_can_be_bought_with_the_solo_starting_points() {
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let game = &*crate::test_support::GAME;
     let mut exits = 0;
     for site in &game.content.interactions {
         let InteractionAction::Door { connection, price } = &site.action else {
@@ -320,12 +408,7 @@ fn assemble(
     }
     *focus = InteractionFocus::default();
     for source in &definition.content.interactions {
-        let Some(placement) = definition
-            .content
-            .placements
-            .iter()
-            .find(|p| p.id == source.placement)
-        else {
+        let Some(placement) = definition.content.placement(&source.placement) else {
             continue;
         };
         let door_triggers = match &source.action {
@@ -360,9 +443,7 @@ fn assemble(
         if let InteractionAction::Perk { perk } = &source.action {
             let shape = definition
                 .content
-                .perks
-                .iter()
-                .find(|profile| profile.id == *perk)
+                .perk(perk)
                 .and_then(|profile| profile.machine_shape.clone())
                 .expect("perk machine collision");
             entity.insert((
@@ -389,17 +470,9 @@ fn assemble(
             }
             let scene = definition
                 .content
-                .weapons
-                .iter()
-                .find(|w| w.id == *weapon)
+                .weapon(weapon)
                 .and_then(|w| w.pickup.as_ref())
-                .and_then(|id| {
-                    definition
-                        .content
-                        .presentations
-                        .iter()
-                        .find(|p| p.id == *id)
-                })
+                .and_then(|id| definition.content.presentation(id))
                 .and_then(|p| p.scene.as_ref());
             if let Some(scene) = scene {
                 let model = WorldAssetRoot(server.load(scene.clone()));
@@ -428,18 +501,9 @@ fn regular_wall_ammo_price(
 
 #[test]
 fn solo_wall_discounts_keep_the_box_b23r_refill_price() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
-    let extended = weapons
-        .iter()
-        .find(|w| w.id.0 == "weapon.beretta93r_extclip_zm")
-        .unwrap();
+    let weapons = crate::test_support::weapons();
+    let game = &*crate::test_support::GAME;
+    let extended = crate::test_support::weapon("weapon.beretta93r_extclip_zm");
     let mut sites = [0, 0];
     for site in &game.content.interactions {
         let InteractionAction::Weapon {
@@ -476,9 +540,7 @@ pub(crate) fn perk_use_point(transform: &Transform) -> Vec3 {
 }
 
 fn select_interaction(
-    search: Res<InteractionSearch>,
-    definition: Res<GameDefinition>,
-    query: SpatialQuery,
+    triggers: TriggerSearch,
     targets: Query<
         (Entity, &Usable, &Transform),
         (Without<Player>, Without<crate::maps::Inaccessible>),
@@ -486,7 +548,7 @@ fn select_interaction(
     players: Query<(
         &Transform,
         &Collider,
-        &crate::solo_revive::PerkInventory,
+        &crate::perks::PerkInventory,
         &crate::access::TriggerClientMode,
     )>,
     access: Res<crate::access::ZoneAccess>,
@@ -494,14 +556,8 @@ fn select_interaction(
     repair_triggers: Query<&crate::barriers::BarrierRepairTrigger>,
     door_blockers: Query<(Entity, &crate::access::DoorBlocker)>,
     generators: Res<crate::generators::Generators>,
-    native_triggers: Query<(
-        Entity,
-        &crate::environment::triggers::MapTrigger,
-        &Collider,
-        &Transform,
-        &crate::environment::triggers::TriggerState,
-    )>,
 ) {
+    let (search, definition, query) = (&triggers.search, &triggers.game, &triggers.spatial);
     let player_entity = search.owner;
     let Ok((body, shape, perks, mode)) = players.get(player_entity) else {
         return;
@@ -534,7 +590,7 @@ fn select_interaction(
             }
             InteractionAction::Door { connection, .. } if access.opened(connection) => continue,
             InteractionAction::Perk { perk } => {
-                let Some(profile) = definition.content.perks.iter().find(|p| p.id == *perk) else {
+                let Some(profile) = definition.content.perk(perk) else {
                     continue;
                 };
                 if *perk == definition.solo_revive.perk {
@@ -550,40 +606,20 @@ fn select_interaction(
         if source.source_trigger.is_some()
             || matches!(source.action, InteractionAction::Door { .. })
         {
-            for (trigger, native, shape, pose, state) in &native_triggers {
-                if !source.source_trigger.as_ref().map_or_else(
-                    || usable.door_triggers.contains(&native.0),
-                    |id| *id == native.0,
-                ) {
-                    continue;
-                }
+            for id in source.source_trigger.iter().chain(&usable.door_triggers) {
                 let excluded = search.sight.excluded_entities.iter().copied().chain(
                     door_blockers.iter().filter_map(|(e, blocker)| {
                         matches!(&source.action, InteractionAction::Door { connection, .. } if blocker.0 == *connection)
                             .then_some(e)
                     }),
                 );
-                if let Some(score) = crate::environment::support::use_candidate(
-                    trigger,
-                    shape,
-                    pose,
-                    state,
-                    &query,
-                    excluded,
-                    mode.0,
-                    origin,
-                    forward,
-                    match source.action {
-                        InteractionAction::Door { .. } => UseAim::Door,
-                        InteractionAction::Generator { .. } => UseAim::LookAt,
-                        _ => UseAim::Center,
-                    },
-                    definition.tuning.use_radius,
-                ) {
+                let aim = match source.action {
+                    InteractionAction::Door { .. } => UseAim::Door,
+                    InteractionAction::Generator { .. } => UseAim::LookAt,
+                    _ => UseAim::Center,
+                };
+                if let Some((trigger, score)) = triggers.candidate(id, mode.0, aim, excluded) {
                     search.submit(entity, score, source.hidden_prompt, Some(trigger));
-                }
-                if source.source_trigger.is_some() {
-                    break;
                 }
             }
             continue;
@@ -600,7 +636,7 @@ fn select_interaction(
             InteractionAction::Perk { .. } => perk_use_point(transform),
             _ => transform.translation,
         };
-        if let Some(score) = search.visible(&query, endpoint, source.reach, 0.85, 0.12) {
+        if let Some(score) = search.visible(query, endpoint, source.reach, 0.85, 0.12) {
             search.offer(entity, score, source.hidden_prompt);
         } else if matches!(source.action, InteractionAction::Perk { .. })
             && origin.distance_squared(endpoint) <= source.reach.powi(2)
@@ -611,7 +647,7 @@ fn select_interaction(
         {
             // Up close the button can be below the view while the player
             // is looking directly at the front of the machine.
-            let score = crate::environment::support::use_score(hit.distance, 1.);
+            let score = use_score(hit.distance, 1.);
             search.offer(entity, score, source.hidden_prompt);
         }
     }
@@ -634,7 +670,7 @@ pub(crate) fn interact(
         &mut crate::equipment::GrenadeInventory,
         &mut crate::mines::MineInventory,
         &mut crate::equipment::TacticalInventory,
-        &crate::solo_revive::PerkInventory,
+        &crate::perks::PerkInventory,
         Has<crate::perks::PerkDrinking>,
         Has<crate::actions::HandReservation>,
     )>,
@@ -644,13 +680,7 @@ pub(crate) fn interact(
     mut barriers: ResMut<crate::barriers::Barriers>,
     mut generators: ResMut<crate::generators::Generators>,
     (native_triggers, mut trigger_queue, mut native_flags, power): (
-        Query<(
-            Entity,
-            &crate::environment::triggers::MapTrigger,
-            &Collider,
-            &Transform,
-            &crate::environment::triggers::TriggerState,
-        )>,
+        crate::environment::triggers::TriggerSites,
         ResMut<crate::environment::triggers::TriggerQueue>,
         MessageWriter<crate::access::ZoneFlagSet>,
         Option<Res<crate::maps::Power>>,
@@ -703,7 +733,7 @@ pub(crate) fn interact(
         || drinking
         || reserved;
     let perk = match &usable.source.action {
-        InteractionAction::Perk { perk } => definition.content.perks.iter().find(|p| p.id == *perk),
+        InteractionAction::Perk { perk } => definition.content.perk(perk),
         _ => None,
     };
     if drinking && perk.is_some() {
@@ -731,12 +761,7 @@ pub(crate) fn interact(
         return;
     }
     if let InteractionAction::Generator { generator } = &usable.source.action {
-        let Some(d) = definition
-            .content
-            .generators
-            .iter()
-            .find(|d| d.id == *generator)
-        else {
+        let Some(d) = definition.content.generator(generator) else {
             return;
         };
         focus.prompt = if generators.busy() {
@@ -774,29 +799,14 @@ pub(crate) fn interact(
         }
         focus.rejection = None;
         focus.progress = barriers.use_progress();
-        if barrier_use_held {
-            let Some(source_barrier) = definition
-                .content
-                .barriers
-                .iter()
-                .find(|definition| definition.id == *barrier)
-            else {
-                return;
-            };
-            if barriers
-                .repair(
-                    barrier,
-                    player_entity,
-                    &mut session,
-                    source_barrier.repair_interval,
-                )
+        if barrier_use_held
+            && barriers
+                .repair(barrier, player_entity, &mut session)
                 .is_some()
-            {
-                focus.accepted += 1;
-                focus.rejection = None;
-                if !barriers.repairable(barrier) {
-                    focus.cancel();
-                }
+        {
+            focus.accepted += 1;
+            if !barriers.repairable(barrier) {
+                focus.cancel();
             }
         }
         return;
@@ -808,12 +818,7 @@ pub(crate) fn interact(
         let Ok((_, native, _, _, _)) = native_triggers.get(native_trigger) else {
             return;
         };
-        let Some(source) = definition
-            .environment
-            .triggers
-            .iter()
-            .find(|source| source.id == native.0)
-        else {
+        let Some(source) = definition.environment.trigger(&native.0) else {
             return;
         };
         let debris = source
@@ -839,7 +844,8 @@ pub(crate) fn interact(
         match session.purchase(*price, || {
             access
                 .unlock(&definition, connection)
-                .map_err(|()| InteractionRejection::Unavailable)
+                .then_some(())
+                .ok_or(InteractionRejection::Unavailable)
         }) {
             Ok(()) => {
                 for flag in source
@@ -860,9 +866,12 @@ pub(crate) fn interact(
                 }
                 if let Some(target) = source.source.get("target") {
                     for (trigger, native, _, _, state) in &native_triggers {
-                        if definition.environment.triggers.iter().any(|source| {
-                            source.id == native.0 && source.source.get("target") == Some(target)
-                        }) {
+                        if definition
+                            .environment
+                            .trigger(&native.0)
+                            .and_then(|source| source.source.get("target"))
+                            == Some(target)
+                        {
                             if debris && trigger != native_trigger {
                                 commands.entity(trigger).despawn();
                             } else {
@@ -956,15 +965,11 @@ pub(crate) fn interact(
         focus.rejection = Some(InteractionRejection::Unavailable);
         return;
     };
-    let Some(weapon) = definition.content.weapons.iter().find(|w| w.id == *weapon) else {
+    let Some(weapon) = definition.content.weapon(weapon) else {
         return;
     };
     let owned_variant = inventory.owned().find_map(|(_, owned)| {
-        let candidate = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == owned.definition)?;
+        let candidate = definition.content.weapon(&owned.definition)?;
         (candidate.id == weapon.id
             || weapon.upgraded.as_ref() == Some(&candidate.id)
             || weapon
@@ -1074,7 +1079,7 @@ pub(crate) fn interact(
     };
 }
 
-fn wall_cost(
+pub(crate) fn wall_cost(
     price: u32,
     ammo_price: Option<u32>,
     throwable: bool,
@@ -1116,32 +1121,16 @@ mod selection_tests {
         use crate::life::PlayerLethalPolicy;
         use bevy::ecs::system::RunSystemOnce;
 
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            bevy::mesh::MeshPlugin,
-            PhysicsPlugins::new(PostUpdate),
-        ))
-        .init_resource::<InteractionSearch>()
-        .init_resource::<GameInput>()
-        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-            std::time::Duration::from_millis(16),
-        ))
-        .add_systems(Update, begin_search);
+        let mut app = crate::test_support::physics_app();
+        app.init_resource::<InteractionSearch>()
+            .init_resource::<GameInput>()
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+                std::time::Duration::from_millis(16),
+            ))
+            .add_systems(Update, begin_search);
         app.finish();
         app.world_mut().spawn((
-            Player {
-                yaw: 0.,
-                pitch: 0.,
-                velocity: Vec3::ZERO,
-                height: 2.,
-                grounded: true,
-                crouched: false,
-                prone: false,
-                eye_height: 1.,
-            },
+            crate::test_support::standing_player(2., 1.),
             Vitality::human(100, 100, 1, PlayerLethalPolicy::SoloOrLastEligiblePlayer).unwrap(),
             Collider::cuboid(0.5, 2., 0.5),
             Transform::IDENTITY,
@@ -1221,13 +1210,7 @@ mod selection_tests {
 
 #[test]
 fn shared_box_attachments_pay_the_upgraded_ammo_price_only_after_packing() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let Catalog { weapons } =
-        crate::origins::read(std::path::Path::new("gameplay/origins/weapons.json"));
-    let lookup = |name: &str| weapons.iter().find(|w| w.id.0 == name).unwrap();
+    use crate::test_support::weapon as lookup;
     for (name, normal) in [
         ("beretta93r_extclip", 500),
         ("mp40_stalker", 650),

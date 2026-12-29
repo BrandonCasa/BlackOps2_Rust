@@ -19,10 +19,12 @@ fn tonal(value: vec4<f32>, rows: array<vec4<f32>, 3>, weights: vec3<f32>) -> f32
     let ramp = clamp(fma(vec4<f32>(y), film.ramp_a.xzyw, film.ramp_b.xzyw), vec4<f32>(0.0), vec4<f32>(1.0));
     let r = vec3<f32>(ramp.x, ramp.y * ramp.w, ramp.z);
     let eased = (r * r) * fma(r, vec3<f32>(-2.0), vec3<f32>(3.0));
-    let weights = eased * (1.0 / dot(eased, vec3<f32>(1.0)));
+    // Empty tonal windows retain the neutral midtone transform.
+    let total = dot(eased, vec3<f32>(1.0));
+    let weights = select(vec3<f32>(0.0, 1.0, 0.0), eased / max(total, 1e-8), total > 0.0);
     let linear = vec4<f32>(raw.rgb * raw.rgb, raw.a);
     let graded = vec3<f32>(tonal(linear, film.red_rows, weights), tonal(linear, film.green_rows, weights), tonal(linear, film.blue_rows, weights));
-    let powered = exp2(log2(graded) * film.gamma.rgb);
+    let powered = pow(graded, film.gamma.rgb);
     let grey = dot(powered, film.saturation.rgb);
     let saturated = fma(vec3<f32>(film.saturation.w), powered - vec3<f32>(grey), vec3<f32>(grey));
     let mixed = vec4<f32>(fma(film.blend.rgb, saturated - linear.rgb, linear.rgb), 1.0);

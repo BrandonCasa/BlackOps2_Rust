@@ -6,6 +6,7 @@ import os
 import re
 import struct
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 
 class CreateInfo(c.Structure):
@@ -48,6 +49,8 @@ def dds(data):
     fourcc = data[84:88]
     dimensions = 3 if caps2 & 0x200000 or depth > 1 else 2
     if fourcc == b"DX10":
+        if len(data) < 148:
+            raise ValueError("Incomplete DDS DX10 header")
         fmt, dimension, misc, layers, alpha = struct.unpack_from("<5I", data, 128)
         if dimension not in (2, 3, 4) or not layers or alpha & 7 not in (0, 1):
             raise ValueError("Unsupported DDS dimensions or alpha mode")
@@ -63,29 +66,35 @@ def dds(data):
                (8, 255, 0, 0, 0): 61, (8, 0, 0, 0, 255): 65}.get(masks)
     if fmt not in FORMATS or not width or not height:
         raise ValueError(f"Unsupported DDS format: {fourcc!r}, DXGI {fmt}")
+    if levels > max(width, height, depth).bit_length():
+        raise ValueError("Excess DDS mip levels")
     if faces == 6 and fourcc != b"DX10" and caps2 & 0xFC00 != 0xFC00:
         raise ValueError("Incomplete DDS cubemap")
     vk, block, size = FORMATS[fmt]
+    if dimensions == 1 and block != 1:
+        raise ValueError("KTX2 requires a height for block-compressed textures")
     if ((dimensions == 1 and height != 1) or (dimensions != 3 and depth != 1)
             or (dimensions == 3 and is_array)
             or (faces == 6 and (dimensions != 2 or width != height))):
         raise ValueError("Inconsistent DDS texture dimensions")
     info = CreateInfo(0, vk, None, width, height, depth, dimensions,
                       levels, layers, faces, is_array, False)
+    # Faces and layers share one mip shape. Reject bad counts and missing bytes
+    # before expanding the table or calling libktx.
+    lengths = []
+    for level in range(levels):
+        w, h, d = (max(1, value >> level) for value in (width, height, depth))
+        lengths.append(((w + block - 1) // block) * ((h + block - 1) // block) * d * size)
+    expected = header + layers * faces * sum(lengths)
+    if expected != len(data):
+        raise ValueError(f"DDS payload size mismatch: {expected} != {len(data)}")
     images = []
     offset = header
     for layer in range(layers):
         for face in range(faces):
-            for level in range(levels):
-                w, h, d = (max(1, value >> level) for value in (width, height, depth))
-                length = ((w + block - 1) // block) * ((h + block - 1) // block) * d * size
-                payload = data[offset:offset + length]
-                if len(payload) != length:
-                    raise ValueError("Truncated DDS mip")
-                images.append((level, layer, face, payload))
+            for level, length in enumerate(lengths):
+                images.append((level, layer, face, data[offset:offset + length]))
                 offset += length
-    if offset != len(data):
-        raise ValueError(f"DDS payload size mismatch: {offset} != {len(data)}")
     return info, images
 
 
@@ -108,6 +117,8 @@ class Ktx:
         check(self.dll.ktxTexture2_Create(c.byref(info), 1, c.byref(texture)))
         try:
             base = self.dll.ktxTexture_GetData(texture)
+            if not base:
+                raise ValueError("libktx returned no image storage")
             capacity = self.dll.ktxTexture_GetDataSize(texture)
             for level, layer, face, payload in images:
                 offset = c.c_size_t()
@@ -126,7 +137,8 @@ def check(code):
 
 
 def verify(output, info, images):
-    if len(output) < 80 + info.numLevels * 24:
+    index_end = 80 + info.numLevels * 24
+    if len(output) < index_end:
         raise ValueError("Truncated KTX2 header or level index")
     header = struct.unpack_from("<9I", output, 12)
     type_size = {97: 2, 109: 4, 100: 4}.get(info.vkFormat, 1)
@@ -136,11 +148,51 @@ def verify(output, info, images):
                 info.numLayers if info.isArray else 0, info.numFaces, info.numLevels, 0)
     if output[:12] != b"\xabKTX 20\xbb\r\n\x1a\n" or header != expected:
         raise ValueError("KTX dimensions/format changed")
-    for level in range(info.numLevels):
+    dfd, size, keys, key_size, global_data, global_size = struct.unpack_from("<4I2Q", output, 48)
+    if (dfd != index_end or size < 28 or dfd + size > len(output)
+            or struct.unpack_from("<I", output, dfd)[0] != size
+            or keys != (dfd + size if key_size else 0) or global_data or global_size):
+        raise ValueError("Invalid KTX2 metadata ranges")
+    # KTX stores the smallest level first. Walk the index from the largest
+    # level down, checking each range before comparing its separate faces.
+    minimum = dfd + size + key_size
+    limit = len(output)
+    mips = [[] for _ in range(info.numLevels)]
+    for level, _, _, payload in images:
+        mips[level].append(payload)
+    for level, parts in enumerate(mips):
         offset, length, raw_length = struct.unpack_from("<3Q", output, 80 + level * 24)
-        original = b"".join(payload for mip, _, _, payload in images if mip == level)
-        if length != raw_length or output[offset:offset + length] != original:
-            raise ValueError(f"KTX mip {level} bytes changed")
+        end = offset + length
+        if not length or length != raw_length or offset < minimum or end > limit:
+            raise ValueError(f"Invalid KTX mip {level} range")
+        limit = offset
+        for payload in parts:
+            if not output.startswith(payload, offset, end):
+                raise ValueError(f"KTX mip {level} bytes changed")
+            offset += len(payload)
+        if offset != end:
+            raise ValueError(f"KTX mip {level} length changed")
+
+
+def repack(library, data, destination):
+    """Publish a complete verified texture, preserving the last good file on failure."""
+    info, images = dds(data)
+    total = sum(len(payload) for _, _, _, payload in images)
+    if destination.is_file():
+        try:
+            verify(destination.read_bytes(), info, images)
+            return total
+        except ValueError:
+            pass  # Stale or partial cache entry.
+    with NamedTemporaryFile(dir=destination.parent, suffix=".ktx2.tmp", delete=False) as temp:
+        temporary = Path(temp.name)
+    try:
+        library.write(info, images, temporary)
+        verify(temporary.read_bytes(), info, images)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return total
 
 
 def main():
@@ -153,22 +205,8 @@ def main():
     count = total = 0
     for source in sorted((args.assets / "images").glob("*.dds")):
         try:
-            info, images = dds(source.read_bytes())
-            destination = source.with_suffix(".ktx2")
-            temporary = destination.with_suffix(".ktx2.tmp")
-            if destination.is_file():
-                try:
-                    verify(destination.read_bytes(), info, images)
-                except ValueError:
-                    library.write(info, images, temporary)
-                    verify(temporary.read_bytes(), info, images)
-                    os.replace(temporary, destination)
-            else:
-                library.write(info, images, temporary)
-                verify(temporary.read_bytes(), info, images)
-                os.replace(temporary, destination)
+            total += repack(library, source.read_bytes(), source.with_suffix(".ktx2"))
             count += 1
-            total += sum(len(payload) for _, _, _, payload in images)
             if count % 500 == 0:
                 print(f"Verified {count} KTX2 textures", flush=True)
         except Exception as error:

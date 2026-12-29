@@ -10,8 +10,8 @@ use crate::{
     interactions::Usable,
     life::{LifeState, Vitality},
     origins::InteractionAction,
+    perks::PerkInventory,
     powerups::{Pickup, PowerupEffects},
-    solo_revive::PerkInventory,
     stations::{Station, Stations},
 };
 use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
@@ -198,14 +198,18 @@ fn drops(
             || available == 0
             || aid.network.len() >= 5
             || session.random() % 100 <= 35
-            || !spatial
-                .shape_intersections(collider, pose.translation, pose.rotation, &filter)
-                .iter()
-                .any(|e| {
+            || !crate::environment::any_overlap(
+                &spatial,
+                collider,
+                pose.translation,
+                pose.rotation,
+                &filter,
+                |e| {
                     zones
-                        .get(*e)
+                        .get(e)
                         .is_ok_and(|zone| access.reachable.contains(&zone.zone))
-                })
+                },
+            )
         {
             continue;
         }
@@ -272,9 +276,9 @@ fn collect(
             let tick = ((12. - bonus.left) * 20.) as u32;
             let show = match tick {
                 0..120 => true,
-                120..160 => tick / 10 % 2 != 0,
-                160..200 => tick / 5 % 2 != 0,
-                _ => tick / 2 % 2 != 0,
+                120..160 => !(tick / 10).is_multiple_of(2),
+                160..200 => !(tick / 5).is_multiple_of(2),
+                _ => !(tick / 2).is_multiple_of(2),
             };
             visible.set_if_neq(if show {
                 Visibility::Inherited
@@ -300,9 +304,7 @@ fn collect(
                     && !def.id.0.starts_with("weapon.equip_")
                     && let Some(mut stock) = inventory.ammo_snapshot(def)
                 {
-                    let add =
-                        (def.reserve as f32 * 0.025 * (session.random() as f32 / u32::MAX as f32))
-                            as u32;
+                    let add = (def.reserve as f32 * 0.025 * session.fraction()) as u32;
                     let amount = add.max(1).min(def.reserve.saturating_sub(stock.reserve));
                     stock.reserve += amount;
                     aid.ammo += amount;

@@ -1,6 +1,6 @@
 import package::rendering::native_gbuffer::{NativeOutput, native_output};
 import package::rendering::native_world::{NativeWorldScene, NativeWorldObject, NativeWorldVertexInput};
-import package::rendering::native_world_ember::{NativeEmberMaterial, NativeEmberLighting,
+import package::rendering::native_world_ember::{NativeEmberMaterial,
     NativeEmberVaryings, native_ember_vertex, native_ember_fragment};
 
 @group(0) @binding(0) var<uniform> scene: NativeWorldScene;
@@ -27,32 +27,15 @@ struct Input {
     @location(4) tangent: vec4<f32>,
     @location(5) lightmap_uv: vec2<f32>,
 }
-struct Varyings {
-    @builtin(position) position: vec4<f32>,
-    @location(0) fog_flicker: vec4<f32>,
-    @location(1) eye_fog: vec4<f32>,
-    @location(2) color: vec4<f32>,
-    @location(3) normal: vec3<f32>,
-    @location(4) tangent_sign: vec4<f32>,
-    @location(5) uv_lightmap: vec4<f32>,
-    @location(6) reflection_correction: vec3<f32>,
-}
 @vertex
-fn vertex(input: Input) -> Varyings {
-    let output = native_ember_vertex(NativeWorldVertexInput(input.position, input.color,
+fn vertex(input: Input) -> NativeEmberVaryings {
+    return native_ember_vertex(NativeWorldVertexInput(input.position, input.color,
         input.uv, input.normal.xyz, input.tangent.xyz, input.lightmap_uv), scene, object, material);
-    return Varyings(output.clip_position, output.fog_flicker, output.eye_fog, output.color,
-        output.normal, output.tangent_sign, output.uv_lightmap, output.reflection_correction);
 }
-fn shade(input: Varyings) -> vec4<f32> {
-    let lighting = NativeEmberLighting(scene.sun_position, scene.sun_diffuse,
-        array<vec4<f32>, 3>(vec4<f32>(1.0,0.0,0.0,0.0),
-            vec4<f32>(0.0,1.0,0.0,0.0), vec4<f32>(0.0,0.0,1.0,0.0)));
-    return native_ember_fragment(NativeEmberVaryings(input.position, input.fog_flicker,
-        input.eye_fog, input.color, input.normal, input.tangent_sign, input.uv_lightmap,
-        input.reflection_correction), scene, lighting, material,
+fn shade(input: NativeEmberVaryings) -> vec4<f32> {
+    return native_ember_fragment(input, scene, material,
         diffuse_map, diffuse_sampler, normal_map, normal_sampler, lightmap, lightmap_sampler,
         probe, probe_sampler, super_map, super_sampler, ember_map, ember_sampler);
 }
 @fragment
-fn fragment(input: Varyings) -> NativeOutput { return native_output(shade(input)); }
+fn fragment(input: NativeEmberVaryings) -> NativeOutput { return native_output(shade(input)); }

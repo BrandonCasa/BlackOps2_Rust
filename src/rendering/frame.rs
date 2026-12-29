@@ -1,7 +1,7 @@
 use super::native_effect::NativeEffectView;
 use super::native_water::{PreparedWaterView, render_water};
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
+    asset::RenderAssetUsages,
     camera::{CameraOutputMode, CameraUpdateSystems},
     core_pipeline::{
         Core3dSystems, FullscreenShader,
@@ -74,7 +74,11 @@ pub(crate) struct NativeRenderView;
 pub struct NativeDepthImage {
     float_z: AssetId<Image>,
     pub(super) resolved_scene: AssetId<Image>,
+    refractive: bool,
 }
+
+#[derive(Component)]
+pub(crate) struct RefractiveCamera;
 
 #[derive(Component)]
 pub struct NativeSceneImage(pub(crate) Handle<Image>);
@@ -99,16 +103,20 @@ impl ExtractComponent<RenderApp> for NativeRenderView {
     type QueryData = (
         Option<&'static NativeEffectView>,
         Option<&'static NativeSceneImage>,
+        Has<RefractiveCamera>,
     );
     type QueryFilter = With<NativeRenderView>;
     type Out = (Self, NativeDepthImage);
 
-    fn extract_component((depth, scene): QueryItem<'_, '_, Self::QueryData>) -> Option<Self::Out> {
+    fn extract_component(
+        (depth, scene, refractive): QueryItem<'_, '_, Self::QueryData>,
+    ) -> Option<Self::Out> {
         Some((
             Self,
             NativeDepthImage {
                 float_z: depth?.float_z.id(),
                 resolved_scene: scene?.0.id(),
+                refractive,
             },
         ))
     }
@@ -120,10 +128,8 @@ impl Plugin for NativeFramePlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ExtractComponentPlugin::<NativeRenderView>::default())
             .add_systems(PostUpdate, maintain_float_z.after(CameraUpdateSystems));
-        embedded_asset!(app, "depth_resolve.wesl");
-        embedded_asset!(app, "scene_output.wesl");
-        let depth_shader = load_embedded_asset!(app, "depth_resolve.wesl");
-        let output_shader = load_embedded_asset!(app, "scene_output.wesl");
+        let depth_shader = shader_entry!(app, "depth_resolve.wesl");
+        let output_shader = shader_entry!(app, "scene_output.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -929,6 +935,7 @@ fn snapshot_scene(
     let (view, target, frame, water, (sr, rr), camera, resolution) = view.into_inner();
     if !sr
         && !rr
+        && !frame.refractive
         && !water.is_some_and(PreparedWaterView::has_draws)
         && distortion
             .0
@@ -1002,12 +1009,11 @@ fn encode_scene(
         let Some(inputs) = dlss.filter(|inputs| inputs.rendered_input.is_some()) else {
             return;
         };
-        let weapon = inputs.weapon_detail.as_ref().filter(|_| {
-            // Neural Rendering can replace this texture after the upscale.
-            inputs.rendered_input == Some(target.main_texture_other_view().id())
-                && models.weapon_ready(&cache)
-                && cache.get_render_pipeline(encode.pipelines[1]).is_some()
-        });
+        // Neural Rendering can replace this texture after the upscale.
+        let weapon = (inputs.rendered_input == Some(target.main_texture_other_view().id())
+            && models.weapon_ready(&cache)
+            && cache.get_render_pipeline(encode.pipelines[1]).is_some())
+        .then_some(&inputs.weapon_detail);
         let Some(pipeline) =
             cache.get_render_pipeline(encode.pipelines[usize::from(weapon.is_some())])
         else {
@@ -1077,4 +1083,26 @@ fn encode_scene(
         pass.on_submitted_work_done(super::hybrid::weapon_resolved);
     }
     pass.draw(0..3, 0..1);
+}
+
+#[test]
+fn render_view_requires_both_depth_and_resolved_color() {
+    let mut images = Assets::<Image>::default();
+    let depth = NativeEffectView {
+        float_z: images.add(Image::default()),
+        float_z_sampler: default(),
+        z_near: Vec4::X,
+        render_target_size: Vec4::ONE,
+    };
+    let color = NativeSceneImage(images.add(Image::default()));
+    assert!(NativeRenderView::extract_component((Some(&depth), None, false)).is_none());
+    assert!(NativeRenderView::extract_component((None, Some(&color), false)).is_none());
+    let (_, frame) =
+        NativeRenderView::extract_component((Some(&depth), Some(&color), false)).unwrap();
+    assert_eq!(frame.float_z, depth.float_z.id());
+    assert_eq!(frame.resolved_scene, color.0.id());
+    assert!(!frame.refractive);
+    let (_, refractive) =
+        NativeRenderView::extract_component((Some(&depth), Some(&color), true)).unwrap();
+    assert!(refractive.refractive);
 }

@@ -1,8 +1,8 @@
-import package::rendering::native_gbuffer::{NativeOutput, primary_output};
-import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
-    NativeWorldScene, NativeWorldObject, NativeWorldVertexInput,
+    normal_slope, slope_normal, sample_material, NativeWorldScene, NativeWorldObject,
+    NativeWorldVertexInput,
 };
+import package::rendering::native_gbuffer::{NativeOutput, primary_output};
 import package::rendering::native_world_layers::{
     NativeWorldLayerVaryings, NativeWorldRevealMaterial, native_world_layer_vertex, native_world_layer_reveal_weight,
 };
@@ -84,219 +84,132 @@ struct GeometricLayerVertexInput {
     @location(6) layer_uv: vec2<f32>,
 }
 
-struct LayerVaryings {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) uv_lightmap: vec4<f32>,
-    @location(1) normal_fog: vec4<f32>,
-    @location(2) fog_color: vec3<f32>,
-    @location(3) bitangent: vec3<f32>,
-    @location(4) tangent: vec3<f32>,
-    @location(5) eye_to_vertex: vec3<f32>,
-    @location(6) blend_uv: vec4<f32>,
-    @location(7) normal_transform: vec4<f32>,
-    @location(8) reflection_correction: vec3<f32>,
-}
-
-struct ThreeLayerVaryings {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) blend_color: vec3<f32>,
-    @location(1) uv_lightmap: vec4<f32>,
-    @location(2) normal_fog: vec4<f32>,
-    @location(3) fog_color: vec3<f32>,
-    @location(4) bitangent: vec3<f32>,
-    @location(5) tangent: vec3<f32>,
-    @location(6) eye_to_vertex: vec3<f32>,
-    @location(7) layer_uvs: vec4<f32>,
-    @location(8) normal_transform1: vec4<f32>,
-    @location(9) normal_transform2: vec4<f32>,
-    @location(10) reflection_correction: vec3<f32>,
-}
-
-struct DiffuseLayerVaryings {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) uv_lightmap: vec4<f32>,
-    @location(1) normal_fog: vec4<f32>,
-    @location(2) fog_color: vec3<f32>,
-    @location(3) bitangent: vec3<f32>,
-    @location(4) tangent: vec3<f32>,
-    @location(5) blend_uv: vec4<f32>,
-    @location(6) normal_transform: vec4<f32>,
-    @location(7) eye_to_vertex: vec3<f32>,
-}
-
-struct GeometricLayerVaryings {
-    @builtin(position) clip_position: vec4<f32>,
-    @location(0) uv_lightmap: vec4<f32>,
-    @location(1) normal_fog: vec4<f32>,
-    @location(2) fog_color: vec3<f32>,
-    @location(3) eye_to_vertex: vec3<f32>,
-    @location(4) blend_uv: vec4<f32>,
-    @location(5) reflection_correction: vec3<f32>,
-}
-
 fn primary(input: LayerVertexInput) -> NativeWorldVertexInput {
     return NativeWorldVertexInput(input.position, input.color, input.uv,
         input.packed_normal.xyz, input.packed_tangent.xyz, input.lightmap_uv);
 }
 
 @vertex
-fn vertex_layer(input: LayerVertexInput) -> LayerVaryings {
-    let result = native_world_layer_vertex(primary(input), input.layer_uv,
+fn vertex_layer(input: LayerVertexInput) -> NativeWorldLayerVaryings {
+    return native_world_layer_vertex(primary(input), input.layer_uv,
         input.normal_transform, scene, object);
-    return LayerVaryings(result.clip_position, result.uv_lightmap, result.normal_fog,
-        result.fog_color, result.bitangent, result.tangent, result.eye_to_vertex,
-        result.blend_uv, result.normal_transform, result.reflection_correction);
 }
 
 @vertex
-fn vertex_three(input: ThreeLayerVertexInput) -> ThreeLayerVaryings {
+fn vertex_three(input: ThreeLayerVertexInput) -> NativeWorldThreeLayerVaryings {
     let world_input = NativeWorldVertexInput(input.position, input.color, input.uv,
         input.packed_normal.xyz, input.packed_tangent.xyz, input.lightmap_uv);
-    let result = native_world_three_layer_vertex(world_input, input.layer_uvs,
+    return native_world_three_layer_vertex(world_input, input.layer_uvs,
         input.normal_transform1, input.normal_transform2, scene, object);
-    return ThreeLayerVaryings(result.clip_position, result.blend_color, result.uv_lightmap,
-        result.normal_fog, result.fog_color, result.bitangent, result.tangent,
-        result.eye_to_vertex, result.layer_uvs, result.normal_transform1,
-        result.normal_transform2, result.reflection_correction);
 }
 
 @vertex
-fn vertex_diffuse_layer(input: LayerVertexInput) -> DiffuseLayerVaryings {
-    let result = native_world_diffuse_layer_vertex(primary(input), input.layer_uv,
+fn vertex_diffuse_layer(input: LayerVertexInput) -> NativeWorldDiffuseLayerVaryings {
+    return native_world_diffuse_layer_vertex(primary(input), input.layer_uv,
         input.normal_transform, scene, object);
-    return DiffuseLayerVaryings(result.clip_position, result.uv_lightmap, result.normal_fog,
-        result.fog_color, result.bitangent, result.tangent, result.blend_uv,
-        result.normal_transform, result.eye_to_vertex);
 }
 
 @vertex
-fn vertex_geometric_layer(input: GeometricLayerVertexInput) -> GeometricLayerVaryings {
+fn vertex_geometric_layer(input: GeometricLayerVertexInput) -> NativeWorldGeometricLayerVaryings {
     let world_input = NativeWorldGeometricVertexInput(input.position, input.color,
         input.uv, input.packed_normal.xyz, input.lightmap_uv);
-    let result = native_world_geometric_layer_vertex(world_input, input.layer_uv, scene, object);
-    return GeometricLayerVaryings(result.clip_position, result.uv_lightmap, result.normal_fog,
-        result.fog_color, result.eye_to_vertex, result.blend_uv, result.reflection_correction);
+    return native_world_geometric_layer_vertex(world_input, input.layer_uv, scene, object);
 }
 
-fn source_layer(input: LayerVaryings) -> NativeWorldLayerVaryings {
-    return NativeWorldLayerVaryings(input.clip_position, input.uv_lightmap,
-        input.normal_fog, input.fog_color, input.bitangent, input.tangent,
-        input.eye_to_vertex, input.blend_uv, input.normal_transform, input.reflection_correction);
-}
-
-fn source_three(input: ThreeLayerVaryings) -> NativeWorldThreeLayerVaryings {
-    return NativeWorldThreeLayerVaryings(input.clip_position, input.blend_color,
-        input.uv_lightmap, input.normal_fog, input.fog_color, input.bitangent,
-        input.tangent, input.eye_to_vertex, input.layer_uvs, input.normal_transform1,
-        input.normal_transform2, input.reflection_correction);
-}
-
-fn source_diffuse(input: DiffuseLayerVaryings) -> NativeWorldDiffuseLayerVaryings {
-    return NativeWorldDiffuseLayerVaryings(input.clip_position, input.uv_lightmap,
-        input.normal_fog, input.fog_color, input.bitangent, input.tangent,
-        input.blend_uv, input.normal_transform, input.eye_to_vertex);
-}
-
-fn source_geometric(input: GeometricLayerVaryings) -> NativeWorldGeometricLayerVaryings {
-    return NativeWorldGeometricLayerVaryings(input.clip_position, input.uv_lightmap,
-        input.normal_fog, input.fog_color, input.eye_to_vertex, input.blend_uv,
-        input.reflection_correction);
-}
-
-fn shade_base_specular_layer(input: LayerVaryings) -> vec4<f32> {
-    return native_world_base_specular_layer_fragment(source_layer(input), scene,
+fn shade_base_specular_layer(input: NativeWorldLayerVaryings) -> vec4<f32> {
+    return native_world_base_specular_layer_fragment(input, scene,
         color_map, color_sampler, normal_map, normal_sampler, specular_map, specular_sampler,
         color_map1, color_sampler1, normal_map1, normal_sampler1,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-fn shade_base_specular_reveal_layer(input: LayerVaryings) -> vec4<f32> {
-    return native_world_base_specular_reveal_layer_fragment(source_layer(input), scene, reveal,
+fn shade_base_specular_reveal_layer(input: NativeWorldLayerVaryings) -> vec4<f32> {
+    return native_world_base_specular_reveal_layer_fragment(input, scene, reveal,
         color_map, color_sampler, normal_map, normal_sampler, specular_map, specular_sampler,
         color_map1, color_sampler1, normal_map1, normal_sampler1, specular_map1, specular_sampler1,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-fn shade_base_specular_three_layer_reveal(input: ThreeLayerVaryings) -> vec4<f32> {
-    return native_world_base_specular_three_layer_reveal_fragment(source_three(input), scene, reveal2,
+fn shade_base_specular_three_layer_reveal(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
+    return native_world_base_specular_three_layer_reveal_fragment(input, scene, reveal2,
         color_map, color_sampler, normal_map, normal_sampler, specular_map, specular_sampler,
         color_map1, color_sampler1, normal_map1, normal_sampler1,
         color_map2, color_sampler2, normal_map2, normal_sampler2, specular_map2, specular_sampler2,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-fn shade_base_specular_three_layer_double_reveal(input: ThreeLayerVaryings) -> vec4<f32> {
-    return native_world_base_specular_three_layer_double_reveal_fragment(source_three(input), scene, double_reveal,
+fn shade_base_specular_three_layer_double_reveal(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
+    return native_world_base_specular_three_layer_double_reveal_fragment(input, scene, double_reveal,
         color_map, color_sampler, normal_map, normal_sampler, specular_map, specular_sampler,
         color_map1, color_sampler1, normal_map1, normal_sampler1, specular_map1, specular_sampler1,
         color_map2, color_sampler2, normal_map2, normal_sampler2, specular_map2, specular_sampler2,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-fn shade_no_base_gloss_reveal_layer(input: LayerVaryings) -> vec4<f32> {
-    return native_world_no_base_gloss_reveal_layer_fragment(source_layer(input), scene, reveal,
+fn shade_no_base_gloss_reveal_layer(input: NativeWorldLayerVaryings) -> vec4<f32> {
+    return native_world_no_base_gloss_reveal_layer_fragment(input, scene, reveal,
         color_map, color_sampler, normal_map, normal_sampler,
         color_map1, color_sampler1, normal_map1, normal_sampler1, specular_map1, specular_sampler1,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
-fn shade_diffuse_layer(input: DiffuseLayerVaryings) -> vec4<f32> {
-    return native_world_diffuse_layer_fragment(source_diffuse(input), scene,
+fn shade_diffuse_layer(input: NativeWorldDiffuseLayerVaryings) -> vec4<f32> {
+    return native_world_diffuse_layer_fragment(input, scene,
         color_map, color_sampler, normal_map, normal_sampler,
         color_map1, color_sampler1, normal_map1, normal_sampler1,
         lightmap_secondary, lightmap_sampler);
 }
 
-fn shade_diffuse_reveal_layer(input: DiffuseLayerVaryings) -> vec4<f32> {
-    return native_world_diffuse_reveal_layer_fragment(source_diffuse(input), scene, reveal,
+fn shade_diffuse_reveal_layer(input: NativeWorldDiffuseLayerVaryings) -> vec4<f32> {
+    return native_world_diffuse_reveal_layer_fragment(input, scene, reveal,
         color_map, color_sampler, normal_map, normal_sampler,
         color_map1, color_sampler1, normal_map1, normal_sampler1,
         lightmap_secondary, lightmap_sampler);
 }
 
-fn shade_geometric_layer(input: GeometricLayerVaryings) -> vec4<f32> {
-    return native_world_geometric_layer_fragment(source_geometric(input), scene,
+fn shade_geometric_layer(input: NativeWorldGeometricLayerVaryings) -> vec4<f32> {
+    return native_world_geometric_layer_fragment(input, scene,
         color_map, color_sampler, specular_map, specular_sampler, color_map1, color_sampler1,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 
 @fragment
-fn fragment_base_specular_layer(input: LayerVaryings) -> NativeOutput {
+fn fragment_base_specular_layer(input: NativeWorldLayerVaryings) -> NativeOutput {
     return primary_output(shade_base_specular_layer(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 @fragment
-fn fragment_base_specular_reveal_layer(input: LayerVaryings) -> NativeOutput {
+fn fragment_base_specular_reveal_layer(input: NativeWorldLayerVaryings) -> NativeOutput {
     return primary_output(shade_base_specular_reveal_layer(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 @fragment
-fn fragment_base_specular_three_layer_reveal(input: ThreeLayerVaryings) -> NativeOutput {
+fn fragment_base_specular_three_layer_reveal(input: NativeWorldThreeLayerVaryings) -> NativeOutput {
     return primary_output(shade_base_specular_three_layer_reveal(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 @fragment
-fn fragment_base_specular_three_layer_double_reveal(input: ThreeLayerVaryings) -> NativeOutput {
+fn fragment_base_specular_three_layer_double_reveal(input: NativeWorldThreeLayerVaryings) -> NativeOutput {
     return primary_output(shade_base_specular_three_layer_double_reveal(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 @fragment
-fn fragment_no_base_gloss_reveal_layer(input: LayerVaryings) -> NativeOutput {
+fn fragment_no_base_gloss_reveal_layer(input: NativeWorldLayerVaryings) -> NativeOutput {
     return primary_output(shade_no_base_gloss_reveal_layer(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 @fragment
-fn fragment_diffuse_layer(input: DiffuseLayerVaryings) -> NativeOutput {
+fn fragment_diffuse_layer(input: NativeWorldDiffuseLayerVaryings) -> NativeOutput {
     return primary_output(shade_diffuse_layer(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 @fragment
-fn fragment_diffuse_reveal_layer(input: DiffuseLayerVaryings) -> NativeOutput {
+fn fragment_diffuse_reveal_layer(input: NativeWorldDiffuseLayerVaryings) -> NativeOutput {
     return primary_output(shade_diffuse_reveal_layer(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
 @fragment
-fn fragment_geometric_layer(input: GeometricLayerVaryings) -> NativeOutput {
+fn fragment_geometric_layer(input: NativeWorldGeometricLayerVaryings) -> NativeOutput {
     return primary_output(shade_geometric_layer(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x);
 }
@@ -349,10 +262,8 @@ fn vertex_diffuse_double_color(input: DiffuseDoubleColorInput) -> DiffuseColorVa
 }
 fn diffuse_color_lighting(input: DiffuseColorVaryings, color: vec3<f32>) -> vec4<f32> {
     let sampled_normal = sample_material(scene.texture_mip_scale, normal_map, normal_sampler, input.uv_lightmap.xy);
-    let slope = fma(sampled_normal.rg, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
-    let mapped = fma(vec3<f32>(slope.y), input.bitangent,
-        fma(vec3<f32>(slope.x), input.tangent, input.normal_fog.xyz));
-    let normal = inverseSqrt(dot(mapped, mapped)) * mapped;
+    let slope = normal_slope(sampled_normal.rg);
+    let normal = slope_normal(slope, input.normal_fog.xyz, input.tangent, input.bitangent);
     let source = NativeWorldDiffuseLayerVaryings(input.clip_position, input.uv_lightmap,
         input.normal_fog, input.fog_color, input.bitangent, input.tangent, vec4<f32>(0.0), vec4<f32>(0.0), input.eye_to_vertex);
     return native_world_diffuse_layer_lighting(source, scene, normal,
@@ -391,75 +302,71 @@ struct ColorThreeInput {
     @location(7) normal_transform2: vec4<f32>,
 }
 @vertex
-fn vertex_color_three(input: ColorThreeInput) -> ThreeLayerVaryings {
+fn vertex_color_three(input: ColorThreeInput) -> NativeWorldThreeLayerVaryings {
     let source = NativeWorldVertexInput(input.position, input.color, input.uv,
         input.packed_normal.xyz, input.packed_tangent.xyz, input.lightmap_uv);
-    let result = native_world_three_layer_vertex(source, input.layer_uvs,
+    return native_world_three_layer_vertex(source, input.layer_uvs,
         vec4<f32>(0.0), input.normal_transform2, scene, object);
-    return ThreeLayerVaryings(result.clip_position, result.blend_color, result.uv_lightmap,
-        result.normal_fog, result.fog_color, result.bitangent, result.tangent,
-        result.eye_to_vertex, result.layer_uvs, result.normal_transform1,
-        result.normal_transform2, result.reflection_correction);
 }
-fn shade_color_three(input: ThreeLayerVaryings, layer_color2: vec4<f32>, weight2: f32) -> vec4<f32> {
-    return native_world_color_three_layer_specular_fragment(source_three(input), scene, layer_color2, weight2,
+fn shade_color_three(input: NativeWorldThreeLayerVaryings, layer_color2: vec4<f32>, weight2: f32) -> vec4<f32> {
+    return native_world_color_three_layer_specular_fragment(input, scene, layer_color2, weight2,
         color_map, color_sampler, normal_map, normal_sampler, color_map1, color_sampler1,
         normal_map2, normal_sampler2, specular_map2, specular_sampler2,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
-fn shade_color_three_reveal(input: ThreeLayerVaryings) -> vec4<f32> {
+fn shade_color_three_reveal(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
     let layer = sample_material(scene.texture_mip_scale, color_map2, color_sampler2, input.layer_uvs.zw);
     let weight = native_world_layer_reveal_weight(input.blend_color.b, layer.a,
         NativeWorldRevealMaterial(reveal2.alpha_reveal_parms2));
     return shade_color_three(input, layer, weight);
 }
-fn shade_color_three_specular(input: ThreeLayerVaryings) -> vec4<f32> {
+fn shade_color_three_specular(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
     let layer = sample_material(scene.texture_mip_scale, color_map2, color_sampler2, input.layer_uvs.zw);
     return shade_color_three(input, layer, layer.a * input.blend_color.b);
 }
 @fragment
-fn fragment_color_three_reveal(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(shade_color_three_reveal(input),
+fn fragment_color_three_reveal(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(shade_color_three_reveal(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 
 @fragment
-fn fragment_color_three_specular(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(shade_color_three_specular(input),
+fn fragment_color_three_specular(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(shade_color_three_specular(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 
-fn shade_color_three_normal(input: ThreeLayerVaryings) -> vec4<f32> {
-    return native_world_color_three_layer_normal_fragment(source_three(input), scene,
+fn shade_color_three_normal(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
+    return native_world_color_three_layer_normal_fragment(input, scene,
         color_map, color_sampler, normal_map, normal_sampler, color_map1, color_sampler1,
         color_map2, color_sampler2, normal_map2, normal_sampler2,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 @fragment
-fn fragment_color_three_normal(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(shade_color_three_normal(input),
+fn fragment_color_three_normal(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(shade_color_three_normal(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 
-fn shade_reveal_overlay(input: ThreeLayerVaryings, additive: bool) -> vec4<f32> {
-    return native_world_reveal_overlay_fragment(source_three(input), scene, reveal, additive, vec4<f32>(1.0),
+fn shade_reveal_overlay(input: NativeWorldThreeLayerVaryings, additive: bool) -> vec4<f32> {
+    return native_world_reveal_overlay_fragment(input, scene, reveal, additive, vec4<f32>(1.0),
         color_map, color_sampler, normal_map, normal_sampler, color_map1, color_sampler1,
         normal_map1, normal_sampler1, specular_map1, specular_sampler1, color_map2, color_sampler2,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 @fragment
-fn fragment_reveal_multiply(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(shade_reveal_overlay(input, false),
+fn fragment_reveal_multiply(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(shade_reveal_overlay(input, false),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 
 @fragment
-fn fragment_reveal_add(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(shade_reveal_overlay(input, true),
+fn fragment_reveal_add(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(shade_reveal_overlay(input, true),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 
 @vertex
-fn vertex_diffuse_three(input: ColorThreeInput) -> ThreeLayerVaryings {
+fn vertex_diffuse_three(input: ColorThreeInput) -> NativeWorldThreeLayerVaryings {
     let primary = NativeWorldVertexInput(input.position, input.color, input.uv,
         input.packed_normal.xyz, input.packed_tangent.xyz, input.lightmap_uv);
     let result = native_world_diffuse_layer_vertex(primary, input.layer_uvs.xy,
         input.normal_transform2, scene, object);
-    return ThreeLayerVaryings(result.clip_position, input.color.rgb, result.uv_lightmap,
+    return NativeWorldThreeLayerVaryings(result.clip_position, input.color.rgb, result.uv_lightmap,
         result.normal_fog, result.fog_color, result.bitangent, result.tangent,
         vec3<f32>(0.0), input.layer_uvs, vec4<f32>(0.0), input.normal_transform2, vec3<f32>(0.0));
 }
-fn shade_diffuse_layer_multiply(input: ThreeLayerVaryings, layer: vec4<f32>, weight: f32) -> vec4<f32> {
+fn shade_diffuse_layer_multiply(input: NativeWorldThreeLayerVaryings, layer: vec4<f32>, weight: f32) -> vec4<f32> {
     let source = NativeWorldDiffuseLayerVaryings(input.clip_position, input.uv_lightmap,
         input.normal_fog, input.fog_color, input.bitangent, input.tangent,
         vec4<f32>(input.blend_color.rg, input.layer_uvs.xy), input.normal_transform2, input.eye_to_vertex);
@@ -472,74 +379,70 @@ fn shade_diffuse_layer_multiply(input: ThreeLayerVaryings, layer: vec4<f32>, wei
     let multiplier = fma(vec3<f32>(input.blend_color.b), overlay.rgb - vec3<f32>(1.0), vec3<f32>(1.0));
     return native_world_diffuse_layer_lighting(source, scene, normal, color * multiplier, lightmap_secondary, lightmap_sampler);
 }
-fn diffuse_layer_multiply(input: ThreeLayerVaryings) -> vec4<f32> {
+fn diffuse_layer_multiply(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
     let layer = sample_material(scene.texture_mip_scale, color_map1, color_sampler1, input.layer_uvs.xy);
     return shade_diffuse_layer_multiply(input, layer, layer.a * input.blend_color.g);
 }
-fn diffuse_reveal_multiply(input: ThreeLayerVaryings) -> vec4<f32> {
+fn diffuse_reveal_multiply(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
     let layer = sample_material(scene.texture_mip_scale, color_map1, color_sampler1, input.layer_uvs.xy);
     let weight = native_world_layer_reveal_weight(input.blend_color.g, layer.a, reveal);
     return shade_diffuse_layer_multiply(input, layer, weight);
 }
 @fragment
-fn fragment_diffuse_layer_multiply(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(diffuse_layer_multiply(input),
+fn fragment_diffuse_layer_multiply(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(diffuse_layer_multiply(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 @fragment
-fn fragment_diffuse_reveal_multiply(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(diffuse_reveal_multiply(input),
+fn fragment_diffuse_reveal_multiply(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(diffuse_reveal_multiply(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 
-fn shade_layer_add(input: ThreeLayerVaryings) -> vec4<f32> {
-    return native_world_layer_add_fragment(source_three(input), scene,
+fn shade_layer_add(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
+    return native_world_layer_add_fragment(input, scene,
         color_map, color_sampler, normal_map, normal_sampler, color_map1, color_sampler1,
         normal_map1, normal_sampler1, color_map2, color_sampler2,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 @fragment
-fn fragment_layer_add(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(shade_layer_add(input),
+fn fragment_layer_add(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(shade_layer_add(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 
-fn shade_three_normals(input: ThreeLayerVaryings) -> vec4<f32> {
-    return native_world_three_normals_fragment(source_three(input), scene,
+fn shade_three_normals(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
+    return native_world_three_normals_fragment(input, scene,
         color_map, color_sampler, normal_map, normal_sampler, color_map1, color_sampler1,
         normal_map1, normal_sampler1, color_map2, color_sampler2, normal_map2, normal_sampler2,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 @fragment
-fn fragment_three_normals(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(shade_three_normals(input),
+fn fragment_three_normals(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(shade_three_normals(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 
-fn shade_retained_specular(input: ThreeLayerVaryings) -> vec4<f32> {
-    return native_world_three_layer_retained_specular_fragment(source_three(input), scene, double_reveal,
+fn shade_retained_specular(input: NativeWorldThreeLayerVaryings) -> vec4<f32> {
+    return native_world_three_layer_retained_specular_fragment(input, scene, double_reveal,
         color_map, color_sampler, normal_map, normal_sampler, color_map1, color_sampler1,
         normal_map1, normal_sampler1, specular_map1, specular_sampler1,
         color_map2, color_sampler2, normal_map2, normal_sampler2,
         lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 @fragment
-fn fragment_retained_specular(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(shade_retained_specular(input),
+fn fragment_retained_specular(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(shade_retained_specular(input),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 
 @vertex
-fn vertex_color_overlays(input: DiffuseDoubleColorInput) -> ThreeLayerVaryings {
+fn vertex_color_overlays(input: DiffuseDoubleColorInput) -> NativeWorldThreeLayerVaryings {
     let primary = NativeWorldVertexInput(input.position, input.color, input.uv,
         input.packed_normal.xyz, input.packed_tangent.xyz, input.lightmap_uv);
-    let result = native_world_three_layer_vertex(primary, input.layer_uvs,
+    return native_world_three_layer_vertex(primary, input.layer_uvs,
         vec4<f32>(0.0), vec4<f32>(0.0), scene, object);
-    return ThreeLayerVaryings(result.clip_position, result.blend_color, result.uv_lightmap,
-        result.normal_fog, result.fog_color, result.bitangent, result.tangent,
-        result.eye_to_vertex, result.layer_uvs, result.normal_transform1,
-        result.normal_transform2, result.reflection_correction);
 }
-fn shade_color_overlays(input: ThreeLayerVaryings, add_multiply: bool) -> vec4<f32> {
-    return native_world_color_overlays_fragment(source_three(input), scene, add_multiply,
+fn shade_color_overlays(input: NativeWorldThreeLayerVaryings, add_multiply: bool) -> vec4<f32> {
+    return native_world_color_overlays_fragment(input, scene, add_multiply,
         color_map, color_sampler, normal_map, normal_sampler, color_map1, color_sampler1,
         color_map2, color_sampler2, lightmap_secondary, lightmap_sampler, reflection_probe, reflection_sampler);
 }
 @fragment
-fn fragment_color_double_blend(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(shade_color_overlays(input, false),
+fn fragment_color_double_blend(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(shade_color_overlays(input, false),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 @fragment
-fn fragment_color_add_multiply(input: ThreeLayerVaryings) -> NativeOutput { return primary_output(shade_color_overlays(input, true),
+fn fragment_color_add_multiply(input: NativeWorldThreeLayerVaryings) -> NativeOutput { return primary_output(shade_color_overlays(input, true),
         object.primary, input.eye_to_vertex.xyz, input.normal_fog.w, 1.0, scene.hdr_control0.x); }
 
 @group(2) @binding(26) var color_map3: texture_2d<f32>;

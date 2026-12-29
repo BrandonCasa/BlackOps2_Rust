@@ -13,9 +13,15 @@ struct UiVertexOutput {
 fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let delta = in.uv - vec2<f32>(0.5);
     let radius = length(delta) * 2.0;
-    let outer = clamp((radius - (1.0 - 1.0 / 12.0)) * 12.0, 0.0, 1.0);
-    let inner = clamp(((1.0 - 1.0 / 12.0 - 0.06) - radius) * 12.0, 0.0, 1.0);
-    let angle = atan2(delta.x, delta.y);
-    let filled = select(0.0, 1.0, angle > 3.14159265359 - progress * 6.28318530718);
-    return vec4<f32>(color.rgb, color.a * (1.0 - max(outer, inner)) * filled);
+    // Match the original stroke center and integrated width. Filter in
+    // screen pixels so the radial and angular edges stay soft at any HUD scale.
+    let pixel = max(fwidth(radius), 1e-5);
+    let distance = abs(radius - (1.0 - 1.0 / 12.0 - 0.03));
+    let ring = 1.0 - smoothstep(0.071667 - 0.5 * pixel, 0.071667 + 0.5 * pixel, distance);
+    let turns = atan2(delta.x, -delta.y) / 6.28318530718;
+    let arc = abs(fract(turns - 0.5 * progress + 0.5) - 0.5);
+    let edge = pixel / (6.28318530718 * max(radius, pixel));
+    let filled = saturate(0.5 + (0.5 * progress - arc) / edge);
+    let coverage = select(select(filled, 1.0, progress >= 1.0), 0.0, progress <= 0.0);
+    return vec4<f32>(color.rgb, color.a * ring * coverage);
 }

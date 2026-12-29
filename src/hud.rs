@@ -13,6 +13,11 @@ mod victis;
 mod vulture;
 mod widgets;
 
+#[cfg(not(feature = "renzora"))]
+pub(crate) fn install_svg(app: &mut App) {
+    app.init_asset_loader::<svg::SvgLoader>();
+}
+
 #[derive(Component)]
 pub(crate) struct Crosshair;
 #[derive(Component)]
@@ -41,12 +46,7 @@ fn setup(
     for entity in &existing {
         commands.entity(entity).despawn();
     }
-    let Some(image) = game
-        .content
-        .ui_assets
-        .iter()
-        .find(|image| image.id.0 == "ui.overlay_low_health")
-    else {
+    let Some(image) = game.content.ui_asset_named("ui.overlay_low_health") else {
         return;
     };
     commands.spawn((

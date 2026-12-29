@@ -48,12 +48,15 @@ pub mod main_quest;
 pub mod maps;
 pub mod mines;
 pub mod movement;
+#[cfg(not(feature = "renzora"))]
+pub mod multiplayer;
 mod native_fx;
 pub mod navigation;
 pub mod origins;
 pub mod panzer;
 pub mod perk_effects;
 pub mod perks;
+mod persistence;
 pub mod player;
 pub mod player_health;
 mod plugins;
@@ -71,6 +74,8 @@ pub mod robots;
 pub mod rounds;
 #[cfg(not(feature = "renzora"))]
 mod run_log;
+#[cfg(not(feature = "renzora"))]
+mod window;
 #[cfg(feature = "renzora")]
 pub use renzora::{
     LevelPreview, MapGroup, OriginsPlugin, PlayerStart, SourceMesh, has_export, is_origins,
@@ -91,6 +96,8 @@ pub mod staff_upgrades;
 pub mod stations;
 pub mod tablets;
 pub mod tank;
+#[cfg(test)]
+mod test_support;
 #[cfg(feature = "dev-tools")]
 mod validation;
 pub mod weapons;
@@ -115,10 +122,15 @@ pub enum GameState {
 
 #[cfg(not(feature = "renzora"))]
 pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
-    let log = run_log::RunLog::open().expect("Create the game run log");
-    let options = assets::LaunchOptions::parse(arguments);
-    let map = maps::MapId::at(&options.asset_root);
-    let cinematics = cinematics::Cinematics::load(&options.asset_root);
+    assets::LaunchOptions::try_parse(arguments)
+        .and_then(solo_app)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[cfg(not(feature = "renzora"))]
+fn solo_app((options, map): (assets::LaunchOptions, maps::MapId)) -> Result<App, String> {
+    let cinematics = cinematics::Cinematics::load(&options.asset_root)?;
+    let log = run_log::RunLog::open().map_err(|err| format!("Create the game run log: {err}"))?;
     // Debug glTF loader frames need extra stack space.
     bevy::tasks::IoTaskPool::get_or_init(|| {
         bevy::tasks::TaskPoolBuilder::new()
@@ -129,49 +141,18 @@ pub fn app(arguments: impl Iterator<Item = std::ffi::OsString>) -> App {
     });
     let mut app = App::new();
     app.insert_resource(log);
-    let mut render_settings = WgpuSettings {
-        backends: Some(bevy::render::settings::Backends::VULKAN),
-        ..default()
-    };
-    app.insert_resource(cinematics)
-        .insert_resource(bevy::winit::WinitSettings::game());
     let asset_root = options.asset_root.to_string_lossy().into_owned();
-    app.insert_resource(options).insert_resource(map);
-    let default_plugins =
-        configure_renderer(&mut app, &mut render_settings, DefaultPlugins.build());
-    app.add_plugins(
-        default_plugins
-            .disable::<bevy::audio::AudioPlugin>()
-            .set(bevy::log::LogPlugin {
-                custom_layer: run_log::layer,
-                ..default()
-            })
-            .set(AssetPlugin {
-                file_path: asset_root,
-                ..default()
-            })
-            .set(bevy::render::RenderPlugin {
-                render_creation: bevy::render::settings::RenderCreation::Automatic(Box::new(
-                    render_settings,
-                )),
-                ..default()
-            })
-            .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: map.title().into(),
-                    mode: bevy::window::WindowMode::BorderlessFullscreen(
-                        bevy::window::MonitorSelection::Primary,
-                    ),
-                    present_mode: bevy::window::PresentMode::AutoVsync,
-                    decorations: false,
-                    resolution: bevy::window::WindowResolution::new(1920, 1080),
-                    ..default()
-                }),
-                ..default()
-            }),
+    app.insert_resource(cinematics)
+        .insert_resource(options)
+        .insert_resource(map);
+    window::install(
+        &mut app,
+        DefaultPlugins.build().disable::<bevy::audio::AudioPlugin>(),
+        window::primary(map.title()),
+        asset_root,
     );
     install_game(&mut app);
-    app
+    Ok(app)
 }
 
 /// Both hosts need the same device features and surface attributes before

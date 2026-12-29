@@ -1,4 +1,4 @@
-use super::triggers::{MapTrigger, TRIGGER_LAYER};
+use super::triggers::TRIGGER_LAYER;
 use crate::{
     access::ZoneAccess,
     damage::{DamageQueue, Impact, ImpactSource},
@@ -9,14 +9,6 @@ use crate::{
 };
 use avian3d::prelude::*;
 use bevy::prelude::*;
-use std::collections::HashMap;
-
-#[derive(Component)]
-pub struct DamageVolume {
-    pub amount: u32,
-    pub interval: f32,
-    pub category: DamageCategory,
-}
 
 #[derive(Component)]
 pub enum BoundaryVolume {
@@ -42,20 +34,22 @@ pub(crate) fn playable(
     volumes: &BoundarySites,
 ) -> bool {
     let (mut safe, mut playable, mut lethal) = (false, false, false);
-    for entity in spatial.shape_intersections(
+    spatial.shape_intersections_callback(
         shape,
         pose.translation,
         pose.rotation,
         &SpatialQueryFilter::from_mask(TRIGGER_LAYER | crate::access::ZONE_SENSOR_LAYER),
-    ) {
-        match volumes.get(entity) {
-            Ok((_, Some(state), _)) if !state.enabled => (),
-            Ok((Some(BoundaryVolume::Safe), _, _)) => safe = true,
-            Ok((Some(BoundaryVolume::Lethal), _, _)) => lethal = true,
-            Ok((_, _, Some(sensor))) => playable |= access.reachable.contains(&sensor.zone),
-            _ => (),
-        }
-    }
+        |entity| {
+            match volumes.get(entity) {
+                Ok((_, Some(state), _)) if !state.enabled => (),
+                Ok((Some(BoundaryVolume::Safe), _, _)) => safe = true,
+                Ok((Some(BoundaryVolume::Lethal), _, _)) => lethal = true,
+                Ok((_, _, Some(sensor))) => playable |= access.reachable.contains(&sensor.zone),
+                _ => (),
+            }
+            !safe
+        },
+    );
     safe || playable && !lethal
 }
 
@@ -162,69 +156,4 @@ pub(super) fn boundaries(
             });
         }
     }
-}
-
-pub(super) fn damage(
-    time: Res<Time<Fixed>>,
-    spatial: SpatialQuery,
-    volumes: Query<(
-        &DamageVolume,
-        Option<&MapTrigger>,
-        Option<&super::triggers::TriggerState>,
-    )>,
-    players: Query<(Entity, &Transform, &Collider, &Vitality), With<Player>>,
-    mut clocks: Local<HashMap<(Entity, Entity), f32>>,
-    mut queue: ResMut<DamageQueue>,
-) {
-    if volumes.is_empty() {
-        clocks.clear();
-        return;
-    }
-    let mut active = HashMap::new();
-    for (owner, pose, shape, health) in &players {
-        if health.state() != LifeState::Standing {
-            continue;
-        }
-        for entity in spatial.shape_intersections(
-            shape,
-            pose.translation,
-            pose.rotation,
-            &SpatialQueryFilter::from_mask(TRIGGER_LAYER),
-        ) {
-            let Ok((volume, id, state)) = volumes.get(entity) else {
-                continue;
-            };
-            if state.is_some_and(|state| !state.enabled)
-                || volume.amount == 0
-                || volume.amount > i32::MAX as u32
-                || !volume.interval.is_finite()
-                || volume.interval <= 0.
-            {
-                continue;
-            }
-            let clock = clocks.get(&(owner, entity)).copied().unwrap_or(0.) - time.delta_secs();
-            if clock <= 0. {
-                queue.0.push(Impact {
-                    point: None,
-                    attacker: owner,
-                    target: owner,
-                    source: ImpactSource::Environment(
-                        id.map_or_else(|| "hazard.environment".into(), |id| id.0.clone()),
-                    ),
-                    category: volume.category,
-                    region: HitRegion::Torso,
-                    amount: volume.amount,
-                });
-            }
-            active.insert(
-                (owner, entity),
-                if clock <= 0. {
-                    volume.interval - (-clock).rem_euclid(volume.interval)
-                } else {
-                    clock
-                },
-            );
-        }
-    }
-    *clocks = active;
 }

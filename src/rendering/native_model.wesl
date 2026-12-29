@@ -1,9 +1,9 @@
-import package::rendering::native_gbuffer::{capture_diffuse, capture_gloss};
-import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
-    NativeWorldScene, NativeWorldObject, NativeWorldVertexInput,
-    native_world_vertex, native_world_vertex_with_basis, native_world_unpack_direction,
+    normal_slope, slope_normal, sample_material, gloss_probe, NativeWorldScene, NativeWorldObject,
+    NativeWorldVertexInput, native_world_vertex, native_world_vertex_with_basis,
+    native_world_unpack_direction,
 };
+import package::rendering::native_gbuffer::{capture_diffuse};
 
 struct NativeModelScene {
     world: NativeWorldScene,
@@ -108,25 +108,14 @@ fn native_model_fragment(
     reflection_probe: texture_cube<f32>, reflection_sampler: sampler,
 ) -> vec4<f32> {
     let normal_sample = sample_material(scene.world.texture_mip_scale, normal_map, normal_sampler, input.uv);
-    let slopes = fma(normal_sample.rg, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
-    let mapped_normal = fma(vec3<f32>(slopes.y), input.bitangent,
-        fma(vec3<f32>(slopes.x), input.tangent, input.normal_fog.xyz));
-    let normal = inverseSqrt(dot(mapped_normal, mapped_normal)) * mapped_normal;
-    let incident = inverseSqrt(dot(input.eye_to_vertex.xyz, input.eye_to_vertex.xyz)) * input.eye_to_vertex.xyz;
-    let reflection_direction = fma(normal, vec3<f32>(-2.0 * dot(incident, normal)), incident);
-    let fresnel = exp2(clamp(dot(normal, -incident), 0.0, 1.0) * -9.279999732971191);
+    let slopes = normal_slope(normal_sample.rg);
+    let normal = slope_normal(slopes, input.normal_fog.xyz, input.tangent, input.bitangent);
     let color_sample = sample_material(scene.world.texture_mip_scale, color_map, color_sampler, input.uv);
-    let gloss = color_sample.a;
-    capture_gloss(gloss);
-    let probe_sample = textureSampleLevel(reflection_probe, reflection_sampler,
-        reflection_direction, fma(-4.0, gloss, 4.0));
-    let probe = (1.0 / (probe_sample.a + 9.999999974752427e-07)) * probe_sample.rgb;
-    let reflection_strength = fma(gloss, min(fresnel, gloss * 0.4749999940395355),
-        fma(gloss, 0.027499999850988388, 0.014999999664723873));
+    let reflection = gloss_probe(input.eye_to_vertex.xyz, normal, color_sample.a, reflection_probe, reflection_sampler);
     let colored = color_sample.rgb * input.color.rgb;
     let diffuse = colored * colored;
     capture_diffuse(normal, diffuse);
-    let reflected = (reflection_strength * probe) * input.reflection_correction;
+    let reflected = reflection * input.reflection_correction;
 
     let major_axis = max(max(abs(normal.z), abs(normal.y)), abs(normal.x));
     let lighting_direction = (normal * scene.lighting_lookup_scale.xyz) / major_axis;

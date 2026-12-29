@@ -1,31 +1,20 @@
 use bevy::prelude::*;
 use serde::Deserialize;
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 struct Row {
     nonflesh: [Option<String>; 32],
     flesh: [Option<String>; 4],
 }
 
+#[cfg_attr(test, derive(Clone))]
 #[derive(Deserialize)]
 pub(super) struct ImpactEffects {
-    impact_rows: Vec<Row>,
-    impact_directions: Vec<[f32; 3]>,
-}
-
-impl ImpactEffects {
-    pub(super) fn validate(&self) {
-        assert_eq!(
-            self.impact_rows.len(),
-            21,
-            "Original ImpactFx requires all 21 rows"
-        );
-        assert_eq!(
-            self.impact_directions.len(),
-            162,
-            "Original direction table requires all 162 vectors"
-        );
-    }
+    #[serde(deserialize_with = "super::table")]
+    impact_rows: Box<[Row; 21]>,
+    #[serde(deserialize_with = "super::table")]
+    impact_directions: Box<[[f32; 3]; 162]>,
 }
 
 impl super::Catalog {
@@ -57,7 +46,7 @@ impl super::Catalog {
         };
         let row = &self.impacts.impact_rows[row];
         let effect = if surface == 7 {
-            &row.flesh[((flags & 1) * 2 | u32::from(flags & 2 != 0)) as usize]
+            &row.flesh[(((flags & 1) * 2) | u32::from(flags & 2 != 0)) as usize]
         } else {
             row.nonflesh.get(usize::from(surface)).unwrap_or_else(|| {
                 panic!("Original ImpactFx surface {surface} exceeds its 32 surface entries")
@@ -70,7 +59,7 @@ impl super::Catalog {
         let native_normal = Vec3::new(normal.x, -normal.z, normal.y);
         let mut selected = self.impacts.impact_directions[0];
         let mut best = 0.;
-        for direction in &self.impacts.impact_directions {
+        for direction in self.impacts.impact_directions.iter() {
             let dot = Vec3::from_array(*direction).dot(native_normal);
             if dot > best {
                 best = dot;
@@ -115,5 +104,17 @@ impl super::Catalog {
         });
         [impact, blast.filter(|effect| Some(*effect) != impact)]
             .map(|effect| effect.map(|name| super::emit(commands, name, pose)))
+    }
+}
+
+#[test]
+fn impact_rows_and_directions_have_exact_engine_lengths() {
+    let row = serde_json::json!({"nonflesh":vec![None::<String>;32],"flesh":[null,null,null,null]});
+    for (rows, vectors) in [(21, 162), (20, 162), (22, 162), (21, 161), (21, 163)] {
+        let source = serde_json::json!({"impact_rows":vec![&row;rows],"impact_directions":vec![[0.;3];vectors]});
+        assert_eq!(
+            serde_json::from_value::<ImpactEffects>(source).is_ok(),
+            (rows, vectors) == (21, 162)
+        );
     }
 }

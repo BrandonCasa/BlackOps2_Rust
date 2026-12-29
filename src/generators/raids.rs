@@ -3,10 +3,9 @@ use crate::{
     assets::GameDefinition,
     damage::EnemyDeath,
     enemies::{EnemyGoal, Zombie},
-    gameplay::{Session, SessionEntity},
+    gameplay::Session,
     life::{LifeState, Vitality},
     origins::ContentId,
-    rounds::{Gait, PopulationKind},
 };
 use bevy::prelude::*;
 
@@ -43,7 +42,7 @@ impl Default for GeneratorRaids {
         }
     }
 }
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct GeneratorAttacker {
     slot: usize,
     target: Option<ContentId>,
@@ -53,11 +52,9 @@ pub fn reset(mut raids: ResMut<GeneratorRaids>) {
     *raids = default();
 }
 fn origin(game: &GameDefinition, id: &ContentId) -> Option<Vec3> {
-    let site = game.content.generators.iter().find(|g| g.id == *id)?;
+    let site = game.content.generator(id)?;
     game.content
-        .placements
-        .iter()
-        .find(|p| p.id == site.placement)
+        .placement(&site.placement)
         .map(|p| Vec3::from_array(p.position))
 }
 pub fn tick(
@@ -68,7 +65,13 @@ pub fn tick(
     mut generators: ResMut<Generators>,
     mut raids: ResMut<GeneratorRaids>,
     mut rounds: MessageReader<crate::rounds::RoundStarted>,
-    mut attackers: Query<(Entity, &Vitality, &Zombie, &mut GeneratorAttacker)>,
+    mut attackers: Query<(
+        Entity,
+        &Vitality,
+        &Zombie,
+        &mut GeneratorAttacker,
+        Option<&EnemyGoal>,
+    )>,
     actors: Query<&Vitality, (With<Zombie>, Without<crate::enemies::ActorCorpse>)>,
 ) {
     let dt = time.delta_secs();
@@ -84,13 +87,14 @@ pub fn tick(
         && generators.active_count() >= 4
         && !generators.busy()
     {
-        let choices: Vec<_> = generators
-            .sites
-            .iter()
-            .filter(|(_, s)| s.state == GeneratorState::Active)
-            .map(|(id, _)| id.clone())
-            .collect();
-        raids.target = Some(choices[session.random() as usize % choices.len()].clone());
+        raids.target = session
+            .choose(
+                generators
+                    .sites
+                    .iter()
+                    .filter_map(|(id, site)| (site.state == GeneratorState::Active).then_some(id)),
+            )
+            .cloned();
         raids.attacked = false;
         raids.under_attack = false;
         raids.spawned = 0;
@@ -106,7 +110,7 @@ pub fn tick(
     }
     let alive = attackers
         .iter()
-        .filter(|(_, v, _, _)| v.state() == LifeState::ActorAlive)
+        .filter(|(_, v, ..)| v.state() == LifeState::ActorAlive)
         .count();
     if raids.spawned == 4 && alive == 0 {
         raids.target = None;
@@ -140,7 +144,7 @@ pub fn tick(
             commands.entity(sound).try_despawn();
         }
         if raids.target.is_none() {
-            for (entity, _, _, _) in &attackers {
+            for (entity, ..) in &attackers {
                 commands.entity(entity).despawn();
             }
             generators.raid_active = false;
@@ -149,43 +153,36 @@ pub fn tick(
     }
     let mut claimed: std::collections::BTreeSet<_> = attackers
         .iter()
-        .filter(|(_, v, _, a)| {
+        .filter(|(_, v, _, a, _)| {
             v.state() == LifeState::ActorAlive && a.target.as_ref() == Some(&target)
         })
-        .map(|(_, _, _, a)| a.slot)
+        .map(|(_, _, _, a, _)| a.slot)
         .collect();
-    let Some(site) = game.content.generators.iter().find(|g| g.id == target) else {
+    let Some(site) = game.content.generator(&target) else {
         return;
     };
-    let Some(enemy) = game
-        .content
-        .enemies
-        .iter()
-        .find(|enemy| enemy.id == site.capture_enemy)
-    else {
+    let Some(enemy) = game.content.enemy(&site.capture_enemy) else {
         return;
     };
-    for (entity, health, zombie, mut attacker) in &mut attackers {
+    for (entity, health, zombie, mut attacker, current_goal) in &mut attackers {
         if health.state() != LifeState::ActorAlive {
             continue;
         }
         if attacker.target.as_ref() != Some(&target) {
-            let candidates = super::attack_slots(site, &claimed);
-            if candidates.is_empty() {
+            let Some(slot) = session.choose(super::guards::attack_slots(site, &claimed)) else {
                 continue;
-            }
-            attacker.slot = candidates[session.random() as usize % candidates.len()];
+            };
+            attacker.slot = slot;
             claimed.insert(attacker.slot);
             attacker.target = Some(target.clone());
             attacker.attacking = false;
         }
         let point = &site.attack_points[attacker.slot];
         let body_center = crate::enemies::body_center(enemy, zombie.crawler());
-        commands.entity(entity).insert(EnemyGoal {
-            position: Vec3::from_array(point.position) + body_center,
-            face: Vec3::from_array(point.face) + body_center,
-            radius: 0.762,
-        });
+        let goal = point.goal(body_center);
+        if current_goal != Some(&goal) {
+            commands.entity(entity).insert(goal);
+        }
     }
     raids.spawn_clock -= dt;
     if raids.spawned >= 4
@@ -195,47 +192,15 @@ pub fn tick(
         return;
     }
     raids.spawn_clock = 0.5;
-    let Some(index) = generators.emergence_index(&target, site.emergence.len(), &mut session)
-    else {
-        return;
-    };
-    let spot = &site.emergence[index];
-    let position = Vec3::from_array(spot.position) + crate::enemies::body_center(enemy, false);
-    let shape = crate::enemies::body_shape(enemy, false);
-    let rotation = Quat::from_rotation_y(spot.yaw);
-    let health = game.rounds.health(session.round);
-    let Ok(health) = Vitality::ordinary_actor(health, health) else {
-        return;
-    };
-    let zombie = Zombie::new(position, enemy.id.clone(), Gait::Sprint);
-    let zombie = if let Some(rise) = enemy
-        .traversals
-        .get("rise")
-        .and_then(|profiles| profiles.first())
-    {
-        zombie.dug_rising(rise, rotation)
-    } else {
-        zombie
-    };
-    let mut actor = commands.spawn((
-        SessionEntity,
-        zombie,
-        shape,
-        health,
-        PopulationKind::GeneratorDefender,
-        GeneratorAttacker {
-            slot: usize::MAX,
-            target: None,
-            attacking: false,
-        },
-        Transform::from_translation(position).with_rotation(rotation),
-        Visibility::Inherited,
-        Name::new("Generator attacker"),
-    ));
-    if enemy.traversals.contains_key("rise") {
-        actor.insert(avian3d::prelude::ColliderDisabled);
+    if generators.spawn_guard(
+        &mut commands,
+        &game,
+        &mut session,
+        site,
+        super::guards::Role::Raider,
+    ) {
+        raids.spawned += 1;
     }
-    raids.spawned += 1;
 }
 pub fn deaths(
     mut commands: Commands,

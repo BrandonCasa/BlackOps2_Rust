@@ -26,20 +26,12 @@ fn unpack_direction(packed: u32) -> vec3<f32> {
         * bitcast<vec3<f32>>(vec3<u32>(0x3b004020u, 0x36004020u, 0x31004020u));
 }
 
-fn round_even(value: vec3<f32>) -> vec3<i32> {
-    // CVTPS2DQ rounds ties to even.
-    let lower = floor(value);
-    let fraction = value - lower;
-    let increment = (fraction > vec3<f32>(0.5))
-        | ((fraction == vec3<f32>(0.5)) & ((vec3<i32>(lower) & vec3<i32>(1)) != vec3<i32>(0)));
-    return vec3<i32>(lower) + select(vec3<i32>(0), vec3<i32>(1), increment);
-}
-
 fn pack_direction(direction: vec3<f32>) -> u32 {
-    // Rounding before shifting changes the packed Y and Z lanes.
+    // WGSL round uses ties to even like CVTPS2DQ. Scale into the packed
+    // lanes first since rounding before shifting changes Y and Z.
     let scaled = clamp(direction, vec3<f32>(-1.0), vec3<f32>(1.0))
         * vec3<f32>(511.0, 523264.0, 535822336.0);
-    let packed = bitcast<vec3<u32>>(round_even(scaled))
+    let packed = bitcast<vec3<u32>>(vec3<i32>(round(scaled)))
         & vec3<u32>(0x3ffu, 0xffc00u, 0x3ff00000u);
     return packed.x | packed.y | packed.z;
 }

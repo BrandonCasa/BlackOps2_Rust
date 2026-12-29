@@ -89,15 +89,11 @@ struct PackVisual {
 fn pack_model<'a>(game: &'a GameDefinition, weapon: &WeaponId) -> &'a String {
     let pickup = game
         .content
-        .weapons
-        .iter()
-        .find(|w| w.id == *weapon)
+        .weapon(weapon)
         .and_then(|w| w.pickup.as_ref())
         .expect("Pack-a-Punch weapon pickup");
     game.content
-        .presentations
-        .iter()
-        .find(|p| p.id == *pickup)
+        .presentation(pickup)
         .and_then(|p| p.scene.as_ref())
         .expect("Pack-a-Punch weapon model")
 }
@@ -240,7 +236,7 @@ fn present_pack(
         return;
     }
     let scene = source.0.path().expect("Pack-a-Punch scene");
-    let paths = &game.scene_animations[scene.path().to_str().expect("Pack-a-Punch scene path")];
+    let paths = &game.scene_models[scene.path().to_str().expect("Pack-a-Punch scene path")].clips;
     while visual.assembled != count {
         let (part, action, next) = if count > visual.assembled {
             (visual.assembled, "packapunch", visual.assembled + 1)
@@ -392,7 +388,8 @@ pub(crate) fn present_boxes(
             (_, BoxPose::Leaving) => "o_zombie_magic_box_leave",
         };
         let scene = source.0.path().expect("Mystery Box scene");
-        let paths = &game.scene_animations[scene.path().to_str().expect("Mystery Box scene path")];
+        let paths =
+            &game.scene_models[scene.path().to_str().expect("Mystery Box scene path")].clips;
         let path = paths[name]
             .as_deref()
             .expect("Mystery Box source animation");
@@ -514,7 +511,6 @@ pub struct Stations {
     pub uses: u32,
     pub purchases: u32,
     pub collections: u32,
-    pub refunds: u32,
     sites: usize,
     boxes: Vec<BoxPhase>,
     free_boxes: Vec<usize>,
@@ -532,7 +528,6 @@ impl Default for Stations {
             uses: 0,
             purchases: 0,
             collections: 0,
-            refunds: 0,
             sites: BOX_POSITIONS.len(),
             boxes: vec![BoxPhase::Idle; BOX_POSITIONS.len()],
             free_boxes: Vec::new(),
@@ -795,12 +790,11 @@ fn box_runes(
     generators: Res<crate::generators::Generators>,
     mut boxes: Query<(&BoxRunes, &mut crate::presentation::cues::CueParameters)>,
 ) {
-    for (site, mut inputs) in &mut boxes {
+    for (site, inputs) in &mut boxes {
         let value = if generators.powered(&site.0) { 1. } else { 0. };
-        if inputs.script_available & 1 == 0 || inputs.script_vectors[0][1] != value {
-            inputs.script_vectors[0][1] = value;
-            inputs.script_available |= 1;
-        }
+        inputs
+            .map_unchanged(|cue| &mut cue.vectors[0].y)
+            .set_if_neq(value);
     }
 }
 
@@ -827,8 +821,8 @@ fn mystery_box_runes_follow_only_their_generator_and_reset_on_power_loss() {
         app.update();
         [a, b].map(|entity| {
             let inputs = app.world().get::<CueParameters>(entity).unwrap();
-            assert_eq!(inputs.script_available, 1);
-            inputs.script_vectors[0]
+            assert_eq!(inputs.vectors[1..], [Vec4::ZERO; 3]);
+            inputs.vectors[0].to_array()
         })
     };
     assert_eq!(tick(&mut app, GeneratorState::Capturing), [[0.; 4]; 2]);
@@ -868,10 +862,7 @@ fn tick(
                         refund,
                     }
                 } else if teddy {
-                    if refund > 0 {
-                        session.points = session.points.saturating_add(refund);
-                        stations.refunds += 1;
-                    }
+                    session.points = session.points.saturating_add(refund);
                     BoxPhase::Relocating {
                         remaining: box_bear::RELOCATION,
                     }
@@ -950,14 +941,7 @@ fn tick(
 
 #[test]
 fn alternate_fire_keeps_the_parent_weapon_out_of_the_box() {
-    #[derive(serde::Deserialize)]
-    struct Catalog {
-        weapons: Vec<crate::origins::WeaponDefinition>,
-    }
-    let root = std::path::Path::new("gameplay/origins");
-    let mut game: GameDefinition = crate::origins::read(&root.join("game.json"));
-    let Catalog { weapons } = crate::origins::read(&root.join("weapons.json"));
-    game.content.weapons = weapons;
+    let game = crate::test_support::armed_game();
     let candidates = |inv: &WeaponInventory| box_candidates(&game, inv, &default(), 1, false);
     for (name, attachment) in [("type95", "gl"), ("qcw05", "sf")] {
         let mut inventory = WeaponInventory::default();
@@ -1119,12 +1103,6 @@ fn box_holds_the_prize_and_closes_before_another_purchase() {
     assert_eq!(world.resource::<Stations>().uses, 1);
 }
 
-fn can_take(action: WeaponAction) -> bool {
-    matches!(
-        action,
-        WeaponAction::Ready | WeaponAction::Reloading { .. } | WeaponAction::ShellReload { .. }
-    )
-}
 fn select_interaction(
     game: Res<GameDefinition>,
     search: Res<crate::interactions::InteractionSearch>,
@@ -1215,7 +1193,7 @@ pub(crate) fn interact(
         || drinking
         || reserved.contains(player_entity);
     let busy = inventory.action != WeaponAction::Ready || offhand_busy;
-    let take_busy = !can_take(inventory.action) || offhand_busy;
+    let take_busy = !inventory.action.ready_or_reloading() || offhand_busy;
     let pressed = input.use_held && !stations.latched;
     if pressed {
         stations.latched = true;
@@ -1297,7 +1275,7 @@ pub(crate) fn interact(
                     normal,
                     ..
                 } => {
-                    let Some(d) = definition.content.weapons.iter().find(|d| d.id == weapon) else {
+                    let Some(d) = definition.content.weapon(&weapon) else {
                         return;
                     };
                     focus.prompt = format!("Press {key} to take {}", d.name);
@@ -1408,9 +1386,7 @@ pub(crate) fn interact(
                         inventory.cancel_action();
                         let seconds = definition
                             .content
-                            .weapons
-                            .iter()
-                            .find(|d| d.id.0 == "weapon.zombie_knuckle_crack")
+                            .weapon_named("weapon.zombie_knuckle_crack")
                             .map_or(2.1, |d| d.mechanics.equip_seconds);
                         commands.entity(player_entity).insert(
                             crate::actions::HandReservation::timed(
@@ -1418,15 +1394,11 @@ pub(crate) fn interact(
                                 seconds,
                             ),
                         );
-                        if inventory.active().is_none() {
-                            if let Some(fists) = definition
-                                .content
-                                .weapons
-                                .iter()
-                                .find(|d| d.id.0 == "weapon.zombie_fists_zm")
-                            {
-                                let _ = inventory.grant(fists);
-                            }
+                        if inventory.active().is_none()
+                            && let Some(fists) =
+                                definition.content.weapon_named("weapon.zombie_fists_zm")
+                        {
+                            let _ = inventory.grant(fists);
                         }
                         crate::audio::emit(
                             &mut commands,
@@ -1451,7 +1423,7 @@ pub(crate) fn interact(
                 weapon,
                 remaining,
             } => {
-                let Some(d) = definition.content.weapons.iter().find(|d| d.id == weapon) else {
+                let Some(d) = definition.content.weapon(&weapon) else {
                     return;
                 };
                 focus.prompt = format!("Press {key} to collect {} [{remaining:.0}s]", d.name);

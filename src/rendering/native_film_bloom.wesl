@@ -10,44 +10,75 @@ struct BloomConstants {
 @group(0) @binding(3) var low_image: texture_2d<f32>;
 struct Input { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> }
 
-// D3D saturate maps NaN to zero.
-fn source_saturate(value: vec4<f32>) -> vec4<f32> {
-    return select(clamp(value, vec4<f32>(0.0), vec4<f32>(1.0)), vec4<f32>(0.0), value != value);
+// Integrate radiance over the source pixels covered by a bloom texel.
+// Fixed offsets can skip an entire thin light as it moves across the frame.
+fn scene_light(input: Input) -> vec3<f32> {
+    let source = textureDimensions(source_image);
+    let output = vec2u(round(1.0 / fwidth(input.uv)));
+    let cell = vec2u(input.position.xy);
+    let first = (cell * source + output / 2u) / output;
+    let last = ((cell + 1u) * source + output / 2u) / output;
+
+    // Up to 6x6 groups of four texels cover a 4K frame. Spread them over larger footprints.
+    let span = vec2f(max(last - first, vec2u(1u)));
+    let size = min(span, vec2f(12.0));
+    let origin = vec2f(first) * controls.step.xy;
+    let stride = controls.step.xy * (span / size);
+    var energy = vec3f(0.0);
+    for (var y = 1.0; y <= size.y; y += 2.0) {
+        for (var x = 1.0; x <= size.x; x += 2.0) {
+            let uv = fma(vec2f(x, y), stride, origin);
+            let r = textureGather(0, source_image, linear_clamp, uv);
+            let g = textureGather(1, source_image, linear_clamp, uv);
+            let b = textureGather(2, source_image, linear_clamp, uv);
+            // Discard the extra column or row on odd footprints in WGSL gather order.
+            let valid = select(vec2f(0.0), vec2f(1.0), vec2f(x, y) < size);
+            let mask = vec4f(valid.y, valid.x * valid.y, valid.x, 1.0);
+            energy += vec3f(dot(r * r, mask), dot(g * g, mask), dot(b * b, mask));
+        }
+    }
+    return energy * (4.0 / (size.x * size.y));
 }
-fn four_taps(uv: vec2<f32>, offset: vec2<f32>) -> vec4<f32> {
+
+@fragment fn downsample(input: Input) -> @location(0) vec4<f32> {
+    let linear = scene_light(input);
+    let y = dot(linear, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let t = controls.thresholds;
+    // A zero-width knee is a hard threshold. Avoid 0/0 on black frames.
+    let width = max(t.zw - t.xy, vec2<f32>(1e-6));
+    let ramp = smoothstep(vec2<f32>(0.0), width, vec2<f32>(y) - t.xy);
+    let mapped = saturate(fma(vec4<f32>(linear, y) * ramp.xxxy, controls.input_scale, controls.input_bias));
+    return fma(pow(mapped, controls.gamma), controls.output_scale, controls.output_bias);
+}
+
+@fragment fn convolution(input: Input) -> @location(0) vec4<f32> {
+    let uv = input.uv;
+    let offset = controls.step.xy * 0.75;
     let a = textureSample(source_image, linear_clamp, uv - offset);
     let b = textureSample(source_image, linear_clamp, uv + vec2<f32>(offset.x, -offset.y));
     let c = textureSample(source_image, linear_clamp, uv + vec2<f32>(-offset.x, offset.y));
     let d = textureSample(source_image, linear_clamp, uv + offset);
-    return ((a + b) + c) + d;
+    return (a + b + c + d) * 0.25;
 }
-@fragment fn downsample(input: Input) -> @location(0) vec4<f32> {
-    let encoded = four_taps(input.uv, controls.step.xy).rgb * 0.25;
-    let linear = (encoded * encoded) * 4.0;
-    let y = dot(linear, vec3<f32>(0.21258544921875, 0.7151947021484375, 0.0722198486328125));
-    let t = controls.thresholds;
-    let reciprocal = vec4<f32>(1.0) / (t.zzzw - t.xxxy);
-    let ramp = source_saturate((vec4<f32>(y) - t.xxxy) * reciprocal);
-    let eased = (ramp * ramp) * fma(ramp.zzzw, vec4<f32>(-2.0), vec4<f32>(3.0));
-    let mapped = source_saturate(fma(vec4<f32>(linear, y) * eased, controls.input_scale, controls.input_bias));
-    return fma(exp2(log2(mapped) * controls.gamma), controls.output_scale, controls.output_bias);
+
+// Nine-tap binomial kernel folded into five bilinear reads. Both axes
+// are centered on the output pixel, with weights summing to one.
+fn blur(uv: vec2<f32>, axis: vec2<f32>) -> vec4<f32> {
+    let inner = axis * (112.0 / 84.0);
+    let outer = axis * (28.0 / 9.0);
+    let center = textureSample(source_image, linear_clamp, uv);
+    let near = textureSample(source_image, linear_clamp, uv - inner)
+             + textureSample(source_image, linear_clamp, uv + inner);
+    let far = textureSample(source_image, linear_clamp, uv - outer)
+            + textureSample(source_image, linear_clamp, uv + outer);
+    return (center * 70.0 + near * 84.0 + far * 9.0) / 256.0;
 }
-@fragment fn convolution(input: Input) -> @location(0) vec4<f32> {
-    return four_taps(input.uv, controls.step.xy * 0.75) * 0.25;
-}
-fn blur(uv: vec2<f32>, axis: vec2<f32>, perpendicular: vec2<f32>) -> vec4<f32> {
-    let center = uv + perpendicular * 0.5;
-    var result = textureSample(source_image, linear_clamp, center + axis * -2.299999952316284) * 0.234375;
-    result = fma(textureSample(source_image, linear_clamp, center + axis * -4.099999904632568), vec4<f32>(0.01953125), result);
-    result = fma(textureSample(source_image, linear_clamp, center + axis * -0.5), vec4<f32>(0.4921875), result);
-    result = fma(textureSample(source_image, linear_clamp, center + axis * 1.2999999523162842), vec4<f32>(0.234375), result);
-    return fma(textureSample(source_image, linear_clamp, center + axis * 3.0999999046325684), vec4<f32>(0.01953125), result);
-}
+
 @fragment fn blur_y(input: Input) -> @location(0) vec4<f32> {
-    return blur(input.uv, vec2<f32>(0.0, controls.step.y), vec2<f32>(controls.step.x, 0.0));
+    return blur(input.uv, vec2<f32>(0.0, controls.step.y));
 }
 @fragment fn blur_x(input: Input) -> @location(0) vec4<f32> {
-    return blur(input.uv, vec2<f32>(controls.step.x, 0.0), vec2<f32>(0.0, controls.step.y));
+    return blur(input.uv, vec2<f32>(controls.step.x, 0.0));
 }
 @fragment fn combine(input: Input) -> @location(0) vec4<f32> {
     let low = textureSample(low_image, linear_clamp, input.uv);

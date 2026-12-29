@@ -93,19 +93,8 @@ fn arm(mine: &mut EntityCommands, profile: &MineDefinition, unsafe_plant: bool) 
 pub struct MineEvidence {
     pub placed: u32,
     pub unsafe_plants: u32,
-    pub triggered: u32,
     pub detonated: u32,
     pub blocked: u32,
-    pub replenished: u32,
-    pub peak_owned: usize,
-    pub events: Vec<serde_json::Value>,
-}
-impl MineEvidence {
-    fn record(&mut self, event: serde_json::Value) {
-        if self.events.len() < 128 {
-            self.events.push(event)
-        }
-    }
 }
 pub fn install(app: &mut App) {
     app.init_resource::<MineEvidence>()
@@ -132,7 +121,6 @@ fn replenish(
     mut started: MessageReader<crate::rounds::RoundStarted>,
     definition: Res<GameDefinition>,
     mut players: Query<&mut MineInventory>,
-    mut evidence: ResMut<MineEvidence>,
 ) {
     for event in started.read() {
         if event.session != *session {
@@ -142,12 +130,10 @@ fn replenish(
             if let Some(profile) = inventory
                 .definition
                 .as_ref()
-                .and_then(|id| definition.content.weapons.iter().find(|w| w.id == *id))
+                .and_then(|id| definition.content.weapon(id))
                 .and_then(|w| w.mine.as_ref())
             {
                 inventory.count = profile.stock;
-                evidence.replenished += 1;
-                evidence.record(serde_json::json!({"event":"replenish","round":event.round,"stock":inventory.count}));
             }
         }
     }
@@ -221,13 +207,7 @@ fn place(
         let Some(id) = inventory.definition.clone() else {
             continue;
         };
-        let Some(profile) = definition
-            .content
-            .weapons
-            .iter()
-            .find(|w| w.id == id)
-            .and_then(|w| w.mine.as_ref())
-        else {
+        let Some(profile) = definition.content.weapon(&id).and_then(|w| w.mine.as_ref()) else {
             continue;
         };
         if vitality.state() != LifeState::Standing || drinking || locks.active() {
@@ -259,12 +239,7 @@ fn place(
                             .get(owner)
                             .is_ok_and(|shape| lava.touching(pose, shape))
                 });
-            let Some(scene) = definition
-                .content
-                .presentations
-                .iter()
-                .find(|p| p.id == profile.presentation)
-            else {
+            let Some(scene) = definition.content.presentation(&profile.presentation) else {
                 continue;
             };
             let entity = commands
@@ -294,8 +269,6 @@ fn place(
             inventory.remaining = profile.recovery_seconds;
             evidence.placed += 1;
             evidence.unsafe_plants += u32::from(unsafe_plant);
-            evidence.peak_owned = evidence.peak_owned.max(owned + usize::from(!unsafe_plant));
-            evidence.record(serde_json::json!({"event":"place","position":position.to_array(),"owned":owned,"unsafe":unsafe_plant,"stock":inventory.count}));
         } else if pressed
             && inventory.count > 0
             && !grenades.busy()
@@ -338,7 +311,6 @@ fn tick_fuses(
             source: None,
         });
         evidence.detonated += 1;
-        evidence.record(serde_json::json!({"event":"detonate","unsafe":mine.unsafe_plant}));
         commands.entity(entity).despawn();
     }
 }
@@ -351,7 +323,6 @@ fn detect(
         (Entity, &Vitality, &Transform, &Collider),
         (With<crate::enemies::Zombie>, Without<ColliderDisabled>),
     >,
-    mut evidence: ResMut<MineEvidence>,
 ) {
     for (entity, mine, pose, sensor) in &mines {
         let profile = &mine.profile;
@@ -399,8 +370,6 @@ fn detect(
                 .entity(entity)
                 .remove::<MineSensor>()
                 .insert(MineFuse(profile.alert_seconds));
-            evidence.triggered += 1;
-            evidence.record(serde_json::json!({"event":"trigger","target":target.to_bits(),"delay":profile.alert_seconds,"distance":delta.length()}));
             break;
         }
     }
@@ -431,16 +400,9 @@ mod tests {
 
     #[test]
     fn claymores_ignore_friendly_actors_and_inactive_zombie_colliders() {
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            bevy::mesh::MeshPlugin,
-            PhysicsPlugins::new(PostUpdate),
-        ))
-        .init_resource::<MineEvidence>()
-        .add_systems(Update, detect);
+        let mut app = crate::test_support::physics_app();
+        app.init_resource::<MineEvidence>()
+            .add_systems(Update, detect);
         app.finish();
         let mine = app
             .world_mut()
@@ -503,14 +465,7 @@ mod tests {
     fn a_clear_landing_point_behind_a_wall_is_not_reachable() {
         use bevy::ecs::system::RunSystemOnce;
 
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            bevy::mesh::MeshPlugin,
-            PhysicsPlugins::new(PostUpdate),
-        ));
+        let mut app = crate::test_support::physics_app();
         app.finish();
         app.world_mut().spawn((
             RigidBody::Static,
@@ -577,51 +532,26 @@ mod tests {
             crafting::BuildableInventory,
             equipment::{EquipmentEvidence, GrenadeInventory, throw_input},
         };
-        #[derive(serde::Deserialize)]
-        struct Catalog {
-            weapons: Vec<crate::origins::WeaponDefinition>,
-        }
-        let root = std::path::Path::new("gameplay/origins");
-        let mut game: GameDefinition = crate::origins::read(&root.join("game.json"));
-        let Catalog { weapons } = crate::origins::read(&root.join("weapons.json"));
-        let frag = weapons
-            .iter()
-            .find(|w| w.id.0 == "weapon.frag_grenade_zm")
-            .unwrap();
+        let game = crate::test_support::armed_game();
+        let weapons = crate::test_support::weapons();
+        let frag = crate::test_support::weapon("weapon.frag_grenade_zm");
         let grenades = GrenadeInventory::new(frag.id.clone(), frag.throwable.as_ref().unwrap());
         let mut mines = MineInventory::default();
         mines
             .receive(weapons.iter().find(|w| w.mine.is_some()).unwrap())
             .unwrap();
-        game.content.weapons = weapons;
-        let mut app = App::new();
-        app.add_plugins((
-            MinimalPlugins,
-            TransformPlugin,
-            AssetPlugin::default(),
-            bevy::mesh::MeshPlugin,
-            PhysicsPlugins::new(PostUpdate),
-        ))
-        .init_resource::<GameInput>()
-        .insert_resource(game)
-        .init_resource::<MineEvidence>()
-        .init_resource::<EquipmentEvidence>()
-        .init_resource::<crate::damage::DamageQueue>()
-        .add_systems(Update, (throw_input, place).chain());
+        let mut app = crate::test_support::physics_app();
+        app.init_resource::<GameInput>()
+            .insert_resource(game)
+            .init_resource::<MineEvidence>()
+            .init_resource::<EquipmentEvidence>()
+            .init_resource::<crate::damage::DamageQueue>()
+            .add_systems(Update, (throw_input, place).chain());
         app.finish();
         let player = app
             .world_mut()
             .spawn((
-                Player {
-                    yaw: 0.,
-                    pitch: 0.,
-                    velocity: Vec3::ZERO,
-                    height: 1.8,
-                    grounded: true,
-                    crouched: false,
-                    prone: false,
-                    eye_height: 1.6,
-                },
+                crate::test_support::standing_player(1.8, 1.6),
                 Transform::default(),
                 Vitality::human(
                     100,

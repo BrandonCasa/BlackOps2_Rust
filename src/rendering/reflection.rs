@@ -13,55 +13,57 @@ pub(crate) struct ReflectionWorld {
 }
 
 impl ReflectionWorld {
-    pub(crate) fn validate(&self) {
-        assert!(!self.probes.is_empty() && self.probes.len() <= 256);
-        assert!(!self.reflection_nodes.is_empty());
-        assert!(
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        require_export!(
+            (1..=256).contains(&self.probes.len()),
+            "Invalid reflection probe count"
+        );
+        require_export!(
             self.reflection_planes
                 .iter()
                 .flatten()
                 .all(|x| x.is_finite())
+                && self
+                    .reflection_cells
+                    .iter()
+                    .flatten()
+                    .all(|&i| usize::from(i) < self.probes.len()),
+            "Invalid reflection plane or cell"
         );
-        assert!(
-            self.reflection_cells
-                .iter()
-                .flatten()
-                .all(|&i| usize::from(i) < self.probes.len())
-        );
-        for probe in &self.probes {
-            assert!(
+        for (index, probe) in self.probes.iter().enumerate() {
+            require_export!(
                 probe
                     .origin
                     .iter()
                     .chain(&probe.lighting_sh)
-                    .all(|x| x.is_finite())
-            );
-            assert!(
-                probe
-                    .probe_volumes
-                    .iter()
-                    .flatten()
-                    .flatten()
-                    .all(|x| x.is_finite())
+                    .chain(probe.probe_volumes.iter().flatten().flatten())
+                    .all(|x| x.is_finite()),
+                "Invalid reflection probe {index}"
             );
         }
         let mut pending = vec![0];
         let mut visited = vec![false; self.reflection_nodes.len()];
         while let Some(at) = pending.pop() {
-            assert!(at < visited.len(), "Original reflection BSP child range");
-            if visited[at] {
+            let node = visited.get_mut(at).ok_or("Reflection BSP child range")?;
+            if std::mem::replace(node, true) {
                 continue;
             }
-            visited[at] = true;
             let code = usize::from(self.reflection_nodes[at]);
             if code > self.reflection_cells.len() {
-                assert!(code - self.reflection_cells.len() - 1 < self.reflection_planes.len());
-                let skip = usize::from(self.reflection_nodes[at + 1]);
-                assert!(skip >= 2, "Original reflection BSP must advance");
+                require_export!(
+                    code - self.reflection_cells.len() <= self.reflection_planes.len(),
+                    "Invalid reflection plane index"
+                );
+                let &skip = self
+                    .reflection_nodes
+                    .get(at + 1)
+                    .ok_or("Truncated reflection BSP node")?;
+                require_export!(skip >= 2, "Original reflection BSP must advance");
                 pending.push(at + 2);
-                pending.push(at + skip);
+                pending.push(at + usize::from(skip));
             }
         }
+        Ok(())
     }
 
     pub(crate) fn cell_count(&self) -> usize {

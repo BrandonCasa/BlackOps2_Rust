@@ -1,4 +1,11 @@
+mod bindings;
+mod family;
+use family::NativeModelFamily;
+mod layout;
+use super::uniform_group::{Bindings, Group};
+
 use super::animated_models::{AnimatedModel, DynamicLightingOrigin};
+use super::material::MaterialTexture;
 use super::native_effect::{
     ExtractedEffectView, NativeFxFrame, PreparedEffectView, effect_scene_layout,
 };
@@ -16,7 +23,7 @@ use super::{
 };
 use bevy::render::uniform::DynamicUniformIndex;
 use bevy::{
-    asset::{RenderAssetUsages, embedded_asset, load_embedded_asset},
+    asset::RenderAssetUsages,
     camera::visibility::{self, RenderLayers, VisibilityClass},
     core_pipeline::core_3d::Opaque3d,
     diagnostic::FrameCount,
@@ -28,7 +35,7 @@ use bevy::{
         },
     },
     mesh::VertexBufferLayout,
-    platform::collections::HashMap,
+    platform::collections::{HashMap, hash_map::Entry},
     prelude::*,
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
@@ -41,12 +48,12 @@ use bevy::{
             SetItemPipeline, TrackedRenderPass, ViewBinnedRenderPhases,
         },
         render_resource::{
-            binding_types::{sampler, texture_2d, texture_3d, texture_cube, uniform_buffer},
+            binding_types::{sampler, texture_2d, texture_3d, uniform_buffer},
             *,
         },
         renderer::{RenderDevice, RenderQueue},
         sync_component::{SyncComponent, SyncComponentPlugin},
-        sync_world::{MainEntity, RenderEntity},
+        sync_world::{MainEntity, MainEntityHashMap, RenderEntity},
         texture::GpuImage,
         view::{ExtractedView, RenderVisibleEntities, RetainedViewEntity, ViewTarget},
     },
@@ -64,40 +71,22 @@ pub(crate) enum GeometricProgram {
 
 #[derive(Clone)]
 pub(crate) struct NativeModelTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-    pub reflection_probe: Handle<Image>,
-    pub reflection_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub normal_map: MaterialTexture,
+    pub reflection_probe: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub(crate) struct NativeModelDiffuseTextures {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-}
-
-#[derive(Clone)]
-pub(crate) struct NativeModelColorTexture {
-    pub color_map: Handle<Image>,
-    pub color_sampler: SamplerDescriptor<'static>,
+    pub color_map: MaterialTexture,
+    pub normal_map: MaterialTexture,
 }
 
 #[derive(Clone)]
 pub(crate) struct NativeModelThreeLayerTextures {
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-    pub layer1_map: Handle<Image>,
-    pub layer1_sampler: SamplerDescriptor<'static>,
-    pub layer2_map: Handle<Image>,
-    pub layer2_sampler: SamplerDescriptor<'static>,
-    pub layer3_map: Handle<Image>,
-    pub layer3_sampler: SamplerDescriptor<'static>,
-    pub reflection_probe: Handle<Image>,
-    pub reflection_sampler: SamplerDescriptor<'static>,
+    pub normal_map: MaterialTexture,
+    pub layers: [MaterialTexture; 3],
+    pub reflection_probe: MaterialTexture,
 }
 
 #[derive(Clone, Copy, ShaderType)]
@@ -109,9 +98,8 @@ pub(crate) struct NativeModelTileConstants {
 
 #[derive(Clone)]
 pub(crate) struct NativeModelTileSpecular {
-    pub layers: [(Handle<Image>, SamplerDescriptor<'static>); 2],
-    pub probe: Handle<Image>,
-    pub probe_sampler: SamplerDescriptor<'static>,
+    pub layers: [MaterialTexture; 2],
+    pub probe: MaterialTexture,
 }
 
 #[derive(Clone, Copy, ShaderType)]
@@ -255,25 +243,17 @@ pub(crate) enum NativeModelUnlitProgram {
 
 #[derive(Clone)]
 pub(crate) struct NativeWeaponDetail {
-    pub map: Handle<Image>,
-    pub sampler: SamplerDescriptor<'static>,
+    pub map: MaterialTexture,
     pub parameters: Vec4,
     pub hero_lighting: bool,
 }
 
 #[derive(Clone)]
 pub(crate) struct NativeModelFlagDetail {
-    pub normal_map: Handle<Image>,
-    pub normal_sampler: SamplerDescriptor<'static>,
-    pub detail_map: Handle<Image>,
-    pub detail_sampler: SamplerDescriptor<'static>,
+    pub normal_map: MaterialTexture,
+    pub detail_map: MaterialTexture,
     pub scale: Vec4,
 }
-#[derive(ShaderType)]
-struct NativeModelFlagParams {
-    params: Vec4,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum NativeReticleProgram {
     Dynamic,
@@ -322,40 +302,23 @@ pub(crate) enum NativeEffectModelProgram {
     OrbScroll,
 }
 impl NativeEffectModelProgram {
-    const ALL: [Self; 15] = [
-        Self::DistortOpaque,
-        Self::DistortAlpha,
-        Self::ScrollingFeather,
-        Self::ScrollingFalloff,
-        Self::ElectricDisc,
-        Self::LightSphere,
-        Self::Portal,
-        Self::SkyPillar,
-        Self::ElectricSphere,
-        Self::ElectricSphereAlpha,
-        Self::IceBlizzard,
-        Self::IceStatic,
-        Self::Tendril,
-        Self::WaterReveal,
-        Self::OrbScroll,
-    ];
-    fn texture_count(self) -> usize {
+    fn entry_points(self) -> (&'static str, &'static str) {
         match self {
-            Self::DistortOpaque => 1,
-            Self::DistortAlpha => 2,
-            Self::ScrollingFeather => 1,
-            Self::ScrollingFalloff => 1,
-            Self::ElectricDisc => 7,
-            Self::LightSphere => 0,
-            Self::Portal => 6,
-            Self::SkyPillar => 4,
-            Self::ElectricSphere => 3,
-            Self::ElectricSphereAlpha => 3,
-            Self::IceBlizzard => 4,
-            Self::IceStatic => 3,
-            Self::Tendril => 3,
-            Self::WaterReveal => 6,
-            Self::OrbScroll => 2,
+            Self::DistortOpaque => ("vertex_unlit", "distort_opaque"),
+            Self::DistortAlpha => ("vertex_unlit", "distort_alpha"),
+            Self::ScrollingFeather => ("vertex_unlit", "scrolling_feather"),
+            Self::ScrollingFalloff => ("vertex_unlit", "scrolling_falloff"),
+            Self::ElectricDisc => ("vertex_unlit", "electric_disc"),
+            Self::LightSphere => ("vertex_sphere", "light_sphere"),
+            Self::Portal => ("vertex_portal", "portal"),
+            Self::SkyPillar => ("vertex_unlit", "sky_pillar"),
+            Self::ElectricSphere => ("vertex", "electric_sphere"),
+            Self::ElectricSphereAlpha => ("vertex", "electric_sphere_alpha"),
+            Self::IceBlizzard => ("vertex", "ice_blizzard"),
+            Self::IceStatic => ("vertex", "ice_static"),
+            Self::Tendril => ("vertex_unlit", "tendril"),
+            Self::WaterReveal => ("vertex", "water_reveal"),
+            Self::OrbScroll => ("vertex", "orb_scroll"),
         }
     }
     pub(crate) fn probe(self) -> bool {
@@ -382,17 +345,6 @@ impl NativeEffectModelProgram {
                 | Self::IceBlizzard
         )
     }
-    fn atlas_owner(self) -> bool {
-        matches!(
-            self,
-            Self::ElectricSphere
-                | Self::ElectricSphereAlpha
-                | Self::IceBlizzard
-                | Self::IceStatic
-                | Self::WaterReveal
-                | Self::OrbScroll
-        )
-    }
     fn atlas_texture(self) -> bool {
         matches!(self, Self::WaterReveal)
     }
@@ -409,53 +361,53 @@ pub(crate) struct NativeEffectModelConstants {
 pub(crate) enum NativeModelMaterial {
     Map(Box<super::native_map::MapMaterial>),
     Objective {
-        base: NativeModelColorTexture,
+        base: MaterialTexture,
         constants: NativeSourceCharacterConstants,
     },
-    ProjectedDecal(NativeModelColorTexture),
+    ProjectedDecal(MaterialTexture),
     Cornea {
-        normal: (Handle<Image>, SamplerDescriptor<'static>),
-        mask: (Handle<Image>, SamplerDescriptor<'static>),
+        normal: MaterialTexture,
+        mask: MaterialTexture,
         constants: NativeSourceCharacterConstants,
     },
     Effect {
         program: NativeEffectModelProgram,
-        textures: Vec<(Handle<Image>, SamplerDescriptor<'static>)>,
-        probe: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        textures: Vec<MaterialTexture>,
+        probe: Option<MaterialTexture>,
         constants: NativeEffectModelConstants,
     },
     SourceCharacter {
         program: SourceCharacterProgram,
         base: NativeModelTextures,
-        specular: (Handle<Image>, SamplerDescriptor<'static>),
-        emission: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
-        mask: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
-        reveal: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        specular: MaterialTexture,
+        emission: Option<MaterialTexture>,
+        mask: Option<MaterialTexture>,
+        reveal: Option<MaterialTexture>,
         constants: NativeSourceCharacterConstants,
     },
     SourceLit {
         program: SourceLitProgram,
-        color: NativeModelColorTexture,
-        normal: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
-        specular: (Handle<Image>, SamplerDescriptor<'static>),
-        probe: (Handle<Image>, SamplerDescriptor<'static>),
-        detail: Option<(Handle<Image>, SamplerDescriptor<'static>)>,
+        color: MaterialTexture,
+        normal: Option<MaterialTexture>,
+        specular: MaterialTexture,
+        probe: MaterialTexture,
+        detail: Option<MaterialTexture>,
         occlusion: Vec4,
         detail_parameters: Vec4,
     },
     SmokePillar {
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 6],
+        textures: [MaterialTexture; 6],
         constants: NativeModelSmokeConstants,
     },
     Flag {
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 3],
+        textures: [MaterialTexture; 3],
         detail: Option<NativeModelFlagDetail>,
         occlusion_amount: Vec4,
         params: Vec4,
     },
     Canopy {
         quasi: bool,
-        base: NativeModelColorTexture,
+        base: MaterialTexture,
         constants: NativeModelCanopyConstants,
     },
     RevealDiffuse {
@@ -465,47 +417,42 @@ pub(crate) enum NativeModelMaterial {
     MappedOcclusion {
         detail: Option<NativeWeaponDetail>,
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
-        occlusion_map: Handle<Image>,
-        occlusion_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
+        occlusion_map: MaterialTexture,
     },
     Feather3Layer {
-        layers: [(Handle<Image>, SamplerDescriptor<'static>); 3],
+        layers: [MaterialTexture; 3],
         constants: NativeModelParallaxConstants,
     },
     Unlit3Layer {
-        layers: [(Handle<Image>, SamplerDescriptor<'static>); 3],
-        probe: Handle<Image>,
-        probe_sampler: SamplerDescriptor<'static>,
+        layers: [MaterialTexture; 3],
+        probe: MaterialTexture,
         constants: NativeModelParallaxConstants,
         vertex_lit: bool,
         program: Unlit3LayerProgram,
     },
     FourLayers {
-        layers: [(Handle<Image>, SamplerDescriptor<'static>); 4],
-        probe: Handle<Image>,
-        probe_sampler: SamplerDescriptor<'static>,
+        layers: [MaterialTexture; 4],
+        probe: MaterialTexture,
         constants: NativeModelFourLayerConstants,
         vertex_lit: bool,
         fog: bool,
     },
     DetailDiffuse {
         base: NativeModelDiffuseTextures,
-        detail_map: Handle<Image>,
-        detail_sampler: SamplerDescriptor<'static>,
+        detail_map: MaterialTexture,
         detail_scale: Vec4,
         vertex_lit: bool,
     },
     Unlit {
-        base: NativeModelColorTexture,
+        base: MaterialTexture,
         program: NativeModelUnlitProgram,
         scale_rgb: Vec4,
     },
-    DecalMultiply(NativeModelColorTexture),
-    DecalAdd(NativeModelColorTexture),
+    DecalMultiply(MaterialTexture),
+    DecalAdd(MaterialTexture),
     TileBlend {
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 6],
+        textures: [MaterialTexture; 6],
         specular: Option<NativeModelTileSpecular>,
         constants: NativeModelTileConstants,
         vertex_lit: bool,
@@ -517,15 +464,13 @@ pub(crate) enum NativeModelMaterial {
     BlendedDiffuse(NativeModelDiffuseTextures, bool),
     AlphaDiffuse(NativeModelDiffuseTextures),
     GeometricDiffuse {
-        base: NativeModelColorTexture,
+        base: MaterialTexture,
         program: GeometricProgram,
     },
     GeometricSpecular {
-        base: NativeModelColorTexture,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
-        reflection_probe: Handle<Image>,
-        reflection_sampler: SamplerDescriptor<'static>,
+        base: MaterialTexture,
+        specular_map: MaterialTexture,
+        reflection_probe: MaterialTexture,
         occlusion_amount: Vec4,
         vertex_lit: bool,
         transparent: bool,
@@ -533,45 +478,41 @@ pub(crate) enum NativeModelMaterial {
     NormalSpecular {
         program: NormalSpecularProgram,
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
         occlusion_amount: Vec4,
     },
     AlphaSpecular {
         vertex_lit: bool,
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
         occlusion_amount: Vec4,
     },
     Ui3dReticle {
-        noise: (Handle<Image>, SamplerDescriptor<'static>),
+        noise: MaterialTexture,
         constants: NativeReticleConstants,
     },
     Sonar {
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 2],
+        textures: [MaterialTexture; 2],
         constants: NativeSonarConstants,
     },
     Reticle {
         program: NativeReticleProgram,
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 2],
+        textures: [MaterialTexture; 2],
         constants: NativeReticleConstants,
     },
     OpticLens {
-        textures: [(Handle<Image>, SamplerDescriptor<'static>); 4],
-        probe: Handle<Image>,
-        probe_sampler: SamplerDescriptor<'static>,
+        textures: [MaterialTexture; 4],
+        probe: MaterialTexture,
         controls: Vec4,
     },
     SingleLayer {
-        layer: (Handle<Image>, SamplerDescriptor<'static>),
-        probe: Handle<Image>,
-        probe_sampler: SamplerDescriptor<'static>,
+        layer: MaterialTexture,
+        probe: MaterialTexture,
         constants: NativeModelSingleLayerConstants,
     },
     Staff3Layer {
         textures: NativeModelThreeLayerTextures,
-        off: (Handle<Image>, SamplerDescriptor<'static>),
+        off: MaterialTexture,
         constants: NativeModelParallaxConstants,
         emission_on: Vec4,
     },
@@ -583,8 +524,7 @@ pub(crate) enum NativeModelMaterial {
     Camo3Layer {
         textures: NativeModelThreeLayerTextures,
         constants: NativeModelParallaxConstants,
-        weapon_normal_map: Handle<Image>,
-        weapon_normal_sampler: SamplerDescriptor<'static>,
+        weapon_normal_map: MaterialTexture,
         weapon_param6: Vec4,
         metal: bool,
     },
@@ -592,1109 +532,45 @@ pub(crate) enum NativeModelMaterial {
         program: EmissiveProgram,
         vertex_lit: bool,
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
-        glow_map: Handle<Image>,
-        glow_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
+        glow_map: MaterialTexture,
         constants: NativeModelEmissiveConstants,
     },
     Flicker {
         base: NativeModelTextures,
-        flicker_map: Handle<Image>,
-        flicker_sampler: SamplerDescriptor<'static>,
-        emissive_map: Handle<Image>,
-        emissive_sampler: SamplerDescriptor<'static>,
+        flicker_map: MaterialTexture,
+        emissive_map: MaterialTexture,
         constants: NativeFlickerConstants,
     },
     ClanTag {
         base: NativeModelTextures,
-        detail_map: Handle<Image>,
-        detail_sampler: SamplerDescriptor<'static>,
+        detail_map: MaterialTexture,
         constants: NativeClanTagConstants,
     },
     TransparentPhong {
         player_icon: bool,
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
         controls: Vec4,
     },
     Cloth {
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
     },
     ClothReveal {
         base: NativeModelTextures,
-        specular_map: Handle<Image>,
-        specular_sampler: SamplerDescriptor<'static>,
-        temporal_map: Handle<Image>,
-        temporal_sampler: SamplerDescriptor<'static>,
+        specular_map: MaterialTexture,
+        temporal_map: MaterialTexture,
         constants: NativeClothRevealConstants,
         alpha_test: bool,
     },
-    ZombieEyes(NativeModelColorTexture),
-}
-
-impl NativeModelMaterial {
-    pub(crate) fn images(&self) -> impl Iterator<Item = &Handle<Image>> {
-        self.textures().map(|(_, image, _)| image)
-    }
-
-    fn textures(&self) -> impl Iterator<Item = (u32, &Handle<Image>, &SamplerDescriptor<'static>)> {
-        let bindings = match self {
-            Self::Map(material) => material.bindings(),
-            Self::Objective { base, .. } | Self::ProjectedDecal(base) => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Cornea { normal, mask, .. } => [
-                Some((0, &normal.0, &normal.1)),
-                Some((2, &mask.0, &mask.1)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Effect {
-                textures, probe, ..
-            } => std::array::from_fn(|index| {
-                if index == 8 {
-                    probe.as_ref().map(|(image, sampler)| (28, image, sampler))
-                } else {
-                    textures
-                        .get(index)
-                        .map(|(image, sampler)| (index as u32 * 2, image, sampler))
-                }
-            }),
-            Self::SourceCharacter {
-                base,
-                specular,
-                emission,
-                mask,
-                reveal,
-                ..
-            } => {
-                let mut layers = [emission, mask, reveal]
-                    .into_iter()
-                    .flatten()
-                    .zip([6, 10, 27])
-                    .map(|((image, sampler), index)| (index, image, sampler));
-                [
-                    Some((0, &base.normal_map, &base.normal_sampler)),
-                    Some((2, &base.color_map, &base.color_sampler)),
-                    Some((4, &specular.0, &specular.1)),
-                    layers.next(),
-                    Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                    layers.next(),
-                    layers.next(),
-                    None,
-                    None,
-                ]
-            }
-            Self::SourceLit {
-                color,
-                normal,
-                specular,
-                probe,
-                detail,
-                ..
-            } => [
-                Some((0, &color.color_map, &color.color_sampler)),
-                normal.as_ref().map(|(image, sampler)| (2, image, sampler)),
-                Some((4, &probe.0, &probe.1)),
-                Some((6, &specular.0, &specular.1)),
-                detail.as_ref().map(|(image, sampler)| (10, image, sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::SmokePillar { textures, .. } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((2, &textures[1].0, &textures[1].1)),
-                Some((4, &textures[2].0, &textures[2].1)),
-                Some((6, &textures[3].0, &textures[3].1)),
-                Some((8, &textures[4].0, &textures[4].1)),
-                Some((10, &textures[5].0, &textures[5].1)),
-                None,
-                None,
-                None,
-            ],
-            Self::Flag {
-                textures, detail, ..
-            } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((6, &textures[1].0, &textures[1].1)),
-                Some((4, &textures[2].0, &textures[2].1)),
-                detail
-                    .as_ref()
-                    .map(|d| (2, &d.normal_map, &d.normal_sampler)),
-                detail
-                    .as_ref()
-                    .map(|d| (10, &d.detail_map, &d.detail_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Canopy { base, .. } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::MappedOcclusion {
-                detail,
-                base,
-                specular_map,
-                specular_sampler,
-                occlusion_map,
-                occlusion_sampler,
-            } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((2, &base.normal_map, &base.normal_sampler)),
-                Some((4, &base.reflection_probe, &base.reflection_sampler)),
-                Some((6, specular_map, specular_sampler)),
-                Some((14, occlusion_map, occlusion_sampler)),
-                detail
-                    .as_ref()
-                    .map(|detail| (10, &detail.map, &detail.sampler)),
-                None,
-                None,
-                None,
-            ],
-            Self::Feather3Layer { layers, .. } => [
-                Some((0, &layers[0].0, &layers[0].1)),
-                Some((2, &layers[1].0, &layers[1].1)),
-                Some((4, &layers[2].0, &layers[2].1)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Unlit3Layer {
-                layers,
-                probe,
-                probe_sampler,
-                ..
-            } => [
-                Some((0, &layers[0].0, &layers[0].1)),
-                Some((2, &layers[1].0, &layers[1].1)),
-                Some((4, &layers[2].0, &layers[2].1)),
-                Some((8, probe, probe_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::FourLayers {
-                layers,
-                probe,
-                probe_sampler,
-                ..
-            } => [
-                Some((0, &layers[0].0, &layers[0].1)),
-                Some((2, &layers[1].0, &layers[1].1)),
-                Some((4, &layers[2].0, &layers[2].1)),
-                Some((6, &layers[3].0, &layers[3].1)),
-                Some((8, probe, probe_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::DetailDiffuse {
-                base,
-                detail_map,
-                detail_sampler,
-                ..
-            } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((2, &base.normal_map, &base.normal_sampler)),
-                Some((10, detail_map, detail_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Unlit { base, .. } | Self::DecalMultiply(base) | Self::DecalAdd(base) => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::TileBlend {
-                textures, specular, ..
-            } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((2, &textures[1].0, &textures[1].1)),
-                Some((4, &textures[2].0, &textures[2].1)),
-                Some((6, &textures[3].0, &textures[3].1)),
-                Some((8, &textures[4].0, &textures[4].1)),
-                Some((10, &textures[5].0, &textures[5].1)),
-                specular
-                    .as_ref()
-                    .map(|v| (12, &v.layers[0].0, &v.layers[0].1)),
-                specular
-                    .as_ref()
-                    .map(|v| (14, &v.layers[1].0, &v.layers[1].1)),
-                specular.as_ref().map(|v| (16, &v.probe, &v.probe_sampler)),
-            ],
-            Self::ImplicitSpecular(base)
-            | Self::VertexLitSpecular(base)
-            | Self::VertexOcclusion(base, _) => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((2, &base.normal_map, &base.normal_sampler)),
-                Some((4, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::RevealDiffuse { base, .. }
-            | Self::Diffuse(base, _)
-            | Self::BlendedDiffuse(base, _)
-            | Self::AlphaDiffuse(base) => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((2, &base.normal_map, &base.normal_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::GeometricDiffuse { base, .. } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::GeometricSpecular {
-                base,
-                specular_map,
-                specular_sampler,
-                reflection_probe,
-                reflection_sampler,
-                ..
-            } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((4, reflection_probe, reflection_sampler)),
-                Some((6, specular_map, specular_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::NormalSpecular {
-                base,
-                specular_map,
-                specular_sampler,
-                ..
-            }
-            | Self::AlphaSpecular {
-                base,
-                specular_map,
-                specular_sampler,
-                ..
-            } => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                Some((2, &base.normal_map, &base.normal_sampler)),
-                Some((4, &base.reflection_probe, &base.reflection_sampler)),
-                Some((6, specular_map, specular_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Ui3dReticle { noise, .. } => [
-                Some((0, &noise.0, &noise.1)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Sonar { textures, .. } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((2, &textures[1].0, &textures[1].1)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Reticle { textures, .. } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((2, &textures[1].0, &textures[1].1)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::OpticLens {
-                textures,
-                probe,
-                probe_sampler,
-                ..
-            } => [
-                Some((0, &textures[0].0, &textures[0].1)),
-                Some((2, &textures[1].0, &textures[1].1)),
-                Some((4, &textures[2].0, &textures[2].1)),
-                Some((6, &textures[3].0, &textures[3].1)),
-                Some((8, probe, probe_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::SingleLayer {
-                layer,
-                probe,
-                probe_sampler,
-                ..
-            } => [
-                Some((0, &layer.0, &layer.1)),
-                Some((8, probe, probe_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Staff3Layer { textures, off, .. } => [
-                Some((0, &textures.normal_map, &textures.normal_sampler)),
-                Some((2, &textures.layer1_map, &textures.layer1_sampler)),
-                Some((4, &textures.layer2_map, &textures.layer2_sampler)),
-                Some((6, &textures.layer3_map, &textures.layer3_sampler)),
-                Some((8, &textures.reflection_probe, &textures.reflection_sampler)),
-                Some((10, &off.0, &off.1)),
-                None,
-                None,
-                None,
-            ],
-            Self::Crystal3Layer { textures, .. } => [
-                Some((0, &textures.normal_map, &textures.normal_sampler)),
-                Some((2, &textures.layer1_map, &textures.layer1_sampler)),
-                Some((4, &textures.layer2_map, &textures.layer2_sampler)),
-                Some((6, &textures.layer3_map, &textures.layer3_sampler)),
-                Some((8, &textures.reflection_probe, &textures.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Camo3Layer {
-                textures,
-                weapon_normal_map,
-                weapon_normal_sampler,
-                ..
-            } => [
-                Some((0, &textures.normal_map, &textures.normal_sampler)),
-                Some((2, &textures.layer1_map, &textures.layer1_sampler)),
-                Some((4, &textures.layer2_map, &textures.layer2_sampler)),
-                Some((6, &textures.layer3_map, &textures.layer3_sampler)),
-                Some((8, &textures.reflection_probe, &textures.reflection_sampler)),
-                Some((10, weapon_normal_map, weapon_normal_sampler)),
-                None,
-                None,
-                None,
-            ],
-            Self::PhongEmissive {
-                base,
-                specular_map,
-                specular_sampler,
-                glow_map,
-                glow_sampler,
-                ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, &base.color_map, &base.color_sampler)),
-                Some((4, specular_map, specular_sampler)),
-                Some((6, glow_map, glow_sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Flicker {
-                base,
-                flicker_map,
-                flicker_sampler,
-                emissive_map,
-                emissive_sampler,
-                ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, &base.color_map, &base.color_sampler)),
-                Some((4, flicker_map, flicker_sampler)),
-                Some((6, emissive_map, emissive_sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::ClanTag {
-                base,
-                detail_map,
-                detail_sampler,
-                ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, detail_map, detail_sampler)),
-                Some((4, &base.color_map, &base.color_sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::ClothReveal {
-                base,
-                specular_map,
-                specular_sampler,
-                temporal_map,
-                temporal_sampler,
-                ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, &base.color_map, &base.color_sampler)),
-                Some((4, specular_map, specular_sampler)),
-                Some((6, temporal_map, temporal_sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::Cloth {
-                base,
-                specular_map,
-                specular_sampler,
-            }
-            | Self::TransparentPhong {
-                base,
-                specular_map,
-                specular_sampler,
-                ..
-            } => [
-                Some((0, &base.normal_map, &base.normal_sampler)),
-                Some((2, &base.color_map, &base.color_sampler)),
-                Some((4, specular_map, specular_sampler)),
-                Some((8, &base.reflection_probe, &base.reflection_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-            Self::ZombieEyes(base) => [
-                Some((0, &base.color_map, &base.color_sampler)),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-            ],
-        };
-        bindings.into_iter().flatten()
-    }
-
-    fn family(&self) -> NativeModelFamily {
-        match self {
-            Self::Map(material) => NativeModelFamily::Map(material.layout),
-            Self::Objective { .. } => NativeModelFamily::Objective,
-            Self::ProjectedDecal(_) => NativeModelFamily::ProjectedDecal,
-            Self::Cornea { .. } => NativeModelFamily::Cornea,
-            Self::Effect { program, .. } => NativeModelFamily::Effect(*program),
-            Self::SourceCharacter { program, .. } => NativeModelFamily::SourceCharacter(*program),
-            Self::SourceLit { program, .. } => NativeModelFamily::SourceLit(*program),
-            Self::SmokePillar { .. } => NativeModelFamily::SmokePillar,
-            Self::Flag { detail, .. } => NativeModelFamily::Flag(detail.is_some()),
-            Self::Canopy { quasi, .. } => NativeModelFamily::Canopy(*quasi),
-            Self::RevealDiffuse { .. } => NativeModelFamily::RevealDiffuse,
-            Self::MappedOcclusion { detail, .. } => NativeModelFamily::MappedOcclusion {
-                detail: detail.is_some(),
-                hero_lighting: detail.as_ref().is_some_and(|detail| detail.hero_lighting),
-            },
-            Self::Feather3Layer { .. } => NativeModelFamily::Feather3Layer,
-            Self::Unlit3Layer {
-                vertex_lit,
-                program,
-                ..
-            } => NativeModelFamily::Unlit3Layer {
-                vertex_lit: *vertex_lit,
-                program: *program,
-            },
-            Self::FourLayers {
-                vertex_lit, fog, ..
-            } => NativeModelFamily::FourLayers {
-                vertex_lit: *vertex_lit,
-                fog: *fog,
-            },
-            Self::DetailDiffuse { vertex_lit, .. } => NativeModelFamily::DetailDiffuse(*vertex_lit),
-            Self::Unlit { program, .. } => NativeModelFamily::Unlit(*program),
-            Self::DecalMultiply(_) => NativeModelFamily::DecalMultiply,
-            Self::DecalAdd(_) => NativeModelFamily::DecalAdd,
-            Self::TileBlend {
-                specular,
-                vertex_lit,
-                ..
-            } => NativeModelFamily::TileBlend {
-                specular: specular.is_some(),
-                vertex_lit: *vertex_lit,
-            },
-            Self::ImplicitSpecular(_) => NativeModelFamily::ImplicitSpecular,
-            Self::VertexLitSpecular(_) => NativeModelFamily::VertexLitSpecular,
-            Self::VertexOcclusion(_, vertex_lit) => NativeModelFamily::VertexOcclusion(*vertex_lit),
-            Self::Diffuse(_, vertex_lit) => NativeModelFamily::Diffuse(*vertex_lit),
-            Self::BlendedDiffuse(_, vertex_lit) => NativeModelFamily::BlendedDiffuse(*vertex_lit),
-            Self::AlphaDiffuse(_) => NativeModelFamily::AlphaDiffuse,
-            Self::GeometricDiffuse { program, .. } => NativeModelFamily::GeometricDiffuse(*program),
-            Self::GeometricSpecular {
-                vertex_lit,
-                transparent,
-                ..
-            } => NativeModelFamily::GeometricSpecular {
-                vertex_lit: *vertex_lit,
-                transparent: *transparent,
-            },
-            Self::NormalSpecular { program, .. } => NativeModelFamily::NormalSpecular(*program),
-            Self::AlphaSpecular { vertex_lit, .. } => NativeModelFamily::AlphaSpecular(*vertex_lit),
-            Self::Crystal3Layer { vertex_lit, .. } => NativeModelFamily::Crystal3Layer(*vertex_lit),
-            Self::Ui3dReticle { .. } => NativeModelFamily::Reticle(NativeReticleProgram::Ui3d),
-            Self::Sonar { .. } => NativeModelFamily::Sonar,
-            Self::Reticle { program, .. } => NativeModelFamily::Reticle(*program),
-            Self::OpticLens { .. } => NativeModelFamily::OpticLens,
-            Self::SingleLayer { .. } => NativeModelFamily::SingleLayer,
-            Self::Staff3Layer { .. } => NativeModelFamily::Staff3Layer,
-            Self::Camo3Layer { .. } => NativeModelFamily::Camo3Layer,
-            Self::PhongEmissive {
-                program,
-                vertex_lit,
-                ..
-            } => NativeModelFamily::PhongEmissive {
-                program: *program,
-                vertex_lit: *vertex_lit,
-            },
-            Self::Flicker { .. } => NativeModelFamily::Flicker,
-            Self::ClanTag { .. } => NativeModelFamily::ClanTag,
-            Self::Cloth { .. } => NativeModelFamily::Cloth,
-            Self::TransparentPhong { player_icon, .. } => NativeModelFamily::TransparentPhong {
-                player_icon: *player_icon,
-            },
-            Self::ClothReveal { alpha_test, .. } => NativeModelFamily::ClothReveal(*alpha_test),
-            Self::ZombieEyes(_) => NativeModelFamily::ZombieEyes,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum NativeModelFamily {
-    Map(super::native_map::Layout),
-    Objective,
-    ProjectedDecal,
-    Cornea,
-    Effect(NativeEffectModelProgram),
-    SourceCharacter(SourceCharacterProgram),
-    SourceLit(SourceLitProgram),
-    SmokePillar,
-    Flag(bool),
-    Canopy(bool),
-    RevealDiffuse,
-    MappedOcclusion {
-        detail: bool,
-        hero_lighting: bool,
-    },
-    Feather3Layer,
-    Unlit3Layer {
-        vertex_lit: bool,
-        program: Unlit3LayerProgram,
-    },
-    FourLayers {
-        vertex_lit: bool,
-        fog: bool,
-    },
-    DetailDiffuse(bool),
-    Unlit(NativeModelUnlitProgram),
-    DecalMultiply,
-    DecalAdd,
-    TileBlend {
-        specular: bool,
-        vertex_lit: bool,
-    },
-    GeometricSpecular {
-        vertex_lit: bool,
-        transparent: bool,
-    },
-    ImplicitSpecular,
-    VertexLitSpecular,
-    VertexOcclusion(bool),
-    Diffuse(bool),
-    BlendedDiffuse(bool),
-    AlphaDiffuse,
-    GeometricDiffuse(GeometricProgram),
-    NormalSpecular(NormalSpecularProgram),
-    AlphaSpecular(bool),
-    Reticle(NativeReticleProgram),
-    Sonar,
-    OpticLens,
-    SingleLayer,
-    Staff3Layer,
-    Crystal3Layer(bool),
-    Camo3Layer,
-    PhongEmissive {
-        program: EmissiveProgram,
-        vertex_lit: bool,
-    },
-    Flicker,
-    ClanTag,
-    Cloth,
-    TransparentPhong {
-        player_icon: bool,
-    },
-    ClothReveal(bool),
-    ZombieEyes,
-}
-
-impl NativeModelFamily {
-    // Model draws always target the native UNORM scene. The display pass
-    // handles conversion for sRGB editor and game-window destinations.
-    fn fragment_entry(self) -> &'static str {
-        match self {
-            Self::Objective => "fragment_objective",
-            Self::ProjectedDecal => "fragment_projected",
-            Self::Cornea => "fragment_source_cornea",
-            Self::SourceCharacter(SourceCharacterProgram::Fritz { cutout: false }) => {
-                "fragment_source_fritz"
-            }
-            Self::SourceCharacter(SourceCharacterProgram::Fritz { cutout: true }) => {
-                "fragment_source_fritz_cutout"
-            }
-            Self::SourceCharacter(SourceCharacterProgram::Ember) => "fragment_source_ember",
-            Self::SourceCharacter(SourceCharacterProgram::Glass) => "fragment_source_glass",
-            Self::SourceCharacter(SourceCharacterProgram::Hair) => "fragment_source_hair",
-            Self::SourceCharacter(SourceCharacterProgram::Skin { cutout: false }) => {
-                "fragment_skin"
-            }
-            Self::SourceCharacter(SourceCharacterProgram::Skin { cutout: true }) => {
-                "fragment_source_skin_cutout"
-            }
-            Self::SourceCharacter(SourceCharacterProgram::ClothEmissive) => {
-                "fragment_source_cloth_emission"
-            }
-            Self::SourceCharacter(SourceCharacterProgram::SkinEmissive) => {
-                "fragment_source_skin_emission"
-            }
-            Self::SourceCharacter(SourceCharacterProgram::RevealEmissive { cutout: false }) => {
-                "fragment_source_reveal_emission"
-            }
-            Self::SourceCharacter(SourceCharacterProgram::RevealEmissive { cutout: true }) => {
-                "fragment_source_reveal_emission_cutout"
-            }
-            Self::Effect(_) | Self::Map(_) => "fragment",
-            Self::SourceLit(SourceLitProgram::BlendedHero) => "fragment_source_blended_hero",
-            Self::SourceLit(SourceLitProgram::GeometricHero) => "fragment_source_geometric_hero",
-            Self::SourceLit(SourceLitProgram::NormalHero) => "fragment_source_normal_hero",
-            Self::SourceLit(SourceLitProgram::CutoutHero) => "fragment_source_cutout_hero",
-            Self::SourceLit(SourceLitProgram::ColorDetail) => "fragment_source_color_detail",
-            Self::SourceLit(SourceLitProgram::CutoutNormalDetail) => {
-                "fragment_source_normal_detail_cutout"
-            }
-            Self::SourceLit(SourceLitProgram::NormalDetail) => "fragment_source_normal_detail",
-            Self::SmokePillar => "fragment_smoke",
-            Self::Flag(true) => "fragment_flag_detail",
-            Self::Flag(false) => "fragment_flag_web",
-            Self::Canopy(true) => "fragment_canopy_quasi",
-            Self::Canopy(false) => "fragment_canopy",
-            Self::RevealDiffuse => "fragment_reveal",
-            Self::MappedOcclusion {
-                detail: true,
-                hero_lighting: false,
-            } => "fragment_weapon_detail",
-            Self::MappedOcclusion { detail: false, .. } => "fragment_mapped_occlusion",
-            Self::MappedOcclusion {
-                detail: true,
-                hero_lighting: true,
-            } => "fragment_weapon_detail_hero",
-            Self::Feather3Layer => "fragment",
-            Self::GeometricSpecular {
-                transparent: false, ..
-            } => "fragment_geometric_specular",
-            Self::GeometricSpecular {
-                transparent: true, ..
-            } => "fragment_geometric_specular_blended",
-            Self::ImplicitSpecular | Self::VertexLitSpecular => "fragment",
-            Self::VertexOcclusion(_) => "fragment_vertex_occlusion",
-            Self::BlendedDiffuse(_) => "fragment_blended_diffuse",
-            Self::GeometricDiffuse(GeometricProgram::Blended(_)) => "fragment_blended_geometric",
-            Self::GeometricDiffuse(GeometricProgram::Diffuse | GeometricProgram::VertexLit) => {
-                "fragment_geometric_diffuse"
-            }
-            Self::GeometricDiffuse(GeometricProgram::AlphaTest) => "fragment_geometric_alpha",
-            Self::GeometricDiffuse(GeometricProgram::VertexOcclusion(_)) => {
-                "fragment_geometric_occlusion"
-            }
-            Self::Diffuse(_) => "fragment_diffuse",
-            Self::AlphaDiffuse => "fragment_alpha_diffuse",
-            Self::NormalSpecular(NormalSpecularProgram::Blended {
-                unattenuated_reflection: false,
-            }) => "fragment_specular_blended",
-            Self::NormalSpecular(NormalSpecularProgram::Blended {
-                unattenuated_reflection: true,
-            }) => "fragment_specular_blended_reflection",
-            Self::NormalSpecular(_) => "fragment_specular",
-            Self::AlphaSpecular(_) => "fragment_alpha_specular",
-            Self::Unlit3Layer {
-                program: Unlit3LayerProgram::Opaque,
-                ..
-            } => "fragment_falloff",
-            Self::Unlit3Layer {
-                program: Unlit3LayerProgram::Coverage,
-                ..
-            } => "fragment_falloff_coverage",
-            Self::Unlit3Layer {
-                program: Unlit3LayerProgram::Alpha,
-                ..
-            } => "fragment_falloff_alpha",
-            Self::Unlit3Layer {
-                program: Unlit3LayerProgram::AlphaNoFalloff,
-                ..
-            } => "fragment_three_alpha",
-            Self::Crystal3Layer(_) => "fragment_crystal",
-            Self::Reticle(NativeReticleProgram::Dynamic) => "fragment_reticle_dynamic",
-            Self::Reticle(NativeReticleProgram::DynamicTwoColor) => "fragment_reticle_two_color",
-            Self::Reticle(NativeReticleProgram::Ui3d) => "fragment_reticle_ui3d",
-            Self::Reticle(NativeReticleProgram::Static) => "fragment_reticle_static",
-            Self::Sonar => "fragment_sonar",
-            Self::OpticLens => "fragment_optic",
-            Self::SingleLayer => "fragment_single",
-            Self::Staff3Layer => "fragment_staff",
-            Self::Camo3Layer => "fragment_camo",
-            Self::PhongEmissive {
-                program: EmissiveProgram::ScriptedGlow,
-                ..
-            } => "fragment_disc",
-            Self::PhongEmissive {
-                program: EmissiveProgram::Alcatraz,
-                ..
-            } => "fragment_emissive",
-            Self::PhongEmissive {
-                program: EmissiveProgram::Transparent,
-                ..
-            } => "fragment_emissive_transparent",
-            Self::PhongEmissive {
-                program: EmissiveProgram::ScriptMulti { alpha_test: true },
-                ..
-            } => "fragment_emissive_multi",
-            Self::PhongEmissive {
-                program: EmissiveProgram::ScriptMulti { alpha_test: false },
-                ..
-            } => "fragment_emissive_multi_opaque",
-            Self::TileBlend {
-                specular: false, ..
-            } => "fragment_diffuse",
-            Self::TileBlend { specular: true, .. } => "fragment_specular",
-            Self::Unlit(NativeModelUnlitProgram::Replace) => "fragment_replace",
-            Self::Unlit(NativeModelUnlitProgram::Multiply) => "fragment_multiply",
-            Self::Unlit(NativeModelUnlitProgram::Blend) => "fragment_blend",
-            Self::Unlit(NativeModelUnlitProgram::ViewmodelAdd) => "fragment_viewmodel_add",
-            Self::Unlit(NativeModelUnlitProgram::ViewmodelSqrtAlpha) => {
-                "fragment_viewmodel_sqrt_alpha"
-            }
-            Self::Unlit(NativeModelUnlitProgram::ViewmodelAlpha) => "fragment_viewmodel_alpha",
-            Self::Unlit(NativeModelUnlitProgram::ViewmodelOpaque) => "fragment_viewmodel_opaque",
-            Self::Unlit(NativeModelUnlitProgram::Add) => "fragment_add",
-            Self::DecalMultiply => "fragment_decal_multiply",
-            Self::DecalAdd => "fragment_decal_add",
-            Self::DetailDiffuse(_) => "fragment_detail_diffuse",
-            Self::FourLayers { fog: false, .. } => "fragment_four_nofog",
-            Self::FourLayers { fog: true, .. } => "fragment_four_fog",
-            Self::ClanTag => "fragment_clan_tag",
-            Self::Flicker => "fragment_flicker",
-            Self::ClothReveal(false) => "fragment_cloth_reveal",
-            Self::ClothReveal(true) => "fragment_cloth_reveal_cutout",
-            Self::Cloth => "fragment_cloth",
-            Self::TransparentPhong { player_icon: false } => "fragment_viewmodel_transparent",
-            Self::TransparentPhong { player_icon: true } => "fragment_player_icon",
-            Self::ZombieEyes => "fragment_eyes",
-        }
-    }
-
-    fn draw_matrices(self) -> bool {
-        if let Self::Map(layout) = self {
-            return layout.matrices;
-        }
-        matches!(
-            self,
-            Self::Reticle(_) | Self::Sonar | Self::Objective | Self::ProjectedDecal
-        )
-    }
-
-    fn geometric(self) -> bool {
-        matches!(
-            self,
-            Self::Objective
-                | Self::ProjectedDecal
-                | Self::SourceLit(SourceLitProgram::GeometricHero)
-                | Self::GeometricDiffuse(_)
-                | Self::GeometricSpecular { .. }
-                | Self::Unlit(_)
-                | Self::DecalMultiply
-                | Self::DecalAdd
-                | Self::Canopy(_)
-                | Self::SmokePillar
-        )
-    }
-
-    fn vertex_lit(self) -> bool {
-        if let Self::Map(layout) = self {
-            return layout.vertex_lit;
-        }
-        matches!(
-            self,
-            Self::GeometricSpecular {
-                vertex_lit: true,
-                ..
-            } | Self::VertexLitSpecular
-                | Self::GeometricDiffuse(GeometricProgram::VertexLit)
-                | Self::PhongEmissive {
-                    vertex_lit: true,
-                    ..
-                }
-                | Self::TileBlend {
-                    vertex_lit: true,
-                    ..
-                }
-                | Self::Crystal3Layer(true)
-                | Self::Unlit3Layer {
-                    vertex_lit: true,
-                    ..
-                }
-                | Self::VertexOcclusion(true)
-                | Self::GeometricDiffuse(GeometricProgram::VertexOcclusion(true))
-                | Self::DetailDiffuse(true)
-                | Self::FourLayers {
-                    vertex_lit: true,
-                    ..
-                }
-                | Self::BlendedDiffuse(true)
-                | Self::GeometricDiffuse(GeometricProgram::Blended(true))
-                | Self::Diffuse(true)
-                | Self::NormalSpecular(NormalSpecularProgram::VertexLit)
-                | Self::AlphaSpecular(true)
-        )
-    }
-
-    fn scripted_vertex(self) -> bool {
-        matches!(
-            self,
-            Self::Cornea
-                | Self::SourceCharacter(_)
-                | Self::OpticLens
-                | Self::SingleLayer
-                | Self::Staff3Layer
-                | Self::Crystal3Layer(_)
-                | Self::Unlit3Layer { .. }
-                | Self::Feather3Layer
-                | Self::FourLayers { .. }
-                | Self::Camo3Layer
-                | Self::Cloth
-                | Self::ClothReveal(_)
-                | Self::ClanTag
-                | Self::TransparentPhong { .. }
-                | Self::Flicker
-                | Self::PhongEmissive { .. }
-                | Self::TileBlend { .. }
-        )
-    }
-
-    fn view_constants(self) -> bool {
-        if let Self::Effect(program) = self {
-            return program == NativeEffectModelProgram::WaterReveal;
-        }
-        matches!(self, Self::SourceLit(_))
-            || self.scripted_vertex()
-            || matches!(
-                self,
-                Self::MappedOcclusion {
-                    hero_lighting: true,
-                    ..
-                }
-            )
-    }
-
-    fn script_inputs(self) -> bool {
-        if let Self::Map(layout) = self {
-            return layout.script;
-        }
-        if let Self::Effect(program) = self {
-            return program.scripts();
-        }
-        if let Self::SourceCharacter(program) = self {
-            return !matches!(
-                program,
-                SourceCharacterProgram::Glass | SourceCharacterProgram::Hair
-            );
-        }
-        matches!(
-            self,
-            Self::SingleLayer
-                | Self::Staff3Layer
-                | Self::Crystal3Layer(_)
-                | Self::Unlit3Layer { .. }
-                | Self::Feather3Layer
-                | Self::FourLayers { .. }
-                | Self::PhongEmissive {
-                    program: EmissiveProgram::ScriptedGlow | EmissiveProgram::ScriptMulti { .. },
-                    ..
-                }
-                | Self::Cloth
-                | Self::ClothReveal(_)
-                | Self::ZombieEyes
-                | Self::Flicker
-        )
-    }
-
-    fn depth(self) -> bool {
-        if let Self::Map(layout) = self {
-            return layout.depth;
-        }
-        if let Self::Effect(program) = self {
-            return program.depth();
-        }
-        matches!(
-            self,
-            Self::ProjectedDecal | Self::Feather3Layer | Self::SmokePillar
-        )
-    }
-
-    fn atlas(self) -> bool {
-        if let Self::Map(layout) = self {
-            return layout.grid || layout.lighting;
-        }
-        if let Self::Effect(program) = self {
-            return program.atlas_owner();
-        }
-        !matches!(
-            self,
-            Self::Objective
-                | Self::Reticle(_)
-                | Self::Sonar
-                | Self::ZombieEyes
-                | Self::Unlit(_)
-                | Self::DecalMultiply
-                | Self::DecalAdd
-                | Self::Feather3Layer
-                | Self::SmokePillar
-        )
-    }
-
-    fn atlas_texture(self) -> bool {
-        if let Self::Map(layout) = self {
-            return layout.lighting;
-        }
-        if let Self::Effect(program) = self {
-            return program.atlas_texture();
-        }
-        !matches!(
-            self,
-            Self::Objective
-                | Self::Reticle(_)
-                | Self::Sonar
-                | Self::ZombieEyes
-                | Self::Canopy(_)
-                | Self::SmokePillar
-                | Self::SingleLayer
-                | Self::Staff3Layer
-                | Self::Crystal3Layer(_)
-                | Self::Unlit3Layer { .. }
-                | Self::Feather3Layer
-                | Self::Unlit(_)
-                | Self::DecalMultiply
-                | Self::DecalAdd
-                | Self::FourLayers { .. }
-        )
-    }
+    ZombieEyes(MaterialTexture),
 }
 
 #[derive(Clone, Copy, ShaderType)]
 pub(crate) struct NativeModelCanopyConstants {
     pub lighting: Vec4,
     pub tint: Vec4,
-}
-
-#[derive(ShaderType)]
-struct NativeUnlitScale {
-    scale_rgb: Vec4,
-}
-
-#[derive(ShaderType)]
-struct NativeModelDetailScale {
-    detail_scale: Vec4,
-}
-
-#[derive(ShaderType)]
-struct NativeModelReveal {
-    reveal: Vec4,
-}
-
-#[derive(ShaderType)]
-struct NativeModelOcclusion {
-    occlusion_amount: Vec4,
 }
 
 #[derive(Clone)]
@@ -1861,7 +737,7 @@ fn extract_model_surfaces(
                 }
                 ExtractedModelGeometry::Animated {
                     model: model.id(),
-                    instance: instance.into(),
+                    instance,
                     lod: *lod,
                     surface: *surface,
                 }
@@ -1936,112 +812,15 @@ impl Plugin for NativeModelPlugin {
         load_shader_library!(app, "native_weapon_model_staff.wesl");
         load_shader_library!(app, "native_weapon_model_optic.wesl");
         load_shader_library!(app, "native_camo.wesl");
-        embedded_asset!(app, "native_model_entry.wesl");
-        embedded_asset!(app, "native_skinning.wesl");
-        embedded_asset!(app, "native_scripted_model_entry.wesl");
-        let shader = load_embedded_asset!(app, "native_model_entry.wesl");
-        let scripted_shader = load_embedded_asset!(app, "native_scripted_model_entry.wesl");
-        embedded_asset!(app, "native_tile_model_entry.wesl");
-        let tile_shader = load_embedded_asset!(app, "native_tile_model_entry.wesl");
-        embedded_asset!(app, "native_unlit_model_entry.wesl");
-        let unlit_shader = load_embedded_asset!(app, "native_unlit_model_entry.wesl");
-        embedded_asset!(app, "native_plinth_model_entry.wesl");
-        let plinth_shader = load_embedded_asset!(app, "native_plinth_model_entry.wesl");
-        embedded_asset!(
-            app,
-            "native_effect_model_scrolling_alpha2_distort_z58wq263.wesl"
-        );
-        embedded_asset!(
-            app,
-            "native_effect_model_scrolling_alpha2_distort_qwj8139f.wesl"
-        );
-        embedded_asset!(
-            app,
-            "native_effect_model_scrolling_falloff_zfeather_69456263.wesl"
-        );
-        embedded_asset!(app, "native_effect_model_scrolling_falloff_2ff9qe6w.wesl");
-        embedded_asset!(app, "native_effect_model_zm_elec_disc_w323fq8j.wesl");
-        embedded_asset!(app, "native_effect_model_light_sphere_46j58w7u.wesl");
-        embedded_asset!(app, "native_effect_model_portal_e96z3z92.wesl");
-        embedded_asset!(app, "native_effect_model_zmb_sky_pillar_on_6821fw2w.wesl");
-        embedded_asset!(app, "native_effect_model_zm_sphere_elec_9j108eq6.wesl");
-        embedded_asset!(app, "native_effect_model_zm_sphere_elec_535e0f02.wesl");
-        embedded_asset!(
-            app,
-            "native_effect_model_zm_ice_script_static_blizzard_45q67691.wesl"
-        );
-        embedded_asset!(
-            app,
-            "native_effect_model_zm_ice_script_static_877zz4j0.wesl"
-        );
-        embedded_asset!(app, "native_effect_model_zmb_sphere_tendril_j0598qze.wesl");
-        embedded_asset!(
-            app,
-            "native_effect_model_water_on_surface_reveal_77320z68.wesl"
-        );
-        embedded_asset!(app, "native_effect_model_unlit_scroll_jq69qew7.wesl");
-        let effect_shaders = [
-            load_embedded_asset!(
-                app,
-                "native_effect_model_scrolling_alpha2_distort_z58wq263.wesl"
-            ),
-            load_embedded_asset!(
-                app,
-                "native_effect_model_scrolling_alpha2_distort_qwj8139f.wesl"
-            ),
-            load_embedded_asset!(
-                app,
-                "native_effect_model_scrolling_falloff_zfeather_69456263.wesl"
-            ),
-            load_embedded_asset!(app, "native_effect_model_scrolling_falloff_2ff9qe6w.wesl"),
-            load_embedded_asset!(app, "native_effect_model_zm_elec_disc_w323fq8j.wesl"),
-            load_embedded_asset!(app, "native_effect_model_light_sphere_46j58w7u.wesl"),
-            load_embedded_asset!(app, "native_effect_model_portal_e96z3z92.wesl"),
-            load_embedded_asset!(app, "native_effect_model_zmb_sky_pillar_on_6821fw2w.wesl"),
-            load_embedded_asset!(app, "native_effect_model_zm_sphere_elec_9j108eq6.wesl"),
-            load_embedded_asset!(app, "native_effect_model_zm_sphere_elec_535e0f02.wesl"),
-            load_embedded_asset!(
-                app,
-                "native_effect_model_zm_ice_script_static_blizzard_45q67691.wesl"
-            ),
-            load_embedded_asset!(
-                app,
-                "native_effect_model_zm_ice_script_static_877zz4j0.wesl"
-            ),
-            load_embedded_asset!(app, "native_effect_model_zmb_sphere_tendril_j0598qze.wesl"),
-            load_embedded_asset!(
-                app,
-                "native_effect_model_water_on_surface_reveal_77320z68.wesl"
-            ),
-            load_embedded_asset!(app, "native_effect_model_unlit_scroll_jq69qew7.wesl"),
-        ];
 
         load_shader_library!(app, "native_weapon_model_code.wesl");
         load_shader_library!(app, "native_model_draw.wesl");
-        embedded_asset!(app, "native_objective_model_entry.wesl");
-        let objective_shader = load_embedded_asset!(app, "native_objective_model_entry.wesl");
-        embedded_asset!(app, "native_projected_model_entry.wesl");
-        let projected_shader = load_embedded_asset!(app, "native_projected_model_entry.wesl");
-        embedded_asset!(app, "native_weapon_model_reticle_entry.wesl");
-        let reticle_shader = load_embedded_asset!(app, "native_weapon_model_reticle_entry.wesl");
-        embedded_asset!(app, "native_weapon_model_sonar_entry.wesl");
-        let sonar_shader = load_embedded_asset!(app, "native_weapon_model_sonar_entry.wesl");
+        let pipeline = ModelPipeline::new(app);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
-            .insert_resource(ModelPipeline::new(
-                shader,
-                scripted_shader,
-                tile_shader,
-                unlit_shader,
-                plinth_shader,
-                reticle_shader,
-                sonar_shader,
-                objective_shader,
-                projected_shader,
-                effect_shaders,
-            ))
+            .insert_resource(pipeline)
             .init_resource::<SpecializedRenderPipelines<ModelPipeline>>()
             .init_resource::<ModelUniforms>()
             .init_resource::<ModelBindGroups>()
@@ -2077,291 +856,30 @@ pub(crate) struct ModelPipeline {
     sonar_shader: Handle<Shader>,
     objective_shader: Handle<Shader>,
     projected_shader: Handle<Shader>,
-    effect_shaders: [Handle<Shader>; 15],
-    effect_layouts: [BindGroupLayoutDescriptor; 15],
-    unlit_scale_layout: BindGroupLayoutDescriptor,
-    tile_layouts: [BindGroupLayoutDescriptor; 2],
+    effect_shader: Handle<Shader>,
     scene_layout: BindGroupLayoutDescriptor,
     scripted_scene_layout: BindGroupLayoutDescriptor,
     object_layout: BindGroupLayoutDescriptor,
     draw_matrix_object_layout: BindGroupLayoutDescriptor,
-    reticle_material_layout: BindGroupLayoutDescriptor,
-    ui3d_material_layout: BindGroupLayoutDescriptor,
     ui3d_view_layout: BindGroupLayoutDescriptor,
-    sonar_material_layout: BindGroupLayoutDescriptor,
     sonar_view_layout: BindGroupLayoutDescriptor,
     scripted_object_layout: BindGroupLayoutDescriptor,
-    material_layout: BindGroupLayoutDescriptor,
-    diffuse_material_layout: BindGroupLayoutDescriptor,
-    detail_material_layout: BindGroupLayoutDescriptor,
-    geometric_material_layout: BindGroupLayoutDescriptor,
-    geometric_specular_material_layout: BindGroupLayoutDescriptor,
-    source_lit_layouts: [BindGroupLayoutDescriptor; 3],
-    source_character_layouts: [BindGroupLayoutDescriptor; 4],
-    cornea_layout: BindGroupLayoutDescriptor,
-    objective_layout: BindGroupLayoutDescriptor,
-    specular_material_layout: BindGroupLayoutDescriptor,
-    mapped_occlusion_layouts: [BindGroupLayoutDescriptor; 2],
-    reveal_layout: BindGroupLayoutDescriptor,
-    canopy_layout: BindGroupLayoutDescriptor,
-    flag_layouts: [BindGroupLayoutDescriptor; 2],
-    crystal_material_layout: BindGroupLayoutDescriptor,
-    falloff_material_layout: BindGroupLayoutDescriptor,
-    feather_material_layout: BindGroupLayoutDescriptor,
-    smoke_material_layout: BindGroupLayoutDescriptor,
-    four_layer_layout: BindGroupLayoutDescriptor,
-    camo_material_layout: BindGroupLayoutDescriptor,
-    staff_material_layout: BindGroupLayoutDescriptor,
-    optics_material_layout: BindGroupLayoutDescriptor,
-    single_layer_layout: BindGroupLayoutDescriptor,
-    disc_material_layout: BindGroupLayoutDescriptor,
-    cloth_material_layout: BindGroupLayoutDescriptor,
-    cloth_reveal_layout: BindGroupLayoutDescriptor,
-    phong_controls_layout: BindGroupLayoutDescriptor,
-    clan_tag_layout: BindGroupLayoutDescriptor,
-    flicker_layout: BindGroupLayoutDescriptor,
     lighting_layout: BindGroupLayoutDescriptor,
 }
 
 impl ModelPipeline {
-    fn new(
-        shader: Handle<Shader>,
-        scripted_shader: Handle<Shader>,
-        tile_shader: Handle<Shader>,
-        unlit_shader: Handle<Shader>,
-        plinth_shader: Handle<Shader>,
-        reticle_shader: Handle<Shader>,
-        sonar_shader: Handle<Shader>,
-        objective_shader: Handle<Shader>,
-        projected_shader: Handle<Shader>,
-        effect_shaders: [Handle<Shader>; 15],
-    ) -> Self {
-        let textures = BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_2d(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-                texture_cube(TextureSampleType::Float { filterable: true }),
-                sampler(SamplerBindingType::Filtering),
-            ),
-        );
-        let mapped_occlusion_entries = BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                (1, sampler(SamplerBindingType::Filtering)),
-                (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                (3, sampler(SamplerBindingType::Filtering)),
-                (
-                    4,
-                    texture_cube(TextureSampleType::Float { filterable: true }),
-                ),
-                (5, sampler(SamplerBindingType::Filtering)),
-                (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                (7, sampler(SamplerBindingType::Filtering)),
-                (
-                    14,
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                ),
-                (15, sampler(SamplerBindingType::Filtering)),
-            ),
-        );
-        let reveal_entries = BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                (1, sampler(SamplerBindingType::Filtering)),
-                (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                (3, sampler(SamplerBindingType::Filtering)),
-                (13, uniform_buffer::<NativeModelReveal>(false)),
-            ),
-        );
-        let flag_layouts = [false, true].map(|detail| {
-            let mut entries = BindGroupLayoutEntries::with_indices(
-                ShaderStages::FRAGMENT,
-                (
-                    (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                    (1, sampler(SamplerBindingType::Filtering)),
-                    (
-                        4,
-                        texture_cube(TextureSampleType::Float { filterable: true }),
-                    ),
-                    (5, sampler(SamplerBindingType::Filtering)),
-                    (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                    (7, sampler(SamplerBindingType::Filtering)),
-                    (8, uniform_buffer::<NativeModelOcclusion>(false)),
-                ),
-            )
-            .to_vec();
-            entries.push(
-                uniform_buffer::<NativeModelFlagParams>(false).build(17, ShaderStages::VERTEX),
-            );
-            if detail {
-                entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (3, sampler(SamplerBindingType::Filtering)),
-                        (
-                            10,
-                            texture_2d(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (11, sampler(SamplerBindingType::Filtering)),
-                        (12, uniform_buffer::<NativeModelDetailScale>(false)),
-                    ),
-                ));
-            }
-            BindGroupLayoutDescriptor::new("native moving cloth", &entries)
-        });
-        let mut smoke_entries = Vec::with_capacity(13);
-        for binding in (0..12).step_by(2) {
-            smoke_entries.push(
-                texture_2d(TextureSampleType::Float { filterable: true })
-                    .build(binding, ShaderStages::FRAGMENT),
-            );
-            smoke_entries.push(
-                sampler(SamplerBindingType::Filtering).build(binding + 1, ShaderStages::FRAGMENT),
-            );
-        }
-        smoke_entries.push(
-            uniform_buffer::<NativeModelSmokeConstants>(false).build(13, ShaderStages::FRAGMENT),
-        );
-        let mut four_entries = textures.to_vec();
-        four_entries.push(
-            uniform_buffer::<NativeModelFourLayerConstants>(false)
-                .build(15, ShaderStages::VERTEX_FRAGMENT),
-        );
-        let mut crystal_entries = textures.to_vec();
-        crystal_entries.push(
-            uniform_buffer::<NativeModelParallaxConstants>(false).build(12, ShaderStages::FRAGMENT),
-        );
-        let falloff_entries: Vec<_> = crystal_entries
-            .iter()
-            .copied()
-            .filter(|entry| entry.binding != 6 && entry.binding != 7)
-            .collect();
-        let feather_entries: Vec<_> = falloff_entries
-            .iter()
-            .copied()
-            .filter(|entry| entry.binding != 8 && entry.binding != 9)
-            .collect();
-        let mut camo_entries = crystal_entries.clone();
-        camo_entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-            ShaderStages::FRAGMENT,
-            (
-                (
-                    10,
-                    texture_2d(TextureSampleType::Float { filterable: true }),
-                ),
-                (11, sampler(SamplerBindingType::Filtering)),
-                (14, uniform_buffer::<NativeModelCamoParameters>(false)),
-            ),
-        ));
-        let mut staff_entries = camo_entries.clone();
-        staff_entries.retain(|entry| entry.binding != 14);
-        staff_entries.push(uniform_buffer::<Vec4>(false).build(23, ShaderStages::FRAGMENT));
-        let cloth_entries: Vec<_> = textures
-            .iter()
-            .copied()
-            .filter(|entry| entry.binding != 6 && entry.binding != 7)
-            .collect();
-        let mut disc_entries = textures.to_vec();
-        disc_entries.push(
-            uniform_buffer::<NativeModelEmissiveConstants>(false).build(13, ShaderStages::FRAGMENT),
-        );
-        let mut optics_entries = textures.to_vec();
-        optics_entries.push(uniform_buffer::<Vec4>(false).build(24, ShaderStages::FRAGMENT));
-        let mut single_entries: Vec<_> = textures
-            .iter()
-            .copied()
-            .filter(|entry| matches!(entry.binding, 0 | 1 | 8 | 9))
-            .collect();
-        single_entries.push(
-            uniform_buffer::<NativeModelSingleLayerConstants>(false)
-                .build(25, ShaderStages::VERTEX_FRAGMENT),
-        );
-        let tile_layouts = [false, true].map(|specular| {
-            let mut entries = Vec::new();
-            for index in 0..if specular { 8 } else { 6 } {
-                entries.push(
-                    texture_2d(TextureSampleType::Float { filterable: true })
-                        .build(index * 2, ShaderStages::FRAGMENT),
-                );
-                entries.push(
-                    sampler(SamplerBindingType::Filtering)
-                        .build(index * 2 + 1, ShaderStages::FRAGMENT),
-                );
-            }
-            if specular {
-                entries.push(
-                    texture_cube(TextureSampleType::Float { filterable: true })
-                        .build(16, ShaderStages::FRAGMENT),
-                );
-                entries
-                    .push(sampler(SamplerBindingType::Filtering).build(17, ShaderStages::FRAGMENT));
-            }
-            entries.push(
-                uniform_buffer::<NativeModelTileConstants>(false)
-                    .build(18, ShaderStages::VERTEX_FRAGMENT),
-            );
-            BindGroupLayoutDescriptor::new("original model tile blend", &entries)
-        });
-        let effect_layouts = NativeEffectModelProgram::ALL.map(|program| {
-            let mut entries = Vec::new();
-            for index in 0..program.texture_count() as u32 {
-                entries.push(
-                    texture_2d(TextureSampleType::Float { filterable: true })
-                        .build(index * 2, ShaderStages::FRAGMENT),
-                );
-                entries.push(
-                    sampler(SamplerBindingType::Filtering)
-                        .build(index * 2 + 1, ShaderStages::FRAGMENT),
-                );
-            }
-            if program.probe() {
-                entries.push(
-                    texture_cube(TextureSampleType::Float { filterable: true })
-                        .build(28, ShaderStages::FRAGMENT),
-                );
-                entries
-                    .push(sampler(SamplerBindingType::Filtering).build(29, ShaderStages::FRAGMENT));
-            }
-            entries.push(
-                uniform_buffer::<NativeEffectModelConstants>(false)
-                    .build(31, ShaderStages::VERTEX_FRAGMENT),
-            );
-            BindGroupLayoutDescriptor::new("original source effect-model inputs", &entries)
-        });
+    fn new(app: &mut App) -> Self {
         Self {
-            effect_shaders,
-            effect_layouts,
-            shader,
-            scripted_shader,
-            tile_shader,
-            unlit_shader,
-            plinth_shader,
-            reticle_shader,
-            sonar_shader,
-            objective_shader,
-            projected_shader,
-            unlit_scale_layout: BindGroupLayoutDescriptor::new(
-                "native unlit model color and scale",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        uniform_buffer::<NativeUnlitScale>(false),
-                    ),
-                ),
-            ),
-            tile_layouts,
+            shader: shader_entry!(app, "native_model_entry.wesl"),
+            scripted_shader: shader_entry!(app, "native_scripted_model_entry.wesl"),
+            tile_shader: shader_entry!(app, "native_tile_model_entry.wesl"),
+            unlit_shader: shader_entry!(app, "native_unlit_model_entry.wesl"),
+            plinth_shader: shader_entry!(app, "native_plinth_model_entry.wesl"),
+            effect_shader: shader_entry!(app, "native_effect_model.wesl"),
+            objective_shader: shader_entry!(app, "native_objective_model_entry.wesl"),
+            projected_shader: shader_entry!(app, "native_projected_model_entry.wesl"),
+            reticle_shader: shader_entry!(app, "native_weapon_model_reticle_entry.wesl"),
+            sonar_shader: shader_entry!(app, "native_weapon_model_sonar_entry.wesl"),
             scene_layout: super::projectors::layout(
                 "native model scene",
                 &BindGroupLayoutEntries::single(
@@ -2389,19 +907,6 @@ impl ModelPipeline {
                     ),
                 ),
             ),
-            sonar_material_layout: BindGroupLayoutDescriptor::new(
-                "native MMS authored noise and lookup",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (3, sampler(SamplerBindingType::Filtering)),
-                        (26, uniform_buffer::<NativeSonarConstants>(false)),
-                    ),
-                ),
-            ),
             sonar_view_layout: BindGroupLayoutDescriptor::new(
                 "native MMS scene and generated sonar depth",
                 &BindGroupLayoutEntries::sequential(
@@ -2419,39 +924,11 @@ impl ModelPipeline {
                     ),
                 ),
             ),
-            ui3d_material_layout: BindGroupLayoutDescriptor::new(
-                "native UI3D reticle authored noise",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (26, uniform_buffer::<NativeReticleConstants>(false)),
-                    ),
-                ),
-            ),
-            ui3d_view_layout: BindGroupLayoutDescriptor::new(
+            ui3d_view_layout: super::material_group::material_layout(
                 "native UI3D generated window5",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
-            reticle_material_layout: BindGroupLayoutDescriptor::new(
-                "native reticle material",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (3, sampler(SamplerBindingType::Filtering)),
-                        (26, uniform_buffer::<NativeReticleConstants>(false)),
-                    ),
-                ),
+                [0],
+                None,
+                [],
             ),
             object_layout: BindGroupLayoutDescriptor::new(
                 "native model object",
@@ -2470,281 +947,6 @@ impl ModelPipeline {
                     ),
                 ),
             ),
-            material_layout: BindGroupLayoutDescriptor::new(
-                "native model textures",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_cube(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
-            detail_material_layout: BindGroupLayoutDescriptor::new(
-                "native model detail normal",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (3, sampler(SamplerBindingType::Filtering)),
-                        (
-                            10,
-                            texture_2d(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (11, sampler(SamplerBindingType::Filtering)),
-                        (12, uniform_buffer::<NativeModelDetailScale>(false)),
-                    ),
-                ),
-            ),
-            diffuse_material_layout: BindGroupLayoutDescriptor::new(
-                "native model diffuse textures",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
-            geometric_material_layout: BindGroupLayoutDescriptor::new(
-                "native model geometric diffuse texture",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                    ),
-                ),
-            ),
-            objective_layout: BindGroupLayoutDescriptor::new(
-                "native objective inputs",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (26, uniform_buffer::<NativeSourceCharacterConstants>(false)),
-                    ),
-                ),
-            ),
-            cornea_layout: BindGroupLayoutDescriptor::new(
-                "native cornea inputs",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (3, sampler(SamplerBindingType::Filtering)),
-                        (26, uniform_buffer::<NativeSourceCharacterConstants>(false)),
-                    ),
-                ),
-            ),
-            source_character_layouts: [0, 1, 2, 3].map(|extras| {
-                let mut entries = cloth_entries.clone();
-                entries.push(
-                    uniform_buffer::<NativeSourceCharacterConstants>(false)
-                        .build(26, ShaderStages::VERTEX_FRAGMENT),
-                );
-                for binding in [6, 10, 27].into_iter().take(extras) {
-                    entries.push(
-                        texture_2d(TextureSampleType::Float { filterable: true })
-                            .build(binding, ShaderStages::FRAGMENT),
-                    );
-                    entries.push(
-                        sampler(SamplerBindingType::Filtering)
-                            .build(binding + 1, ShaderStages::FRAGMENT),
-                    );
-                }
-                BindGroupLayoutDescriptor::new("native source character material", &entries)
-            }),
-            source_lit_layouts: [0, 1, 2].map(|kind| {
-                let mut entries = BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (
-                            4,
-                            texture_cube(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (5, sampler(SamplerBindingType::Filtering)),
-                        (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (7, sampler(SamplerBindingType::Filtering)),
-                        (8, uniform_buffer::<NativeModelOcclusion>(false)),
-                    ),
-                )
-                .to_vec();
-                if kind != 0 {
-                    entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-                        ShaderStages::FRAGMENT,
-                        (
-                            (2, texture_2d(TextureSampleType::Float { filterable: true })),
-                            (3, sampler(SamplerBindingType::Filtering)),
-                        ),
-                    ));
-                }
-                if kind == 2 {
-                    entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-                        ShaderStages::FRAGMENT,
-                        (
-                            (
-                                10,
-                                texture_2d(TextureSampleType::Float { filterable: true }),
-                            ),
-                            (11, sampler(SamplerBindingType::Filtering)),
-                            (18, uniform_buffer::<Vec4>(false)),
-                        ),
-                    ));
-                }
-                BindGroupLayoutDescriptor::new("native source-lit model inputs", &entries)
-            }),
-            geometric_specular_material_layout: BindGroupLayoutDescriptor::new(
-                "native geometric specular textures and occlusion",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (
-                            4,
-                            texture_cube(TextureSampleType::Float { filterable: true }),
-                        ),
-                        (5, sampler(SamplerBindingType::Filtering)),
-                        (6, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (7, sampler(SamplerBindingType::Filtering)),
-                        (8, uniform_buffer::<NativeModelOcclusion>(false)),
-                    ),
-                ),
-            ),
-            mapped_occlusion_layouts: [false, true].map(|detail| {
-                let mut entries = mapped_occlusion_entries.to_vec();
-                if detail {
-                    entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
-                        ShaderStages::FRAGMENT,
-                        (
-                            (
-                                10,
-                                texture_2d(TextureSampleType::Float { filterable: true }),
-                            ),
-                            (11, sampler(SamplerBindingType::Filtering)),
-                            (18, uniform_buffer::<Vec4>(false)),
-                        ),
-                    ));
-                }
-                BindGroupLayoutDescriptor::new("native model occlusion/detail inputs", &entries)
-            }),
-            flag_layouts,
-            canopy_layout: BindGroupLayoutDescriptor::new(
-                "native canopy",
-                &BindGroupLayoutEntries::with_indices(
-                    ShaderStages::VERTEX_FRAGMENT,
-                    (
-                        (0, texture_2d(TextureSampleType::Float { filterable: true })),
-                        (1, sampler(SamplerBindingType::Filtering)),
-                        (16, uniform_buffer::<NativeModelCanopyConstants>(false)),
-                    ),
-                ),
-            ),
-            reveal_layout: BindGroupLayoutDescriptor::new("model alpha reveal", &reveal_entries),
-            specular_material_layout: BindGroupLayoutDescriptor::new(
-                "native model explicit specular textures and occlusion",
-                &BindGroupLayoutEntries::sequential(
-                    ShaderStages::FRAGMENT,
-                    (
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_cube(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        texture_2d(TextureSampleType::Float { filterable: true }),
-                        sampler(SamplerBindingType::Filtering),
-                        uniform_buffer::<NativeModelOcclusion>(false),
-                    ),
-                ),
-            ),
-            four_layer_layout: BindGroupLayoutDescriptor::new(
-                "native four-layer model",
-                &four_entries,
-            ),
-            smoke_material_layout: BindGroupLayoutDescriptor::new(
-                "original smoke pillar inputs",
-                &smoke_entries,
-            ),
-            feather_material_layout: BindGroupLayoutDescriptor::new(
-                "native plinth layers",
-                &feather_entries,
-            ),
-            falloff_material_layout: BindGroupLayoutDescriptor::new(
-                "native three-layer falloff",
-                &falloff_entries,
-            ),
-            crystal_material_layout: BindGroupLayoutDescriptor::new(
-                "native crystal original three layers",
-                &crystal_entries,
-            ),
-            optics_material_layout: BindGroupLayoutDescriptor::new(
-                "native optic lens",
-                &optics_entries,
-            ),
-            single_layer_layout: BindGroupLayoutDescriptor::new(
-                "native single parallax layer",
-                &single_entries,
-            ),
-            staff_material_layout: BindGroupLayoutDescriptor::new(
-                "native staff charge layers",
-                &staff_entries,
-            ),
-            camo_material_layout: BindGroupLayoutDescriptor::new(
-                "native selected weapon camo original three layers",
-                &camo_entries,
-            ),
-            flicker_layout: {
-                let mut entries = textures.to_vec();
-                entries.push(
-                    uniform_buffer::<NativeFlickerConstants>(false)
-                        .build(20, ShaderStages::FRAGMENT),
-                );
-                BindGroupLayoutDescriptor::new("native emissive flicker inputs", &entries)
-            },
-            clan_tag_layout: {
-                let mut entries = cloth_entries.clone();
-                entries.push(
-                    uniform_buffer::<NativeClanTagConstants>(false)
-                        .build(19, ShaderStages::FRAGMENT),
-                );
-                BindGroupLayoutDescriptor::new("native clan tag atlas inputs", &entries)
-            },
-            cloth_reveal_layout: {
-                let mut entries = textures.to_vec();
-                entries.push(
-                    uniform_buffer::<NativeClothRevealConstants>(false)
-                        .build(22, ShaderStages::FRAGMENT),
-                );
-                BindGroupLayoutDescriptor::new("native cloth reveal inputs", &entries)
-            },
-            phong_controls_layout: {
-                let mut entries = cloth_entries.clone();
-                entries.push(uniform_buffer::<Vec4>(false).build(21, ShaderStages::FRAGMENT));
-                BindGroupLayoutDescriptor::new("native Phong material controls", &entries)
-            },
-            cloth_material_layout: BindGroupLayoutDescriptor::new(
-                "native character cloth inputs",
-                &cloth_entries,
-            ),
-            disc_material_layout: BindGroupLayoutDescriptor::new(
-                "native crypt disc emissive tomb inputs",
-                &disc_entries,
-            ),
             lighting_layout: BindGroupLayoutDescriptor::new(
                 "native model lighting atlas",
                 &BindGroupLayoutEntries::sequential(
@@ -2755,72 +957,6 @@ impl ModelPipeline {
                     ),
                 ),
             ),
-        }
-    }
-
-    fn material_layout(&self, family: NativeModelFamily) -> &BindGroupLayoutDescriptor {
-        match family {
-            NativeModelFamily::Map(layout) => layout.descriptor(),
-            NativeModelFamily::Effect(program) => &self.effect_layouts[program as usize],
-            NativeModelFamily::Flag(detail) => &self.flag_layouts[usize::from(detail)],
-            NativeModelFamily::Canopy(_) => &self.canopy_layout,
-            NativeModelFamily::RevealDiffuse => &self.reveal_layout,
-            NativeModelFamily::MappedOcclusion { detail, .. } => {
-                &self.mapped_occlusion_layouts[usize::from(detail)]
-            }
-            NativeModelFamily::FourLayers { .. } => &self.four_layer_layout,
-            NativeModelFamily::DetailDiffuse(_) => &self.detail_material_layout,
-            NativeModelFamily::Unlit(NativeModelUnlitProgram::Multiply)
-            | NativeModelFamily::DecalMultiply
-            | NativeModelFamily::DecalAdd => &self.geometric_material_layout,
-            NativeModelFamily::Unlit(_) => &self.unlit_scale_layout,
-            NativeModelFamily::TileBlend { specular, .. } => {
-                &self.tile_layouts[usize::from(specular)]
-            }
-            NativeModelFamily::ImplicitSpecular
-            | NativeModelFamily::VertexLitSpecular
-            | NativeModelFamily::VertexOcclusion(_) => &self.material_layout,
-            NativeModelFamily::Diffuse(_)
-            | NativeModelFamily::BlendedDiffuse(_)
-            | NativeModelFamily::AlphaDiffuse => &self.diffuse_material_layout,
-            NativeModelFamily::GeometricSpecular { .. } => &self.geometric_specular_material_layout,
-            NativeModelFamily::GeometricDiffuse(_) => &self.geometric_material_layout,
-            NativeModelFamily::Objective => &self.objective_layout,
-            NativeModelFamily::ProjectedDecal => &self.geometric_material_layout,
-            NativeModelFamily::Cornea => &self.cornea_layout,
-            NativeModelFamily::SourceCharacter(program) => {
-                &self.source_character_layouts[program.extra_textures()]
-            }
-            NativeModelFamily::SourceLit(program) => {
-                &self.source_lit_layouts[match program {
-                    SourceLitProgram::GeometricHero => 0,
-                    SourceLitProgram::ColorDetail
-                    | SourceLitProgram::NormalDetail
-                    | SourceLitProgram::CutoutNormalDetail => 2,
-                    _ => 1,
-                }]
-            }
-            NativeModelFamily::NormalSpecular(_) | NativeModelFamily::AlphaSpecular(_) => {
-                &self.specular_material_layout
-            }
-            NativeModelFamily::SmokePillar => &self.smoke_material_layout,
-            NativeModelFamily::Feather3Layer => &self.feather_material_layout,
-            NativeModelFamily::Unlit3Layer { .. } => &self.falloff_material_layout,
-            NativeModelFamily::Crystal3Layer(_) => &self.crystal_material_layout,
-            NativeModelFamily::Sonar => &self.sonar_material_layout,
-            NativeModelFamily::Reticle(NativeReticleProgram::Ui3d) => &self.ui3d_material_layout,
-            NativeModelFamily::Reticle(_) => &self.reticle_material_layout,
-            NativeModelFamily::OpticLens => &self.optics_material_layout,
-            NativeModelFamily::SingleLayer => &self.single_layer_layout,
-            NativeModelFamily::Staff3Layer => &self.staff_material_layout,
-            NativeModelFamily::Camo3Layer => &self.camo_material_layout,
-            NativeModelFamily::PhongEmissive { .. } => &self.disc_material_layout,
-            NativeModelFamily::ClanTag => &self.clan_tag_layout,
-            NativeModelFamily::Flicker => &self.flicker_layout,
-            NativeModelFamily::ClothReveal(_) => &self.cloth_reveal_layout,
-            NativeModelFamily::Cloth => &self.cloth_material_layout,
-            NativeModelFamily::TransparentPhong { .. } => &self.phong_controls_layout,
-            NativeModelFamily::ZombieEyes => &self.geometric_material_layout,
         }
     }
 }
@@ -2841,80 +977,20 @@ impl SpecializedRenderPipeline for ModelPipeline {
     type Key = ModelPipelineKey;
 
     fn specialize(&self, key: Self::Key) -> RenderPipelineDescriptor {
-        let mut attributes = vec![
-            VertexAttribute {
-                format: if key.family.geometric() || key.family == NativeModelFamily::ZombieEyes {
-                    VertexFormat::Float32x3
-                } else {
-                    VertexFormat::Float32x4
-                },
-                offset: 0,
-                shader_location: 0,
-            },
-            VertexAttribute {
-                format: VertexFormat::Unorm8x4,
-                offset: 16,
-                shader_location: 1,
-            },
-            VertexAttribute {
-                format: VertexFormat::Float16x2,
-                offset: 20,
-                shader_location: 2,
-            },
-            VertexAttribute {
-                format: VertexFormat::Unorm10_10_10_2,
-                offset: 24,
-                shader_location: 3,
-            },
-        ];
-        if key.family == NativeModelFamily::ProjectedDecal {
-            attributes.retain(|attribute| attribute.shader_location == 0);
-        } else if key.family == NativeModelFamily::Objective {
-            attributes.retain(|attribute| matches!(attribute.shader_location, 0 | 2 | 3));
-        } else if matches!(
-            key.family,
-            NativeModelFamily::Unlit(_)
-                | NativeModelFamily::DecalMultiply
-                | NativeModelFamily::DecalAdd
-                | NativeModelFamily::SmokePillar
-        ) {
-            attributes.retain(|attribute| attribute.shader_location <= 2);
-        } else if key.family == NativeModelFamily::ZombieEyes {
-            attributes.retain(|attribute| matches!(attribute.shader_location, 0 | 2));
-        } else if !key.family.geometric() {
-            attributes.push(VertexAttribute {
-                format: VertexFormat::Unorm10_10_10_2,
-                offset: 28,
-                shader_location: 4,
-            });
-        }
-        let shader = if let NativeModelFamily::Map(_) = key.family {
-            key.map_shader.as_ref().expect("Model source shader")
-        } else if key.family == NativeModelFamily::Objective {
-            &self.objective_shader
-        } else if key.family == NativeModelFamily::ProjectedDecal {
-            &self.projected_shader
-        } else if key.family == NativeModelFamily::Sonar {
-            &self.sonar_shader
-        } else if matches!(key.family, NativeModelFamily::Reticle(_)) {
-            &self.reticle_shader
-        } else if let NativeModelFamily::Effect(program) = key.family {
-            &self.effect_shaders[program as usize]
-        } else if key.family.depth() {
-            &self.plinth_shader
-        } else if matches!(
-            key.family,
-            NativeModelFamily::Unlit(_)
-                | NativeModelFamily::DecalMultiply
-                | NativeModelFamily::DecalAdd
-        ) {
-            &self.unlit_shader
-        } else if matches!(key.family, NativeModelFamily::TileBlend { .. }) {
-            &self.tile_shader
-        } else if key.family.scripted_vertex() || key.family == NativeModelFamily::ZombieEyes {
-            &self.scripted_shader
-        } else {
-            &self.shader
+        use NativeModelFamily::*;
+        let shader = match key.family {
+            Map(_) => key.map_shader.as_ref().expect("Model source shader"),
+            Objective => &self.objective_shader,
+            ProjectedDecal => &self.projected_shader,
+            Sonar => &self.sonar_shader,
+            Reticle(_) => &self.reticle_shader,
+            Effect(_) => &self.effect_shader,
+            family if family.depth() => &self.plinth_shader,
+            Unlit(_) | DecalMultiply | DecalAdd => &self.unlit_shader,
+            TileBlend { .. } => &self.tile_shader,
+            ZombieEyes => &self.scripted_shader,
+            family if family.scripted_vertex() => &self.scripted_shader,
+            _ => &self.shader,
         };
         let mut layout = vec![
             if key.family == NativeModelFamily::ProjectedDecal {
@@ -2931,7 +1007,7 @@ impl SpecializedRenderPipeline for ModelPipeline {
             } else {
                 self.object_layout.clone()
             },
-            self.material_layout(key.family).clone(),
+            key.family.material_layout().clone(),
         ];
         if key.family == NativeModelFamily::Sonar {
             layout.push(self.sonar_view_layout.clone());
@@ -2941,22 +1017,6 @@ impl SpecializedRenderPipeline for ModelPipeline {
             layout.push(self.lighting_layout.clone());
         } else if key.family.depth() {
             layout.push(effect_scene_layout(key.depth_filtering));
-        }
-        let mut buffers = vec![VertexBufferLayout {
-            array_stride: 32,
-            step_mode: VertexStepMode::Vertex,
-            attributes,
-        }];
-        if key.family.vertex_lit() {
-            buffers.push(VertexBufferLayout {
-                array_stride: 4,
-                step_mode: VertexStepMode::Vertex,
-                attributes: vec![VertexAttribute {
-                    format: VertexFormat::Unorm8x4,
-                    offset: 0,
-                    shader_location: 5,
-                }],
-            });
         }
         let mut fragment = super::hybrid::gbuffer::fragment(
             shader,
@@ -2986,118 +1046,12 @@ impl SpecializedRenderPipeline for ModelPipeline {
             layout,
             vertex: VertexState {
                 shader: shader.clone(),
-                entry_point: Some(
-                    if key.family == NativeModelFamily::Objective {
-                        "vertex_objective"
-                    } else if key.family == NativeModelFamily::ProjectedDecal {
-                        "vertex_projected"
-                    } else if key.family == NativeModelFamily::Cornea {
-                        "vertex_source_cornea"
-                    } else if matches!(
-                        key.family,
-                        NativeModelFamily::Effect(_) | NativeModelFamily::Map(_)
-                    ) {
-                        "vertex"
-                    } else if key.family == NativeModelFamily::Sonar {
-                        "vertex_sonar"
-                    } else if let NativeModelFamily::Reticle(program) = key.family {
-                        if matches!(
-                            program,
-                            NativeReticleProgram::Static | NativeReticleProgram::Ui3d
-                        ) {
-                            "vertex_reticle_static"
-                        } else {
-                            "vertex_reticle_dynamic"
-                        }
-                    } else if key.family
-                        == NativeModelFamily::SourceCharacter(SourceCharacterProgram::Ember)
-                    {
-                        "vertex_source_ember"
-                    } else if key.family
-                        == NativeModelFamily::SourceCharacter(SourceCharacterProgram::Glass)
-                    {
-                        "vertex_source_glass"
-                    } else if key.family == NativeModelFamily::SmokePillar {
-                        "vertex_smoke"
-                    } else if matches!(key.family, NativeModelFamily::Flag(_)) {
-                        "vertex_flag"
-                    } else if matches!(key.family, NativeModelFamily::Canopy(_)) {
-                        "vertex_canopy"
-                    } else if key.family == NativeModelFamily::Feather3Layer {
-                        "vertex"
-                    } else if let NativeModelFamily::Unlit3Layer { vertex_lit, .. } = key.family {
-                        if vertex_lit {
-                            "vertex_falloff_mlv"
-                        } else {
-                            "vertex_falloff"
-                        }
-                    } else if let NativeModelFamily::FourLayers { vertex_lit, fog } = key.family {
-                        if fog {
-                            "vertex_four_fog"
-                        } else if vertex_lit {
-                            "vertex_four_mlv"
-                        } else {
-                            "vertex_four_nofog"
-                        }
-                    } else if key.family == NativeModelFamily::DecalAdd {
-                        "vertex_no_fog"
-                    } else if matches!(
-                        key.family,
-                        NativeModelFamily::Unlit(_) | NativeModelFamily::DecalMultiply
-                    ) {
-                        "vertex_unlit"
-                    } else if key.family == NativeModelFamily::SingleLayer {
-                        "vertex_single"
-                    } else if key.family == NativeModelFamily::Crystal3Layer(true) {
-                        "vertex_crystal_mlv"
-                    } else if key.family.geometric() && key.family.vertex_lit() {
-                        "vertex_geometric_mlv"
-                    } else if key.family.vertex_lit() && key.family.scripted_vertex() {
-                        "vertex_scripted_mlv"
-                    } else if key.family.vertex_lit() {
-                        "vertex_mlv"
-                    } else if key.family == NativeModelFamily::ZombieEyes {
-                        "vertex_eyes"
-                    } else if matches!(
-                        key.family,
-                        NativeModelFamily::Staff3Layer | NativeModelFamily::Crystal3Layer(_)
-                    ) {
-                        "vertex_parallax"
-                    } else if key.family.scripted_vertex() {
-                        "vertex_scripted"
-                    } else if key.family
-                        == NativeModelFamily::NormalSpecular(NormalSpecularProgram::Scrolling)
-                    {
-                        "vertex_scrolling"
-                    } else if key.family.geometric() {
-                        "vertex_geometric"
-                    } else {
-                        "vertex"
-                    }
-                    .into(),
-                ),
-                buffers,
+                entry_point: Some(key.family.vertex_entry().into()),
+                buffers: key.family.vertex_buffers(),
                 ..default()
             },
             fragment: Some(fragment),
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                front_face: key.state.front_face,
-                cull_mode: key.state.cull_mode,
-                ..default()
-            },
-            depth_stencil: Some(DepthStencilState {
-                format: TextureFormat::Depth32FloatStencil8,
-                depth_write_enabled: Some(key.state.depth_write),
-                depth_compare: Some(key.state.depth_compare),
-                stencil: default(),
-                bias: key.state.depth_bias(),
-            }),
-            multisample: MultisampleState {
-                count: key.samples,
-                ..default()
-            },
-            ..default()
+            ..key.state.raster_pipeline(key.samples)
         }
     }
 }
@@ -3113,483 +1067,31 @@ impl RenderAsset for PreparedModelMaterial {
     type SourceAsset = NativeModelMaterial;
     type Param = (
         SRes<RenderDevice>,
-        SRes<RenderQueue>,
         SRes<PipelineCache>,
-        SRes<ModelPipeline>,
         SRes<RenderAssets<GpuImage>>,
     );
 
     fn prepare_asset(
         source: Self::SourceAsset,
         _: AssetId<Self::SourceAsset>,
-        (device, queue, cache, pipeline, images): &mut SystemParamItem<Self::Param>,
+        (device, cache, images): &mut SystemParamItem<Self::Param>,
         _: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
         let family = source.family();
-        let textures: Vec<_> = source.textures().collect();
-        let Some(gpu_images): Option<Vec<_>> = textures
-            .iter()
-            .map(|(_, handle, _)| images.get(handle.id()))
-            .collect()
-        else {
-            drop(textures);
+        let Some(bind_group) = super::material_group::create(
+            "native model material",
+            device,
+            &cache.get_bind_group_layout(family.material_layout()),
+            images,
+            source.textures(),
+            |out| source.uniforms(out),
+        ) else {
             return Err(PrepareAssetError::RetryNextUpdate(source));
         };
-        let mut views = Vec::with_capacity(textures.len());
-        let mut samplers = Vec::with_capacity(textures.len());
-        for ((binding, handle, descriptor), image) in textures.into_iter().zip(gpu_images) {
-            assert!(
-                !super::is_srgb(image.texture_descriptor.format),
-                "native model binding {binding} image {:?} has {:?}; original encoded UNORM texture reads are required",
-                handle.path(),
-                image.texture_descriptor.format
-            );
-            assert!(
-                descriptor.compare.is_none(),
-                "native model material inputs require ordinary source samplers"
-            );
-            views.push((binding, &image.texture_view));
-            samplers.push(device.create_sampler(descriptor));
-        }
-        let mut effect_uniform = match &source {
-            NativeModelMaterial::Effect { constants, .. } => Some(UniformBuffer::from(*constants)),
+        let map_shader = match &source {
+            NativeModelMaterial::Map(material) => Some(material.shader.clone()),
             _ => None,
         };
-        if let Some(uniform) = &mut effect_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut unlit_uniform = match &source {
-            NativeModelMaterial::Unlit {
-                program,
-                scale_rgb: value,
-                ..
-            } if *program != NativeModelUnlitProgram::Multiply => {
-                Some(UniformBuffer::from(NativeUnlitScale { scale_rgb: *value }))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut unlit_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut canopy_uniform = match &source {
-            NativeModelMaterial::Canopy { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut canopy_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut reveal_uniform = match &source {
-            NativeModelMaterial::RevealDiffuse { reveal, .. } => {
-                Some(UniformBuffer::from(NativeModelReveal { reveal: *reveal }))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut reveal_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut detail_uniform = match &source {
-            NativeModelMaterial::Flag {
-                detail: Some(detail),
-                ..
-            } => Some(UniformBuffer::from(NativeModelDetailScale {
-                detail_scale: detail.scale,
-            })),
-            NativeModelMaterial::DetailDiffuse { detail_scale, .. } => {
-                Some(UniformBuffer::from(NativeModelDetailScale {
-                    detail_scale: *detail_scale,
-                }))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut detail_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut four_uniform = match &source {
-            NativeModelMaterial::FourLayers { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut four_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut tile_uniform = match &source {
-            NativeModelMaterial::TileBlend { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut tile_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut smoke_uniform = match &source {
-            NativeModelMaterial::SmokePillar { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut smoke_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut flag_uniform = match &source {
-            NativeModelMaterial::Flag { params, .. } => {
-                Some(UniformBuffer::from(NativeModelFlagParams {
-                    params: *params,
-                }))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut flag_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut occlusion_uniform = match &source {
-            NativeModelMaterial::SourceLit { occlusion, .. } => {
-                Some(UniformBuffer::from(NativeModelOcclusion {
-                    occlusion_amount: *occlusion,
-                }))
-            }
-            NativeModelMaterial::Flag {
-                occlusion_amount, ..
-            } => Some(UniformBuffer::from(NativeModelOcclusion {
-                occlusion_amount: *occlusion_amount,
-            })),
-            NativeModelMaterial::GeometricSpecular {
-                occlusion_amount, ..
-            }
-            | NativeModelMaterial::NormalSpecular {
-                occlusion_amount, ..
-            }
-            | NativeModelMaterial::AlphaSpecular {
-                occlusion_amount, ..
-            } => Some(UniformBuffer::from(NativeModelOcclusion {
-                occlusion_amount: *occlusion_amount,
-            })),
-            _ => None,
-        };
-        if let Some(uniform) = &mut occlusion_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut parallax_uniform = match &source {
-            NativeModelMaterial::Feather3Layer { constants, .. }
-            | NativeModelMaterial::Unlit3Layer { constants, .. }
-            | NativeModelMaterial::Crystal3Layer { constants, .. }
-            | NativeModelMaterial::Camo3Layer { constants, .. }
-            | NativeModelMaterial::Staff3Layer { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut parallax_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut weapon_detail_uniform = match &source {
-            NativeModelMaterial::SourceLit {
-                detail: Some(_),
-                detail_parameters,
-                ..
-            } => Some(UniformBuffer::from(*detail_parameters)),
-            NativeModelMaterial::MappedOcclusion {
-                detail: Some(detail),
-                ..
-            } => Some(UniformBuffer::from(detail.parameters)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut weapon_detail_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut source_character_uniform = match &source {
-            NativeModelMaterial::SourceCharacter { constants, .. }
-            | NativeModelMaterial::Objective { constants, .. }
-            | NativeModelMaterial::Cornea { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut source_character_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut cloth_reveal_uniform = match &source {
-            NativeModelMaterial::ClothReveal { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut cloth_reveal_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut phong_controls_uniform = match &source {
-            NativeModelMaterial::TransparentPhong { controls, .. } => {
-                Some(UniformBuffer::from(*controls))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut phong_controls_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut flicker_uniform = match &source {
-            NativeModelMaterial::Flicker { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut flicker_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut clan_tag_uniform = match &source {
-            NativeModelMaterial::ClanTag { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut clan_tag_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut disc_uniform = match &source {
-            NativeModelMaterial::PhongEmissive { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut disc_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut sonar_uniform = match &source {
-            NativeModelMaterial::Sonar { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut sonar_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut reticle_uniform = match &source {
-            NativeModelMaterial::Reticle { constants, .. }
-            | NativeModelMaterial::Ui3dReticle { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut reticle_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut optics_uniform = match &source {
-            NativeModelMaterial::OpticLens { controls, .. } => Some(UniformBuffer::from(*controls)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut optics_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut single_uniform = match &source {
-            NativeModelMaterial::SingleLayer { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut single_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut staff_uniform = match &source {
-            NativeModelMaterial::Staff3Layer { emission_on, .. } => {
-                Some(UniformBuffer::from(*emission_on))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut staff_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut camo_uniform = match &source {
-            NativeModelMaterial::Camo3Layer {
-                weapon_param6,
-                metal,
-                ..
-            } => {
-                assert!(
-                    weapon_param6.is_finite() && weapon_param6.x != 0. && weapon_param6.y != 0.,
-                    "selected original camo requires its actual delivered weaponParam6"
-                );
-                Some(UniformBuffer::from(NativeModelCamoParameters {
-                    weapon_param6: *weapon_param6,
-                    metal: u32::from(*metal),
-                }))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut camo_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut entries =
-            Vec::with_capacity(views.len() * 2 + usize::from(occlusion_uniform.is_some()));
-        for ((binding, view), sampler) in views.into_iter().zip(&samplers) {
-            entries.push(BindGroupEntry {
-                binding,
-                resource: BindingResource::TextureView(view),
-            });
-            entries.push(BindGroupEntry {
-                binding: binding + 1,
-                resource: BindingResource::Sampler(sampler),
-            });
-        }
-        if let Some(uniform) = &effect_uniform {
-            entries.push(BindGroupEntry {
-                binding: 31,
-                resource: uniform
-                    .binding()
-                    .expect("source effect-model constants upload"),
-            });
-        }
-        if let Some(uniform) = &unlit_uniform {
-            entries.push(BindGroupEntry {
-                binding: 2,
-                resource: uniform.binding().expect("unlit scale upload"),
-            });
-        }
-        if let Some(uniform) = &detail_uniform {
-            entries.push(BindGroupEntry {
-                binding: 12,
-                resource: uniform.binding().expect("detail scale upload"),
-            });
-        }
-        if let Some(uniform) = &four_uniform {
-            entries.push(BindGroupEntry {
-                binding: 15,
-                resource: uniform.binding().expect("four-layer controls upload"),
-            });
-        }
-        if let Some(uniform) = &tile_uniform {
-            entries.push(BindGroupEntry {
-                binding: 18,
-                resource: uniform.binding().expect("tile constants upload"),
-            });
-        }
-        if let Some(uniform) = &smoke_uniform {
-            entries.push(BindGroupEntry {
-                binding: 13,
-                resource: uniform.binding().expect("uploaded smoke controls"),
-            });
-        }
-        if let Some(uniform) = &flag_uniform {
-            entries.push(BindGroupEntry {
-                binding: 17,
-                resource: uniform.binding().expect("uploaded cloth parameters"),
-            });
-        }
-        if let Some(uniform) = &canopy_uniform {
-            entries.push(BindGroupEntry {
-                binding: 16,
-                resource: uniform.binding().expect("uploaded canopy constants"),
-            });
-        }
-        if let Some(uniform) = &reveal_uniform {
-            entries.push(BindGroupEntry {
-                binding: 13,
-                resource: uniform.binding().expect("uploaded model reveal"),
-            });
-        }
-        if let Some(uniform) = &occlusion_uniform {
-            entries.push(BindGroupEntry {
-                binding: 8,
-                resource: uniform
-                    .binding()
-                    .expect("uploaded original model occlusionAmount"),
-            });
-        }
-        if let Some(uniform) = &parallax_uniform {
-            entries.push(BindGroupEntry {
-                binding: 12,
-                resource: uniform.binding().expect("original parallax constants"),
-            });
-        }
-        if let Some(uniform) = &disc_uniform {
-            entries.push(BindGroupEntry {
-                binding: 13,
-                resource: uniform.binding().expect("original crypt disc constants"),
-            });
-        }
-        if let Some(uniform) = &sonar_uniform {
-            entries.push(BindGroupEntry {
-                binding: 26,
-                resource: uniform.binding().expect("original MMS lens constants"),
-            });
-        }
-        if let Some(uniform) = &reticle_uniform {
-            entries.push(BindGroupEntry {
-                binding: 26,
-                resource: uniform.binding().expect("original reticle constants"),
-            });
-        }
-        if let Some(uniform) = &optics_uniform {
-            entries.push(BindGroupEntry {
-                binding: 24,
-                resource: uniform.binding().expect("original optic controls"),
-            });
-        }
-        if let Some(uniform) = &single_uniform {
-            entries.push(BindGroupEntry {
-                binding: 25,
-                resource: uniform.binding().expect("original single-layer constants"),
-            });
-        }
-        if let Some(uniform) = &staff_uniform {
-            entries.push(BindGroupEntry {
-                binding: 23,
-                resource: uniform.binding().expect("original staff on emission"),
-            });
-        }
-        if let Some(uniform) = &camo_uniform {
-            entries.push(BindGroupEntry {
-                binding: 14,
-                resource: uniform.binding().expect("original selected weaponParam6"),
-            });
-        }
-        if let Some(uniform) = &weapon_detail_uniform {
-            entries.push(BindGroupEntry {
-                binding: 18,
-                resource: uniform.binding().expect("original weaponParam2"),
-            });
-        }
-        if let Some(uniform) = &source_character_uniform {
-            entries.push(BindGroupEntry {
-                binding: 26,
-                resource: uniform
-                    .binding()
-                    .expect("original source character constants"),
-            });
-        }
-        if let Some(uniform) = &cloth_reveal_uniform {
-            entries.push(BindGroupEntry {
-                binding: 22,
-                resource: uniform.binding().expect("original cloth reveal constants"),
-            });
-        }
-        if let Some(uniform) = &phong_controls_uniform {
-            entries.push(BindGroupEntry {
-                binding: 21,
-                resource: uniform.binding().expect("original Phong material controls"),
-            });
-        }
-        if let Some(uniform) = &flicker_uniform {
-            entries.push(BindGroupEntry {
-                binding: 20,
-                resource: uniform.binding().expect("original flicker constants"),
-            });
-        }
-        if let Some(uniform) = &clan_tag_uniform {
-            entries.push(BindGroupEntry {
-                binding: 19,
-                resource: uniform.binding().expect("original clan tag constants"),
-            });
-        }
-        let mut map_uniform;
-        let map_shader = if let NativeModelMaterial::Map(material) = &source {
-            map_uniform = UniformBuffer::from(material.constants);
-            map_uniform.write_buffer(device, queue);
-            entries.push(BindGroupEntry {
-                binding: 24,
-                resource: map_uniform.binding().expect("Model source constants"),
-            });
-            Some(material.shader.clone())
-        } else {
-            None
-        };
-        let bind_group = device.create_bind_group(
-            "native model material",
-            &cache.get_bind_group_layout(pipeline.material_layout(family)),
-            &entries,
-        );
         let hit_texture = if super::hybrid::enabled() {
             super::hybrid::materials::HitTexture::model(&source)
         } else {
@@ -3622,6 +1124,11 @@ impl NativeModelScene {
     }
 }
 
+struct ViewOffsets {
+    scenes: [ModelSceneOffsets; 2],
+    scripted: Option<u32>,
+}
+
 #[derive(Resource, Default)]
 struct ModelUniforms {
     scenes: DynamicUniformBuffer<NativeModelScene>,
@@ -3632,14 +1139,14 @@ struct ModelUniforms {
     scripts: DynamicUniformBuffer<NativeModelScriptInputs>,
     draw_matrices: DynamicUniformBuffer<NativeModelDrawMatrices>,
     draw_matrix_offsets: HashMap<(RetainedViewEntity, MainEntity), u32>,
-    scene_offsets: HashMap<RetainedViewEntity, [ModelSceneOffsets; 2]>,
-    scripted_scene_offsets: HashMap<RetainedViewEntity, u32>,
-    object_offsets: HashMap<(MainEntity, bool), (u32, bool)>,
-    script_offsets: HashMap<MainEntity, u32>,
+    scene_offsets: HashMap<RetainedViewEntity, ViewOffsets>,
+    // A placement can have both grid-lit and unlit surfaces.
+    object_offsets: [MainEntityHashMap<(u32, bool)>; 2],
+    script_offsets: MainEntityHashMap<u32>,
 }
 
 #[derive(Resource, Default)]
-struct ModelScriptOwners(HashMap<MainEntity, NativeModelScriptInputs>);
+struct ModelScriptOwners(MainEntityHashMap<NativeModelScriptInputs>);
 
 fn extract_script_owners(
     mut owners: ResMut<ModelScriptOwners>,
@@ -3655,17 +1162,10 @@ fn extract_script_owners(
         owners.0.remove(&MainEntity::from(entity));
     }
     for (entity, inputs) in &source {
-        let vectors = std::array::from_fn(|slot| {
-            if inputs.script_available & (1 << slot) != 0 {
-                Vec4::from_array(inputs.script_vectors[slot])
-            } else {
-                Vec4::ZERO
-            }
-        });
         owners.0.insert(
             entity.into(),
             NativeModelScriptInputs {
-                vectors,
+                vectors: inputs.vectors,
                 ..default()
             },
         );
@@ -3674,13 +1174,13 @@ fn extract_script_owners(
 
 #[derive(Resource, Default)]
 struct ModelBindGroups {
-    scene: Option<(BufferId, BindGroup)>,
-    scripted_scene: Option<((BufferId, BufferId), BindGroup)>,
-    object: Option<(BufferId, BindGroup)>,
-    draw_matrices: Option<((BufferId, BufferId), BindGroup)>,
-    scripted_object: Option<((BufferId, BufferId), BindGroup)>,
-    lighting: Option<(TextureViewId, BindGroup)>,
-    ui3d: Option<(TextureViewId, BindGroup)>,
+    scene: Group,
+    scripted_scene: Group<(BufferId, BufferId)>,
+    object: Group,
+    draw_matrices: Group<(BufferId, BufferId)>,
+    scripted_object: Group<(BufferId, BufferId)>,
+    lighting: Group<TextureViewId>,
+    ui3d: Group<TextureViewId>,
     sonar: HashMap<RetainedViewEntity, ModelSonarGroup>,
 }
 
@@ -3732,15 +1232,15 @@ fn prepare_model_groups(
             sonar.color.id(),
             sonar.depth.id(),
         ];
-        if let Some(prepared) = groups.sonar.get_mut(&view.retained_view_entity) {
-            if prepared.key == key {
-                if prepared.source != source {
-                    prepared.source = source;
-                    prepared.frame.set(source);
-                    prepared.frame.write_buffer(&device, &queue);
-                }
-                continue;
+        if let Some(prepared) = groups.sonar.get_mut(&view.retained_view_entity)
+            && prepared.key == key
+        {
+            if prepared.source != source {
+                prepared.source = source;
+                prepared.frame.set(source);
+                prepared.frame.write_buffer(&device, &queue);
             }
+            continue;
         }
         let mut frame = UniformBuffer::from(source);
         frame.write_buffer(&device, &queue);
@@ -3768,24 +1268,12 @@ fn prepare_model_groups(
             },
         );
     }
-    if let Some(ui3d) = ui3d {
-        if groups
-            .ui3d
-            .as_ref()
-            .is_none_or(|(id, _)| *id != ui3d.view.id())
-        {
-            groups.ui3d = Some((
-                ui3d.view.id(),
-                device.create_bind_group(
-                    "native rangefinder generated UI3D",
-                    &cache.get_bind_group_layout(&pipeline.ui3d_view_layout),
-                    &BindGroupEntries::sequential((&ui3d.view, &ui3d.sampler)),
-                ),
-            ));
-        }
-    } else {
-        groups.ui3d = None;
-    }
+    let bindings = Bindings(&device, &cache);
+    bindings.sampled(
+        &mut groups.ui3d,
+        &pipeline.ui3d_view_layout,
+        ui3d.as_ref().map(|image| (&image.view, &image.sampler)),
+    );
     if uniforms.objects.is_empty() {
         groups.scene = None;
         groups.scripted_scene = None;
@@ -3800,163 +1288,69 @@ fn prepare_model_groups(
     uniforms.scripted_scenes.write_buffer(&device, &queue);
     uniforms.scripts.write_buffer(&device, &queue);
     uniforms.draw_matrices.write_buffer(&device, &queue);
-    let scene_buffer = uniforms
-        .scenes
-        .buffer()
-        .expect("uploaded native model scenes");
-    if masks.is_changed()
-        || groups
-            .scene
-            .as_ref()
-            .is_none_or(|(id, _)| *id != scene_buffer.id())
-    {
-        groups.scene = Some((
-            scene_buffer.id(),
-            device.create_bind_group(
-                "native model scene uniforms",
-                &cache.get_bind_group_layout(&pipeline.scene_layout),
-                &BindGroupEntries::with_indices((
-                    (
-                        0,
-                        uniforms
-                            .scenes
-                            .binding()
-                            .expect("uploaded native model scene binding"),
-                    ),
-                    (16, &masks.view),
-                    (17, &masks.sampler),
-                    (18, masks.table.binding().unwrap()),
-                )),
-            ),
-        ));
-    }
-    let object_buffer = uniforms
-        .objects
-        .buffer()
-        .expect("uploaded native model objects");
-    if groups
-        .object
-        .as_ref()
-        .is_none_or(|(id, _)| *id != object_buffer.id())
-    {
-        groups.object = Some((
-            object_buffer.id(),
-            device.create_bind_group(
-                "native model object uniforms",
-                &cache.get_bind_group_layout(&pipeline.object_layout),
-                &BindGroupEntries::single(
-                    uniforms
-                        .objects
-                        .binding()
-                        .expect("uploaded native model object binding"),
-                ),
-            ),
-        ));
-    }
-    if let (Some(objects), Some(draw_matrices)) =
-        (uniforms.objects.buffer(), uniforms.draw_matrices.buffer())
-    {
-        let key = (objects.id(), draw_matrices.id());
-        if groups
-            .draw_matrices
-            .as_ref()
-            .is_none_or(|(current, _)| *current != key)
-        {
-            groups.draw_matrices = Some((
-                key,
-                device.create_bind_group(
-                    "native model source view matrices",
-                    &cache.get_bind_group_layout(&pipeline.draw_matrix_object_layout),
-                    &BindGroupEntries::with_indices((
-                        (0, uniforms.objects.binding().unwrap()),
-                        (2, uniforms.draw_matrices.binding().unwrap()),
-                    )),
-                ),
-            ));
-        }
-    }
-    if let Some(atlas) = atlas {
-        if groups
-            .lighting
-            .as_ref()
-            .is_none_or(|(id, _)| *id != atlas.view.id())
-        {
-            groups.lighting = Some((
-                atlas.view.id(),
-                device.create_bind_group(
-                    "native model atlas",
-                    &cache.get_bind_group_layout(&pipeline.lighting_layout),
-                    &BindGroupEntries::sequential((&atlas.view, &atlas.sampler)),
-                ),
-            ));
-        }
-    } else {
-        groups.lighting = None;
-    }
-    if uniforms.scripted_scenes.is_empty() {
+    bindings.scene(
+        &mut groups.scene,
+        &pipeline.scene_layout,
+        &uniforms.scenes,
+        &masks,
+    );
+    bindings.uniform(
+        &mut groups.object,
+        &pipeline.object_layout,
+        &uniforms.objects,
+    );
+    bindings.sampled(
+        &mut groups.lighting,
+        &pipeline.lighting_layout,
+        atlas.as_ref().map(|image| (&image.view, &image.sampler)),
+    );
+    // An empty DynamicUniformBuffer can still own the previous frame's allocation.
+    let objects = uniforms.objects.buffer().unwrap().id();
+    bindings.update(
+        &mut groups.draw_matrices,
+        &pipeline.draw_matrix_object_layout,
+        (!uniforms.draw_matrices.is_empty())
+            .then(|| (objects, uniforms.draw_matrices.buffer().unwrap().id())),
+        || {
+            BindGroupEntries::with_indices((
+                (0, uniforms.objects.binding().unwrap()),
+                (2, uniforms.draw_matrices.binding().unwrap()),
+            ))
+        },
+    );
+    bindings.update(
+        &mut groups.scripted_object,
+        &pipeline.scripted_object_layout,
+        (!uniforms.scripts.is_empty()).then(|| (objects, uniforms.scripts.buffer().unwrap().id())),
+        || {
+            BindGroupEntries::sequential((
+                uniforms.objects.binding().unwrap(),
+                uniforms.scripts.binding().unwrap(),
+            ))
+        },
+    );
+    if masks.is_changed() {
         groups.scripted_scene = None;
-    } else {
-        let key = (
-            scene_buffer.id(),
-            uniforms
-                .scripted_scenes
-                .buffer()
-                .expect("scripted scene upload")
-                .id(),
-        );
-        if masks.is_changed()
-            || groups
-                .scripted_scene
-                .as_ref()
-                .is_none_or(|(id, _)| *id != key)
-        {
-            groups.scripted_scene = Some((
-                key,
-                device.create_bind_group(
-                    "original scripted model scene uniforms",
-                    &cache.get_bind_group_layout(&pipeline.scripted_scene_layout),
-                    &BindGroupEntries::with_indices((
-                        (0, uniforms.scenes.binding().expect("model scene upload")),
-                        (
-                            1,
-                            uniforms
-                                .scripted_scenes
-                                .binding()
-                                .expect("scripted scene upload"),
-                        ),
-                        (16, &masks.view),
-                        (17, &masks.sampler),
-                        (18, masks.table.binding().unwrap()),
-                    )),
-                ),
-            ));
-        }
     }
-    if uniforms.scripts.is_empty() {
-        groups.scripted_object = None;
-    } else {
-        let key = (
-            object_buffer.id(),
-            uniforms.scripts.buffer().expect("script input upload").id(),
-        );
-        if groups
-            .scripted_object
-            .as_ref()
-            .is_none_or(|(id, _)| *id != key)
-        {
-            groups.scripted_object = Some((
-                key,
-                device.create_bind_group(
-                    "original model object and script vectors",
-                    &cache.get_bind_group_layout(&pipeline.scripted_object_layout),
-                    &BindGroupEntries::sequential((
-                        uniforms.objects.binding().expect("model object upload"),
-                        uniforms.scripts.binding().expect("script input upload"),
-                    )),
-                ),
-            ));
-        }
-    }
+    bindings.update(
+        &mut groups.scripted_scene,
+        &pipeline.scripted_scene_layout,
+        (!uniforms.scripted_scenes.is_empty()).then(|| {
+            (
+                uniforms.scenes.buffer().unwrap().id(),
+                uniforms.scripted_scenes.buffer().unwrap().id(),
+            )
+        }),
+        || {
+            BindGroupEntries::with_indices((
+                (0, uniforms.scenes.binding().unwrap()),
+                (1, uniforms.scripted_scenes.binding().unwrap()),
+                (16, &masks.view),
+                (17, &masks.sampler),
+                (18, masks.table.binding().unwrap()),
+            ))
+        },
+    );
 }
 
 fn queue_models(
@@ -3988,11 +1382,12 @@ fn queue_models(
     frame: Res<FrameCount>,
     script_owners: Res<ModelScriptOwners>,
     weapon_owners: Res<NativeWeaponOwners>,
-    mut uniforms: ResMut<ModelUniforms>,
+    uniforms: ResMut<ModelUniforms>,
     mut queued: Local<HashMap<RetainedViewEntity, OpaqueBins>>,
     mut ordered: ResMut<NativeOrderedDraws>,
 ) {
     let (mut motion, geometries, animated, skins, origins, lights) = geometry_inputs;
+    let uniforms = uniforms.into_inner();
     uniforms.scenes.clear();
     uniforms.weapon_scene = None;
     uniforms.weapon_draws.clear();
@@ -4002,8 +1397,9 @@ fn queue_models(
     uniforms.draw_matrices.clear();
     uniforms.draw_matrix_offsets.clear();
     uniforms.scene_offsets.clear();
-    uniforms.scripted_scene_offsets.clear();
-    uniforms.object_offsets.clear();
+    for offsets in &mut uniforms.object_offsets {
+        offsets.clear();
+    }
     uniforms.script_offsets.clear();
     let mut atlas = atlas;
     let draw_function = draw_functions
@@ -4040,9 +1436,8 @@ fn queue_models(
         };
         let scene_offsets = scenes.map(|world| model_scene(world).upload(&mut uniforms.scenes));
         let upscale = resolution.is_some_and(|res| res.0.cmplt(size).any());
-        uniforms
-            .scene_offsets
-            .insert(view.retained_view_entity, scene_offsets);
+        let mut scripted = None;
+        let mut motion = motion.for_view(view.retained_view_entity);
         let queued = queued.entry(view.retained_view_entity).or_default();
         for (&entity, &main_entity) in visible.iter_visible() {
             let Ok((surface, ModelSourceObject(source_object))) = surfaces.get(entity) else {
@@ -4075,28 +1470,17 @@ fn queue_models(
                         .is_some_and(|end| u64::from(end) * 2 <= indices.size()),
                 "native static model draw must reference complete source Uint16 triangles"
             );
-            if material.family.view_constants()
-                && !uniforms
-                    .scripted_scene_offsets
-                    .contains_key(&view.retained_view_entity)
-            {
-                let offset = uniforms.scripted_scenes.push(&NativeModelScriptedScene {
+            if scripted.is_none() && material.family.view_constants() {
+                scripted = Some(uniforms.scripted_scenes.push(&NativeModelScriptedScene {
                     sun_position: scene.sun_position,
                     sun_diffuse: scene.sun_diffuse,
                     game_time: scene.game_time,
                     hero_lighting: [Vec4::X, Vec4::Y, Vec4::Z],
-                });
-                uniforms
-                    .scripted_scene_offsets
-                    .insert(view.retained_view_entity, offset);
+                }));
             }
             if material.family.script_inputs() {
-                let ModelUniforms {
-                    script_offsets,
-                    scripts,
-                    ..
-                } = &mut *uniforms;
-                script_offsets
+                uniforms
+                    .script_offsets
                     .entry(surface.script_owner)
                     .or_insert_with(|| {
                         let mut source = script_owners
@@ -4107,13 +1491,15 @@ fn queue_models(
                         if let Some(inputs) = weapon_owners.0.get(&surface.placement) {
                             source.weapon3.x = inputs.heat;
                         }
-                        scripts.push(&source)
+                        uniforms.scripts.push(&source)
                     });
             }
-            let object_key = (surface.placement, material.family.atlas());
-            if !uniforms.object_offsets.contains_key(&object_key) {
+            let use_atlas = material.family.atlas();
+            if let Entry::Vacant(entry) =
+                uniforms.object_offsets[usize::from(use_atlas)].entry(surface.placement)
+            {
                 let mut primary = source_object.primary;
-                let lighting = if material.family.atlas() {
+                let lighting = if use_atlas {
                     let Some(atlas) = atlas.as_deref_mut() else {
                         // A new view may be extracted before its lighting is ready.
                         continue;
@@ -4131,14 +1517,12 @@ fn queue_models(
                                 lighting
                             })
                     } else {
-                        atlas
-                            .touch(
-                                surface.placement,
-                                surface.colors_index,
-                                surface.visibility,
-                                frame.0,
-                            )
-                            .ok()
+                        atlas.touch(
+                            surface.placement,
+                            surface.colors_index,
+                            surface.visibility,
+                            frame.0,
+                        )
                     };
                     let Some(lighting) = lighting else {
                         continue;
@@ -4160,32 +1544,25 @@ fn queue_models(
                     reflection_lighting_sh2: source_object.reflection_lighting_sh2,
                     primary,
                 });
-                uniforms
-                    .object_offsets
-                    .insert(object_key, (offset, primary[0].w > 0.0));
+                entry.insert((offset, primary[0].w > 0.0));
             }
-            if material.family.draw_matrices()
-                && !uniforms
-                    .draw_matrix_offsets
-                    .contains_key(&(view.retained_view_entity, surface.placement))
-            {
-                let inputs = weapon_owners
-                    .0
-                    .get(&surface.placement)
-                    .copied()
-                    .unwrap_or_default();
-                let offset = uniforms.draw_matrices.push(&draw_constants(
-                    source_object,
-                    scene,
-                    UVec2::new(
-                        target.main_texture().width(),
-                        target.main_texture().height(),
-                    ),
-                    inputs,
-                ));
+            if material.family.draw_matrices() {
                 uniforms
                     .draw_matrix_offsets
-                    .insert((view.retained_view_entity, surface.placement), offset);
+                    .entry((view.retained_view_entity, surface.placement))
+                    .or_insert_with(|| {
+                        let inputs = weapon_owners
+                            .0
+                            .get(&surface.placement)
+                            .copied()
+                            .unwrap_or_default();
+                        uniforms.draw_matrices.push(&draw_constants(
+                            source_object,
+                            scene,
+                            size,
+                            inputs,
+                        ))
+                    });
             }
             let depth_filtering = if material.family.depth() {
                 let Some(view) = effect_view else {
@@ -4205,7 +1582,8 @@ fn queue_models(
                 family: material.family,
                 depth_filtering,
             };
-            if upscale
+            if let Some(active) = motion.as_ref()
+                && upscale
                 && surface.viewmodel
                 && surface.pass != NativeWorldPass::Translucent
                 && surface.state.blend.is_none()
@@ -4216,7 +1594,7 @@ fn queue_models(
             {
                 if uniforms.weapon_scene.is_none() {
                     let world = NativeWorldScene {
-                        view_projection_rows: viewmodel_projection(motion.unjittered_projection()),
+                        view_projection_rows: viewmodel_projection(active.unjittered_projection()),
                         texture_mip_scale: 1.,
                         ..*scene
                     };
@@ -4235,39 +1613,23 @@ fn queue_models(
                 uniforms.weapon_draws.push((entity, material_pass));
             }
             let pipeline = variants.specialize(&cache, &pipeline, key);
-            motion.queue(
-                &cache,
-                entity,
-                source_object,
-                vertices,
-                indices,
-                offset,
-                surface.first_index,
-                surface.index_count,
-                32,
-                surface.geometry.instance(),
-                surface.viewmodel,
-                surface.state,
-                surface.pass == NativeWorldPass::EmissiveOpaque
-                    || matches!(material.family, NativeModelFamily::Map(layout) if layout.animated)
-                    || matches!(
-                        material.family,
-                        NativeModelFamily::Effect(_)
-                            | NativeModelFamily::Flicker
-                            | NativeModelFamily::ClanTag
-                            | NativeModelFamily::Flag(_)
-                            | NativeModelFamily::Canopy(_)
-                            | NativeModelFamily::SmokePillar
-                            | NativeModelFamily::NormalSpecular(NormalSpecularProgram::Scrolling)
-                            | NativeModelFamily::SourceCharacter(
-                                SourceCharacterProgram::Ember
-                                    | SourceCharacterProgram::RevealEmissive { .. }
-                            )
-                            | NativeModelFamily::Staff3Layer
-                            | NativeModelFamily::Crystal3Layer(_)
-                            | NativeModelFamily::Camo3Layer
-                    ),
-            );
+            if let Some(motion) = motion.as_deref_mut() {
+                motion.queue(
+                    &cache,
+                    entity,
+                    source_object,
+                    vertices,
+                    indices,
+                    offset,
+                    surface.first_index,
+                    surface.index_count,
+                    32,
+                    surface.geometry.instance(),
+                    surface.viewmodel,
+                    surface.state,
+                    surface.pass == NativeWorldPass::EmissiveOpaque || material.family.reactive(),
+                );
+            }
             if surface.pass != NativeWorldPass::Opaque {
                 ordered
                     .0
@@ -4289,6 +1651,13 @@ fn queue_models(
                 surface.geometry.asset_id(),
             );
         }
+        uniforms.scene_offsets.insert(
+            view.retained_view_entity,
+            ViewOffsets {
+                scenes: scene_offsets,
+                scripted,
+            },
+        );
     }
     OpaqueBins::sweep(&mut queued, &mut phases);
     for draws in ordered.0.values_mut() {
@@ -4434,16 +1803,14 @@ fn draw_model<'w>(
             .geometry
             .buffers(geometries, animated, skin, surface.primary_byte_offset),
         uniforms.scene_offsets.get(&view.retained_view_entity),
-        uniforms
-            .object_offsets
-            .get(&(surface.placement, material.family.atlas())),
+        uniforms.object_offsets[usize::from(material.family.atlas())].get(&surface.placement),
     )
     else {
         return RenderCommandResult::Skip;
     };
     // Translated lit shaders inline the sun before applying the primary lamp.
     // The same visibility channel belongs to one light, including on old exports.
-    let offsets = scene_override.unwrap_or(scene_offsets[usize::from(surface.viewmodel)]);
+    let offsets = scene_override.unwrap_or(scene_offsets.scenes[usize::from(surface.viewmodel)]);
     let scene_offset = if matches!(material.family, NativeModelFamily::Map(layout) if layout.lighting)
         && (local_light
             || (super::hybrid::enabled() && surface.pass != NativeWorldPass::Translucent))
@@ -4458,12 +1825,9 @@ fn draw_model<'w>(
         };
         pass.set_bind_group(0, &depth.bind_group, &[frame.index()]);
     } else if material.family.view_constants() {
-        let (Some((_, scripted_scene)), Some(&offset)) = (
-            &groups.scripted_scene,
-            uniforms
-                .scripted_scene_offsets
-                .get(&view.retained_view_entity),
-        ) else {
+        let (Some((_, scripted_scene)), Some(offset)) =
+            (&groups.scripted_scene, scene_offsets.scripted)
+        else {
             return RenderCommandResult::Skip;
         };
         pass.set_bind_group(0, scripted_scene, &[scene_offset, offset]);
@@ -4611,4 +1975,53 @@ impl ModelOrderedRenderer<'_, '_> {
             );
         }
     }
+}
+
+#[test]
+fn weapon_camo_keeps_the_six_texture_slots_and_packed_material_flags() {
+    let mut images = Assets::<Image>::default();
+    let textures: [MaterialTexture; 6] =
+        std::array::from_fn(|_| (images.add(Image::default()), default()));
+    let ids = textures.each_ref().map(|(image, _)| image.id());
+    let [
+        normal_map,
+        layer1_map,
+        layer2_map,
+        layer3_map,
+        reflection_probe,
+        weapon_normal_map,
+    ] = textures;
+    let params = Vec4::new(1.92, 1.67, 0.36, 10.55);
+    let camo = NativeModelMaterial::Camo3Layer {
+        textures: NativeModelThreeLayerTextures {
+            normal_map,
+            layers: [layer1_map, layer2_map, layer3_map],
+            reflection_probe,
+        },
+        weapon_normal_map,
+        weapon_param6: params,
+        metal: true,
+        constants: NativeModelParallaxConstants {
+            source: [Vec4::ONE; 11],
+        },
+    };
+    assert!(
+        camo.textures()
+            .map(|(binding, (image, _))| (binding, image.id()))
+            .eq([0, 2, 4, 6, 8, 10].into_iter().zip(ids))
+    );
+    let mut bindings = Vec::new();
+    camo.uniforms(&mut super::material_group::UniformWriter(
+        &mut |slot, bytes| {
+            bindings.push((slot, bytes.len()));
+            if slot == 14 {
+                assert_eq!(
+                    bytes[..16],
+                    params.to_array().map(f32::to_ne_bytes).as_flattened()[..]
+                );
+                assert_eq!(bytes[16..20], 1u32.to_ne_bytes());
+            }
+        },
+    ));
+    assert_eq!(bindings, [(12, 176), (14, 32)]);
 }

@@ -1,0 +1,148 @@
+struct SourceVertex {
+    @location(0) position: vec4<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) normal: vec4<f32>,
+    @location(4) tangent: vec4<f32>,
+    @location(5) light: vec4<f32>,
+}
+@group(2) @binding(0) var image_0: texture_2d<f32>;
+@group(2) @binding(1) var image_0_sampler: sampler;
+@group(0) @binding(0) var<uniform> scene: NativeModelScene;
+@group(1) @binding(0) var<uniform> object: NativeModelObject;
+struct SourceMaterial { values: array<vec4<f32>, 32>, alpha_test: vec4<f32> }
+@group(2) @binding(24) var<uniform> material: SourceMaterial;
+struct SourceVaryings {
+    @builtin(position) position: vec4<f32>,
+    @location(0) v0: vec4<f32>,
+    @location(1) v1: vec4<f32>,
+    @location(2) v2: vec4<f32>,
+    @location(13) primary: vec4<f32>,
+    @location(14) visibility: f32,
+    @location(12) geometric_normal: vec3<f32>,
+}
+@vertex fn vertex(input: SourceVertex) -> SourceVaryings {
+    var o0: vec4<f32>;
+    var o1: vec4<f32>;
+    var o2: vec4<f32>;
+    var o3: vec4<f32>;
+    var r0: vec4<f32>;
+    var r1: vec4<f32>;
+    var r2: vec4<f32>;
+    var r3: vec4<f32>;
+    var r4: vec4<f32>;
+    r0.w = (vec4<f32>(1.0)).w;
+    r1.x = (((input.color).xxxx) * (vec4<f32>(15.0))).x;
+    r1.x = (floor((r1).xxxx)).x;
+    r1.x = (bitcast<vec4<f32>>(vec4<i32>((r1).xxxx))).x;
+    r1 = vec4<f32>((((material.values[0]).zzzz) * (sin(vec4<f32>(scene.world.game_time.w + f32(bitcast<u32>(r1.x)) * 0.3926990817) + vec4<f32>(0.0, 1.57079633, 0.0, 3.14159265)).yzwy)).xyz, r1.w);
+    let angle5 = (r1).xyzx;
+    r1 = vec4<f32>((sin(angle5)).xyz, r1.w);
+    r2 = vec4<f32>((cos(angle5)).xyz, r2.w);
+    r3 = vec4<f32>((((r1).yzyy) * ((r1).xxxx)).xy, r3.zw);
+    r1.w = (((r1).zzzz) * ((r3).xxxx)).w;
+    r4.x = (fma((r2).xxxx, (r1).zzzz, -((r1).wwww))).x;
+    r4.y = (fma((r2).xxxx, (r2).zzzz, -((r1).wwww))).y;
+    r4.z = ((-((r1).xxxx)) * ((r2).yyyy)).z;
+    r0.y = (vec4<f32>(dot(((input.position).xyzx).xyz, ((r4).xyzx).xyz))).y;
+    let instruction_13 = ((r1).yyyx) * ((r2).xxxz);
+    r1 = vec4<f32>(instruction_13.x, r1.y, r1.z, instruction_13.w);
+    r3.x = (fma(-((r1).xxxx), (r2).zzzz, (r3).yyyy)).x;
+    r3.y = (fma((r1).xxxx, (r1).zzzz, (r1).wwww)).y;
+    let instruction_16 = ((r2).zzyz) * ((r2).yyxy);
+    r4 = vec4<f32>(instruction_16.x, r4.y, instruction_16.z, r4.w);
+    r3.z = ((r4).zzzz).z;
+    r0.z = (vec4<f32>(dot(((input.position).xyzx).xyz, ((r3).xyzx).xyz))).z;
+    r4.y = (((r1).zzzz) * (-((r2).yyyy))).y;
+    r4.z = ((r1).yyyy).z;
+    r0.x = (vec4<f32>(dot(((input.position).xyzx).xyz, ((r4).xyzx).xyz))).x;
+    r1 = vec4<f32>(((input.position).xyzx).xyz, r1.w);
+    r1.w = (vec4<f32>(1.0)).w;
+    r0 = ((r0).xyzw) + (-((r1).xyzw));
+    r2.x = (((input.color).yyyy) * ((material.values[0]).yyyy)).x;
+    r2.y = ((-((material.values[0]).xxxx)) + (vec4<f32>(1.0))).y;
+    r2.x = (fma((r2).xxxx, (r2).yyyy, (material.values[0]).xxxx)).x;
+    r0 = fma((r2).xxxx, (r0).xyzw, (r1).xyzw);
+    r1.x = (vec4<f32>(dot(((r0).xyzw).xyzw, ((object.world_rows[0]).xyzw).xyzw))).x;
+    r1.y = (vec4<f32>(dot(((r0).xyzw).xyzw, ((object.world_rows[1]).xyzw).xyzw))).y;
+    r1.z = (vec4<f32>(dot(((r0).xyzw).xyzw, ((object.world_rows[2]).xyzw).xyzw))).z;
+    r0.w = (vec4<f32>(dot(((r0).xyzw).xyzw, ((object.world_rows[3]).xyzw).xyzw))).w;
+    r1.w = (vec4<f32>(dot(((vec4<f32>(1.0, 0.0, 0.0, 0.0)).xyzx).xyz, ((vec4<f32>(1.0, 0.0, 0.0, 0.0)).xyzx).xyz))).w;
+    r1.w = (inverseSqrt((r1).wwww)).w;
+    r2 = vec4<f32>(r2.x, (((r1).wwww) * ((vec4<f32>(1.0, 0.0, 0.0, 0.0)).xxyz)).yzw);
+    r0 = vec4<f32>((fma((r2).yzwy, (r2).xxxx, (r1).xyzx)).xyz, r0.w);
+    r1.x = (fma((scene.world.fog_consts).wwww, (r0).zzzz, (scene.world.fog_consts).xxxx)).x;
+    r1.y = (min((r1).xxxx, vec4<f32>(64.0))).y;
+    r1.y = (((r1).yyyy) * (vec4<f32>(1.4426950216293335))).y;
+    r1.y = (exp2((r1).yyyy)).y;
+    r1.z = (bitcast<vec4<f32>>(select(vec4<u32>(0u), vec4<u32>(0xffffffffu), ((r1).xxxx) < (vec4<f32>(0.0))))).z;
+    r1.x = (((r1).xxxx) + (vec4<f32>(1.0))).x;
+    r1.x = (select((r1).xxxx, (r1).yyyy, bitcast<vec4<u32>>((r1).zzzz) != vec4<u32>(0u))).x;
+    r1.x = (((r1).xxxx) + (-((scene.world.fog_consts2).xxxx))).x;
+    r1.y = (((r0).zzzz) * ((scene.world.fog_consts).wwww)).y;
+    r1.z = (bitcast<vec4<f32>>(select(vec4<u32>(0u), vec4<u32>(0xffffffffu), (abs((r1).yyyy)) < (vec4<f32>(9.999999747378752e-05))))).z;
+    r1.y = (select((r1).yyyy, vec4<f32>(1.0), bitcast<vec4<u32>>((r1).zzzz) != vec4<u32>(0u))).y;
+    r1.x = (((r1).xxxx) / ((r1).yyyy)).x;
+    r1.y = (clamp((scene.world.fog_consts2).xxxx, vec4<f32>(0.0), vec4<f32>(1.0))).y;
+    r1.x = (select((r1).xxxx, (r1).yyyy, bitcast<vec4<u32>>((r1).zzzz) != vec4<u32>(0u))).x;
+    r1.x = (((r1).xxxx) * ((scene.world.fog_consts).yyyy)).x;
+    r1.y = (vec4<f32>(dot(((r0).xyzx).xyz, ((r0).xyzx).xyz))).y;
+    r1.z = (sqrt((r1).yyyy)).z;
+    r1.y = (inverseSqrt((r1).yyyy)).y;
+    r2 = vec4<f32>((((r0).xyzx) * ((r1).yyyy)).xyz, r2.w);
+    r1.y = (vec4<f32>(dot(((scene.world.sun_fog_dir).xyzx).xyz, ((r2).xyzx).xyz))).y;
+    r1.y = (clamp(fma((scene.world.sun_fog).yyyy, (r1).yyyy, (scene.world.sun_fog).xxxx), vec4<f32>(0.0), vec4<f32>(1.0))).y;
+    r1.x = (fma((r1).xxxx, (r1).zzzz, (scene.world.fog_consts).zzzz)).x;
+    r1.x = (exp2((r1).xxxx)).x;
+    r1.x = (min((r1).xxxx, vec4<f32>(1.0))).x;
+    r1.x = ((-((r1).xxxx)) + (vec4<f32>(1.0))).x;
+    r2 = (-((scene.world.fog_color).xyzw)) + ((scene.world.sun_fog_color).xyzw);
+    r2 = fma((r1).yyyy, (r2).xyzw, (scene.world.fog_color).xyzw);
+    o0.w = (fma(-((r1).xxxx), (r2).wwww, vec4<f32>(1.0))).w;
+    o2 = vec4<f32>(((r2).xyzx).xyz, o2.w);
+    o0 = vec4<f32>(((vec4<f32>(input.uv, 0.0, 1.0)).xyxx).xy, o0.zw);
+    o0.z = (vec4<f32>(0.0)).z;
+    r1 = vec4<f32>((((input.light).xyzx) * ((input.light).xyzx)).xyz, r1.w);
+    r1 = vec4<f32>((((r1).xyzx) * ((input.color).wwww)).xyz, r1.w);
+    o1 = vec4<f32>((((r1).xyzx) * (vec4<f32>(32.0, 32.0, 32.0, 0.0))).xyz, o1.w);
+    o1.w = (clamp(fma((object.grid_lighting_coords_and_vis).wwww, vec4<f32>(0.0010000000474974513), (input.light).wwww), vec4<f32>(0.0), vec4<f32>(1.0))).w;
+    let primary_vertex = ((r0).xyzw).xyz;
+    o3.x = (vec4<f32>(dot(((r0).xyzw).xyzw, ((scene.world.view_projection_rows[0]).xyzw).xyzw))).x;
+    o3.y = (vec4<f32>(dot(((r0).xyzw).xyzw, ((scene.world.view_projection_rows[1]).xyzw).xyzw))).y;
+    o3.z = (vec4<f32>(dot(((r0).xyzw).xyzw, ((scene.world.view_projection_rows[2]).xyzw).xyzw))).z;
+    o3.w = (vec4<f32>(dot(((r0).xyzw).xyzw, ((scene.world.view_projection_rows[3]).xyzw).xyzw))).w;
+    var result: SourceVaryings;
+    result.position = o3;
+    result.v0 = o0;
+    result.v1 = o1;
+    result.v2 = o2;
+    result.primary = vec4<f32>(primary_vertex, o0.w);
+    result.visibility = o1.w;
+    let decoded = select(2.0 * input.normal.xyz, 2.0 * input.normal.xyz - vec3<f32>(2.0),
+        input.normal.xyz >= vec3<f32>(0.5));
+    result.geometric_normal = vec3<f32>(dot(decoded, object.world_rows[0].xyz),
+        dot(decoded, object.world_rows[1].xyz), dot(decoded, object.world_rows[2].xyz));
+    return result;
+}
+@fragment fn fragment(input: SourceVaryings) -> NativeOutput {
+    var surface_diffuse = vec3<f32>(0.0);
+    let surface_normal = input.geometric_normal;
+    var o0: vec4<f32>;
+    var r0: vec4<f32>;
+    let instruction_0 = sample_material(scene.world.texture_mip_scale, image_0, image_0_sampler, ((input.v0).xyxx).xy);
+    r0 = instruction_0;
+    surface_diffuse = instruction_0.rgb * instruction_0.rgb;
+    r0 = vec4<f32>((((r0).xyzx) * ((material.values[1]).xyzx)).xyz, r0.w);
+    o0.w = (clamp(((r0).wwww) + ((r0).wwww), vec4<f32>(0.0), vec4<f32>(1.0))).w;
+    let instruction_3 = ((r0).xyzx) * ((r0).xyzx);
+    r0 = vec4<f32>(instruction_3.x, instruction_3.y, instruction_3.z, r0.w);
+    surface_diffuse = instruction_3.xyz;
+    r0 = vec4<f32>((fma((r0).xyzx, (input.v1).xyzx, -((input.v2).xyzx))).xyz, r0.w);
+    r0 = vec4<f32>((fma((input.v0).wwww, (r0).xyzx, (input.v2).xyzx)).xyz, r0.w);
+    r0 = vec4<f32>((((r0).xyzx) * ((scene.world.hdr_control0).xxxx)).xyz, r0.w);
+    o0 = vec4<f32>((sqrt((r0).xyzx)).xyz, o0.w);
+    if material.alpha_test.x == 1.0 && !(o0.a > 0.0) { discard; }
+    if material.alpha_test.x == 128.0 && o0.a < 0.501960813999176 { discard; }
+    capture_diffuse(surface_normal, surface_diffuse);
+    return primary_output(o0, object.primary, input.primary.xyz, input.primary.w, input.visibility, scene.world.hdr_control0.x);
+}

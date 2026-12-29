@@ -15,12 +15,19 @@ from native_visibility import export_visibility
 from native_images import source_walks, stage_source_images
 from zombie_maps import zones_for
 
-walk = backends.for_fastfile(str(zone)).walk(str(zone))
+backend = backends.for_fastfile(str(zone))
+walk = backend.walk(str(zone))
 walk.check()
-if zone.stem != "zm_tomb":
+multiplayer = zone.stem.startswith("mp_")
+if multiplayer:
+    import mp_maps
+    import mp_props
+    props, static_collision = mp_maps.gameplay(zone, assets, backend)
+elif zone.stem != "zm_tomb":
     from map_navigation import write_endpoints
     write_endpoints(walk, assets)
-material.write(walk, str(assets))
+if not multiplayer:
+    material.write(walk, str(assets))
 def stage_ordinary_visions(walks):
     required = {f"vision/{zone.stem}.vision"}
     if zone.stem == "zm_tomb":
@@ -45,11 +52,15 @@ def stage_ordinary_visions(walks):
     assert required <= found, f"Missing original ordinary vision files: {sorted(required - found)}"
 
 
-image_report = stage_source_images(stage_ordinary_visions(source_walks(zone, walk)), assets)
-image_report_path = reports / "native-images.json"
-image_report_path.parent.mkdir(parents=True, exist_ok=True)
-image_report_path.write_text(json.dumps(image_report, indent=2) + "\n", encoding="utf-8")
-print("Restored source images:", image_report["counts"], flush=True)
+if multiplayer:
+    layers = list(stage_ordinary_visions(mp_maps.layers(zone, walk)))
+    mp_props.export(assets, layers, props, static_collision)
+else:
+    image_report = stage_source_images(stage_ordinary_visions(source_walks(zone, walk)), assets)
+    image_report_path = reports / "native-images.json"
+    image_report_path.parent.mkdir(parents=True, exist_ok=True)
+    image_report_path.write_text(json.dumps(image_report, indent=2) + "\n", encoding="utf-8")
+    print("Restored source images:", image_report["counts"], flush=True)
 asset, = walk.by_type("gfxworld")
 world = asset.record
 surfaces, vertices, indices = gfxworld.convert(world)
@@ -299,8 +310,10 @@ def export_static_model(model_asset):
     data["modelGeometry"][model_asset.name] = model_data
 
 
-fx_catalog = json.loads((assets / "fx_catalog.json").read_text(encoding="utf-8"))
-fx_materials = set(fx_catalog["materials"])
+fx_materials = set()
+if not multiplayer:
+    fx_catalog = json.loads((assets / "fx_catalog.json").read_text(encoding="utf-8"))
+    fx_materials.update(fx_catalog["materials"])
 model_materials = set()
 source_materials = {}
 draw_surfaces = {}
@@ -316,10 +329,20 @@ if zone.stem == "zm_tomb":
     bindings = Path(__file__).with_name("origins_model_animation_bindings.json")
     dynamic_names.update(json.loads(bindings.read_bytes()))
 dynamic_names.add(sky_model)
-for source_zone in zones_for(zone):
-    source_path = zone.with_name(source_zone + ".ff")
-    source_walk = walk if source_path == zone else backends.for_fastfile(str(source_path)).walk(str(source_path))
-    source_walk.check()
+if multiplayer:
+    dynamic_names.update(prop["model"] for prop in props)
+
+
+def model_sources():
+    for source_zone in zones_for(zone):
+        source_path = zone.with_name(source_zone + ".ff")
+        source_walk = walk if source_path == zone else backends.for_fastfile(str(source_path)).walk(str(source_path))
+        source_walk.check()
+        yield source_walk
+
+
+mp_surfaces = {surface['material'].lstrip(',') for surface in data['surfaces']} if multiplayer else set()
+for source_walk in layers if multiplayer else model_sources():
     for model_asset in source_walk.by_type("xmodel"):
         if model_asset.name in requested_models and model_asset.name not in data["modelGeometry"]:
             export_static_model(model_asset)
@@ -343,6 +366,11 @@ for source_zone in zones_for(zone):
             continue
         draw_surfaces[source_material.name] = source_material.record["info.drawSurf.packed"]
         source_materials[source_material.name] = material.material_json(source_material, material_names)
+        if source_material.name in mp_surfaces:
+            definition = source_materials[source_material.name]
+            mp_maps.forward_water(definition)
+            if definition["techniqueSet"] == "wpc_cod7water_we876z2f":
+                data["waterTechniques"] = mp_maps.water_techniques(source_material)
     for attachment in source_walk.by_type("attachment"):
         if attachment.name.startswith(","):
             continue
@@ -357,6 +385,8 @@ for source_zone in zones_for(zone):
 assert set(data["modelGeometry"]) == requested_models, (
     f"Missing original static model streams: {sorted(requested_models - data['modelGeometry'].keys())}"
 )
+if multiplayer:
+    mp_props.visible_surfaces(assets, data, dynamic_models, source_materials)
 
 # baseVertIndex addresses LOD colors independently of the PACKED32 byte offset.
 for placement in data["staticModels"]:
@@ -470,6 +500,8 @@ data["shadowMapVolumePlanes"] = [
 
 destination = assets / "world.json"
 destination.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+if multiplayer:
+    mp_maps.textures(zone, assets, reports, layers, data, source_materials, required_materials)
 print(f"World shader inputs: {len(surfaces)} surfaces, "
       f"{len(data['reflectionProbes'])} probes, {len(data['worldFogVolumes'])} fog volumes, "
       f"{len(data['worldFogModifierVolumes'])} fog modifiers, "

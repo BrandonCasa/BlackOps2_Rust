@@ -1,6 +1,6 @@
 import package::rendering::native_fx::NativeFxFrame;
 import package::rendering::native_cloud::{NativeCloudObject, NativeCloudVaryings,
-    native_cloud_rain_vertex, native_cloud_snow_vertex, native_cloud_fragment,
+    cloud_streak, native_cloud_snow_vertex, native_cloud_fragment,
     native_cloud_simple_vertex, native_cloud_simple_fragment, native_cloud_additive_fragment};
 
 @group(0) @binding(0) var<uniform> frame: NativeFxFrame;
@@ -27,7 +27,7 @@ fn output(source: NativeCloudVaryings) -> Output {
 
 @vertex
 fn vertex_rain(@location(0) packed: vec4<f32>) -> Output {
-    return output(native_cloud_rain_vertex(packed, frame, object));
+    return output(cloud_streak(packed, frame, object, object.velocity_world.xyz));
 }
 
 @vertex
@@ -43,21 +43,8 @@ fn vertex_simple(@location(0) packed: vec4<f32>) -> SimpleOutput {
 
 @vertex
 fn vertex_vertical(@location(0) packed: vec4<f32>) -> SimpleOutput {
-    let corners = array<vec2<f32>, 4>(vec2<f32>(0.0,0.0), vec2<f32>(0.0,1.0),
-        vec2<f32>(1.0,0.0), vec2<f32>(1.0,1.0));
-    let uv = corners[i32(packed.w * 4.0)];
-    let corner = uv - vec2<f32>(0.5);
-    let local = vec4<f32>(packed.xyz, 1.0);
-    let world = vec4<f32>(dot(local, object.world_rows[0]), dot(local, object.world_rows[1]),
-        dot(local, object.world_rows[2]), dot(local, object.world_rows[3]));
-    let reciprocal_radius = inverseSqrt(dot(-world.xy, -world.xy));
-    let side = vec3<f32>(-world.y * reciprocal_radius, 0.0, -world.x * reciprocal_radius);
-    let up = object.view_up.xyz;
-    let width = fma(up.yzx, side.yzx, -(side * up.zxy)) * (corner.x * object.cloud_matrix.x);
-    let position = vec4<f32>(world.xyz + width + up * (corner.y * object.cloud_matrix.y), world.w);
-    let rows = frame.scene.view_projection_rows;
-    return SimpleOutput(vec4<f32>(dot(position, rows[0]), dot(position, rows[1]),
-        dot(position, rows[2]), dot(position, rows[3])), uv);
+    let source = cloud_streak(packed, frame, object, object.view_up.xyz);
+    return SimpleOutput(source.clip_position, source.uv);
 }
 
 @fragment

@@ -1,21 +1,21 @@
-import package::rendering::native_world::sample_material;
 import package::rendering::native_world::{
-    NativeWorldScene, NativeWorldObject, NativeWorldVertexInput, native_world_vertex,
+    normal_slope, slope_normal, gloss_probe, sample_material, NativeWorldScene, NativeWorldObject,
+    NativeWorldVertexInput, native_world_vertex,
 };
 import package::rendering::native_world_layers::{
-    NativeWorldLayerVaryings, native_world_layer_probe, native_world_layer_lighting,
+    NativeWorldLayerVaryings, native_world_layer_lighting,
 };
 
 struct NativeWorldColorLayerVaryings {
-    clip_position: vec4<f32>,
-    uv_lightmap: vec4<f32>,
-    normal_fog: vec4<f32>,
-    fog_color: vec3<f32>,
-    bitangent: vec3<f32>,
-    tangent: vec3<f32>,
-    eye_to_vertex: vec3<f32>,
-    blend_uv: vec4<f32>,
-    reflection_correction: vec3<f32>,
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) uv_lightmap: vec4<f32>,
+    @location(1) normal_fog: vec4<f32>,
+    @location(2) fog_color: vec3<f32>,
+    @location(3) bitangent: vec3<f32>,
+    @location(4) tangent: vec3<f32>,
+    @location(5) eye_to_vertex: vec3<f32>,
+    @location(6) blend_uv: vec4<f32>,
+    @location(7) reflection_correction: vec3<f32>,
 }
 
 fn native_world_color_layer_vertex(
@@ -51,10 +51,8 @@ fn native_world_color_layer_normal(
     input: NativeWorldColorLayerVaryings,
     normal_sample: vec2<f32>,
 ) -> vec3<f32> {
-    let slopes = fma(normal_sample, vec2<f32>(4.015748023986816), vec2<f32>(-2.0157480239868164));
-    let mapped_normal = fma(vec3<f32>(slopes.y), input.bitangent,
-        fma(vec3<f32>(slopes.x), input.tangent, input.normal_fog.xyz));
-    return inverseSqrt(dot(mapped_normal, mapped_normal)) * mapped_normal;
+    let slopes = normal_slope(normal_sample);
+    return slope_normal(slopes, input.normal_fog.xyz, input.tangent, input.bitangent);
 }
 
 fn native_world_color_multiply_fragment(
@@ -75,11 +73,9 @@ fn native_world_color_multiply_fragment(
     let color_gamma = modulation * base.rgb;
     let gloss = gloss_scale * base.a;
     let lighting_input = native_world_color_layer_lighting_input(input);
-    let probe = native_world_layer_probe(lighting_input, normal, gloss, reflection_probe, reflection_sampler);
-    let strength = fma(gloss, min(probe.fresnel, gloss * 0.4749999940395355),
-        fma(gloss, 0.027499999850988388, 0.014999999664723873));
+    let probe = gloss_probe(lighting_input.eye_to_vertex, normal, gloss, reflection_probe, reflection_sampler);
     return native_world_layer_lighting(lighting_input, scene, normal, color_gamma,
-        strength * probe.linear_color, lightmap_secondary, lightmap_sampler);
+        probe, lightmap_secondary, lightmap_sampler);
 }
 
 fn native_world_color_blend_fragment(
@@ -96,14 +92,12 @@ fn native_world_color_blend_fragment(
     let base = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
     let gloss = base.a;
     let lighting_input = native_world_color_layer_lighting_input(input);
-    let probe = native_world_layer_probe(lighting_input, normal, gloss, reflection_probe, reflection_sampler);
-    let strength = fma(gloss, min(probe.fresnel, gloss * 0.4749999940395355),
-        fma(gloss, 0.027499999850988388, 0.014999999664723873));
+    let probe = gloss_probe(lighting_input.eye_to_vertex, normal, gloss, reflection_probe, reflection_sampler);
     let layer = sample_material(scene.texture_mip_scale, layer_color_map, layer_color_sampler, input.blend_uv.zw);
     let weight = layer.a * input.blend_uv.y;
     let color_gamma = fma(vec3<f32>(weight), layer.rgb - base.rgb, base.rgb);
     return native_world_layer_lighting(lighting_input, scene, normal, color_gamma,
-        strength * probe.linear_color, lightmap_secondary, lightmap_sampler);
+        probe, lightmap_secondary, lightmap_sampler);
 }
 
 fn native_world_color_add_fragment(
@@ -120,14 +114,12 @@ fn native_world_color_add_fragment(
     let base = sample_material(scene.texture_mip_scale, color_map, color_sampler, input.uv_lightmap.xy);
     let gloss = base.a;
     let lighting_input = native_world_color_layer_lighting_input(input);
-    let probe = native_world_layer_probe(lighting_input, normal, gloss, reflection_probe, reflection_sampler);
-    let strength = fma(gloss, min(probe.fresnel, gloss * 0.4749999940395355),
-        fma(gloss, 0.027499999850988388, 0.014999999664723873));
+    let probe = gloss_probe(lighting_input.eye_to_vertex, normal, gloss, reflection_probe, reflection_sampler);
     let layer = sample_material(scene.texture_mip_scale, layer_color_map, layer_color_sampler, input.blend_uv.zw);
     let scaled_layer = layer.rgb * input.blend_uv.y;
     let color_gamma = fma(scaled_layer, vec3<f32>(layer.a), base.rgb);
     let alpha = clamp(fma(layer.a, input.blend_uv.y, 1.0), 0.0, 1.0);
     let result = native_world_layer_lighting(lighting_input, scene, normal, color_gamma,
-        strength * probe.linear_color, lightmap_secondary, lightmap_sampler);
+        probe, lightmap_secondary, lightmap_sampler);
     return vec4<f32>(result.rgb, alpha);
 }

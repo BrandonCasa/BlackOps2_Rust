@@ -15,11 +15,7 @@ pub(super) struct GibCounter {
 }
 impl GibCounter {
     pub(super) fn random(&mut self) -> f32 {
-        self.random = self
-            .random
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1);
-        (self.random >> 32) as u32 as f32 / u32::MAX as f32
+        crate::gameplay::random::next(&mut self.random) as f32 / u32::MAX as f32
     }
 }
 #[derive(Component, Default)]
@@ -158,12 +154,7 @@ fn events(
             continue;
         }
         let events = std::mem::take(&mut wounds.gib_events);
-        let Some(enemy) = game
-            .content
-            .enemies
-            .iter()
-            .find(|enemy| enemy.id == zombie.definition)
-        else {
+        let Some(enemy) = game.content.enemy(&zombie.definition) else {
             continue;
         };
         let gibs = enemy.gibs.as_ref();
@@ -243,8 +234,7 @@ fn events(
 
 #[test]
 fn normal_zombies_queue_the_selected_severed_legs_once() {
-    let mut game: GameDefinition =
-        crate::origins::read(std::path::Path::new("gameplay/origins/game.json"));
+    let mut game = crate::test_support::GAME.clone();
     let id = crate::origins::ContentId("enemy.zombie".into());
     game.content.enemies.push(
         serde_json::from_value(serde_json::json!({
@@ -402,9 +392,7 @@ fn launch(
         }
         let Some(scene) = game
             .content
-            .presentations
-            .iter()
-            .find(|p| p.id == pending.piece.presentation)
+            .presentation(&pending.piece.presentation)
             .and_then(|p| p.scene.as_ref())
         else {
             continue;
@@ -549,9 +537,7 @@ fn bullets(
         let point = event.origin + direction.as_vec3() * hit.distance;
         if let Some(effect) = game
             .content
-            .weapons
-            .iter()
-            .find(|weapon| weapon.id == event.weapon)
+            .weapon(&event.weapon)
             .and_then(|weapon| effects.impact(weapon.mechanics.impact_type, 7, 0))
         {
             crate::native_fx::emit(

@@ -26,17 +26,17 @@ struct ActivationSource {
     flags: Vec<String>,
 }
 #[derive(Deserialize)]
-struct Metadata {
-    entities: Vec<EntityRecord>,
+pub(super) struct Metadata {
+    pub(super) entities: Vec<EntityRecord>,
 }
 #[derive(Deserialize)]
-struct EntityRecord {
+pub(crate) struct EntityRecord {
     id: u32,
     #[serde(flatten)]
     fields: BTreeMap<String, serde_json::Value>,
 }
 impl EntityRecord {
-    fn text(&self, key: &str) -> Option<&str> {
+    pub(crate) fn text(&self, key: &str) -> Option<&str> {
         self.fields.get(key)?.as_str()
     }
     fn source(&self) -> BTreeMap<String, String> {
@@ -45,23 +45,16 @@ impl EntityRecord {
             .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
             .collect()
     }
-    fn vector(&self, key: &str) -> Result<Vec3, String> {
+    pub(crate) fn vector(&self, key: &str) -> Result<Vec3, String> {
         let text = self
             .text(key)
             .ok_or_else(|| format!("Source entity {} lacks {key}", self.id))?;
-        let values = text
-            .split_whitespace()
-            .map(str::parse::<f32>)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("Source entity {} invalid {key}: {error}", self.id))?;
-        let [x, y, z]: [f32; 3] = values
-            .try_into()
-            .map_err(|_| format!("Source entity {} {key} is not a vector", self.id))?;
-        let value = Vec3::new(x, y, z);
-        if !value.is_finite() {
-            return Err(format!("Source entity {} {key} is nonfinite", self.id));
-        }
-        Ok(value)
+        crate::maps::source_vector(text).ok_or_else(|| {
+            format!(
+                "Source entity {} requires three finite numbers for {key}, got {text:?}",
+                self.id
+            )
+        })
     }
     fn pose(&self) -> Result<Transform, String> {
         let source = self.vector("origin")?;
@@ -150,12 +143,12 @@ struct BrushModel {
 #[derive(Deserialize)]
 struct Hull {
     contents: u32,
-    vertices: Vec<[f32; 3]>,
+    vertices: Vec<Vec3>,
 }
 
-pub(crate) fn bind(
+pub(super) fn bind(
     game: &mut GameDefinition,
-    metadata: &[u8],
+    metadata: Metadata,
     clip: &[u8],
     hulls: &[u8],
 ) -> Result<(), String> {
@@ -182,9 +175,7 @@ pub(crate) fn bind(
             trigger_activation_sources: Vec::new(),
         }
     };
-    let metadata: Metadata = serde_json::from_slice(metadata)
-        .map_err(|e| format!("Invalid external entity metadata: {e}"))?;
-    game.sites = metadata
+    let mut sites: Vec<_> = metadata
         .entities
         .iter()
         .filter(|entity| {
@@ -286,7 +277,7 @@ pub(crate) fn bind(
             Some((id, brush))
         })
         .collect();
-    for site in &mut game.sites {
+    for site in &mut sites {
         if let Some(brush) = partitioned.get(&site.id) {
             site.collider = brush.collider();
             continue;
@@ -305,13 +296,7 @@ pub(crate) fn bind(
             let hull = hulls
                 .get(&brush.to_string())
                 .ok_or_else(|| format!("missing site hull {brush}"))?;
-            let vertices: Vec<_> = hull
-                .vertices
-                .iter()
-                .copied()
-                .map(Vec3::from_array)
-                .collect();
-            if let Some(shape) = avian3d::prelude::Collider::convex_hull(&vertices) {
+            if let Some(shape) = avian3d::prelude::Collider::convex_hull(&hull.vertices) {
                 pieces.push((Vec3::ZERO, Quat::IDENTITY, shape));
             }
         }
@@ -319,6 +304,7 @@ pub(crate) fn bind(
             site.collider = Some(avian3d::prelude::Collider::compound(pieces));
         }
     }
+    game.sites = crate::maps::Sites::new(sites).into();
     let mut triggers = Vec::new();
     let mut ownership = Vec::new();
     let mut volumes = Vec::new();
@@ -350,13 +336,13 @@ pub(crate) fn bind(
         if zone.is_none() && activation.is_none() && !interactive {
             continue;
         }
-        if let Some(source) = activation {
-            if entity.text("targetname") != Some(source.source_targetname.as_str()) {
-                return Err(format!(
-                    "Tank trigger source {} changed identity",
-                    entity.id
-                ));
-            }
+        if let Some(source) = activation
+            && entity.text("targetname") != Some(source.source_targetname.as_str())
+        {
+            return Err(format!(
+                "Tank trigger source {} changed identity",
+                entity.id
+            ));
         }
         let pose = entity.pose()?;
         let mut pieces = Vec::new();
@@ -385,16 +371,14 @@ pub(crate) fn bind(
                         vertices.push(*vertex);
                     }
                 }
-                if !(4..=128).contains(&vertices.len())
-                    || vertices.iter().flatten().any(|x| !x.is_finite())
-                {
+                if !(4..=128).contains(&vertices.len()) || vertices.iter().any(|v| !v.is_finite()) {
                     return Err(format!(
                         "Trigger {id} external hull {index} has invalid vertices"
                     ));
                 }
                 pieces.push(VolumeDefinition {
                     id: format!("{id}.brush.{index}"),
-                    position: [0.; 3],
+                    position: Vec3::ZERO,
                     vertices,
                     contents: hull.contents,
                     surface_flags: Vec::new(),
@@ -415,16 +399,16 @@ pub(crate) fn bind(
             let half = Vec3::new(scalar("width")?, scalar("height")?, scalar("length")?) * 0.5;
             let vertices = (0..8)
                 .map(|corner| {
-                    [
+                    Vec3::new(
                         if corner & 1 == 0 { -half.x } else { half.x },
                         if corner & 2 == 0 { -half.y } else { half.y },
                         if corner & 4 == 0 { -half.z } else { half.z },
-                    ]
+                    )
                 })
                 .collect();
             pieces.push(VolumeDefinition {
                 id: format!("{id}.box"),
-                position: [0.; 3],
+                position: Vec3::ZERO,
                 vertices,
                 contents: 0,
                 surface_flags: Vec::new(),
@@ -451,12 +435,10 @@ pub(crate) fn bind(
         }
         if let Some(zone) = zone {
             volumes.extend(pieces.into_iter().map(|mut volume| {
-                volume.vertices = volume
-                    .vertices
-                    .into_iter()
-                    .map(|vertex| (pose.rotation * Vec3::from_array(vertex)).to_array())
-                    .collect();
-                volume.position = pose.translation.to_array();
+                for vertex in &mut volume.vertices {
+                    *vertex = pose.rotation * *vertex;
+                }
+                volume.position = pose.translation;
                 ZoneVolumeDefinition {
                     zone: zone.id.clone(),
                     volume,
@@ -493,9 +475,11 @@ pub(crate) fn bind(
         }
     }
     for source in &authored.trigger_activation_sources {
-        if !activations.iter().any(|activation| {
-            activation.trigger == format!("trigger.native.{}", source.source_entity_id)
-        }) {
+        let trigger = format!("trigger.native.{}", source.source_entity_id);
+        if !activations
+            .iter()
+            .any(|activation| activation.trigger == trigger)
+        {
             return Err(format!(
                 "Origins tank source trigger {} is missing",
                 source.source_entity_id

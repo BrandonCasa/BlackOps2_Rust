@@ -4,22 +4,12 @@ import package::rendering::native_sky::{NativeSkyUniform, NativeSkyVaryings, nat
 @group(0) @binding(1) var cube: texture_cube<f32>;
 @group(0) @binding(2) var cube_sampler: sampler;
 
-struct Varyings {
-    @builtin(position) position: vec4<f32>,
-    @location(0) cube_direction: vec3<f32>,
-    @location(1) far_position: vec3<f32>,
-    @location(2) fog_color_amount: vec4<f32>,
-}
-
 @vertex
-fn vertex(@location(0) position: vec3<f32>) -> Varyings {
-    let output = native_sky_vertex(position, sky);
-    return Varyings(output.clip_position, output.cube_direction,
-        output.far_position, output.fog_color_amount);
+fn vertex(@location(0) position: vec3<f32>) -> NativeSkyVaryings {
+    return native_sky_vertex(position, sky);
 }
 
 @fragment
-fn fragment(input: Varyings) -> @location(0) vec4<f32> {
-    return native_sky_fragment(NativeSkyVaryings(input.position, input.cube_direction,
-        input.far_position, input.fog_color_amount), sky, cube, cube_sampler);
+fn fragment(input: NativeSkyVaryings) -> @location(0) vec4<f32> {
+    return native_sky_fragment(input, sky, cube, cube_sampler);
 }

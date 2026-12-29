@@ -2,7 +2,7 @@
 //! towards a wave, acquire combat aggro or share the zombie damage route.
 use super::*;
 use crate::{
-    audio::{self, SoundFade, SoundSource, SurfaceSound},
+    audio::{self, SoundSource, SurfaceSound},
     damage::{DamageQueue, Impact, ImpactSource},
     gameplay::{Navigation, Zombie},
     interactions::{InteractionFocus, InteractionSearch},
@@ -323,7 +323,9 @@ fn setup(
     *town = Town {
         door: Some((door_model, door.pose, door.get("target").into())),
         cell: cell_pose,
-        roam: sites(&game, "sloth_roam")
+        roam: game
+            .sites
+            .named("sloth_roam")
             .map(|s| s.pose.translation)
             .collect(),
         overhead: game
@@ -343,8 +345,9 @@ fn setup(
             ("sloth_from_maze_begin", "sloth_from_maze_end"),
         ]
         .map(|(a, b)| {
-            sites(&game, a)
-                .zip(sites(&game, b))
+            game.sites
+                .named(a)
+                .zip(game.sites.named(b))
                 .map(|(u, v)| (u.pose.translation, v.pose.translation))
                 .collect()
         }),
@@ -430,10 +433,12 @@ fn setup(
             frightened: false,
         },
     ));
-    for site in sites(&game, "sloth_barricade") {
+    for site in game.sites.named("sloth_barricade") {
         let target = site.get("target");
         let fountain = site.get("script_noteworthy") == "courtyard_fountain";
-        let pieces = sites(&game, target)
+        let pieces = game
+            .sites
+            .named(target)
             .filter(|s| s.class() == "script_model")
             .map(|s| s.spawn(&mut commands, &game, &server))
             .collect();
@@ -475,7 +480,8 @@ fn setup(
             .id();
         nav.block_clips(
             barrier,
-            sites(&game, target)
+            game.sites
+                .named(target)
                 .filter(|s| s.get("script_noteworthy") == "clip")
                 .filter_map(|s| Some((&s.pose, s.collider.as_ref()?))),
         );
@@ -773,15 +779,13 @@ fn surroundings(
         .hunched
         .as_ref()
         .is_some_and(|v| v.touches(&body, &actor.body))
-        || spatial
-            .shape_intersections(
-                &actor.body,
-                body.translation,
-                Quat::IDENTITY,
-                &avian3d::prelude::SpatialQueryFilter::from_mask(crate::access::ZONE_SENSOR_LAYER),
-            )
-            .into_iter()
-            .any(|e| {
+        || crate::environment::any_overlap(
+            &spatial,
+            &actor.body,
+            body.translation,
+            Quat::IDENTITY,
+            &avian3d::prelude::SpatialQueryFilter::from_mask(crate::access::ZONE_SENSOR_LAYER),
+            |e| {
                 zones.get(e).is_ok_and(|sensor| {
                     matches!(
                         sensor.zone.0.as_str(),
@@ -808,7 +812,8 @@ fn surroundings(
                             | "zone.tunnel_gun2saloon"
                     )
                 })
-            });
+            },
+        );
     let radius = if actor.nearby { 120. } else { 60. };
     actor.nearby = zombies.iter().any(|(other, h)| {
         h.state() == LifeState::ActorAlive
@@ -1314,12 +1319,8 @@ impl Breath {
                     Some("happy")
                 }
                 Mood::Aiming | Mood::Protect => Some("angry"),
-                Mood::Job => Some(if session.random() % 2 == 0 {
-                    "happy"
-                } else {
-                    "angry"
-                }),
-                Mood::Roam | Mood::Smell => Some(if session.random() % 2 == 0 {
+                Mood::Job => Some(if session.one_in(2) { "happy" } else { "angry" }),
+                Mood::Roam | Mood::Smell => Some(if session.one_in(2) {
                     "breathe"
                 } else {
                     "happy"
@@ -1337,16 +1338,12 @@ impl Breath {
         if self.delay > 0. {
             self.delay -= dt;
             if self.delay <= 0. {
-                let source = audio::emit_loop(
+                let source = audio::fade_in_loop(
                     commands,
                     format!("zmb_ai_sloth_lp_{}", self.alias),
                     SoundSource::attached(anchor),
+                    0.75,
                 );
-                commands.entity(source).insert(SoundFade {
-                    remaining: 0.75,
-                    duration: 0.75,
-                    out: false,
-                });
                 self.source = Some(source);
             }
         }
@@ -1417,7 +1414,7 @@ fn animate(
                     crush(&mut queue, player, other, t.translation, *health);
                 }
             } else if let Some(alias) = note.event.strip_prefix("sndnt#")
-                && let Some(alias) = crate::audio::resolve_alias(&game, alias)
+                && let Some(alias) = game.audio.resolve_alias(alias)
             {
                 sound(&mut commands, alias, pose.translation);
             } else if note.event.starts_with("footstep_") {
@@ -1440,8 +1437,9 @@ fn animate(
                     .and_then(|hit| surfaces.get(hit.entity).ok())
                     .map_or("default", |s| s.0.as_str());
                 let alias = format!("fly_step_sloth_{gait}_{surface}");
-                if let Some(alias) = audio::resolve_alias(&game, &alias).or_else(|| {
-                    audio::resolve_alias(&game, &format!("fly_step_sloth_{gait}_default"))
+                if let Some(alias) = game.audio.resolve_alias(&alias).or_else(|| {
+                    game.audio
+                        .resolve_alias(&format!("fly_step_sloth_{gait}_default"))
                 }) {
                     sound(&mut commands, alias, pose.translation);
                 }

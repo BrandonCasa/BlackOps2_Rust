@@ -1,11 +1,11 @@
-import package::rendering::native_world::sample_material;
+import package::rendering::native_world::{unit_direction, sample_material};
 import package::rendering::native_model::{NativeModelScene, NativeModelObject, NativeModelVertexInput};
 import package::rendering::native_scripted_model::{
     NativeModelScriptedScene, NativeModelScriptInputs, NativeModelParallaxConstants,
     NativeScriptedVaryings, native_scripted_model_vertex,
     native_scripted_parallax_basis, native_scripted_three_layer_uvs,
 };
-import package::rendering::native_fx::NativeFxFrame;
+import package::rendering::native_fx::{NativeFxFrame, particle_fade};
 @group(0) @binding(0) var<uniform> scene: NativeModelScene;
 @group(0) @binding(1) var<uniform> view: NativeModelScriptedScene;
 @group(1) @binding(0) var<uniform> object: NativeModelObject;
@@ -61,25 +61,16 @@ fn shade(input: Varyings) -> vec4<f32> {
     let coverage1 = clamp(fma(layer1.a, gates.x * c[4].z, coverage2), 0.0, 1.0);
     let colored = vec4<f32>(composed, coverage1) * input.color;
     let depth = textureSample(float_z, float_z_sampler, input.position.xy / frame.render_target_size.xy).r;
-    let scene_distance = frame.z_near.x / max(abs(depth), 1e-8);
-    let fade = clamp((scene_distance - input.eye_distance) * (1.0 / max(c[10].x, 0.00009999999747378752)), 0.0, 1.0);
+    let fade = particle_fade(depth, frame.z_near.x, input.eye_distance, 1.0 / max(c[10].x, 1e-4));
     let faded = ((fade * input.color.a) * colored.a) * colored.rgb;
-    let eye = input.eye * inverseSqrt(dot(input.eye, input.eye));
+    let eye = unit_direction(input.eye);
     let facing = clamp(dot(-eye, basis.normal), 0.0, 1.0);
-    let falloff = exp2(log2(facing) * c[9].z) * c[9].w;
+    let falloff = pow(facing, c[9].z) * c[9].w;
     let gamma = (falloff * c[9].y) * faded;
     return vec4<f32>(sqrt((gamma * gamma) * scene.world.hdr_control0.x), 1.0);
 }
 @fragment
 fn fragment(input: Varyings) -> @location(0) vec4<f32> { return shade(input); }
-@fragment
-fn fragment_srgb(input: Varyings) -> @location(0) vec4<f32> {
-    let encoded = shade(input);
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}
 
 struct NativeModelSmokeConstants { source: array<vec4<f32>, 6> }
 @group(2) @binding(6) var smoke_alpha_minus: texture_2d<f32>;
@@ -125,19 +116,10 @@ fn shade_smoke(input: SmokeVaryings) -> vec4<f32> {
     // Both "Minus" samples contribute additively.
     let combined = vec4<f32>(color + color_minus, (alpha + alpha_minus) * (alpha2 * mask)) * input.color;
     let depth = textureSample(float_z, float_z_sampler, input.position.xy / frame.render_target_size.xy).r;
-    let distance = frame.z_near.x / max(abs(depth), 1e-8);
-    let fade = clamp((1.0 / max(c[2].x, 0.00009999999747378752)) * (distance - input.eye_distance), 0.0, 1.0);
+    let fade = particle_fade(depth, frame.z_near.x, input.eye_distance, 1.0 / max(c[2].x, 1e-4));
     let faded = vec4<f32>(combined.rgb, combined.a * (fade * input.color.a)) * c[3];
     let gamma = (faded.a * faded.rgb) * c[0].z;
     return vec4<f32>(sqrt((gamma * gamma) * scene.world.hdr_control0.x), 1.0);
 }
 @fragment
 fn fragment_smoke(input: SmokeVaryings) -> @location(0) vec4<f32> { return shade_smoke(input); }
-@fragment
-fn fragment_smoke_srgb(input: SmokeVaryings) -> @location(0) vec4<f32> {
-    let encoded = shade_smoke(input);
-    let linear = select(encoded.rgb / vec3<f32>(12.92),
-        pow((encoded.rgb + vec3<f32>(0.055)) / vec3<f32>(1.055), vec3<f32>(2.4)),
-        encoded.rgb > vec3<f32>(0.04045));
-    return vec4<f32>(linear, encoded.a);
-}

@@ -9,35 +9,16 @@ pub(super) struct Orb {
     ready: bool,
 }
 
-#[derive(Component)]
-pub(super) struct CorpseRoom {
-    shape: Collider,
-    pose: Transform,
-}
-impl CorpseRoom {
-    fn contains(&self, position: Vec3) -> bool {
-        self.shape
-            .contains_point(self.pose.translation, self.pose.rotation, position)
-    }
-
-    fn touches(&self, pose: &Transform, shape: &Collider) -> bool {
-        contact_query::intersection_test(
-            shape,
-            pose.translation,
-            pose.rotation,
-            &self.shape,
-            self.pose.translation,
-            self.pose.rotation,
-        )
-        .unwrap_or(false)
-    }
-}
+#[derive(Component, Deref)]
+pub(super) struct CorpseRoom(Volume);
 
 pub(super) fn setup(mut commands: Commands, game: Res<GameDefinition>, assets: Res<AssetServer>) {
-    for site in named(&game, "sq_dragon_lion_ball") {
+    for site in game.sites.named("sq_dragon_lion_ball") {
         let index = usize::from(site.get("script_noteworthy") == "m_drg_tail");
         let note = ["sq_sliquify_r", "sq_sliquify_m"][index];
-        let ledge = named(&game, "sq_sliquify_ball")
+        let ledge = game
+            .sites
+            .named("sq_sliquify_ball")
             .find(|s| s.get("script_noteworthy") == note)
             .expect("sliquifier ball perch")
             .pose;
@@ -54,13 +35,9 @@ pub(super) fn setup(mut commands: Commands, game: Res<GameDefinition>, assets: R
             UseSite::new("pick up the lion ball").disabled(),
         ));
     }
-    let room = game.site("corpse_room_trigger");
     commands.spawn((
         SessionEntity,
-        CorpseRoom {
-            pose: room.pose,
-            shape: room.collider.clone().expect("resurrection room volume"),
-        },
+        CorpseRoom(Volume::new(game.site("corpse_room_trigger"))),
     ));
 }
 

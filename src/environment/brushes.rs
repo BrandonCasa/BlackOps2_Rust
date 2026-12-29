@@ -1,5 +1,4 @@
 use super::VolumeDefinition;
-use crate::player::Player;
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use serde::Deserialize;
@@ -12,8 +11,18 @@ pub struct TriangleShape {
     pub id: String,
     pub contents: u32,
     pub surface_flags: u32,
-    pub vertices: Vec<[f32; 3]>,
+    pub vertices: Vec<Vec3>,
     pub indices: Vec<[u32; 3]>,
+}
+
+impl TriangleShape {
+    pub(super) fn face(&self, [i, j, k]: [u32; 3]) -> Option<[Vec3; 3]> {
+        let a = *self.vertices.get(i as usize)?;
+        let b = *self.vertices.get(j as usize)?;
+        let c = *self.vertices.get(k as usize)?;
+        let area = (b - a).cross(c - a).length_squared();
+        (area.is_finite() && area > 0.).then_some([a, b, c])
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -60,50 +69,28 @@ impl BrushDefinition {
                 let volumes = self
                     .volumes
                     .iter()
-                    .filter(|volume| volume.contents == contents)
-                    .cloned()
-                    .collect::<Vec<_>>();
+                    .filter(|volume| volume.contents == contents);
                 let triangles = self
                     .triangle_shapes
                     .iter()
-                    .filter(|shape| shape.contents == contents)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                compound(&volumes, &triangles).map(|collider| (contents, collider))
+                    .filter(|shape| shape.contents == contents);
+                compound(volumes, triangles).map(|collider| (contents, collider))
             })
             .collect()
     }
 }
 
-pub(crate) fn compound(
-    volumes: &[VolumeDefinition],
-    triangles: &[TriangleShape],
+pub(crate) fn compound<'a>(
+    volumes: impl IntoIterator<Item = &'a VolumeDefinition>,
+    triangles: impl IntoIterator<Item = &'a TriangleShape>,
 ) -> Option<Collider> {
-    let mut pieces: Vec<_> = volumes
-        .iter()
-        .map(|v| {
-            Collider::convex_hull(
-                &v.vertices
-                    .iter()
-                    .copied()
-                    .map(Vec3::from_array)
-                    .collect::<Vec<_>>(),
-            )
-            .map(|shape| (Vec3::from_array(v.position), Quat::IDENTITY, shape))
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let mut pieces = Vec::new();
+    for volume in volumes {
+        pieces.push((volume.position, Quat::IDENTITY, volume.collider()?));
+    }
     for shape in triangles {
-        for indices in &shape.indices {
-            let a = Vec3::from_array(*shape.vertices.get(indices[0] as usize)?);
-            let b = Vec3::from_array(*shape.vertices.get(indices[1] as usize)?);
-            let c = Vec3::from_array(*shape.vertices.get(indices[2] as usize)?);
-            if !a.is_finite()
-                || !b.is_finite()
-                || !c.is_finite()
-                || (b - a).cross(c - a).length_squared() == 0.
-            {
-                return None;
-            }
+        for &indices in &shape.indices {
+            let [a, b, c] = shape.face(indices)?;
             pieces.push((Vec3::ZERO, Quat::IDENTITY, Collider::triangle(a, b, c)));
         }
     }
@@ -115,17 +102,12 @@ pub struct MapBrush {
     pub id: String,
     pub visual_meshes: usize,
 }
-pub type BrushSites<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static MapBrush,
-        &'static GlobalTransform,
-        Option<&'static Collider>,
-    ),
-    Without<Player>,
->;
+
+impl MapBrush {
+    pub(crate) fn native_id(&self) -> Option<u32> {
+        self.id.strip_prefix("brush.native.")?.parse().ok()
+    }
+}
 
 pub(crate) fn bind(
     commands: &mut Commands,

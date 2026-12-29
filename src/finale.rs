@@ -139,7 +139,10 @@ impl Plugin for FinalePlugin {
                     .after(crate::quests::souls)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(FixedUpdate, select_interaction.in_set(crate::interactions::SelectInteraction))
+            .add_systems(
+                FixedUpdate,
+                select_interaction.in_set(crate::interactions::SelectInteraction),
+            )
             .add_systems(
                 FixedUpdate,
                 enter
@@ -251,9 +254,7 @@ fn fists(
         if fists.souls == 20 {
             let enemy = game
                 .content
-                .enemies
-                .iter()
-                .find(|enemy| enemy.id == zombie.definition)
+                .enemy(&zombie.definition)
                 .expect("native fist soul actor definition");
             let feet = pose.translation - crate::enemies::body_center(enemy, zombie.crawler());
             let reward = commands
@@ -302,26 +303,21 @@ fn fists(
         }
         for (entity, pose, reward) in &rewards {
             if reward.owner != owner
-                || !spatial
-                    .shape_intersections(
-                        &Collider::cuboid(0.508, 0.508, 0.127),
-                        pose.translation,
-                        pose.rotation,
-                        &SpatialQueryFilter::default(),
-                    )
-                    .contains(&owner)
+                || !crate::environment::any_overlap(
+                    &spatial,
+                    &Collider::cuboid(0.508, 0.508, 0.127),
+                    pose.translation,
+                    pose.rotation,
+                    &SpatialQueryFilter::default(),
+                    |hit| hit == owner,
+                )
             {
                 continue;
             }
-            let element = [
-                (crate::quests::Element::Fire, "fire"),
-                (crate::quests::Element::Wind, "air"),
-                (crate::quests::Element::Lightning, "lightning"),
-                (crate::quests::Element::Ice, "water"),
-            ]
-            .into_iter()
-            .find(|(_, family)| inventory.owns_staff(&format!("weapon.staff_{family}_upgraded_zm")))
-            .map(|(e, _)| e);
+            let element = crate::staff_upgrades::CHAMBER_ORDER
+                .into_iter()
+                .find(|&i| inventory.owns_staff(crate::staff_upgrades::UPGRADED[i]))
+                .map(|i| crate::staff_upgrades::ELEMENTS[i]);
             commands.entity(entity).despawn();
             commands.entity(owner).insert((
                 FistUpgrade {
