@@ -250,11 +250,6 @@ pub(crate) struct NativeModelFlagDetail {
     pub detail_map: MaterialTexture,
     pub scale: Vec4,
 }
-#[derive(ShaderType)]
-struct NativeModelFlagParams {
-    params: Vec4,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum NativeReticleProgram {
     Dynamic,
@@ -840,6 +835,118 @@ impl NativeModelMaterial {
         bindings.into_iter().flatten()
     }
 
+    fn uniforms(&self, out: &mut super::material_group::UniformWriter) {
+        use NativeModelMaterial::*;
+        match self {
+            Map(material) => out.bind(24, &material.constants),
+            Effect { constants, .. } => out.bind(31, constants),
+            Unlit {
+                program, scale_rgb, ..
+            } => {
+                if *program != NativeModelUnlitProgram::Multiply {
+                    out.bind(2, scale_rgb);
+                }
+            }
+            Canopy { constants, .. } => out.bind(16, constants),
+            RevealDiffuse { reveal, .. } => out.bind(13, reveal),
+            Flag {
+                params,
+                detail,
+                occlusion_amount,
+                ..
+            } => {
+                out.bind(8, occlusion_amount);
+                if let Some(detail) = detail {
+                    out.bind(12, &detail.scale);
+                }
+                out.bind(17, params);
+            }
+            DetailDiffuse { detail_scale, .. } => out.bind(12, detail_scale),
+            FourLayers { constants, .. } => out.bind(15, constants),
+            TileBlend { constants, .. } => out.bind(18, constants),
+            SmokePillar { constants, .. } => out.bind(13, constants),
+            SourceLit {
+                occlusion,
+                detail,
+                detail_parameters,
+                ..
+            } => {
+                out.bind(8, occlusion);
+                if detail.is_some() {
+                    out.bind(18, detail_parameters);
+                }
+            }
+            MappedOcclusion { detail, .. } => {
+                if let Some(detail) = detail {
+                    out.bind(18, &detail.parameters);
+                }
+            }
+            GeometricSpecular {
+                occlusion_amount, ..
+            }
+            | NormalSpecular {
+                occlusion_amount, ..
+            }
+            | AlphaSpecular {
+                occlusion_amount, ..
+            } => out.bind(8, occlusion_amount),
+            Feather3Layer { constants, .. }
+            | Unlit3Layer { constants, .. }
+            | Crystal3Layer { constants, .. } => out.bind(12, constants),
+            Staff3Layer {
+                constants,
+                emission_on,
+                ..
+            } => {
+                out.bind(12, constants);
+                out.bind(23, emission_on);
+            }
+            Camo3Layer {
+                constants,
+                weapon_param6,
+                metal,
+                ..
+            } => {
+                assert!(
+                    weapon_param6.is_finite() && weapon_param6.x != 0. && weapon_param6.y != 0.,
+                    "selected original camo requires its actual delivered weaponParam6"
+                );
+                out.bind(12, constants);
+                out.bind(
+                    14,
+                    &NativeModelCamoParameters {
+                        weapon_param6: *weapon_param6,
+                        metal: u32::from(*metal),
+                    },
+                );
+            }
+            SourceCharacter { constants, .. }
+            | Objective { constants, .. }
+            | Cornea { constants, .. } => out.bind(26, constants),
+            ClothReveal { constants, .. } => out.bind(22, constants),
+            TransparentPhong { controls, .. } => out.bind(21, controls),
+            Flicker { constants, .. } => out.bind(20, constants),
+            ClanTag { constants, .. } => out.bind(19, constants),
+            PhongEmissive { constants, .. } => out.bind(13, constants),
+            Sonar { constants, .. } => out.bind(26, constants),
+            Reticle { constants, .. } | Ui3dReticle { constants, .. } => out.bind(26, constants),
+            OpticLens { controls, .. } => out.bind(24, controls),
+            SingleLayer { constants, .. } => out.bind(25, constants),
+            ProjectedDecal(_)
+            | DecalMultiply(_)
+            | DecalAdd(_)
+            | ImplicitSpecular(_)
+            | VertexLitSpecular(_)
+            | VertexOcclusion(..)
+            | Diffuse(..)
+            | BlendedDiffuse(..)
+            | AlphaDiffuse(_)
+            | GeometricDiffuse { .. }
+            | Cloth { .. }
+            | ZombieEyes(_) => {}
+        }
+    }
+
     fn family(&self) -> NativeModelFamily {
         match self {
             Self::Map(material) => NativeModelFamily::Map(material.layout),
@@ -1365,26 +1472,6 @@ pub(crate) struct NativeModelCanopyConstants {
     pub tint: Vec4,
 }
 
-#[derive(ShaderType)]
-struct NativeUnlitScale {
-    scale_rgb: Vec4,
-}
-
-#[derive(ShaderType)]
-struct NativeModelDetailScale {
-    detail_scale: Vec4,
-}
-
-#[derive(ShaderType)]
-struct NativeModelReveal {
-    reveal: Vec4,
-}
-
-#[derive(ShaderType)]
-struct NativeModelOcclusion {
-    occlusion_amount: Vec4,
-}
-
 #[derive(Clone)]
 pub(crate) enum ModelGeometry {
     Static(Handle<NativeWorldGeometry>),
@@ -1801,7 +1888,7 @@ impl ModelPipeline {
                 (1, sampler(SamplerBindingType::Filtering)),
                 (2, texture_2d(TextureSampleType::Float { filterable: true })),
                 (3, sampler(SamplerBindingType::Filtering)),
-                (13, uniform_buffer::<NativeModelReveal>(false)),
+                (13, uniform_buffer::<Vec4>(false)),
             ),
         );
         let flag_layouts = [false, true].map(|detail| {
@@ -1817,13 +1904,11 @@ impl ModelPipeline {
                     (5, sampler(SamplerBindingType::Filtering)),
                     (6, texture_2d(TextureSampleType::Float { filterable: true })),
                     (7, sampler(SamplerBindingType::Filtering)),
-                    (8, uniform_buffer::<NativeModelOcclusion>(false)),
+                    (8, uniform_buffer::<Vec4>(false)),
                 ),
             )
             .to_vec();
-            entries.push(
-                uniform_buffer::<NativeModelFlagParams>(false).build(17, ShaderStages::VERTEX),
-            );
+            entries.push(uniform_buffer::<Vec4>(false).build(17, ShaderStages::VERTEX));
             if detail {
                 entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
                     ShaderStages::FRAGMENT,
@@ -1835,7 +1920,7 @@ impl ModelPipeline {
                             texture_2d(TextureSampleType::Float { filterable: true }),
                         ),
                         (11, sampler(SamplerBindingType::Filtering)),
-                        (12, uniform_buffer::<NativeModelDetailScale>(false)),
+                        (12, uniform_buffer::<Vec4>(false)),
                     ),
                 ));
             }
@@ -1979,7 +2064,7 @@ impl ModelPipeline {
                     (
                         texture_2d(TextureSampleType::Float { filterable: true }),
                         sampler(SamplerBindingType::Filtering),
-                        uniform_buffer::<NativeUnlitScale>(false),
+                        uniform_buffer::<Vec4>(false),
                     ),
                 ),
             ),
@@ -2120,7 +2205,7 @@ impl ModelPipeline {
                             texture_2d(TextureSampleType::Float { filterable: true }),
                         ),
                         (11, sampler(SamplerBindingType::Filtering)),
-                        (12, uniform_buffer::<NativeModelDetailScale>(false)),
+                        (12, uniform_buffer::<Vec4>(false)),
                     ),
                 ),
             ),
@@ -2201,7 +2286,7 @@ impl ModelPipeline {
                         (5, sampler(SamplerBindingType::Filtering)),
                         (6, texture_2d(TextureSampleType::Float { filterable: true })),
                         (7, sampler(SamplerBindingType::Filtering)),
-                        (8, uniform_buffer::<NativeModelOcclusion>(false)),
+                        (8, uniform_buffer::<Vec4>(false)),
                     ),
                 )
                 .to_vec();
@@ -2243,7 +2328,7 @@ impl ModelPipeline {
                         (5, sampler(SamplerBindingType::Filtering)),
                         (6, texture_2d(TextureSampleType::Float { filterable: true })),
                         (7, sampler(SamplerBindingType::Filtering)),
-                        (8, uniform_buffer::<NativeModelOcclusion>(false)),
+                        (8, uniform_buffer::<Vec4>(false)),
                     ),
                 ),
             ),
@@ -2290,7 +2375,7 @@ impl ModelPipeline {
                         sampler(SamplerBindingType::Filtering),
                         texture_2d(TextureSampleType::Float { filterable: true }),
                         sampler(SamplerBindingType::Filtering),
-                        uniform_buffer::<NativeModelOcclusion>(false),
+                        uniform_buffer::<Vec4>(false),
                     ),
                 ),
             ),
@@ -2734,7 +2819,6 @@ impl RenderAsset for PreparedModelMaterial {
     type SourceAsset = NativeModelMaterial;
     type Param = (
         SRes<RenderDevice>,
-        SRes<RenderQueue>,
         SRes<PipelineCache>,
         SRes<ModelPipeline>,
         SRes<RenderAssets<GpuImage>>,
@@ -2743,474 +2827,24 @@ impl RenderAsset for PreparedModelMaterial {
     fn prepare_asset(
         source: Self::SourceAsset,
         _: AssetId<Self::SourceAsset>,
-        (device, queue, cache, pipeline, images): &mut SystemParamItem<Self::Param>,
+        (device, cache, pipeline, images): &mut SystemParamItem<Self::Param>,
         _: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
         let family = source.family();
-        let textures: Vec<_> = source.textures().collect();
-        let Some(gpu_images): Option<Vec<_>> = textures
-            .iter()
-            .map(|(_, (handle, _))| images.get(handle.id()))
-            .collect()
-        else {
-            drop(textures);
+        let Some(bind_group) = super::material_group::create(
+            "native model material",
+            device,
+            &cache.get_bind_group_layout(pipeline.material_layout(family)),
+            images,
+            source.textures(),
+            |out| source.uniforms(out),
+        ) else {
             return Err(PrepareAssetError::RetryNextUpdate(source));
         };
-        let mut views = Vec::with_capacity(textures.len());
-        let mut samplers = Vec::with_capacity(textures.len());
-        for ((binding, (handle, descriptor)), image) in textures.into_iter().zip(gpu_images) {
-            assert!(
-                !super::is_srgb(image.texture_descriptor.format),
-                "native model binding {binding} image {:?} has {:?}; original encoded UNORM texture reads are required",
-                handle.path(),
-                image.texture_descriptor.format
-            );
-            assert!(
-                descriptor.compare.is_none(),
-                "native model material inputs require ordinary source samplers"
-            );
-            views.push((binding, &image.texture_view));
-            samplers.push(device.create_sampler(descriptor));
-        }
-        let mut effect_uniform = match &source {
-            NativeModelMaterial::Effect { constants, .. } => Some(UniformBuffer::from(*constants)),
+        let map_shader = match &source {
+            NativeModelMaterial::Map(material) => Some(material.shader.clone()),
             _ => None,
         };
-        if let Some(uniform) = &mut effect_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut unlit_uniform = match &source {
-            NativeModelMaterial::Unlit {
-                program,
-                scale_rgb: value,
-                ..
-            } if *program != NativeModelUnlitProgram::Multiply => {
-                Some(UniformBuffer::from(NativeUnlitScale { scale_rgb: *value }))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut unlit_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut canopy_uniform = match &source {
-            NativeModelMaterial::Canopy { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut canopy_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut reveal_uniform = match &source {
-            NativeModelMaterial::RevealDiffuse { reveal, .. } => {
-                Some(UniformBuffer::from(NativeModelReveal { reveal: *reveal }))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut reveal_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut detail_uniform = match &source {
-            NativeModelMaterial::Flag {
-                detail: Some(detail),
-                ..
-            } => Some(UniformBuffer::from(NativeModelDetailScale {
-                detail_scale: detail.scale,
-            })),
-            NativeModelMaterial::DetailDiffuse { detail_scale, .. } => {
-                Some(UniformBuffer::from(NativeModelDetailScale {
-                    detail_scale: *detail_scale,
-                }))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut detail_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut four_uniform = match &source {
-            NativeModelMaterial::FourLayers { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut four_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut tile_uniform = match &source {
-            NativeModelMaterial::TileBlend { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut tile_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut smoke_uniform = match &source {
-            NativeModelMaterial::SmokePillar { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut smoke_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut flag_uniform = match &source {
-            NativeModelMaterial::Flag { params, .. } => {
-                Some(UniformBuffer::from(NativeModelFlagParams {
-                    params: *params,
-                }))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut flag_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut occlusion_uniform = match &source {
-            NativeModelMaterial::SourceLit { occlusion, .. } => {
-                Some(UniformBuffer::from(NativeModelOcclusion {
-                    occlusion_amount: *occlusion,
-                }))
-            }
-            NativeModelMaterial::Flag {
-                occlusion_amount, ..
-            } => Some(UniformBuffer::from(NativeModelOcclusion {
-                occlusion_amount: *occlusion_amount,
-            })),
-            NativeModelMaterial::GeometricSpecular {
-                occlusion_amount, ..
-            }
-            | NativeModelMaterial::NormalSpecular {
-                occlusion_amount, ..
-            }
-            | NativeModelMaterial::AlphaSpecular {
-                occlusion_amount, ..
-            } => Some(UniformBuffer::from(NativeModelOcclusion {
-                occlusion_amount: *occlusion_amount,
-            })),
-            _ => None,
-        };
-        if let Some(uniform) = &mut occlusion_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut parallax_uniform = match &source {
-            NativeModelMaterial::Feather3Layer { constants, .. }
-            | NativeModelMaterial::Unlit3Layer { constants, .. }
-            | NativeModelMaterial::Crystal3Layer { constants, .. }
-            | NativeModelMaterial::Camo3Layer { constants, .. }
-            | NativeModelMaterial::Staff3Layer { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut parallax_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut weapon_detail_uniform = match &source {
-            NativeModelMaterial::SourceLit {
-                detail: Some(_),
-                detail_parameters,
-                ..
-            } => Some(UniformBuffer::from(*detail_parameters)),
-            NativeModelMaterial::MappedOcclusion {
-                detail: Some(detail),
-                ..
-            } => Some(UniformBuffer::from(detail.parameters)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut weapon_detail_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut source_character_uniform = match &source {
-            NativeModelMaterial::SourceCharacter { constants, .. }
-            | NativeModelMaterial::Objective { constants, .. }
-            | NativeModelMaterial::Cornea { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut source_character_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut cloth_reveal_uniform = match &source {
-            NativeModelMaterial::ClothReveal { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut cloth_reveal_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut phong_controls_uniform = match &source {
-            NativeModelMaterial::TransparentPhong { controls, .. } => {
-                Some(UniformBuffer::from(*controls))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut phong_controls_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut flicker_uniform = match &source {
-            NativeModelMaterial::Flicker { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut flicker_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut clan_tag_uniform = match &source {
-            NativeModelMaterial::ClanTag { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut clan_tag_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut disc_uniform = match &source {
-            NativeModelMaterial::PhongEmissive { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut disc_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut sonar_uniform = match &source {
-            NativeModelMaterial::Sonar { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut sonar_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut reticle_uniform = match &source {
-            NativeModelMaterial::Reticle { constants, .. }
-            | NativeModelMaterial::Ui3dReticle { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut reticle_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut optics_uniform = match &source {
-            NativeModelMaterial::OpticLens { controls, .. } => Some(UniformBuffer::from(*controls)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut optics_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut single_uniform = match &source {
-            NativeModelMaterial::SingleLayer { constants, .. } => {
-                Some(UniformBuffer::from(*constants))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut single_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut staff_uniform = match &source {
-            NativeModelMaterial::Staff3Layer { emission_on, .. } => {
-                Some(UniformBuffer::from(*emission_on))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut staff_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut camo_uniform = match &source {
-            NativeModelMaterial::Camo3Layer {
-                weapon_param6,
-                metal,
-                ..
-            } => {
-                assert!(
-                    weapon_param6.is_finite() && weapon_param6.x != 0. && weapon_param6.y != 0.,
-                    "selected original camo requires its actual delivered weaponParam6"
-                );
-                Some(UniformBuffer::from(NativeModelCamoParameters {
-                    weapon_param6: *weapon_param6,
-                    metal: u32::from(*metal),
-                }))
-            }
-            _ => None,
-        };
-        if let Some(uniform) = &mut camo_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut entries =
-            Vec::with_capacity(views.len() * 2 + usize::from(occlusion_uniform.is_some()));
-        for ((binding, view), sampler) in views.into_iter().zip(&samplers) {
-            entries.push(BindGroupEntry {
-                binding,
-                resource: BindingResource::TextureView(view),
-            });
-            entries.push(BindGroupEntry {
-                binding: binding + 1,
-                resource: BindingResource::Sampler(sampler),
-            });
-        }
-        if let Some(uniform) = &effect_uniform {
-            entries.push(BindGroupEntry {
-                binding: 31,
-                resource: uniform
-                    .binding()
-                    .expect("source effect-model constants upload"),
-            });
-        }
-        if let Some(uniform) = &unlit_uniform {
-            entries.push(BindGroupEntry {
-                binding: 2,
-                resource: uniform.binding().expect("unlit scale upload"),
-            });
-        }
-        if let Some(uniform) = &detail_uniform {
-            entries.push(BindGroupEntry {
-                binding: 12,
-                resource: uniform.binding().expect("detail scale upload"),
-            });
-        }
-        if let Some(uniform) = &four_uniform {
-            entries.push(BindGroupEntry {
-                binding: 15,
-                resource: uniform.binding().expect("four-layer controls upload"),
-            });
-        }
-        if let Some(uniform) = &tile_uniform {
-            entries.push(BindGroupEntry {
-                binding: 18,
-                resource: uniform.binding().expect("tile constants upload"),
-            });
-        }
-        if let Some(uniform) = &smoke_uniform {
-            entries.push(BindGroupEntry {
-                binding: 13,
-                resource: uniform.binding().expect("uploaded smoke controls"),
-            });
-        }
-        if let Some(uniform) = &flag_uniform {
-            entries.push(BindGroupEntry {
-                binding: 17,
-                resource: uniform.binding().expect("uploaded cloth parameters"),
-            });
-        }
-        if let Some(uniform) = &canopy_uniform {
-            entries.push(BindGroupEntry {
-                binding: 16,
-                resource: uniform.binding().expect("uploaded canopy constants"),
-            });
-        }
-        if let Some(uniform) = &reveal_uniform {
-            entries.push(BindGroupEntry {
-                binding: 13,
-                resource: uniform.binding().expect("uploaded model reveal"),
-            });
-        }
-        if let Some(uniform) = &occlusion_uniform {
-            entries.push(BindGroupEntry {
-                binding: 8,
-                resource: uniform
-                    .binding()
-                    .expect("uploaded original model occlusionAmount"),
-            });
-        }
-        if let Some(uniform) = &parallax_uniform {
-            entries.push(BindGroupEntry {
-                binding: 12,
-                resource: uniform.binding().expect("original parallax constants"),
-            });
-        }
-        if let Some(uniform) = &disc_uniform {
-            entries.push(BindGroupEntry {
-                binding: 13,
-                resource: uniform.binding().expect("original crypt disc constants"),
-            });
-        }
-        if let Some(uniform) = &sonar_uniform {
-            entries.push(BindGroupEntry {
-                binding: 26,
-                resource: uniform.binding().expect("original MMS lens constants"),
-            });
-        }
-        if let Some(uniform) = &reticle_uniform {
-            entries.push(BindGroupEntry {
-                binding: 26,
-                resource: uniform.binding().expect("original reticle constants"),
-            });
-        }
-        if let Some(uniform) = &optics_uniform {
-            entries.push(BindGroupEntry {
-                binding: 24,
-                resource: uniform.binding().expect("original optic controls"),
-            });
-        }
-        if let Some(uniform) = &single_uniform {
-            entries.push(BindGroupEntry {
-                binding: 25,
-                resource: uniform.binding().expect("original single-layer constants"),
-            });
-        }
-        if let Some(uniform) = &staff_uniform {
-            entries.push(BindGroupEntry {
-                binding: 23,
-                resource: uniform.binding().expect("original staff on emission"),
-            });
-        }
-        if let Some(uniform) = &camo_uniform {
-            entries.push(BindGroupEntry {
-                binding: 14,
-                resource: uniform.binding().expect("original selected weaponParam6"),
-            });
-        }
-        if let Some(uniform) = &weapon_detail_uniform {
-            entries.push(BindGroupEntry {
-                binding: 18,
-                resource: uniform.binding().expect("original weaponParam2"),
-            });
-        }
-        if let Some(uniform) = &source_character_uniform {
-            entries.push(BindGroupEntry {
-                binding: 26,
-                resource: uniform
-                    .binding()
-                    .expect("original source character constants"),
-            });
-        }
-        if let Some(uniform) = &cloth_reveal_uniform {
-            entries.push(BindGroupEntry {
-                binding: 22,
-                resource: uniform.binding().expect("original cloth reveal constants"),
-            });
-        }
-        if let Some(uniform) = &phong_controls_uniform {
-            entries.push(BindGroupEntry {
-                binding: 21,
-                resource: uniform.binding().expect("original Phong material controls"),
-            });
-        }
-        if let Some(uniform) = &flicker_uniform {
-            entries.push(BindGroupEntry {
-                binding: 20,
-                resource: uniform.binding().expect("original flicker constants"),
-            });
-        }
-        if let Some(uniform) = &clan_tag_uniform {
-            entries.push(BindGroupEntry {
-                binding: 19,
-                resource: uniform.binding().expect("original clan tag constants"),
-            });
-        }
-        let mut map_uniform;
-        let map_shader = if let NativeModelMaterial::Map(material) = &source {
-            map_uniform = UniformBuffer::from(material.constants);
-            map_uniform.write_buffer(device, queue);
-            entries.push(BindGroupEntry {
-                binding: 24,
-                resource: map_uniform.binding().expect("Model source constants"),
-            });
-            Some(material.shader.clone())
-        } else {
-            None
-        };
-        let bind_group = device.create_bind_group(
-            "native model material",
-            &cache.get_bind_group_layout(pipeline.material_layout(family)),
-            &entries,
-        );
         let hit_texture = if super::hybrid::enabled() {
             super::hybrid::materials::HitTexture::model(&source)
         } else {
@@ -4232,4 +3866,55 @@ impl ModelOrderedRenderer<'_, '_> {
             );
         }
     }
+}
+
+#[test]
+fn weapon_camo_keeps_the_six_texture_slots_and_packed_material_flags() {
+    let mut images = Assets::<Image>::default();
+    let textures: [MaterialTexture; 6] =
+        std::array::from_fn(|_| (images.add(Image::default()), default()));
+    let ids = textures.each_ref().map(|(image, _)| image.id());
+    let [
+        normal_map,
+        layer1_map,
+        layer2_map,
+        layer3_map,
+        reflection_probe,
+        weapon_normal_map,
+    ] = textures;
+    let params = Vec4::new(1.92, 1.67, 0.36, 10.55);
+    let camo = NativeModelMaterial::Camo3Layer {
+        textures: NativeModelThreeLayerTextures {
+            normal_map,
+            layer1_map,
+            layer2_map,
+            layer3_map,
+            reflection_probe,
+        },
+        weapon_normal_map,
+        weapon_param6: params,
+        metal: true,
+        constants: NativeModelParallaxConstants {
+            source: [Vec4::ONE; 11],
+        },
+    };
+    assert!(
+        camo.textures()
+            .map(|(binding, (image, _))| (binding, image.id()))
+            .eq([0, 2, 4, 6, 8, 10].into_iter().zip(ids))
+    );
+    let mut bindings = Vec::new();
+    camo.uniforms(&mut super::material_group::UniformWriter(
+        &mut |slot, bytes| {
+            bindings.push((slot, bytes.len()));
+            if slot == 14 {
+                assert_eq!(
+                    bytes[..16],
+                    params.to_array().map(f32::to_ne_bytes).as_flattened()[..]
+                );
+                assert_eq!(bytes[16..20], 1u32.to_ne_bytes());
+            }
+        },
+    ));
+    assert_eq!(bindings, [(12, 176), (14, 32)]);
 }

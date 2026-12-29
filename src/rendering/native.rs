@@ -249,11 +249,6 @@ pub enum NativeUnlitProgram {
     DecalMultiply,
 }
 
-#[derive(ShaderType)]
-struct NativeUnlitConstants {
-    scale_rgb: Vec4,
-}
-
 #[derive(Clone, Copy, ShaderType)]
 pub struct NativeWorldParallaxLayer {
     pub scale_offset: Vec4,
@@ -689,6 +684,121 @@ impl NativeWorldMaterial {
         out.into_iter().flatten()
     }
 
+    fn uniforms(&self, out: &mut super::material_group::UniformWriter) {
+        use NativeWorldMaterial::*;
+        match self {
+            Map(material) => out.bind(24, &material.constants),
+            Ember { constants, .. } => out.bind(12, constants),
+            Lava { constants, .. } => out.bind(12, constants),
+            Wallbuy { constants, .. } => out.bind(3, constants),
+            Unlit {
+                scale_rgb: Some(scale),
+                ..
+            } => out.bind(2, scale),
+            RevealDiffuse {
+                alpha_reveal_parms: reveal,
+                ..
+            }
+            | RevealNormalSpecular {
+                alpha_reveal_parms: reveal,
+                ..
+            }
+            | DiffuseLayerMultiply {
+                alpha_reveal_parms1: Some(reveal),
+                ..
+            }
+            | RevealOverlay {
+                alpha_reveal_parms1: reveal,
+                ..
+            }
+            | RevealLayered {
+                alpha_reveal_parms1: reveal,
+                ..
+            }
+            | RevealSpecularLayered {
+                alpha_reveal_parms1: reveal,
+                ..
+            }
+            | BaseSpecularRevealLayered {
+                alpha_reveal_parms1: reveal,
+                ..
+            }
+            | DiffuseRevealLayered {
+                alpha_reveal_parms1: reveal,
+                ..
+            }
+            | NoBaseGlossRevealLayered {
+                alpha_reveal_parms1: reveal,
+                ..
+            } => {
+                out.bind(
+                    self.family()
+                        .reveal1_binding()
+                        .expect("source layer1 reveal binding"),
+                    reveal,
+                );
+            }
+            ThreeLayerReveal {
+                alpha_reveal_parms2,
+                ..
+            }
+            | ColorThreeLayer {
+                alpha_reveal_parms2: Some(alpha_reveal_parms2),
+                ..
+            }
+            | BaseSpecularThreeLayerReveal {
+                alpha_reveal_parms2,
+                ..
+            } => out.bind(20, alpha_reveal_parms2),
+            ThreeLayerRetainedSpecular {
+                alpha_reveal_parms1,
+                alpha_reveal_parms2,
+                ..
+            }
+            | ThreeLayerDoubleReveal {
+                alpha_reveal_parms1,
+                alpha_reveal_parms2,
+                ..
+            }
+            | BaseSpecularThreeLayerDoubleReveal {
+                alpha_reveal_parms1,
+                alpha_reveal_parms2,
+                ..
+            } => {
+                out.bind(21, &[*alpha_reveal_parms1, *alpha_reveal_parms2]);
+            }
+            Unlit {
+                scale_rgb: None, ..
+            }
+            | GeometricGloss { .. }
+            | GeometricDiffuse { .. }
+            | Lightmapped(_)
+            | Diffuse(_)
+            | NormalSpecular { .. }
+            | GeometricSpecular(_)
+            | DiffuseColorMultiply { .. }
+            | ColorMultiply(_)
+            | ColorBlend(_)
+            | ColorAdd(_)
+            | Layered { .. }
+            | SpecularLayered { .. }
+            | LayerAdd { .. }
+            | DiffuseLayerMultiply {
+                alpha_reveal_parms1: None,
+                ..
+            }
+            | ColorThreeLayer {
+                alpha_reveal_parms2: None,
+                ..
+            }
+            | ColorOverlays { .. }
+            | ThreeLayerNormals { .. }
+            | BaseSpecularLayered { .. }
+            | DiffuseLayered { .. }
+            | GeometricLayered { .. } => {}
+        }
+    }
+
     fn family(&self) -> NativeWorldFamily {
         match self {
             Self::Map(material) => NativeWorldFamily::Map(material.layout),
@@ -904,22 +1014,6 @@ impl NativeWorldFamily {
             _ => None,
         }
     }
-}
-
-#[derive(ShaderType)]
-struct NativeWorldRevealMaterial {
-    alpha_reveal_parms1: Vec4,
-}
-
-#[derive(ShaderType)]
-struct NativeWorldThreeLayerRevealMaterial {
-    alpha_reveal_parms2: Vec4,
-}
-
-#[derive(ShaderType)]
-struct NativeWorldThreeLayerDoubleRevealMaterial {
-    alpha_reveal_parms1: Vec4,
-    alpha_reveal_parms2: Vec4,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1165,9 +1259,7 @@ impl NativePipeline {
         let layer_material_layout =
             BindGroupLayoutDescriptor::new("native layered world textures", &entries);
         let mut reveal_entries = entries.clone();
-        reveal_entries.push(
-            uniform_buffer::<NativeWorldRevealMaterial>(false).build(14, ShaderStages::FRAGMENT),
-        );
+        reveal_entries.push(uniform_buffer::<Vec4>(false).build(14, ShaderStages::FRAGMENT));
         let reveal_material_layout =
             BindGroupLayoutDescriptor::new("native reveal world material", &reveal_entries);
         entries.extend_from_slice(&BindGroupLayoutEntries::with_indices(
@@ -1178,7 +1270,7 @@ impl NativePipeline {
                     texture_2d(TextureSampleType::Float { filterable: true }),
                 ),
                 (13, sampler(SamplerBindingType::Filtering)),
-                (14, uniform_buffer::<NativeWorldRevealMaterial>(false)),
+                (14, uniform_buffer::<Vec4>(false)),
             ),
         ));
         let reveal_specular_material_layout =
@@ -1198,18 +1290,12 @@ impl NativePipeline {
         }
         let mut three_layer_entries = entries.clone();
         three_layer_entries.retain(|entry| entry.binding != 12 && entry.binding != 13);
-        three_layer_entries.push(
-            uniform_buffer::<NativeWorldThreeLayerRevealMaterial>(false)
-                .build(20, ShaderStages::FRAGMENT),
-        );
+        three_layer_entries.push(uniform_buffer::<Vec4>(false).build(20, ShaderStages::FRAGMENT));
         let three_layer_material_layout = BindGroupLayoutDescriptor::new(
             "native three-layer reveal material",
             &three_layer_entries,
         );
-        entries.push(
-            uniform_buffer::<NativeWorldThreeLayerDoubleRevealMaterial>(false)
-                .build(21, ShaderStages::FRAGMENT),
-        );
+        entries.push(uniform_buffer::<[Vec4; 2]>(false).build(21, ShaderStages::FRAGMENT));
         let three_layer_double_reveal_material_layout =
             BindGroupLayoutDescriptor::new("native three-layer double reveal material", &entries);
         let variant_material_layouts = [
@@ -1331,9 +1417,7 @@ impl NativePipeline {
                 family,
                 NativeWorldFamily::UnlitAdd | NativeWorldFamily::UnlitReplace
             ) {
-                entries.push(
-                    uniform_buffer::<NativeUnlitConstants>(false).build(2, ShaderStages::FRAGMENT),
-                );
+                entries.push(uniform_buffer::<Vec4>(false).build(2, ShaderStages::FRAGMENT));
             }
             if family == NativeWorldFamily::Wallbuy {
                 entries.push(
@@ -1353,22 +1437,16 @@ impl NativePipeline {
                 );
             }
             if let Some(binding) = family.reveal1_binding() {
-                entries.push(
-                    uniform_buffer::<NativeWorldRevealMaterial>(false)
-                        .build(binding, ShaderStages::FRAGMENT),
-                );
+                entries.push(uniform_buffer::<Vec4>(false).build(binding, ShaderStages::FRAGMENT));
             }
             match family {
                 NativeWorldFamily::ColorThreeLayerReveal
-                | NativeWorldFamily::BaseSpecularThreeLayerReveal => entries.push(
-                    uniform_buffer::<NativeWorldThreeLayerRevealMaterial>(false)
-                        .build(20, ShaderStages::FRAGMENT),
-                ),
+                | NativeWorldFamily::BaseSpecularThreeLayerReveal => {
+                    entries.push(uniform_buffer::<Vec4>(false).build(20, ShaderStages::FRAGMENT))
+                }
                 NativeWorldFamily::ThreeLayerRetainedSpecular
-                | NativeWorldFamily::BaseSpecularThreeLayerDoubleReveal => entries.push(
-                    uniform_buffer::<NativeWorldThreeLayerDoubleRevealMaterial>(false)
-                        .build(21, ShaderStages::FRAGMENT),
-                ),
+                | NativeWorldFamily::BaseSpecularThreeLayerDoubleReveal => entries
+                    .push(uniform_buffer::<[Vec4; 2]>(false).build(21, ShaderStages::FRAGMENT)),
                 _ => {}
             }
             (
@@ -1816,7 +1894,6 @@ impl RenderAsset for PreparedNativeMaterial {
     type SourceAsset = NativeWorldMaterial;
     type Param = (
         SRes<RenderDevice>,
-        SRes<RenderQueue>,
         SRes<PipelineCache>,
         SRes<NativePipeline>,
         SRes<RenderAssets<GpuImage>>,
@@ -1825,223 +1902,24 @@ impl RenderAsset for PreparedNativeMaterial {
     fn prepare_asset(
         source: Self::SourceAsset,
         _: AssetId<Self::SourceAsset>,
-        (device, queue, cache, pipeline, images): &mut SystemParamItem<Self::Param>,
+        (device, cache, pipeline, images): &mut SystemParamItem<Self::Param>,
         _: Option<&Self>,
     ) -> Result<Self, PrepareAssetError<Self::SourceAsset>> {
         let family = source.family();
-        let reveal = match &source {
-            NativeWorldMaterial::RevealDiffuse {
-                alpha_reveal_parms, ..
-            } => Some(*alpha_reveal_parms),
-            NativeWorldMaterial::RevealNormalSpecular {
-                alpha_reveal_parms, ..
-            } => Some(*alpha_reveal_parms),
-            NativeWorldMaterial::DiffuseLayerMultiply {
-                alpha_reveal_parms1: Some(alpha_reveal_parms1),
-                ..
-            }
-            | NativeWorldMaterial::RevealOverlay {
-                alpha_reveal_parms1,
-                ..
-            }
-            | NativeWorldMaterial::RevealLayered {
-                alpha_reveal_parms1,
-                ..
-            }
-            | NativeWorldMaterial::RevealSpecularLayered {
-                alpha_reveal_parms1,
-                ..
-            }
-            | NativeWorldMaterial::BaseSpecularRevealLayered {
-                alpha_reveal_parms1,
-                ..
-            }
-            | NativeWorldMaterial::DiffuseRevealLayered {
-                alpha_reveal_parms1,
-                ..
-            }
-            | NativeWorldMaterial::NoBaseGlossRevealLayered {
-                alpha_reveal_parms1,
-                ..
-            } => Some(*alpha_reveal_parms1),
-            _ => None,
-        };
-        let textures: Vec<_> = source.textures().collect();
-        let Some(gpu_images): Option<Vec<_>> = textures
-            .iter()
-            .map(|(_, (handle, _))| images.get(handle.id()))
-            .collect()
-        else {
-            drop(textures);
+        let Some(bind_group) = super::material_group::create(
+            "native world material",
+            device,
+            &cache.get_bind_group_layout(pipeline.material_layout(family)),
+            images,
+            source.textures(),
+            |out| source.uniforms(out),
+        ) else {
             return Err(PrepareAssetError::RetryNextUpdate(source));
         };
-        let mut views = Vec::with_capacity(textures.len());
-        let mut samplers = Vec::with_capacity(textures.len());
-        for ((binding, (_, sampler)), image) in textures.into_iter().zip(gpu_images) {
-            assert!(
-                !super::is_srgb(image.texture_descriptor.format),
-                "native world inputs must preserve original UNORM shader reads"
-            );
-            views.push((binding, &image.texture_view));
-            samplers.push(device.create_sampler(sampler));
-        }
-        let mut reveal_uniform = reveal.map(|alpha_reveal_parms1| {
-            UniformBuffer::from(NativeWorldRevealMaterial {
-                alpha_reveal_parms1,
-            })
-        });
-        if let Some(uniform) = &mut reveal_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut three_layer_uniform = match &source {
-            NativeWorldMaterial::ThreeLayerReveal {
-                alpha_reveal_parms2,
-                ..
-            }
-            | NativeWorldMaterial::ColorThreeLayer {
-                alpha_reveal_parms2: Some(alpha_reveal_parms2),
-                ..
-            }
-            | NativeWorldMaterial::BaseSpecularThreeLayerReveal {
-                alpha_reveal_parms2,
-                ..
-            } => Some(UniformBuffer::from(NativeWorldThreeLayerRevealMaterial {
-                alpha_reveal_parms2: *alpha_reveal_parms2,
-            })),
+        let map_shader = match &source {
+            NativeWorldMaterial::Map(material) => Some(material.shader.clone()),
             _ => None,
         };
-        if let Some(uniform) = &mut three_layer_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut double_reveal_uniform = match &source {
-            NativeWorldMaterial::ThreeLayerRetainedSpecular {
-                alpha_reveal_parms1,
-                alpha_reveal_parms2,
-                ..
-            }
-            | NativeWorldMaterial::ThreeLayerDoubleReveal {
-                alpha_reveal_parms1,
-                alpha_reveal_parms2,
-                ..
-            }
-            | NativeWorldMaterial::BaseSpecularThreeLayerDoubleReveal {
-                alpha_reveal_parms1,
-                alpha_reveal_parms2,
-                ..
-            } => Some(UniformBuffer::from(
-                NativeWorldThreeLayerDoubleRevealMaterial {
-                    alpha_reveal_parms1: *alpha_reveal_parms1,
-                    alpha_reveal_parms2: *alpha_reveal_parms2,
-                },
-            )),
-            _ => None,
-        };
-        if let Some(uniform) = &mut double_reveal_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut unlit_uniform = match &source {
-            NativeWorldMaterial::Unlit {
-                scale_rgb: Some(scale_rgb),
-                ..
-            } => Some(UniformBuffer::from(NativeUnlitConstants {
-                scale_rgb: *scale_rgb,
-            })),
-            _ => None,
-        };
-        if let Some(uniform) = &mut unlit_uniform {
-            uniform.write_buffer(device, queue);
-        }
-        let mut entries = Vec::with_capacity(views.len() * 2 + usize::from(reveal.is_some()));
-        let mut ember_uniform = match &source {
-            NativeWorldMaterial::Ember { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut ember_uniform {
-            uniform.write_buffer(device, queue);
-            entries.push(BindGroupEntry {
-                binding: 12,
-                resource: uniform.binding().expect("original ember constants"),
-            });
-        }
-        let mut lava_uniform = match &source {
-            NativeWorldMaterial::Lava { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut lava_uniform {
-            uniform.write_buffer(device, queue);
-            entries.push(BindGroupEntry {
-                binding: 12,
-                resource: uniform.binding().expect("original lava layer constants"),
-            });
-        }
-        let mut wallbuy_uniform = match &source {
-            NativeWorldMaterial::Wallbuy { constants, .. } => Some(UniformBuffer::from(*constants)),
-            _ => None,
-        };
-        if let Some(uniform) = &mut wallbuy_uniform {
-            uniform.write_buffer(device, queue);
-            entries.push(BindGroupEntry {
-                binding: 3,
-                resource: uniform.binding().expect("original wallbuy constants"),
-            });
-        }
-        if let Some(uniform) = &unlit_uniform {
-            entries.push(BindGroupEntry {
-                binding: 2,
-                resource: uniform.binding().expect("original unlit scaleRGB"),
-            });
-        }
-        for ((binding, view), sampler) in views.into_iter().zip(&samplers) {
-            entries.push(BindGroupEntry {
-                binding,
-                resource: BindingResource::TextureView(view),
-            });
-            entries.push(BindGroupEntry {
-                binding: binding + 1,
-                resource: BindingResource::Sampler(sampler),
-            });
-        }
-        if let Some(uniform) = &reveal_uniform {
-            entries.push(BindGroupEntry {
-                binding: family
-                    .reveal1_binding()
-                    .expect("source layer1 reveal binding"),
-                resource: uniform.binding().expect("uploaded native reveal constants"),
-            });
-        }
-        if let Some(uniform) = &three_layer_uniform {
-            entries.push(BindGroupEntry {
-                binding: 20,
-                resource: uniform
-                    .binding()
-                    .expect("uploaded source layer2 reveal constants"),
-            });
-        }
-        if let Some(uniform) = &double_reveal_uniform {
-            entries.push(BindGroupEntry {
-                binding: 21,
-                resource: uniform
-                    .binding()
-                    .expect("uploaded source layer1/layer2 reveal constants"),
-            });
-        }
-        let mut map_uniform;
-        let map_shader = if let NativeWorldMaterial::Map(material) = &source {
-            map_uniform = UniformBuffer::from(material.constants);
-            map_uniform.write_buffer(device, queue);
-            entries.push(BindGroupEntry {
-                binding: 24,
-                resource: map_uniform.binding().expect("BSP source constants"),
-            });
-            Some(material.shader.clone())
-        } else {
-            None
-        };
-        let bind_group = device.create_bind_group(
-            "native world material",
-            &cache.get_bind_group_layout(pipeline.material_layout(family)),
-            &entries,
-        );
         let hit_texture = if super::hybrid::enabled() {
             super::hybrid::materials::HitTexture::world(&source)
         } else {

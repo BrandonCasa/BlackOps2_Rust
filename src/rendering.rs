@@ -14,6 +14,7 @@ pub(crate) mod hybrid;
 pub(crate) mod light_grid;
 pub(crate) mod lighting;
 pub(crate) mod material;
+mod material_group;
 pub(crate) mod model_lighting;
 pub(crate) mod models;
 pub mod native;
